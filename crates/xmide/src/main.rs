@@ -6,7 +6,7 @@ use gpui::{
     actions, prelude::*, px, size,
 };
 use xm_actions::{ActionRegistry, Keymap};
-use xm_workspace::{ToggleBottomDock, ToggleSideDock, Workspace};
+use xm_workspace::{ToggleBottomDock, ToggleCommandPalette, ToggleSideDock, Workspace};
 
 actions!(xmide, [Quit]);
 
@@ -16,6 +16,7 @@ fn default_keymap() -> Keymap {
         .bind("cmd-q", "app.quit")
         .bind("cmd-b", "workspace.toggle_side_dock")
         .bind("cmd-j", "workspace.toggle_bottom_dock")
+        .bind("cmd-shift-p", "workspace.toggle_command_palette")
 }
 
 /// Registers every built-in action and installs the default keymap.
@@ -25,10 +26,12 @@ fn init_actions(cx: &mut App) {
         .register("app.quit", "Quit xmide", Quit)
         .and_then(|()| xm_workspace::register_actions(&mut registry))
         .expect("built-in action ids are unique");
-    default_keymap()
+    let keymap = default_keymap();
+    keymap
         .install(&registry, cx)
         .expect("the default keymap is valid");
     cx.set_global(registry);
+    cx.set_global(keymap);
 
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
@@ -44,6 +47,8 @@ fn main() {
             Menu {
                 name: "View".into(),
                 items: vec![
+                    MenuItem::action("Command Palette...", ToggleCommandPalette),
+                    MenuItem::separator(),
                     MenuItem::action("Toggle Side Bar", ToggleSideDock),
                     MenuItem::action("Toggle Panel", ToggleBottomDock),
                 ],

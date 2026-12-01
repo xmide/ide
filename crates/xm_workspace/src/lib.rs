@@ -14,19 +14,26 @@
 //!
 //! Every region is still a coloured placeholder with a label. The two docks can be resized by
 //! dragging the thin handle on their inner edge, and hidden or shown again with the
-//! [`ToggleSideDock`] and [`ToggleBottomDock`] actions.
+//! [`ToggleSideDock`] and [`ToggleBottomDock`] actions. [`ToggleCommandPalette`] shows the
+//! command palette on top of everything.
 
+mod command_palette;
 mod dock;
+mod fuzzy;
 
+pub use command_palette::{CommandPalette, PaletteEvent};
 pub use dock::{Dock, DockLimits};
 
 use gpui::{
-    Context, Div, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Window, actions, div, prelude::*, px, rgb,
+    Context, Div, Entity, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Subscription, Window, actions, div, prelude::*, px, rgb,
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
 
-actions!(workspace, [ToggleSideDock, ToggleBottomDock]);
+actions!(
+    workspace,
+    [ToggleSideDock, ToggleBottomDock, ToggleCommandPalette]
+);
 
 /// Adds the workspace's actions to the registry, under their stable ids.
 pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateActionId> {
@@ -39,6 +46,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.toggle_bottom_dock",
         "Toggle Panel",
         ToggleBottomDock,
+    )?;
+    registry.register(
+        "workspace.toggle_command_palette",
+        "Show Command Palette",
+        ToggleCommandPalette,
     )
 }
 
@@ -86,6 +98,9 @@ pub struct Workspace {
     /// Keyboard focus of the window while nothing more specific has it. Key bindings only
     /// reach the action handlers of the focused element and its ancestors.
     focus_handle: FocusHandle,
+    /// The command palette while it is open, with the subscription to its events. Dropping
+    /// the subscription stops listening, so both are kept and cleared together.
+    command_palette: Option<(Entity<CommandPalette>, Subscription)>,
 }
 
 impl Workspace {
@@ -97,6 +112,42 @@ impl Workspace {
             side_dock: Dock::new(SIDE_DOCK_WIDTH, SIDE_DOCK_LIMITS),
             bottom_dock: Dock::new(BOTTOM_DOCK_HEIGHT, BOTTOM_DOCK_LIMITS),
             resizing: None,
+            command_palette: None,
+        }
+    }
+
+    pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.command_palette.is_some() {
+            self.close_command_palette(window, cx);
+            return;
+        }
+        let palette = cx.new(|cx| CommandPalette::new(window, cx));
+        let subscription = cx.subscribe_in(&palette, window, Self::on_palette_event);
+        self.command_palette = Some((palette, subscription));
+        cx.notify();
+    }
+
+    fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.command_palette = None;
+        // The palette had the keyboard focus; take it back.
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    fn on_palette_event(
+        &mut self,
+        _palette: &Entity<CommandPalette>,
+        event: &PaletteEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_command_palette(window, cx);
+        if let PaletteEvent::Confirmed(action_id) = event
+            && let Some(registry) = cx.try_global::<ActionRegistry>()
+            && let Some(entry) = registry.get(action_id)
+        {
+            // Dispatched like a key binding would: to whatever has the focus now.
+            window.dispatch_action(entry.build(), cx);
         }
     }
 
@@ -212,6 +263,10 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ToggleBottomDock, _window, cx| this.toggle_bottom_dock(cx)),
             )
+            .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
+                this.toggle_command_palette(window, cx)
+            }))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -227,6 +282,33 @@ impl Render for Workspace {
             )
             .child(body)
             .child(status_bar)
+            .children(self.command_palette.as_ref().map(|(palette, _)| {
+                // A layer over the whole window: it keeps clicks away from what is behind,
+                // and a click outside the palette closes it.
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(px(60.0))
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                            this.close_command_palette(window, cx)
+                        }),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(MouseButton::Left, |_, _window, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(palette.clone()),
+                    )
+            }))
     }
 }
 
@@ -248,19 +330,64 @@ mod tests {
     use gpui::TestAppContext;
     use xm_actions::Keymap;
 
-    /// Goes through the real path: keystroke -> keymap -> action -> handler on the workspace.
-    #[gpui::test]
-    fn key_bindings_toggle_the_docks(cx: &mut TestAppContext) {
+    /// Sets up actions and keys the way the binary does, and opens a workspace window.
+    fn open_workspace(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
         cx.update(|cx| {
             let mut registry = ActionRegistry::new();
             register_actions(&mut registry).unwrap();
-            Keymap::new()
+            let keymap = Keymap::new()
                 .bind("cmd-b", "workspace.toggle_side_dock")
                 .bind("cmd-j", "workspace.toggle_bottom_dock")
-                .install(&registry, cx)
-                .unwrap();
+                .bind("cmd-shift-p", "workspace.toggle_command_palette");
+            keymap.install(&registry, cx).unwrap();
+            cx.set_global(registry);
+            cx.set_global(keymap);
         });
-        let (workspace, cx) = cx.add_window_view(Workspace::new);
+        cx.add_window_view(Workspace::new)
+    }
+
+    #[gpui::test]
+    fn command_palette_filters_and_runs_an_action(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_workspace(cx);
+        let is_open = |workspace: &Workspace| workspace.command_palette.is_some();
+
+        cx.simulate_keystrokes("cmd-shift-p");
+        workspace.read_with(cx, |workspace, _| assert!(is_open(workspace)));
+
+        // "panel" only matches "Toggle Panel"; Enter runs it and closes the palette.
+        cx.simulate_input("panel");
+        cx.simulate_keystrokes("enter");
+        workspace.read_with(cx, |workspace, _| {
+            assert!(!is_open(workspace));
+            assert!(!workspace.bottom_dock.is_visible());
+            assert!(workspace.side_dock.is_visible());
+        });
+
+        // Keys still reach the workspace after the palette gave the focus back.
+        cx.simulate_keystrokes("cmd-j");
+        workspace.read_with(cx, |workspace, _| {
+            assert!(workspace.bottom_dock.is_visible())
+        });
+    }
+
+    #[gpui::test]
+    fn command_palette_closes_with_escape_without_running_anything(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_workspace(cx);
+
+        cx.simulate_keystrokes("cmd-shift-p");
+        cx.simulate_keystrokes("down escape");
+        workspace.read_with(cx, |workspace, _| {
+            assert!(workspace.command_palette.is_none());
+            assert!(workspace.side_dock.is_visible() && workspace.bottom_dock.is_visible());
+        });
+    }
+
+    /// Goes through the real path: keystroke -> keymap -> action -> handler on the workspace.
+    #[gpui::test]
+    fn key_bindings_toggle_the_docks(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_workspace(cx);
         let visible = |workspace: &Workspace| {
             (
                 workspace.side_dock.is_visible(),

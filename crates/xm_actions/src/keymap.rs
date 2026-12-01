@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use gpui::{App, KeyBinding, SharedString};
+use gpui::{App, Global, KeyBinding, SharedString};
 
 use crate::ActionRegistry;
 
@@ -42,6 +42,33 @@ impl fmt::Display for KeymapError {
 }
 
 impl std::error::Error for KeymapError {}
+
+/// The application stores the active keymap as a GPUI global (`cx.global::<Keymap>()`), so
+/// that views can show which keys run an action.
+impl Global for Keymap {}
+
+/// Keystrokes the way macOS shows them in menus: `cmd-shift-p` becomes `⌘⇧P`.
+pub fn display_keystrokes(keystrokes: &str) -> String {
+    let display_keystroke = |keystroke: &str| -> String {
+        keystroke
+            .split('-')
+            .map(|part| match part {
+                "cmd" => "⌘".to_string(),
+                "shift" => "⇧".to_string(),
+                "alt" => "⌥".to_string(),
+                "ctrl" => "⌃".to_string(),
+                "enter" => "↩".to_string(),
+                "escape" => "⎋".to_string(),
+                key => key.to_uppercase(),
+            })
+            .collect()
+    };
+    keystrokes
+        .split_whitespace()
+        .map(display_keystroke)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 impl Keymap {
     pub fn new() -> Self {
@@ -106,6 +133,14 @@ mod tests {
             Some(&"cmd-j".into())
         );
         assert_eq!(keymap.keystrokes_for("app.quit"), None);
+    }
+
+    #[test]
+    fn keystrokes_are_displayed_with_symbols() {
+        assert_eq!(display_keystrokes("cmd-b"), "⌘B");
+        assert_eq!(display_keystrokes("cmd-shift-p"), "⌘⇧P");
+        assert_eq!(display_keystrokes("cmd-k cmd-s"), "⌘K ⌘S");
+        assert_eq!(display_keystrokes("ctrl-alt-f5"), "⌃⌥F5");
     }
 
     #[test]
