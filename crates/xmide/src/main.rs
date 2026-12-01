@@ -6,7 +6,10 @@ use gpui::{
     actions, prelude::*, px, size,
 };
 use xm_actions::{ActionRegistry, Keymap};
-use xm_workspace::{ToggleBottomDock, ToggleCommandPalette, ToggleSideDock, Workspace};
+use xm_workspace::{
+    SidePanelRegistry, StatusAlignment, StatusBarRegistry, ToggleBottomDock, ToggleCommandPalette,
+    ToggleSideDock, Workspace,
+};
 
 actions!(xmide, [Quit]);
 
@@ -41,10 +44,31 @@ fn init_actions(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
+/// Registers what the shell shows before any plugin exists. The panels are placeholders
+/// until the real explorer and search arrive.
+fn init_contributions(cx: &mut App) {
+    let mut panels = SidePanelRegistry::default();
+    panels
+        .register("explorer", "Explorer", "E")
+        .and_then(|()| panels.register("search", "Search", "S"))
+        .expect("built-in panel ids are unique");
+    cx.set_global(panels);
+
+    let mut status_bar = StatusBarRegistry::default();
+    let version = format!("xmide {}", env!("CARGO_PKG_VERSION"));
+    let platform = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+    status_bar
+        .register("app.version", version, StatusAlignment::Left)
+        .and_then(|()| status_bar.register("app.platform", platform, StatusAlignment::Right))
+        .expect("built-in status item ids are unique");
+    cx.set_global(status_bar);
+}
+
 fn main() {
     Application::new().run(|cx: &mut App| {
         xm_theme::init(cx);
         init_actions(cx);
+        init_contributions(cx);
         cx.set_menus(vec![
             Menu {
                 name: "xmide".into(),

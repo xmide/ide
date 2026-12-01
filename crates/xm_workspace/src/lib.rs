@@ -12,24 +12,29 @@
 //! +--------------------------------------------+
 //! ```
 //!
-//! Every region is still a placeholder with a label, coloured by the active theme
-//! (`xm_theme`). The two docks can be resized by
+//! The side and bottom docks are still placeholders with a label. The activity bar and the
+//! status bar draw what is registered in [`SidePanelRegistry`] and [`StatusBarRegistry`].
+//! All colours come from the active theme (`xm_theme`). The two docks can be resized by
 //! dragging the thin handle on their inner edge, and hidden or shown again with the
 //! [`ToggleSideDock`] and [`ToggleBottomDock`] actions. [`ToggleCommandPalette`] shows the
 //! command palette on top of everything.
 
 mod command_palette;
+mod contributions;
 mod dock;
 mod fuzzy;
 mod pane;
 
 pub use command_palette::{CommandPalette, PaletteEvent};
+pub use contributions::{
+    DuplicateId, SidePanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry, StatusItem,
+};
 pub use dock::{Dock, DockLimits};
 pub use pane::Pane;
 
 use gpui::{
     Context, Div, Entity, FocusHandle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Subscription, Window, actions, div, prelude::*, px,
+    MouseUpEvent, Pixels, SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
 
@@ -113,6 +118,8 @@ pub struct Workspace {
     command_palette: Option<(Entity<CommandPalette>, Subscription)>,
     /// The tabs in the editor area.
     pane: Entity<Pane>,
+    /// Id of the panel the side dock shows. `None` when no panel is registered.
+    active_panel: Option<SharedString>,
 }
 
 impl Workspace {
@@ -125,6 +132,11 @@ impl Workspace {
             bottom_dock: Dock::new(BOTTOM_DOCK_HEIGHT, BOTTOM_DOCK_LIMITS),
             resizing: None,
             command_palette: None,
+            // Start on the first registered panel.
+            active_panel: cx
+                .try_global::<SidePanelRegistry>()
+                .and_then(|panels| panels.iter().next())
+                .map(|panel| panel.id.clone()),
             pane: cx.new(|_| {
                 // Start with one tab so the window is not empty.
                 let mut pane = Pane::new();
@@ -132,6 +144,100 @@ impl Workspace {
                 pane
             }),
         }
+    }
+
+    pub fn active_panel(&self) -> Option<&SharedString> {
+        self.active_panel.as_ref()
+    }
+
+    /// What a click on an activity bar entry does: show that panel, or, if it is already the
+    /// one on screen, hide the side dock.
+    pub fn select_panel(&mut self, id: &SharedString, cx: &mut Context<Self>) {
+        if self.side_dock.is_visible() && self.active_panel.as_ref() == Some(id) {
+            self.side_dock.toggle();
+        } else {
+            self.active_panel = Some(id.clone());
+            self.side_dock.show();
+        }
+        cx.notify();
+    }
+
+    /// One square per registered panel, top to bottom.
+    fn render_activity_bar(&self, cx: &mut Context<Self>) -> Div {
+        let colors = xm_theme::colors(cx);
+        let panels: Vec<SidePanel> = cx
+            .try_global::<SidePanelRegistry>()
+            .map(|registry| registry.iter().cloned().collect())
+            .unwrap_or_default();
+
+        let entries = panels.into_iter().map(|panel| {
+            // An entry looks active only while its panel is actually on screen.
+            let is_active =
+                self.side_dock.is_visible() && self.active_panel.as_ref() == Some(&panel.id);
+            div()
+                .size(ACTIVITY_BAR_WIDTH)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .border_l_2()
+                .border_color(if is_active {
+                    colors.accent
+                } else {
+                    colors.activity_bar_background
+                })
+                .when(!is_active, |this| {
+                    this.text_color(colors.text_muted)
+                        .hover(|style| style.text_color(colors.text))
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                        this.select_panel(&panel.id, cx)
+                    }),
+                )
+                .child(panel.icon)
+        });
+
+        div()
+            .w(ACTIVITY_BAR_WIDTH)
+            .flex_none()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(colors.activity_bar_background)
+            .children(entries)
+    }
+
+    /// Registered items: left ones from the left edge, right ones up to the right edge.
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> Div {
+        let colors = xm_theme::colors(cx);
+        let side = |alignment| {
+            let items: Vec<SharedString> = cx
+                .try_global::<StatusBarRegistry>()
+                .map(|registry| {
+                    registry
+                        .aligned(alignment)
+                        .map(|item| item.text.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            div().flex().items_center().gap_4().children(items)
+        };
+
+        div()
+            .h(STATUS_BAR_HEIGHT)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .overflow_hidden()
+            .text_xs()
+            .bg(colors.status_bar_background)
+            .text_color(colors.status_bar_text)
+            .child(side(StatusAlignment::Left))
+            .child(side(StatusAlignment::Right))
     }
 
     /// Changes the pane and redraws it. The tab actions all go through here.
@@ -255,16 +361,24 @@ impl Render for Workspace {
         }
 
         // Everything above the status bar, left to right.
-        let mut body = div().flex().flex_row().flex_1().min_h_0().child(
-            region("", colors.activity_bar_background)
-                .w(ACTIVITY_BAR_WIDTH)
-                .flex_none(),
-        );
+        let mut body = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .child(self.render_activity_bar(cx));
         if self.side_dock.is_visible() {
             let available = viewport.width - ACTIVITY_BAR_WIDTH - EDITOR_AREA_MIN_WIDTH;
+            // Panels have no content yet: show the title of the active one.
+            let panel_title = self
+                .active_panel
+                .as_ref()
+                .and_then(|id| cx.try_global::<SidePanelRegistry>()?.get(id))
+                .map(|panel| panel.title.clone())
+                .unwrap_or_else(|| "No panel".into());
             body = body
                 .child(
-                    region("Side dock", colors.side_dock_background)
+                    region(panel_title, colors.side_dock_background)
                         .w(self.side_dock.size_within(available))
                         .flex_none(),
                 )
@@ -272,10 +386,7 @@ impl Render for Workspace {
         }
         let body = body.child(center);
 
-        let status_bar = region("Status bar", colors.status_bar_background)
-            .text_color(colors.status_bar_text)
-            .h(STATUS_BAR_HEIGHT)
-            .flex_none();
+        let status_bar = self.render_status_bar(cx);
 
         // Mouse moves and releases are handled on the root, so a drag keeps working when the
         // pointer leaves the thin handle. Actions are handled here too: the root holds the
@@ -351,14 +462,14 @@ impl Render for Workspace {
 
 /// A placeholder region: a filled box with its name centred. Content that does not fit is
 /// clipped so a region never pushes its neighbours when the window gets small.
-fn region(label: &'static str, background: Hsla) -> Div {
+fn region(label: impl Into<SharedString>, background: Hsla) -> Div {
     div()
         .flex()
         .items_center()
         .justify_center()
         .overflow_hidden()
         .bg(background)
-        .child(label)
+        .child(label.into())
 }
 
 #[cfg(test)]
@@ -387,6 +498,11 @@ mod tests {
             keymap.install(&registry, cx).unwrap();
             cx.set_global(registry);
             cx.set_global(keymap);
+
+            let mut panels = SidePanelRegistry::default();
+            panels.register("explorer", "Explorer", "E").unwrap();
+            panels.register("search", "Search", "S").unwrap();
+            cx.set_global(panels);
         });
         cx.add_window_view(Workspace::new)
     }
@@ -439,6 +555,39 @@ mod tests {
             assert!(workspace.command_palette.is_none());
             assert!(workspace.side_dock.is_visible() && workspace.bottom_dock.is_visible());
         });
+    }
+
+    #[gpui::test]
+    fn selecting_a_panel_switches_it_or_toggles_the_dock(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_workspace(cx);
+        // (id of the active panel, whether the side dock is visible)
+        let state = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| {
+                (
+                    workspace.active_panel().map(|id| id.to_string()),
+                    workspace.side_dock.is_visible(),
+                )
+            })
+        };
+        let select = |id: &'static str, cx: &mut gpui::VisualTestContext| {
+            workspace.update(cx, |workspace, cx| workspace.select_panel(&id.into(), cx));
+        };
+        // The first registered panel is shown at startup.
+        assert_eq!(state(cx), (Some("explorer".into()), true));
+
+        select("search", cx); // another panel: switch, dock stays
+        assert_eq!(state(cx), (Some("search".into()), true));
+
+        select("search", cx); // the one on screen: hide the dock
+        assert_eq!(state(cx), (Some("search".into()), false));
+
+        select("explorer", cx); // dock hidden: show it with the chosen panel
+        assert_eq!(state(cx), (Some("explorer".into()), true));
+
+        // Hidden with the key binding, a click on the same entry brings it back.
+        cx.simulate_keystrokes("cmd-b");
+        select("explorer", cx);
+        assert_eq!(state(cx), (Some("explorer".into()), true));
     }
 
     #[gpui::test]

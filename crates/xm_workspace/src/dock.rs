@@ -40,6 +40,11 @@ impl Dock {
         self.visible = !self.visible;
     }
 
+    /// Makes the dock visible, at the size it last had.
+    pub fn show(&mut self) {
+        self.visible = true;
+    }
+
     /// Sets the size the user asked for, kept within the dock's limits.
     pub fn resize(&mut self, requested: Pixels) {
         self.size = clamp(requested, self.limits.min, self.limits.max);
