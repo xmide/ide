@@ -1,0 +1,167 @@
+//! Tests that drive a whole workspace window through keys and actions.
+
+use super::*;
+use gpui::TestAppContext;
+use xm_actions::Keymap;
+
+/// Sets up actions and keys the way the binary does, and opens a workspace window.
+fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
+    cx.update(|cx| {
+        xm_theme::init(cx);
+        let mut registry = ActionRegistry::new();
+        register_actions(&mut registry).unwrap();
+        xm_theme::register_actions(&mut registry).unwrap();
+        let keymap = Keymap::new()
+            .bind("cmd-b", "workspace.toggle_side_dock")
+            .bind("cmd-j", "workspace.toggle_bottom_dock")
+            .bind("cmd-shift-p", "workspace.toggle_command_palette")
+            .bind("cmd-n", "workspace.new_tab")
+            .bind("cmd-w", "workspace.close_active_tab")
+            .bind("ctrl-tab", "workspace.activate_next_tab")
+            .bind("ctrl-shift-tab", "workspace.activate_previous_tab");
+        keymap.install(&registry, cx).unwrap();
+        cx.set_global(registry);
+        cx.set_global(keymap);
+
+        let mut panels = SidePanelRegistry::default();
+        panels.register("explorer", "Explorer", "E").unwrap();
+        panels.register("search", "Search", "S").unwrap();
+        cx.set_global(panels);
+    });
+    cx.add_window_view(Workspace::new)
+}
+
+#[gpui::test]
+fn command_palette_filters_and_runs_an_action(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    let is_open = |workspace: &Workspace| workspace.command_palette.is_some();
+
+    cx.simulate_keystrokes("cmd-shift-p");
+    workspace.read_with(cx, |workspace, _| assert!(is_open(workspace)));
+
+    // "panel" only matches "Toggle Panel"; Enter runs it and closes the palette.
+    cx.simulate_input("panel");
+    cx.simulate_keystrokes("enter");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(!is_open(workspace));
+        assert!(!workspace.bottom_dock.is_visible());
+        assert!(workspace.side_dock.is_visible());
+    });
+
+    // Keys still reach the workspace after the palette gave the focus back.
+    cx.simulate_keystrokes("cmd-j");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.bottom_dock.is_visible())
+    });
+}
+
+/// An action handled by the application, not by the workspace, still runs from the palette.
+#[gpui::test]
+fn command_palette_switches_the_theme(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open_workspace(cx);
+    let appearance =
+        |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| xm_theme::theme(cx).appearance);
+    assert_eq!(appearance(cx), xm_theme::Appearance::Dark);
+
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("theme");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(appearance(cx), xm_theme::Appearance::Light);
+}
+
+#[gpui::test]
+fn command_palette_closes_with_escape_without_running_anything(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_keystrokes("down escape");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.command_palette.is_none());
+        assert!(workspace.side_dock.is_visible() && workspace.bottom_dock.is_visible());
+    });
+}
+
+#[gpui::test]
+fn selecting_a_panel_switches_it_or_toggles_the_dock(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    // (id of the active panel, whether the side dock is visible)
+    let state = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            (
+                workspace.active_panel().map(|id| id.to_string()),
+                workspace.side_dock.is_visible(),
+            )
+        })
+    };
+    let select = |id: &'static str, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.select_panel(&id.into(), cx));
+    };
+    // The first registered panel is shown at startup.
+    assert_eq!(state(cx), (Some("explorer".into()), true));
+
+    select("search", cx); // another panel: switch, dock stays
+    assert_eq!(state(cx), (Some("search".into()), true));
+
+    select("search", cx); // the one on screen: hide the dock
+    assert_eq!(state(cx), (Some("search".into()), false));
+
+    select("explorer", cx); // dock hidden: show it with the chosen panel
+    assert_eq!(state(cx), (Some("explorer".into()), true));
+
+    // Hidden with the key binding, a click on the same entry brings it back.
+    cx.simulate_keystrokes("cmd-b");
+    select("explorer", cx);
+    assert_eq!(state(cx), (Some("explorer".into()), true));
+}
+
+#[gpui::test]
+fn key_bindings_open_cycle_and_close_tabs(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    let pane = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    // (number of tabs, index of the active one)
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        pane.read_with(cx, |pane, _| (pane.tab_count(), pane.active_index()))
+    };
+    assert_eq!(tabs(cx), (1, Some(0)));
+
+    cx.simulate_keystrokes("cmd-n cmd-n");
+    assert_eq!(tabs(cx), (3, Some(2)));
+
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(tabs(cx), (3, Some(0)));
+    cx.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(tabs(cx), (3, Some(2)));
+
+    cx.simulate_keystrokes("cmd-w cmd-w cmd-w");
+    assert_eq!(tabs(cx), (0, None));
+    // Closing with nothing open is harmless.
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(tabs(cx), (0, None));
+}
+
+/// Goes through the real path: keystroke -> keymap -> action -> handler on the workspace.
+#[gpui::test]
+fn key_bindings_toggle_the_docks(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    let visible = |workspace: &Workspace| {
+        (
+            workspace.side_dock.is_visible(),
+            workspace.bottom_dock.is_visible(),
+        )
+    };
+
+    cx.simulate_keystrokes("cmd-b");
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(visible(workspace), (false, true))
+    });
+
+    cx.simulate_keystrokes("cmd-j");
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(visible(workspace), (false, false))
+    });
+
+    cx.simulate_keystrokes("cmd-b cmd-j");
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(visible(workspace), (true, true))
+    });
+}
