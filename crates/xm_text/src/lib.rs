@@ -1,0 +1,25 @@
+//! Text as the editor sees it: a [`Buffer`] that can be read and edited efficiently.
+//!
+//! This crate is a pure model. It knows nothing about windows, fonts or files.
+//!
+//! # Positions
+//!
+//! A position in a buffer is written in one of two ways:
+//!
+//! - an **offset**: the number of UTF-8 bytes before the position;
+//! - a [`Point`]: a line number and the number of bytes before the position on that line.
+//!
+//! Not every offset is a place where a cursor can be. A position is *valid* when it is
+//! inside the buffer, not in the middle of a multi-byte character, and not between the two
+//! halves of a `\r\n` line ending. Everything here rejects invalid positions with a
+//! [`PositionError`] instead of panicking or corrupting the text.
+//!
+//! # Lines
+//!
+//! Lines end with `\n`, `\r\n` or a lone `\r`. The line ending belongs to the line it ends
+//! but is not part of the line's content, so a column never points into it. A buffer always
+//! has at least one line; text ending with a line break has a last, empty line.
+
+mod buffer;
+
+pub use buffer::{Buffer, Point, PositionError};

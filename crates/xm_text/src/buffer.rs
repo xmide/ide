@@ -1,0 +1,392 @@
+use std::fmt;
+use std::ops::Range;
+
+use ropey::Rope;
+
+/// A position as a line and a column, both starting at zero.
+///
+/// The column counts UTF-8 bytes from the start of the line, not characters: on the line
+/// `é!`, the `!` is at column 2.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Point {
+    pub line: usize,
+    pub column: usize,
+}
+
+impl Point {
+    pub fn new(line: usize, column: usize) -> Self {
+        Self { line, column }
+    }
+}
+
+/// Why a position or a range was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PositionError {
+    /// The offset is past the end of the buffer.
+    OffsetOutOfBounds { offset: usize, len: usize },
+    /// The offset is inside a multi-byte character or inside a `\r\n` pair.
+    NotABoundary { offset: usize },
+    /// The line does not exist.
+    LineOutOfBounds { line: usize, line_count: usize },
+    /// The column is past the end of the line's content.
+    ColumnOutOfBounds { point: Point, line_len: usize },
+    /// The range ends before it starts.
+    ReversedRange { start: usize, end: usize },
+}
+
+impl fmt::Display for PositionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::OffsetOutOfBounds { offset, len } => {
+                write!(
+                    f,
+                    "offset {offset} is past the end of the buffer ({len} bytes)"
+                )
+            }
+            Self::NotABoundary { offset } => {
+                write!(f, "offset {offset} is inside a character or a line ending")
+            }
+            Self::LineOutOfBounds { line, line_count } => {
+                write!(f, "line {line} does not exist ({line_count} lines)")
+            }
+            Self::ColumnOutOfBounds { point, line_len } => write!(
+                f,
+                "column {} is past the end of line {} ({line_len} bytes)",
+                point.column, point.line
+            ),
+            Self::ReversedRange { start, end } => {
+                write!(f, "range {start}..{end} ends before it starts")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PositionError {}
+
+/// Editable text.
+///
+/// The text is stored in a rope (the `ropey` crate): a tree of small chunks, so inserting or
+/// deleting in the middle of a large file costs about the same as at the end, and finding a
+/// line by number does not scan the file.
+#[derive(Clone, Debug, Default)]
+pub struct Buffer {
+    rope: Rope,
+}
+
+impl From<&str> for Buffer {
+    fn from(text: &str) -> Self {
+        Self {
+            rope: Rope::from_str(text),
+        }
+    }
+}
+
+impl Buffer {
+    /// An empty buffer.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Length of the text in bytes.
+    pub fn len(&self) -> usize {
+        self.rope.len_bytes()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The whole text as one string. Copies everything: meant for saving and for tests, not
+    /// for drawing.
+    pub fn text(&self) -> String {
+        self.rope.to_string()
+    }
+
+    /// Number of lines, always at least 1. `"a\nb"` has two lines and so does `"a\n"`, whose
+    /// second line is empty.
+    pub fn line_count(&self) -> usize {
+        self.rope.len_lines()
+    }
+
+    /// Length in bytes of a line's content, without its line ending.
+    pub fn line_len(&self, line: usize) -> Result<usize, PositionError> {
+        self.check_line(line)?;
+        let slice = self.rope.line(line);
+        let with_ending = slice.len_bytes();
+        let last = |back: usize| (with_ending >= back).then(|| slice.byte(with_ending - back));
+        let ending_len = match (last(2), last(1)) {
+            (Some(b'\r'), Some(b'\n')) => 2,
+            (_, Some(b'\n' | b'\r')) => 1,
+            _ => 0,
+        };
+        Ok(with_ending - ending_len)
+    }
+
+    /// The content of a line, without its line ending.
+    pub fn line_text(&self, line: usize) -> Result<String, PositionError> {
+        let len = self.line_len(line)?;
+        let start = self.rope.line_to_byte(line);
+        Ok(self.rope.byte_slice(start..start + len).to_string())
+    }
+
+    /// Whether a cursor can be at `offset`. See the crate documentation.
+    pub fn is_valid_offset(&self, offset: usize) -> bool {
+        self.check_offset(offset).is_ok()
+    }
+
+    /// Replaces the text in `range` (byte offsets) with `new_text`.
+    ///
+    /// This is the only way the text changes. An empty range inserts, an empty `new_text`
+    /// deletes. Nothing changes if the range is refused.
+    pub fn edit(&mut self, range: Range<usize>, new_text: &str) -> Result<(), PositionError> {
+        if range.start > range.end {
+            return Err(PositionError::ReversedRange {
+                start: range.start,
+                end: range.end,
+            });
+        }
+        self.check_offset(range.start)?;
+        self.check_offset(range.end)?;
+
+        // The rope addresses characters, not bytes.
+        let start = self.rope.byte_to_char(range.start);
+        let end = self.rope.byte_to_char(range.end);
+        if start != end {
+            self.rope.remove(start..end);
+        }
+        if !new_text.is_empty() {
+            self.rope.insert(start, new_text);
+        }
+        Ok(())
+    }
+
+    /// The line and column of an offset.
+    pub fn offset_to_point(&self, offset: usize) -> Result<Point, PositionError> {
+        self.check_offset(offset)?;
+        let line = self.rope.byte_to_line(offset);
+        Ok(Point {
+            line,
+            column: offset - self.rope.line_to_byte(line),
+        })
+    }
+
+    /// The offset of a line and column.
+    pub fn point_to_offset(&self, point: Point) -> Result<usize, PositionError> {
+        let line_len = self.line_len(point.line)?;
+        if point.column > line_len {
+            return Err(PositionError::ColumnOutOfBounds { point, line_len });
+        }
+        let offset = self.rope.line_to_byte(point.line) + point.column;
+        self.check_offset(offset)?;
+        Ok(offset)
+    }
+
+    fn check_line(&self, line: usize) -> Result<(), PositionError> {
+        let line_count = self.line_count();
+        if line < line_count {
+            Ok(())
+        } else {
+            Err(PositionError::LineOutOfBounds { line, line_count })
+        }
+    }
+
+    fn check_offset(&self, offset: usize) -> Result<(), PositionError> {
+        let len = self.len();
+        if offset > len {
+            return Err(PositionError::OffsetOutOfBounds { offset, len });
+        }
+        // Going to the character containing the offset and back lands on the same offset
+        // only if the offset is where a character starts.
+        let on_char_boundary = self.rope.char_to_byte(self.rope.byte_to_char(offset)) == offset;
+        let inside_crlf = offset > 0
+            && offset < len
+            && self.rope.byte(offset - 1) == b'\r'
+            && self.rope.byte(offset) == b'\n';
+        if on_char_boundary && !inside_crlf {
+            Ok(())
+        } else {
+            Err(PositionError::NotABoundary { offset })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edited(text: &str, range: Range<usize>, new_text: &str) -> String {
+        let mut buffer = Buffer::from(text);
+        buffer.edit(range, new_text).unwrap();
+        buffer.text()
+    }
+
+    #[test]
+    fn empty_buffer_has_one_empty_line() {
+        let buffer = Buffer::new();
+        assert!(buffer.is_empty());
+        assert_eq!(buffer.len(), 0);
+        assert_eq!(buffer.text(), "");
+        assert_eq!(buffer.line_count(), 1);
+        assert_eq!(buffer.line_text(0).unwrap(), "");
+    }
+
+    #[test]
+    fn buffer_from_text_reports_length_and_lines() {
+        let buffer = Buffer::from("one\ntwo\n");
+        assert_eq!(buffer.len(), 8);
+        assert_eq!(buffer.text(), "one\ntwo\n");
+        // The final line break opens a third, empty line.
+        assert_eq!(buffer.line_count(), 3);
+        assert_eq!(buffer.line_text(1).unwrap(), "two");
+        assert_eq!(buffer.line_text(2).unwrap(), "");
+        assert_eq!(
+            buffer.line_text(3),
+            Err(PositionError::LineOutOfBounds {
+                line: 3,
+                line_count: 3
+            })
+        );
+    }
+
+    #[test]
+    fn insert_at_start_middle_and_end() {
+        assert_eq!(edited("world", 0..0, "hello "), "hello world");
+        assert_eq!(edited("held", 2..2, "llo wor"), "hello world");
+        assert_eq!(edited("hello", 5..5, " world"), "hello world");
+        assert_eq!(edited("", 0..0, "hello"), "hello");
+    }
+
+    #[test]
+    fn delete_at_start_middle_and_end() {
+        assert_eq!(edited("hello world", 0..6, ""), "world");
+        assert_eq!(edited("hello world", 2..9, ""), "held");
+        assert_eq!(edited("hello world", 5..11, ""), "hello");
+        assert_eq!(edited("hello", 0..5, ""), "");
+    }
+
+    #[test]
+    fn replace_within_and_across_lines() {
+        assert_eq!(edited("one two", 4..7, "2"), "one 2");
+        // From the middle of the first line to the middle of the last one.
+        assert_eq!(edited("one\ntwo\nthree", 2..10, "-"), "on-ree");
+        // Inserting a line break splits a line.
+        let mut buffer = Buffer::from("onetwo");
+        buffer.edit(3..3, "\n").unwrap();
+        assert_eq!(buffer.line_count(), 2);
+        assert_eq!(buffer.line_text(1).unwrap(), "two");
+    }
+
+    #[test]
+    fn refused_edits_leave_the_text_alone() {
+        let mut buffer = Buffer::from("aé\r\nb");
+        // "é" is bytes 1..3, "\r\n" is bytes 3..5, the buffer is 6 bytes long.
+        let cases = [
+            (0..7, PositionError::OffsetOutOfBounds { offset: 7, len: 6 }),
+            (9..9, PositionError::OffsetOutOfBounds { offset: 9, len: 6 }),
+            (2..3, PositionError::NotABoundary { offset: 2 }),
+            (0..4, PositionError::NotABoundary { offset: 4 }),
+            // Written out because `3..1` as a literal looks like a mistake to clippy.
+            (
+                Range { start: 3, end: 1 },
+                PositionError::ReversedRange { start: 3, end: 1 },
+            ),
+        ];
+        for (range, error) in cases {
+            assert_eq!(buffer.edit(range, "x"), Err(error));
+            assert_eq!(buffer.text(), "aé\r\nb");
+        }
+    }
+
+    #[test]
+    fn valid_offsets_skip_character_and_crlf_interiors() {
+        let buffer = Buffer::from("aé\r\nb");
+        let valid: Vec<usize> = (0..=7)
+            .filter(|&offset| buffer.is_valid_offset(offset))
+            .collect();
+        assert_eq!(valid, [0, 1, 3, 5, 6]);
+    }
+
+    #[test]
+    fn points_and_offsets_convert_both_ways_with_multibyte_text() {
+        // Line 0: "añ" (3 bytes) + "\n"; line 1: "日本" (6 bytes) + "\n"; line 2: "z".
+        let buffer = Buffer::from("añ\n日本\nz");
+        let pairs = [
+            (0, Point::new(0, 0)),
+            (1, Point::new(0, 1)),
+            (3, Point::new(0, 3)), // end of line 0, before its "\n"
+            (4, Point::new(1, 0)),
+            (7, Point::new(1, 3)), // between the two characters
+            (10, Point::new(1, 6)),
+            (11, Point::new(2, 0)),
+            (12, Point::new(2, 1)), // end of the buffer
+        ];
+        for (offset, point) in pairs {
+            assert_eq!(buffer.offset_to_point(offset), Ok(point), "offset {offset}");
+            assert_eq!(buffer.point_to_offset(point), Ok(offset), "{point:?}");
+        }
+    }
+
+    #[test]
+    fn crlf_and_lf_files_have_the_same_lines_and_columns() {
+        let lf = Buffer::from("ab\ncd\n");
+        let crlf = Buffer::from("ab\r\ncd\r\n");
+        assert_eq!(lf.line_count(), 3);
+        assert_eq!(crlf.line_count(), 3);
+        for line in 0..3 {
+            assert_eq!(lf.line_text(line), crlf.line_text(line));
+            assert_eq!(lf.line_len(line), crlf.line_len(line));
+        }
+        // Same point, different offset: the CRLF file has one more byte per line break.
+        assert_eq!(lf.point_to_offset(Point::new(1, 1)), Ok(4));
+        assert_eq!(crlf.point_to_offset(Point::new(1, 1)), Ok(5));
+        assert_eq!(crlf.offset_to_point(5), Ok(Point::new(1, 1)));
+        // Just after "ab", before the line ending, in both.
+        assert_eq!(lf.offset_to_point(2), Ok(Point::new(0, 2)));
+        assert_eq!(crlf.offset_to_point(2), Ok(Point::new(0, 2)));
+        assert_eq!(
+            crlf.offset_to_point(3),
+            Err(PositionError::NotABoundary { offset: 3 })
+        );
+    }
+
+    #[test]
+    fn only_lf_crlf_and_cr_break_lines() {
+        // A lone "\r" (old Mac files) ends a line.
+        let buffer = Buffer::from("a\rb");
+        assert_eq!(buffer.line_count(), 2);
+        assert_eq!(buffer.line_text(0).unwrap(), "a");
+        // Unicode has other line separators (here U+2028); they are ordinary characters to
+        // us, as they are to language servers and other editors.
+        let buffer = Buffer::from("a\u{2028}b");
+        assert_eq!(buffer.line_count(), 1);
+    }
+
+    #[test]
+    fn invalid_points_are_refused() {
+        let buffer = Buffer::from("aé\r\nb");
+        assert_eq!(
+            buffer.point_to_offset(Point::new(2, 0)),
+            Err(PositionError::LineOutOfBounds {
+                line: 2,
+                line_count: 2
+            })
+        );
+        // The line ending is not part of the line: column 4 would be inside "\r\n".
+        assert_eq!(
+            buffer.point_to_offset(Point::new(0, 4)),
+            Err(PositionError::ColumnOutOfBounds {
+                point: Point::new(0, 4),
+                line_len: 3
+            })
+        );
+        // Column 2 is inside "é".
+        assert_eq!(
+            buffer.point_to_offset(Point::new(0, 2)),
+            Err(PositionError::NotABoundary { offset: 2 })
+        );
+        assert_eq!(
+            buffer.offset_to_point(7),
+            Err(PositionError::OffsetOutOfBounds { offset: 7, len: 6 })
+        );
+    }
+}

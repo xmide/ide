@@ -1,0 +1,11 @@
+[package]
+name = "xm_text"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+ropey.workspace = true
+
+[lints]
+workspace = true
