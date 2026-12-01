@@ -1,6 +1,8 @@
 //! The xmide window shell: the frame every window shows around its content.
 //!
 //! ```text
+//! +--------------------------------------------+
+//! |                 Title bar                  |
 //! +----+-----------+---------------------------+
 //! | A  |           |                           |
 //! | c  |   Side    |        Editor area        |
@@ -28,6 +30,7 @@ mod fuzzy;
 mod palette_host;
 mod pane;
 mod status_bar;
+mod title_bar;
 
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use contributions::{
@@ -35,6 +38,7 @@ pub use contributions::{
 };
 pub use dock::{Dock, DockLimits};
 pub use pane::Pane;
+pub use title_bar::title_bar_options;
 
 use gpui::{
     Context, Div, Entity, FocusHandle, Hsla, MouseButton, MouseUpEvent, Pixels, SharedString,
@@ -43,6 +47,7 @@ use gpui::{
 use xm_actions::{ActionRegistry, DuplicateActionId};
 
 use dock_resize::DockPosition;
+use title_bar::TITLE_BAR_HEIGHT;
 
 actions!(
     workspace,
@@ -167,7 +172,8 @@ impl Render for Workspace {
             .min_w_0()
             .child(div().flex_1().min_h_0().child(self.pane.clone()));
         if self.bottom_dock.is_visible() {
-            let available = viewport.height - STATUS_BAR_HEIGHT - EDITOR_AREA_MIN_HEIGHT;
+            let available =
+                viewport.height - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT - EDITOR_AREA_MIN_HEIGHT;
             center = center
                 .child(self.resize_handle(DockPosition::Bottom, cx))
                 .child(
@@ -245,6 +251,7 @@ impl Render for Workspace {
                     cx.notify();
                 }),
             )
+            .child(self.render_title_bar(cx))
             .child(body)
             .child(status_bar)
             .children(self.render_palette_overlay(cx))

@@ -37,6 +37,7 @@ pub struct ThemeColors {
     /// Highlight for the thing being interacted with, such as a resize handle being dragged.
     pub accent: Hsla,
 
+    pub title_bar_background: Hsla,
     pub activity_bar_background: Hsla,
     pub side_dock_background: Hsla,
     pub editor_background: Hsla,

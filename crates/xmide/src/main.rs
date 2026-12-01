@@ -2,8 +2,8 @@
 //! default keymap, and opens the main window.
 
 use gpui::{
-    App, Application, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
-    actions, prelude::*, px, size,
+    App, Application, Bounds, Menu, MenuItem, WindowBounds, WindowOptions, actions, prelude::*, px,
+    size,
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_workspace::{
@@ -90,10 +90,7 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("xmide".into()),
-                ..Default::default()
-            }),
+            titlebar: Some(xm_workspace::title_bar_options("xmide")),
             window_min_size: Some(size(px(480.0), px(320.0))),
             ..Default::default()
         };
