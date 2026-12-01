@@ -40,6 +40,9 @@ pub struct ThemeColors {
     pub activity_bar_background: Hsla,
     pub side_dock_background: Hsla,
     pub editor_background: Hsla,
+    /// The strip holding the tabs, and the tabs that are not active.
+    pub tab_bar_background: Hsla,
+    pub tab_active_background: Hsla,
     pub bottom_dock_background: Hsla,
     pub status_bar_background: Hsla,
     pub status_bar_text: Hsla,

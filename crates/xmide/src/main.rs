@@ -17,6 +17,10 @@ fn default_keymap() -> Keymap {
         .bind("cmd-b", "workspace.toggle_side_dock")
         .bind("cmd-j", "workspace.toggle_bottom_dock")
         .bind("cmd-shift-p", "workspace.toggle_command_palette")
+        .bind("cmd-n", "workspace.new_tab")
+        .bind("cmd-w", "workspace.close_active_tab")
+        .bind("ctrl-tab", "workspace.activate_next_tab")
+        .bind("ctrl-shift-tab", "workspace.activate_previous_tab")
 }
 
 /// Registers every built-in action and installs the default keymap.

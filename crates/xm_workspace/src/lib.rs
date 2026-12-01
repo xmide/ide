@@ -21,9 +21,11 @@
 mod command_palette;
 mod dock;
 mod fuzzy;
+mod pane;
 
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use dock::{Dock, DockLimits};
+pub use pane::Pane;
 
 use gpui::{
     Context, Div, Entity, FocusHandle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -33,7 +35,15 @@ use xm_actions::{ActionRegistry, DuplicateActionId};
 
 actions!(
     workspace,
-    [ToggleSideDock, ToggleBottomDock, ToggleCommandPalette]
+    [
+        ToggleSideDock,
+        ToggleBottomDock,
+        ToggleCommandPalette,
+        NewTab,
+        CloseActiveTab,
+        ActivateNextTab,
+        ActivatePreviousTab
+    ]
 );
 
 /// Adds the workspace's actions to the registry, under their stable ids.
@@ -52,6 +62,14 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.toggle_command_palette",
         "Show Command Palette",
         ToggleCommandPalette,
+    )?;
+    registry.register("workspace.new_tab", "New Tab", NewTab)?;
+    registry.register("workspace.close_active_tab", "Close Tab", CloseActiveTab)?;
+    registry.register("workspace.activate_next_tab", "Next Tab", ActivateNextTab)?;
+    registry.register(
+        "workspace.activate_previous_tab",
+        "Previous Tab",
+        ActivatePreviousTab,
     )
 }
 
@@ -93,6 +111,8 @@ pub struct Workspace {
     /// The command palette while it is open, with the subscription to its events. Dropping
     /// the subscription stops listening, so both are kept and cleared together.
     command_palette: Option<(Entity<CommandPalette>, Subscription)>,
+    /// The tabs in the editor area.
+    pane: Entity<Pane>,
 }
 
 impl Workspace {
@@ -105,7 +125,21 @@ impl Workspace {
             bottom_dock: Dock::new(BOTTOM_DOCK_HEIGHT, BOTTOM_DOCK_LIMITS),
             resizing: None,
             command_palette: None,
+            pane: cx.new(|_| {
+                // Start with one tab so the window is not empty.
+                let mut pane = Pane::new();
+                pane.open_untitled_tab();
+                pane
+            }),
         }
+    }
+
+    /// Changes the pane and redraws it. The tab actions all go through here.
+    fn update_pane(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Pane)) {
+        self.pane.update(cx, |pane, cx| {
+            change(pane);
+            cx.notify();
+        });
     }
 
     pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,11 +237,12 @@ impl Render for Workspace {
         let colors = xm_theme::colors(cx);
 
         // Right-hand column: the editor area takes the space the bottom dock leaves.
-        let mut center = div().flex().flex_col().flex_1().min_w_0().child(
-            region("Editor area", colors.editor_background)
-                .flex_1()
-                .min_h_0(),
-        );
+        let mut center = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(div().flex_1().min_h_0().child(self.pane.clone()));
         if self.bottom_dock.is_visible() {
             let available = viewport.height - STATUS_BAR_HEIGHT - EDITOR_AREA_MIN_HEIGHT;
             center = center
@@ -255,6 +290,18 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_command_palette(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewTab, _window, cx| {
+                this.update_pane(cx, Pane::open_untitled_tab)
+            }))
+            .on_action(cx.listener(|this, _: &CloseActiveTab, _window, cx| {
+                this.update_pane(cx, Pane::close_active_tab)
+            }))
+            .on_action(cx.listener(|this, _: &ActivateNextTab, _window, cx| {
+                this.update_pane(cx, Pane::activate_next_tab)
+            }))
+            .on_action(cx.listener(|this, _: &ActivatePreviousTab, _window, cx| {
+                this.update_pane(cx, Pane::activate_previous_tab)
             }))
             .relative()
             .size_full()
@@ -332,7 +379,11 @@ mod tests {
             let keymap = Keymap::new()
                 .bind("cmd-b", "workspace.toggle_side_dock")
                 .bind("cmd-j", "workspace.toggle_bottom_dock")
-                .bind("cmd-shift-p", "workspace.toggle_command_palette");
+                .bind("cmd-shift-p", "workspace.toggle_command_palette")
+                .bind("cmd-n", "workspace.new_tab")
+                .bind("cmd-w", "workspace.close_active_tab")
+                .bind("ctrl-tab", "workspace.activate_next_tab")
+                .bind("ctrl-shift-tab", "workspace.activate_previous_tab");
             keymap.install(&registry, cx).unwrap();
             cx.set_global(registry);
             cx.set_global(keymap);
@@ -388,6 +439,31 @@ mod tests {
             assert!(workspace.command_palette.is_none());
             assert!(workspace.side_dock.is_visible() && workspace.bottom_dock.is_visible());
         });
+    }
+
+    #[gpui::test]
+    fn key_bindings_open_cycle_and_close_tabs(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_workspace(cx);
+        let pane = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+        // (number of tabs, index of the active one)
+        let tabs = |cx: &mut gpui::VisualTestContext| {
+            pane.read_with(cx, |pane, _| (pane.tab_count(), pane.active_index()))
+        };
+        assert_eq!(tabs(cx), (1, Some(0)));
+
+        cx.simulate_keystrokes("cmd-n cmd-n");
+        assert_eq!(tabs(cx), (3, Some(2)));
+
+        cx.simulate_keystrokes("ctrl-tab");
+        assert_eq!(tabs(cx), (3, Some(0)));
+        cx.simulate_keystrokes("ctrl-shift-tab");
+        assert_eq!(tabs(cx), (3, Some(2)));
+
+        cx.simulate_keystrokes("cmd-w cmd-w cmd-w");
+        assert_eq!(tabs(cx), (0, None));
+        // Closing with nothing open is harmless.
+        cx.simulate_keystrokes("cmd-w");
+        assert_eq!(tabs(cx), (0, None));
     }
 
     /// Goes through the real path: keystroke -> keymap -> action -> handler on the workspace.
