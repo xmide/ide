@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+gpui.workspace = true
 
 [lints]
 workspace = true

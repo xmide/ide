@@ -7,6 +7,8 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+# Pinned exactly: GPUI is pre-1.0 and its API changes between patch releases.
+gpui = "=0.2.2"
 
 [workspace.lints.rust]
 unsafe_code = "warn"
