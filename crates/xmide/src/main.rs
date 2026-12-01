@@ -1,21 +1,54 @@
-//! xmide binary: wiring only. It starts the GPUI application and opens the main window.
+//! xmide binary: wiring only. It starts the GPUI application, registers actions and the
+//! default keymap, and opens the main window.
 
 use gpui::{
-    App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, prelude::*, px, size,
+    App, Application, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
+    actions, prelude::*, px, size,
 };
-use xm_workspace::Workspace;
+use xm_actions::{ActionRegistry, Keymap};
+use xm_workspace::{ToggleBottomDock, ToggleSideDock, Workspace};
 
 actions!(xmide, [Quit]);
 
+/// Keys that work out of the box. User keymaps will be layered on top later.
+fn default_keymap() -> Keymap {
+    Keymap::new()
+        .bind("cmd-q", "app.quit")
+        .bind("cmd-b", "workspace.toggle_side_dock")
+        .bind("cmd-j", "workspace.toggle_bottom_dock")
+}
+
+/// Registers every built-in action and installs the default keymap.
+fn init_actions(cx: &mut App) {
+    let mut registry = ActionRegistry::new();
+    registry
+        .register("app.quit", "Quit xmide", Quit)
+        .and_then(|()| xm_workspace::register_actions(&mut registry))
+        .expect("built-in action ids are unique");
+    default_keymap()
+        .install(&registry, cx)
+        .expect("the default keymap is valid");
+    cx.set_global(registry);
+
+    cx.on_action(|_: &Quit, cx| cx.quit());
+}
+
 fn main() {
     Application::new().run(|cx: &mut App| {
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        cx.set_menus(vec![Menu {
-            name: "xmide".into(),
-            items: vec![MenuItem::action("Quit xmide", Quit)],
-        }]);
+        init_actions(cx);
+        cx.set_menus(vec![
+            Menu {
+                name: "xmide".into(),
+                items: vec![MenuItem::action("Quit xmide", Quit)],
+            },
+            Menu {
+                name: "View".into(),
+                items: vec![
+                    MenuItem::action("Toggle Side Bar", ToggleSideDock),
+                    MenuItem::action("Toggle Panel", ToggleBottomDock),
+                ],
+            },
+        ]);
 
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
         let options = WindowOptions {
@@ -27,8 +60,10 @@ fn main() {
             window_min_size: Some(size(px(480.0), px(320.0))),
             ..Default::default()
         };
-        cx.open_window(options, |_window, cx| cx.new(Workspace::new))
-            .expect("failed to open the main window");
+        cx.open_window(options, |window, cx| {
+            cx.new(|cx| Workspace::new(window, cx))
+        })
+        .expect("failed to open the main window");
         cx.activate(true);
     });
 }

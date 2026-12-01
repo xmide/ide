@@ -13,16 +13,34 @@
 //! ```
 //!
 //! Every region is still a coloured placeholder with a label. The two docks can be resized by
-//! dragging the thin handle on their inner edge, and hidden or shown again.
+//! dragging the thin handle on their inner edge, and hidden or shown again with the
+//! [`ToggleSideDock`] and [`ToggleBottomDock`] actions.
 
 mod dock;
 
 pub use dock::{Dock, DockLimits};
 
 use gpui::{
-    Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Window, div,
-    prelude::*, px, rgb,
+    Context, Div, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Window, actions, div, prelude::*, px, rgb,
 };
+use xm_actions::{ActionRegistry, DuplicateActionId};
+
+actions!(workspace, [ToggleSideDock, ToggleBottomDock]);
+
+/// Adds the workspace's actions to the registry, under their stable ids.
+pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateActionId> {
+    registry.register(
+        "workspace.toggle_side_dock",
+        "Toggle Side Bar",
+        ToggleSideDock,
+    )?;
+    registry.register(
+        "workspace.toggle_bottom_dock",
+        "Toggle Panel",
+        ToggleBottomDock,
+    )
+}
 
 const ACTIVITY_BAR_WIDTH: Pixels = px(48.0);
 const STATUS_BAR_HEIGHT: Pixels = px(24.0);
@@ -65,11 +83,17 @@ pub struct Workspace {
     bottom_dock: Dock,
     /// The dock being resized, from mouse down on its handle until the button is released.
     resizing: Option<DockPosition>,
+    /// Keyboard focus of the window while nothing more specific has it. Key bindings only
+    /// reach the action handlers of the focused element and its ancestors.
+    focus_handle: FocusHandle,
 }
 
 impl Workspace {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window);
         Self {
+            focus_handle,
             side_dock: Dock::new(SIDE_DOCK_WIDTH, SIDE_DOCK_LIMITS),
             bottom_dock: Dock::new(BOTTOM_DOCK_HEIGHT, BOTTOM_DOCK_LIMITS),
             resizing: None,
@@ -156,16 +180,10 @@ impl Render for Workspace {
         }
 
         // Everything above the status bar, left to right.
-        // Temporary: clicking the activity bar toggles the side dock, until actions exist.
         let mut body = div().flex().flex_row().flex_1().min_h_0().child(
             region("", ACTIVITY_BAR_BG)
                 .w(ACTIVITY_BAR_WIDTH)
-                .flex_none()
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, _window, cx| this.toggle_side_dock(cx)),
-                ),
+                .flex_none(),
         );
         if self.side_dock.is_visible() {
             let available = viewport.width - ACTIVITY_BAR_WIDTH - EDITOR_AREA_MIN_WIDTH;
@@ -179,19 +197,21 @@ impl Render for Workspace {
         }
         let body = body.child(center);
 
-        // Temporary: clicking the status bar toggles the bottom dock, until actions exist.
         let status_bar = region("Status bar", STATUS_BAR_BG)
             .h(STATUS_BAR_HEIGHT)
-            .flex_none()
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| this.toggle_bottom_dock(cx)),
-            );
+            .flex_none();
 
         // Mouse moves and releases are handled on the root, so a drag keeps working when the
-        // pointer leaves the thin handle.
+        // pointer leaves the thin handle. Actions are handled here too: the root holds the
+        // focus, so key bindings find these handlers.
         div()
+            .track_focus(&self.focus_handle)
+            .on_action(
+                cx.listener(|this, _: &ToggleSideDock, _window, cx| this.toggle_side_dock(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleBottomDock, _window, cx| this.toggle_bottom_dock(cx)),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -220,4 +240,47 @@ fn region(label: &'static str, background: u32) -> Div {
         .overflow_hidden()
         .bg(rgb(background))
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use xm_actions::Keymap;
+
+    /// Goes through the real path: keystroke -> keymap -> action -> handler on the workspace.
+    #[gpui::test]
+    fn key_bindings_toggle_the_docks(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut registry = ActionRegistry::new();
+            register_actions(&mut registry).unwrap();
+            Keymap::new()
+                .bind("cmd-b", "workspace.toggle_side_dock")
+                .bind("cmd-j", "workspace.toggle_bottom_dock")
+                .install(&registry, cx)
+                .unwrap();
+        });
+        let (workspace, cx) = cx.add_window_view(Workspace::new);
+        let visible = |workspace: &Workspace| {
+            (
+                workspace.side_dock.is_visible(),
+                workspace.bottom_dock.is_visible(),
+            )
+        };
+
+        cx.simulate_keystrokes("cmd-b");
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(visible(workspace), (false, true))
+        });
+
+        cx.simulate_keystrokes("cmd-j");
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(visible(workspace), (false, false))
+        });
+
+        cx.simulate_keystrokes("cmd-b cmd-j");
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(visible(workspace), (true, true))
+        });
+    }
 }
