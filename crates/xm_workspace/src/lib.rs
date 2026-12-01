@@ -12,7 +12,8 @@
 //! +--------------------------------------------+
 //! ```
 //!
-//! Every region is still a coloured placeholder with a label. The two docks can be resized by
+//! Every region is still a placeholder with a label, coloured by the active theme
+//! (`xm_theme`). The two docks can be resized by
 //! dragging the thin handle on their inner edge, and hidden or shown again with the
 //! [`ToggleSideDock`] and [`ToggleBottomDock`] actions. [`ToggleCommandPalette`] shows the
 //! command palette on top of everything.
@@ -25,8 +26,8 @@ pub use command_palette::{CommandPalette, PaletteEvent};
 pub use dock::{Dock, DockLimits};
 
 use gpui::{
-    Context, Div, Entity, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Subscription, Window, actions, div, prelude::*, px, rgb,
+    Context, Div, Entity, FocusHandle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Subscription, Window, actions, div, prelude::*, px,
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
 
@@ -72,15 +73,6 @@ const BOTTOM_DOCK_LIMITS: DockLimits = DockLimits {
     min: px(80.0),
     max: px(500.0),
 };
-
-const ACTIVITY_BAR_BG: u32 = 0x333333;
-const SIDE_DOCK_BG: u32 = 0x252526;
-const EDITOR_AREA_BG: u32 = 0x1e1e1e;
-const BOTTOM_DOCK_BG: u32 = 0x181818;
-const STATUS_BAR_BG: u32 = 0x007acc;
-const RESIZE_HANDLE_BG: u32 = 0x2b2b2b;
-const RESIZE_HANDLE_ACTIVE_BG: u32 = 0x007acc;
-const TEXT_COLOR: u32 = 0xcccccc;
 
 /// Which dock a resize handle belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,15 +177,12 @@ impl Workspace {
     }
 
     fn resize_handle(&self, position: DockPosition, cx: &mut Context<Self>) -> Div {
+        let colors = xm_theme::colors(cx);
         let active = self.resizing == Some(position);
         let handle = div()
             .flex_none()
-            .bg(rgb(if active {
-                RESIZE_HANDLE_ACTIVE_BG
-            } else {
-                RESIZE_HANDLE_BG
-            }))
-            .hover(|style| style.bg(rgb(RESIZE_HANDLE_ACTIVE_BG)))
+            .bg(if active { colors.accent } else { colors.border })
+            .hover(|style| style.bg(colors.accent))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
@@ -211,20 +200,20 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
+        let colors = xm_theme::colors(cx);
 
         // Right-hand column: the editor area takes the space the bottom dock leaves.
-        let mut center = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .child(region("Editor area", EDITOR_AREA_BG).flex_1().min_h_0());
+        let mut center = div().flex().flex_col().flex_1().min_w_0().child(
+            region("Editor area", colors.editor_background)
+                .flex_1()
+                .min_h_0(),
+        );
         if self.bottom_dock.is_visible() {
             let available = viewport.height - STATUS_BAR_HEIGHT - EDITOR_AREA_MIN_HEIGHT;
             center = center
                 .child(self.resize_handle(DockPosition::Bottom, cx))
                 .child(
-                    region("Bottom dock", BOTTOM_DOCK_BG)
+                    region("Bottom dock", colors.bottom_dock_background)
                         .h(self.bottom_dock.size_within(available))
                         .flex_none(),
                 );
@@ -232,7 +221,7 @@ impl Render for Workspace {
 
         // Everything above the status bar, left to right.
         let mut body = div().flex().flex_row().flex_1().min_h_0().child(
-            region("", ACTIVITY_BAR_BG)
+            region("", colors.activity_bar_background)
                 .w(ACTIVITY_BAR_WIDTH)
                 .flex_none(),
         );
@@ -240,7 +229,7 @@ impl Render for Workspace {
             let available = viewport.width - ACTIVITY_BAR_WIDTH - EDITOR_AREA_MIN_WIDTH;
             body = body
                 .child(
-                    region("Side dock", SIDE_DOCK_BG)
+                    region("Side dock", colors.side_dock_background)
                         .w(self.side_dock.size_within(available))
                         .flex_none(),
                 )
@@ -248,7 +237,8 @@ impl Render for Workspace {
         }
         let body = body.child(center);
 
-        let status_bar = region("Status bar", STATUS_BAR_BG)
+        let status_bar = region("Status bar", colors.status_bar_background)
+            .text_color(colors.status_bar_text)
             .h(STATUS_BAR_HEIGHT)
             .flex_none();
 
@@ -270,7 +260,7 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .text_color(rgb(TEXT_COLOR))
+            .text_color(colors.text)
             .text_sm()
             .on_mouse_move(cx.listener(Self::drag_resize))
             .on_mouse_up(
@@ -314,13 +304,13 @@ impl Render for Workspace {
 
 /// A placeholder region: a filled box with its name centred. Content that does not fit is
 /// clipped so a region never pushes its neighbours when the window gets small.
-fn region(label: &'static str, background: u32) -> Div {
+fn region(label: &'static str, background: Hsla) -> Div {
     div()
         .flex()
         .items_center()
         .justify_center()
         .overflow_hidden()
-        .bg(rgb(background))
+        .bg(background)
         .child(label)
 }
 
@@ -335,8 +325,10 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
         cx.update(|cx| {
+            xm_theme::init(cx);
             let mut registry = ActionRegistry::new();
             register_actions(&mut registry).unwrap();
+            xm_theme::register_actions(&mut registry).unwrap();
             let keymap = Keymap::new()
                 .bind("cmd-b", "workspace.toggle_side_dock")
                 .bind("cmd-j", "workspace.toggle_bottom_dock")
@@ -370,6 +362,20 @@ mod tests {
         workspace.read_with(cx, |workspace, _| {
             assert!(workspace.bottom_dock.is_visible())
         });
+    }
+
+    /// An action handled by the application, not by the workspace, still runs from the palette.
+    #[gpui::test]
+    fn command_palette_switches_the_theme(cx: &mut TestAppContext) {
+        let (_workspace, cx) = open_workspace(cx);
+        let appearance =
+            |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| xm_theme::theme(cx).appearance);
+        assert_eq!(appearance(cx), xm_theme::Appearance::Dark);
+
+        cx.simulate_keystrokes("cmd-shift-p");
+        cx.simulate_input("theme");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(appearance(cx), xm_theme::Appearance::Light);
     }
 
     #[gpui::test]

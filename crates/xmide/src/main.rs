@@ -25,6 +25,7 @@ fn init_actions(cx: &mut App) {
     registry
         .register("app.quit", "Quit xmide", Quit)
         .and_then(|()| xm_workspace::register_actions(&mut registry))
+        .and_then(|()| xm_theme::register_actions(&mut registry))
         .expect("built-in action ids are unique");
     let keymap = default_keymap();
     keymap
@@ -38,6 +39,7 @@ fn init_actions(cx: &mut App) {
 
 fn main() {
     Application::new().run(|cx: &mut App| {
+        xm_theme::init(cx);
         init_actions(cx);
         cx.set_menus(vec![
             Menu {
@@ -51,6 +53,8 @@ fn main() {
                     MenuItem::separator(),
                     MenuItem::action("Toggle Side Bar", ToggleSideDock),
                     MenuItem::action("Toggle Panel", ToggleBottomDock),
+                    MenuItem::separator(),
+                    MenuItem::action("Toggle Light/Dark Theme", xm_theme::ToggleTheme),
                 ],
             },
         ]);

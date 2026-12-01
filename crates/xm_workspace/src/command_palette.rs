@@ -9,7 +9,7 @@
 
 use gpui::{
     Context, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, SharedString,
-    Window, div, prelude::*, px, rgb,
+    Window, div, prelude::*, px,
 };
 use xm_actions::{ActionRegistry, Keymap, display_keystrokes};
 
@@ -17,12 +17,6 @@ use crate::fuzzy::fuzzy_filter;
 
 /// Rows shown at once; the list scrolls with the selection beyond that.
 const MAX_VISIBLE_ROWS: usize = 12;
-
-const PALETTE_BG: u32 = 0x252526;
-const PALETTE_BORDER: u32 = 0x454545;
-const INPUT_BG: u32 = 0x3c3c3c;
-const SELECTED_ROW_BG: u32 = 0x04395e;
-const DIM_TEXT_COLOR: u32 = 0x8a8a8a;
 
 pub enum PaletteEvent {
     /// The user gave up (Escape).
@@ -129,15 +123,16 @@ impl CommandPalette {
 
 impl Render for CommandPalette {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = xm_theme::colors(cx);
         let input = div()
             .m_2()
             .px_2()
             .py_1()
             .rounded_sm()
-            .bg(rgb(INPUT_BG))
+            .bg(colors.input_background)
             .child(if self.query.is_empty() {
                 div()
-                    .text_color(rgb(DIM_TEXT_COLOR))
+                    .text_color(colors.text_muted)
                     .child("Type the name of a command")
             } else {
                 div().child(self.query.clone())
@@ -159,7 +154,9 @@ impl Render for CommandPalette {
                     .px_3()
                     .py_1()
                     .cursor_pointer()
-                    .when(row == self.selected, |this| this.bg(rgb(SELECTED_ROW_BG)))
+                    .when(row == self.selected, |this| {
+                        this.bg(colors.list_selection_background)
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
@@ -171,7 +168,7 @@ impl Render for CommandPalette {
                         command
                             .keystrokes
                             .clone()
-                            .map(|keys| div().text_color(rgb(DIM_TEXT_COLOR)).child(keys)),
+                            .map(|keys| div().text_color(colors.text_muted).child(keys)),
                     )
             })
             .collect::<Vec<_>>();
@@ -183,9 +180,9 @@ impl Render for CommandPalette {
             .flex()
             .flex_col()
             .pb_1()
-            .bg(rgb(PALETTE_BG))
+            .bg(colors.elevated_background)
             .border_1()
-            .border_color(rgb(PALETTE_BORDER))
+            .border_color(colors.elevated_border)
             .rounded_md()
             .shadow_lg()
             .child(input)
@@ -194,7 +191,7 @@ impl Render for CommandPalette {
                     div()
                         .px_3()
                         .py_1()
-                        .text_color(rgb(DIM_TEXT_COLOR))
+                        .text_color(colors.text_muted)
                         .child("No matching commands"),
                 )
             })

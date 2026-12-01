@@ -6874,11 +6874,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_theme"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "xm_actions",
+]
+
+[[package]]
 name = "xm_workspace"
 version = "0.1.0"
 dependencies = [
  "gpui",
  "xm_actions",
+ "xm_theme",
 ]
 
 [[package]]
@@ -6887,6 +6896,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "xm_actions",
+ "xm_theme",
  "xm_workspace",
 ]
 
