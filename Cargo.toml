@@ -9,6 +9,7 @@ edition = "2024"
 [workspace.dependencies]
 # Pinned exactly: GPUI is pre-1.0 and its API changes between patch releases.
 gpui = "=0.2.2"
+xm_workspace = { path = "crates/xm_workspace" }
 
 [workspace.lints.rust]
 unsafe_code = "warn"

@@ -1,27 +1,12 @@
 //! xmide binary: wiring only. It starts the GPUI application and opens the main window.
 
 use gpui::{
-    App, Application, Bounds, Context, KeyBinding, Menu, MenuItem, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+    App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
+    WindowOptions, actions, prelude::*, px, size,
 };
+use xm_workspace::Workspace;
 
 actions!(xmide, [Quit]);
-
-/// Placeholder root view; the real shell layout arrives with `xm_workspace`.
-struct RootView;
-
-impl Render for RootView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(0x1e1e1e))
-            .text_color(rgb(0xcccccc))
-            .child("xmide")
-    }
-}
 
 fn main() {
     Application::new().run(|cx: &mut App| {
@@ -42,7 +27,7 @@ fn main() {
             window_min_size: Some(size(px(480.0), px(320.0))),
             ..Default::default()
         };
-        cx.open_window(options, |_window, cx| cx.new(|_cx| RootView))
+        cx.open_window(options, |_window, cx| cx.new(Workspace::new))
             .expect("failed to open the main window");
         cx.activate(true);
     });

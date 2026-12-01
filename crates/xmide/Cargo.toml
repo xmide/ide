@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 gpui.workspace = true
+xm_workspace.workspace = true
 
 [lints]
 workspace = true
