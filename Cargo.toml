@@ -13,6 +13,7 @@ gpui = "=0.2.2"
 ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lines"] }
 xm_actions = { path = "crates/xm_actions" }
 xm_editor = { path = "crates/xm_editor" }
+xm_project = { path = "crates/xm_project" }
 xm_text = { path = "crates/xm_text" }
 xm_theme = { path = "crates/xm_theme" }
 xm_workspace = { path = "crates/xm_workspace" }

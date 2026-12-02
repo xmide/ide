@@ -6900,6 +6900,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_project"
+version = "0.1.0"
+
+[[package]]
 name = "xm_text"
 version = "0.1.0"
 dependencies = [
