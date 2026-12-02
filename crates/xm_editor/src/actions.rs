@@ -35,6 +35,11 @@ actions!(
         SelectToBufferStart,
         SelectToBufferEnd,
         SelectAll,
+        Undo,
+        Redo,
+        Cut,
+        Copy,
+        Paste,
         Newline,
         DeleteBackward,
         DeleteForward,
@@ -105,6 +110,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         SelectToBufferEnd,
     )?;
     registry.register("editor.select_all", "Select All", SelectAll)?;
+    registry.register("editor.undo", "Undo", Undo)?;
+    registry.register("editor.redo", "Redo", Redo)?;
+    registry.register("editor.cut", "Cut", Cut)?;
+    registry.register("editor.copy", "Copy", Copy)?;
+    registry.register("editor.paste", "Paste", Paste)?;
     registry.register("editor.newline", "Insert Line Break", Newline)?;
     registry.register("editor.delete_backward", "Delete Left", DeleteBackward)?;
     registry.register("editor.delete_forward", "Delete Right", DeleteForward)?;
@@ -140,6 +150,11 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("cmd-shift-up", "editor.select_to_buffer_start"),
         ("cmd-shift-down", "editor.select_to_buffer_end"),
         ("cmd-a", "editor.select_all"),
+        ("cmd-z", "editor.undo"),
+        ("cmd-shift-z", "editor.redo"),
+        ("cmd-x", "editor.cut"),
+        ("cmd-c", "editor.copy"),
+        ("cmd-v", "editor.paste"),
         ("enter", "editor.newline"),
         ("backspace", "editor.delete_backward"),
         ("delete", "editor.delete_forward"),
@@ -189,6 +204,11 @@ pub(crate) fn handle_actions(element: Div, cx: &mut Context<Editor>) -> Div {
     let element = on::<DeleteForward>(element, Editor::delete, Movement::Right, cx);
     element
         .on_action(cx.listener(|editor, _: &SelectAll, _window, cx| editor.select_all(cx)))
+        .on_action(cx.listener(|editor, _: &Undo, _window, cx| editor.undo(cx)))
+        .on_action(cx.listener(|editor, _: &Redo, _window, cx| editor.redo(cx)))
+        .on_action(cx.listener(|editor, _: &Cut, _window, cx| editor.cut(cx)))
+        .on_action(cx.listener(|editor, _: &Copy, _window, cx| editor.copy(cx)))
+        .on_action(cx.listener(|editor, _: &Paste, _window, cx| editor.paste(cx)))
         .on_action(cx.listener(|editor, _: &Newline, _window, cx| editor.insert("\n", cx)))
         .on_action(cx.listener(|editor, _: &InsertTab, _window, cx| editor.insert("\t", cx)))
 }

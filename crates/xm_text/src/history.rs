@@ -28,7 +28,15 @@ struct Edit {
 impl Edit {
     /// Whether this edit carries on what `previous` was doing, so both are one undo step.
     fn continues(&self, previous: &Edit) -> bool {
-        if self.removed.is_empty() {
+        if !self.inserted.is_empty()
+            && !self.removed.is_empty()
+            && self.offset == previous.offset
+            && self.removed == previous.inserted
+        {
+            // Retyping exactly what was just typed. This is what composing does: a dead key
+            // puts `´` in the text and the next key turns it into `é`.
+            true
+        } else if self.removed.is_empty() {
             // Typing: right after text the previous edit put there (which may itself have
             // replaced a selection).
             !previous.inserted.is_empty()
@@ -318,6 +326,16 @@ mod tests {
         assert_eq!(text.buffer.text(), "bye world");
         assert_eq!(text.undo(), "hello world");
         assert_eq!(text.redo(), "bye world");
+    }
+
+    #[test]
+    fn composing_a_character_is_one_step_with_the_typing_around_it() {
+        let mut text = Text::new("");
+        // `caf`, then the dead key `´` which the next key replaces with `é`, then `s`.
+        text.type_text("caf´").replace(3..5, "é").type_text("s");
+        assert_eq!(text.buffer.text(), "cafés");
+        assert_eq!(text.undo(), "");
+        assert_eq!(text.redo(), "cafés");
     }
 
     #[test]

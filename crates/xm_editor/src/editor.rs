@@ -1,11 +1,11 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Context, DispatchPhase, ElementInputHandler, EventEmitter, FocusHandle, Focusable,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent, Size,
-    Subscription, Task, Window, canvas, div, font, point, prelude::*, px, size,
+    App, ClipboardItem, Context, DispatchPhase, ElementInputHandler, EventEmitter, FocusHandle,
+    Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent,
+    Size, Subscription, Task, Window, canvas, div, font, point, prelude::*, px, size,
 };
-use xm_text::{Buffer, Movement, Point, Selection};
+use xm_text::{Buffer, History, Movement, Point, Selection};
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
 use crate::display::{column_at, display_column, display_lines, selected_cells};
@@ -32,6 +32,8 @@ pub struct Editor {
     /// The text as it was opened or last saved. The buffer is modified while it differs
     /// from this.
     saved: Buffer,
+    /// The edits made, for undo and redo. Every change to `buffer` goes through it.
+    history: History,
     /// What is selected. The cursor is drawn at its head; when nothing is selected it is
     /// empty and just a cursor.
     pub(crate) selection: Selection,
@@ -84,6 +86,7 @@ impl Editor {
         });
         Self {
             saved: buffer.clone(),
+            history: History::new(),
             buffer,
             selection: Selection::default(),
             marked: None,
@@ -142,6 +145,13 @@ impl Editor {
     /// Changes the selection the way the user does: the cursor is shown and kept on screen.
     fn set_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.selection = selection;
+        // What is typed after moving is another undo step.
+        self.history.close_group();
+        self.show_cursor(cx);
+    }
+
+    /// After the cursor went somewhere: scroll to it and show it solid.
+    fn show_cursor(&mut self, cx: &mut Context<Self>) {
         // Moving away ends a composition; what was composed so far stays as typed.
         self.marked = None;
         self.reveal_cursor = true;
@@ -212,6 +222,7 @@ impl Editor {
     /// Selects the whole text, with the cursor at the end. The view does not scroll there.
     pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.selection = Selection::new(0, self.buffer.len());
+        self.history.close_group();
         self.marked = None;
         self.restart_blink(cx);
     }
@@ -222,13 +233,75 @@ impl Editor {
         let start = self.buffer.clip_offset(range.start);
         let end = self.buffer.clip_offset(range.end).max(start);
         self.change_text(cx, |editor| {
-            if editor.buffer.edit(start..end, text).is_ok() {
+            let edited =
+                editor
+                    .history
+                    .edit(&mut editor.buffer, start..end, text, editor.selection);
+            if edited.is_ok() {
                 editor.selection = Selection::cursor(start + text.len());
             }
         });
-        self.marked = None;
-        self.reveal_cursor = true;
-        self.restart_blink(cx);
+        self.show_cursor(cx);
+    }
+
+    /// Takes back the last undo step and puts the selection back as it was before it.
+    pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
+        self.travel(History::undo, cx);
+    }
+
+    /// Makes again the step that was last undone.
+    pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
+        self.travel(History::redo, cx);
+    }
+
+    /// One step back or forward in the history.
+    fn travel(
+        &mut self,
+        step: fn(&mut History, &mut Buffer) -> Option<Selection>,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_text(cx, |editor| {
+            if let Some(selection) = step(&mut editor.history, &mut editor.buffer) {
+                editor.selection = selection;
+            }
+        });
+        self.show_cursor(cx);
+    }
+
+    /// What copy and cut take: the selection or, with nothing selected, the whole line the
+    /// cursor is on with its line ending.
+    fn clipboard_range(&self) -> Range<usize> {
+        if self.selection.is_empty() {
+            Selection::line_at(self.selection.head(), &self.buffer).range()
+        } else {
+            self.selection.range()
+        }
+    }
+
+    /// Puts the selection, or the cursor's line, on the system clipboard.
+    pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
+        let text = self.buffer.text_in_range(self.clipboard_range());
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// Copies, then deletes what was copied. Always an undo step of its own.
+    pub(crate) fn cut(&mut self, cx: &mut Context<Self>) {
+        self.copy(cx);
+        self.history.close_group();
+        self.replace(self.clipboard_range(), "", cx);
+        self.history.close_group();
+    }
+
+    /// Types the text on the system clipboard, as an undo step of its own.
+    pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        self.history.close_group();
+        self.insert(&text, cx);
+        self.history.close_group();
     }
 
     /// Types `text` at the cursor, in place of what is selected.
@@ -259,6 +332,9 @@ impl Editor {
             loop {
                 cx.background_executor().timer(CURSOR_BLINK_INTERVAL).await;
                 let toggled = editor.update(cx, |editor, cx| {
+                    // A blink means nothing was typed for a whole interval: that pause
+                    // ends the undo step.
+                    editor.history.close_group();
                     editor.cursor_hidden = !editor.cursor_hidden;
                     cx.notify();
                 });
@@ -274,6 +350,7 @@ impl Editor {
     fn stop_blink(&mut self, cx: &mut Context<Self>) {
         self.blink_task = None;
         self.cursor_hidden = false;
+        self.history.close_group();
         cx.notify();
     }
 
@@ -922,6 +999,126 @@ pub(crate) mod tests {
 
         cx.simulate_input("x");
         assert_eq!(editor.read_with(cx, |editor, _| editor.buffer.text()), "x");
+    }
+
+    /// (text, anchor, head)
+    fn text_and_selection(
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> (String, usize, usize) {
+        let (anchor, head) = selected(editor, cx);
+        (
+            editor.read_with(cx, |editor, _| editor.buffer.text()),
+            anchor,
+            head,
+        )
+    }
+
+    fn pause(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(CURSOR_BLINK_INTERVAL);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn undo_and_redo_go_through_typing_step_by_step(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("", cx);
+        click_in_the_editor(cx);
+        let after = |keys: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(keys);
+            text_and_selection(&editor, cx)
+        };
+        // Nothing to undo yet.
+        assert_eq!(after("cmd-z", cx), ("".into(), 0, 0));
+
+        // Three steps: typing, typing after a pause, typing after moving the cursor.
+        cx.simulate_input("one");
+        pause(cx);
+        cx.simulate_input("two");
+        cx.simulate_keystrokes("left right");
+        cx.simulate_input("3");
+        assert_eq!(after("cmd-z", cx), ("onetwo".into(), 6, 6));
+        assert_eq!(after("cmd-z", cx), ("one".into(), 3, 3));
+        assert_eq!(after("cmd-shift-z", cx), ("onetwo".into(), 6, 6));
+        assert_eq!(after("cmd-z cmd-z", cx), ("".into(), 0, 0));
+        // Back to the text it was opened with: not modified any more.
+        assert!(!editor.read_with(cx, |editor, _| editor.is_modified()));
+        assert_eq!(
+            after("cmd-shift-z cmd-shift-z cmd-shift-z", cx),
+            ("onetwo3".into(), 7, 7)
+        );
+        assert_eq!(after("cmd-shift-z", cx), ("onetwo3".into(), 7, 7));
+
+        // Typing over a selection: undo brings back the text and the selection.
+        cx.simulate_keystrokes("shift-left shift-left");
+        cx.simulate_input("x");
+        assert_eq!(after("cmd-z", cx), ("onetwo3".into(), 7, 5));
+    }
+
+    #[gpui::test]
+    fn a_composed_character_is_undone_with_the_typing_around_it(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("", cx);
+        click_in_the_editor(cx);
+        cx.simulate_input("caf");
+        editor.update_in(cx, |editor, window, cx| {
+            use gpui::EntityInputHandler;
+            editor.replace_and_mark_text_in_range(None, "´", Some(1..1), window, cx);
+            editor.replace_text_in_range(None, "é", window, cx);
+        });
+        cx.simulate_input("s");
+        assert_eq!(text_and_selection(&editor, cx), ("cafés".into(), 6, 6));
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text_and_selection(&editor, cx), ("".into(), 0, 0));
+    }
+
+    #[gpui::test]
+    fn copy_cut_and_paste_use_the_system_clipboard(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("one two\nthree\n", cx);
+        click_in_the_editor(cx);
+        let clipboard =
+            |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
+        let after = |keys: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(keys);
+            text_and_selection(&editor, cx)
+        };
+
+        // Copy leaves the text and the selection alone.
+        assert_eq!(
+            after("alt-shift-right cmd-c", cx),
+            ("one two\nthree\n".into(), 0, 3)
+        );
+        assert_eq!(clipboard(cx), Some("one".into()));
+        // Paste replaces the selection, here the word after it.
+        assert_eq!(
+            after("right alt-shift-right cmd-v", cx),
+            ("oneone\nthree\n".into(), 6, 6)
+        );
+        assert_eq!(after("cmd-v", cx), ("oneoneone\nthree\n".into(), 9, 9));
+        // Each paste is undone by itself.
+        assert_eq!(after("cmd-z", cx), ("oneone\nthree\n".into(), 6, 6));
+
+        assert_eq!(
+            after("shift-left shift-left shift-left cmd-x", cx),
+            ("one\nthree\n".into(), 3, 3)
+        );
+        assert_eq!(clipboard(cx), Some("one".into()));
+        assert_eq!(after("cmd-z", cx), ("oneone\nthree\n".into(), 6, 3));
+
+        // With nothing selected, copy and cut take the whole line and its ending.
+        assert_eq!(after("down cmd-c", cx), ("oneone\nthree\n".into(), 10, 10));
+        assert_eq!(clipboard(cx), Some("three\n".into()));
+        assert_eq!(after("up cmd-x", cx), ("three\n".into(), 0, 0));
+        assert_eq!(clipboard(cx), Some("oneone\n".into()));
+        assert_eq!(
+            after("cmd-v cmd-v", cx),
+            ("oneone\noneone\nthree\n".into(), 14, 14)
+        );
+
+        // An empty line at the end has nothing to copy: the clipboard keeps what it had.
+        assert_eq!(
+            after("cmd-down cmd-c", cx),
+            ("oneone\noneone\nthree\n".into(), 20, 20)
+        );
+        assert_eq!(clipboard(cx), Some("oneone\n".into()));
     }
 
     #[gpui::test]

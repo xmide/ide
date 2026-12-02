@@ -2,8 +2,8 @@
 //! default keymap, and opens the main window.
 
 use gpui::{
-    App, Application, Bounds, Menu, MenuItem, WindowBounds, WindowOptions, actions, prelude::*, px,
-    size,
+    App, Application, Bounds, Menu, MenuItem, OsAction, WindowBounds, WindowOptions, actions,
+    prelude::*, px, size,
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_workspace::{
@@ -75,6 +75,21 @@ fn main() {
             Menu {
                 name: "xmide".into(),
                 items: vec![MenuItem::action("Quit xmide", Quit)],
+            },
+            // The `OsAction` tells macOS which standard command an item is, so the same items
+            // also work in the system's own text fields (an open or save dialog).
+            Menu {
+                name: "Edit".into(),
+                items: vec![
+                    MenuItem::os_action("Undo", xm_editor::Undo, OsAction::Undo),
+                    MenuItem::os_action("Redo", xm_editor::Redo, OsAction::Redo),
+                    MenuItem::separator(),
+                    MenuItem::os_action("Cut", xm_editor::Cut, OsAction::Cut),
+                    MenuItem::os_action("Copy", xm_editor::Copy, OsAction::Copy),
+                    MenuItem::os_action("Paste", xm_editor::Paste, OsAction::Paste),
+                    MenuItem::separator(),
+                    MenuItem::os_action("Select All", xm_editor::SelectAll, OsAction::SelectAll),
+                ],
             },
             Menu {
                 name: "View".into(),
