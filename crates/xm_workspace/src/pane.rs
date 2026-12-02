@@ -4,13 +4,15 @@
 //! plugin screen, anything that can render itself. Whoever opens a tab provides it. Several
 //! panes side by side come later.
 //!
-//! The pane does not hold the keyboard focus. The workspace handles the tab actions and
-//! calls the methods below; mouse clicks are handled here. The pane cannot create content,
-//! so its `+` button only asks for a new tab with [`PaneEvent::NewTabRequested`].
+//! The pane does not hold the keyboard focus itself: the view of the active tab does, and
+//! the pane remembers each view's focus handle so its owner can hand the focus over. The
+//! workspace handles the tab actions and calls the methods below; mouse clicks are handled
+//! here and reported with a [`PaneEvent`]. The pane cannot create content, so its `+` button
+//! only asks for a new tab.
 
 use gpui::{
-    AnyView, Context, Div, EventEmitter, MouseButton, MouseDownEvent, Pixels, SharedString, Window,
-    div, prelude::*, px,
+    AnyView, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
+    MouseDownEvent, Pixels, SharedString, Window, div, prelude::*, px,
 };
 use xm_actions::{Keymap, display_keystrokes};
 
@@ -20,11 +22,16 @@ struct Tab {
     title: SharedString,
     /// What the pane shows while this tab is active.
     view: AnyView,
+    /// Focusing it gives the keyboard to the view.
+    focus_handle: FocusHandle,
 }
 
 pub enum PaneEvent {
     /// The user clicked `+`. The owner of the pane decides what the new tab contains.
     NewTabRequested,
+    /// A click activated or closed a tab, so another view may be showing now. The owner
+    /// decides where the keyboard focus goes.
+    ActiveTabChanged,
 }
 
 #[derive(Default)]
@@ -53,10 +60,22 @@ impl Pane {
         self.active.map(|index| &self.tabs[index].title)
     }
 
-    /// Opens a tab showing `view` at the end and makes it active.
-    pub fn open_tab(&mut self, title: impl Into<SharedString>, view: impl Into<AnyView>) {
+    /// Focus handle of the active tab's view. `None` when there are no tabs.
+    pub fn active_focus_handle(&self) -> Option<&FocusHandle> {
+        self.active.map(|index| &self.tabs[index].focus_handle)
+    }
+
+    /// Opens a tab showing `view` at the end and makes it active. The view must be able to
+    /// take the keyboard focus (GPUI's `Focusable`).
+    pub fn open_tab<V: Render + Focusable>(
+        &mut self,
+        title: impl Into<SharedString>,
+        view: Entity<V>,
+        cx: &App,
+    ) {
         self.tabs.push(Tab {
             title: title.into(),
+            focus_handle: view.focus_handle(cx),
             view: view.into(),
         });
         self.active = Some(self.tabs.len() - 1);
@@ -122,6 +141,7 @@ impl Pane {
                     this.close_tab(index);
                     // Do not let the tab underneath treat this as a click to activate it.
                     cx.stop_propagation();
+                    cx.emit(PaneEvent::ActiveTabChanged);
                     cx.notify();
                 }),
             )
@@ -144,6 +164,7 @@ impl Pane {
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
                     this.activate_tab(index);
+                    cx.emit(PaneEvent::ActiveTabChanged);
                     cx.notify();
                 }),
             )
@@ -224,12 +245,28 @@ impl Render for Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{EmptyView, TestAppContext};
+    use gpui::TestAppContext;
+
+    /// The least a tab needs: something that renders and can take the focus.
+    struct TestView(FocusHandle);
+
+    impl Render for TestView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    impl Focusable for TestView {
+        fn focus_handle(&self, _cx: &App) -> FocusHandle {
+            self.0.clone()
+        }
+    }
 
     /// Opens a tab with an empty view. Views can only be created inside an application,
     /// which is why these tests take a `TestAppContext`.
     fn open_tab(pane: &mut Pane, title: &str, cx: &mut TestAppContext) {
-        pane.open_tab(title.to_string(), cx.new(|_| EmptyView));
+        let view = cx.new(|cx| TestView(cx.focus_handle()));
+        cx.update(|cx| pane.open_tab(title.to_string(), view, cx));
     }
 
     /// A pane with `count` tabs: Untitled-1 ... Untitled-count, the last one active.
@@ -260,6 +297,25 @@ mod tests {
         open_tab(&mut pane, "Untitled-2", cx);
         assert_eq!(pane.tab_count(), 2);
         assert_eq!(active_title(&pane), Some("Untitled-2"));
+    }
+
+    #[gpui::test]
+    fn the_pane_knows_the_focus_handle_of_the_active_tab(cx: &mut TestAppContext) {
+        let mut pane = Pane::new();
+        assert!(pane.active_focus_handle().is_none());
+
+        let first = cx.new(|cx| TestView(cx.focus_handle()));
+        let second = cx.new(|cx| TestView(cx.focus_handle()));
+        cx.update(|cx| {
+            pane.open_tab("first", first.clone(), cx);
+            pane.open_tab("second", second.clone(), cx);
+        });
+        let (first, second) = cx.read(|cx| (first.read(cx).0.clone(), second.read(cx).0.clone()));
+        assert_eq!(pane.active_focus_handle(), Some(&second));
+        pane.activate_tab(0);
+        assert_eq!(pane.active_focus_handle(), Some(&first));
+        pane.close_tab(0);
+        assert_eq!(pane.active_focus_handle(), Some(&second));
     }
 
     #[gpui::test]

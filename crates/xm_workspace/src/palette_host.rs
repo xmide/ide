@@ -20,8 +20,8 @@ impl Workspace {
 
     pub(crate) fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.command_palette = None;
-        // The palette had the keyboard focus; take it back.
-        self.focus_handle.focus(window);
+        // The palette had the keyboard focus; give it back to the editor the user was in.
+        self.focus_active_tab(window, cx);
         cx.notify();
     }
 

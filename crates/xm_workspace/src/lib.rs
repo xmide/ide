@@ -41,7 +41,7 @@ pub use pane::{Pane, PaneEvent};
 pub use title_bar::title_bar_options;
 
 use gpui::{
-    Context, Div, Entity, FocusHandle, Hsla, MouseButton, MouseUpEvent, Pixels, SharedString,
+    App, Context, Div, Entity, FocusHandle, Hsla, MouseButton, MouseUpEvent, Pixels, SharedString,
     Subscription, Window, actions, div, prelude::*, px,
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
@@ -116,8 +116,9 @@ pub struct Workspace {
     bottom_dock: Dock,
     /// The dock being resized, from mouse down on its handle until the button is released.
     resizing: Option<DockPosition>,
-    /// Keyboard focus of the window while nothing more specific has it. Key bindings only
-    /// reach the action handlers of the focused element and its ancestors.
+    /// Keyboard focus of the window while nothing more specific has it, which is when no
+    /// tab is open. Key bindings only reach the action handlers of the focused element and
+    /// its ancestors, so something in the workspace must always have the focus.
     focus_handle: FocusHandle,
     /// The command palette while it is open, with the subscription to its events. Dropping
     /// the subscription stops listening, so both are kept and cleared together.
@@ -133,13 +134,18 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
-        focus_handle.focus(window);
 
         let pane = cx.new(|_| Pane::new());
-        // The pane's `+` button asks; the workspace decides what a new tab contains.
-        cx.subscribe(&pane, |this, _pane, event: &PaneEvent, cx| match event {
-            PaneEvent::NewTabRequested => this.open_untitled_tab(cx),
-        })
+        // The pane reports what its own buttons did; the workspace decides what a new tab
+        // contains and where the keyboard focus goes.
+        cx.subscribe_in(
+            &pane,
+            window,
+            |this, _pane, event: &PaneEvent, window, cx| match event {
+                PaneEvent::NewTabRequested => this.open_untitled_tab(window, cx),
+                PaneEvent::ActiveTabChanged => this.focus_active_tab(window, cx),
+            },
+        )
         .detach();
 
         let mut workspace = Self {
@@ -157,7 +163,7 @@ impl Workspace {
             untitled_count: 0,
         };
         // Start with one tab so the window is not empty.
-        workspace.open_untitled_tab(cx);
+        workspace.open_untitled_tab(window, cx);
         workspace
     }
 
@@ -167,20 +173,40 @@ impl Workspace {
         &self.pane
     }
 
-    /// Opens a tab with an empty editor, named Untitled-1, Untitled-2, ...
-    pub fn open_untitled_tab(&mut self, cx: &mut Context<Self>) {
+    /// Opens a tab with an empty editor, named Untitled-1, Untitled-2, ..., ready to type in.
+    pub fn open_untitled_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.untitled_count += 1;
         let title = format!("Untitled-{}", self.untitled_count);
         let editor = cx.new(|cx| Editor::new(Buffer::new(), cx));
-        self.update_pane(cx, |pane| pane.open_tab(title, editor));
+        self.pane.update(cx, |pane, cx| {
+            pane.open_tab(title, editor, cx);
+            cx.notify();
+        });
+        self.focus_active_tab(window, cx);
     }
 
-    /// Changes the pane and redraws it. The tab actions all go through here.
-    fn update_pane(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Pane)) {
+    /// Changes the pane, redraws it and moves the focus to the tab that ends up active. The
+    /// tab actions all go through here.
+    fn update_pane(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Pane),
+    ) {
         self.pane.update(cx, |pane, cx| {
             change(pane);
             cx.notify();
         });
+        self.focus_active_tab(window, cx);
+    }
+
+    /// Gives the keyboard focus to the view of the active tab. With no tab open the
+    /// workspace takes it, so its shortcuts keep working.
+    pub(crate) fn focus_active_tab(&self, window: &mut Window, cx: &App) {
+        match self.pane.read(cx).active_focus_handle() {
+            Some(focus_handle) => focus_handle.focus(window),
+            None => self.focus_handle.focus(window),
+        }
     }
 }
 
@@ -250,15 +276,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_command_palette(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &NewTab, _window, cx| this.open_untitled_tab(cx)))
-            .on_action(cx.listener(|this, _: &CloseActiveTab, _window, cx| {
-                this.update_pane(cx, Pane::close_active_tab)
+            .on_action(
+                cx.listener(|this, _: &NewTab, window, cx| this.open_untitled_tab(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &CloseActiveTab, window, cx| {
+                this.update_pane(window, cx, Pane::close_active_tab)
             }))
-            .on_action(cx.listener(|this, _: &ActivateNextTab, _window, cx| {
-                this.update_pane(cx, Pane::activate_next_tab)
+            .on_action(cx.listener(|this, _: &ActivateNextTab, window, cx| {
+                this.update_pane(window, cx, Pane::activate_next_tab)
             }))
-            .on_action(cx.listener(|this, _: &ActivatePreviousTab, _window, cx| {
-                this.update_pane(cx, Pane::activate_previous_tab)
+            .on_action(cx.listener(|this, _: &ActivatePreviousTab, window, cx| {
+                this.update_pane(window, cx, Pane::activate_previous_tab)
             }))
             .relative()
             .size_full()

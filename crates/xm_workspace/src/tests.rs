@@ -193,25 +193,109 @@ fn key_bindings_toggle_the_docks(cx: &mut TestAppContext) {
     });
 }
 
+/// Where the keyboard focus is: `Some(index)` when the view of the active tab has it and
+/// that tab is `index`, `None` when the workspace itself has it.
+fn focused_tab(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Option<usize> {
+    workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace.pane.read(cx);
+        match pane.active_focus_handle() {
+            Some(focus_handle) => {
+                assert!(focus_handle.is_focused(window));
+                pane.active_index()
+            }
+            None => {
+                assert!(workspace.focus_handle.is_focused(window));
+                None
+            }
+        }
+    })
+}
+
+#[gpui::test]
+fn the_focus_follows_the_active_tab(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    // A new window starts in its first editor.
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+
+    cx.simulate_keystrokes("cmd-n cmd-n");
+    assert_eq!(focused_tab(&workspace, cx), Some(2));
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+    cx.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(focused_tab(&workspace, cx), Some(2));
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(focused_tab(&workspace, cx), Some(1));
+
+    // What a click on a tab, on its close button and on `+` do.
+    let pane = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    pane.update(cx, |pane, cx| {
+        pane.activate_tab(0);
+        cx.emit(PaneEvent::ActiveTabChanged);
+    });
+    cx.run_until_parked();
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+    pane.update(cx, |pane, cx| {
+        pane.close_tab(0);
+        cx.emit(PaneEvent::ActiveTabChanged);
+    });
+    cx.run_until_parked();
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+    pane.update(cx, |_, cx| cx.emit(PaneEvent::NewTabRequested));
+    cx.run_until_parked();
+    assert_eq!(focused_tab(&workspace, cx), Some(1));
+}
+
+#[gpui::test]
+fn with_no_tabs_the_workspace_has_the_focus_and_its_shortcuts_work(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(focused_tab(&workspace, cx), None);
+
+    cx.simulate_keystrokes("cmd-b");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(!workspace.side_dock.is_visible())
+    });
+    cx.simulate_keystrokes("cmd-n");
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+}
+
+#[gpui::test]
+fn closing_the_command_palette_returns_the_focus_to_the_editor(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    let editor_is_focused = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let focus_handle = workspace.pane.read(cx).active_focus_handle().cloned();
+            focus_handle.is_some_and(|focus_handle| focus_handle.is_focused(window))
+        })
+    };
+
+    cx.simulate_keystrokes("cmd-shift-p");
+    assert!(!editor_is_focused(cx)); // the palette has it
+    cx.simulate_keystrokes("escape");
+    assert!(editor_is_focused(cx));
+
+    // Also after running an action from it.
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("panel");
+    cx.simulate_keystrokes("enter");
+    assert!(editor_is_focused(cx));
+    workspace.read_with(cx, |workspace, _| {
+        assert!(!workspace.bottom_dock.is_visible())
+    });
+}
+
 /// The editor is inside the workspace, so the workspace's shortcuts still reach it when the
 /// editor holds the keyboard focus.
 #[gpui::test]
 fn workspace_shortcuts_work_while_an_editor_has_focus(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);
-    let workspace_is_focused = |cx: &mut gpui::VisualTestContext| {
-        workspace.update_in(cx, |workspace, window, _| {
-            workspace.focus_handle.is_focused(window)
-        })
-    };
-    assert!(workspace_is_focused(cx));
-
-    // A click in the middle of the editor area moves the focus into the editor.
+    // A click in the middle of the editor area: the focus is, or stays, in the editor.
     let middle = cx.update(|window, _| {
         let size = window.viewport_size();
         gpui::point(size.width * 0.6, size.height * 0.4)
     });
     cx.simulate_click(middle, gpui::Modifiers::default());
-    assert!(!workspace_is_focused(cx));
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
 
     cx.simulate_keystrokes("cmd-b cmd-n");
     workspace.read_with(cx, |workspace, cx| {
