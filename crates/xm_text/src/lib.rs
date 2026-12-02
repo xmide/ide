@@ -20,6 +20,15 @@
 //! but is not part of the line's content, so a column never points into it. A buffer always
 //! has at least one line; text ending with a line break has a last, empty line.
 
+//!
+//! # Cursor and selection
+//!
+//! A [`Selection`] is where the user is in the text: an anchor and a head, equal for a plain
+//! cursor. It is moved with a [`Movement`], which computes a new selection from the buffer
+//! and always lands on a valid position.
+
 mod buffer;
+mod selection;
 
 pub use buffer::{Buffer, Point, PositionError};
+pub use selection::{Movement, Selection};

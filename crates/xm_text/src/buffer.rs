@@ -210,6 +210,75 @@ impl Buffer {
     }
 }
 
+/// Stepping through the text from a position. Unlike the functions above, these never fail:
+/// they accept any offset and bring it to a valid position first, which is what cursor
+/// movement needs (a cursor must always end up somewhere).
+impl Buffer {
+    /// The valid position at `offset`, or the closest one before it: the end of the buffer
+    /// for an offset past it, the start of the character or of the `\r\n` it is inside.
+    pub fn clip_offset(&self, offset: usize) -> usize {
+        let offset = offset.min(self.len());
+        let offset = self.rope.char_to_byte(self.rope.byte_to_char(offset));
+        if self.check_offset(offset).is_ok() {
+            offset
+        } else {
+            // Only one way left to be invalid: between `\r` and `\n`.
+            offset - 1
+        }
+    }
+
+    /// The position one character before `offset`; the start of the buffer has none, and
+    /// stays. A `\r\n` counts as one character.
+    pub fn prev_offset(&self, offset: usize) -> usize {
+        let offset = self.clip_offset(offset);
+        let mut before = self.chars_before(offset);
+        match (before.next(), before.next()) {
+            (Some('\n'), Some('\r')) => offset - 2,
+            (Some(c), _) => offset - c.len_utf8(),
+            (None, _) => offset,
+        }
+    }
+
+    /// The position one character after `offset`; the end of the buffer has none, and stays.
+    /// A `\r\n` counts as one character.
+    pub fn next_offset(&self, offset: usize) -> usize {
+        let offset = self.clip_offset(offset);
+        let mut after = self.chars_after(offset);
+        match (after.next(), after.next()) {
+            (Some('\r'), Some('\n')) => offset + 2,
+            (Some(c), _) => offset + c.len_utf8(),
+            (None, _) => offset,
+        }
+    }
+
+    /// The characters from `offset` to the end of the buffer.
+    pub(crate) fn chars_after(&self, offset: usize) -> impl Iterator<Item = char> + '_ {
+        self.rope
+            .chars_at(self.rope.byte_to_char(self.clip_offset(offset)))
+    }
+
+    /// The characters before `offset`, nearest first, back to the start of the buffer.
+    pub(crate) fn chars_before(&self, offset: usize) -> impl Iterator<Item = char> + '_ {
+        let mut chars = self
+            .rope
+            .chars_at(self.rope.byte_to_char(self.clip_offset(offset)));
+        std::iter::from_fn(move || chars.prev())
+    }
+
+    /// The line `offset` is on.
+    pub(crate) fn line_of(&self, offset: usize) -> usize {
+        self.rope.byte_to_line(self.clip_offset(offset))
+    }
+
+    /// Where the content of a line starts and ends (before its line ending), as offsets.
+    /// A line past the end is treated as the last line.
+    pub(crate) fn line_bounds(&self, line: usize) -> Range<usize> {
+        let line = line.min(self.line_count() - 1);
+        let start = self.rope.line_to_byte(line);
+        start..start + self.line_len(line).unwrap_or(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +287,30 @@ mod tests {
         let mut buffer = Buffer::from(text);
         buffer.edit(range, new_text).unwrap();
         buffer.text()
+    }
+
+    #[test]
+    fn clip_offset_finds_the_valid_position_at_or_before() {
+        let buffer = Buffer::from("aé\r\nb");
+        // 0 a, 1-2 é, 3 \r, 4 \n, 5 b, 6 end.
+        let clipped: Vec<usize> = (0..=8).map(|offset| buffer.clip_offset(offset)).collect();
+        assert_eq!(clipped, [0, 1, 1, 3, 3, 5, 6, 6, 6]);
+        assert_eq!(Buffer::new().clip_offset(3), 0);
+    }
+
+    #[test]
+    fn stepping_by_character_skips_whole_characters_and_line_endings() {
+        let buffer = Buffer::from("aé\r\nb");
+        let forward: Vec<usize> = [0, 1, 3, 5, 6].map(|o| buffer.next_offset(o)).into();
+        assert_eq!(forward, [1, 3, 5, 6, 6]);
+        let backward: Vec<usize> = [6, 5, 3, 1, 0].map(|o| buffer.prev_offset(o)).into();
+        assert_eq!(backward, [5, 3, 1, 0, 0]);
+        // A lone \r or \n is one character on its own.
+        let buffer = Buffer::from("\r\r\n\n");
+        assert_eq!(buffer.next_offset(0), 1);
+        assert_eq!(buffer.next_offset(1), 3);
+        assert_eq!(buffer.prev_offset(4), 3);
+        assert_eq!(buffer.prev_offset(3), 1);
     }
 
     #[test]
