@@ -24,6 +24,17 @@ actions!(
         MoveToLineEnd,
         MoveToBufferStart,
         MoveToBufferEnd,
+        SelectLeft,
+        SelectRight,
+        SelectWordLeft,
+        SelectWordRight,
+        SelectUp,
+        SelectDown,
+        SelectToLineStart,
+        SelectToLineEnd,
+        SelectToBufferStart,
+        SelectToBufferEnd,
+        SelectAll,
         Newline,
         DeleteBackward,
         DeleteForward,
@@ -59,6 +70,41 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Cursor to Bottom",
         MoveToBufferEnd,
     )?;
+    registry.register("editor.select_left", "Select Left", SelectLeft)?;
+    registry.register("editor.select_right", "Select Right", SelectRight)?;
+    registry.register(
+        "editor.select_word_left",
+        "Select Word Left",
+        SelectWordLeft,
+    )?;
+    registry.register(
+        "editor.select_word_right",
+        "Select Word Right",
+        SelectWordRight,
+    )?;
+    registry.register("editor.select_up", "Select Up", SelectUp)?;
+    registry.register("editor.select_down", "Select Down", SelectDown)?;
+    registry.register(
+        "editor.select_to_line_start",
+        "Select to Line Start",
+        SelectToLineStart,
+    )?;
+    registry.register(
+        "editor.select_to_line_end",
+        "Select to Line End",
+        SelectToLineEnd,
+    )?;
+    registry.register(
+        "editor.select_to_buffer_start",
+        "Select to Top",
+        SelectToBufferStart,
+    )?;
+    registry.register(
+        "editor.select_to_buffer_end",
+        "Select to Bottom",
+        SelectToBufferEnd,
+    )?;
+    registry.register("editor.select_all", "Select All", SelectAll)?;
     registry.register("editor.newline", "Insert Line Break", Newline)?;
     registry.register("editor.delete_backward", "Delete Left", DeleteBackward)?;
     registry.register("editor.delete_forward", "Delete Right", DeleteForward)?;
@@ -81,6 +127,19 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("cmd-right", "editor.move_to_line_end"),
         ("cmd-up", "editor.move_to_buffer_start"),
         ("cmd-down", "editor.move_to_buffer_end"),
+        ("shift-left", "editor.select_left"),
+        ("shift-right", "editor.select_right"),
+        ("alt-shift-left", "editor.select_word_left"),
+        ("alt-shift-right", "editor.select_word_right"),
+        ("shift-up", "editor.select_up"),
+        ("shift-down", "editor.select_down"),
+        ("shift-home", "editor.select_to_line_start"),
+        ("shift-end", "editor.select_to_line_end"),
+        ("cmd-shift-left", "editor.select_to_line_start"),
+        ("cmd-shift-right", "editor.select_to_line_end"),
+        ("cmd-shift-up", "editor.select_to_buffer_start"),
+        ("cmd-shift-down", "editor.select_to_buffer_end"),
+        ("cmd-a", "editor.select_all"),
         ("enter", "editor.newline"),
         ("backspace", "editor.delete_backward"),
         ("delete", "editor.delete_forward"),
@@ -95,35 +154,41 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
 /// Makes `element` run the editor's actions. GPUI delivers an action to the handlers of the
 /// focused element and its ancestors, so this goes on the editor's root element.
 pub(crate) fn handle_actions(element: Div, cx: &mut Context<Editor>) -> Div {
-    /// One handler: when action `A` arrives, move the cursor.
-    fn on<A: Action>(element: Div, movement: Movement, cx: &mut Context<Editor>) -> Div {
-        element.on_action(
-            cx.listener(move |editor, _: &A, _window, cx| editor.move_cursor(movement, cx)),
-        )
+    /// What most actions are: one of the editor's methods, given a movement.
+    type Act = fn(&mut Editor, Movement, &mut Context<Editor>);
+    /// One handler: when action `A` arrives, call `act` with `movement`.
+    fn on<A: Action>(element: Div, act: Act, movement: Movement, cx: &mut Context<Editor>) -> Div {
+        element.on_action(cx.listener(move |editor, _: &A, _window, cx| act(editor, movement, cx)))
     }
-    let element = on::<MoveLeft>(element, Movement::Left, cx);
-    let element = on::<MoveRight>(element, Movement::Right, cx);
-    let element = on::<MoveWordLeft>(element, Movement::WordLeft, cx);
-    let element = on::<MoveWordRight>(element, Movement::WordRight, cx);
-    let element = on::<MoveUp>(element, Movement::Up, cx);
-    let element = on::<MoveDown>(element, Movement::Down, cx);
-    let element = on::<MoveToLineStart>(element, Movement::LineStart, cx);
-    let element = on::<MoveToLineEnd>(element, Movement::LineEnd, cx);
-    let element = on::<MoveToBufferStart>(element, Movement::BufferStart, cx);
-    let element = on::<MoveToBufferEnd>(element, Movement::BufferEnd, cx);
+    let go: Act = Editor::move_cursor;
+    let element = on::<MoveLeft>(element, go, Movement::Left, cx);
+    let element = on::<MoveRight>(element, go, Movement::Right, cx);
+    let element = on::<MoveWordLeft>(element, go, Movement::WordLeft, cx);
+    let element = on::<MoveWordRight>(element, go, Movement::WordRight, cx);
+    let element = on::<MoveUp>(element, go, Movement::Up, cx);
+    let element = on::<MoveDown>(element, go, Movement::Down, cx);
+    let element = on::<MoveToLineStart>(element, go, Movement::LineStart, cx);
+    let element = on::<MoveToLineEnd>(element, go, Movement::LineEnd, cx);
+    let element = on::<MoveToBufferStart>(element, go, Movement::BufferStart, cx);
+    let element = on::<MoveToBufferEnd>(element, go, Movement::BufferEnd, cx);
+    // The same movements with shift select on the way.
+    let select: Act = Editor::select;
+    let element = on::<SelectLeft>(element, select, Movement::Left, cx);
+    let element = on::<SelectRight>(element, select, Movement::Right, cx);
+    let element = on::<SelectWordLeft>(element, select, Movement::WordLeft, cx);
+    let element = on::<SelectWordRight>(element, select, Movement::WordRight, cx);
+    let element = on::<SelectUp>(element, select, Movement::Up, cx);
+    let element = on::<SelectDown>(element, select, Movement::Down, cx);
+    let element = on::<SelectToLineStart>(element, select, Movement::LineStart, cx);
+    let element = on::<SelectToLineEnd>(element, select, Movement::LineEnd, cx);
+    let element = on::<SelectToBufferStart>(element, select, Movement::BufferStart, cx);
+    let element = on::<SelectToBufferEnd>(element, select, Movement::BufferEnd, cx);
     // Keys that edit. Plain typing does not come through actions but through the system's
     // text input (see `input.rs`).
+    let element = on::<DeleteBackward>(element, Editor::delete, Movement::Left, cx);
+    let element = on::<DeleteForward>(element, Editor::delete, Movement::Right, cx);
     element
+        .on_action(cx.listener(|editor, _: &SelectAll, _window, cx| editor.select_all(cx)))
         .on_action(cx.listener(|editor, _: &Newline, _window, cx| editor.insert("\n", cx)))
         .on_action(cx.listener(|editor, _: &InsertTab, _window, cx| editor.insert("\t", cx)))
-        .on_action(
-            cx.listener(|editor, _: &DeleteBackward, _window, cx| {
-                editor.delete(Movement::Left, cx)
-            }),
-        )
-        .on_action(
-            cx.listener(|editor, _: &DeleteForward, _window, cx| {
-                editor.delete(Movement::Right, cx)
-            }),
-        )
 }

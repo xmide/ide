@@ -1,8 +1,8 @@
 //! The code editor view.
 //!
-//! An [`Editor`] shows the text of an `xm_text::Buffer` and scrolls through it. It has a cursor
-//! and can be typed in; there is no selection yet. Only the lines on screen are built each frame, so the size of
-//! the file does not matter.
+//! An [`Editor`] shows the text of an `xm_text::Buffer` and scrolls through it. It has a cursor,
+//! can be typed in, and text can be selected with the keyboard. Only the lines on screen are
+//! built each frame, so the size of the file does not matter.
 //!
 //! - `settings`: font size, line height, tab size. Constants until user settings exist.
 //! - `platform`: what differs per operating system (the default monospace font).

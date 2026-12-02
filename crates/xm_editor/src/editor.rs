@@ -4,10 +4,10 @@ use gpui::{
     App, Context, ElementInputHandler, EventEmitter, FocusHandle, Focusable, Pixels,
     ScrollWheelEvent, Size, Subscription, Task, Window, canvas, div, font, prelude::*, px, size,
 };
-use xm_text::{Buffer, Movement, Selection};
+use xm_text::{Buffer, Movement, Point, Selection};
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
-use crate::display::{display_column, display_lines};
+use crate::display::{display_column, display_lines, selected_cells};
 use crate::scroll::{Scroll, ScrollLimits, revealing, visible_rows};
 use crate::settings::{CURSOR_BLINK_INTERVAL, FONT_FAMILY, FONT_SIZE, LINE_HEIGHT, TAB_SIZE};
 
@@ -31,7 +31,8 @@ pub struct Editor {
     /// The text as it was opened or last saved. The buffer is modified while it differs
     /// from this.
     saved: Buffer,
-    /// Where the cursor is. Nothing can be selected yet, so it is always empty.
+    /// What is selected. The cursor is drawn at its head; when nothing is selected it is
+    /// empty and just a cursor.
     pub(crate) selection: Selection,
     /// Text being composed: typed but not final yet, like the accent of a dead key waiting
     /// for its letter, or the syllables an input method is turning into a character. The
@@ -133,6 +134,21 @@ impl Editor {
         self.restart_blink(cx);
     }
 
+    /// Moves the cursor like [`Self::move_cursor`], selecting what it passes over.
+    pub(crate) fn select(&mut self, movement: Movement, cx: &mut Context<Self>) {
+        self.selection = self.selection.extended(movement, &self.buffer);
+        self.marked = None;
+        self.reveal_cursor = true;
+        self.restart_blink(cx);
+    }
+
+    /// Selects the whole text, with the cursor at the end. The view does not scroll there.
+    pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selection = Selection::new(0, self.buffer.len());
+        self.marked = None;
+        self.restart_blink(cx);
+    }
+
     /// Replaces the text in `range` with `text` and leaves the cursor after it. Every change
     /// to the text goes through here.
     pub(crate) fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
@@ -148,15 +164,20 @@ impl Editor {
         self.restart_blink(cx);
     }
 
-    /// Types `text` at the cursor.
+    /// Types `text` at the cursor, in place of what is selected.
     pub(crate) fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
         self.replace(self.selection.range(), text, cx);
     }
 
-    /// Deletes from the cursor to where `movement` would take it: `Left` is backspace,
-    /// `Right` is delete. At the edge of the buffer there is nothing to delete.
+    /// Deletes what is selected. With nothing selected, deletes from the cursor to where
+    /// `movement` would take it: `Left` is backspace, `Right` is delete. At the edge of the
+    /// buffer there is nothing to delete.
     pub(crate) fn delete(&mut self, movement: Movement, cx: &mut Context<Self>) {
-        let range = self.selection.extended(movement, &self.buffer).range();
+        let range = if self.selection.is_empty() {
+            self.selection.extended(movement, &self.buffer).range()
+        } else {
+            self.selection.range()
+        };
         self.replace(range, "", cx);
     }
 
@@ -341,6 +362,28 @@ impl Render for Editor {
                 .bg(colors.editor_cursor)
         });
 
+        // One rectangle per visible line the selection covers.
+        let selected = self.selection.range();
+        let selection_rows = if selected.is_empty() {
+            None
+        } else {
+            Some(visible.rows.clone().enumerate().filter_map(|(row, line)| {
+                let line_text = self.buffer.line_text(line).ok()?;
+                let line_start = self.buffer.point_to_offset(Point::new(line, 0)).ok()?;
+                let cells = selected_cells(&line_text, line_start, &selected, TAB_SIZE)?;
+                Some(
+                    div()
+                        .absolute()
+                        .top(LINE_HEIGHT * row as f32)
+                        .left(char_width * cells.start as f32)
+                        .w(char_width * cells.len() as f32)
+                        .h(LINE_HEIGHT)
+                        .bg(colors.editor_selection),
+                )
+            }))
+        };
+        let selection_rows: Vec<_> = selection_rows.into_iter().flatten().collect();
+
         // Text being composed is underlined, the way macOS shows it everywhere.
         let marked_underline = self.marked.clone().and_then(|marked| {
             let start = self.buffer.offset_to_point(marked.start).ok()?;
@@ -375,6 +418,9 @@ impl Render for Editor {
                     .flex()
                     .flex_col()
                     .whitespace_nowrap()
+                    // Children are painted in order: the selection goes first, so the text
+                    // is drawn over it.
+                    .children(selection_rows)
                     .children(lines.into_iter().map(|line| row().child(line)))
                     .children(marked_underline)
                     .children(cursor_bar),
@@ -597,6 +643,77 @@ pub(crate) mod tests {
         assert_eq!(after("home"), 0);
         assert_eq!(after("cmd-down"), 23);
         assert_eq!(after("cmd-up"), 0);
+    }
+
+    /// (anchor, head) of the selection.
+    fn selected(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> (usize, usize) {
+        editor.read_with(cx, |editor, _| {
+            (editor.selection().anchor(), editor.selection().head())
+        })
+    }
+
+    #[gpui::test]
+    fn shift_with_a_movement_key_extends_the_selection(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("one two\nthree four\nfive", cx);
+        //                               0       8           19
+        click_in_the_editor(cx);
+        let mut after = |keys| {
+            cx.simulate_keystrokes(keys);
+            selected(&editor, cx)
+        };
+        assert_eq!(after("right shift-right shift-right"), (1, 3));
+        assert_eq!(after("shift-left"), (1, 2));
+        assert_eq!(after("alt-shift-right"), (1, 3));
+        assert_eq!(after("shift-down"), (1, 11));
+        assert_eq!(after("shift-end"), (1, 18));
+        assert_eq!(after("shift-home"), (1, 8));
+        assert_eq!(after("cmd-shift-right"), (1, 18));
+        assert_eq!(after("alt-shift-left"), (1, 14));
+        assert_eq!(after("cmd-shift-down"), (1, 23));
+        // The head can cross the anchor: the selection is then backwards.
+        assert_eq!(after("cmd-shift-up"), (1, 0));
+        assert_eq!(after("shift-up"), (1, 0));
+        assert_eq!(after("cmd-shift-left"), (1, 0));
+        // A plain arrow ends the selection, at the edge on that side.
+        assert_eq!(after("shift-right shift-right shift-right right"), (3, 3));
+    }
+
+    #[gpui::test]
+    fn typing_and_deleting_replace_the_selection(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("hello world", cx);
+        click_in_the_editor(cx);
+        let text =
+            |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.buffer.text());
+
+        cx.simulate_keystrokes("alt-shift-right");
+        cx.simulate_input("X");
+        assert_eq!(
+            (text(cx), selected(&editor, cx)),
+            ("X world".into(), (1, 1))
+        );
+
+        // Backspace and delete remove what is selected and nothing more, whichever way it
+        // was selected.
+        cx.simulate_keystrokes("shift-right shift-right backspace");
+        assert_eq!((text(cx), selected(&editor, cx)), ("Xorld".into(), (1, 1)));
+        cx.simulate_keystrokes("shift-left delete");
+        assert_eq!((text(cx), selected(&editor, cx)), ("orld".into(), (0, 0)));
+        cx.simulate_keystrokes("shift-right shift-right enter");
+        assert_eq!((text(cx), selected(&editor, cx)), ("\nld".into(), (1, 1)));
+    }
+
+    #[gpui::test]
+    fn select_all_selects_everything_without_scrolling(cx: &mut TestAppContext) {
+        let text = "line\n".repeat(500);
+        let (editor, cx) = open_editor(&text, cx);
+        click_in_the_editor(cx);
+
+        cx.simulate_keystrokes("cmd-a");
+        assert_eq!(selected(&editor, cx), (0, text.len()));
+        assert_eq!(scroll_of(&editor, cx), (0.0, 0.0));
+
+        cx.simulate_input("x");
+        assert_eq!(editor.read_with(cx, |editor, _| editor.buffer.text()), "x");
     }
 
     #[gpui::test]

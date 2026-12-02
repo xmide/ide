@@ -46,6 +46,8 @@ pub struct ThemeColors {
     pub editor_line_number: Hsla,
     /// The bar showing where typed text goes.
     pub editor_cursor: Hsla,
+    /// Behind selected text.
+    pub editor_selection: Hsla,
     /// The strip holding the tabs, and the tabs that are not active.
     pub tab_bar_background: Hsla,
     pub tab_active_background: Hsla,

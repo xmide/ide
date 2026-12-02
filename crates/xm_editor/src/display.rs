@@ -33,6 +33,34 @@ pub(crate) fn display_column(line: &str, column: usize, tab_size: usize) -> usiz
     expand_tabs(before, tab_size).chars().count()
 }
 
+/// The cells of a line that a selection covers, or `None` if it covers none.
+///
+/// `line` is the line's text without its ending, `line_start` its offset in the buffer and
+/// `selected` the selection, also in buffer offsets. When the selection goes on past the end
+/// of the line, the line ending is selected too: it gets one more cell, so that a selected
+/// empty line shows.
+pub(crate) fn selected_cells(
+    line: &str,
+    line_start: usize,
+    selected: &Range<usize>,
+    tab_size: usize,
+) -> Option<Range<usize>> {
+    let line_end = line_start + line.len();
+    if selected.start > line_end || selected.end < line_start {
+        return None;
+    }
+    let cell = |offset: usize| {
+        display_column(
+            line,
+            offset.clamp(line_start, line_end) - line_start,
+            tab_size,
+        )
+    };
+    let line_ending = usize::from(selected.end > line_end);
+    let cells = cell(selected.start)..cell(selected.end) + line_ending;
+    (!cells.is_empty()).then_some(cells)
+}
+
 /// The given lines of the buffer, ready to draw. Lines past the end of the buffer are left
 /// out.
 pub(crate) fn display_lines(buffer: &Buffer, rows: Range<usize>, tab_size: usize) -> Vec<String> {
@@ -48,6 +76,28 @@ pub(crate) fn display_lines(buffer: &Buffer, rows: Range<usize>, tab_size: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_cells_of_each_line_of_a_selection() {
+        // "ab\n\n\tcd": line 0 is "ab" at 0, line 1 is empty at 3, line 2 is "\tcd" at 4.
+        let cells = |line, line_start, selected: Range<usize>| {
+            selected_cells(line, line_start, &selected, 4)
+        };
+        // Inside one line.
+        assert_eq!(cells("ab", 0, 0..1), Some(0..1));
+        assert_eq!(cells("ab", 0, 1..2), Some(1..2));
+        // From the middle of line 0 to after the `c` of line 2: the line endings of lines 0
+        // and 1 count as a cell, and the tab is as wide as it is drawn.
+        assert_eq!(cells("ab", 0, 1..6), Some(1..3));
+        assert_eq!(cells("", 3, 1..6), Some(0..1));
+        assert_eq!(cells("\tcd", 4, 1..6), Some(0..5));
+        // Lines the selection does not reach, or only touches at an edge.
+        assert_eq!(cells("ab", 0, 3..4), None);
+        assert_eq!(cells("\tcd", 4, 0..3), None);
+        assert_eq!(cells("\tcd", 4, 0..4), None);
+        // Nothing selected.
+        assert_eq!(cells("ab", 0, 1..1), None);
+    }
 
     #[test]
     fn display_column_counts_cells_not_bytes() {
