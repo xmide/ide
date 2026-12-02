@@ -532,7 +532,7 @@ fn the_explorer_shows_the_project_and_directories_expand_on_click(cx: &mut TestA
     click_row(1, cx);
     let all = ["src/", "  deep/", "    file.rs", "  main.rs", "readme.md"];
     assert_eq!(explorer_rows(&explorer, cx), all);
-    // A click on a file does nothing yet.
+    // A click on a file leaves the tree alone (it opens the file, see below).
     click_row(2, cx);
     assert_eq!(explorer_rows(&explorer, cx), all);
 
@@ -584,4 +584,92 @@ fn the_explorer_scrolls_a_long_tree(cx: &mut TestAppContext) {
     let end = scroll(1.0e6, cx);
     assert!(end > 100.0 && end < 300.0 * 22.0);
     assert_eq!(scroll(-1.0e6, cx), 0.0);
+}
+
+#[gpui::test]
+fn clicking_a_file_in_the_explorer_opens_it_in_a_tab(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("open-files", &["notes.txt", "picture.bin"]);
+    std::fs::write(folder.0.join("notes.txt"), "héllo\r\nworld\r\n").unwrap();
+    std::fs::write(folder.0.join("picture.bin"), [0xff, 0xd8, 0xff]).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let pane = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    cx.run_until_parked();
+    // (number of tabs, title of the active one)
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        pane.read_with(cx, |pane, _| {
+            (
+                pane.tab_count(),
+                pane.active_title().map(|title| title.to_string()),
+            )
+        })
+    };
+    let click_row = |index, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_click(explorer_row(index), gpui::Modifiers::default());
+    };
+    let notes_path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");
+    assert_eq!(tabs(cx), (1, Some("Untitled-1".into())));
+
+    // The file's text, exactly, in a new tab that has the keyboard.
+    click_row(0, cx);
+    assert_eq!(tabs(cx), (2, Some("notes.txt".into())));
+    let editor = pane.read_with(cx, |pane, _| {
+        pane.active_view()
+            .unwrap()
+            .clone()
+            .downcast::<Editor>()
+            .unwrap()
+    });
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.buffer().text()),
+        "héllo\r\nworld\r\n"
+    );
+    assert_eq!(focused_tab(&workspace, cx), Some(1));
+    cx.simulate_input("!");
+    assert!(editor.read_with(cx, |editor, _| editor.is_modified()));
+    // How its lines end is remembered.
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(
+            workspace.line_ending_of(&notes_path),
+            Some(xm_project::LineEnding::CrLf)
+        );
+    });
+
+    // Clicking it again goes back to its tab instead of opening another.
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(tabs(cx), (2, Some("Untitled-1".into())));
+    click_row(0, cx);
+    assert_eq!(tabs(cx), (2, Some("notes.txt".into())));
+
+    // A file that is not text gets a tab that says so.
+    click_row(1, cx);
+    assert_eq!(tabs(cx), (3, Some("picture.bin".into())));
+    let message = pane.read_with(cx, |pane, cx| {
+        let view = pane.active_view().unwrap().clone();
+        view.downcast::<FileMessage>()
+            .unwrap()
+            .read(cx)
+            .message()
+            .to_string()
+    });
+    assert!(message.contains("not UTF-8"), "{message}");
+    click_row(1, cx);
+    assert_eq!(tabs(cx), (3, Some("picture.bin".into())));
+
+    // Once its tab is closed, a file opens afresh, from disk.
+    click_row(0, cx);
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(tabs(cx).0, 2);
+    click_row(0, cx);
+    assert_eq!(tabs(cx), (3, Some("notes.txt".into())));
+    let reopened = pane.read_with(cx, |pane, _| {
+        pane.active_view()
+            .unwrap()
+            .clone()
+            .downcast::<Editor>()
+            .unwrap()
+    });
+    assert!(!reopened.read_with(cx, |editor, _| editor.is_modified()));
 }

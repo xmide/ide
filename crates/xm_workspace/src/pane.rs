@@ -103,6 +103,27 @@ impl Pane {
         self.tabs.get(index).is_some_and(|tab| tab.modified)
     }
 
+    /// The view of the active tab. `None` when there are no tabs.
+    pub fn active_view(&self) -> Option<&AnyView> {
+        self.active.map(|index| &self.tabs[index].view)
+    }
+
+    /// Whether a tab shows this view (`entity.entity_id()`).
+    pub fn has_view(&self, view: EntityId) -> bool {
+        self.tabs.iter().any(|tab| tab.view.entity_id() == view)
+    }
+
+    /// Makes the tab showing this view active. Does nothing if no tab shows it.
+    pub fn activate_view(&mut self, view: EntityId) {
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.view.entity_id() == view)
+        {
+            self.active = Some(index);
+        }
+    }
+
     /// Makes the tab at `index` active. Does nothing if there is no such tab.
     pub fn activate_tab(&mut self, index: usize) {
         if index < self.tabs.len() {

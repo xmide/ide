@@ -113,6 +113,28 @@ impl Explorer {
         cx.notify();
     }
 
+    /// A click on an entry: a directory expands or collapses, a file opens in a tab.
+    fn activate(&mut self, id: EntryId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let file = workspace.read(cx).project().and_then(|project| {
+            let entry = project.entry(id);
+            (!entry.is_directory()).then(|| entry.path().to_path_buf())
+        });
+        match file {
+            Some(path) => {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_file(path, window, cx);
+                });
+                // The tab just took the keyboard focus. Without this, the click would go on
+                // to the workspace, which takes the focus for itself on a mouse press.
+                window.prevent_default();
+            }
+            None => self.toggle(id, cx),
+        }
+    }
+
     /// Draws the rows in `range`: called by the list with the part that is in view.
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let colors = xm_theme::colors(cx);
@@ -130,12 +152,12 @@ impl Explorer {
                 .map(|row| match row {
                     Row::Entry { id, depth } => {
                         let entry = project.entry(*id);
-                        let (toggles, marker) = match entry.is_directory() {
-                            true if self.expanded.contains(id) => (Some(*id), "▾"),
-                            true => (Some(*id), "▸"),
-                            false => (None, ""),
+                        let marker = match entry.is_directory() {
+                            true if self.expanded.contains(id) => "▾",
+                            true => "▸",
+                            false => "",
                         };
-                        (*depth, toggles, marker, entry.name().to_string().into())
+                        (*depth, Some(*id), marker, entry.name().to_string().into())
                     }
                     Row::Unreadable { depth, reason } => (*depth, None, "", reason.clone().into()),
                 })
@@ -143,7 +165,7 @@ impl Explorer {
         };
         shown
             .into_iter()
-            .map(|(depth, toggles, marker, label)| {
+            .map(|(depth, entry, marker, label)| {
                 div()
                     // The whole width of the panel, so a click anywhere on the line counts.
                     .w_full()
@@ -154,11 +176,11 @@ impl Explorer {
                     .pr_2()
                     .whitespace_nowrap()
                     .hover(|style| style.bg(colors.border))
-                    .when_some(toggles, |row, id| {
+                    .when_some(entry, |row, id| {
                         row.cursor_pointer().on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                                this.toggle(id, cx)
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                this.activate(id, window, cx)
                             }),
                         )
                     })

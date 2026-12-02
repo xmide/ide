@@ -27,6 +27,7 @@ mod contributions;
 mod dock;
 mod dock_resize;
 mod explorer;
+mod file_tab;
 mod fuzzy;
 mod palette_host;
 mod pane;
@@ -42,6 +43,7 @@ pub use contributions::{
 };
 pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
+pub use file_tab::FileMessage;
 pub use pane::{Pane, PaneEvent};
 pub use placeholder_panel::PlaceholderPanel;
 pub use title_bar::title_bar_options;
@@ -138,6 +140,8 @@ pub struct Workspace {
     project: Option<Worktree>,
     /// The tabs in the editor area.
     pane: Entity<Pane>,
+    /// The files that have a tab. See `file_tab.rs`.
+    open_files: Vec<file_tab::OpenFile>,
     /// Number given to the last untitled tab, so titles are never reused.
     untitled_count: usize,
     /// Id of the panel the side dock shows. `None` when no panel is registered.
@@ -178,6 +182,7 @@ impl Workspace {
             project: None,
             pane,
             panel_views: HashMap::new(),
+            open_files: Vec::new(),
             untitled_count: 0,
         };
         // Start with one tab so the window is not empty.
@@ -195,7 +200,18 @@ impl Workspace {
     pub fn open_untitled_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.untitled_count += 1;
         let title = format!("Untitled-{}", self.untitled_count);
-        let editor = cx.new(|cx| Editor::new(Buffer::new(), window, cx));
+        self.open_editor_tab(title, Buffer::new(), window, cx);
+    }
+
+    /// Opens a tab with an editor on `buffer` and gives it the keyboard focus.
+    pub(crate) fn open_editor_tab(
+        &mut self,
+        title: String,
+        buffer: Buffer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
+        let editor = cx.new(|cx| Editor::new(buffer, window, cx));
         // The pane draws the tab but cannot ask its view anything, so the editor's state
         // is passed on. The subscription ends by itself when the tab closes and the editor
         // is dropped.
@@ -214,10 +230,11 @@ impl Workspace {
         )
         .detach();
         self.pane.update(cx, |pane, cx| {
-            pane.open_tab(title, editor, cx);
+            pane.open_tab(title, editor.clone(), cx);
             cx.notify();
         });
         self.focus_active_tab(window, cx);
+        editor
     }
 
     /// Changes the pane, redraws it and moves the focus to the tab that ends up active. The

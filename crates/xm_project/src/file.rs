@@ -1,0 +1,165 @@
+//! Reading a file as text an editor can show.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+/// Files larger than this are not opened: the editor keeps the whole text in memory.
+pub const MAX_FILE_SIZE: u64 = 50 * 1024 * 1024;
+
+/// How the lines of a file end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineEnding {
+    /// `\n`, as on macOS and Linux.
+    #[default]
+    Lf,
+    /// `\r\n`, as on Windows.
+    CrLf,
+}
+
+impl LineEnding {
+    /// The ending most lines of `text` have. A text with no line break, or as many of one
+    /// kind as of the other, counts as `\n`.
+    pub fn detect(text: &str) -> Self {
+        let line_feeds = text.bytes().filter(|byte| *byte == b'\n').count();
+        let crlf = text.matches("\r\n").count();
+        // Every `\r\n` was also counted as a `\n`.
+        if crlf > line_feeds - crlf {
+            Self::CrLf
+        } else {
+            Self::Lf
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lf => "\n",
+            Self::CrLf => "\r\n",
+        }
+    }
+}
+
+/// The content of a file, and how to write it back the way it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextFile {
+    /// The text exactly as it is in the file, line endings included.
+    pub text: String,
+    pub line_ending: LineEnding,
+}
+
+/// Why a file was not opened.
+#[derive(Debug)]
+pub enum OpenError {
+    /// Bigger than the limit; both in bytes.
+    TooLarge { size: u64, limit: u64 },
+    /// Not text, or text in an encoding other than UTF-8.
+    NotUtf8,
+    /// The system refused: missing file, no permission, ...
+    Io(io::Error),
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const MB: u64 = 1024 * 1024;
+        match self {
+            Self::TooLarge { size, limit } => write!(
+                f,
+                "This file is too large to open ({} MB; the limit is {} MB).",
+                size.div_ceil(MB),
+                limit / MB
+            ),
+            Self::NotUtf8 => write!(
+                f,
+                "This file is not UTF-8 text, so it cannot be shown in the editor."
+            ),
+            Self::Io(error) => write!(f, "This file could not be read: {error}."),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+/// Reads a file to show in an editor. Files over [`MAX_FILE_SIZE`] and files that are not
+/// UTF-8 are refused.
+pub fn read_text_file(path: impl AsRef<Path>) -> Result<TextFile, OpenError> {
+    read_with_limit(path.as_ref(), MAX_FILE_SIZE)
+}
+
+fn read_with_limit(path: &Path, limit: u64) -> Result<TextFile, OpenError> {
+    // The size is checked first, so that a huge file is never read into memory.
+    let size = fs::metadata(path).map_err(OpenError::Io)?.len();
+    if size > limit {
+        return Err(OpenError::TooLarge { size, limit });
+    }
+    let bytes = fs::read(path).map_err(OpenError::Io)?;
+    let text = String::from_utf8(bytes).map_err(|_| OpenError::NotUtf8)?;
+    Ok(TextFile {
+        line_ending: LineEnding::detect(&text),
+        text,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Writes `bytes` to a new temporary file, hands its path to `check`, then deletes it.
+    fn with_file<R>(name: &str, bytes: &[u8], check: impl FnOnce(&Path) -> R) -> R {
+        let path = std::env::temp_dir().join(format!("xm_project-{name}-{}", std::process::id()));
+        fs::write(&path, bytes).unwrap();
+        let result = check(&path);
+        fs::remove_file(&path).unwrap();
+        result
+    }
+
+    #[test]
+    fn line_endings_are_detected_by_majority() {
+        assert_eq!(LineEnding::detect(""), LineEnding::Lf);
+        assert_eq!(LineEnding::detect("one line"), LineEnding::Lf);
+        assert_eq!(LineEnding::detect("a\nb\n"), LineEnding::Lf);
+        assert_eq!(LineEnding::detect("a\r\nb\r\n"), LineEnding::CrLf);
+        assert_eq!(LineEnding::detect("a\r\nb\r\nc\n"), LineEnding::CrLf);
+        assert_eq!(LineEnding::detect("a\r\nb\nc\n"), LineEnding::Lf);
+        assert_eq!(LineEnding::detect("a\r\nb\n"), LineEnding::Lf);
+    }
+
+    #[test]
+    fn a_text_file_is_read_as_it_is() {
+        let file = with_file("text", "héllo\r\nworld\r\n".as_bytes(), |path| {
+            read_text_file(path).unwrap()
+        });
+        assert_eq!(file.text, "héllo\r\nworld\r\n");
+        assert_eq!(file.line_ending, LineEnding::CrLf);
+    }
+
+    #[test]
+    fn files_that_cannot_be_shown_are_refused_with_a_reason() {
+        let not_text = with_file("binary", &[0xff, 0xfe, 0x00, 0x41], |path| {
+            read_text_file(path)
+        });
+        assert!(matches!(not_text, Err(OpenError::NotUtf8)));
+
+        let too_large = with_file("large", b"0123456789", |path| read_with_limit(path, 9));
+        assert!(matches!(
+            too_large,
+            Err(OpenError::TooLarge { size: 10, limit: 9 })
+        ));
+        // Exactly at the limit is fine.
+        assert!(with_file("limit", b"0123456789", |path| read_with_limit(path, 10)).is_ok());
+
+        let missing = read_text_file(std::env::temp_dir().join("xm_project-no-such-file"));
+        assert!(matches!(missing, Err(OpenError::Io(_))));
+
+        // Every reason reads as a sentence for the user.
+        let message = OpenError::TooLarge {
+            size: 60 * 1024 * 1024,
+            limit: MAX_FILE_SIZE,
+        }
+        .to_string();
+        assert_eq!(
+            message,
+            "This file is too large to open (60 MB; the limit is 50 MB)."
+        );
+    }
+}
