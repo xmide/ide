@@ -72,6 +72,51 @@ impl Selection {
         self.anchor.min(self.head)..self.anchor.max(self.head)
     }
 
+    /// The word at `offset`, which is what a double click selects: the run of characters of
+    /// the same kind (letters, punctuation or spaces) around the character after `offset`,
+    /// without leaving the line. At the end of a line it is the word that ends there; on an
+    /// empty line, just a cursor.
+    pub fn word_at(offset: usize, buffer: &Buffer) -> Self {
+        let offset = buffer.clip_offset(offset);
+        let line = buffer.line_bounds(buffer.line_of(offset));
+        let clicked = if offset < line.end {
+            buffer.chars_after(offset).next()
+        } else if offset > line.start {
+            buffer.chars_before(offset).next()
+        } else {
+            None
+        };
+        let Some(clicked) = clicked.map(kind) else {
+            return Self::cursor(offset);
+        };
+        // Bytes covered by the characters of that kind, going one way from the offset.
+        let run = |chars: &mut dyn Iterator<Item = char>| -> usize {
+            chars
+                .take_while(|c| kind(*c) == clicked)
+                .map(char::len_utf8)
+                .sum()
+        };
+        let before = run(&mut buffer.chars_before(offset));
+        let after = run(&mut buffer.chars_after(offset));
+        // Line endings count as spaces, so a run of spaces could go past the line.
+        Self::new(
+            (offset - before).max(line.start),
+            (offset + after).min(line.end),
+        )
+    }
+
+    /// The whole line `offset` is on, with its line ending, which is what a triple click
+    /// selects. The head is at the start of the next line.
+    pub fn line_at(offset: usize, buffer: &Buffer) -> Self {
+        let line = buffer.line_of(offset);
+        let end = if line + 1 < buffer.line_count() {
+            buffer.line_bounds(line + 1).start
+        } else {
+            buffer.line_bounds(line).end
+        };
+        Self::new(buffer.line_bounds(line).start, end)
+    }
+
     /// The cursor after a plain movement (an arrow key without shift): nothing stays
     /// selected.
     ///
@@ -215,6 +260,33 @@ fn word_start_before(buffer: &Buffer, offset: usize) -> usize {
 mod tests {
     use super::Movement::*;
     use super::*;
+
+    #[test]
+    fn word_at_selects_the_run_under_the_offset() {
+        let buffer = Buffer::from("foo.bér  baz\n\nend");
+        //                         0  34   8 10   14 15
+        let word = |offset| Selection::word_at(offset, &buffer).range();
+        assert_eq!(word(0), 0..3);
+        assert_eq!(word(2), 0..3);
+        assert_eq!(word(3), 3..4); // punctuation is a word of its own
+        assert_eq!(word(4), 4..8); // é is two bytes
+        assert_eq!(word(8), 8..10); // a run of spaces
+        assert_eq!(word(11), 10..13);
+        // At the end of a line: the word that ends there, never the line ending.
+        assert_eq!(word(13), 10..13);
+        assert_eq!(word(14), 14..14); // an empty line
+        assert_eq!(word(18), 15..18);
+    }
+
+    #[test]
+    fn line_at_selects_the_line_with_its_ending() {
+        let buffer = Buffer::from("one\r\n\ntwo");
+        let line = |offset| Selection::line_at(offset, &buffer);
+        assert_eq!(line(2), Selection::new(0, 5));
+        assert_eq!(line(5), Selection::new(5, 6));
+        // The last line has no ending to include.
+        assert_eq!(line(7), Selection::new(6, 9));
+    }
 
     /// The head after applying the movements, one after the other, to a cursor at `start`.
     fn walk(text: &str, start: usize, movements: &[Movement]) -> Vec<usize> {

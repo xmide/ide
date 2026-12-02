@@ -33,6 +33,26 @@ pub(crate) fn display_column(line: &str, column: usize, tab_size: usize) -> usiz
     expand_tabs(before, tab_size).chars().count()
 }
 
+/// The opposite of [`display_column`]: the byte column of the position nearest to a
+/// horizontal place on the line, given in cells (`2.5` is the middle of the third cell).
+/// A place in the first half of a character is before it, in the second half after it; past
+/// the end of the line is the end.
+pub(crate) fn column_at(line: &str, cells: f32, tab_size: usize) -> usize {
+    let mut cell = 0;
+    for (column, character) in line.char_indices() {
+        let width = if character == '\t' && tab_size > 0 {
+            tab_size - cell % tab_size
+        } else {
+            1
+        };
+        if cells < cell as f32 + width as f32 / 2.0 {
+            return column;
+        }
+        cell += width;
+    }
+    line.len()
+}
+
 /// The cells of a line that a selection covers, or `None` if it covers none.
 ///
 /// `line` is the line's text without its ending, `line_start` its offset in the buffer and
@@ -97,6 +117,24 @@ mod tests {
         assert_eq!(cells("\tcd", 4, 0..4), None);
         // Nothing selected.
         assert_eq!(cells("ab", 0, 1..1), None);
+    }
+
+    #[test]
+    fn column_at_finds_the_nearest_position() {
+        assert_eq!(column_at("abc", 0.4, 4), 0);
+        assert_eq!(column_at("abc", 0.6, 4), 1);
+        assert_eq!(column_at("abc", 99.0, 4), 3);
+        assert_eq!(column_at("abc", -3.0, 4), 0);
+        assert_eq!(column_at("", 2.0, 4), 0);
+        // é is one cell and two bytes.
+        assert_eq!(column_at("éa", 1.2, 4), 2);
+        // A tab is as wide as it is drawn: here four cells, so its middle is at 2.
+        assert_eq!(column_at("\tx", 1.9, 4), 0);
+        assert_eq!(column_at("\tx", 2.1, 4), 1);
+        assert_eq!(column_at("\tx", 4.6, 4), 2);
+        // After `ab` the tab only fills two cells.
+        assert_eq!(column_at("ab\tx", 2.9, 4), 2);
+        assert_eq!(column_at("ab\tx", 3.1, 4), 3);
     }
 
     #[test]

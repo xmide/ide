@@ -1,13 +1,14 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Context, ElementInputHandler, EventEmitter, FocusHandle, Focusable, Pixels,
-    ScrollWheelEvent, Size, Subscription, Task, Window, canvas, div, font, prelude::*, px, size,
+    App, Context, DispatchPhase, ElementInputHandler, EventEmitter, FocusHandle, Focusable,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent, Size,
+    Subscription, Task, Window, canvas, div, font, point, prelude::*, px, size,
 };
 use xm_text::{Buffer, Movement, Point, Selection};
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
-use crate::display::{display_column, display_lines, selected_cells};
+use crate::display::{column_at, display_column, display_lines, selected_cells};
 use crate::scroll::{Scroll, ScrollLimits, revealing, visible_rows};
 use crate::settings::{CURSOR_BLINK_INTERVAL, FONT_FAMILY, FONT_SIZE, LINE_HEIGHT, TAB_SIZE};
 
@@ -60,6 +61,12 @@ pub struct Editor {
     /// Size of the area the text is drawn in, measured while painting. Zero until the first
     /// frame has been painted.
     text_area: Size<Pixels>,
+    /// Where the top left corner of that area is in the window, to know which text is under
+    /// the mouse.
+    text_origin: gpui::Point<Pixels>,
+    /// The left button went down on the text and has not been released: moving the mouse
+    /// selects.
+    dragging: bool,
     /// Length, in characters, of the longest line drawn so far. Finding the longest line of
     /// a large file would mean reading all of it, so horizontal scrolling goes as far as the
     /// widest line seen, like VS Code.
@@ -89,6 +96,8 @@ impl Editor {
             scroll: Scroll::default(),
             scroll_limits: ScrollLimits::default(),
             text_area: size(px(0.0), px(0.0)),
+            text_origin: point(px(0.0), px(0.0)),
+            dragging: false,
             longest_line_seen: 0,
         }
     }
@@ -127,19 +136,77 @@ impl Editor {
     /// Moves the cursor and makes sure it is on screen afterwards, even if it did not move
     /// (pressing an arrow key brings back a cursor that was scrolled away).
     pub(crate) fn move_cursor(&mut self, movement: Movement, cx: &mut Context<Self>) {
-        self.selection = self.selection.moved(movement, &self.buffer);
+        self.set_selection(self.selection.moved(movement, &self.buffer), cx);
+    }
+
+    /// Changes the selection the way the user does: the cursor is shown and kept on screen.
+    fn set_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.selection = selection;
         // Moving away ends a composition; what was composed so far stays as typed.
         self.marked = None;
         self.reveal_cursor = true;
         self.restart_blink(cx);
     }
 
+    /// The position in the text at a point of the window. `nearest` picks the closest
+    /// place a cursor can be, which is what a click wants; without it the result is the
+    /// start of the character under the point, to know which word was double-clicked.
+    /// Points outside the text give the nearest line and end of line.
+    fn offset_at(&self, position: gpui::Point<Pixels>, nearest: bool) -> usize {
+        let x = f32::from(position.x - self.text_origin.x) + self.scroll.x;
+        let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
+        let line = (y / f32::from(LINE_HEIGHT)).max(0.0) as usize;
+        let line = line.min(self.buffer.line_count() - 1);
+        let cells = x / f32::from(self.char_width).max(1.0);
+        let cells = if nearest { cells } else { cells.floor() };
+        let line_text = self.buffer.line_text(line).unwrap_or_default();
+        let column = column_at(&line_text, cells, TAB_SIZE);
+        self.buffer
+            .point_to_offset(Point::new(line, column))
+            .unwrap_or(0)
+    }
+
+    /// A press of the left button on the text: one click places the cursor (with shift, it
+    /// extends the selection up to there), two select a word, three a line.
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = match event.click_count {
+            1 => {
+                let offset = self.offset_at(event.position, true);
+                if event.modifiers.shift {
+                    Selection::new(self.selection.anchor(), offset)
+                } else {
+                    Selection::cursor(offset)
+                }
+            }
+            2 => Selection::word_at(self.offset_at(event.position, false), &self.buffer),
+            _ => Selection::line_at(self.offset_at(event.position, false), &self.buffer),
+        };
+        // Only a single click starts a drag, so a shaky double click keeps its word.
+        self.dragging = event.click_count == 1;
+        self.set_selection(selection, cx);
+    }
+
+    /// The mouse moved, anywhere in the window, while a drag was going on.
+    fn on_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The button was released where we could not see it, outside the window.
+            self.dragging = false;
+            return;
+        }
+        let head = self.offset_at(event.position, true);
+        if head != self.selection.head() {
+            self.set_selection(Selection::new(self.selection.anchor(), head), cx);
+        }
+    }
+
     /// Moves the cursor like [`Self::move_cursor`], selecting what it passes over.
     pub(crate) fn select(&mut self, movement: Movement, cx: &mut Context<Self>) {
-        self.selection = self.selection.extended(movement, &self.buffer);
-        self.marked = None;
-        self.reveal_cursor = true;
-        self.restart_blink(cx);
+        self.set_selection(self.selection.extended(movement, &self.buffer), cx);
     }
 
     /// Selects the whole text, with the cursor at the end. The view does not scroll there.
@@ -335,13 +402,35 @@ impl Render for Editor {
         let editor = cx.entity();
         let input_target = cx.entity();
         let focus_handle = self.focus_handle.clone();
+        // While dragging, the mouse is followed over the whole window: an element only hears
+        // about the mouse over itself, and a selection must keep growing when the pointer
+        // leaves the editor. These listeners last one frame, so they go away with the drag.
+        let drag_target = self.dragging.then(|| cx.entity());
         let measure = canvas(
             move |bounds, _window, cx| {
-                editor.update(cx, |editor, _| editor.text_area = bounds.size);
+                editor.update(cx, |editor, _| {
+                    editor.text_area = bounds.size;
+                    editor.text_origin = bounds.origin;
+                });
             },
             move |bounds, _, window, cx| {
                 let input_handler = ElementInputHandler::new(bounds, input_target);
                 window.handle_input(&focus_handle, input_handler, cx);
+                let Some(editor) = drag_target else { return };
+                let released = editor.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        editor.update(cx, |editor, cx| editor.on_drag(event, cx));
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                        released.update(cx, |editor, cx| {
+                            editor.dragging = false;
+                            cx.notify();
+                        });
+                    }
+                });
             },
         )
         .absolute()
@@ -409,6 +498,8 @@ impl Render for Editor {
             .min_w_0()
             .relative()
             .overflow_hidden()
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .child(measure)
             .child(
                 div()
@@ -495,8 +586,125 @@ pub(crate) mod tests {
         editor.read_with(cx, |editor, _| (editor.scroll.x, editor.scroll.y))
     }
 
+    /// Gives the editor the focus with a click on the line numbers, which does not move
+    /// the cursor.
     pub(crate) fn click_in_the_editor(cx: &mut VisualTestContext) {
-        cx.simulate_click(point(px(200.0), px(200.0)), Modifiers::default());
+        cx.simulate_click(point(px(5.0), px(200.0)), Modifiers::default());
+    }
+
+    /// The point of the window `cells` cells into line `line` of an editor that is not
+    /// scrolled: `(1, 4.5)` is the middle of the fifth cell of the second line.
+    fn at(
+        line: usize,
+        cells: f32,
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> gpui::Point<Pixels> {
+        editor.read_with(cx, |editor, _| {
+            editor.text_origin + point(editor.char_width * cells, LINE_HEIGHT * (line as f32 + 0.5))
+        })
+    }
+
+    /// A press and release of the left button, as the `clicks`-th click in a row.
+    fn click(
+        position: gpui::Point<Pixels>,
+        clicks: usize,
+        modifiers: Modifiers,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers,
+            click_count: clicks,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_up(position, MouseButton::Left, modifiers);
+    }
+
+    const MOUSE_TEXT: &str = "one two\n\tthree four\nfive";
+    // Offsets: `one two` 0..7; the tab at 8, `three` 9..14, `four` 15..19; `five` 20..24.
+    // Cells of the second line: the tab fills 0..4, `three` 4..9, `four` 10..14.
+
+    #[gpui::test]
+    fn a_click_places_the_cursor_and_shift_click_extends(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(MOUSE_TEXT, cx);
+        let none = Modifiers::default();
+        let mut after = |line, cells, modifiers| {
+            click(at(line, cells, &editor, cx), 1, modifiers, cx);
+            selected(&editor, cx)
+        };
+        // The nearest place between two characters.
+        assert_eq!(after(0, 4.2, none), (4, 4));
+        assert_eq!(after(0, 4.8, none), (5, 5));
+        // A tab is one character, four cells wide.
+        assert_eq!(after(1, 1.0, none), (8, 8));
+        assert_eq!(after(1, 3.0, none), (9, 9));
+        assert_eq!(after(1, 6.1, none), (11, 11));
+        // Past the end of a line, and below the last line.
+        assert_eq!(after(0, 60.0, none), (7, 7));
+        assert_eq!(after(9, 2.1, none), (22, 22));
+
+        assert_eq!(after(0, 1.1, none), (1, 1));
+        assert_eq!(after(1, 6.1, Modifiers::shift()), (1, 11));
+        assert_eq!(after(0, 0.0, Modifiers::shift()), (1, 0));
+        // The click also gave the editor the focus.
+        cx.simulate_input("x");
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.buffer.text().len()),
+            24
+        );
+    }
+
+    #[gpui::test]
+    fn dragging_selects_even_outside_the_editor(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(MOUSE_TEXT, cx);
+        let none = Modifiers::default();
+        let left = MouseButton::Left;
+
+        let inside = at(1, 6.1, &editor, cx);
+        let start = at(0, 1.1, &editor, cx);
+
+        // Moving without a button pressed does nothing.
+        cx.simulate_mouse_move(inside, None, none);
+        assert_eq!(selected(&editor, cx), (0, 0));
+
+        cx.simulate_mouse_down(start, left, none);
+        cx.simulate_mouse_move(inside, left, none);
+        assert_eq!(selected(&editor, cx), (1, 11));
+        // Over the line numbers, then above and left of the whole window.
+        cx.simulate_mouse_move(point(px(2.0), px(50.0)), left, none);
+        assert_eq!(selected(&editor, cx), (1, 20));
+        cx.simulate_mouse_move(point(px(-40.0), px(-40.0)), left, none);
+        assert_eq!(selected(&editor, cx), (1, 0));
+
+        // After the release, the mouse is free again.
+        cx.simulate_mouse_up(point(px(-40.0), px(-40.0)), left, none);
+        cx.simulate_mouse_move(inside, None, none);
+        assert_eq!(selected(&editor, cx), (1, 0));
+    }
+
+    #[gpui::test]
+    fn a_double_click_selects_a_word_and_a_triple_click_a_line(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(MOUSE_TEXT, cx);
+        let mut after = |line, cells, clicks| {
+            click(
+                at(line, cells, &editor, cx),
+                clicks,
+                Modifiers::default(),
+                cx,
+            );
+            selected(&editor, cx)
+        };
+        assert_eq!(after(1, 5.0, 2), (9, 14));
+        // The word is the one under the pointer, even on the far half of its last letter,
+        // where a single click would put the cursor after it.
+        assert_eq!(after(1, 8.9, 2), (9, 14));
+        assert_eq!(after(1, 9.5, 2), (14, 15)); // the space
+        assert_eq!(after(1, 60.0, 2), (15, 19)); // past the end: the last word
+        // Three clicks: the line and its ending; the last line has none.
+        assert_eq!(after(1, 5.0, 3), (8, 20));
+        assert_eq!(after(2, 1.0, 3), (20, 24));
     }
 
     /// Presses the keys and returns where the cursor ends up.
