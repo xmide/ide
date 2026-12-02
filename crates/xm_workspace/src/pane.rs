@@ -8,11 +8,12 @@
 //! the pane remembers each view's focus handle so its owner can hand the focus over. The
 //! workspace handles the tab actions and calls the methods below; mouse clicks are handled
 //! here and reported with a [`PaneEvent`]. The pane cannot create content, so its `+` button
-//! only asks for a new tab.
+//! only asks for a new tab. For the same reason it cannot tell whether a view has unsaved
+//! changes: the owner says so with [`Pane::set_modified`].
 
 use gpui::{
-    AnyView, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
-    MouseDownEvent, Pixels, SharedString, Window, div, prelude::*, px,
+    AnyView, App, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    MouseButton, MouseDownEvent, Pixels, SharedString, Window, div, prelude::*, px,
 };
 use xm_actions::{Keymap, display_keystrokes};
 
@@ -24,6 +25,8 @@ struct Tab {
     view: AnyView,
     /// Focusing it gives the keyboard to the view.
     focus_handle: FocusHandle,
+    /// The view has unsaved changes: the tab shows a dot.
+    modified: bool,
 }
 
 pub enum PaneEvent {
@@ -77,8 +80,27 @@ impl Pane {
             title: title.into(),
             focus_handle: view.focus_handle(cx),
             view: view.into(),
+            modified: false,
         });
         self.active = Some(self.tabs.len() - 1);
+    }
+
+    /// Says whether the view of a tab has unsaved changes. The tab is found by its view
+    /// (`entity.entity_id()`), because indexes shift when tabs close. Does nothing if no tab
+    /// shows that view.
+    pub fn set_modified(&mut self, view: EntityId, modified: bool) {
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.view.entity_id() == view)
+        {
+            tab.modified = modified;
+        }
+    }
+
+    /// Whether the tab at `index` is marked as modified. False if there is no such tab.
+    pub fn is_tab_modified(&self, index: usize) -> bool {
+        self.tabs.get(index).is_some_and(|tab| tab.modified)
     }
 
     /// Makes the tab at `index` active. Does nothing if there is no such tab.
@@ -130,6 +152,8 @@ impl Pane {
     fn render_tab(&self, index: usize, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
         let is_active = self.active == Some(index);
+        // A modified tab shows a dot where the cross is, as in VS Code. It still closes.
+        let is_modified = self.tabs[index].modified;
         let close_button = div()
             .px_1()
             .rounded_sm()
@@ -145,7 +169,7 @@ impl Pane {
                     cx.notify();
                 }),
             )
-            .child("×");
+            .child(if is_modified { "●" } else { "×" });
 
         div()
             .h_full()
@@ -316,6 +340,40 @@ mod tests {
         assert_eq!(pane.active_focus_handle(), Some(&first));
         pane.close_tab(0);
         assert_eq!(pane.active_focus_handle(), Some(&second));
+    }
+
+    #[gpui::test]
+    fn the_modified_mark_stays_with_its_view(cx: &mut TestAppContext) {
+        let mut pane = Pane::new();
+        let views = [(); 3].map(|()| cx.new(|cx| TestView(cx.focus_handle())));
+        cx.update(|cx| {
+            for view in &views {
+                pane.open_tab("tab", view.clone(), cx);
+            }
+        });
+        let marks = |pane: &Pane| -> Vec<bool> {
+            (0..pane.tab_count())
+                .map(|index| pane.is_tab_modified(index))
+                .collect()
+        };
+        assert_eq!(marks(&pane), [false, false, false]);
+
+        pane.set_modified(views[1].entity_id(), true);
+        assert_eq!(marks(&pane), [false, true, false]);
+
+        // Closing and opening other tabs moves the tab, not the mark.
+        pane.close_tab(0);
+        assert_eq!(marks(&pane), [true, false]);
+        open_tab(&mut pane, "new", cx);
+        assert_eq!(marks(&pane), [true, false, false]);
+
+        pane.set_modified(views[1].entity_id(), false);
+        assert_eq!(marks(&pane), [false, false, false]);
+
+        // A view that is not in the pane (its tab was closed): nothing happens.
+        pane.set_modified(views[0].entity_id(), true);
+        assert_eq!(marks(&pane), [false, false, false]);
+        assert!(!pane.is_tab_modified(9));
     }
 
     #[gpui::test]

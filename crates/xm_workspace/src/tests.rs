@@ -303,3 +303,26 @@ fn workspace_shortcuts_work_while_an_editor_has_focus(cx: &mut TestAppContext) {
         assert_eq!(workspace.pane().read(cx).tab_count(), 2);
     });
 }
+
+#[gpui::test]
+fn typing_marks_the_tab_of_that_editor_as_modified(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    let pane = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    let marks = |cx: &mut gpui::VisualTestContext| -> Vec<bool> {
+        pane.read_with(cx, |pane, _| {
+            (0..pane.tab_count())
+                .map(|index| pane.is_tab_modified(index))
+                .collect()
+        })
+    };
+    cx.simulate_keystrokes("cmd-n cmd-n ctrl-shift-tab");
+    assert_eq!(marks(cx), [false, false, false]);
+
+    // Typed text goes to the focused editor, the one in the middle tab.
+    cx.simulate_input("x");
+    assert_eq!(marks(cx), [false, true, false]);
+
+    // The mark moves with its tab when the first one is closed, and new tabs start clean.
+    cx.simulate_keystrokes("ctrl-shift-tab cmd-w cmd-n");
+    assert_eq!(marks(cx), [true, false, false]);
+}

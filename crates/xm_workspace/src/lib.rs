@@ -45,7 +45,7 @@ use gpui::{
     Subscription, Window, actions, div, prelude::*, px,
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
-use xm_editor::Editor;
+use xm_editor::{Editor, EditorEvent};
 use xm_text::Buffer;
 
 use dock_resize::DockPosition;
@@ -178,6 +178,22 @@ impl Workspace {
         self.untitled_count += 1;
         let title = format!("Untitled-{}", self.untitled_count);
         let editor = cx.new(|cx| Editor::new(Buffer::new(), window, cx));
+        // The pane draws the tab but cannot ask its view anything, so the editor's state
+        // is passed on. The subscription ends by itself when the tab closes and the editor
+        // is dropped.
+        cx.subscribe(
+            &editor,
+            |this, editor, event: &EditorEvent, cx| match event {
+                EditorEvent::ModifiedChanged => {
+                    let modified = editor.read(cx).is_modified();
+                    this.pane.update(cx, |pane, cx| {
+                        pane.set_modified(editor.entity_id(), modified);
+                        cx.notify();
+                    });
+                }
+            },
+        )
+        .detach();
         self.pane.update(cx, |pane, cx| {
             pane.open_tab(title, editor, cx);
             cx.notify();

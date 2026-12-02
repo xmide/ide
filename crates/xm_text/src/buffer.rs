@@ -68,7 +68,11 @@ impl std::error::Error for PositionError {}
 /// The text is stored in a rope (the `ropey` crate): a tree of small chunks, so inserting or
 /// deleting in the middle of a large file costs about the same as at the end, and finding a
 /// line by number does not scan the file.
-#[derive(Clone, Debug, Default)]
+///
+/// Cloning is cheap: the copy shares its chunks with the original until one of them is
+/// edited. Two buffers are equal when they hold the same text; lengths are compared first, so
+/// buffers of different sizes are told apart without reading them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Buffer {
     rope: Rope,
 }
@@ -306,6 +310,21 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffers_are_equal_when_their_text_is() {
+        let original = Buffer::from("one\ntwo");
+        let mut copy = original.clone();
+        assert_eq!(copy, original);
+
+        copy.edit(3..3, "!").unwrap();
+        assert_ne!(copy, original);
+        assert_eq!(original.text(), "one\ntwo"); // the original is untouched
+
+        // Same text again, reached by a different route.
+        copy.edit(3..4, "").unwrap();
+        assert_eq!(copy, original);
+    }
 
     fn edited(text: &str, range: Range<usize>, new_text: &str) -> String {
         let mut buffer = Buffer::from(text);

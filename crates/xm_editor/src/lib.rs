@@ -20,4 +20,4 @@ mod scroll;
 pub mod settings;
 
 pub use actions::*;
-pub use editor::Editor;
+pub use editor::{Editor, EditorEvent};

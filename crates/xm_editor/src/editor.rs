@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Context, ElementInputHandler, FocusHandle, Focusable, Pixels, ScrollWheelEvent, Size,
-    Subscription, Task, Window, canvas, div, font, prelude::*, px, size,
+    App, Context, ElementInputHandler, EventEmitter, FocusHandle, Focusable, Pixels,
+    ScrollWheelEvent, Size, Subscription, Task, Window, canvas, div, font, prelude::*, px, size,
 };
 use xm_text::{Buffer, Movement, Selection};
 
@@ -18,9 +18,19 @@ const RIGHT_MARGIN_COLUMNS: usize = 2;
 /// Width of the bar drawn at the cursor.
 const CURSOR_WIDTH: Pixels = px(2.0);
 
+/// What an editor tells whoever subscribed to it (GPUI's `cx.subscribe`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorEvent {
+    /// [`Editor::is_modified`] now answers differently.
+    ModifiedChanged,
+}
+
 /// A view showing the text of a buffer, with line numbers and a cursor.
 pub struct Editor {
     pub(crate) buffer: Buffer,
+    /// The text as it was opened or last saved. The buffer is modified while it differs
+    /// from this.
+    saved: Buffer,
     /// Where the cursor is. Nothing can be selected yet, so it is always empty.
     pub(crate) selection: Selection,
     /// Text being composed: typed but not final yet, like the accent of a dead key waiting
@@ -65,6 +75,7 @@ impl Editor {
             editor.stop_blink(cx);
         });
         Self {
+            saved: buffer.clone(),
             buffer,
             selection: Selection::default(),
             marked: None,
@@ -89,6 +100,29 @@ impl Editor {
         self.selection
     }
 
+    /// Whether the text differs from what was opened or last saved. It compares the text,
+    /// so typing a character and deleting it again leaves the editor unmodified.
+    pub fn is_modified(&self) -> bool {
+        self.buffer != self.saved
+    }
+
+    /// Takes the current text as the saved one. For whoever writes the buffer to disk.
+    pub fn mark_saved(&mut self, cx: &mut Context<Self>) {
+        self.change_text(cx, |editor| editor.saved = editor.buffer.clone());
+    }
+
+    /// Runs `change` and emits [`EditorEvent::ModifiedChanged`] if it flipped
+    /// [`Self::is_modified`]. Checking is cheap except when both texts have the same
+    /// length, which is rare while typing.
+    fn change_text(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
+        let was_modified = self.is_modified();
+        change(self);
+        if self.is_modified() != was_modified {
+            cx.emit(EditorEvent::ModifiedChanged);
+            cx.notify();
+        }
+    }
+
     /// Moves the cursor and makes sure it is on screen afterwards, even if it did not move
     /// (pressing an arrow key brings back a cursor that was scrolled away).
     pub(crate) fn move_cursor(&mut self, movement: Movement, cx: &mut Context<Self>) {
@@ -104,9 +138,11 @@ impl Editor {
     pub(crate) fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         let start = self.buffer.clip_offset(range.start);
         let end = self.buffer.clip_offset(range.end).max(start);
-        if self.buffer.edit(start..end, text).is_ok() {
-            self.selection = Selection::cursor(start + text.len());
-        }
+        self.change_text(cx, |editor| {
+            if editor.buffer.edit(start..end, text).is_ok() {
+                editor.selection = Selection::cursor(start + text.len());
+            }
+        });
         self.marked = None;
         self.reveal_cursor = true;
         self.restart_blink(cx);
@@ -363,6 +399,8 @@ impl Render for Editor {
     }
 }
 
+impl EventEmitter<EditorEvent> for Editor {}
+
 impl Focusable for Editor {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -484,6 +522,60 @@ pub(crate) mod tests {
         assert_eq!(state(cx), (false, false));
         wait(2000, cx);
         assert_eq!(state(cx), (false, false));
+    }
+
+    #[gpui::test]
+    fn the_editor_reports_when_it_becomes_modified_or_unmodified(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("ab", cx);
+        click_in_the_editor(cx);
+        // Every event received, as the answer of `is_modified` at that moment.
+        let reported = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let reported = reported.clone();
+            cx.subscribe(&editor, move |editor, event, cx| {
+                assert_eq!(*event, EditorEvent::ModifiedChanged);
+                reported.borrow_mut().push(editor.read(cx).is_modified());
+            })
+        });
+        let mut after = |act: &dyn Fn(&mut VisualTestContext)| {
+            act(cx);
+            cx.run_until_parked();
+            let modified = editor.read_with(cx, |editor, _| editor.is_modified());
+            (modified, std::mem::take(&mut *reported.borrow_mut()))
+        };
+        let no_event = Vec::<bool>::new();
+
+        // Moving the cursor changes nothing.
+        assert_eq!(
+            after(&|cx| cx.simulate_keystrokes("right")),
+            (false, no_event.clone())
+        );
+        // The first change is reported, the following ones are not.
+        assert_eq!(after(&|cx| cx.simulate_input("x")), (true, vec![true]));
+        assert_eq!(
+            after(&|cx| cx.simulate_input("y")),
+            (true, no_event.clone())
+        );
+        // Back to the opened text by hand: not modified any more.
+        assert_eq!(
+            after(&|cx| cx.simulate_keystrokes("backspace")),
+            (true, no_event.clone())
+        );
+        assert_eq!(
+            after(&|cx| cx.simulate_keystrokes("backspace")),
+            (false, vec![false])
+        );
+
+        // Saving makes the current text the reference.
+        assert_eq!(after(&|cx| cx.simulate_input("z")), (true, vec![true]));
+        let save =
+            |cx: &mut VisualTestContext| editor.update(cx, |editor, cx| editor.mark_saved(cx));
+        assert_eq!(after(&save), (false, vec![false]));
+        assert_eq!(after(&save), (false, no_event));
+        assert_eq!(
+            after(&|cx| cx.simulate_keystrokes("backspace")),
+            (true, vec![true])
+        );
     }
 
     #[gpui::test]
