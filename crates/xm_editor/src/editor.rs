@@ -1,13 +1,13 @@
 use gpui::{
-    App, Context, FocusHandle, Focusable, Pixels, ScrollWheelEvent, Size, Window, canvas, div,
-    font, prelude::*, px, size,
+    App, Context, FocusHandle, Focusable, Pixels, ScrollWheelEvent, Size, Subscription, Task,
+    Window, canvas, div, font, prelude::*, px, size,
 };
 use xm_text::{Buffer, Movement, Selection};
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
 use crate::display::{display_column, display_lines};
 use crate::scroll::{Scroll, ScrollLimits, revealing, visible_rows};
-use crate::settings::{FONT_FAMILY, FONT_SIZE, LINE_HEIGHT, TAB_SIZE};
+use crate::settings::{CURSOR_BLINK_INTERVAL, FONT_FAMILY, FONT_SIZE, LINE_HEIGHT, TAB_SIZE};
 
 /// Empty space kept to the right of the longest line, in characters, so its end is not glued
 /// to the edge when scrolled all the way right.
@@ -24,6 +24,14 @@ pub struct Editor {
     /// What makes this editor the one receiving the keyboard. The cursor is only drawn
     /// while it has the focus.
     focus_handle: FocusHandle,
+    /// The hidden half of a blink. Always false while the cursor is not blinking.
+    cursor_hidden: bool,
+    /// The timer that makes the cursor blink, running only while the editor has the focus.
+    /// Dropping a task cancels it, so replacing or clearing this field stops the old timer.
+    blink_task: Option<Task<()>>,
+    /// Listening for the focus arriving and leaving; kept because dropping a subscription
+    /// stops it.
+    _focus_subscriptions: [Subscription; 2],
     /// Set when the cursor moved: the next render scrolls just enough to show it. Done
     /// there because that is where the size of a character and of the view are known.
     reveal_cursor: bool,
@@ -40,11 +48,21 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(buffer: Buffer, cx: &mut Context<Self>) -> Self {
+    pub fn new(buffer: Buffer, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        let on_focus = cx.on_focus(&focus_handle, window, |editor, _window, cx| {
+            editor.restart_blink(cx);
+        });
+        let on_blur = cx.on_blur(&focus_handle, window, |editor, _window, cx| {
+            editor.stop_blink(cx);
+        });
         Self {
             buffer,
             selection: Selection::default(),
-            focus_handle: cx.focus_handle(),
+            focus_handle,
+            cursor_hidden: false,
+            blink_task: None,
+            _focus_subscriptions: [on_focus, on_blur],
             reveal_cursor: false,
             scroll: Scroll::default(),
             scroll_limits: ScrollLimits::default(),
@@ -66,6 +84,35 @@ impl Editor {
     pub(crate) fn move_cursor(&mut self, movement: Movement, cx: &mut Context<Self>) {
         self.selection = self.selection.moved(movement, &self.buffer);
         self.reveal_cursor = true;
+        self.restart_blink(cx);
+    }
+
+    /// Shows the cursor and starts the blink timer from zero. Called when the editor gets
+    /// the focus and on every cursor activity, so the cursor is solid while the user is
+    /// doing something and only blinks once they pause.
+    fn restart_blink(&mut self, cx: &mut Context<Self>) {
+        self.cursor_hidden = false;
+        // Runs alongside the editor, on the main thread, until the task is dropped or the
+        // editor is gone (then `update` fails).
+        self.blink_task = Some(cx.spawn(async move |editor, cx| {
+            loop {
+                cx.background_executor().timer(CURSOR_BLINK_INTERVAL).await;
+                let toggled = editor.update(cx, |editor, cx| {
+                    editor.cursor_hidden = !editor.cursor_hidden;
+                    cx.notify();
+                });
+                if toggled.is_err() {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    /// Stops blinking: an editor without the focus draws no cursor, so it needs no timer.
+    fn stop_blink(&mut self, cx: &mut Context<Self>) {
+        self.blink_task = None;
+        self.cursor_hidden = false;
         cx.notify();
     }
 
@@ -201,6 +248,7 @@ impl Render for Editor {
         // The cursor is a thin bar over the text, placed by row and cell. It lives inside
         // the scrolled content, so it moves with the text.
         let cursor_bar = (self.focus_handle.is_focused(window)
+            && !self.cursor_hidden
             && visible.rows.contains(&cursor.line))
         .then(|| {
             div()
@@ -281,7 +329,7 @@ mod tests {
         });
         // Opening a window draws the view once; a panic while rendering fails the test.
         let buffer = Buffer::from(text);
-        cx.add_window_view(|_, cx| Editor::new(buffer, cx))
+        cx.add_window_view(|window, cx| Editor::new(buffer, window, cx))
     }
 
     /// Scrolls like a trackpad would: `dy` pixels down, `dx` pixels right.
@@ -323,6 +371,55 @@ mod tests {
         click_in_the_editor(cx);
         assert!(is_focused(cx));
         assert_eq!(head_after("right", &editor, cx), 1);
+    }
+
+    /// GPUI's test clock only moves when told to, so this takes no real time.
+    #[gpui::test]
+    fn the_cursor_blinks_while_the_editor_has_the_focus(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(SOURCE, cx);
+        // (is the blink timer running, is the cursor in the hidden half of a blink)
+        let state = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                (editor.blink_task.is_some(), editor.cursor_hidden)
+            })
+        };
+        let wait = |milliseconds: u64, cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(milliseconds));
+            cx.run_until_parked();
+        };
+        assert_eq!(CURSOR_BLINK_INTERVAL.as_millis(), 500);
+        // Focus changes are only reported in the active window; a test window starts
+        // inactive.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(state(cx), (false, false));
+
+        click_in_the_editor(cx);
+        assert_eq!(state(cx), (true, false));
+        wait(500, cx);
+        assert_eq!(state(cx), (true, true));
+        wait(500, cx);
+        assert_eq!(state(cx), (true, false));
+
+        // Halfway through the hidden half, a key shows the cursor at once...
+        wait(750, cx);
+        assert_eq!(state(cx), (true, true));
+        cx.simulate_keystrokes("right");
+        assert_eq!(state(cx), (true, false));
+        // ...and it stays solid for a whole interval from the key press, not from the old
+        // rhythm (which would have flipped it 250 ms later).
+        wait(400, cx);
+        assert_eq!(state(cx), (true, false));
+        wait(100, cx);
+        assert_eq!(state(cx), (true, true));
+
+        // Without the focus there is no timer, and nothing changes any more.
+        cx.update(|window, _| window.blur());
+        cx.run_until_parked();
+        assert_eq!(state(cx), (false, false));
+        wait(2000, cx);
+        assert_eq!(state(cx), (false, false));
     }
 
     #[gpui::test]
