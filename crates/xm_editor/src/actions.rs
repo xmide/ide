@@ -23,7 +23,11 @@ actions!(
         MoveToLineStart,
         MoveToLineEnd,
         MoveToBufferStart,
-        MoveToBufferEnd
+        MoveToBufferEnd,
+        Newline,
+        DeleteBackward,
+        DeleteForward,
+        InsertTab
     ]
 );
 
@@ -54,7 +58,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.move_to_buffer_end",
         "Cursor to Bottom",
         MoveToBufferEnd,
-    )
+    )?;
+    registry.register("editor.newline", "Insert Line Break", Newline)?;
+    registry.register("editor.delete_backward", "Delete Left", DeleteBackward)?;
+    registry.register("editor.delete_forward", "Delete Right", DeleteForward)?;
+    registry.register("editor.insert_tab", "Insert Tab", InsertTab)
 }
 
 /// Adds the editor's default keys (the macOS ones) to a keymap. They only apply inside an
@@ -73,6 +81,10 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("cmd-right", "editor.move_to_line_end"),
         ("cmd-up", "editor.move_to_buffer_start"),
         ("cmd-down", "editor.move_to_buffer_end"),
+        ("enter", "editor.newline"),
+        ("backspace", "editor.delete_backward"),
+        ("delete", "editor.delete_forward"),
+        ("tab", "editor.insert_tab"),
     ]
     .into_iter()
     .fold(keymap, |keymap, (keys, id)| {
@@ -98,5 +110,20 @@ pub(crate) fn handle_actions(element: Div, cx: &mut Context<Editor>) -> Div {
     let element = on::<MoveToLineStart>(element, Movement::LineStart, cx);
     let element = on::<MoveToLineEnd>(element, Movement::LineEnd, cx);
     let element = on::<MoveToBufferStart>(element, Movement::BufferStart, cx);
-    on::<MoveToBufferEnd>(element, Movement::BufferEnd, cx)
+    let element = on::<MoveToBufferEnd>(element, Movement::BufferEnd, cx);
+    // Keys that edit. Plain typing does not come through actions but through the system's
+    // text input (see `input.rs`).
+    element
+        .on_action(cx.listener(|editor, _: &Newline, _window, cx| editor.insert("\n", cx)))
+        .on_action(cx.listener(|editor, _: &InsertTab, _window, cx| editor.insert("\t", cx)))
+        .on_action(
+            cx.listener(|editor, _: &DeleteBackward, _window, cx| {
+                editor.delete(Movement::Left, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|editor, _: &DeleteForward, _window, cx| {
+                editor.delete(Movement::Right, cx)
+            }),
+        )
 }

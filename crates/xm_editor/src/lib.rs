@@ -1,17 +1,20 @@
 //! The code editor view.
 //!
-//! An [`Editor`] shows the text of an `xm_text::Buffer` and scrolls through it. There is no
-//! cursor and no typing yet. Only the lines on screen are built each frame, so the size of
+//! An [`Editor`] shows the text of an `xm_text::Buffer` and scrolls through it. It has a cursor
+//! and can be typed in; there is no selection yet. Only the lines on screen are built each frame, so the size of
 //! the file does not matter.
 //!
 //! - `settings`: font size, line height, tab size. Constants until user settings exist.
 //! - `platform`: what differs per operating system (the default monospace font).
 //! - `display`: turning buffer lines into what is drawn (tab expansion), without any GPUI.
+//! - `actions`: the editor's keyboard actions and their default keys.
+//! - `input`: how typed text reaches the editor, including dead keys and input methods.
 //! - `scroll`: the scroll position, its limits and the rows it makes visible, also pure.
 
 mod actions;
 mod display;
 mod editor;
+mod input;
 mod platform;
 mod scroll;
 pub mod settings;

@@ -251,6 +251,30 @@ impl Buffer {
         }
     }
 
+    /// The text between two offsets. Both are brought to valid positions first, and a range
+    /// that ends before it starts gives an empty string.
+    pub fn text_in_range(&self, range: Range<usize>) -> String {
+        let start = self.clip_offset(range.start);
+        let end = self.clip_offset(range.end).max(start);
+        self.rope.byte_slice(start..end).to_string()
+    }
+
+    /// The same position counted in UTF-16 code units instead of UTF-8 bytes. Operating
+    /// systems address text this way when they talk to an application about typing: `é` is
+    /// two bytes but one unit, `🙂` is four bytes and two units.
+    pub fn offset_to_utf16(&self, offset: usize) -> usize {
+        let char_index = self.rope.byte_to_char(self.clip_offset(offset));
+        self.rope.char_to_utf16_cu(char_index)
+    }
+
+    /// The offset of a position given in UTF-16 code units, brought to a valid position: the
+    /// end of the buffer if it is past it, the start of the character it is inside.
+    pub fn utf16_to_offset(&self, utf16_offset: usize) -> usize {
+        let utf16_offset = utf16_offset.min(self.rope.len_utf16_cu());
+        let char_index = self.rope.utf16_cu_to_char(utf16_offset);
+        self.clip_offset(self.rope.char_to_byte(char_index))
+    }
+
     /// The characters from `offset` to the end of the buffer.
     pub(crate) fn chars_after(&self, offset: usize) -> impl Iterator<Item = char> + '_ {
         self.rope
@@ -311,6 +335,25 @@ mod tests {
         assert_eq!(buffer.next_offset(1), 3);
         assert_eq!(buffer.prev_offset(4), 3);
         assert_eq!(buffer.prev_offset(3), 1);
+    }
+
+    #[test]
+    fn utf16_offsets_convert_both_ways() {
+        // bytes: a 0, é 1-2, 🙂 3-6, \r 7, \n 8, end 9. UTF-16: a 0, é 1, 🙂 2-3, \r 4, \n 5.
+        let buffer = Buffer::from("aé🙂\r\n");
+        let to_utf16: Vec<usize> = [0, 1, 3, 7, 9].map(|o| buffer.offset_to_utf16(o)).into();
+        assert_eq!(to_utf16, [0, 1, 2, 4, 6]);
+        let to_offset: Vec<usize> = (0..=7).map(|u| buffer.utf16_to_offset(u)).collect();
+        // Inside the 🙂 pair goes to its start; inside \r\n to its start; past the end, the end.
+        assert_eq!(to_offset, [0, 1, 3, 3, 7, 7, 9, 9]);
+    }
+
+    #[test]
+    fn text_in_range_copies_a_stretch_of_text() {
+        let buffer = Buffer::from("one\ntwo");
+        assert_eq!(buffer.text_in_range(4..7), "two");
+        assert_eq!(buffer.text_in_range(2..99), "e\ntwo");
+        assert_eq!(buffer.text_in_range(Range { start: 5, end: 2 }), "");
     }
 
     #[test]

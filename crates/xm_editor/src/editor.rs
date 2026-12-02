@@ -1,6 +1,8 @@
+use std::ops::Range;
+
 use gpui::{
-    App, Context, FocusHandle, Focusable, Pixels, ScrollWheelEvent, Size, Subscription, Task,
-    Window, canvas, div, font, prelude::*, px, size,
+    App, Context, ElementInputHandler, FocusHandle, Focusable, Pixels, ScrollWheelEvent, Size,
+    Subscription, Task, Window, canvas, div, font, prelude::*, px, size,
 };
 use xm_text::{Buffer, Movement, Selection};
 
@@ -18,9 +20,13 @@ const CURSOR_WIDTH: Pixels = px(2.0);
 
 /// A view showing the text of a buffer, with line numbers and a cursor.
 pub struct Editor {
-    buffer: Buffer,
+    pub(crate) buffer: Buffer,
     /// Where the cursor is. Nothing can be selected yet, so it is always empty.
-    selection: Selection,
+    pub(crate) selection: Selection,
+    /// Text being composed: typed but not final yet, like the accent of a dead key waiting
+    /// for its letter, or the syllables an input method is turning into a character. The
+    /// next thing typed replaces it. It is in the buffer and drawn underlined.
+    pub(crate) marked: Option<Range<usize>>,
     /// What makes this editor the one receiving the keyboard. The cursor is only drawn
     /// while it has the focus.
     focus_handle: FocusHandle,
@@ -35,7 +41,9 @@ pub struct Editor {
     /// Set when the cursor moved: the next render scrolls just enough to show it. Done
     /// there because that is where the size of a character and of the view are known.
     reveal_cursor: bool,
-    scroll: Scroll,
+    /// Width of one character, measured by the last render.
+    pub(crate) char_width: Pixels,
+    pub(crate) scroll: Scroll,
     /// Limits computed by the last render, used when the next wheel event arrives.
     scroll_limits: ScrollLimits,
     /// Size of the area the text is drawn in, measured while painting. Zero until the first
@@ -59,6 +67,8 @@ impl Editor {
         Self {
             buffer,
             selection: Selection::default(),
+            marked: None,
+            char_width: px(0.0),
             focus_handle,
             cursor_hidden: false,
             blink_task: None,
@@ -83,8 +93,35 @@ impl Editor {
     /// (pressing an arrow key brings back a cursor that was scrolled away).
     pub(crate) fn move_cursor(&mut self, movement: Movement, cx: &mut Context<Self>) {
         self.selection = self.selection.moved(movement, &self.buffer);
+        // Moving away ends a composition; what was composed so far stays as typed.
+        self.marked = None;
         self.reveal_cursor = true;
         self.restart_blink(cx);
+    }
+
+    /// Replaces the text in `range` with `text` and leaves the cursor after it. Every change
+    /// to the text goes through here.
+    pub(crate) fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        let start = self.buffer.clip_offset(range.start);
+        let end = self.buffer.clip_offset(range.end).max(start);
+        if self.buffer.edit(start..end, text).is_ok() {
+            self.selection = Selection::cursor(start + text.len());
+        }
+        self.marked = None;
+        self.reveal_cursor = true;
+        self.restart_blink(cx);
+    }
+
+    /// Types `text` at the cursor.
+    pub(crate) fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.replace(self.selection.range(), text, cx);
+    }
+
+    /// Deletes from the cursor to where `movement` would take it: `Left` is backspace,
+    /// `Right` is delete. At the edge of the buffer there is nothing to delete.
+    pub(crate) fn delete(&mut self, movement: Movement, cx: &mut Context<Self>) {
+        let range = self.selection.extended(movement, &self.buffer).range();
+        self.replace(range, "", cx);
     }
 
     /// Shows the cursor and starts the blink timer from zero. Called when the editor gets
@@ -150,6 +187,7 @@ impl Render for Editor {
             .ok()
             .filter(|width| *width > px(0.0))
             .unwrap_or(FONT_SIZE * 0.6);
+        self.char_width = char_width;
 
         // Before the first paint the text area has not been measured; the window is at least
         // as tall, so using its height only builds a few rows too many, once.
@@ -233,14 +271,21 @@ impl Render for Editor {
                     ),
             );
 
-        // Remembers the size of the text area for the next frame. A canvas is an element
-        // that only runs code while the window is laid out and painted.
+        // A canvas is an element that only runs code while the window is laid out and
+        // painted. This one remembers the size of the text area for the next frame, and
+        // tells the system that typed text goes to this editor (see `input.rs`); GPUI wants
+        // that said on every paint, and only listens while the editor has the focus.
         let editor = cx.entity();
+        let input_target = cx.entity();
+        let focus_handle = self.focus_handle.clone();
         let measure = canvas(
             move |bounds, _window, cx| {
                 editor.update(cx, |editor, _| editor.text_area = bounds.size);
             },
-            |_, _, _, _| {},
+            move |bounds, _, window, cx| {
+                let input_handler = ElementInputHandler::new(bounds, input_target);
+                window.handle_input(&focus_handle, input_handler, cx);
+            },
         )
         .absolute()
         .size_full();
@@ -260,6 +305,24 @@ impl Render for Editor {
                 .bg(colors.editor_cursor)
         });
 
+        // Text being composed is underlined, the way macOS shows it everywhere.
+        let marked_underline = self.marked.clone().and_then(|marked| {
+            let start = self.buffer.offset_to_point(marked.start).ok()?;
+            let row = visible.rows.clone().position(|line| line == start.line)?;
+            let line = self.buffer.line_text(start.line).ok()?;
+            let from = display_column(&line, start.column, TAB_SIZE);
+            let to = display_column(&line, start.column + marked.len(), TAB_SIZE);
+            Some(
+                div()
+                    .absolute()
+                    .top(LINE_HEIGHT * (row + 1) as f32 - px(2.0))
+                    .left(char_width * from as f32)
+                    .w(char_width * to.saturating_sub(from) as f32)
+                    .h(px(1.0))
+                    .bg(colors.editor_foreground),
+            )
+        });
+
         // Long lines are not wrapped. The rows are moved left by the horizontal scroll and
         // what falls outside the column is clipped by `overflow_hidden`.
         let text = div()
@@ -277,6 +340,7 @@ impl Render for Editor {
                     .flex_col()
                     .whitespace_nowrap()
                     .children(lines.into_iter().map(|line| row().child(line)))
+                    .children(marked_underline)
                     .children(cursor_bar),
             );
 
@@ -306,7 +370,7 @@ impl Focusable for Editor {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gpui::{
         Entity, Modifiers, ScrollDelta, TestAppContext, TouchPhase, VisualTestContext, point,
@@ -315,7 +379,7 @@ mod tests {
     const SOURCE: &str =
         "fn main() {\n\tlet greeting = \"hello\";\n\n\tprintln!(\"{greeting}\");\n}\n";
 
-    fn open_editor<'a>(
+    pub(crate) fn open_editor<'a>(
         text: &str,
         cx: &'a mut TestAppContext,
     ) -> (Entity<Editor>, &'a mut VisualTestContext) {
@@ -347,7 +411,7 @@ mod tests {
         editor.read_with(cx, |editor, _| (editor.scroll.x, editor.scroll.y))
     }
 
-    fn click_in_the_editor(cx: &mut VisualTestContext) {
+    pub(crate) fn click_in_the_editor(cx: &mut VisualTestContext) {
         cx.simulate_click(point(px(200.0), px(200.0)), Modifiers::default());
     }
 
