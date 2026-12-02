@@ -44,6 +44,8 @@ pub struct ThemeColors {
     /// Code in the editor, where syntax highlighting gives it no other colour.
     pub editor_foreground: Hsla,
     pub editor_line_number: Hsla,
+    /// The bar showing where typed text goes.
+    pub editor_cursor: Hsla,
     /// The strip holding the tabs, and the tabs that are not active.
     pub tab_bar_background: Hsla,
     pub tab_active_background: Hsla,

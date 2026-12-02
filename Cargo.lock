@@ -6894,6 +6894,7 @@ name = "xm_editor"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "xm_actions",
  "xm_text",
  "xm_theme",
 ]
@@ -6930,6 +6931,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "xm_actions",
+ "xm_editor",
  "xm_theme",
  "xm_workspace",
 ]

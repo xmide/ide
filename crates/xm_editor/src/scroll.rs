@@ -82,6 +82,20 @@ pub(crate) fn visible_rows(
     }
 }
 
+/// The scroll position, along one axis, that shows the stretch `start..start + len` of the
+/// content in a viewport, moving as little as possible from `scroll`: not at all if it is
+/// already in view, otherwise just until it touches the nearest edge.
+pub(crate) fn revealing(scroll: f32, start: f32, len: f32, viewport: f32) -> f32 {
+    if start < scroll {
+        start
+    } else if start + len > scroll + viewport {
+        // If the stretch is longer than the viewport, show its start.
+        (start + len - viewport).min(start)
+    } else {
+        scroll
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +187,17 @@ mod tests {
         );
         // An empty buffer still has its one empty line.
         assert_eq!(visible_rows(0.0, LINE, 100.0, 1).rows, 0..1);
+    }
+
+    #[test]
+    fn revealing_moves_only_as_far_as_needed() {
+        // Viewport shows 100..200.
+        assert_eq!(revealing(100.0, 120.0, 20.0, 100.0), 100.0); // already in view
+        assert_eq!(revealing(100.0, 60.0, 20.0, 100.0), 60.0); // above: bring to the top
+        assert_eq!(revealing(100.0, 190.0, 20.0, 100.0), 110.0); // below: to the bottom
+        assert_eq!(revealing(100.0, 400.0, 20.0, 100.0), 320.0);
+        // Too big to fit: its start wins.
+        assert_eq!(revealing(0.0, 300.0, 500.0, 100.0), 300.0);
     }
 
     #[test]

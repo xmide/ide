@@ -171,7 +171,7 @@ impl Workspace {
     pub fn open_untitled_tab(&mut self, cx: &mut Context<Self>) {
         self.untitled_count += 1;
         let title = format!("Untitled-{}", self.untitled_count);
-        let editor = cx.new(|_| Editor::new(Buffer::new()));
+        let editor = cx.new(|cx| Editor::new(Buffer::new(), cx));
         self.update_pane(cx, |pane| pane.open_tab(title, editor));
     }
 

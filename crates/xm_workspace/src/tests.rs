@@ -192,3 +192,30 @@ fn key_bindings_toggle_the_docks(cx: &mut TestAppContext) {
         assert_eq!(visible(workspace), (true, true))
     });
 }
+
+/// The editor is inside the workspace, so the workspace's shortcuts still reach it when the
+/// editor holds the keyboard focus.
+#[gpui::test]
+fn workspace_shortcuts_work_while_an_editor_has_focus(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    let workspace_is_focused = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, _| {
+            workspace.focus_handle.is_focused(window)
+        })
+    };
+    assert!(workspace_is_focused(cx));
+
+    // A click in the middle of the editor area moves the focus into the editor.
+    let middle = cx.update(|window, _| {
+        let size = window.viewport_size();
+        gpui::point(size.width * 0.6, size.height * 0.4)
+    });
+    cx.simulate_click(middle, gpui::Modifiers::default());
+    assert!(!workspace_is_focused(cx));
+
+    cx.simulate_keystrokes("cmd-b cmd-n");
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.side_dock.is_visible());
+        assert_eq!(workspace.pane().read(cx).tab_count(), 2);
+    });
+}

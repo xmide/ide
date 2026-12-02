@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-use gpui::{App, Global, KeyBinding, SharedString};
+use std::rc::Rc;
+
+use gpui::{App, Global, KeyBinding, KeyBindingContextPredicate, SharedString};
 
 use crate::ActionRegistry;
 
@@ -12,7 +14,15 @@ use crate::ActionRegistry;
 /// `cmd-shift-p`), several keystrokes separated by spaces for a sequence (`cmd-k cmd-s`).
 #[derive(Clone, Debug, Default)]
 pub struct Keymap {
-    bindings: Vec<(SharedString, SharedString)>,
+    bindings: Vec<Binding>,
+}
+
+#[derive(Clone, Debug)]
+struct Binding {
+    keystrokes: SharedString,
+    action_id: SharedString,
+    /// Where the binding applies. `None`: wherever the action is handled.
+    context: Option<SharedString>,
 }
 
 /// Why a keymap could not be installed.
@@ -25,6 +35,8 @@ pub enum KeymapError {
     },
     /// The keystrokes could not be parsed.
     InvalidKeystrokes { keystrokes: SharedString },
+    /// The context of a binding could not be parsed.
+    InvalidContext { context: SharedString },
 }
 
 impl fmt::Display for KeymapError {
@@ -36,6 +48,9 @@ impl fmt::Display for KeymapError {
             } => write!(f, "`{keystrokes}` is bound to unknown action `{action_id}`"),
             Self::InvalidKeystrokes { keystrokes } => {
                 write!(f, "`{keystrokes}` is not a valid keystroke")
+            }
+            Self::InvalidContext { context } => {
+                write!(f, "`{context}` is not a valid key context")
             }
         }
     }
@@ -77,7 +92,28 @@ impl Keymap {
 
     /// Adds a binding. Later bindings for the same keys take precedence in GPUI.
     pub fn bind(mut self, keystrokes: &'static str, action_id: &'static str) -> Self {
-        self.bindings.push((keystrokes.into(), action_id.into()));
+        self.bindings.push(Binding {
+            keystrokes: keystrokes.into(),
+            action_id: action_id.into(),
+            context: None,
+        });
+        self
+    }
+
+    /// Adds a binding that only applies while the keyboard focus is inside an element
+    /// carrying that key context (GPUI's `.key_context("Editor")`). This is how the arrow
+    /// keys can move the cursor in an editor and do something else in a list.
+    pub fn bind_in(
+        mut self,
+        context: &'static str,
+        keystrokes: &'static str,
+        action_id: &'static str,
+    ) -> Self {
+        self.bindings.push(Binding {
+            keystrokes: keystrokes.into(),
+            action_id: action_id.into(),
+            context: Some(context.into()),
+        });
         self
     }
 
@@ -86,14 +122,29 @@ impl Keymap {
         self.bindings
             .iter()
             .rev()
-            .find(|(_, id)| id.as_ref() == action_id)
-            .map(|(keystrokes, _)| keystrokes)
+            .find(|binding| binding.action_id.as_ref() == action_id)
+            .map(|binding| &binding.keystrokes)
     }
 
     /// Hands every binding to GPUI. Nothing is installed if any binding is invalid.
     pub fn install(&self, registry: &ActionRegistry, cx: &mut App) -> Result<(), KeymapError> {
         let mut key_bindings = Vec::with_capacity(self.bindings.len());
-        for (keystrokes, action_id) in &self.bindings {
+        for binding in &self.bindings {
+            let Binding {
+                keystrokes,
+                action_id,
+                context,
+            } = binding;
+            let context = match context {
+                Some(context) => Some(Rc::new(
+                    KeyBindingContextPredicate::parse(context).map_err(|_| {
+                        KeymapError::InvalidContext {
+                            context: context.clone(),
+                        }
+                    })?,
+                )),
+                None => None,
+            };
             let entry = registry
                 .get(action_id)
                 .ok_or_else(|| KeymapError::UnknownAction {
@@ -103,7 +154,7 @@ impl Keymap {
             let key_binding = KeyBinding::load(
                 keystrokes,
                 entry.build(),
-                None,  // no context: the binding works wherever the action is handled
+                context,
                 false, // match the key's character, not its physical position
                 None,
                 cx.keyboard_mapper().as_ref(),

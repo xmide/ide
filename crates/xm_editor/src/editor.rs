@@ -1,19 +1,32 @@
 use gpui::{
-    Context, Pixels, ScrollWheelEvent, Size, Window, canvas, div, font, prelude::*, px, size,
+    App, Context, FocusHandle, Focusable, Pixels, ScrollWheelEvent, Size, Window, canvas, div,
+    font, prelude::*, px, size,
 };
-use xm_text::Buffer;
+use xm_text::{Buffer, Movement, Selection};
 
-use crate::display::display_lines;
-use crate::scroll::{Scroll, ScrollLimits, visible_rows};
+use crate::actions::{KEY_CONTEXT, handle_actions};
+use crate::display::{display_column, display_lines};
+use crate::scroll::{Scroll, ScrollLimits, revealing, visible_rows};
 use crate::settings::{FONT_FAMILY, FONT_SIZE, LINE_HEIGHT, TAB_SIZE};
 
 /// Empty space kept to the right of the longest line, in characters, so its end is not glued
 /// to the edge when scrolled all the way right.
 const RIGHT_MARGIN_COLUMNS: usize = 2;
 
-/// A view showing the text of a buffer, with line numbers.
+/// Width of the bar drawn at the cursor.
+const CURSOR_WIDTH: Pixels = px(2.0);
+
+/// A view showing the text of a buffer, with line numbers and a cursor.
 pub struct Editor {
     buffer: Buffer,
+    /// Where the cursor is. Nothing can be selected yet, so it is always empty.
+    selection: Selection,
+    /// What makes this editor the one receiving the keyboard. The cursor is only drawn
+    /// while it has the focus.
+    focus_handle: FocusHandle,
+    /// Set when the cursor moved: the next render scrolls just enough to show it. Done
+    /// there because that is where the size of a character and of the view are known.
+    reveal_cursor: bool,
     scroll: Scroll,
     /// Limits computed by the last render, used when the next wheel event arrives.
     scroll_limits: ScrollLimits,
@@ -27,9 +40,12 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(buffer: Buffer) -> Self {
+    pub fn new(buffer: Buffer, cx: &mut Context<Self>) -> Self {
         Self {
             buffer,
+            selection: Selection::default(),
+            focus_handle: cx.focus_handle(),
+            reveal_cursor: false,
             scroll: Scroll::default(),
             scroll_limits: ScrollLimits::default(),
             text_area: size(px(0.0), px(0.0)),
@@ -39,6 +55,18 @@ impl Editor {
 
     pub fn buffer(&self) -> &Buffer {
         &self.buffer
+    }
+
+    pub fn selection(&self) -> Selection {
+        self.selection
+    }
+
+    /// Moves the cursor and makes sure it is on screen afterwards, even if it did not move
+    /// (pressing an arrow key brings back a cursor that was scrolled away).
+    pub(crate) fn move_cursor(&mut self, movement: Movement, cx: &mut Context<Self>) {
+        self.selection = self.selection.moved(movement, &self.buffer);
+        self.reveal_cursor = true;
+        cx.notify();
     }
 
     fn on_scroll_wheel(
@@ -78,11 +106,27 @@ impl Render for Editor {
 
         // Before the first paint the text area has not been measured; the window is at least
         // as tall, so using its height only builds a few rows too many, once.
-        let viewport_height = if self.text_area.height > px(0.0) {
-            self.text_area.height
+        let viewport = if self.text_area.height > px(0.0) {
+            self.text_area
         } else {
-            window.viewport_size().height
+            window.viewport_size()
         };
+        let viewport_height = viewport.height;
+
+        // Where the cursor is: its line, and the cell on that line (tabs expanded).
+        let head = self.buffer.clip_offset(self.selection.head());
+        let cursor = self.buffer.offset_to_point(head).unwrap_or_default();
+        let cursor_line_text = self.buffer.line_text(cursor.line).unwrap_or_default();
+        let cursor_column = display_column(&cursor_line_text, cursor.column, TAB_SIZE);
+        let reveal_cursor = std::mem::take(&mut self.reveal_cursor);
+        if reveal_cursor {
+            self.scroll.y = revealing(
+                self.scroll.y,
+                cursor.line as f32 * line_height,
+                line_height,
+                f32::from(viewport_height),
+            );
+        }
 
         let visible = visible_rows(
             self.scroll.y,
@@ -96,6 +140,15 @@ impl Render for Editor {
         let longest_visible = lines.iter().map(|line| line.chars().count()).max();
         self.longest_line_seen = self.longest_line_seen.max(longest_visible.unwrap_or(0));
         let content_width = char_width * (self.longest_line_seen + RIGHT_MARGIN_COLUMNS) as f32;
+        if reveal_cursor {
+            // One character of room, so the cursor is not glued to the edge.
+            self.scroll.x = revealing(
+                self.scroll.x,
+                f32::from(char_width) * cursor_column as f32,
+                f32::from(char_width),
+                f32::from(viewport.width),
+            );
+        }
         self.scroll_limits = ScrollLimits::new(
             line_count,
             line_height,
@@ -145,6 +198,20 @@ impl Render for Editor {
         .absolute()
         .size_full();
 
+        // The cursor is a thin bar over the text, placed by row and cell. It lives inside
+        // the scrolled content, so it moves with the text.
+        let cursor_bar = (self.focus_handle.is_focused(window)
+            && visible.rows.contains(&cursor.line))
+        .then(|| {
+            div()
+                .absolute()
+                .top(LINE_HEIGHT * (cursor.line - visible.rows.start) as f32)
+                .left(char_width * cursor_column as f32)
+                .w(CURSOR_WIDTH)
+                .h(LINE_HEIGHT)
+                .bg(colors.editor_cursor)
+        });
+
         // Long lines are not wrapped. The rows are moved left by the horizontal scroll and
         // what falls outside the column is clipped by `overflow_hidden`.
         let text = div()
@@ -161,10 +228,15 @@ impl Render for Editor {
                     .flex()
                     .flex_col()
                     .whitespace_nowrap()
-                    .children(lines.into_iter().map(|line| row().child(line))),
+                    .children(lines.into_iter().map(|line| row().child(line)))
+                    .children(cursor_bar),
             );
 
-        div()
+        // `track_focus` ties the element to the focus handle: a click on it gives the editor
+        // the focus. The key context is what the editor's key bindings are scoped to.
+        handle_actions(div(), cx)
+            .track_focus(&self.focus_handle)
+            .key_context(KEY_CONTEXT)
             .size_full()
             .flex()
             .overflow_hidden()
@@ -176,6 +248,12 @@ impl Render for Editor {
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(gutter)
             .child(text)
+    }
+}
+
+impl Focusable for Editor {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
     }
 }
 
@@ -193,10 +271,17 @@ mod tests {
         text: &str,
         cx: &'a mut TestAppContext,
     ) -> (Entity<Editor>, &'a mut VisualTestContext) {
-        cx.update(xm_theme::init);
+        cx.update(|cx| {
+            xm_theme::init(cx);
+            let mut registry = xm_actions::ActionRegistry::new();
+            crate::register_actions(&mut registry).unwrap();
+            crate::bind_default_keys(xm_actions::Keymap::new())
+                .install(&registry, cx)
+                .unwrap();
+        });
         // Opening a window draws the view once; a panic while rendering fails the test.
         let buffer = Buffer::from(text);
-        cx.add_window_view(|_, _| Editor::new(buffer))
+        cx.add_window_view(|_, cx| Editor::new(buffer, cx))
     }
 
     /// Scrolls like a trackpad would: `dy` pixels down, `dx` pixels right.
@@ -212,6 +297,89 @@ mod tests {
 
     fn scroll_of(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> (f32, f32) {
         editor.read_with(cx, |editor, _| (editor.scroll.x, editor.scroll.y))
+    }
+
+    fn click_in_the_editor(cx: &mut VisualTestContext) {
+        cx.simulate_click(point(px(200.0), px(200.0)), Modifiers::default());
+    }
+
+    /// Presses the keys and returns where the cursor ends up.
+    fn head_after(keys: &str, editor: &Entity<Editor>, cx: &mut VisualTestContext) -> usize {
+        cx.simulate_keystrokes(keys);
+        editor.read_with(cx, |editor, _| editor.selection().head())
+    }
+
+    #[gpui::test]
+    fn clicking_focuses_the_editor_and_keys_only_work_with_focus(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(SOURCE, cx);
+        let is_focused = |cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, _| {
+                editor.focus_handle.is_focused(window)
+            })
+        };
+        assert!(!is_focused(cx));
+        assert_eq!(head_after("right down", &editor, cx), 0);
+
+        click_in_the_editor(cx);
+        assert!(is_focused(cx));
+        assert_eq!(head_after("right", &editor, cx), 1);
+    }
+
+    #[gpui::test]
+    fn keys_move_the_cursor(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("one two\nthree four\nfive", cx);
+        //                               0       8           19
+        click_in_the_editor(cx);
+        let mut after = |keys| head_after(keys, &editor, cx);
+        assert_eq!(after("right right"), 2);
+        assert_eq!(after("left"), 1);
+        assert_eq!(after("alt-right"), 3);
+        assert_eq!(after("alt-right"), 7);
+        assert_eq!(after("alt-left"), 4);
+        assert_eq!(after("down"), 12);
+        assert_eq!(after("up"), 4);
+        assert_eq!(after("cmd-right"), 7);
+        assert_eq!(after("cmd-left"), 0);
+        assert_eq!(after("end"), 7);
+        assert_eq!(after("home"), 0);
+        assert_eq!(after("cmd-down"), 23);
+        assert_eq!(after("cmd-up"), 0);
+    }
+
+    #[gpui::test]
+    fn the_view_scrolls_to_keep_the_cursor_visible(cx: &mut TestAppContext) {
+        let line_height = f32::from(LINE_HEIGHT);
+        let text = format!("{}\n{}", "short\n".repeat(500), "x".repeat(2000));
+        let (editor, cx) = open_editor(&text, cx);
+        click_in_the_editor(cx);
+        let viewport = editor.read_with(cx, |editor, _| editor.text_area);
+        // Whether the cursor's line is fully inside the view, for a line number.
+        let line_is_visible = |line: usize, (_, y): (f32, f32)| {
+            let top = line as f32 * line_height;
+            top >= y && top + line_height <= y + f32::from(viewport.height)
+        };
+
+        // Down, one line at a time, past the bottom of the view.
+        cx.simulate_keystrokes(&"down ".repeat(100));
+        let scroll = scroll_of(&editor, cx);
+        assert!(scroll.1 > 0.0 && line_is_visible(100, scroll));
+
+        // To the end of the buffer, which is also the end of a very long line.
+        cx.simulate_keystrokes("cmd-down");
+        let scroll = scroll_of(&editor, cx);
+        assert!(line_is_visible(500, scroll));
+        assert!(scroll.0 > 0.0);
+
+        // And back: the start of the line, then the start of the buffer.
+        cx.simulate_keystrokes("cmd-left");
+        assert_eq!(scroll_of(&editor, cx).0, 0.0);
+        cx.simulate_keystrokes("cmd-up");
+        assert_eq!(scroll_of(&editor, cx), (0.0, 0.0));
+
+        // The wheel can leave the cursor off screen; a key brings the view back to it.
+        scroll_by(0.0, 3000.0, cx);
+        cx.simulate_keystrokes("right");
+        assert_eq!(scroll_of(&editor, cx), (0.0, 0.0));
     }
 
     #[gpui::test]

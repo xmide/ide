@@ -15,7 +15,7 @@ actions!(xmide, [Quit]);
 
 /// Keys that work out of the box. User keymaps will be layered on top later.
 fn default_keymap() -> Keymap {
-    Keymap::new()
+    let keymap = Keymap::new()
         .bind("cmd-q", "app.quit")
         .bind("cmd-b", "workspace.toggle_side_dock")
         .bind("cmd-j", "workspace.toggle_bottom_dock")
@@ -23,7 +23,8 @@ fn default_keymap() -> Keymap {
         .bind("cmd-n", "workspace.new_tab")
         .bind("cmd-w", "workspace.close_active_tab")
         .bind("ctrl-tab", "workspace.activate_next_tab")
-        .bind("ctrl-shift-tab", "workspace.activate_previous_tab")
+        .bind("ctrl-shift-tab", "workspace.activate_previous_tab");
+    xm_editor::bind_default_keys(keymap)
 }
 
 /// Registers every built-in action and installs the default keymap.
@@ -32,6 +33,7 @@ fn init_actions(cx: &mut App) {
     registry
         .register("app.quit", "Quit xmide", Quit)
         .and_then(|()| xm_workspace::register_actions(&mut registry))
+        .and_then(|()| xm_editor::register_actions(&mut registry))
         .and_then(|()| xm_theme::register_actions(&mut registry))
         .expect("built-in action ids are unique");
     let keymap = default_keymap();

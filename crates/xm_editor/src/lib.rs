@@ -9,10 +9,12 @@
 //! - `display`: turning buffer lines into what is drawn (tab expansion), without any GPUI.
 //! - `scroll`: the scroll position, its limits and the rows it makes visible, also pure.
 
+mod actions;
 mod display;
 mod editor;
 mod platform;
 mod scroll;
 pub mod settings;
 
+pub use actions::*;
 pub use editor::Editor;

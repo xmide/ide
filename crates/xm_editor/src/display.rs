@@ -26,6 +26,13 @@ pub(crate) fn expand_tabs(line: &str, tab_size: usize) -> String {
     expanded
 }
 
+/// The column a position is drawn at: how many character cells are before byte `column` of
+/// `line` once tabs are expanded. A column past the end counts as the end.
+pub(crate) fn display_column(line: &str, column: usize, tab_size: usize) -> usize {
+    let before = line.get(..column).unwrap_or(line);
+    expand_tabs(before, tab_size).chars().count()
+}
+
 /// The given lines of the buffer, ready to draw. Lines past the end of the buffer are left
 /// out.
 pub(crate) fn display_lines(buffer: &Buffer, rows: Range<usize>, tab_size: usize) -> Vec<String> {
@@ -41,6 +48,16 @@ pub(crate) fn display_lines(buffer: &Buffer, rows: Range<usize>, tab_size: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_column_counts_cells_not_bytes() {
+        assert_eq!(display_column("abc", 2, 4), 2);
+        // é is two bytes but one cell; a tab fills up to the next tab stop.
+        assert_eq!(display_column("éa", 2, 4), 1);
+        assert_eq!(display_column("\tx", 1, 4), 4);
+        assert_eq!(display_column("ab\tx", 3, 4), 4);
+        assert_eq!(display_column("abc", 99, 4), 3);
+    }
 
     #[test]
     fn tabs_advance_to_the_next_tab_stop() {
