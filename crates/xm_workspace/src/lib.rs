@@ -29,7 +29,6 @@ mod dock_resize;
 mod fuzzy;
 mod palette_host;
 mod pane;
-mod placeholder_tab;
 mod status_bar;
 mod title_bar;
 
@@ -46,9 +45,10 @@ use gpui::{
     Subscription, Window, actions, div, prelude::*, px,
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
+use xm_editor::Editor;
+use xm_text::Buffer;
 
 use dock_resize::DockPosition;
-use placeholder_tab::PlaceholderTab;
 use title_bar::TITLE_BAR_HEIGHT;
 
 actions!(
@@ -167,14 +167,12 @@ impl Workspace {
         &self.pane
     }
 
-    /// Opens a tab with placeholder content, named Untitled-1, Untitled-2, ...
+    /// Opens a tab with an empty editor, named Untitled-1, Untitled-2, ...
     pub fn open_untitled_tab(&mut self, cx: &mut Context<Self>) {
         self.untitled_count += 1;
-        let title: SharedString = format!("Untitled-{}", self.untitled_count).into();
-        let view = cx.new(|_| PlaceholderTab {
-            title: title.clone(),
-        });
-        self.update_pane(cx, |pane| pane.open_tab(title, view));
+        let title = format!("Untitled-{}", self.untitled_count);
+        let editor = cx.new(|_| Editor::new(Buffer::new()));
+        self.update_pane(cx, |pane| pane.open_tab(title, editor));
     }
 
     /// Changes the pane and redraws it. The tab actions all go through here.

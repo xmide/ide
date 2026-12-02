@@ -1,0 +1,15 @@
+//! Editor settings. Constants for now; they become user settings with profiles (M7).
+
+use gpui::{Pixels, px};
+
+/// Font the code is drawn in. Must be monospace: the editor relies on every character having
+/// the same width.
+pub const FONT_FAMILY: &str = crate::platform::DEFAULT_MONOSPACE_FONT;
+
+pub const FONT_SIZE: Pixels = px(13.0);
+
+/// Height of one line of code. Fixed in pixels so the gutter and the text stay aligned.
+pub const LINE_HEIGHT: Pixels = px(20.0);
+
+/// Number of columns between tab stops.
+pub const TAB_SIZE: usize = 4;

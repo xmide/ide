@@ -6890,6 +6890,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_editor"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "xm_text",
+ "xm_theme",
+]
+
+[[package]]
 name = "xm_text"
 version = "0.1.0"
 dependencies = [
@@ -6910,6 +6919,8 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "xm_actions",
+ "xm_editor",
+ "xm_text",
  "xm_theme",
 ]
 

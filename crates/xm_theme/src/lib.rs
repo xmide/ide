@@ -41,6 +41,9 @@ pub struct ThemeColors {
     pub activity_bar_background: Hsla,
     pub side_dock_background: Hsla,
     pub editor_background: Hsla,
+    /// Code in the editor, where syntax highlighting gives it no other colour.
+    pub editor_foreground: Hsla,
+    pub editor_line_number: Hsla,
     /// The strip holding the tabs, and the tabs that are not active.
     pub tab_bar_background: Hsla,
     pub tab_active_background: Hsla,
