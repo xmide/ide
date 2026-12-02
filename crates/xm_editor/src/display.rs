@@ -1,5 +1,7 @@
 //! From buffer text to what is drawn. Pure functions, no GPUI.
 
+use std::ops::Range;
+
 use xm_text::Buffer;
 
 /// Replaces each tab with spaces up to the next tab stop.
@@ -24,9 +26,10 @@ pub(crate) fn expand_tabs(line: &str, tab_size: usize) -> String {
     expanded
 }
 
-/// The first `max_lines` lines of the buffer, ready to draw.
-pub(crate) fn display_lines(buffer: &Buffer, max_lines: usize, tab_size: usize) -> Vec<String> {
-    (0..buffer.line_count().min(max_lines))
+/// The given lines of the buffer, ready to draw. Lines past the end of the buffer are left
+/// out.
+pub(crate) fn display_lines(buffer: &Buffer, rows: Range<usize>, tab_size: usize) -> Vec<String> {
+    (rows.start..rows.end.min(buffer.line_count()))
         .map(|line| {
             // The range stops at `line_count`, so the line always exists.
             let text = buffer.line_text(line).unwrap_or_default();
@@ -65,15 +68,16 @@ mod tests {
     fn display_lines_follow_the_buffer_lines() {
         let buffer = Buffer::from("fn main() {\r\n\tprintln!();\n}\n");
         assert_eq!(
-            display_lines(&buffer, 100, 4),
+            display_lines(&buffer, 0..100, 4),
             ["fn main() {", "    println!();", "}", ""]
         );
     }
 
     #[test]
-    fn display_lines_stop_at_the_limit() {
+    fn display_lines_return_only_the_requested_rows() {
         let buffer = Buffer::from("a\nb\nc\nd");
-        assert_eq!(display_lines(&buffer, 2, 4), ["a", "b"]);
-        assert_eq!(display_lines(&Buffer::new(), 2, 4), [""]);
+        assert_eq!(display_lines(&buffer, 0..2, 4), ["a", "b"]);
+        assert_eq!(display_lines(&buffer, 2..9, 4), ["c", "d"]);
+        assert_eq!(display_lines(&Buffer::new(), 0..2, 4), [""]);
     }
 }
