@@ -26,9 +26,16 @@
 //! A [`Selection`] is where the user is in the text: an anchor and a head, equal for a plain
 //! cursor. It is moved with a [`Movement`], which computes a new selection from the buffer
 //! and always lands on a valid position.
+//!
+//! # Undo and redo
+//!
+//! A [`History`] records the edits made to a buffer, in groups, and can take them back or
+//! make them again, giving the selection to restore each time.
 
 mod buffer;
+mod history;
 mod selection;
 
 pub use buffer::{Buffer, Point, PositionError};
+pub use history::History;
 pub use selection::{Movement, Selection};
