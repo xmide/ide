@@ -9,7 +9,7 @@ use gpui::{
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_workspace::{
-    OpenFolder, PlaceholderPanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
+    Explorer, OpenFolder, PlaceholderPanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
     ToggleBottomDock, ToggleCommandPalette, ToggleSideDock, Workspace,
 };
 
@@ -49,17 +49,12 @@ fn init_actions(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
-/// Registers what the shell shows before any plugin exists. The panels are placeholders
-/// until the real explorer and search arrive.
+/// Registers what the shell shows before any plugin exists. Search is a placeholder until
+/// the real one arrives.
 fn init_contributions(cx: &mut App) {
     let mut panels = SidePanelRegistry::default();
     panels
-        .register(
-            "explorer",
-            "Explorer",
-            "E",
-            PlaceholderPanel::build("Explorer"),
-        )
+        .register("explorer", "Explorer", "E", Explorer::build())
         .and_then(|()| panels.register("search", "Search", "S", PlaceholderPanel::build("Search")))
         .expect("built-in panel ids are unique");
     cx.set_global(panels);

@@ -26,6 +26,7 @@ mod command_palette;
 mod contributions;
 mod dock;
 mod dock_resize;
+mod explorer;
 mod fuzzy;
 mod palette_host;
 mod pane;
@@ -40,6 +41,7 @@ pub use contributions::{
     StatusItem,
 };
 pub use dock::{Dock, DockLimits};
+pub use explorer::Explorer;
 pub use pane::{Pane, PaneEvent};
 pub use placeholder_panel::PlaceholderPanel;
 pub use title_bar::title_bar_options;

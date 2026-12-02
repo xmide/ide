@@ -14,6 +14,11 @@ impl Workspace {
         self.project.as_ref()
     }
 
+    /// The open folder, to read more of it from disk.
+    pub fn project_mut(&mut self) -> Option<&mut Worktree> {
+        self.project.as_mut()
+    }
+
     /// The name of the open folder, as shown in the title bar.
     pub fn project_name(&self) -> Option<&str> {
         let project = self.project.as_ref()?;
@@ -29,7 +34,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        self.project = Some(Worktree::open(path)?);
+        let mut project = Worktree::open(path)?;
+        // The top level is always shown; deeper directories are read when expanded.
+        project.load(project.root());
+        self.project = Some(project);
         // The title the system knows the window by: the Window menu, Mission Control.
         window.set_window_title(self.project_name().unwrap_or_default());
         cx.notify();

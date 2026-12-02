@@ -27,12 +27,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
 
         let mut panels = SidePanelRegistry::default();
         panels
-            .register(
-                "explorer",
-                "Explorer",
-                "E",
-                PlaceholderPanel::build("Explorer"),
-            )
+            .register("explorer", "Explorer", "E", Explorer::build())
             .unwrap();
         panels
             .register("search", "Search", "S", PlaceholderPanel::build("Search"))
@@ -456,4 +451,137 @@ fn a_panel_view_is_built_when_first_shown_and_kept(cx: &mut TestAppContext) {
     select("explorer", cx);
     select("search", cx);
     assert_eq!(views(cx), (explorer, search));
+}
+
+/// A folder in the system's temporary directory with these files (and the directories
+/// leading to them), deleted when dropped.
+struct TestFolder(std::path::PathBuf);
+
+impl TestFolder {
+    fn new(name: &str, files: &[&str]) -> Self {
+        let folder = std::env::temp_dir().join(format!("xmide-{name}-{}", std::process::id()));
+        for file in files {
+            let path = folder.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        Self(folder)
+    }
+}
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The Explorer of a workspace, once the window has drawn it.
+fn explorer_of(
+    workspace: &Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> Entity<Explorer> {
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_views.get("explorer").unwrap().clone();
+        view.downcast::<Explorer>().unwrap()
+    })
+}
+
+fn explorer_rows(explorer: &Entity<Explorer>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    cx.run_until_parked();
+    explorer.read_with(cx, |explorer, cx| explorer.labels(cx))
+}
+
+/// The middle of the Explorer's row `index`: below the title bar and the panel's header,
+/// to the right of the activity bar.
+fn explorer_row(index: usize) -> gpui::Point<Pixels> {
+    gpui::point(
+        px(120.0),
+        TITLE_BAR_HEIGHT + px(22.0) * (index as f32 + 1.5),
+    )
+}
+
+#[gpui::test]
+fn the_explorer_shows_the_project_and_directories_expand_on_click(cx: &mut TestAppContext) {
+    let first = TestFolder::new(
+        "explorer-a",
+        &["src/deep/file.rs", "src/main.rs", "readme.md"],
+    );
+    let second = TestFolder::new("explorer-b", &["other.txt"]);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    let open = |folder: &TestFolder, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(&folder.0, window, cx).unwrap()
+        });
+    };
+    let click_row = |index, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_click(explorer_row(index), gpui::Modifiers::default());
+    };
+    // No folder: nothing to list (the panel shows its Open Folder prompt).
+    assert!(explorer_rows(&explorer, cx).is_empty());
+
+    open(&first, cx);
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "readme.md"]);
+
+    click_row(0, cx);
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "  deep/", "  main.rs", "readme.md"]
+    );
+    click_row(1, cx);
+    let all = ["src/", "  deep/", "    file.rs", "  main.rs", "readme.md"];
+    assert_eq!(explorer_rows(&explorer, cx), all);
+    // A click on a file does nothing yet.
+    click_row(2, cx);
+    assert_eq!(explorer_rows(&explorer, cx), all);
+
+    // The tree is as it was left after a visit to another panel.
+    workspace.update(cx, |workspace, cx| {
+        workspace.select_panel(&"search".into(), cx);
+        workspace.select_panel(&"explorer".into(), cx);
+    });
+    assert_eq!(explorer_rows(&explorer, cx), all);
+
+    // Collapsing a directory hides everything under it; reopening brings it back as it was.
+    click_row(0, cx);
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "readme.md"]);
+    click_row(0, cx);
+    assert_eq!(explorer_rows(&explorer, cx), all);
+
+    // Another folder: its own tree, nothing expanded.
+    open(&second, cx);
+    assert_eq!(explorer_rows(&explorer, cx), ["other.txt"]);
+    open(&first, cx);
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "readme.md"]);
+}
+
+#[gpui::test]
+fn the_explorer_scrolls_a_long_tree(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..300)
+        .map(|number| format!("file-{number:03}.txt"))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let folder = TestFolder::new("explorer-long", &names);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    assert_eq!(explorer_rows(&explorer, cx).len(), 300);
+    let scroll = |dy: f32, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: explorer_row(3),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-dy))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        cx.run_until_parked();
+        explorer.read_with(cx, |explorer, _| explorer.scrolled())
+    };
+    assert_eq!(scroll(100.0, cx), 100.0);
+    // Not past the end: 300 rows of 22 pixels do not fit, but there is a last one.
+    let end = scroll(1.0e6, cx);
+    assert!(end > 100.0 && end < 300.0 * 22.0);
+    assert_eq!(scroll(-1.0e6, cx), 0.0);
 }
