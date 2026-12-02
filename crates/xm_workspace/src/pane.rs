@@ -1,13 +1,16 @@
 //! A pane: a row of tabs with the content of the active one underneath.
 //!
-//! Tabs are placeholders for now: a title and nothing else. Real items (editors, plugin
-//! screens) come later, and so do several panes side by side.
+//! A tab is a title and a view. The pane does not know what the view is: an editor, a
+//! plugin screen, anything that can render itself. Whoever opens a tab provides it. Several
+//! panes side by side come later.
 //!
 //! The pane does not hold the keyboard focus. The workspace handles the tab actions and
-//! calls the methods below; mouse clicks are handled here.
+//! calls the methods below; mouse clicks are handled here. The pane cannot create content,
+//! so its `+` button only asks for a new tab with [`PaneEvent::NewTabRequested`].
 
 use gpui::{
-    Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Window, div, prelude::*, px,
+    AnyView, Context, Div, EventEmitter, MouseButton, MouseDownEvent, Pixels, SharedString, Window,
+    div, prelude::*, px,
 };
 use xm_actions::{Keymap, display_keystrokes};
 
@@ -15,6 +18,13 @@ const TAB_BAR_HEIGHT: Pixels = px(34.0);
 
 struct Tab {
     title: SharedString,
+    /// What the pane shows while this tab is active.
+    view: AnyView,
+}
+
+pub enum PaneEvent {
+    /// The user clicked `+`. The owner of the pane decides what the new tab contains.
+    NewTabRequested,
 }
 
 #[derive(Default)]
@@ -22,9 +32,9 @@ pub struct Pane {
     tabs: Vec<Tab>,
     /// Index of the tab whose content is shown. `None` only when there are no tabs.
     active: Option<usize>,
-    /// Number given to the next untitled tab, so titles are never reused.
-    untitled_count: usize,
 }
+
+impl EventEmitter<PaneEvent> for Pane {}
 
 impl Pane {
     pub fn new() -> Self {
@@ -43,11 +53,11 @@ impl Pane {
         self.active.map(|index| &self.tabs[index].title)
     }
 
-    /// Opens a new placeholder tab at the end and makes it active.
-    pub fn open_untitled_tab(&mut self) {
-        self.untitled_count += 1;
+    /// Opens a tab showing `view` at the end and makes it active.
+    pub fn open_tab(&mut self, title: impl Into<SharedString>, view: impl Into<AnyView>) {
         self.tabs.push(Tab {
-            title: format!("Untitled-{}", self.untitled_count).into(),
+            title: title.into(),
+            view: view.into(),
         });
         self.active = Some(self.tabs.len() - 1);
     }
@@ -156,9 +166,8 @@ impl Render for Pane {
             .hover(|style| style.text_color(colors.text))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.open_untitled_tab();
-                    cx.notify();
+                cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                    cx.emit(PaneEvent::NewTabRequested)
                 }),
             )
             .child("+");
@@ -176,15 +185,11 @@ impl Render for Pane {
         let content = div()
             .flex_1()
             .min_h_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_1()
             .overflow_hidden()
             .bg(colors.editor_background);
-        let content = match self.active_title() {
-            Some(title) => content.child(title.clone()),
+        let content = match self.active {
+            // The view gets the whole area and lays itself out.
+            Some(active) => content.child(self.tabs[active].view.clone()),
             None => {
                 // Tell the user how to get out of the empty state, with the real key binding.
                 let new_tab_keys = cx
@@ -196,6 +201,11 @@ impl Render for Pane {
                     None => "Click + to open a new tab".to_string(),
                 };
                 content
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
                     .text_color(colors.text_muted)
                     .child("No open tabs")
                     .child(hint)
@@ -214,12 +224,19 @@ impl Render for Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{EmptyView, TestAppContext};
+
+    /// Opens a tab with an empty view. Views can only be created inside an application,
+    /// which is why these tests take a `TestAppContext`.
+    fn open_tab(pane: &mut Pane, title: &str, cx: &mut TestAppContext) {
+        pane.open_tab(title.to_string(), cx.new(|_| EmptyView));
+    }
 
     /// A pane with `count` tabs: Untitled-1 ... Untitled-count, the last one active.
-    fn pane_with_tabs(count: usize) -> Pane {
+    fn pane_with_tabs(count: usize, cx: &mut TestAppContext) -> Pane {
         let mut pane = Pane::new();
-        for _ in 0..count {
-            pane.open_untitled_tab();
+        for number in 1..=count {
+            open_tab(&mut pane, &format!("Untitled-{number}"), cx);
         }
         pane
     }
@@ -235,19 +252,19 @@ mod tests {
         assert_eq!(pane.active_index(), None);
     }
 
-    #[test]
-    fn opening_a_tab_activates_it() {
-        let mut pane = pane_with_tabs(1);
+    #[gpui::test]
+    fn opening_a_tab_activates_it(cx: &mut TestAppContext) {
+        let mut pane = pane_with_tabs(1, cx);
         assert_eq!(active_title(&pane), Some("Untitled-1"));
 
-        pane.open_untitled_tab();
+        open_tab(&mut pane, "Untitled-2", cx);
         assert_eq!(pane.tab_count(), 2);
         assert_eq!(active_title(&pane), Some("Untitled-2"));
     }
 
-    #[test]
-    fn activating_a_tab_by_index() {
-        let mut pane = pane_with_tabs(3);
+    #[gpui::test]
+    fn activating_a_tab_by_index(cx: &mut TestAppContext) {
+        let mut pane = pane_with_tabs(3, cx);
         pane.activate_tab(0);
         assert_eq!(active_title(&pane), Some("Untitled-1"));
 
@@ -256,9 +273,9 @@ mod tests {
         assert_eq!(active_title(&pane), Some("Untitled-1"));
     }
 
-    #[test]
-    fn next_and_previous_wrap_around() {
-        let mut pane = pane_with_tabs(3);
+    #[gpui::test]
+    fn next_and_previous_wrap_around(cx: &mut TestAppContext) {
+        let mut pane = pane_with_tabs(3, cx);
         pane.activate_next_tab();
         assert_eq!(pane.active_index(), Some(0));
         pane.activate_previous_tab();
@@ -267,9 +284,9 @@ mod tests {
         assert_eq!(pane.active_index(), Some(1));
     }
 
-    #[test]
-    fn closing_the_active_tab_activates_its_neighbour() {
-        let mut pane = pane_with_tabs(3);
+    #[gpui::test]
+    fn closing_the_active_tab_activates_its_neighbour(cx: &mut TestAppContext) {
+        let mut pane = pane_with_tabs(3, cx);
         pane.activate_tab(1);
 
         pane.close_active_tab(); // the right neighbour takes its place
@@ -279,9 +296,9 @@ mod tests {
         assert_eq!(active_title(&pane), Some("Untitled-1"));
     }
 
-    #[test]
-    fn closing_another_tab_keeps_the_active_one() {
-        let mut pane = pane_with_tabs(3);
+    #[gpui::test]
+    fn closing_another_tab_keeps_the_active_one(cx: &mut TestAppContext) {
+        let mut pane = pane_with_tabs(3, cx);
         pane.activate_tab(1);
 
         pane.close_tab(0);
@@ -291,9 +308,9 @@ mod tests {
         assert_eq!(pane.tab_count(), 1);
     }
 
-    #[test]
-    fn closing_the_last_tab_leaves_the_pane_empty() {
-        let mut pane = pane_with_tabs(1);
+    #[gpui::test]
+    fn closing_the_last_tab_leaves_the_pane_empty(cx: &mut TestAppContext) {
+        let mut pane = pane_with_tabs(1, cx);
         pane.close_active_tab();
         assert_eq!(pane.tab_count(), 0);
         assert_eq!(pane.active_index(), None);
@@ -303,9 +320,5 @@ mod tests {
         pane.activate_next_tab();
         pane.activate_previous_tab();
         assert_eq!(pane.active_index(), None);
-
-        // Titles are not reused after closing.
-        pane.open_untitled_tab();
-        assert_eq!(active_title(&pane), Some("Untitled-2"));
     }
 }

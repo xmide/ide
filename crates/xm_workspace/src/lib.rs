@@ -29,6 +29,7 @@ mod dock_resize;
 mod fuzzy;
 mod palette_host;
 mod pane;
+mod placeholder_tab;
 mod status_bar;
 mod title_bar;
 
@@ -37,7 +38,7 @@ pub use contributions::{
     DuplicateId, SidePanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry, StatusItem,
 };
 pub use dock::{Dock, DockLimits};
-pub use pane::Pane;
+pub use pane::{Pane, PaneEvent};
 pub use title_bar::title_bar_options;
 
 use gpui::{
@@ -47,6 +48,7 @@ use gpui::{
 use xm_actions::{ActionRegistry, DuplicateActionId};
 
 use dock_resize::DockPosition;
+use placeholder_tab::PlaceholderTab;
 use title_bar::TITLE_BAR_HEIGHT;
 
 actions!(
@@ -122,6 +124,8 @@ pub struct Workspace {
     command_palette: Option<(Entity<CommandPalette>, Subscription)>,
     /// The tabs in the editor area.
     pane: Entity<Pane>,
+    /// Number given to the last untitled tab, so titles are never reused.
+    untitled_count: usize,
     /// Id of the panel the side dock shows. `None` when no panel is registered.
     active_panel: Option<SharedString>,
 }
@@ -130,7 +134,15 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window);
-        Self {
+
+        let pane = cx.new(|_| Pane::new());
+        // The pane's `+` button asks; the workspace decides what a new tab contains.
+        cx.subscribe(&pane, |this, _pane, event: &PaneEvent, cx| match event {
+            PaneEvent::NewTabRequested => this.open_untitled_tab(cx),
+        })
+        .detach();
+
+        let mut workspace = Self {
             focus_handle,
             side_dock: Dock::new(SIDE_DOCK_WIDTH, SIDE_DOCK_LIMITS),
             bottom_dock: Dock::new(BOTTOM_DOCK_HEIGHT, BOTTOM_DOCK_LIMITS),
@@ -141,13 +153,28 @@ impl Workspace {
                 .try_global::<SidePanelRegistry>()
                 .and_then(|panels| panels.iter().next())
                 .map(|panel| panel.id.clone()),
-            pane: cx.new(|_| {
-                // Start with one tab so the window is not empty.
-                let mut pane = Pane::new();
-                pane.open_untitled_tab();
-                pane
-            }),
-        }
+            pane,
+            untitled_count: 0,
+        };
+        // Start with one tab so the window is not empty.
+        workspace.open_untitled_tab(cx);
+        workspace
+    }
+
+    /// The tabs in the editor area. Other crates open their own tabs through it, with
+    /// [`Pane::open_tab`].
+    pub fn pane(&self) -> &Entity<Pane> {
+        &self.pane
+    }
+
+    /// Opens a tab with placeholder content, named Untitled-1, Untitled-2, ...
+    pub fn open_untitled_tab(&mut self, cx: &mut Context<Self>) {
+        self.untitled_count += 1;
+        let title: SharedString = format!("Untitled-{}", self.untitled_count).into();
+        let view = cx.new(|_| PlaceholderTab {
+            title: title.clone(),
+        });
+        self.update_pane(cx, |pane| pane.open_tab(title, view));
     }
 
     /// Changes the pane and redraws it. The tab actions all go through here.
@@ -225,9 +252,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_command_palette(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &NewTab, _window, cx| {
-                this.update_pane(cx, Pane::open_untitled_tab)
-            }))
+            .on_action(cx.listener(|this, _: &NewTab, _window, cx| this.open_untitled_tab(cx)))
             .on_action(cx.listener(|this, _: &CloseActiveTab, _window, cx| {
                 this.update_pane(cx, Pane::close_active_tab)
             }))

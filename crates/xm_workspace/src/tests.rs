@@ -115,6 +115,33 @@ fn selecting_a_panel_switches_it_or_toggles_the_dock(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn untitled_tabs_are_numbered_and_numbers_are_not_reused(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    let active_title = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .pane()
+                .read(cx)
+                .active_title()
+                .map(|title| title.to_string())
+        })
+    };
+    assert_eq!(active_title(cx), Some("Untitled-1".into()));
+
+    cx.simulate_keystrokes("cmd-n");
+    assert_eq!(active_title(cx), Some("Untitled-2".into()));
+
+    cx.simulate_keystrokes("cmd-w cmd-w cmd-n");
+    assert_eq!(active_title(cx), Some("Untitled-3".into()));
+
+    // What the pane's `+` button does: it asks, and the workspace opens the tab.
+    let pane = workspace.read_with(cx, |workspace, _| workspace.pane().clone());
+    pane.update(cx, |_, cx| cx.emit(PaneEvent::NewTabRequested));
+    cx.run_until_parked();
+    assert_eq!(active_title(cx), Some("Untitled-4".into()));
+}
+
+#[gpui::test]
 fn key_bindings_open_cycle_and_close_tabs(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);
     let pane = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
