@@ -9,8 +9,8 @@ use gpui::{
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_workspace::{
-    OpenFolder, SidePanelRegistry, StatusAlignment, StatusBarRegistry, ToggleBottomDock,
-    ToggleCommandPalette, ToggleSideDock, Workspace,
+    OpenFolder, PlaceholderPanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
+    ToggleBottomDock, ToggleCommandPalette, ToggleSideDock, Workspace,
 };
 
 actions!(xmide, [Quit]);
@@ -54,8 +54,13 @@ fn init_actions(cx: &mut App) {
 fn init_contributions(cx: &mut App) {
     let mut panels = SidePanelRegistry::default();
     panels
-        .register("explorer", "Explorer", "E")
-        .and_then(|()| panels.register("search", "Search", "S"))
+        .register(
+            "explorer",
+            "Explorer",
+            "E",
+            PlaceholderPanel::build("Explorer"),
+        )
+        .and_then(|()| panels.register("search", "Search", "S", PlaceholderPanel::build("Search")))
         .expect("built-in panel ids are unique");
     cx.set_global(panels);
 

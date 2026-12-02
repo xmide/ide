@@ -14,8 +14,8 @@
 //! +--------------------------------------------+
 //! ```
 //!
-//! The side and bottom docks are still placeholders with a label. The activity bar and the
-//! status bar draw what is registered in [`SidePanelRegistry`] and [`StatusBarRegistry`].
+//! The bottom dock is still a placeholder with a label. The activity bar, the side dock and
+//! the status bar draw what is registered in [`SidePanelRegistry`] and [`StatusBarRegistry`].
 //! All colours come from the active theme (`xm_theme`). The two docks can be resized by
 //! dragging the thin handle on their inner edge, and hidden or shown again with the
 //! [`ToggleSideDock`] and [`ToggleBottomDock`] actions. [`ToggleCommandPalette`] shows the
@@ -29,21 +29,26 @@ mod dock_resize;
 mod fuzzy;
 mod palette_host;
 mod pane;
+mod placeholder_panel;
 mod project;
 mod status_bar;
 mod title_bar;
 
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use contributions::{
-    DuplicateId, SidePanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry, StatusItem,
+    BuildPanelView, DuplicateId, SidePanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
+    StatusItem,
 };
 pub use dock::{Dock, DockLimits};
 pub use pane::{Pane, PaneEvent};
+pub use placeholder_panel::PlaceholderPanel;
 pub use title_bar::title_bar_options;
 
+use std::collections::HashMap;
+
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, Hsla, MouseButton, MouseUpEvent, Pixels, SharedString,
-    Subscription, Window, actions, div, prelude::*, px,
+    AnyView, App, Context, Div, Entity, FocusHandle, Hsla, MouseButton, MouseUpEvent, Pixels,
+    SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_editor::{Editor, EditorEvent};
@@ -135,6 +140,9 @@ pub struct Workspace {
     untitled_count: usize,
     /// Id of the panel the side dock shows. `None` when no panel is registered.
     active_panel: Option<SharedString>,
+    /// The views of the panels shown so far in this window, by panel id. A view is built
+    /// the first time its panel is shown and kept, with whatever state it has.
+    panel_views: HashMap<SharedString, AnyView>,
 }
 
 impl Workspace {
@@ -167,6 +175,7 @@ impl Workspace {
                 .map(|panel| panel.id.clone()),
             project: None,
             pane,
+            panel_views: HashMap::new(),
             untitled_count: 0,
         };
         // Start with one tab so the window is not empty.
@@ -267,19 +276,20 @@ impl Render for Workspace {
             .child(self.render_activity_bar(cx));
         if self.side_dock.is_visible() {
             let available = viewport.width - ACTIVITY_BAR_WIDTH - EDITOR_AREA_MIN_WIDTH;
-            // Panels have no content yet: show the title of the active one.
-            let panel_title = self
-                .active_panel
-                .as_ref()
-                .and_then(|id| cx.try_global::<SidePanelRegistry>()?.get(id))
-                .map(|panel| panel.title.clone())
-                .unwrap_or_else(|| "No panel".into());
+            let side_dock = div()
+                .w(self.side_dock.size_within(available))
+                .flex_none()
+                .overflow_hidden()
+                .bg(colors.side_dock_background);
             body = body
-                .child(
-                    region(panel_title, colors.side_dock_background)
-                        .w(self.side_dock.size_within(available))
-                        .flex_none(),
-                )
+                .child(match self.active_panel_view(window, cx) {
+                    Some(view) => side_dock.child(view),
+                    None => side_dock
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child("No panel"),
+                })
                 .child(self.resize_handle(DockPosition::Side, cx));
         }
         let body = body.child(center);

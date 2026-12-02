@@ -1,6 +1,8 @@
 //! The activity bar: one entry per registered side panel, and what selecting one does.
 
-use gpui::{Context, Div, MouseButton, MouseDownEvent, SharedString, div, prelude::*};
+use gpui::{
+    AnyView, Context, Div, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*,
+};
 
 use crate::{ACTIVITY_BAR_WIDTH, SidePanel, SidePanelRegistry, Workspace};
 
@@ -19,6 +21,27 @@ impl Workspace {
             self.side_dock.show();
         }
         cx.notify();
+    }
+
+    /// The view of the active panel, built the first time it is asked for. `None` when no
+    /// panel is active or the active one is no longer registered.
+    pub(crate) fn active_panel_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyView> {
+        let id = self.active_panel.clone()?;
+        if let Some(view) = self.panel_views.get(&id) {
+            return Some(view.clone());
+        }
+        let build_view = cx
+            .try_global::<SidePanelRegistry>()?
+            .get(&id)?
+            .build_view
+            .clone();
+        let view = build_view(cx.weak_entity(), window, cx);
+        self.panel_views.insert(id, view.clone());
+        Some(view)
     }
 
     /// One square per registered panel, top to bottom.

@@ -26,8 +26,17 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
         cx.set_global(keymap);
 
         let mut panels = SidePanelRegistry::default();
-        panels.register("explorer", "Explorer", "E").unwrap();
-        panels.register("search", "Search", "S").unwrap();
+        panels
+            .register(
+                "explorer",
+                "Explorer",
+                "E",
+                PlaceholderPanel::build("Explorer"),
+            )
+            .unwrap();
+        panels
+            .register("search", "Search", "S", PlaceholderPanel::build("Search"))
+            .unwrap();
         cx.set_global(panels);
     });
     cx.add_window_view(Workspace::new)
@@ -417,4 +426,34 @@ fn opening_a_folder_makes_it_the_project(cx: &mut TestAppContext) {
     });
 
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[gpui::test]
+fn a_panel_view_is_built_when_first_shown_and_kept(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    // The entity behind the view of each panel built so far.
+    let views = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let view = |id| workspace.panel_views.get(id).map(|view| view.entity_id());
+            (view("explorer"), view("search"))
+        })
+    };
+    let select = |id: &'static str, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.select_panel(&id.into(), cx));
+    };
+    // Only the panel on screen exists.
+    let (explorer, search) = views(cx);
+    assert!(explorer.is_some() && search.is_none());
+
+    select("search", cx);
+    let (still_explorer, search) = views(cx);
+    assert_eq!(still_explorer, explorer);
+    assert!(search.is_some());
+
+    // Back to the first one, and through a hidden dock: the same views, not new ones.
+    select("explorer", cx);
+    select("explorer", cx);
+    select("search", cx);
+    assert_eq!(views(cx), (explorer, search));
 }

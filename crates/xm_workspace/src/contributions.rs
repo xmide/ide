@@ -5,8 +5,11 @@
 //! registered. The workspace never names a specific panel or item.
 
 use std::fmt;
+use std::rc::Rc;
 
-use gpui::{Global, SharedString};
+use gpui::{AnyView, App, Global, SharedString, WeakEntity, Window};
+
+use crate::Workspace;
 
 /// Returned when registering an id that is already taken.
 #[derive(Debug, PartialEq, Eq)]
@@ -20,10 +23,17 @@ impl fmt::Display for DuplicateId {
 
 impl std::error::Error for DuplicateId {}
 
-/// A panel the side dock can show, with its entry in the activity bar.
+/// Makes the view of a side panel for one workspace.
 ///
-/// Panels have no content of their own yet: the side dock shows the title.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// It is called once per window, the first time the panel is shown there, and the view is
+/// kept for as long as the window lives, so what the user did in a panel is still there when
+/// they come back to it. The workspace is given as a weak reference: a panel that needs it
+/// (the Explorer needs the project) keeps it and asks later, and must not read it while
+/// being built.
+pub type BuildPanelView = Rc<dyn Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> AnyView>;
+
+/// A panel the side dock can show, with its entry in the activity bar.
+#[derive(Clone)]
 pub struct SidePanel {
     /// Stable identifier, for example `explorer`.
     pub id: SharedString,
@@ -31,6 +41,8 @@ pub struct SidePanel {
     pub title: SharedString,
     /// What the activity bar draws for this panel. A short text until icon themes exist.
     pub icon: SharedString,
+    /// Builds what the side dock shows for this panel.
+    pub build_view: BuildPanelView,
 }
 
 /// The side panels, in registration order, which is also their order in the activity bar.
@@ -47,6 +59,7 @@ impl SidePanelRegistry {
         id: impl Into<SharedString>,
         title: impl Into<SharedString>,
         icon: impl Into<SharedString>,
+        build_view: impl Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> AnyView + 'static,
     ) -> Result<(), DuplicateId> {
         let id = id.into();
         if self.get(&id).is_some() {
@@ -56,6 +69,7 @@ impl SidePanelRegistry {
             id,
             title: title.into(),
             icon: icon.into(),
+            build_view: Rc::new(build_view),
         });
         Ok(())
     }
@@ -124,11 +138,18 @@ impl StatusBarRegistry {
 mod tests {
     use super::*;
 
+    /// For registering panels whose view is never built in a test.
+    fn no_view(_: WeakEntity<Workspace>, _: &mut Window, _: &mut App) -> AnyView {
+        unreachable!("these tests do not show the panels")
+    }
+
     #[test]
     fn side_panels_keep_registration_order_and_are_found_by_id() {
         let mut registry = SidePanelRegistry::default();
-        registry.register("explorer", "Explorer", "E").unwrap();
-        registry.register("search", "Search", "S").unwrap();
+        registry
+            .register("explorer", "Explorer", "E", no_view)
+            .unwrap();
+        registry.register("search", "Search", "S", no_view).unwrap();
 
         let ids: Vec<&str> = registry.iter().map(|panel| panel.id.as_ref()).collect();
         assert_eq!(ids, ["explorer", "search"]);
@@ -139,9 +160,13 @@ mod tests {
     #[test]
     fn duplicate_side_panel_id_is_rejected() {
         let mut registry = SidePanelRegistry::default();
-        registry.register("explorer", "Explorer", "E").unwrap();
+        registry
+            .register("explorer", "Explorer", "E", no_view)
+            .unwrap();
 
-        let error = registry.register("explorer", "Other", "O").unwrap_err();
+        let error = registry
+            .register("explorer", "Other", "O", no_view)
+            .unwrap_err();
         assert_eq!(error, DuplicateId("explorer".into()));
         assert_eq!(registry.iter().count(), 1);
     }
