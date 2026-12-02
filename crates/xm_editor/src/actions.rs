@@ -168,7 +168,11 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
 
 /// Makes `element` run the editor's actions. GPUI delivers an action to the handlers of the
 /// focused element and its ancestors, so this goes on the editor's root element.
-pub(crate) fn handle_actions(element: Div, cx: &mut Context<Editor>) -> Div {
+///
+/// An editor of a single line does not handle the keys that need several lines (up, down,
+/// enter, tab). An action nobody handles leaves its key to the elements around, so the owner of
+/// the editor can use those keys: a list under a search field moves with up and down.
+pub(crate) fn handle_actions(element: Div, multi_line: bool, cx: &mut Context<Editor>) -> Div {
     /// What most actions are: one of the editor's methods, given a movement.
     type Act = fn(&mut Editor, Movement, &mut Context<Editor>);
     /// One handler: when action `A` arrives, call `act` with `movement`.
@@ -180,8 +184,6 @@ pub(crate) fn handle_actions(element: Div, cx: &mut Context<Editor>) -> Div {
     let element = on::<MoveRight>(element, go, Movement::Right, cx);
     let element = on::<MoveWordLeft>(element, go, Movement::WordLeft, cx);
     let element = on::<MoveWordRight>(element, go, Movement::WordRight, cx);
-    let element = on::<MoveUp>(element, go, Movement::Up, cx);
-    let element = on::<MoveDown>(element, go, Movement::Down, cx);
     let element = on::<MoveToLineStart>(element, go, Movement::LineStart, cx);
     let element = on::<MoveToLineEnd>(element, go, Movement::LineEnd, cx);
     let element = on::<MoveToBufferStart>(element, go, Movement::BufferStart, cx);
@@ -192,8 +194,6 @@ pub(crate) fn handle_actions(element: Div, cx: &mut Context<Editor>) -> Div {
     let element = on::<SelectRight>(element, select, Movement::Right, cx);
     let element = on::<SelectWordLeft>(element, select, Movement::WordLeft, cx);
     let element = on::<SelectWordRight>(element, select, Movement::WordRight, cx);
-    let element = on::<SelectUp>(element, select, Movement::Up, cx);
-    let element = on::<SelectDown>(element, select, Movement::Down, cx);
     let element = on::<SelectToLineStart>(element, select, Movement::LineStart, cx);
     let element = on::<SelectToLineEnd>(element, select, Movement::LineEnd, cx);
     let element = on::<SelectToBufferStart>(element, select, Movement::BufferStart, cx);
@@ -202,13 +202,21 @@ pub(crate) fn handle_actions(element: Div, cx: &mut Context<Editor>) -> Div {
     // text input (see `input.rs`).
     let element = on::<DeleteBackward>(element, Editor::delete, Movement::Left, cx);
     let element = on::<DeleteForward>(element, Editor::delete, Movement::Right, cx);
-    element
+    let element = element
         .on_action(cx.listener(|editor, _: &SelectAll, _window, cx| editor.select_all(cx)))
         .on_action(cx.listener(|editor, _: &Undo, _window, cx| editor.undo(cx)))
         .on_action(cx.listener(|editor, _: &Redo, _window, cx| editor.redo(cx)))
         .on_action(cx.listener(|editor, _: &Cut, _window, cx| editor.cut(cx)))
         .on_action(cx.listener(|editor, _: &Copy, _window, cx| editor.copy(cx)))
-        .on_action(cx.listener(|editor, _: &Paste, _window, cx| editor.paste(cx)))
+        .on_action(cx.listener(|editor, _: &Paste, _window, cx| editor.paste(cx)));
+    if !multi_line {
+        return element;
+    }
+    let element = on::<MoveUp>(element, go, Movement::Up, cx);
+    let element = on::<MoveDown>(element, go, Movement::Down, cx);
+    let element = on::<SelectUp>(element, select, Movement::Up, cx);
+    let element = on::<SelectDown>(element, select, Movement::Down, cx);
+    element
         .on_action(cx.listener(|editor, _: &Newline, _window, cx| editor.insert("\n", cx)))
         .on_action(cx.listener(|editor, _: &InsertTab, _window, cx| editor.insert("\t", cx)))
 }

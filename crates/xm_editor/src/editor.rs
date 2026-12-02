@@ -3,7 +3,7 @@ use std::ops::Range;
 use gpui::{
     App, ClipboardItem, Context, DispatchPhase, ElementInputHandler, EventEmitter, FocusHandle,
     Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent,
-    Size, Subscription, Task, Window, canvas, div, font, point, prelude::*, px, size,
+    SharedString, Size, Subscription, Task, Window, canvas, div, font, point, prelude::*, px, size,
 };
 use xm_text::{Buffer, History, Movement, Point, Selection};
 
@@ -24,6 +24,8 @@ const CURSOR_WIDTH: Pixels = px(2.0);
 pub enum EditorEvent {
     /// [`Editor::is_modified`] now answers differently.
     ModifiedChanged,
+    /// The text may have changed: something was typed, deleted, undone or redone.
+    Edited,
 }
 
 /// A view showing the text of a buffer, with line numbers and a cursor.
@@ -32,6 +34,11 @@ pub struct Editor {
     /// The text as it was opened or last saved. The buffer is modified while it differs
     /// from this.
     saved: Buffer,
+    /// A text field instead of a code editor: one line, no line numbers. See
+    /// [`Editor::single_line`].
+    pub(crate) single_line: bool,
+    /// Shown, dimmed, while there is no text.
+    placeholder: Option<SharedString>,
     /// The edits made, for undo and redo. Every change to `buffer` goes through it.
     history: History,
     /// What is selected. The cursor is drawn at its head; when nothing is selected it is
@@ -87,6 +94,8 @@ impl Editor {
         Self {
             saved: buffer.clone(),
             history: History::new(),
+            single_line: false,
+            placeholder: None,
             buffer,
             selection: Selection::default(),
             marked: None,
@@ -103,6 +112,25 @@ impl Editor {
             dragging: false,
             longest_line_seen: 0,
         }
+    }
+
+    /// An empty editor used as a text field: a search box, the query of the command palette.
+    ///
+    /// It is one line high, has no line numbers and no background of its own, and line
+    /// breaks typed or pasted into it become spaces. Everything else is the same editor:
+    /// cursor, selection, clipboard, undo, composition. It does not handle up, down, enter
+    /// and tab; whoever owns it sees those keys (GPUI's `on_key_down` on an element around
+    /// it) and learns about the text with [`EditorEvent::Edited`].
+    pub fn single_line(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            single_line: true,
+            ..Self::new(Buffer::new(), window, cx)
+        }
+    }
+
+    /// Sets the hint shown while there is no text.
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
+        self.placeholder = Some(placeholder.into());
     }
 
     pub fn buffer(&self) -> &Buffer {
@@ -232,6 +260,14 @@ impl Editor {
     pub(crate) fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         let start = self.buffer.clip_offset(range.start);
         let end = self.buffer.clip_offset(range.end).max(start);
+        // A text field stays one line whatever is pasted into it.
+        let one_line;
+        let text = if self.single_line && text.contains(['\n', '\r']) {
+            one_line = text.replace(['\n', '\r'], " ");
+            &one_line
+        } else {
+            text
+        };
         self.change_text(cx, |editor| {
             let edited =
                 editor
@@ -241,6 +277,7 @@ impl Editor {
                 editor.selection = Selection::cursor(start + text.len());
             }
         });
+        cx.emit(EditorEvent::Edited);
         self.show_cursor(cx);
     }
 
@@ -265,6 +302,7 @@ impl Editor {
                 editor.selection = selection;
             }
         });
+        cx.emit(EditorEvent::Edited);
         self.show_cursor(cx);
     }
 
@@ -568,6 +606,12 @@ impl Render for Editor {
             )
         });
 
+        let placeholder = self
+            .placeholder
+            .clone()
+            .filter(|_| self.buffer.is_empty())
+            .map(|hint| div().absolute().text_color(colors.text_muted).child(hint));
+
         // Long lines are not wrapped. The rows are moved left by the horizontal scroll and
         // what falls outside the column is clipped by `overflow_hidden`.
         let text = div()
@@ -589,6 +633,7 @@ impl Render for Editor {
                     // Children are painted in order: the selection goes first, so the text
                     // is drawn over it.
                     .children(selection_rows)
+                    .children(placeholder)
                     .children(lines.into_iter().map(|line| row().child(line)))
                     .children(marked_underline)
                     .children(cursor_bar),
@@ -596,19 +641,24 @@ impl Render for Editor {
 
         // `track_focus` ties the element to the focus handle: a click on it gives the editor
         // the focus. The key context is what the editor's key bindings are scoped to.
-        handle_actions(div(), cx)
+        let single_line = self.single_line;
+        handle_actions(div(), !single_line, cx)
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
-            .size_full()
+            .w_full()
             .flex()
             .overflow_hidden()
-            .bg(colors.editor_background)
+            // A text field is one row, drawn on whatever is behind it; a code editor fills
+            // its area and has line numbers.
+            .map(|root| match single_line {
+                true => root.h(LINE_HEIGHT),
+                false => root.h_full().bg(colors.editor_background).child(gutter),
+            })
             .text_color(colors.editor_foreground)
             .font_family(FONT_FAMILY)
             .text_size(FONT_SIZE)
             .line_height(LINE_HEIGHT)
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
-            .child(gutter)
             .child(text)
     }
 }
@@ -635,6 +685,16 @@ pub(crate) mod tests {
         text: &str,
         cx: &'a mut TestAppContext,
     ) -> (Entity<Editor>, &'a mut VisualTestContext) {
+        let buffer = Buffer::from(text);
+        open(cx, |window, cx| Editor::new(buffer, window, cx))
+    }
+
+    /// Opens a window showing the editor that `build` makes, with the theme and the real
+    /// key bindings in place.
+    fn open(
+        cx: &mut TestAppContext,
+        build: impl FnOnce(&mut Window, &mut Context<Editor>) -> Editor,
+    ) -> (Entity<Editor>, &mut VisualTestContext) {
         cx.update(|cx| {
             xm_theme::init(cx);
             let mut registry = xm_actions::ActionRegistry::new();
@@ -644,8 +704,7 @@ pub(crate) mod tests {
                 .unwrap();
         });
         // Opening a window draws the view once; a panic while rendering fails the test.
-        let buffer = Buffer::from(text);
-        cx.add_window_view(|window, cx| Editor::new(buffer, window, cx))
+        cx.add_window_view(build)
     }
 
     /// Scrolls like a trackpad would: `dy` pixels down, `dx` pixels right.
@@ -864,8 +923,9 @@ pub(crate) mod tests {
         let _subscription = cx.update(|_, cx| {
             let reported = reported.clone();
             cx.subscribe(&editor, move |editor, event, cx| {
-                assert_eq!(*event, EditorEvent::ModifiedChanged);
-                reported.borrow_mut().push(editor.read(cx).is_modified());
+                if *event == EditorEvent::ModifiedChanged {
+                    reported.borrow_mut().push(editor.read(cx).is_modified());
+                }
             })
         });
         let mut after = |act: &dyn Fn(&mut VisualTestContext)| {
@@ -1119,6 +1179,39 @@ pub(crate) mod tests {
             ("oneone\noneone\nthree\n".into(), 20, 20)
         );
         assert_eq!(clipboard(cx), Some("oneone\n".into()));
+    }
+
+    #[gpui::test]
+    fn a_single_line_editor_stays_on_one_line(cx: &mut TestAppContext) {
+        let (field, cx) = open(cx, Editor::single_line);
+        let edits = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let edits = edits.clone();
+            cx.subscribe(&field, move |_, event, _| {
+                if *event == EditorEvent::Edited {
+                    edits.set(edits.get() + 1);
+                }
+            })
+        });
+        // It is one row at the top of the window: a click there gives it the focus.
+        let first_cell = at(0, 0.0, &field, cx);
+        click(first_cell, 1, Modifiers::default(), cx);
+
+        cx.simulate_input("ab");
+        assert_eq!(text_and_selection(&field, cx), ("ab".into(), 2, 2));
+        assert_eq!(edits.get(), 2);
+        // Enter, tab, up and down are not for a text field: nothing happens here.
+        cx.simulate_keystrokes("enter tab up down shift-up");
+        assert_eq!(text_and_selection(&field, cx), ("ab".into(), 2, 2));
+        // The rest works as in any editor.
+        cx.simulate_keystrokes("left shift-left backspace");
+        assert_eq!(text_and_selection(&field, cx), ("b".into(), 0, 0));
+        // Pasted lines are joined.
+        cx.write_to_clipboard(ClipboardItem::new_string("one\ntwo\r\n".into()));
+        cx.simulate_keystrokes("cmd-v");
+        assert_eq!(text_and_selection(&field, cx), ("one two  b".into(), 9, 9));
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text_and_selection(&field, cx), ("b".into(), 0, 0));
     }
 
     #[gpui::test]

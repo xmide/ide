@@ -11,6 +11,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
         let mut registry = ActionRegistry::new();
         register_actions(&mut registry).unwrap();
         xm_theme::register_actions(&mut registry).unwrap();
+        xm_editor::register_actions(&mut registry).unwrap();
         let keymap = Keymap::new()
             .bind("cmd-b", "workspace.toggle_side_dock")
             .bind("cmd-j", "workspace.toggle_bottom_dock")
@@ -19,6 +20,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .bind("cmd-w", "workspace.close_active_tab")
             .bind("ctrl-tab", "workspace.activate_next_tab")
             .bind("ctrl-shift-tab", "workspace.activate_previous_tab");
+        let keymap = xm_editor::bind_default_keys(keymap);
         keymap.install(&registry, cx).unwrap();
         cx.set_global(registry);
         cx.set_global(keymap);
@@ -325,4 +327,45 @@ fn typing_marks_the_tab_of_that_editor_as_modified(cx: &mut TestAppContext) {
     // The mark moves with its tab when the first one is closed, and new tabs start clean.
     cx.simulate_keystrokes("ctrl-shift-tab cmd-w cmd-n");
     assert_eq!(marks(cx), [true, false, false]);
+}
+
+/// The query is a real editor: what works in a document works there.
+#[gpui::test]
+fn the_palette_query_is_edited_like_any_text(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-shift-p");
+    let palette = workspace.read_with(cx, |workspace, _| {
+        workspace.command_palette.as_ref().unwrap().0.clone()
+    });
+    let editor = palette.read_with(cx, |palette, _| palette.query_editor().clone());
+    let query =
+        |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |editor, _| editor.buffer().text());
+
+    // Cursor movement: the missing letter goes in the middle.
+    cx.simulate_input("pnel");
+    cx.simulate_keystrokes("home right");
+    cx.simulate_input("a");
+    assert_eq!(query(cx), "panel");
+    // Selection: a word is typed over.
+    cx.simulate_keystrokes("end alt-shift-left");
+    cx.simulate_input("x");
+    assert_eq!(query(cx), "x");
+    // Paste, over everything.
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("side bar".into()));
+    cx.simulate_keystrokes("cmd-a cmd-v");
+    assert_eq!(query(cx), "side bar");
+    // Composition, the way macOS sends a dead key and its letter.
+    editor.update_in(cx, |editor, window, cx| {
+        editor.replace_and_mark_text_in_range(None, "´", Some(1..1), window, cx);
+        editor.replace_text_in_range(None, "é", window, cx);
+    });
+    assert_eq!(query(cx), "side baré");
+
+    // The list follows the query all along: fix it and run the one match left.
+    cx.simulate_keystrokes("backspace enter");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.command_palette.is_none());
+        assert!(!workspace.side_dock.is_visible());
+    });
 }

@@ -191,6 +191,7 @@ impl Workspace {
                         cx.notify();
                     });
                 }
+                EditorEvent::Edited => {}
             },
         )
         .detach();

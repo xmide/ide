@@ -104,6 +104,12 @@ impl EntityInputHandler for Editor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A key nobody handled can come back as the character it types. A text field leaves
+        // enter and tab to its owner; if the owner does not want them either, they are not
+        // text for it.
+        if self.single_line && !text.is_empty() && text.chars().all(char::is_control) {
+            return;
+        }
         let range = self.replacement_range(range_utf16);
         self.replace(range, text, cx);
     }

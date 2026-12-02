@@ -3,15 +3,17 @@
 //! The palette does not run anything itself. It emits [`PaletteEvent`]s and the workspace,
 //! which owns it, closes it and dispatches the chosen action.
 //!
-//! GPUI has no ready-made text field, and xmide's own editor does not exist yet, so the query
-//! is built directly from key events: typed characters are appended, backspace removes the
-//! last one. There is no cursor movement, selection or IME support for now.
+//! The query is typed in a single-line [`Editor`], which has the keyboard focus while the
+//! palette is open; cursor, selection, clipboard and composition are the editor's. The
+//! palette listens for its changes to filter the list, and handles the few keys the editor
+//! leaves alone: escape, enter, up and down.
 
 use gpui::{
-    Context, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, SharedString,
-    Window, div, prelude::*, px,
+    Context, Entity, EventEmitter, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use xm_actions::{ActionRegistry, Keymap, display_keystrokes};
+use xm_editor::{Editor, EditorEvent};
 
 use crate::fuzzy::fuzzy_filter;
 
@@ -35,12 +37,14 @@ struct Command {
 pub struct CommandPalette {
     /// Every action, read from the registry when the palette opens.
     commands: Vec<Command>,
-    query: String,
-    /// Indices into `commands` that match `query`, best first.
+    /// Where the user types what to look for.
+    query_editor: Entity<Editor>,
+    /// Indices into `commands` that match the query, best first.
     matches: Vec<usize>,
     /// Index into `matches` of the highlighted row.
     selected: usize,
-    focus_handle: FocusHandle,
+    /// Listening to the query being edited; kept because dropping it stops it.
+    _query_subscription: Subscription,
 }
 
 impl EventEmitter<PaletteEvent> for CommandPalette {}
@@ -61,23 +65,39 @@ impl CommandPalette {
             })
             .collect();
 
-        let focus_handle = cx.focus_handle();
-        focus_handle.focus(window);
+        let query_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder("Type the name of a command");
+            editor
+        });
+        query_editor.focus_handle(cx).focus(window);
+        let query_subscription = cx.subscribe(&query_editor, |palette, _, event, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                palette.update_matches(cx);
+                cx.notify();
+            }
+        });
         let mut palette = Self {
             commands,
-            query: String::new(),
+            query_editor,
             matches: Vec::new(),
             selected: 0,
-            focus_handle,
+            _query_subscription: query_subscription,
         };
-        palette.update_matches();
+        palette.update_matches(cx);
         palette
     }
 
+    /// The editor the query is typed in.
+    pub fn query_editor(&self) -> &Entity<Editor> {
+        &self.query_editor
+    }
+
     /// Recomputes the matching rows after the query changed; the best match is selected.
-    fn update_matches(&mut self) {
+    fn update_matches(&mut self, cx: &mut Context<Self>) {
+        let query = self.query_editor.read(cx).buffer().text();
         let titles = self.commands.iter().map(|command| command.title.as_ref());
-        self.matches = fuzzy_filter(&self.query, titles);
+        self.matches = fuzzy_filter(&query, titles);
         self.selected = 0;
     }
 
@@ -87,34 +107,16 @@ impl CommandPalette {
         }
     }
 
+    /// The keys the query editor does not handle arrive here, because the editor's element
+    /// is inside the palette's and an unhandled key goes on to the elements around.
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        // Leave shortcuts (cmd-q, cmd-shift-p, ...) to the keymap.
-        if modifiers.platform || modifiers.control {
-            return;
-        }
-        match keystroke.key.as_str() {
+        match event.keystroke.key.as_str() {
             "escape" => cx.emit(PaletteEvent::Dismissed),
             "enter" => self.confirm(self.selected, cx),
             "down" => self.selected = (self.selected + 1).min(self.matches.len().saturating_sub(1)),
             "up" => self.selected = self.selected.saturating_sub(1),
-            "backspace" => {
-                self.query.pop();
-                self.update_matches();
-            }
-            key => {
-                // `key_char` is what the key types ("A", "é", " "). It is missing in simulated
-                // events, where a one-character key name is the character itself.
-                let typed = match &keystroke.key_char {
-                    Some(typed) => typed.as_str(),
-                    None if key == "space" => " ",
-                    None if key.chars().count() == 1 => key,
-                    None => return,
-                };
-                self.query.push_str(typed);
-                self.update_matches();
-            }
+            // Anything else is not ours: text goes on to the editor as typed input.
+            _ => return,
         }
         cx.stop_propagation();
         cx.notify();
@@ -130,13 +132,7 @@ impl Render for CommandPalette {
             .py_1()
             .rounded_sm()
             .bg(colors.input_background)
-            .child(if self.query.is_empty() {
-                div()
-                    .text_color(colors.text_muted)
-                    .child("Type the name of a command")
-            } else {
-                div().child(self.query.clone())
-            });
+            .child(self.query_editor.clone());
 
         // Show a window of rows that always contains the selected one.
         let first_visible = (self.selected + 1).saturating_sub(MAX_VISIBLE_ROWS);
@@ -174,7 +170,6 @@ impl Render for CommandPalette {
             .collect::<Vec<_>>();
 
         div()
-            .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .w(px(520.0))
             .flex()
