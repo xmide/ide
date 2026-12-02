@@ -1,14 +1,16 @@
 //! xmide binary: wiring only. It starts the GPUI application, registers actions and the
 //! default keymap, and opens the main window.
 
+use std::path::PathBuf;
+
 use gpui::{
     App, Application, Bounds, Menu, MenuItem, OsAction, WindowBounds, WindowOptions, actions,
     prelude::*, px, size,
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_workspace::{
-    SidePanelRegistry, StatusAlignment, StatusBarRegistry, ToggleBottomDock, ToggleCommandPalette,
-    ToggleSideDock, Workspace,
+    OpenFolder, SidePanelRegistry, StatusAlignment, StatusBarRegistry, ToggleBottomDock,
+    ToggleCommandPalette, ToggleSideDock, Workspace,
 };
 
 actions!(xmide, [Quit]);
@@ -20,6 +22,7 @@ fn default_keymap() -> Keymap {
         .bind("cmd-b", "workspace.toggle_side_dock")
         .bind("cmd-j", "workspace.toggle_bottom_dock")
         .bind("cmd-shift-p", "workspace.toggle_command_palette")
+        .bind("cmd-o", "workspace.open_folder")
         .bind("cmd-n", "workspace.new_tab")
         .bind("cmd-w", "workspace.close_active_tab")
         .bind("ctrl-tab", "workspace.activate_next_tab")
@@ -66,6 +69,13 @@ fn init_contributions(cx: &mut App) {
     cx.set_global(status_bar);
 }
 
+/// The folder to open at startup: the first command-line argument (`xmide path/to/folder`),
+/// unless it looks like an option.
+fn folder_argument() -> Option<PathBuf> {
+    let argument = std::env::args_os().nth(1)?;
+    (!argument.to_string_lossy().starts_with('-')).then(|| PathBuf::from(argument))
+}
+
 fn main() {
     Application::new().run(|cx: &mut App| {
         xm_theme::init(cx);
@@ -75,6 +85,10 @@ fn main() {
             Menu {
                 name: "xmide".into(),
                 items: vec![MenuItem::action("Quit xmide", Quit)],
+            },
+            Menu {
+                name: "File".into(),
+                items: vec![MenuItem::action("Open Folder...", OpenFolder)],
             },
             // The `OsAction` tells macOS which standard command an item is, so the same items
             // also work in the system's own text fields (an open or save dialog).
@@ -111,10 +125,20 @@ fn main() {
             window_min_size: Some(size(px(480.0), px(320.0))),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| {
-            cx.new(|cx| Workspace::new(window, cx))
-        })
-        .expect("failed to open the main window");
+        let window = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| Workspace::new(window, cx))
+            })
+            .expect("failed to open the main window");
+        if let Some(folder) = folder_argument() {
+            window
+                .update(cx, |workspace, window, cx| {
+                    if let Err(error) = workspace.open_folder(&folder, window, cx) {
+                        eprintln!("xmide: cannot open {}: {error}", folder.display());
+                    }
+                })
+                .expect("the main window was just opened");
+        }
         cx.activate(true);
     });
 }

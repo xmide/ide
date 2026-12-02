@@ -29,6 +29,7 @@ mod dock_resize;
 mod fuzzy;
 mod palette_host;
 mod pane;
+mod project;
 mod status_bar;
 mod title_bar;
 
@@ -46,6 +47,7 @@ use gpui::{
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_editor::{Editor, EditorEvent};
+use xm_project::Worktree;
 use xm_text::Buffer;
 
 use dock_resize::DockPosition;
@@ -57,6 +59,7 @@ actions!(
         ToggleSideDock,
         ToggleBottomDock,
         ToggleCommandPalette,
+        OpenFolder,
         NewTab,
         CloseActiveTab,
         ActivateNextTab,
@@ -81,6 +84,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Show Command Palette",
         ToggleCommandPalette,
     )?;
+    registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
     registry.register("workspace.new_tab", "New Tab", NewTab)?;
     registry.register("workspace.close_active_tab", "Close Tab", CloseActiveTab)?;
     registry.register("workspace.activate_next_tab", "Next Tab", ActivateNextTab)?;
@@ -123,6 +127,8 @@ pub struct Workspace {
     /// The command palette while it is open, with the subscription to its events. Dropping
     /// the subscription stops listening, so both are kept and cleared together.
     command_palette: Option<(Entity<CommandPalette>, Subscription)>,
+    /// The folder the user opened, if any. See `project.rs`.
+    project: Option<Worktree>,
     /// The tabs in the editor area.
     pane: Entity<Pane>,
     /// Number given to the last untitled tab, so titles are never reused.
@@ -159,6 +165,7 @@ impl Workspace {
                 .try_global::<SidePanelRegistry>()
                 .and_then(|panels| panels.iter().next())
                 .map(|panel| panel.id.clone()),
+            project: None,
             pane,
             untitled_count: 0,
         };
@@ -293,6 +300,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_command_palette(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &NewTab, window, cx| this.open_untitled_tab(window, cx)),
             )

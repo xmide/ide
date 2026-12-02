@@ -6925,6 +6925,7 @@ dependencies = [
  "gpui",
  "xm_actions",
  "xm_editor",
+ "xm_project",
  "xm_text",
  "xm_theme",
 ]

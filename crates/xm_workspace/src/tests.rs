@@ -369,3 +369,52 @@ fn the_palette_query_is_edited_like_any_text(cx: &mut TestAppContext) {
         assert!(!workspace.side_dock.is_visible());
     });
 }
+
+#[gpui::test]
+fn opening_a_folder_makes_it_the_project(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("xmide-open-folder-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("my project")).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    // (name shown in the title bar, path of the project)
+    let project = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let name = workspace.project_name().map(str::to_string);
+            let path = workspace
+                .project()
+                .map(|project| project.entry(project.root()).path().to_path_buf());
+            (name, path)
+        })
+    };
+    let open = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(path, window, cx).is_ok()
+        })
+    };
+    // Without a folder there is no project, and the tabs work as before.
+    assert_eq!(project(cx), (None, None));
+
+    assert!(open(&folder.join("my project"), cx));
+    let real_path = std::fs::canonicalize(folder.join("my project")).unwrap();
+    assert_eq!(
+        project(cx),
+        (Some("my project".into()), Some(real_path.clone()))
+    );
+
+    // A path that cannot be opened is refused and the project stays.
+    assert!(!open(&folder.join("missing"), cx));
+    assert_eq!(project(cx), (Some("my project".into()), Some(real_path)));
+
+    // Another folder replaces it; the open tab is still there.
+    assert!(open(&folder, cx));
+    assert_eq!(
+        project(cx).0,
+        folder
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    );
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.pane.read(cx).tab_count(), 1)
+    });
+
+    std::fs::remove_dir_all(&folder).unwrap();
+}

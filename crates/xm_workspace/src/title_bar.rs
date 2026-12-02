@@ -44,6 +44,9 @@ impl Workspace {
                     window.titlebar_double_click();
                 }
             })
-            .child("xmide")
+            // The name of the open folder, as in VS Code; the application's without one.
+            .child(SharedString::from(
+                self.project_name().unwrap_or("xmide").to_string(),
+            ))
     }
 }
