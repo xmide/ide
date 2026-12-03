@@ -16,6 +16,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .bind("cmd-b", "workspace.toggle_side_dock")
             .bind("cmd-j", "workspace.toggle_bottom_dock")
             .bind("cmd-shift-p", "workspace.toggle_command_palette")
+            .bind("cmd-shift-o", "workspace.go_to_file")
             .bind("cmd-n", "workspace.new_tab")
             .bind("cmd-s", "workspace.save")
             .bind("cmd-w", "workspace.close_active_tab")
@@ -1653,4 +1654,103 @@ fn an_open_file_follows_the_file_while_the_window_is_active(cx: &mut TestAppCont
         }
     }
     panic!("the files were not read again");
+}
+
+/// The rows of the Go to File popup, or `None` if it is closed.
+fn finder_rows(
+    workspace: &Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> Option<Vec<String>> {
+    workspace.read_with(cx, |workspace, cx| {
+        let (finder, _) = workspace.file_finder.as_ref()?;
+        let rows = finder.read(cx).rows();
+        Some(rows.into_iter().map(str::to_string).collect())
+    })
+}
+
+/// Waits for the popup to show these rows. The files are listed on a thread of their own,
+/// and the workspace looks for a new list every `WATCH_INTERVAL` of the test's clock.
+fn expect_finder_rows(
+    expected: &[&str],
+    workspace: &Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if finder_rows(workspace, cx).is_some_and(|rows| rows == expected) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        cx.executor().advance_clock(project::WATCH_INTERVAL);
+    }
+    panic!("the popup shows {:?}", finder_rows(workspace, cx));
+}
+
+#[gpui::test]
+fn go_to_file_finds_a_file_of_the_project_and_opens_it(cx: &mut TestAppContext) {
+    let files = [
+        ".gitignore",
+        "readme.md",
+        "src/lib.rs",
+        "src/main.rs",
+        "target/out.rs",
+    ];
+    let folder = TestFolder::new("go-to-file", &files);
+    std::fs::write(folder.0.join(".gitignore"), "target/\n").unwrap();
+    std::fs::write(folder.0.join("src/lib.rs"), "pub mod ui;\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+
+    // Without a folder there is nothing to list.
+    cx.simulate_keystrokes("cmd-shift-o");
+    assert_eq!(finder_rows(&workspace, cx), Some(vec![]));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(finder_rows(&workspace, cx), None);
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    // Nothing typed: every file, but not what git ignores.
+    cx.simulate_keystrokes("cmd-shift-o");
+    let all = [".gitignore", "readme.md", "src/lib.rs", "src/main.rs"];
+    expect_finder_rows(&all, &workspace, cx);
+
+    // Typing filters, best match first; a file made meanwhile turns up.
+    cx.simulate_input("rs");
+    expect_finder_rows(&["src/lib.rs", "src/main.rs"], &workspace, cx);
+    std::fs::write(folder.0.join("src/rows.rs"), "").unwrap();
+    // The three match the same way: the shorter path first, then in the order listed.
+    let with_the_new_one = ["src/lib.rs", "src/main.rs", "src/rows.rs"];
+    expect_finder_rows(&with_the_new_one, &workspace, cx);
+
+    // Down, up and enter choose the first one and open it in the active pane.
+    cx.simulate_keystrokes("down down up up enter");
+    assert_eq!(finder_rows(&workspace, cx), None);
+    assert_eq!(panes_state(&workspace, cx), "[lib.rs]");
+    assert_eq!(editors_state(&workspace, cx)[0].0, "pub mod ui;\n");
+    // The keyboard is back in the editor.
+    cx.simulate_input("// ");
+    assert_eq!(editors_state(&workspace, cx)[0].0, "// pub mod ui;\n");
+
+    // It is the same file the Explorer would open: no second tab.
+    cx.simulate_keystrokes("cmd-shift-o");
+    cx.simulate_input("srclib");
+    expect_finder_rows(&["src/lib.rs"], &workspace, cx);
+    cx.simulate_keystrokes("enter");
+    workspace.update_in(cx, |workspace, window, cx| {
+        let project = workspace.project().unwrap();
+        let path = project.entry(project.root()).path().join("src/lib.rs");
+        workspace.open_file(&path, window, cx)
+    });
+    assert_eq!(panes_state(&workspace, cx), "[lib.rs]");
+
+    // The popup and the command palette take each other's place.
+    cx.simulate_keystrokes("cmd-shift-o cmd-shift-p");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.file_finder.is_none() && workspace.command_palette.is_some());
+    });
+    cx.simulate_keystrokes("cmd-shift-o");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.file_finder.is_some() && workspace.command_palette.is_none());
+    });
 }

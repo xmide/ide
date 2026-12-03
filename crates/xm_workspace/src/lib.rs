@@ -32,6 +32,7 @@ mod explorer;
 mod file_tab;
 mod fuzzy;
 mod fuzzy_path;
+mod go_to_file;
 mod palette_host;
 mod pane;
 mod pane_group;
@@ -51,6 +52,7 @@ pub use contributions::{
 pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
+pub use go_to_file::{FileFinder, FinderEvent};
 pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
@@ -65,7 +67,7 @@ use gpui::{
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_editor::{Document, Editor, EditorEvent};
-use xm_project::Worktree;
+use xm_project::{FileIndex, Worktree};
 use xm_text::Buffer;
 
 use dock_resize::DockPosition;
@@ -77,6 +79,7 @@ actions!(
         ToggleSideDock,
         ToggleBottomDock,
         ToggleCommandPalette,
+        GoToFile,
         OpenFolder,
         RefreshExplorer,
         NewTab,
@@ -109,6 +112,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Show Command Palette",
         ToggleCommandPalette,
     )?;
+    registry.register("workspace.go_to_file", "Go to File...", GoToFile)?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
     registry.register(
         "workspace.refresh_explorer",
@@ -175,8 +179,13 @@ pub struct Workspace {
     /// The command palette while it is open, with the subscription to its events. Dropping
     /// the subscription stops listening, so both are kept and cleared together.
     command_palette: Option<(Entity<CommandPalette>, Subscription)>,
+    /// The Go to File popup while it is open, kept like the command palette. Only one of
+    /// the two is open at a time. See `palette_host.rs`.
+    file_finder: Option<(Entity<FileFinder>, Subscription)>,
     /// The folder the user opened, if any. See `project.rs`.
     project: Option<Worktree>,
+    /// Every file of that folder, listed in the background, for Go to File.
+    file_index: Option<FileIndex>,
     /// The watch on that folder, for changes made by other programs. See `project.rs`.
     project_watch: Option<project::ProjectWatch>,
     /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
@@ -232,6 +241,8 @@ impl Workspace {
             bottom_dock: Dock::new(BOTTOM_DOCK_HEIGHT, BOTTOM_DOCK_LIMITS),
             resizing: None,
             command_palette: None,
+            file_finder: None,
+            file_index: None,
             // Start on the first registered panel.
             active_panel: cx
                 .try_global::<SidePanelRegistry>()
@@ -407,6 +418,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_command_palette(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &GoToFile, window, cx| this.toggle_go_to_file(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),
             )

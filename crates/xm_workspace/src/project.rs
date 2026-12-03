@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use gpui::{Context, PathPromptOptions, Task, Window};
-use xm_project::{EntryId, FolderWatcher, Worktree};
+use xm_project::{EntryId, FileIndex, FolderWatcher, Worktree};
 
 use crate::Workspace;
 
@@ -68,6 +68,7 @@ impl Workspace {
                         workspace.refresh_project(cx);
                         workspace.check_open_files(window, cx);
                     }
+                    workspace.refresh_file_finder(cx);
                 });
                 if alive.is_err() {
                     return;
@@ -99,6 +100,8 @@ impl Workspace {
         let mut project = Worktree::open(path)?;
         // The top level is always shown; deeper directories are read when expanded.
         project.load(project.root());
+        // Listing every file starts now, in the background, so Go to File has them.
+        self.file_index = Some(FileIndex::new(project.entry(project.root()).path(), false));
         self.project = Some(project);
         self.start_project_watch(window, cx);
         // The title the system knows the window by: the Window menu, Mission Control.

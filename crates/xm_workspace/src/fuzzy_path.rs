@@ -13,13 +13,6 @@
 //! for a few dozen short titles. Paths need the best one, both to rank thousands of files
 //! and to highlight the characters the user would expect.
 
-// Nothing calls this yet. `expect` complains once something does, which is when this line
-// is to go.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the Go to File popup, task 38.4")
-)]
-
 /// How a query matched a path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathMatch {
