@@ -44,6 +44,8 @@ actions!(
         DeleteBackward,
         DeleteForward,
         InsertTab,
+        AddCursorAbove,
+        AddCursorBelow,
         RemoveSecondaryCursors
     ]
 );
@@ -121,6 +123,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     registry.register("editor.delete_forward", "Delete Right", DeleteForward)?;
     registry.register("editor.insert_tab", "Insert Tab", InsertTab)?;
     registry.register(
+        "editor.add_cursor_above",
+        "Add Cursor Above",
+        AddCursorAbove,
+    )?;
+    registry.register(
+        "editor.add_cursor_below",
+        "Add Cursor Below",
+        AddCursorBelow,
+    )?;
+    registry.register(
         "editor.remove_secondary_cursors",
         "Remove Secondary Cursors",
         RemoveSecondaryCursors,
@@ -165,6 +177,8 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("backspace", "editor.delete_backward"),
         ("delete", "editor.delete_forward"),
         ("tab", "editor.insert_tab"),
+        ("cmd-alt-up", "editor.add_cursor_above"),
+        ("cmd-alt-down", "editor.add_cursor_below"),
         ("escape", "editor.remove_secondary_cursors"),
     ]
     .into_iter()
@@ -239,6 +253,12 @@ pub(crate) fn handle_actions(
     let element = on::<SelectUp>(element, select, Movement::Up, cx);
     let element = on::<SelectDown>(element, select, Movement::Down, cx);
     element
+        .on_action(
+            cx.listener(|editor, _: &AddCursorAbove, _window, cx| editor.add_cursors(true, cx)),
+        )
+        .on_action(
+            cx.listener(|editor, _: &AddCursorBelow, _window, cx| editor.add_cursors(false, cx)),
+        )
         .on_action(cx.listener(|editor, _: &Newline, _window, cx| editor.insert("\n", cx)))
         .on_action(cx.listener(|editor, _: &InsertTab, _window, cx| editor.insert("\t", cx)))
 }

@@ -196,6 +196,16 @@ impl Editor {
         selections.map(|selection| Selection::new(clip(selection.anchor()), clip(selection.head())))
     }
 
+    /// Adds a cursor on the line above (or below) every cursor. See
+    /// [`Selections::added_above`].
+    pub(crate) fn add_cursors(&mut self, above: bool, cx: &mut Context<Self>) {
+        let selections = match above {
+            true => self.selections.added_above(&self.buffer),
+            false => self.selections.added_below(&self.buffer),
+        };
+        self.set_selection(selections, cx);
+    }
+
     /// Goes back to one cursor: of several selections, only the primary is left.
     pub(crate) fn remove_secondary_cursors(&mut self, cx: &mut Context<Self>) {
         self.set_selection(self.selection(), cx);
@@ -370,7 +380,8 @@ impl Editor {
     }
 
     /// A press of the left button on the text: one click places the cursor (with shift, it
-    /// extends the selection up to there), two select a word, three a line.
+    /// extends the selection up to there), two select a word, three a line. With alt, in a
+    /// code editor, one click adds a cursor and leaves the others.
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -391,7 +402,13 @@ impl Editor {
         };
         // Only a single click starts a drag, so a shaky double click keeps its word.
         self.dragging = event.click_count == 1;
-        self.set_selection(selection, cx);
+        if event.click_count == 1 && event.modifiers.alt && !self.single_line {
+            let mut selections = self.selections.clone();
+            selections.add(selection);
+            self.set_selection(selections, cx);
+        } else {
+            self.set_selection(selection, cx);
+        }
     }
 
     /// The mouse moved, anywhere in the window, while a drag was going on.
@@ -403,7 +420,9 @@ impl Editor {
         }
         let head = self.offset_at(event.position, true, window);
         if head != self.selection().head() {
-            self.set_selection(Selection::new(self.selection().anchor(), head), cx);
+            // The selection being dragged is the primary; any other stays.
+            let dragged = Selection::new(self.selection().anchor(), head);
+            self.set_selection(self.selections.with_primary(dragged), cx);
         }
     }
 
@@ -1778,5 +1797,66 @@ pub(crate) mod tests {
         );
         assert_eq!(selections_of(&second, cx), (vec![(0, 3), (10, 10)], 1));
         assert_eq!(selections_of(&third, cx), (vec![(0, 3), (10, 10)], 1));
+    }
+
+    #[gpui::test]
+    fn cursors_are_added_from_the_keyboard_and_with_alt_click(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(MOUSE_TEXT, cx);
+        click_in_the_editor(cx);
+        // From the end of `three`, six characters into its line: one line up at the same
+        // column, one line down as far as that line goes.
+        click(at(1, 9.0, &editor, cx), 1, Modifiers::default(), cx);
+        cx.simulate_keystrokes("cmd-alt-up");
+        assert_eq!(selections_of(&editor, cx), (vec![(6, 6), (14, 14)], 0));
+        cx.simulate_keystrokes("cmd-alt-down");
+        assert_eq!(
+            selections_of(&editor, cx),
+            (vec![(6, 6), (14, 14), (24, 24)], 1)
+        );
+        // They move together.
+        cx.simulate_keystrokes("cmd-left");
+        assert_eq!(selections_of(&editor, cx).0, [(0, 0), (8, 8), (20, 20)]);
+
+        // Alt-click adds one where clicked, and a drag from there selects with it only.
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        let (from, to) = (at(0, 4.0, &editor, cx), at(0, 7.0, &editor, cx));
+        cx.simulate_mouse_down(from, MouseButton::Left, alt);
+        assert_eq!(
+            selections_of(&editor, cx),
+            (vec![(0, 0), (4, 4), (8, 8), (20, 20)], 1)
+        );
+        cx.simulate_mouse_move(to, MouseButton::Left, alt);
+        cx.simulate_mouse_up(to, MouseButton::Left, alt);
+        assert_eq!(
+            selections_of(&editor, cx),
+            (vec![(0, 0), (4, 7), (8, 8), (20, 20)], 1)
+        );
+        // On a cursor that is there, it adds nothing.
+        click(at(2, 0.0, &editor, cx), 1, alt, cx);
+        assert_eq!(
+            selections_of(&editor, cx),
+            (vec![(0, 0), (4, 7), (8, 8), (20, 20)], 3)
+        );
+
+        // A plain click is one cursor again.
+        click(at(2, 2.0, &editor, cx), 1, Modifiers::default(), cx);
+        assert_eq!(selections_of(&editor, cx), (vec![(22, 22)], 0));
+    }
+
+    #[gpui::test]
+    fn a_text_field_has_one_cursor(cx: &mut TestAppContext) {
+        let (field, cx) = open(cx, Editor::single_line);
+        click(at(0, 0.0, &field, cx), 1, Modifiers::default(), cx);
+        cx.simulate_input("one two");
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        click(at(0, 2.0, &field, cx), 1, alt, cx);
+        cx.simulate_keystrokes("cmd-alt-up cmd-alt-down");
+        assert_eq!(selections_of(&field, cx), (vec![(2, 2)], 0));
     }
 }

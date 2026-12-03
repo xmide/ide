@@ -79,6 +79,54 @@ impl Selections {
         self.map(|selection| selection.extended(movement, buffer))
     }
 
+    /// With one more cursor on the line above every cursor, at the same column (or at the
+    /// end of that line, if it is shorter). A cursor on the first line gets none. The one
+    /// added above the primary is the new primary.
+    pub fn added_above(&self, buffer: &Buffer) -> Self {
+        self.added(Movement::Up, buffer)
+    }
+
+    /// Like [`Self::added_above`], on the line below; none below the last line.
+    pub fn added_below(&self, buffer: &Buffer) -> Self {
+        self.added(Movement::Down, buffer)
+    }
+
+    /// With a cursor where `movement`, up or down, takes each of the cursors there are.
+    fn added(&self, movement: Movement, buffer: &Buffer) -> Self {
+        let edge = match movement {
+            Movement::Up => 0,
+            _ => buffer.line_count() - 1,
+        };
+        let mut all = self.all.clone();
+        let mut primary = self.primary;
+        for (index, selection) in self.all.iter().enumerate() {
+            // From the edge line the movement goes to the start or the end of the text,
+            // which is not a line further.
+            if buffer.line_of(buffer.clip_offset(selection.head())) == edge {
+                continue;
+            }
+            if index == self.primary {
+                primary = all.len();
+            }
+            // A cursor moves from itself, with the column it remembers from the line it
+            // came from; a selection gives a cursor at its head.
+            let from = match selection.is_empty() {
+                true => *selection,
+                false => Selection::cursor(selection.head()),
+            };
+            all.push(from.moved(movement, buffer));
+        }
+        Self { all, primary }.tidied()
+    }
+
+    /// With `selection` in place of the primary.
+    pub fn with_primary(&self, selection: Selection) -> Self {
+        let mut all = self.all.clone();
+        all[self.primary] = selection;
+        let primary = self.primary;
+        Self { all, primary }.tidied()
+    }
+
     /// Each selection replaced with what `change` makes of it.
     pub fn map(&self, change: impl Fn(Selection) -> Selection) -> Self {
         Self {
@@ -177,6 +225,36 @@ mod tests {
         let mut selections = Selections::from(Selection::new(9, 3));
         selections.add(Selection::new(0, 5));
         assert_eq!(ranges(&selections), [(0, 9)]);
+    }
+
+    #[test]
+    fn cursors_are_added_above_and_below() {
+        let buffer = Buffer::from("one two\n\nthree four\nfive");
+        // Lines start at 0, 8, 9 and 20.
+        let cursor = Selections::from(Selection::cursor(15));
+
+        // Up through the empty line and back to the same column on the first.
+        let two = cursor.added_above(&buffer);
+        assert_eq!(ranges(&two), [(8, 8), (15, 15)]);
+        assert_eq!(two.primary_index(), 0);
+        let three = two.added_above(&buffer);
+        assert_eq!(ranges(&three), [(6, 6), (8, 8), (15, 15)]);
+        // There is no line above the first: nothing more is added.
+        assert_eq!(three.added_above(&buffer), three);
+
+        // Below: one from each cursor, those that land on a cursor that is there are one.
+        let four = three.added_below(&buffer);
+        assert_eq!(ranges(&four), [(6, 6), (8, 8), (15, 15), (24, 24)]);
+        assert_eq!(four.primary().head(), 8);
+        assert_eq!(four.added_below(&buffer).len(), 4);
+
+        // What was selected stays selected; the cursor is added from its head.
+        let selected = Selections::from(Selection::new(9, 14));
+        assert_eq!(ranges(&selected.added_below(&buffer)), [(9, 14), (24, 24)]);
+
+        let dragged = four.with_primary(Selection::new(8, 12));
+        assert_eq!(ranges(&dragged), [(6, 6), (8, 12), (15, 15), (24, 24)]);
+        assert_eq!(dragged.primary_index(), 1);
     }
 
     #[test]
