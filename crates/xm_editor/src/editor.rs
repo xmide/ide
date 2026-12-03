@@ -2,13 +2,14 @@ use std::ops::Range;
 
 use gpui::{
     App, ClipboardItem, Context, DispatchPhase, ElementInputHandler, EventEmitter, FocusHandle,
-    Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent,
-    SharedString, Size, Subscription, Task, Window, canvas, div, font, point, prelude::*, px, size,
+    Focusable, HighlightStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    ScrollWheelEvent, SharedString, Size, StyledText, Subscription, Task, Window, canvas, div,
+    font, point, prelude::*, px, size,
 };
-use xm_text::{Buffer, History, Movement, Point, Selection};
+use xm_text::{Buffer, HighlightSpan, History, Movement, Point, Selection};
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
-use crate::display::{column_at, display_column, display_lines, selected_cells};
+use crate::display::{column_at, display_column, display_lines, line_runs, selected_cells};
 use crate::scroll::{Scroll, ScrollLimits, revealing, visible_rows};
 use crate::settings::{CURSOR_BLINK_INTERVAL, FONT_FAMILY, FONT_SIZE, LINE_HEIGHT, TAB_SIZE};
 
@@ -41,6 +42,8 @@ pub struct Editor {
     placeholder: Option<SharedString>,
     /// The edits made, for undo and redo. Every change to `buffer` goes through it.
     history: History,
+    /// What to colour, sorted by where each span starts. See [`Editor::set_highlights`].
+    highlights: Vec<HighlightSpan>,
     /// What is selected. The cursor is drawn at its head; when nothing is selected it is
     /// empty and just a cursor.
     pub(crate) selection: Selection,
@@ -94,6 +97,7 @@ impl Editor {
         Self {
             saved: buffer.clone(),
             history: History::new(),
+            highlights: Vec::new(),
             single_line: false,
             placeholder: None,
             buffer,
@@ -145,6 +149,18 @@ impl Editor {
     /// so typing a character and deleting it again leaves the editor unmodified.
     pub fn is_modified(&self) -> bool {
         self.buffer != self.saved
+    }
+
+    /// Says what the text is, so it is drawn in the theme's syntax colours; text no span
+    /// covers keeps the plain colour. The ranges are offsets in the buffer.
+    ///
+    /// The editor does not move the spans when the text is edited: whoever makes them gives
+    /// new ones. Until then the old ones are drawn where they were, and any that no longer
+    /// fit the text (past the end, inside a character, overlapping) are cut to fit.
+    pub fn set_highlights(&mut self, mut spans: Vec<HighlightSpan>, cx: &mut Context<Self>) {
+        spans.sort_by_key(|span| span.range.start);
+        self.highlights = spans;
+        cx.notify();
     }
 
     /// Takes the current text as the saved one. For whoever writes the buffer to disk.
@@ -461,6 +477,42 @@ impl Render for Editor {
         let first_number = visible.rows.start + 1;
         let lines = display_lines(&self.buffer, visible.rows.clone(), TAB_SIZE);
 
+        // The spans that touch the visible text, found once so each line only looks at these.
+        let offset_of_line = |line: usize| {
+            let line = line.min(line_count - 1);
+            self.buffer
+                .point_to_offset(Point::new(line, 0))
+                .unwrap_or(0)
+        };
+        let visible_start = offset_of_line(visible.rows.start);
+        let visible_end = match visible.rows.end < line_count {
+            true => offset_of_line(visible.rows.end),
+            false => self.buffer.len(),
+        };
+        let highlights: Vec<HighlightSpan> = self
+            .highlights
+            .iter()
+            .filter(|span| span.range.start < visible_end && span.range.end > visible_start)
+            .cloned()
+            .collect();
+        let styled_lines: Vec<_> =
+            lines
+                .iter()
+                .zip(visible.rows.clone())
+                .map(|(drawn, line)| {
+                    let runs = match highlights.is_empty() {
+                        true => Vec::new(),
+                        false => {
+                            let text = self.buffer.line_text(line).unwrap_or_default();
+                            line_runs(&text, offset_of_line(line), &highlights, TAB_SIZE)
+                        }
+                    };
+                    StyledText::new(drawn.clone()).with_highlights(runs.into_iter().map(
+                        |(range, kind)| (range, HighlightStyle::color(colors.syntax.color(kind))),
+                    ))
+                })
+                .collect();
+
         let longest_visible = lines.iter().map(|line| line.chars().count()).max();
         self.longest_line_seen = self.longest_line_seen.max(longest_visible.unwrap_or(0));
         let content_width = char_width * (self.longest_line_seen + RIGHT_MARGIN_COLUMNS) as f32;
@@ -505,7 +557,7 @@ impl Render for Editor {
                     .items_end()
                     .pr_3()
                     .children(
-                        (first_number..first_number + lines.len())
+                        (first_number..first_number + styled_lines.len())
                             .map(|number| row().child(number.to_string())),
                     ),
             );
@@ -634,7 +686,7 @@ impl Render for Editor {
                     // is drawn over it.
                     .children(selection_rows)
                     .children(placeholder)
-                    .children(lines.into_iter().map(|line| row().child(line)))
+                    .children(styled_lines.into_iter().map(|line| row().child(line)))
                     .children(marked_underline)
                     .children(cursor_bar),
             );
@@ -1313,5 +1365,41 @@ pub(crate) mod tests {
         assert!(max_x > 300.0);
         scroll_by(500.0, 0.0, cx);
         assert_eq!(scroll_of(&editor, cx), (max_x, 0.0));
+    }
+
+    #[gpui::test]
+    fn highlights_are_drawn_whatever_state_they_are_in(cx: &mut TestAppContext) {
+        use xm_text::SyntaxKind::{Comment, Keyword, Number, String};
+        let (editor, cx) = open_editor("fn main() {\n\tlet ñ = \"hi\"; // done\n}\n", cx);
+        let span = |range, kind| HighlightSpan::new(range, kind);
+        // Drawing must never panic: a debug build of GPUI asserts that runs are in order,
+        // do not overlap and sit on character boundaries.
+        #[allow(clippy::reversed_empty_ranges)]
+        let spans = vec![
+            span(30..37, Comment),
+            span(0..2, Keyword),
+            span(13..16, Keyword),
+            span(17..18, Number), // inside `ñ`
+            span(22..26, String),
+            span(24..33, Number),    // overlaps the string and the comment
+            span(9..5, Keyword),     // backwards
+            span(35..5000, Comment), // past the end
+        ];
+        editor.update(cx, |editor, cx| editor.set_highlights(spans, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.highlights[0].clone()),
+            span(0..2, Keyword),
+            "spans are kept sorted"
+        );
+
+        // The text changes under the spans, which are now all in the wrong place.
+        click_in_the_editor(cx);
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("é");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |editor, _| editor.buffer().text()), "");
     }
 }

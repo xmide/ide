@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use xm_text::Buffer;
+use xm_text::{Buffer, HighlightSpan, SyntaxKind};
 
 /// Replaces each tab with spaces up to the next tab stop.
 ///
@@ -93,9 +93,90 @@ pub(crate) fn display_lines(buffer: &Buffer, rows: Range<usize>, tab_size: usize
         .collect()
 }
 
+/// The coloured stretches of one line, as ranges of the text that is drawn for it (tabs
+/// expanded, see [`expand_tabs`]), in order and never overlapping.
+///
+/// `line` is the line's text without its ending, `line_start` its offset in the buffer and
+/// `spans` highlights in buffer offsets, sorted by where they start. Spans are taken as they
+/// come, because they may be out of date with the text: the part of a span outside the line
+/// is dropped, where two overlap the first one wins, and a span that begins or ends inside a
+/// character is cut back to the start of that character.
+pub(crate) fn line_runs(
+    line: &str,
+    line_start: usize,
+    spans: &[HighlightSpan],
+    tab_size: usize,
+) -> Vec<(Range<usize>, SyntaxKind)> {
+    let drawn_offset = |column: usize| expand_tabs(&line[..column], tab_size).len();
+    let mut runs = Vec::new();
+    // Up to where the line already has a colour, in bytes of `line`.
+    let mut covered = 0;
+    for span in spans {
+        let within = |offset: usize| offset.saturating_sub(line_start).min(line.len());
+        let start = line.floor_char_boundary(within(span.range.start).max(covered));
+        let end = line.floor_char_boundary(within(span.range.end));
+        if start < end {
+            runs.push((drawn_offset(start)..drawn_offset(end), span.kind));
+            covered = end;
+        }
+    }
+    runs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_are_the_parts_of_spans_on_the_line() {
+        use SyntaxKind::{Comment, Keyword, String};
+        let span = |range, kind| HighlightSpan::new(range, kind);
+        // The line is at offset 10 of its buffer.
+        let line = "let s = \"é\"; // hi";
+        let spans = [
+            span(0..5, Comment),   // ends before the line
+            span(8..13, Keyword),  // starts before it: `let`
+            span(18..22, String),  // `"é"`, which is 4 bytes
+            span(24..90, Comment), // goes on past the end
+            span(95..99, Keyword), // after the line
+        ];
+        assert_eq!(
+            line_runs(line, 10, &spans, 4),
+            [(0..3, Keyword), (8..12, String), (14..19, Comment)]
+        );
+        assert_eq!(line_runs(line, 10, &[], 4), []);
+        assert_eq!(line_runs("", 10, &spans, 4), []);
+    }
+
+    #[test]
+    fn runs_follow_expanded_tabs() {
+        let spans = [HighlightSpan::new(1..3, SyntaxKind::Keyword)];
+        // "\tif x" is drawn as "    if x".
+        assert_eq!(
+            line_runs("\tif x", 0, &spans, 4),
+            [(4..6, SyntaxKind::Keyword)]
+        );
+    }
+
+    #[test]
+    fn spans_that_make_no_sense_are_cut_to_ones_that_do() {
+        use SyntaxKind::{Comment, Keyword, Number, String};
+        let span = |range, kind| HighlightSpan::new(range, kind);
+        let line = "añb123";
+        #[allow(clippy::reversed_empty_ranges)]
+        let spans = [
+            span(0..2, Keyword), // ends inside `ñ` (bytes 1..3): cut back to `a`
+            span(0..4, String),  // overlaps the one before: only what is left, `ñb`
+            span(2..4, Comment), // entirely under the one before: nothing
+            span(5..4, Number),  // backwards: nothing
+            span(4..4, Number),  // empty: nothing
+            span(5..usize::MAX, Number),
+        ];
+        assert_eq!(
+            line_runs(line, 0, &spans, 4),
+            [(0..1, Keyword), (1..4, String), (5..7, Number)]
+        );
+    }
 
     #[test]
     fn selected_cells_of_each_line_of_a_selection() {

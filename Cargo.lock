@@ -6916,6 +6916,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "xm_actions",
+ "xm_text",
 ]
 
 [[package]]

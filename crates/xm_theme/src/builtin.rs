@@ -2,7 +2,7 @@
 
 use gpui::{Hsla, rgb};
 
-use crate::{Appearance, Theme, ThemeColors};
+use crate::{Appearance, SyntaxColors, Theme, ThemeColors};
 
 /// A colour written the usual way: `0xRRGGBB`.
 fn hex(color: u32) -> Hsla {
@@ -36,6 +36,20 @@ impl Theme {
                 elevated_border: hex(0x454545),
                 input_background: hex(0x3c3c3c),
                 list_selection_background: hex(0x04395e),
+                syntax: SyntaxColors {
+                    comment: hex(0x6a9955),
+                    keyword: hex(0x569cd6),
+                    string: hex(0xce9178),
+                    number: hex(0xb5cea8),
+                    constant: hex(0x4fc1ff),
+                    type_: hex(0x4ec9b0),
+                    function: hex(0xdcdcaa),
+                    variable: hex(0x9cdcfe),
+                    property: hex(0x9cdcfe),
+                    operator: hex(0xd4d4d4),
+                    punctuation: hex(0xd4d4d4),
+                    attribute: hex(0xc586c0),
+                },
             },
         }
     }
@@ -66,6 +80,20 @@ impl Theme {
                 elevated_border: hex(0xc8c8c8),
                 input_background: hex(0xffffff),
                 list_selection_background: hex(0xc4e0f9),
+                syntax: SyntaxColors {
+                    comment: hex(0x008000),
+                    keyword: hex(0x0000ff),
+                    string: hex(0xa31515),
+                    number: hex(0x098658),
+                    constant: hex(0x0070c1),
+                    type_: hex(0x267f99),
+                    function: hex(0x795e26),
+                    variable: hex(0x001080),
+                    property: hex(0x001080),
+                    operator: hex(0x1f1f1f),
+                    punctuation: hex(0x1f1f1f),
+                    attribute: hex(0xaf00db),
+                },
             },
         }
     }

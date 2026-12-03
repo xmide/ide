@@ -31,11 +31,19 @@
 //!
 //! A [`History`] records the edits made to a buffer, in groups, and can take them back or
 //! make them again, giving the selection to restore each time.
+//!
+//! # Highlighting
+//!
+//! A [`HighlightSpan`] says what a stretch of the buffer is (a [`SyntaxKind`]: keyword,
+//! string, comment, ...). This crate only defines them; a parser makes them and the editor
+//! colours them.
 
 mod buffer;
+mod highlight;
 mod history;
 mod selection;
 
 pub use buffer::{Buffer, Point, PositionError};
+pub use highlight::{HighlightSpan, SyntaxKind};
 pub use history::History;
 pub use selection::{Movement, Selection};

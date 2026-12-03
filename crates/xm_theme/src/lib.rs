@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use gpui::{App, Global, Hsla, SharedString, actions};
 use xm_actions::{ActionRegistry, DuplicateActionId};
+use xm_text::SyntaxKind;
 
 actions!(theme, [ToggleTheme]);
 
@@ -62,6 +63,45 @@ pub struct ThemeColors {
     pub input_background: Hsla,
     /// The selected row of a list.
     pub list_selection_background: Hsla,
+
+    /// Code in the editor, by what it is.
+    pub syntax: SyntaxColors,
+}
+
+/// One colour per [`SyntaxKind`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SyntaxColors {
+    pub comment: Hsla,
+    pub keyword: Hsla,
+    pub string: Hsla,
+    pub number: Hsla,
+    pub constant: Hsla,
+    pub type_: Hsla,
+    pub function: Hsla,
+    pub variable: Hsla,
+    pub property: Hsla,
+    pub operator: Hsla,
+    pub punctuation: Hsla,
+    pub attribute: Hsla,
+}
+
+impl SyntaxColors {
+    pub fn color(&self, kind: SyntaxKind) -> Hsla {
+        match kind {
+            SyntaxKind::Comment => self.comment,
+            SyntaxKind::Keyword => self.keyword,
+            SyntaxKind::String => self.string,
+            SyntaxKind::Number => self.number,
+            SyntaxKind::Constant => self.constant,
+            SyntaxKind::Type => self.type_,
+            SyntaxKind::Function => self.function,
+            SyntaxKind::Variable => self.variable,
+            SyntaxKind::Property => self.property,
+            SyntaxKind::Operator => self.operator,
+            SyntaxKind::Punctuation => self.punctuation,
+            SyntaxKind::Attribute => self.attribute,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,6 +173,29 @@ mod tests {
         assert!(dark.text.l > dark.editor_background.l + 0.4);
         let light = Theme::light().colors;
         assert!(light.text.l + 0.4 < light.editor_background.l);
+    }
+
+    #[test]
+    fn the_main_kinds_of_code_stand_out_in_both_themes() {
+        for colors in [Theme::dark().colors, Theme::light().colors] {
+            let syntax = colors.syntax;
+            let main = [
+                syntax.comment,
+                syntax.keyword,
+                syntax.string,
+                syntax.number,
+                syntax.type_,
+                syntax.function,
+            ];
+            for (index, color) in main.iter().enumerate() {
+                assert_ne!(*color, colors.editor_foreground);
+                assert!(!main[..index].contains(color), "two kinds share a colour");
+            }
+            // Every kind has a colour that can be told from the background.
+            for kind in SyntaxKind::ALL {
+                assert_ne!(syntax.color(kind), colors.editor_background);
+            }
+        }
     }
 
     #[gpui::test]
