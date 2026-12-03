@@ -1,0 +1,381 @@
+//! Every file of the project, to find one by name.
+//!
+//! The [`Worktree`](crate::Worktree) only reads the directories someone looked into, which
+//! is what a tree view needs. Finding a file by name needs them all, and a project can have
+//! a great many, so a [`FileIndex`] lists them on a thread of its own and hands out the
+//! list it has: whoever asks never waits for the disk.
+//!
+//! Files that git is told to ignore (`.gitignore` and the like) are left out unless asked
+//! for: build output and downloaded dependencies are most of the files of many projects and
+//! almost never what is looked for. The `ignore` crate knows those rules.
+//!
+//! The index keeps itself up to date. It watches the whole folder and lists it again when
+//! a file or a directory appears, goes or is renamed in a directory it listed. What happens
+//! inside the directories it left out does not concern it, so a build writing thousands of
+//! files there does not make it list anything.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, Thread};
+use std::time::Duration;
+
+use ignore::WalkBuilder;
+use notify::event::ModifyKind;
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+
+/// How long the folder must be quiet before it is listed again: a checkout or a build
+/// changes many files in a row, and one listing afterwards is enough.
+const SETTLE_TIME: Duration = Duration::from_millis(200);
+
+/// The files of a folder, listed in the background and kept up to date.
+pub struct FileIndex {
+    state: Arc<State>,
+    /// The thread that lists, to wake it up.
+    lister: Thread,
+    /// Kept because dropping it ends the watch. `None` if the system refused to watch: the
+    /// list is then as the folder was when the index was made.
+    _watcher: Option<RecommendedWatcher>,
+}
+
+/// What the index, its thread and the watcher share.
+struct State {
+    root: PathBuf,
+    include_ignored: AtomicBool,
+    /// The last list, replaced whole when a new one is ready.
+    files: Mutex<Arc<Vec<String>>>,
+    /// The directories that list was read from, as absolute paths.
+    directories: Mutex<HashSet<PathBuf>>,
+    /// How many lists were made so far.
+    version: AtomicU64,
+    /// Something changed since the listing in progress started, or since the last one.
+    dirty: AtomicBool,
+    /// The index is gone: the thread is to end.
+    stopped: AtomicBool,
+}
+
+impl FileIndex {
+    /// Starts listing the files of `root`. The list is empty until the first listing is
+    /// done ([`Self::version`] is then no longer zero).
+    pub fn new(root: impl AsRef<Path>, include_ignored: bool) -> Self {
+        // The system reports changes with real paths; `root` may go through a link.
+        let root = root.as_ref();
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let state = Arc::new(State {
+            root,
+            include_ignored: AtomicBool::new(include_ignored),
+            files: Mutex::default(),
+            directories: Mutex::default(),
+            version: AtomicU64::new(0),
+            dirty: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+        });
+        let lister = {
+            let state = state.clone();
+            thread::spawn(move || state.keep_listing())
+        };
+        let lister = lister.thread().clone();
+        let watcher = state.clone().watch(lister.clone());
+        Self {
+            state,
+            lister,
+            _watcher: watcher,
+        }
+    }
+
+    /// The files as last listed: paths from the root of the project, with `/` between
+    /// directories whatever the system uses, sorted. Cheap: the list is shared, not copied.
+    pub fn files(&self) -> Arc<Vec<String>> {
+        lock(&self.state.files).clone()
+    }
+
+    /// A number that grows every time [`Self::files`] has a new list to give. Zero until
+    /// the first one.
+    pub fn version(&self) -> u64 {
+        self.state.version.load(Ordering::Acquire)
+    }
+
+    /// The folder being listed, as the system names it.
+    pub fn root(&self) -> &Path {
+        &self.state.root
+    }
+
+    pub fn includes_ignored(&self) -> bool {
+        self.state.include_ignored.load(Ordering::Relaxed)
+    }
+
+    /// Whether to list the files git ignores too. The list follows shortly.
+    pub fn set_include_ignored(&self, include_ignored: bool) {
+        let before = self
+            .state
+            .include_ignored
+            .swap(include_ignored, Ordering::Relaxed);
+        if before != include_ignored {
+            self.state.dirty.store(true, Ordering::Release);
+            self.lister.unpark();
+        }
+    }
+}
+
+impl Drop for FileIndex {
+    fn drop(&mut self) {
+        self.state.stopped.store(true, Ordering::Release);
+        self.lister.unpark();
+    }
+}
+
+impl State {
+    /// What the thread does: list, wait for a change, wait for things to settle, again.
+    fn keep_listing(&self) {
+        let stopped = || self.stopped.load(Ordering::Acquire);
+        while !stopped() {
+            self.dirty.store(false, Ordering::Release);
+            let Some((files, directories)) = self.list() else {
+                return;
+            };
+            *lock(&self.directories) = directories;
+            *lock(&self.files) = Arc::new(files);
+            self.version.fetch_add(1, Ordering::Release);
+
+            // `park` can return for no reason, so the flags are what counts.
+            while !self.dirty.load(Ordering::Acquire) && !stopped() {
+                thread::park();
+            }
+            thread::sleep(SETTLE_TIME);
+        }
+    }
+
+    /// Reads the folder: its files, and the directories they were found in. `None` if the
+    /// index was dropped meanwhile.
+    fn list(&self) -> Option<(Vec<String>, HashSet<PathBuf>)> {
+        let rules = !self.include_ignored.load(Ordering::Relaxed);
+        let mut walk = WalkBuilder::new(&self.root);
+        walk.hidden(false) // files starting with a dot are files like any other
+            .parents(rules)
+            .ignore(rules)
+            .git_ignore(rules)
+            .git_global(rules)
+            .git_exclude(rules)
+            // A `.gitignore` says what is not source, in a git repository or not.
+            .require_git(false)
+            // What git keeps for itself is never something to open.
+            .filter_entry(|entry| entry.file_name() != ".git");
+
+        let mut files = Vec::new();
+        let mut directories = HashSet::new();
+        // Entries that cannot be read (no permission, gone meanwhile) are left out.
+        for entry in walk.build().flatten() {
+            if self.stopped.load(Ordering::Acquire) {
+                return None;
+            }
+            let path = entry.path();
+            let Some(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                directories.insert(path.to_path_buf());
+            } else if kind.is_file() || path.is_file() {
+                // The second case is a link to a file. A name that is not Unicode cannot
+                // be shown or typed, so it is not listed.
+                let relative = path.strip_prefix(&self.root).ok().and_then(Path::to_str);
+                files.extend(relative.map(|path| path.replace(std::path::MAIN_SEPARATOR, "/")));
+            }
+        }
+        files.sort_unstable();
+        Some((files, directories))
+    }
+
+    /// Asks the system about changes anywhere in the folder; those that matter wake up
+    /// `lister`.
+    fn watch(self: Arc<Self>, lister: Thread) -> Option<RecommendedWatcher> {
+        let root = self.root.clone();
+        let on_event = move |event: notify::Result<notify::Event>| {
+            let matters = match &event {
+                // Notifications may have been lost: better to look.
+                Err(_) => true,
+                Ok(event) if !changes_the_list(&event.kind) => false,
+                Ok(event) => {
+                    let directories = lock(&self.directories);
+                    event.paths.iter().any(|path| is_listed(&directories, path))
+                }
+            };
+            if matters {
+                self.dirty.store(true, Ordering::Release);
+                lister.unpark();
+            }
+        };
+        let mut watcher = notify::recommended_watcher(on_event).ok()?;
+        watcher.watch(&root, RecursiveMode::Recursive).ok()?;
+        Some(watcher)
+    }
+}
+
+/// Whether this kind of change can add a file to the list or take one off. Reading a file
+/// or writing into it cannot.
+fn changes_the_list(kind: &EventKind) -> bool {
+    let cannot = matches!(
+        kind,
+        EventKind::Access(_) | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_))
+    );
+    !cannot
+}
+
+/// Whether `path` is, or is directly in, one of the directories the list was read from.
+fn is_listed(directories: &HashSet<PathBuf>, path: &Path) -> bool {
+    directories.contains(path)
+        || path
+            .parent()
+            .is_some_and(|parent| directories.contains(parent))
+}
+
+/// Locks, whatever happened to another thread while it held the lock: what is kept under
+/// these locks is replaced whole, so it is never left half written.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::Instant;
+
+    /// A folder in the system's temporary directory with these files, deleted when dropped.
+    struct TestFolder(PathBuf);
+
+    impl TestFolder {
+        fn new(name: &str, files: &[(&str, &str)]) -> Self {
+            let folder = std::env::temp_dir().join(format!("xmide-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&folder);
+            let folder = Self(folder);
+            for (file, text) in files {
+                folder.write(file, text);
+            }
+            folder
+        }
+
+        fn write(&self, file: &str, text: &str) {
+            let path = self.0.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+
+    impl Drop for TestFolder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Waits until the index lists exactly `expected`. The listing and the system's
+    /// notifications take the time they take; this gives them a while.
+    fn expect_files(index: &FileIndex, expected: &[&str]) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            if index.version() > 0 && *index.files() == expected {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the index lists {:?}", index.files());
+    }
+
+    const PROJECT: &[(&str, &str)] = &[
+        (".gitignore", "target/\n*.log\n"),
+        (".git/config", ""),
+        (".github/workflows/ci.yml", ""),
+        ("src/main.rs", ""),
+        ("src/ui/panel.rs", ""),
+        ("src/ui/.gitignore", "generated.rs\n"),
+        ("src/ui/generated.rs", ""),
+        ("target/debug/xmide", ""),
+        ("build.log", ""),
+        ("readme.md", ""),
+    ];
+
+    #[test]
+    fn the_files_of_the_folder_are_listed_without_those_git_ignores() {
+        let folder = TestFolder::new("index-list", PROJECT);
+        let index = FileIndex::new(&folder.0, false);
+        // Hidden files are files; what is in `.git` is not listed, ignored or not.
+        let listed = [
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            "readme.md",
+            "src/main.rs",
+            "src/ui/.gitignore",
+            "src/ui/panel.rs",
+        ];
+        expect_files(&index, &listed);
+
+        index.set_include_ignored(true);
+        assert!(index.includes_ignored());
+        let all = [
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            "build.log",
+            "readme.md",
+            "src/main.rs",
+            "src/ui/.gitignore",
+            "src/ui/generated.rs",
+            "src/ui/panel.rs",
+            "target/debug/xmide",
+        ];
+        expect_files(&index, &all);
+        index.set_include_ignored(false);
+        expect_files(&index, &listed);
+    }
+
+    #[test]
+    fn the_list_follows_the_folder() {
+        let folder = TestFolder::new("index-follow", &[("src/main.rs", ""), ("notes.txt", "")]);
+        let index = FileIndex::new(&folder.0, false);
+        expect_files(&index, &["notes.txt", "src/main.rs"]);
+
+        // A file in a directory that was there, and one in a new directory.
+        folder.write("src/lib.rs", "");
+        folder.write("docs/guide/intro.md", "");
+        expect_files(
+            &index,
+            &[
+                "docs/guide/intro.md",
+                "notes.txt",
+                "src/lib.rs",
+                "src/main.rs",
+            ],
+        );
+        fs::remove_file(folder.0.join("notes.txt")).unwrap();
+        fs::rename(folder.0.join("src/lib.rs"), folder.0.join("src/library.rs")).unwrap();
+        fs::remove_dir_all(folder.0.join("docs")).unwrap();
+        expect_files(&index, &["src/library.rs", "src/main.rs"]);
+
+        // New rules about what to ignore are followed too.
+        folder.write(".gitignore", "library.rs\n");
+        expect_files(&index, &[".gitignore", "src/main.rs"]);
+    }
+
+    #[test]
+    fn only_changes_to_what_is_listed_matter() {
+        let directories: HashSet<PathBuf> =
+            ["/p", "/p/src"].into_iter().map(PathBuf::from).collect();
+        let listed = |path: &str| is_listed(&directories, Path::new(path));
+        // A file or a directory appearing in a listed directory, or a listed directory
+        // itself going.
+        assert!(listed("/p/src/new.rs") && listed("/p/docs") && listed("/p/src"));
+        // What a build writes into a directory that was left out.
+        assert!(!listed("/p/target/debug/xmide") && !listed("/p/.git/index.lock"));
+
+        use notify::event::{CreateKind, DataChange, RemoveKind, RenameMode};
+        assert!(changes_the_list(&EventKind::Create(CreateKind::File)));
+        assert!(changes_the_list(&EventKind::Remove(RemoveKind::Folder)));
+        assert!(changes_the_list(&EventKind::Modify(ModifyKind::Name(
+            RenameMode::Any
+        ))));
+        assert!(changes_the_list(&EventKind::Any));
+        // Saving a file does not change which files there are.
+        assert!(!changes_the_list(&EventKind::Modify(ModifyKind::Data(
+            DataChange::Content
+        ))));
+    }
+}

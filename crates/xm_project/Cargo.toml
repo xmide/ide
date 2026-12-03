@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+ignore.workspace = true
 notify.workspace = true
 
 [lints]

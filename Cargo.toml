@@ -9,6 +9,7 @@ edition = "2024"
 [workspace.dependencies]
 # Pinned exactly: GPUI is pre-1.0 and its API changes between patch releases.
 gpui = "=0.2.2"
+ignore = "0.4"
 # CC0-1.0: accepted for this crate by the user (backlog task 12.10).
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 # Without `unicode_lines`: only LF, CRLF and CR break lines, like LSP and other editors.
