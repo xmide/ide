@@ -44,6 +44,17 @@ impl Workspace {
         Ok(())
     }
 
+    /// Reads the project's folder again, so that what other programs created, renamed or
+    /// deleted shows. Only the directories read so far are read; see
+    /// [`Worktree::refresh`]. Called when the user comes back to the window, and by the
+    /// Refresh Explorer action.
+    pub fn refresh_project(&mut self, cx: &mut Context<Self>) {
+        if self.project.as_mut().is_some_and(Worktree::refresh) {
+            // The Explorer draws again when the workspace says it changed.
+            cx.notify();
+        }
+    }
+
     /// Lets the user choose a folder with the system's dialog, then opens it. Nothing
     /// happens if they cancel.
     pub fn prompt_for_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

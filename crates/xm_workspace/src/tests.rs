@@ -620,6 +620,42 @@ fn the_explorer_shows_the_project_and_directories_expand_on_click(cx: &mut TestA
 }
 
 #[gpui::test]
+fn the_explorer_follows_the_folder_when_the_window_is_activated_or_refreshed(
+    cx: &mut TestAppContext,
+) {
+    let folder = TestFolder::new("explorer-refresh", &["src/main.rs", "readme.md"]);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    let before = ["src/", "  main.rs", "readme.md"];
+    assert_eq!(explorer_rows(&explorer, cx), before);
+
+    // Another program works in the folder while the user is there.
+    cx.deactivate_window();
+    std::fs::write(folder.0.join("src/lib.rs"), "").unwrap();
+    std::fs::write(folder.0.join("notes.txt"), "").unwrap();
+    std::fs::remove_file(folder.0.join("readme.md")).unwrap();
+    assert_eq!(explorer_rows(&explorer, cx), before);
+
+    // Back in xmide the tree is up to date, with `src` still expanded.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let after = ["src/", "  lib.rs", "  main.rs", "notes.txt"];
+    assert_eq!(explorer_rows(&explorer, cx), after);
+
+    // Without leaving the window, the action does it.
+    std::fs::remove_file(folder.0.join("notes.txt")).unwrap();
+    assert_eq!(explorer_rows(&explorer, cx), after);
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("refresh");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(explorer_rows(&explorer, cx), after[..3]);
+}
+
+#[gpui::test]
 fn the_explorer_scrolls_a_long_tree(cx: &mut TestAppContext) {
     let names: Vec<String> = (0..300)
         .map(|number| format!("file-{number:03}.txt"))

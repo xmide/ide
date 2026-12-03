@@ -7,6 +7,9 @@
 //! Entries live in one list and refer to each other by [`EntryId`], their position in it.
 //! That avoids a tree of owned nodes, which is awkward to walk and borrow in Rust, and gives
 //! every entry a small, copyable name that stays valid as long as the worktree does.
+//!
+//! The folder changes behind the worktree's back: other programs create and delete files.
+//! [`Worktree::refresh`] reads again what was read before and takes the differences.
 
 use std::fs;
 use std::io;
@@ -79,7 +82,8 @@ impl Entry {
 #[derive(Debug)]
 pub struct Worktree {
     /// Every entry seen so far. The root is the first; an entry is never removed, so an
-    /// [`EntryId`] stays valid.
+    /// [`EntryId`] stays valid. An entry that is gone from disk stays here too, only no
+    /// directory lists it any more.
     entries: Vec<Entry>,
 }
 
@@ -147,8 +151,65 @@ impl Worktree {
         &self.entry(id).listing
     }
 
+    /// Reads from disk again every directory that was loaded, and says whether anything is
+    /// different. Directories nobody asked for stay unread.
+    ///
+    /// An entry that is still there (same name, still a file or still a directory) keeps
+    /// its [`EntryId`] and, for a directory, what was loaded inside it. So a file tree drawn
+    /// from the worktree keeps its expanded folders. A renamed entry is a new one.
+    pub fn refresh(&mut self) -> bool {
+        let mut changed = false;
+        let mut pending = vec![self.root()];
+        while let Some(id) = pending.pop() {
+            changed |= self.refresh_directory(id);
+            let loaded = |child: &&EntryId| self.entry(**child).listing != Listing::NotLoaded;
+            pending.extend(self.children(id).iter().filter(loaded));
+        }
+        changed
+    }
+
+    /// Reads one loaded directory again. Returns whether its listing changed.
+    fn refresh_directory(&mut self, id: EntryId) -> bool {
+        let old = match &self.entry(id).listing {
+            Listing::NotLoaded => return false,
+            Listing::Loaded(children) => children.clone(),
+            // Worth another try: it may be readable now.
+            Listing::Unreadable(_) => Vec::new(),
+        };
+        let listing = match self.scan_directory(id) {
+            Ok(found) => {
+                let children = found.into_iter().map(|entry| {
+                    let same = |child: &&EntryId| {
+                        let known = self.entry(**child);
+                        known.name == entry.name && known.kind == entry.kind
+                    };
+                    match old.iter().find(same) {
+                        Some(known) => *known,
+                        None => {
+                            self.entries.push(entry);
+                            EntryId(self.entries.len() - 1)
+                        }
+                    }
+                });
+                Listing::Loaded(children.collect())
+            }
+            Err(error) => Listing::Unreadable(error.to_string()),
+        };
+        let changed = listing != self.entry(id).listing;
+        self.entries[id.0].listing = listing;
+        changed
+    }
+
     /// Reads one directory and adds what is in it to the entries, sorted.
     fn read_directory(&mut self, id: EntryId) -> io::Result<Vec<EntryId>> {
+        let found = self.scan_directory(id)?;
+        let first = self.entries.len();
+        self.entries.extend(found);
+        Ok((first..self.entries.len()).map(EntryId).collect())
+    }
+
+    /// What is in a directory on disk right now, in display order. Nothing is kept.
+    fn scan_directory(&self, id: EntryId) -> io::Result<Vec<Entry>> {
         let directory = self.entry(id).path.clone();
         self.check_not_a_loop(id, &directory)?;
 
@@ -182,10 +243,7 @@ impl Worktree {
                 entry.name.clone(),
             )
         });
-
-        let first = self.entries.len();
-        self.entries.extend(found);
-        Ok((first..self.entries.len()).map(EntryId).collect())
+        Ok(found)
     }
 
     /// Refuses a directory that is really one of the directories containing it, reached
@@ -397,6 +455,91 @@ mod tests {
         assert!(matches!(listing, Listing::Unreadable(_)), "{listing:?}");
         assert!(worktree.children(locked).is_empty());
         assert_eq!(names(&mut worktree, open), ["file.txt"]);
+    }
+
+    #[test]
+    fn refresh_takes_what_changed_on_disk_and_keeps_the_rest() {
+        let temp = TempDir::new();
+        temp.file("src/deep/file.rs")
+            .file("src/main.rs")
+            .file("docs/guide.md")
+            .file("readme.md");
+        let mut worktree = Worktree::open(&temp.0).unwrap();
+        let root = worktree.root();
+        assert_eq!(names(&mut worktree, root), ["docs/", "src/", "readme.md"]);
+        let src = child(&worktree, root, "src");
+        assert_eq!(names(&mut worktree, src), ["deep/", "main.rs"]);
+        let (deep, main) = (
+            child(&worktree, src, "deep"),
+            child(&worktree, src, "main.rs"),
+        );
+        assert_eq!(names(&mut worktree, deep), ["file.rs"]);
+        // Nothing happened on disk: nothing changes.
+        assert!(!worktree.refresh());
+
+        // Created, deleted and renamed, at two levels; and a change inside `docs`, which
+        // was never loaded.
+        temp.file("new.txt").file("src/lib.rs").file("docs/more.md");
+        fs::remove_file(temp.0.join("readme.md")).unwrap();
+        fs::rename(
+            temp.0.join("src/deep/file.rs"),
+            temp.0.join("src/deep/renamed.rs"),
+        )
+        .unwrap();
+        assert!(worktree.refresh());
+        assert!(!worktree.refresh());
+
+        assert_eq!(names(&mut worktree, root), ["docs/", "src/", "new.txt"]);
+        // What is still there is the same entry, with what was loaded inside it.
+        assert_eq!(child(&worktree, root, "src"), src);
+        assert_eq!(worktree.children(src).len(), 3);
+        assert_eq!(names(&mut worktree, src), ["deep/", "lib.rs", "main.rs"]);
+        assert_eq!(child(&worktree, src, "deep"), deep);
+        assert_eq!(child(&worktree, src, "main.rs"), main);
+        assert_eq!(names(&mut worktree, deep), ["renamed.rs"]);
+        // A directory nobody opened is still unread, and is read as it is now when asked.
+        let docs = child(&worktree, root, "docs");
+        assert_eq!(worktree.entry(docs).listing(), &Listing::NotLoaded);
+        assert_eq!(names(&mut worktree, docs), ["guide.md", "more.md"]);
+    }
+
+    #[test]
+    fn refresh_follows_a_name_that_changes_kind_and_a_folder_that_goes_and_comes_back() {
+        let temp = TempDir::new();
+        temp.file("thing").file("sub/file.txt");
+        let mut worktree = Worktree::open(&temp.0).unwrap();
+        let root = worktree.root();
+        assert_eq!(names(&mut worktree, root), ["sub/", "thing"]);
+        let (sub, thing) = (
+            child(&worktree, root, "sub"),
+            child(&worktree, root, "thing"),
+        );
+        assert_eq!(names(&mut worktree, sub), ["file.txt"]);
+
+        // A file replaced by a directory of the same name is another entry.
+        fs::remove_file(temp.0.join("thing")).unwrap();
+        temp.dir("thing");
+        assert!(worktree.refresh());
+        assert_eq!(names(&mut worktree, root), ["sub/", "thing/"]);
+        assert_ne!(child(&worktree, root, "thing"), thing);
+
+        // A loaded directory that is deleted is gone from the tree; the old id still
+        // answers, it is just not listed any more.
+        fs::remove_dir_all(temp.0.join("sub")).unwrap();
+        assert!(worktree.refresh());
+        assert_eq!(names(&mut worktree, root), ["thing/"]);
+        assert_eq!(worktree.entry(sub).name(), "sub");
+
+        // The whole folder gone: the root says why it cannot be read. Back again: it can.
+        fs::remove_dir_all(&temp.0).unwrap();
+        assert!(worktree.refresh());
+        assert!(matches!(
+            worktree.entry(root).listing(),
+            Listing::Unreadable(_)
+        ));
+        temp.file("back.txt");
+        assert!(worktree.refresh());
+        assert_eq!(names(&mut worktree, root), ["back.txt"]);
     }
 
     #[cfg(unix)]

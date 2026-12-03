@@ -76,6 +76,7 @@ actions!(
         ToggleBottomDock,
         ToggleCommandPalette,
         OpenFolder,
+        RefreshExplorer,
         NewTab,
         Save,
         CloseActiveTab,
@@ -107,6 +108,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         ToggleCommandPalette,
     )?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
+    registry.register(
+        "workspace.refresh_explorer",
+        "Refresh Explorer",
+        RefreshExplorer,
+    )?;
     registry.register("workspace.new_tab", "New Tab", NewTab)?;
     registry.register("workspace.save", "Save", Save)?;
     registry.register("workspace.close_active_tab", "Close Tab", CloseActiveTab)?;
@@ -206,6 +212,14 @@ impl Workspace {
             })
             .unwrap_or(true)
         });
+
+        // While the user was in another program, the project's folder may have changed.
+        cx.observe_window_activation(window, |workspace, window, cx| {
+            if window.is_window_active() {
+                workspace.refresh_project(cx);
+            }
+        })
+        .detach();
 
         let mut workspace = Self {
             focus_handle,
@@ -389,6 +403,9 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &RefreshExplorer, _window, cx| this.refresh_project(cx)),
             )
             // The tab actions belong to the panes, which handle them when the focus is in
             // one. These are reached when it is not (after a click on a dock): the action is
