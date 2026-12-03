@@ -1,7 +1,7 @@
 //! Tests that drive a whole workspace window through keys and actions.
 
 use super::*;
-use gpui::TestAppContext;
+use gpui::{Focusable, TestAppContext};
 use xm_actions::Keymap;
 
 /// Sets up actions and keys the way the binary does, and opens a workspace window.
@@ -204,7 +204,7 @@ fn key_bindings_toggle_the_docks(cx: &mut TestAppContext) {
 }
 
 /// Where the keyboard focus is: `Some(index)` when the view of the active tab has it and
-/// that tab is `index`, `None` when the workspace itself has it.
+/// that tab is `index`, `None` when the active pane itself has it, having no tab.
 fn focused_tab(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Option<usize> {
     workspace.update_in(cx, |workspace, window, cx| {
         let pane = workspace.pane.read(cx);
@@ -214,7 +214,7 @@ fn focused_tab(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) 
                 pane.active_index()
             }
             None => {
-                assert!(workspace.focus_handle.is_focused(window));
+                assert!(pane.focus_handle(cx).is_focused(window));
                 None
             }
         }
@@ -1086,4 +1086,52 @@ fn tabs_in_a_pane_that_is_not_active_are_still_looked_after(cx: &mut TestAppCont
     drop(closing);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft");
     assert_eq!(first.read_with(cx, |pane, _| pane.tab_count()), 1);
+}
+
+#[gpui::test]
+fn tab_actions_go_to_the_pane_with_the_focus(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let (workspace, cx) = open_workspace(cx);
+    let first = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    let second = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.split_pane(Direction::Right, window, cx)
+    });
+    cx.run_until_parked();
+    let counts = |cx: &mut gpui::VisualTestContext| {
+        (
+            first.read_with(cx, |pane, _| pane.tab_count()),
+            second.read_with(cx, |pane, _| pane.tab_count()),
+        )
+    };
+
+    // The empty pane holds the focus itself, and handles the actions.
+    assert_eq!(focused_tab(&workspace, cx), None);
+    cx.simulate_keystrokes("cmd-n cmd-n ctrl-tab");
+    assert_eq!(counts(cx), (1, 2));
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+    cx.simulate_keystrokes("cmd-w cmd-w");
+    assert_eq!(counts(cx), (1, 0));
+    assert_eq!(focused_tab(&workspace, cx), None);
+
+    // The pane that has the focus handles the action, even when it is not the active one:
+    // the workspace's own handler would have opened the tab in the second pane.
+    first.update_in(cx, |pane, window, _| pane.focus_target().focus(window));
+    cx.simulate_keystrokes("cmd-n");
+    assert_eq!(counts(cx), (2, 0));
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(counts(cx), (1, 0));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_pane(&second, cx);
+        workspace.focus_active_tab(window, cx);
+    });
+
+    // With the focus outside every pane (a click on the title bar), the actions still
+    // reach the active one.
+    cx.simulate_click(point(px(300.0), px(10.0)), Modifiers::default());
+    workspace.update_in(cx, |workspace, window, _| {
+        assert!(workspace.focus_handle.is_focused(window));
+    });
+    cx.simulate_keystrokes("cmd-n");
+    assert_eq!(counts(cx), (1, 1));
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
 }

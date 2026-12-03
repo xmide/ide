@@ -138,9 +138,9 @@ pub struct Workspace {
     bottom_dock: Dock,
     /// The dock being resized, from mouse down on its handle until the button is released.
     resizing: Option<DockPosition>,
-    /// Keyboard focus of the window while nothing more specific has it, which is when no
-    /// tab is open. Key bindings only reach the action handlers of the focused element and
-    /// its ancestors, so something in the workspace must always have the focus.
+    /// Keyboard focus of the window while nothing more specific has it: after a click
+    /// outside the panes, on a dock for example. Key bindings only reach the action handlers
+    /// of the focused element and its ancestors, so something must always have the focus.
     focus_handle: FocusHandle,
     /// The command palette while it is open, with the subscription to its events. Dropping
     /// the subscription stops listening, so both are kept and cleared together.
@@ -276,13 +276,10 @@ impl Workspace {
         self.focus_active_tab(window, cx);
     }
 
-    /// Gives the keyboard focus to the view of the active tab. With no tab open the
-    /// workspace takes it, so its shortcuts keep working.
+    /// Gives the keyboard focus to the active pane: to the view of its active tab, or to the
+    /// pane itself if it has none.
     pub(crate) fn focus_active_tab(&self, window: &mut Window, cx: &App) {
-        match self.pane.read(cx).active_focus_handle() {
-            Some(focus_handle) => focus_handle.focus(window),
-            None => self.focus_handle.focus(window),
-        }
+        self.pane.read(cx).focus_target().focus(window);
     }
 }
 
@@ -356,18 +353,22 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &NewTab, window, cx| this.open_untitled_tab(window, cx)),
-            )
+            // The tab actions belong to the panes, which handle them when the focus is in
+            // one. These are reached when it is not (after a click on a dock): the action is
+            // passed to the active pane.
+            .on_action(cx.listener(|this, _: &NewTab, _window, cx| {
+                this.pane.update(cx, |pane, cx| pane.request_new_tab(cx))
+            }))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active_tab(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseActiveTab, window, cx| {
-                this.request_close_active_tab(window, cx)
+            .on_action(cx.listener(|this, _: &CloseActiveTab, _window, cx| {
+                this.pane
+                    .update(cx, |pane, cx| pane.request_close_active_tab(cx))
             }))
-            .on_action(cx.listener(|this, _: &ActivateNextTab, window, cx| {
-                this.update_pane(window, cx, Pane::activate_next_tab)
+            .on_action(cx.listener(|this, _: &ActivateNextTab, _window, cx| {
+                this.pane.update(cx, |pane, cx| pane.cycle_tabs(true, cx))
             }))
-            .on_action(cx.listener(|this, _: &ActivatePreviousTab, window, cx| {
-                this.update_pane(window, cx, Pane::activate_previous_tab)
+            .on_action(cx.listener(|this, _: &ActivatePreviousTab, _window, cx| {
+                this.pane.update(cx, |pane, cx| pane.cycle_tabs(false, cx))
             }))
             .relative()
             .size_full()

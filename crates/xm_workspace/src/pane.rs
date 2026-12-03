@@ -4,10 +4,10 @@
 //! plugin screen, anything that can render itself. Whoever opens a tab provides it. Several
 //! panes side by side come later.
 //!
-//! The pane does not hold the keyboard focus itself: the view of the active tab does, and
-//! the pane remembers each view's focus handle so its owner can hand the focus over. The
-//! workspace handles the tab actions and calls the methods below; mouse clicks are handled
-//! here and reported with a [`PaneEvent`]. The pane cannot create content, so its `+` button
+//! The keyboard focus is in the view of the active tab; the pane remembers each view's focus
+//! handle so its owner can hand the focus over. With no tab the pane holds the focus itself,
+//! so that key bindings still reach it. The tab actions (new, close, next, previous) and the
+//! mouse clicks are handled here and reported with a [`PaneEvent`]. The pane cannot create content, so its `+` button
 //! only asks for a new tab. For the same reason it cannot tell whether a view has unsaved
 //! changes: the owner says so with [`Pane::set_modified`], and a tab's close button only asks
 //! the owner to close it, who may first have to ask the user about those changes.
@@ -17,6 +17,8 @@ use gpui::{
     MouseButton, MouseDownEvent, Pixels, SharedString, Window, div, prelude::*, px,
 };
 use xm_actions::{Keymap, display_keystrokes};
+
+use crate::{ActivateNextTab, ActivatePreviousTab, CloseActiveTab, NewTab};
 
 const TAB_BAR_HEIGHT: Pixels = px(34.0);
 
@@ -38,13 +40,14 @@ pub enum PaneEvent {
     CloseRequested(EntityId),
     /// The mouse was pressed somewhere in the pane: the user is working here now.
     Activated,
-    /// A click activated a tab, so another view is showing now. The owner
+    /// Another tab was activated, by a click or a tab action, so another view is showing. The owner
     /// decides where the keyboard focus goes.
     ActiveTabChanged,
 }
 
-#[derive(Default)]
 pub struct Pane {
+    /// Holds the keyboard focus while there is no tab to hold it.
+    focus_handle: FocusHandle,
     tabs: Vec<Tab>,
     /// Index of the tab whose content is shown. `None` only when there are no tabs.
     active: Option<usize>,
@@ -54,9 +57,51 @@ pub struct Pane {
 
 impl EventEmitter<PaneEvent> for Pane {}
 
+impl Focusable for Pane {
+    /// The pane's own handle. To give the pane the keyboard, focus [`Pane::focus_target`].
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
 impl Pane {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+            tabs: Vec::new(),
+            active: None,
+            is_active: false,
+        }
+    }
+
+    /// What to focus so that the keyboard goes to this pane: the view of the active tab, or
+    /// the pane itself when it has no tab.
+    pub fn focus_target(&self) -> FocusHandle {
+        self.active_focus_handle()
+            .unwrap_or(&self.focus_handle)
+            .clone()
+    }
+
+    /// The New Tab action, and the `+` button: the owner decides what the tab contains.
+    pub fn request_new_tab(&mut self, cx: &mut Context<Self>) {
+        cx.emit(PaneEvent::NewTabRequested);
+    }
+
+    /// The Close Tab action: the owner closes the active tab, or not.
+    pub fn request_close_active_tab(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_view() {
+            cx.emit(PaneEvent::CloseRequested(view.entity_id()));
+        }
+    }
+
+    /// The Next Tab and Previous Tab actions.
+    pub fn cycle_tabs(&mut self, forward: bool, cx: &mut Context<Self>) {
+        match forward {
+            true => self.activate_next_tab(),
+            false => self.activate_previous_tab(),
+        }
+        cx.emit(PaneEvent::ActiveTabChanged);
+        cx.notify();
     }
 
     /// Says whether this is the pane the user is working in, of the several an editor area
@@ -301,9 +346,7 @@ impl Render for Pane {
             .hover(|style| style.text_color(colors.text))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|_, _: &MouseDownEvent, _window, cx| {
-                    cx.emit(PaneEvent::NewTabRequested)
-                }),
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| this.request_new_tab(cx)),
             )
             .child("+");
 
@@ -347,7 +390,22 @@ impl Render for Pane {
             }
         };
 
+        // The views of the tabs are drawn inside this element, so an action dispatched while
+        // one of them has the focus comes up to these handlers.
         div()
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &NewTab, _window, cx| this.request_new_tab(cx)))
+            .on_action(cx.listener(|this, _: &CloseActiveTab, _window, cx| {
+                this.request_close_active_tab(cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ActivateNextTab, _window, cx| this.cycle_tabs(true, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ActivatePreviousTab, _window, cx| {
+                    this.cycle_tabs(false, cx)
+                }),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -387,7 +445,7 @@ mod tests {
 
     /// A pane with `count` tabs: Untitled-1 ... Untitled-count, the last one active.
     fn pane_with_tabs(count: usize, cx: &mut TestAppContext) -> Pane {
-        let mut pane = Pane::new();
+        let mut pane = cx.update(Pane::new);
         for number in 1..=count {
             open_tab(&mut pane, &format!("Untitled-{number}"), cx);
         }
@@ -398,11 +456,13 @@ mod tests {
         pane.active_title().map(|title| title.as_ref())
     }
 
-    #[test]
-    fn new_pane_is_empty() {
-        let pane = Pane::new();
+    #[gpui::test]
+    fn new_pane_is_empty(cx: &mut TestAppContext) {
+        let pane = cx.update(Pane::new);
         assert_eq!(pane.tab_count(), 0);
         assert_eq!(pane.active_index(), None);
+        // With no tab, the pane itself is what takes the keyboard.
+        assert_eq!(pane.focus_target(), cx.read(|cx| pane.focus_handle(cx)));
     }
 
     #[gpui::test]
@@ -417,7 +477,7 @@ mod tests {
 
     #[gpui::test]
     fn the_pane_knows_the_focus_handle_of_the_active_tab(cx: &mut TestAppContext) {
-        let mut pane = Pane::new();
+        let mut pane = cx.update(Pane::new);
         assert!(pane.active_focus_handle().is_none());
 
         let first = cx.new(|cx| TestView(cx.focus_handle()));
@@ -436,7 +496,7 @@ mod tests {
 
     #[gpui::test]
     fn the_modified_mark_stays_with_its_view(cx: &mut TestAppContext) {
-        let mut pane = Pane::new();
+        let mut pane = cx.update(Pane::new);
         let views = [(); 3].map(|()| cx.new(|cx| TestView(cx.focus_handle())));
         cx.update(|cx| {
             for view in &views {

@@ -28,7 +28,7 @@ impl Workspace {
     /// Makes a pane and listens to it. The pane reports what happened in it; the workspace
     /// decides what a new tab contains, whether a tab may close and where the focus goes.
     pub(crate) fn new_pane(window: &mut Window, cx: &mut Context<Self>) -> Entity<Pane> {
-        let pane = cx.new(|_| Pane::new());
+        let pane = cx.new(|cx| Pane::new(cx));
         cx.subscribe_in(
             &pane,
             window,

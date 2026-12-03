@@ -6,18 +6,6 @@ use xm_editor::Editor;
 use crate::Workspace;
 
 impl Workspace {
-    /// Closes the active tab, asking first if it has unsaved changes.
-    pub fn request_close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self
-            .pane
-            .read(cx)
-            .active_view()
-            .map(|view| view.entity_id());
-        if let Some(view) = active {
-            self.request_close(view, window, cx);
-        }
-    }
-
     /// Closes the tab showing `view` (`entity.entity_id()`). If its editor has unsaved
     /// changes the user is asked what to do with them: save them and close, close without
     /// saving, or not close after all.
