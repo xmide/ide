@@ -1,7 +1,7 @@
 //! Tests that drive a whole workspace window through keys and actions.
 
 use super::*;
-use gpui::{Focusable, TestAppContext};
+use gpui::{Focusable, Modifiers, TestAppContext, point};
 use xm_actions::Keymap;
 
 /// Sets up actions and keys the way the binary does, and opens a workspace window.
@@ -210,6 +210,60 @@ fn key_bindings_toggle_the_docks(cx: &mut TestAppContext) {
 
 /// Where the keyboard focus is: `Some(index)` when the view of the active tab has it and
 /// that tab is `index`, `None` when the active pane itself has it, having no tab.
+#[gpui::test]
+fn dragging_a_dock_past_its_minimum_hides_it_and_dragging_its_edge_shows_it(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = open_workspace(cx);
+    let none = Modifiers::default();
+    // (is visible, size) of the side dock and of the bottom dock.
+    let docks = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let state = |dock: &Dock| (dock.is_visible(), dock.size_within(px(2000.0)));
+            (state(&workspace.side_dock), state(&workspace.bottom_dock))
+        })
+    };
+    let drag = |from: gpui::Point<Pixels>,
+                to: &[gpui::Point<Pixels>],
+                cx: &mut gpui::VisualTestContext| {
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        for position in to {
+            cx.simulate_mouse_move(*position, MouseButton::Left, none);
+        }
+        cx.simulate_mouse_up(*to.last().unwrap(), MouseButton::Left, none);
+    };
+    assert_eq!(docks(cx).0, (true, SIDE_DOCK_WIDTH));
+
+    // The side dock's handle is on its right edge. Dragged to the left it follows, stops
+    // at its minimum, and then goes.
+    let side = |width: f32| point(ACTIVITY_BAR_WIDTH + px(width), px(300.0));
+    drag(side(262.0), &[side(200.0)], cx);
+    assert_eq!(docks(cx).0, (true, px(200.0)));
+    drag(side(202.0), &[side(100.0)], cx);
+    assert_eq!(docks(cx).0, (true, SIDE_DOCK_LIMITS.min));
+    drag(side(162.0), &[side(190.0), side(60.0)], cx);
+    assert!(!docks(cx).0.0);
+    // Its toggle brings it back as wide as it was when that drag started.
+    cx.simulate_keystrokes("cmd-b");
+    assert_eq!(docks(cx).0, (true, SIDE_DOCK_LIMITS.min));
+    cx.simulate_keystrokes("cmd-b");
+
+    // Hidden, its handle is on the left border of the editor area.
+    drag(side(2.0), &[side(40.0)], cx);
+    assert!(!docks(cx).0.0);
+    drag(side(2.0), &[side(90.0), side(300.0)], cx);
+    assert_eq!(docks(cx).0, (true, px(300.0)));
+
+    // The bottom dock ends where the status bar begins; its handle is on its top edge.
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let bottom = |height: f32| point(px(700.0), viewport.height - STATUS_BAR_HEIGHT - px(height));
+    assert_eq!(docks(cx).1, (true, BOTTOM_DOCK_HEIGHT));
+    drag(bottom(202.0), &[bottom(30.0)], cx);
+    assert_eq!(docks(cx).1, (false, BOTTOM_DOCK_HEIGHT));
+    drag(bottom(2.0), &[bottom(150.0)], cx);
+    assert_eq!(docks(cx).1, (true, px(150.0)));
+}
+
 fn focused_tab(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Option<usize> {
     workspace.update_in(cx, |workspace, window, cx| {
         let pane = workspace.pane.read(cx);

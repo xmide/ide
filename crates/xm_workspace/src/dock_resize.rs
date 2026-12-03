@@ -3,6 +3,9 @@
 //! A drag starts with a mouse down on a dock's handle. The moves and the release are handled
 //! on the root of the window (see `Workspace::render`), so the drag keeps working when the
 //! pointer leaves the thin handle.
+//!
+//! Dragging a dock well below its minimum size hides it. Its handle stays, on the border of
+//! the editor area where the dock was, and dragging it back out shows the dock again.
 
 use gpui::{Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, prelude::*};
 
@@ -26,7 +29,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Follows the mouse while a handle is held: the dock's edge goes where the pointer is.
+    /// Follows the mouse while a handle is held: the dock's edge goes where the pointer is,
+    /// and the dock is hidden or shown as [`Dock::drag_to`](crate::Dock::drag_to) says.
     pub(crate) fn drag_resize(
         &mut self,
         event: &MouseMoveEvent,
@@ -44,16 +48,20 @@ impl Workspace {
         }
         match position {
             // The side dock starts right after the activity bar.
-            DockPosition::Side => self.side_dock.resize(event.position.x - ACTIVITY_BAR_WIDTH),
+            DockPosition::Side => self
+                .side_dock
+                .drag_to(event.position.x - ACTIVITY_BAR_WIDTH),
             // The bottom dock ends where the status bar begins.
             DockPosition::Bottom => {
                 let dock_bottom = window.viewport_size().height - STATUS_BAR_HEIGHT;
-                self.bottom_dock.resize(dock_bottom - event.position.y);
+                self.bottom_dock.drag_to(dock_bottom - event.position.y);
             }
         }
         cx.notify();
     }
 
+    /// The strip to drag on a dock's inner edge. It is drawn whether the dock is visible or
+    /// not: for a hidden dock it is all there is to take hold of.
     pub(crate) fn resize_handle(&self, position: DockPosition, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
         let active = self.resizing == Some(position);
@@ -65,6 +73,10 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
                     this.resizing = Some(position);
+                    match position {
+                        DockPosition::Side => this.side_dock.start_drag(),
+                        DockPosition::Bottom => this.bottom_dock.start_drag(),
+                    }
                     cx.notify();
                 }),
             );

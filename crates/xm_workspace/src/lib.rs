@@ -333,16 +333,16 @@ impl Render for Workspace {
             .flex_1()
             .min_w_0()
             .child(self.render_panes(cx));
+        // The handle of a dock is there even when the dock is hidden, to drag it back out.
+        center = center.child(self.resize_handle(DockPosition::Bottom, cx));
         if self.bottom_dock.is_visible() {
             let available =
                 viewport.height - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT - EDITOR_AREA_MIN_HEIGHT;
-            center = center
-                .child(self.resize_handle(DockPosition::Bottom, cx))
-                .child(
-                    region("Bottom dock", colors.bottom_dock_background)
-                        .h(self.bottom_dock.size_within(available))
-                        .flex_none(),
-                );
+            center = center.child(
+                region("Bottom dock", colors.bottom_dock_background)
+                    .h(self.bottom_dock.size_within(available))
+                    .flex_none(),
+            );
         }
 
         // Everything above the status bar, left to right.
@@ -359,17 +359,16 @@ impl Render for Workspace {
                 .flex_none()
                 .overflow_hidden()
                 .bg(colors.side_dock_background);
-            body = body
-                .child(match self.active_panel_view(window, cx) {
-                    Some(view) => side_dock.child(view),
-                    None => side_dock
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child("No panel"),
-                })
-                .child(self.resize_handle(DockPosition::Side, cx));
+            body = body.child(match self.active_panel_view(window, cx) {
+                Some(view) => side_dock.child(view),
+                None => side_dock
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child("No panel"),
+            });
         }
+        let body = body.child(self.resize_handle(DockPosition::Side, cx));
         let body = body.child(center);
 
         let status_bar = self.render_status_bar(cx);
