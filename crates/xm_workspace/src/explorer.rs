@@ -102,11 +102,7 @@ impl Explorer {
     pub(crate) fn toggle(&mut self, id: EntryId, cx: &mut Context<Self>) {
         if !self.expanded.remove(&id) {
             self.workspace
-                .update(cx, |workspace, _| {
-                    if let Some(project) = workspace.project_mut() {
-                        project.load(id);
-                    }
-                })
+                .update(cx, |workspace, _| workspace.load_project_directory(id))
                 .ok();
             self.expanded.insert(id);
         }

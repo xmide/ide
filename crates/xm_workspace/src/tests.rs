@@ -656,6 +656,39 @@ fn the_explorer_follows_the_folder_when_the_window_is_activated_or_refreshed(
 }
 
 #[gpui::test]
+fn the_explorer_follows_the_folder_while_the_window_is_active(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("explorer-watch", &["src/main.rs", "docs/guide.md"]);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    cx.simulate_click(explorer_row(1), Modifiers::default());
+    assert_eq!(explorer_rows(&explorer, cx), ["docs/", "src/", "  main.rs"]);
+
+    // The system reports changes when it gets to them, and the workspace looks for its
+    // reports every `WATCH_INTERVAL` of the test's clock: wait for both, for a while.
+    let rows_become = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cx.executor().advance_clock(project::WATCH_INTERVAL);
+            cx.run_until_parked();
+            if explorer_rows(&explorer, cx) == expected {
+                return;
+            }
+        }
+        panic!("the explorer shows {:?}", explorer_rows(&explorer, cx));
+    };
+    // In the root, and in a directory that was expanded.
+    std::fs::write(folder.0.join("notes.txt"), "").unwrap();
+    rows_become(&["docs/", "src/", "  main.rs", "notes.txt"], cx);
+    std::fs::write(folder.0.join("src/lib.rs"), "").unwrap();
+    rows_become(&["docs/", "src/", "  lib.rs", "  main.rs", "notes.txt"], cx);
+    std::fs::remove_file(folder.0.join("src/main.rs")).unwrap();
+    rows_become(&["docs/", "src/", "  lib.rs", "notes.txt"], cx);
+}
+
+#[gpui::test]
 fn the_explorer_scrolls_a_long_tree(cx: &mut TestAppContext) {
     let names: Vec<String> = (0..300)
         .map(|number| format!("file-{number:03}.txt"))

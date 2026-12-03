@@ -2,11 +2,23 @@
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
-use gpui::{Context, PathPromptOptions, Window};
-use xm_project::Worktree;
+use gpui::{Context, PathPromptOptions, Task, Window};
+use xm_project::{EntryId, FolderWatcher, Worktree};
 
 use crate::Workspace;
+
+/// How often the workspace looks whether the project's folder changed. Changes that come
+/// together (a build writing a hundred files) are then one refresh, not a hundred.
+pub(crate) const WATCH_INTERVAL: Duration = Duration::from_millis(300);
+
+/// The system's watch on the project's folder, and the task that acts on what it reports.
+/// Dropping it ends both.
+pub(crate) struct ProjectWatch {
+    watcher: FolderWatcher,
+    _task: Task<()>,
+}
 
 impl Workspace {
     /// The folder that is open. `None` until the user opens one.
@@ -14,9 +26,55 @@ impl Workspace {
         self.project.as_ref()
     }
 
-    /// The open folder, to read more of it from disk.
-    pub fn project_mut(&mut self) -> Option<&mut Worktree> {
-        self.project.as_mut()
+    /// Reads a directory of the project from disk, if that was not done yet, and watches it
+    /// for changes from then on. For the file tree, when a directory is expanded.
+    pub fn load_project_directory(&mut self, id: EntryId) {
+        if let Some(project) = self.project.as_mut() {
+            project.load(id);
+        }
+        self.watch_loaded_directories();
+    }
+
+    /// Keeps the watch on the directories of the project that were read, and no others.
+    fn watch_loaded_directories(&mut self) {
+        if let (Some(project), Some(watch)) = (&self.project, &mut self.project_watch) {
+            watch.watcher.set_directories(project.loaded_directories());
+        }
+    }
+
+    /// Starts watching the project's folder: from now on, what other programs do in the
+    /// directories that were read shows within a moment. Without a watcher (the system
+    /// refused one) the tree is still refreshed when the window is activated.
+    fn start_project_watch(&mut self, cx: &mut Context<Self>) {
+        self.project_watch = None;
+        let watcher = match FolderWatcher::new() {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                eprintln!("xmide: cannot watch the folder for changes: {error}");
+                return;
+            }
+        };
+        // The system reports changes on a thread of its own, which cannot touch the
+        // workspace. It leaves a note, and this task comes by to read it.
+        let task = cx.spawn(async move |workspace, cx| {
+            loop {
+                cx.background_executor().timer(WATCH_INTERVAL).await;
+                let alive = workspace.update(cx, |workspace, cx| {
+                    let changed = |watch: &ProjectWatch| watch.watcher.take_changed();
+                    if workspace.project_watch.as_ref().is_some_and(changed) {
+                        workspace.refresh_project(cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        });
+        self.project_watch = Some(ProjectWatch {
+            watcher,
+            _task: task,
+        });
+        self.watch_loaded_directories();
     }
 
     /// The name of the open folder, as shown in the title bar.
@@ -38,6 +96,7 @@ impl Workspace {
         // The top level is always shown; deeper directories are read when expanded.
         project.load(project.root());
         self.project = Some(project);
+        self.start_project_watch(cx);
         // The title the system knows the window by: the Window menu, Mission Control.
         window.set_window_title(self.project_name().unwrap_or_default());
         cx.notify();
@@ -46,10 +105,12 @@ impl Workspace {
 
     /// Reads the project's folder again, so that what other programs created, renamed or
     /// deleted shows. Only the directories read so far are read; see
-    /// [`Worktree::refresh`]. Called when the user comes back to the window, and by the
-    /// Refresh Explorer action.
+    /// [`Worktree::refresh`]. Called when the folder's watcher reports a change, when the
+    /// user comes back to the window, and by the Refresh Explorer action.
     pub fn refresh_project(&mut self, cx: &mut Context<Self>) {
         if self.project.as_mut().is_some_and(Worktree::refresh) {
+            // Directories that are gone need no watching; ones that came back do again.
+            self.watch_loaded_directories();
             // The Explorer draws again when the workspace says it changed.
             cx.notify();
         }

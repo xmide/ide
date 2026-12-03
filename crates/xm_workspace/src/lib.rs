@@ -175,6 +175,8 @@ pub struct Workspace {
     command_palette: Option<(Entity<CommandPalette>, Subscription)>,
     /// The folder the user opened, if any. See `project.rs`.
     project: Option<Worktree>,
+    /// The watch on that folder, for changes made by other programs. See `project.rs`.
+    project_watch: Option<project::ProjectWatch>,
     /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
     /// open in it.
     pane: Entity<Pane>,
@@ -233,6 +235,7 @@ impl Workspace {
                 .and_then(|panels| panels.iter().next())
                 .map(|panel| panel.id.clone()),
             project: None,
+            project_watch: None,
             panes: vec![pane.clone()],
             pane_group: PaneGroup::new(pane.entity_id()),
             dragged_divider: None,

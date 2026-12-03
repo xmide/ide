@@ -4,9 +4,12 @@
 //!
 //! - `file`: reading a file as text, with its size and encoding checked, and writing it.
 //! - `worktree`: the folder as a tree of files and directories, read one directory at a time.
+//! - `watch`: hearing from the system that directories changed.
 
 mod file;
+mod watch;
 mod worktree;
 
 pub use file::{LineEnding, MAX_FILE_SIZE, OpenError, TextFile, read_text_file, write_text_file};
+pub use watch::FolderWatcher;
 pub use worktree::{Entry, EntryId, EntryKind, Listing, Worktree};

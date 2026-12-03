@@ -151,6 +151,19 @@ impl Worktree {
         &self.entry(id).listing
     }
 
+    /// The paths of the directories that were loaded, the root first: what a tree drawn
+    /// from the worktree may be showing, and so what is worth watching for changes.
+    pub fn loaded_directories(&self) -> Vec<&Path> {
+        let mut directories = Vec::new();
+        let mut pending = vec![self.root()];
+        while let Some(id) = pending.pop() {
+            directories.push(self.entry(id).path());
+            let loaded = |child: &&EntryId| self.entry(**child).listing != Listing::NotLoaded;
+            pending.extend(self.children(id).iter().filter(loaded));
+        }
+        directories
+    }
+
     /// Reads from disk again every directory that was loaded, and says whether anything is
     /// different. Directories nobody asked for stay unread.
     ///
