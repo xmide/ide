@@ -1,0 +1,136 @@
+//! Languages, and which files are written in them.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use tree_sitter::{Query, QueryError};
+use xm_text::SyntaxKind;
+
+/// What is needed to highlight one language.
+pub struct Language {
+    name: String,
+    pub(crate) grammar: tree_sitter::Language,
+    /// The highlight query: patterns over the syntax tree, each naming what it matches
+    /// (`@keyword`, `@function.method`, ...). These names are called captures.
+    pub(crate) query: Query,
+    /// The kind each capture of the query is drawn as, by capture index. `None` for names
+    /// that have no colour.
+    pub(crate) kinds: Vec<Option<SyntaxKind>>,
+}
+
+impl Language {
+    /// `highlight_query` is the text of a tree-sitter highlight query for `grammar`, usually
+    /// the `highlights.scm` that comes with it. Fails if the query does not fit the grammar.
+    pub fn new(
+        name: impl Into<String>,
+        grammar: tree_sitter::Language,
+        highlight_query: &str,
+    ) -> Result<Self, QueryError> {
+        let query = Query::new(&grammar, highlight_query)?;
+        let kinds = query
+            .capture_names()
+            .iter()
+            .map(|name| kind_of_capture(name))
+            .collect();
+        Ok(Self {
+            name: name.into(),
+            grammar,
+            query,
+            kinds,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// The kind a capture name stands for. Names are dotted, from general to specific
+/// (`function.method`, `punctuation.bracket`); only the first part decides.
+fn kind_of_capture(name: &str) -> Option<SyntaxKind> {
+    Some(match name.split('.').next()? {
+        "comment" => SyntaxKind::Comment,
+        "keyword" => SyntaxKind::Keyword,
+        "string" => SyntaxKind::String,
+        "number" => SyntaxKind::Number,
+        "constant" | "escape" => SyntaxKind::Constant,
+        "type" | "constructor" => SyntaxKind::Type,
+        "function" => SyntaxKind::Function,
+        "variable" => SyntaxKind::Variable,
+        "property" => SyntaxKind::Property,
+        "operator" => SyntaxKind::Operator,
+        "punctuation" => SyntaxKind::Punctuation,
+        "attribute" => SyntaxKind::Attribute,
+        _ => return None,
+    })
+}
+
+/// The languages xmide knows, found by file extension.
+#[derive(Default)]
+pub struct LanguageRegistry {
+    by_extension: HashMap<String, Arc<Language>>,
+}
+
+impl LanguageRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Makes `language` the one for files with these extensions, written without the dot
+    /// (`"rs"`). Upper and lower case are the same. An extension registered twice belongs
+    /// to the last language.
+    pub fn register(&mut self, extensions: &[&str], language: Language) {
+        let language = Arc::new(language);
+        for extension in extensions {
+            self.by_extension
+                .insert(extension.to_lowercase(), language.clone());
+        }
+    }
+
+    /// The language of a file, going by its extension. `None` if no language has it.
+    pub fn for_path(&self, path: impl AsRef<Path>) -> Option<Arc<Language>> {
+        let extension = path.as_ref().extension()?.to_str()?.to_lowercase();
+        self.by_extension.get(&extension).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_has_the_language_of_its_extension() {
+        let registry = LanguageRegistry::with_builtin_languages();
+        for path in ["main.rs", "/a/b/lib.rs", "SHOUT.RS", "archive.tar.rs"] {
+            assert_eq!(registry.for_path(path).unwrap().name(), "Rust", "{path}");
+        }
+        for path in ["notes.txt", "rs", "Makefile", ".rs", "main.rs.bak", ""] {
+            assert!(registry.for_path(path).is_none(), "{path}");
+        }
+        assert!(LanguageRegistry::new().for_path("main.rs").is_none());
+    }
+
+    #[test]
+    fn capture_names_map_to_kinds_by_their_first_part() {
+        assert_eq!(kind_of_capture("keyword"), Some(SyntaxKind::Keyword));
+        assert_eq!(
+            kind_of_capture("function.method"),
+            Some(SyntaxKind::Function)
+        );
+        assert_eq!(
+            kind_of_capture("punctuation.bracket"),
+            Some(SyntaxKind::Punctuation)
+        );
+        assert_eq!(kind_of_capture("constructor"), Some(SyntaxKind::Type));
+        assert_eq!(kind_of_capture("label"), None);
+        assert_eq!(kind_of_capture(""), None);
+    }
+
+    #[test]
+    fn a_query_that_does_not_fit_the_grammar_is_refused() {
+        let grammar: tree_sitter::Language = tree_sitter_rust::LANGUAGE.into();
+        assert!(Language::new("Rust", grammar.clone(), "(no_such_node) @keyword").is_err());
+        assert!(Language::new("Rust", grammar, "(line_comment) @comment").is_ok());
+    }
+}

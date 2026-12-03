@@ -140,6 +140,11 @@ impl Pane {
             .collect()
     }
 
+    /// The view of the tab at `index`.
+    pub fn view(&self, index: usize) -> Option<&AnyView> {
+        self.tabs.get(index).map(|tab| &tab.view)
+    }
+
     /// The view of the active tab. `None` when there are no tabs.
     pub fn active_view(&self) -> Option<&AnyView> {
         self.active.map(|index| &self.tabs[index].view)

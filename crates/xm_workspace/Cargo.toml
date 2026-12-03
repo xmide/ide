@@ -9,6 +9,7 @@ gpui.workspace = true
 xm_actions.workspace = true
 xm_editor.workspace = true
 xm_project.workspace = true
+xm_syntax.workspace = true
 xm_text.workspace = true
 xm_theme.workspace = true
 

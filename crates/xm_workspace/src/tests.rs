@@ -34,6 +34,9 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .register("search", "Search", "S", PlaceholderPanel::build("Search"))
             .unwrap();
         cx.set_global(panels);
+        cx.set_global(Languages(
+            xm_syntax::LanguageRegistry::with_builtin_languages(),
+        ));
     });
     cx.add_window_view(Workspace::new)
 }
@@ -921,4 +924,46 @@ fn closing_the_window_without_changes_asks_nothing(cx: &mut TestAppContext) {
     assert!(!cx.has_pending_prompt());
     assert!(cx.simulate_close());
     assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn files_in_a_known_language_are_highlighted(cx: &mut TestAppContext) {
+    use xm_text::SyntaxKind::{Comment, Keyword};
+    let folder = TestFolder::new("highlight", &["main.rs", "notes.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(root.join("notes.txt"), "fn main() {}\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    // (text, kind) of the first highlighted piece of the active editor.
+    let first_piece = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.pane.read(cx).active_view().unwrap().clone();
+            let editor = view.downcast::<Editor>().unwrap().read(cx);
+            let span = editor.highlights().first()?.clone();
+            Some((editor.buffer().text()[span.range].to_string(), span.kind))
+        })
+    };
+    let open = |file: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(file), window, cx)
+        });
+    };
+
+    open("notes.txt", cx);
+    assert_eq!(first_piece(cx), None);
+    open("main.rs", cx);
+    assert_eq!(first_piece(cx), Some(("fn".into(), Keyword)));
+
+    // The colours follow what is typed.
+    cx.simulate_input("// ");
+    assert_eq!(first_piece(cx), Some(("// fn main() {}".into(), Comment)));
+
+    // An untitled tab gets the language of the name it is saved under.
+    cx.simulate_keystrokes("cmd-n");
+    cx.simulate_input("pub fn f() {}");
+    assert_eq!(first_piece(cx), None);
+    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_new_path_selection(|_| Some(root.join("lib.rs")));
+    cx.run_until_parked();
+    assert_eq!(first_piece(cx), Some(("pub".into(), Keyword)));
 }

@@ -7,7 +7,7 @@ use xm_editor::Editor;
 use xm_project::{LineEnding, write_text_file};
 
 use crate::Workspace;
-use crate::file_tab::{OpenFile, tab_title};
+use crate::file_tab::{OpenFile, language_of, tab_title};
 
 impl Workspace {
     /// Saves the editor of the active tab. A tab that has no file yet (Untitled-1) first
@@ -64,10 +64,13 @@ impl Workspace {
                         cx.notify();
                     });
                     workspace.open_files.push(OpenFile {
+                        language: language_of(&path, cx),
                         path,
                         view,
                         line_ending: Some(line_ending),
                     });
+                    // The name it was given may be that of a language.
+                    workspace.highlight_view(view, cx);
                     true
                 })
                 .unwrap_or(false)

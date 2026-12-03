@@ -1,12 +1,29 @@
-//! Files in tabs: opening a file of the project in an editor.
+//! Files in tabs: opening a file of the project in an editor, in its language's colours.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use gpui::{App, Context, EntityId, FocusHandle, Focusable, SharedString, Window, div, prelude::*};
+use gpui::{
+    App, Context, Entity, EntityId, FocusHandle, Focusable, Global, SharedString, Window, div,
+    prelude::*,
+};
+use xm_editor::Editor;
 use xm_project::{LineEnding, read_text_file};
+use xm_syntax::{Language, LanguageRegistry, highlight};
 use xm_text::Buffer;
 
 use crate::Workspace;
+
+/// The languages files can be highlighted in, as a GPUI global set once at startup. Without
+/// it every file is plain text.
+pub struct Languages(pub LanguageRegistry);
+
+impl Global for Languages {}
+
+/// The language of a file, going by its name.
+pub(crate) fn language_of(path: &Path, cx: &App) -> Option<Arc<Language>> {
+    cx.try_global::<Languages>()?.0.for_path(path)
+}
 
 /// A file that has a tab.
 pub(crate) struct OpenFile {
@@ -16,6 +33,8 @@ pub(crate) struct OpenFile {
     /// How the file's lines ended when it was read, for writing it back the same way.
     /// `None` for a file that could not be shown.
     pub(crate) line_ending: Option<LineEnding>,
+    /// What the file is written in, if xmide knows the language: its editor is highlighted.
+    pub(crate) language: Option<Arc<Language>>,
 }
 
 /// What a tab shows for a file that cannot be opened as text: the reason.
@@ -106,7 +125,33 @@ impl Workspace {
             path: path.to_path_buf(),
             view,
             line_ending,
+            language: language_of(path, cx),
         });
+        self.highlight_view(view, cx);
+    }
+
+    /// Colours the editor in the tab showing `view` according to its file's language. Called
+    /// when a file is opened and after every edit; it parses the whole text each time. Does
+    /// nothing for a tab without a file or a file without a known language.
+    pub(crate) fn highlight_view(&mut self, view: EntityId, cx: &mut Context<Self>) {
+        let Some(file) = self.open_files.iter().find(|file| file.view == view) else {
+            return;
+        };
+        let Some(language) = file.language.clone() else {
+            return;
+        };
+        let tab = self.pane.read(cx).index_of(view);
+        let Some(editor) = tab.and_then(|index| self.editor_at(index, cx)) else {
+            return;
+        };
+        let spans = highlight(&language, &editor.read(cx).buffer().text());
+        editor.update(cx, |editor, cx| editor.set_highlights(spans, cx));
+    }
+
+    /// The editor in the tab at `index`, if that tab shows one.
+    fn editor_at(&self, index: usize, cx: &App) -> Option<Entity<Editor>> {
+        let view = self.pane.read(cx).view(index)?.clone();
+        view.downcast::<Editor>().ok()
     }
 
     /// The line ending remembered for an open file. `None` if the file has no editor tab.

@@ -46,7 +46,7 @@ pub use contributions::{
 };
 pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
-pub use file_tab::FileMessage;
+pub use file_tab::{FileMessage, Languages};
 pub use pane::{Pane, PaneEvent};
 pub use placeholder_panel::PlaceholderPanel;
 pub use title_bar::title_bar_options;
@@ -240,7 +240,8 @@ impl Workspace {
                         cx.notify();
                     });
                 }
-                EditorEvent::Edited => {}
+                // The colours follow the text.
+                EditorEvent::Edited => this.highlight_view(editor.entity_id(), cx),
             },
         )
         .detach();

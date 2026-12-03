@@ -157,6 +157,11 @@ impl Editor {
     /// The editor does not move the spans when the text is edited: whoever makes them gives
     /// new ones. Until then the old ones are drawn where they were, and any that no longer
     /// fit the text (past the end, inside a character, overlapping) are cut to fit.
+    pub fn highlights(&self) -> &[HighlightSpan] {
+        &self.highlights
+    }
+
+    /// See [`Self::highlights`]: this replaces them.
     pub fn set_highlights(&mut self, mut spans: Vec<HighlightSpan>, cx: &mut Context<Self>) {
         spans.sort_by_key(|span| span.range.start);
         self.highlights = spans;
