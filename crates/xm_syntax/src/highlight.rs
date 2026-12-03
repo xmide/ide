@@ -1,30 +1,41 @@
 //! From a text to the spans an editor colours.
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use tree_sitter::{Parser, QueryCursor, StreamingIterator};
+use tree_sitter::{QueryCursor, StreamingIterator, Tree};
 use xm_text::{HighlightSpan, SyntaxKind};
 
-use crate::Language;
+use crate::{Language, SyntaxTree};
 
 /// Parses `text` as `language` and says what each piece is. The spans are in order and do
 /// not overlap; text that is nothing in particular has no span.
 ///
-/// The whole text is parsed each time. Text with syntax errors is still highlighted: the
-/// parser recovers and carries on.
-pub fn highlight(language: &Language, text: &str) -> Vec<HighlightSpan> {
-    let mut parser = Parser::new();
-    if parser.set_language(&language.grammar).is_err() {
-        // The grammar was built for another version of tree-sitter.
-        return Vec::new();
+/// The whole text is parsed. For a text that is being edited, keep a [`SyntaxTree`] instead:
+/// it gives the same spans and only redoes the part that changed. Text with syntax errors
+/// is still highlighted: the parser recovers and carries on.
+pub fn highlight(language: &Arc<Language>, text: &str) -> Vec<HighlightSpan> {
+    match SyntaxTree::new(language.clone(), text) {
+        Some(tree) => tree.spans().to_vec(),
+        None => Vec::new(),
     }
-    let Some(tree) = parser.parse(text, None) else {
-        return Vec::new();
-    };
+}
 
-    // Everything the query matches: where, by which pattern, and as what.
+/// A capture: where it is, which pattern of the query made it, and as what.
+pub(crate) type Captured = (Range<usize>, usize, SyntaxKind);
+
+/// Everything the highlight query matches in `tree`, or only what touches `within`.
+pub(crate) fn captures(
+    language: &Language,
+    tree: &Tree,
+    text: &str,
+    within: Option<Range<usize>>,
+) -> Vec<Captured> {
     let mut captured = Vec::new();
     let mut cursor = QueryCursor::new();
+    if let Some(within) = within {
+        cursor.set_byte_range(within);
+    }
     let mut matches = cursor.matches(&language.query, tree.root_node(), text.as_bytes());
     while let Some(matched) = matches.next() {
         for capture in matched.captures() {
@@ -34,7 +45,7 @@ pub fn highlight(language: &Language, text: &str) -> Vec<HighlightSpan> {
             }
         }
     }
-    flatten(captured)
+    captured
 }
 
 /// Turns captures, which nest and repeat, into spans that do not overlap.
@@ -44,7 +55,7 @@ pub fn highlight(language: &Language, text: &str) -> Vec<HighlightSpan> {
 /// name inside an attribute. And when several patterns capture exactly the same text, the
 /// one written last in the query wins: queries go from general (`a field`) to specific (`a
 /// field that is being called`).
-fn flatten(mut captured: Vec<(Range<usize>, usize, SyntaxKind)>) -> Vec<HighlightSpan> {
+pub(crate) fn flatten(mut captured: Vec<Captured>) -> Vec<HighlightSpan> {
     // Outer before inner; for the same text, the pattern that wins comes last, so that it
     // ends up on top of the others.
     captured.sort_by(|(a, a_pattern, _), (b, b_pattern, _)| {

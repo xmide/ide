@@ -5,12 +5,16 @@
 //! - `language`: a [`Language`] is a tree-sitter grammar with the query that says what to
 //!   highlight; a [`LanguageRegistry`] finds the language of a file by its extension.
 //! - `highlight`: [`highlight`] parses a text and gives the spans an editor colours.
+//! - `tree`: a [`SyntaxTree`] does the same for a text that changes, redoing only what an
+//!   edit touched.
 //! - `builtin`: the one language that ships inside xmide for now, Rust. Languages are meant
 //!   to come from plugins; see decision 5.
 
 mod builtin;
 mod highlight;
 mod language;
+mod tree;
 
 pub use highlight::highlight;
 pub use language::{Language, LanguageRegistry};
+pub use tree::SyntaxTree;

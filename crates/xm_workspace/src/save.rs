@@ -65,6 +65,7 @@ impl Workspace {
                     });
                     workspace.open_files.push(OpenFile {
                         language: language_of(&path, cx),
+                        syntax: None,
                         path,
                         view,
                         line_ending: Some(line_ending),

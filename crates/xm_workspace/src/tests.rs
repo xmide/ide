@@ -954,9 +954,11 @@ fn files_in_a_known_language_are_highlighted(cx: &mut TestAppContext) {
     open("main.rs", cx);
     assert_eq!(first_piece(cx), Some(("fn".into(), Keyword)));
 
-    // The colours follow what is typed.
+    // The colours follow what is typed, and what is undone.
     cx.simulate_input("// ");
     assert_eq!(first_piece(cx), Some(("// fn main() {}".into(), Comment)));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(first_piece(cx), Some(("fn".into(), Keyword)));
 
     // An untitled tab gets the language of the name it is saved under.
     cx.simulate_keystrokes("cmd-n");

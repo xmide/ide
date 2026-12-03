@@ -9,7 +9,7 @@ use gpui::{
 };
 use xm_editor::Editor;
 use xm_project::{LineEnding, read_text_file};
-use xm_syntax::{Language, LanguageRegistry, highlight};
+use xm_syntax::{Language, LanguageRegistry, SyntaxTree};
 use xm_text::Buffer;
 
 use crate::Workspace;
@@ -35,6 +35,9 @@ pub(crate) struct OpenFile {
     pub(crate) line_ending: Option<LineEnding>,
     /// What the file is written in, if xmide knows the language: its editor is highlighted.
     pub(crate) language: Option<Arc<Language>>,
+    /// The editor's text as that language understands it, made the first time the editor is
+    /// highlighted and brought up to date after each edit.
+    pub(crate) syntax: Option<SyntaxTree>,
 }
 
 /// What a tab shows for a file that cannot be opened as text: the reason.
@@ -126,25 +129,35 @@ impl Workspace {
             view,
             line_ending,
             language: language_of(path, cx),
+            syntax: None,
         });
         self.highlight_view(view, cx);
     }
 
     /// Colours the editor in the tab showing `view` according to its file's language. Called
-    /// when a file is opened and after every edit; it parses the whole text each time. Does
-    /// nothing for a tab without a file or a file without a known language.
+    /// when a file is opened and after every edit: the first time the whole text is parsed,
+    /// after that only what the edit changed. Does nothing for a tab without a file or a
+    /// file without a known language.
     pub(crate) fn highlight_view(&mut self, view: EntityId, cx: &mut Context<Self>) {
-        let Some(file) = self.open_files.iter().find(|file| file.view == view) else {
+        let tab = self.pane.read(cx).index_of(view);
+        let Some(editor) = tab.and_then(|index| self.editor_at(index, cx)) else {
+            return;
+        };
+        let Some(file) = self.open_files.iter_mut().find(|file| file.view == view) else {
             return;
         };
         let Some(language) = file.language.clone() else {
             return;
         };
-        let tab = self.pane.read(cx).index_of(view);
-        let Some(editor) = tab.and_then(|index| self.editor_at(index, cx)) else {
+        let text = editor.read(cx).buffer().text();
+        match &mut file.syntax {
+            Some(syntax) => syntax.update(&text),
+            None => file.syntax = SyntaxTree::new(language, &text),
+        }
+        let Some(syntax) = &file.syntax else {
             return;
         };
-        let spans = highlight(&language, &editor.read(cx).buffer().text());
+        let spans = syntax.spans().to_vec();
         editor.update(cx, |editor, cx| editor.set_highlights(spans, cx));
     }
 
