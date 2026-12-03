@@ -1,0 +1,104 @@
+//! Saving: writing the editor of the active tab to its file.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{Context, Entity, PromptLevel, Window};
+use xm_editor::Editor;
+use xm_project::{LineEnding, write_text_file};
+
+use crate::Workspace;
+use crate::file_tab::{OpenFile, tab_title};
+
+impl Workspace {
+    /// Saves the editor of the active tab. A tab that has no file yet (Untitled-1) first
+    /// asks where to save, with the system's dialog. Does nothing if the active tab is not
+    /// an editor.
+    pub fn save_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.pane.read(cx);
+        let Some(editor) = pane
+            .active_view()
+            .and_then(|view| view.clone().downcast::<Editor>().ok())
+        else {
+            return;
+        };
+        let file = self
+            .open_files
+            .iter()
+            .find(|file| file.view == editor.entity_id());
+        if let Some(file) = file {
+            let (path, line_ending) = (file.path.clone(), file.line_ending.unwrap_or_default());
+            self.write_editor(&editor, &path, line_ending, window, cx);
+            return;
+        }
+
+        let title = pane.active_title().map(|title| title.to_string());
+        // The dialog is the system's and answers later; the rest runs when it does.
+        let answer = cx.prompt_for_new_path(&self.default_save_folder(), title.as_deref());
+        cx.spawn_in(window, async move |workspace, cx| {
+            let Ok(Ok(Some(path))) = answer.await else {
+                return;
+            };
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    let line_ending = LineEnding::default();
+                    if !workspace.write_editor(&editor, &path, line_ending, window, cx) {
+                        return;
+                    }
+                    // The tab now belongs to that file.
+                    let view = editor.entity_id();
+                    workspace.open_files.retain(|file| file.path != path);
+                    workspace.pane.update(cx, |pane, cx| {
+                        pane.set_title(view, tab_title(&path));
+                        cx.notify();
+                    });
+                    workspace.open_files.push(OpenFile {
+                        path,
+                        view,
+                        line_ending: Some(line_ending),
+                    });
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Writes an editor's text to `path` and, if that worked, takes it as the saved text,
+    /// which clears the tab's marker. If it did not, tells the user why and leaves the
+    /// editor modified. Returns whether the file was written.
+    fn write_editor(
+        &mut self,
+        editor: &Entity<Editor>,
+        path: &Path,
+        line_ending: LineEnding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let text = editor.read(cx).buffer().text();
+        match write_text_file(path, &text, line_ending) {
+            Ok(()) => {
+                editor.update(cx, |editor, cx| editor.mark_saved(cx));
+                true
+            }
+            Err(error) => {
+                let message = format!("Could not save {}", tab_title(path));
+                // Nothing depends on the answer: the alert only has to be seen.
+                drop(window.prompt(
+                    PromptLevel::Critical,
+                    &message,
+                    Some(&error.to_string()),
+                    &["OK"],
+                    cx,
+                ));
+                false
+            }
+        }
+    }
+
+    /// Where the save dialog starts: the project's folder, or the user's home without one.
+    fn default_save_folder(&self) -> PathBuf {
+        match self.project() {
+            Some(project) => project.entry(project.root()).path().to_path_buf(),
+            None => std::env::home_dir().unwrap_or_else(|| PathBuf::from(".")),
+        }
+    }
+}

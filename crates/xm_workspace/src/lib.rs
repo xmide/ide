@@ -33,6 +33,7 @@ mod palette_host;
 mod pane;
 mod placeholder_panel;
 mod project;
+mod save;
 mod status_bar;
 mod title_bar;
 
@@ -70,6 +71,7 @@ actions!(
         ToggleCommandPalette,
         OpenFolder,
         NewTab,
+        Save,
         CloseActiveTab,
         ActivateNextTab,
         ActivatePreviousTab
@@ -95,6 +97,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     )?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
     registry.register("workspace.new_tab", "New Tab", NewTab)?;
+    registry.register("workspace.save", "Save", Save)?;
     registry.register("workspace.close_active_tab", "Close Tab", CloseActiveTab)?;
     registry.register("workspace.activate_next_tab", "Next Tab", ActivateNextTab)?;
     registry.register(
@@ -335,6 +338,7 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &NewTab, window, cx| this.open_untitled_tab(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active_tab(window, cx)))
             .on_action(cx.listener(|this, _: &CloseActiveTab, window, cx| {
                 this.update_pane(window, cx, Pane::close_active_tab)
             }))

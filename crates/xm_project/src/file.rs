@@ -1,4 +1,4 @@
-//! Reading a file as text an editor can show.
+//! Reading a file as text an editor can show, and writing it back.
 
 use std::fmt;
 use std::fs;
@@ -100,6 +100,25 @@ fn read_with_limit(path: &Path, limit: u64) -> Result<TextFile, OpenError> {
     })
 }
 
+/// Writes `text` to a file, replacing what it had. Every line break is written as
+/// `line_ending`, whichever way it is in `text`: lines typed into a `\r\n` file get `\r\n`
+/// too.
+pub fn write_text_file(
+    path: impl AsRef<Path>,
+    text: &str,
+    line_ending: LineEnding,
+) -> io::Result<()> {
+    fs::write(path, with_line_ending(text, line_ending))
+}
+
+fn with_line_ending(text: &str, line_ending: LineEnding) -> String {
+    let text = text.replace("\r\n", "\n");
+    match line_ending {
+        LineEnding::Lf => text,
+        LineEnding::CrLf => text.replace('\n', "\r\n"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +150,22 @@ mod tests {
         });
         assert_eq!(file.text, "héllo\r\nworld\r\n");
         assert_eq!(file.line_ending, LineEnding::CrLf);
+    }
+
+    #[test]
+    fn a_file_is_written_with_one_kind_of_line_ending() {
+        let mixed = "a\r\nb\nc";
+        assert_eq!(with_line_ending(mixed, LineEnding::Lf), "a\nb\nc");
+        assert_eq!(with_line_ending(mixed, LineEnding::CrLf), "a\r\nb\r\nc");
+
+        let written = with_file("write", b"old content", |path| {
+            write_text_file(path, "héllo\nworld\n", LineEnding::CrLf).unwrap();
+            fs::read(path).unwrap()
+        });
+        assert_eq!(written, "héllo\r\nworld\r\n".as_bytes());
+
+        let no_such_folder = std::env::temp_dir().join("xm_project-no-such-folder/file.txt");
+        assert!(write_text_file(no_such_folder, "text", LineEnding::Lf).is_err());
     }
 
     #[test]

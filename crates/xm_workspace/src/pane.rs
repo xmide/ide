@@ -98,6 +98,17 @@ impl Pane {
         }
     }
 
+    /// Renames the tab showing `view`. Does nothing if no tab shows it.
+    pub fn set_title(&mut self, view: EntityId, title: impl Into<SharedString>) {
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.view.entity_id() == view)
+        {
+            tab.title = title.into();
+        }
+    }
+
     /// Whether the tab at `index` is marked as modified. False if there is no such tab.
     pub fn is_tab_modified(&self, index: usize) -> bool {
         self.tabs.get(index).is_some_and(|tab| tab.modified)

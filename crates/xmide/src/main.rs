@@ -9,8 +9,8 @@ use gpui::{
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_workspace::{
-    Explorer, OpenFolder, PlaceholderPanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
-    ToggleBottomDock, ToggleCommandPalette, ToggleSideDock, Workspace,
+    Explorer, OpenFolder, PlaceholderPanel, Save, SidePanelRegistry, StatusAlignment,
+    StatusBarRegistry, ToggleBottomDock, ToggleCommandPalette, ToggleSideDock, Workspace,
 };
 
 actions!(xmide, [Quit]);
@@ -24,6 +24,7 @@ fn default_keymap() -> Keymap {
         .bind("cmd-shift-p", "workspace.toggle_command_palette")
         .bind("cmd-o", "workspace.open_folder")
         .bind("cmd-n", "workspace.new_tab")
+        .bind("cmd-s", "workspace.save")
         .bind("cmd-w", "workspace.close_active_tab")
         .bind("ctrl-tab", "workspace.activate_next_tab")
         .bind("ctrl-shift-tab", "workspace.activate_previous_tab");
@@ -88,7 +89,11 @@ fn main() {
             },
             Menu {
                 name: "File".into(),
-                items: vec![MenuItem::action("Open Folder...", OpenFolder)],
+                items: vec![
+                    MenuItem::action("Open Folder...", OpenFolder),
+                    MenuItem::separator(),
+                    MenuItem::action("Save", Save),
+                ],
             },
             // The `OsAction` tells macOS which standard command an item is, so the same items
             // also work in the system's own text fields (an open or save dialog).

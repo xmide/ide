@@ -17,6 +17,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .bind("cmd-j", "workspace.toggle_bottom_dock")
             .bind("cmd-shift-p", "workspace.toggle_command_palette")
             .bind("cmd-n", "workspace.new_tab")
+            .bind("cmd-s", "workspace.save")
             .bind("cmd-w", "workspace.close_active_tab")
             .bind("ctrl-tab", "workspace.activate_next_tab")
             .bind("ctrl-shift-tab", "workspace.activate_previous_tab");
@@ -672,4 +673,92 @@ fn clicking_a_file_in_the_explorer_opens_it_in_a_tab(cx: &mut TestAppContext) {
             .unwrap()
     });
     assert!(!reopened.read_with(cx, |editor, _| editor.is_modified()));
+}
+
+/// (title of the active tab, whether it shows as modified)
+fn active_tab(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> (String, bool) {
+    workspace.read_with(cx, |workspace, cx| {
+        let pane = workspace.pane.read(cx);
+        let index = pane.active_index().unwrap();
+        (
+            pane.active_title().unwrap().to_string(),
+            pane.is_tab_modified(index),
+        )
+    })
+}
+
+#[gpui::test]
+fn saving_writes_the_file_and_clears_the_modified_marker(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("save", &["notes.txt"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");
+    std::fs::write(&path, "one\r\ntwo\r\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+
+    // A line typed into a file with Windows line endings is saved with one too.
+    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_input("three");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), true));
+    cx.simulate_keystrokes("cmd-s");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "one\r\ntwo\r\nthree\r\n"
+    );
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), false));
+    assert!(!cx.has_pending_prompt());
+
+    // The file cannot be written (its folder is gone): the user is told, and the tab keeps
+    // its marker.
+    cx.simulate_input("four");
+    std::fs::remove_dir_all(&folder.0).unwrap();
+    cx.simulate_keystrokes("cmd-s");
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "Could not save notes.txt");
+    assert!(!detail.is_empty());
+    cx.simulate_prompt_answer("Ok");
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), true));
+}
+
+#[gpui::test]
+fn saving_an_untitled_tab_asks_where(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("save-as", &["existing.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap()
+    });
+    cx.simulate_input("hello");
+    assert_eq!(active_tab(&workspace, cx), ("Untitled-1".into(), true));
+
+    // Cancelling the dialog changes nothing.
+    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(active_tab(&workspace, cx), ("Untitled-1".into(), true));
+
+    // The dialog starts in the project's folder; the tab takes the name chosen there.
+    cx.simulate_keystrokes("cmd-s");
+    let path = root.join("hello.txt");
+    cx.simulate_new_path_selection(|directory| {
+        assert_eq!(directory, root);
+        Some(path.clone())
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello");
+    assert_eq!(active_tab(&workspace, cx), ("hello.txt".into(), false));
+
+    // From now on it is a file like any other: saved without asking, found when opened.
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("cmd-s");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello!");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+    assert_eq!(
+        workspace.read_with(cx, |workspace, cx| workspace.pane.read(cx).tab_count()),
+        1
+    );
 }

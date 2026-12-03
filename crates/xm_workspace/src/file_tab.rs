@@ -10,12 +10,12 @@ use crate::Workspace;
 
 /// A file that has a tab.
 pub(crate) struct OpenFile {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     /// The view in the tab, to find the tab again.
-    view: EntityId,
+    pub(crate) view: EntityId,
     /// How the file's lines ended when it was read, for writing it back the same way.
     /// `None` for a file that could not be shown.
-    line_ending: Option<LineEnding>,
+    pub(crate) line_ending: Option<LineEnding>,
 }
 
 /// What a tab shows for a file that cannot be opened as text: the reason.
@@ -50,6 +50,14 @@ impl Focusable for FileMessage {
     }
 }
 
+/// The name a file's tab carries: the file's name, without its folders.
+pub(crate) fn tab_title(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
 impl Workspace {
     /// Shows a file in a tab named after it. If the file already has a tab, that tab is
     /// activated instead of opening a second one.
@@ -73,11 +81,7 @@ impl Workspace {
             return;
         }
 
-        let title = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned();
+        let title = tab_title(path);
         let (view, line_ending) = match read_text_file(path) {
             Ok(file) => {
                 let buffer = Buffer::from(file.text.as_str());
