@@ -34,6 +34,8 @@ pub enum PositionError {
     ColumnOutOfBounds { point: Point, line_len: usize },
     /// The range ends before it starts.
     ReversedRange { start: usize, end: usize },
+    /// Of several ranges edited at once, one starts before the one before it ends.
+    RangesOutOfOrder { end: usize, start: usize },
 }
 
 impl fmt::Display for PositionError {
@@ -59,6 +61,10 @@ impl fmt::Display for PositionError {
             Self::ReversedRange { start, end } => {
                 write!(f, "range {start}..{end} ends before it starts")
             }
+            Self::RangesOutOfOrder { end, start } => write!(
+                f,
+                "a range starts at {start}, before the previous one ends at {end}"
+            ),
         }
     }
 }

@@ -30,7 +30,8 @@
 //!
 //! A [`Selection`] is where the user is in the text: an anchor and a head, equal for a plain
 //! cursor. It is moved with a [`Movement`], which computes a new selection from the buffer
-//! and always lands on a valid position.
+//! and always lands on a valid position. With several cursors there are several, kept in
+//! order and apart in a [`Selections`].
 //!
 //! # Undo and redo
 //!
@@ -48,8 +49,10 @@ mod grapheme;
 mod highlight;
 mod history;
 mod selection;
+mod selections;
 
 pub use buffer::{Buffer, Point, PositionError};
 pub use highlight::{HighlightSpan, SyntaxKind};
 pub use history::History;
 pub use selection::{Movement, Selection};
+pub use selections::Selections;

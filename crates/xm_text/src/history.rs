@@ -7,6 +7,9 @@
 //! What is remembered for an edit is small: where it was, the text it removed and the text
 //! it put there. Undoing is the same edit the other way round.
 //!
+//! Several places can be edited at once ([`History::edit_all`], for multiple cursors): that
+//! is one **step**, never undone by halves.
+//!
 //! Edits are undone in **groups**, because nobody wants to undo a word one letter at a time.
 //! An edit joins the group of the edit before it when it continues it: typing right after
 //! what was just typed, or deleting next to what was just deleted. Anything else starts a new
@@ -15,7 +18,7 @@
 
 use std::ops::Range;
 
-use crate::{Buffer, PositionError, Selection};
+use crate::{Buffer, PositionError, Selection, Selections};
 
 /// One change to the text: `removed` at `offset` was replaced with `inserted`.
 #[derive(Debug)]
@@ -27,10 +30,11 @@ struct Edit {
 
 impl Edit {
     /// Whether this edit carries on what `previous` was doing, so both are one undo step.
-    fn continues(&self, previous: &Edit) -> bool {
+    /// `previous_offset` is where `previous` is in the text this edit was made in.
+    fn continues(&self, previous: &Edit, previous_offset: usize) -> bool {
         if !self.inserted.is_empty()
             && !self.removed.is_empty()
-            && self.offset == previous.offset
+            && self.offset == previous_offset
             && self.removed == previous.inserted
         {
             // Retyping exactly what was just typed. This is what composing does: a dead key
@@ -40,11 +44,11 @@ impl Edit {
             // Typing: right after text the previous edit put there (which may itself have
             // replaced a selection).
             !previous.inserted.is_empty()
-                && self.offset == previous.offset + previous.inserted.len()
+                && self.offset == previous_offset + previous.inserted.len()
         } else if self.inserted.is_empty() && previous.inserted.is_empty() {
             // Deleting: backspace ends where the previous deletion started, delete starts
             // at the same place.
-            self.offset + self.removed.len() == previous.offset || self.offset == previous.offset
+            self.offset + self.removed.len() == previous_offset || self.offset == previous_offset
         } else {
             false
         }
@@ -54,9 +58,39 @@ impl Edit {
 /// Edits that are undone and redone together.
 #[derive(Debug)]
 struct Group {
+    /// In the order they were made. The edits of one step go from the end of the text to
+    /// its start, so that none moves the place of the next: the offset of each is where it
+    /// was both in the text before the step and at the moment it was made.
     edits: Vec<Edit>,
-    /// The selection just before the first edit, to put back on undo.
-    selection_before: Selection,
+    /// How many edits, at the end of `edits`, the last step made.
+    last_step: usize,
+    /// The selections just before the first edit, to put back on undo.
+    selections_before: Selections,
+}
+
+impl Group {
+    /// The edits of the last step in the order of the text, each with where it is in the
+    /// text after the step.
+    fn last_step(&self) -> impl Iterator<Item = (usize, &Edit)> {
+        let step = &self.edits[self.edits.len() - self.last_step..];
+        let (mut inserted, mut removed) = (0, 0);
+        step.iter().rev().map(move |edit| {
+            let offset = edit.offset + inserted - removed;
+            inserted += edit.inserted.len();
+            removed += edit.removed.len();
+            (offset, edit)
+        })
+    }
+
+    /// Whether `step` (edits from the end of the text to its start) carries on the last
+    /// step: as many edits, each continuing the one at the same place.
+    fn is_continued_by(&self, step: &[Edit]) -> bool {
+        step.len() == self.last_step
+            && self
+                .last_step()
+                .zip(step.iter().rev())
+                .all(|((offset, previous), edit)| edit.continues(previous, offset))
+    }
 }
 
 /// The edits made to a buffer, in the order needed to undo and redo them.
@@ -99,32 +133,79 @@ impl History {
         new_text: &str,
         selection: Selection,
     ) -> Result<(), PositionError> {
-        // Cloning a buffer is cheap, and the copy still has the text about to be removed.
-        let before = buffer.clone();
-        buffer.edit(range.clone(), new_text)?;
-        let edit = Edit {
-            offset: range.start,
-            removed: before.text_in_range(range),
-            inserted: new_text.to_string(),
-        };
-        if edit.removed.is_empty() && edit.inserted.is_empty() {
-            return Ok(());
+        self.edit_all(buffer, &[(range, new_text)], selection.into())?;
+        Ok(())
+    }
+
+    /// Makes several replacements at once, as one step: undo takes them all back. For
+    /// multiple cursors, where `edits` has one replacement per selection.
+    ///
+    /// Every range is a range of the text as it is before the call, and they are given in
+    /// the order of the text without overlapping. `selections` are the selections at this
+    /// moment; undo gives them back.
+    ///
+    /// Returns a cursor after each replacement, where it is in the new text: the later
+    /// ones have moved by what the earlier ones added or removed. The primary is the one
+    /// at the place of the primary of `selections`.
+    ///
+    /// If any range is refused, nothing changes.
+    pub fn edit_all(
+        &mut self,
+        buffer: &mut Buffer,
+        edits: &[(Range<usize>, &str)],
+        selections: Selections,
+    ) -> Result<Selections, PositionError> {
+        for pair in edits.windows(2) {
+            let (end, start) = (pair[0].0.end, pair[1].0.start);
+            if start < end {
+                return Err(PositionError::RangesOutOfOrder { end, start });
+            }
+        }
+        // On a copy (cloning a buffer is cheap), so that an edit that is refused leaves
+        // nothing half done. From the last to the first, each range is still where it was.
+        let mut edited = buffer.clone();
+        let mut step = Vec::with_capacity(edits.len());
+        for (range, new_text) in edits.iter().rev() {
+            edited.edit(range.clone(), new_text)?;
+            let edit = Edit {
+                offset: range.start,
+                removed: buffer.text_in_range(range.clone()),
+                inserted: new_text.to_string(),
+            };
+            if !edit.removed.is_empty() || !edit.inserted.is_empty() {
+                step.push(edit);
+            }
+        }
+        *buffer = edited;
+
+        let (mut inserted, mut removed) = (0, 0);
+        let after = edits.iter().map(|(range, new_text)| {
+            // What was removed so far was before `range.start`: this cannot go below zero.
+            let cursor = range.start + inserted - removed + new_text.len();
+            inserted += new_text.len();
+            removed += range.len();
+            cursor
+        });
+        let after = Selections::cursors(after, selections.primary_index());
+        let after = after.unwrap_or_else(|| selections.clone());
+        // A step that changes nothing is not remembered.
+        if step.is_empty() {
+            return Ok(after);
         }
         self.redo.clear();
         match self.undo.last_mut() {
-            Some(group)
-                if self.group_open
-                    && group.edits.last().is_some_and(|last| edit.continues(last)) =>
-            {
-                group.edits.push(edit);
+            Some(group) if self.group_open && group.is_continued_by(&step) => {
+                group.last_step = step.len();
+                group.edits.append(&mut step);
             }
             _ => self.undo.push(Group {
-                edits: vec![edit],
-                selection_before: selection,
+                last_step: step.len(),
+                edits: step,
+                selections_before: selections,
             }),
         }
         self.group_open = true;
-        Ok(())
+        Ok(after)
     }
 
     /// Ends the current group: the next edit starts a new undo step even if it continues
@@ -133,9 +214,9 @@ impl History {
         self.group_open = false;
     }
 
-    /// Takes back the last group of edits. Returns the selection as it was before them, or
-    /// `None` if there was nothing to undo.
-    pub fn undo(&mut self, buffer: &mut Buffer) -> Option<Selection> {
+    /// Takes back the last group of edits. Returns the selections as they were before them,
+    /// or `None` if there was nothing to undo.
+    pub fn undo(&mut self, buffer: &mut Buffer) -> Option<Selections> {
         let group = self.undo.pop()?;
         self.group_open = false;
         for edit in group.edits.iter().rev() {
@@ -144,30 +225,32 @@ impl History {
                 return self.forget();
             }
         }
-        let selection = group.selection_before;
+        let selections = group.selections_before.clone();
         self.redo.push(group);
-        Some(selection)
+        Some(selections)
     }
 
-    /// Makes the last undone group of edits again. Returns the selection to show, a cursor
-    /// after the last change, or `None` if there was nothing to redo.
-    pub fn redo(&mut self, buffer: &mut Buffer) -> Option<Selection> {
+    /// Makes the last undone group of edits again. Returns the selections to show, a cursor
+    /// after each change of its last step, or `None` if there was nothing to redo.
+    pub fn redo(&mut self, buffer: &mut Buffer) -> Option<Selections> {
         let group = self.redo.pop()?;
         self.group_open = false;
-        let mut cursor = 0;
         for edit in &group.edits {
             let removed = edit.offset..edit.offset + edit.removed.len();
             if buffer.edit(removed, &edit.inserted).is_err() {
                 return self.forget();
             }
-            cursor = edit.offset + edit.inserted.len();
         }
+        let cursors = group
+            .last_step()
+            .map(|(offset, edit)| offset + edit.inserted.len());
+        let cursors = Selections::cursors(cursors, group.selections_before.primary_index());
         self.undo.push(group);
-        Some(Selection::cursor(cursor))
+        cursors
     }
 
     /// The buffer is not what the history describes: nothing in it can be trusted any more.
-    fn forget(&mut self) -> Option<Selection> {
+    fn forget(&mut self) -> Option<Selections> {
         self.undo.clear();
         self.redo.clear();
         None
@@ -232,14 +315,116 @@ mod tests {
 
         /// Undoes one step and returns the text. Panics if there was nothing to undo.
         fn undo(&mut self) -> String {
-            self.selection = self.history.undo(&mut self.buffer).unwrap();
+            self.selection = self.history.undo(&mut self.buffer).unwrap().primary();
             self.buffer.text()
         }
 
         fn redo(&mut self) -> String {
-            self.selection = self.history.redo(&mut self.buffer).unwrap();
+            self.selection = self.history.redo(&mut self.buffer).unwrap().primary();
             self.buffer.text()
         }
+    }
+
+    fn cursors(selections: &Selections) -> Vec<usize> {
+        selections
+            .iter()
+            .map(|selection| selection.head())
+            .collect()
+    }
+
+    #[test]
+    fn several_edits_at_once_are_one_step_with_the_later_ones_moved() {
+        let mut buffer = Buffer::from("one two three");
+        let mut history = History::new();
+        // A cursor before each word, the one at `two` being the primary.
+        let before = Selections::cursors([0, 4, 8], 1).unwrap();
+
+        // Ranges are those of the text before; the cursors returned are in the new text.
+        let edits = [(0..0, "<<"), (4..7, ""), (8..13, "3")];
+        let after = history.edit_all(&mut buffer, &edits, before.clone());
+        let after = after.unwrap();
+        assert_eq!(buffer.text(), "<<one  3");
+        assert_eq!(cursors(&after), [2, 6, 8]);
+        assert_eq!(after.primary(), Selection::cursor(6));
+
+        // One undo takes it all back and gives the selections back; redo the cursors.
+        assert_eq!(history.undo(&mut buffer), Some(before));
+        assert_eq!(buffer.text(), "one two three");
+        assert!(!history.can_undo());
+        assert_eq!(history.redo(&mut buffer), Some(after));
+        assert_eq!(buffer.text(), "<<one  3");
+    }
+
+    #[test]
+    fn typing_at_several_cursors_is_one_step() {
+        let mut buffer = Buffer::from("a\nb\nc");
+        let mut history = History::new();
+        let before = Selections::cursors([1, 3, 5], 2).unwrap();
+        let mut selections = before.clone();
+        let mut type_text = |text: &str, selections: &mut Selections, history: &mut History| {
+            let edits: Vec<_> = cursors(selections)
+                .iter()
+                .map(|&at| (at..at, text))
+                .collect();
+            *selections = history
+                .edit_all(&mut buffer, &edits, selections.clone())
+                .unwrap();
+        };
+        type_text("é", &mut selections, &mut history);
+        type_text("!", &mut selections, &mut history);
+        assert_eq!(cursors(&selections), [4, 9, 14]);
+
+        // Going on with fewer cursors is another step.
+        let mut selections = Selections::cursors([4, 9], 0).unwrap();
+        type_text("?", &mut selections, &mut history);
+        // And so is deleting, though each of those continues the one before it.
+        for _ in 0..2 {
+            let edits: Vec<_> = cursors(&selections)
+                .iter()
+                .map(|&at| (at - 1..at, ""))
+                .collect();
+            selections = history.edit_all(&mut buffer, &edits, selections).unwrap();
+        }
+        assert_eq!(buffer.text(), "aé\nbé\ncé!");
+
+        assert_eq!(history.undo(&mut buffer).map(|s| s.len()), Some(2));
+        assert_eq!(buffer.text(), "aé!?\nbé!?\ncé!");
+        assert!(history.undo(&mut buffer).is_some());
+        assert_eq!(buffer.text(), "aé!\nbé!\ncé!");
+        assert_eq!(history.undo(&mut buffer), Some(before));
+        assert_eq!(buffer.text(), "a\nb\nc");
+        // Redo shows the cursors after the last thing typed.
+        let redone = history.redo(&mut buffer).unwrap();
+        assert_eq!(buffer.text(), "aé!\nbé!\ncé!");
+        assert_eq!(cursors(&redone), [4, 9, 14]);
+        assert_eq!(redone.primary_index(), 2);
+    }
+
+    #[test]
+    fn edits_at_once_that_cannot_all_be_made_change_nothing() {
+        let mut buffer = Buffer::from("héllo");
+        let mut history = History::new();
+        let selections = Selections::default();
+        let mut refused = |edits: &[(Range<usize>, &str)]| {
+            let result = history.edit_all(&mut buffer, edits, selections.clone());
+            assert_eq!(buffer.text(), "héllo");
+            assert!(!history.can_undo());
+            result.unwrap_err()
+        };
+        // The second is inside `é`; the first, which is fine, is not made either.
+        let error = refused(&[(0..1, "H"), (2..3, "")]);
+        assert_eq!(error, PositionError::NotABoundary { offset: 2 });
+        // Overlapping, or not in the order of the text.
+        let error = refused(&[(0..3, ""), (1..4, "")]);
+        assert_eq!(error, PositionError::RangesOutOfOrder { end: 3, start: 1 });
+        refused(&[(4..5, ""), (0..1, "")]);
+
+        // Nothing to do is not an error, and not a step.
+        assert_eq!(
+            history.edit_all(&mut buffer, &[], selections.clone()),
+            Ok(selections)
+        );
+        assert!(!history.can_undo());
     }
 
     #[test]

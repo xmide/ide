@@ -69,6 +69,28 @@ impl Selection {
         self.anchor == self.head
     }
 
+    /// This selection and `other` as one: all the text of both, pointing the way this one
+    /// does (the way `other` does, if this one is only a cursor).
+    pub(crate) fn merged(self, other: Self) -> Self {
+        let backwards = if self.is_empty() {
+            other.head < other.anchor
+        } else {
+            self.head < self.anchor
+        };
+        let start = self.range().start.min(other.range().start);
+        let end = self.range().end.max(other.range().end);
+        let (anchor, head) = if backwards {
+            (end, start)
+        } else {
+            (start, end)
+        };
+        Self {
+            anchor,
+            head,
+            goal_column: self.goal_column,
+        }
+    }
+
     /// The selected text as a range, whichever way it was selected.
     pub fn range(&self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
