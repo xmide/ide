@@ -22,6 +22,7 @@
 //! command palette on top of everything.
 
 mod activity_bar;
+mod close;
 mod command_palette;
 mod contributions;
 mod dock;
@@ -166,6 +167,7 @@ impl Workspace {
             window,
             |this, _pane, event: &PaneEvent, window, cx| match event {
                 PaneEvent::NewTabRequested => this.open_untitled_tab(window, cx),
+                PaneEvent::CloseRequested(view) => this.request_close(*view, window, cx),
                 PaneEvent::ActiveTabChanged => this.focus_active_tab(window, cx),
             },
         )
@@ -242,7 +244,7 @@ impl Workspace {
 
     /// Changes the pane, redraws it and moves the focus to the tab that ends up active. The
     /// tab actions all go through here.
-    fn update_pane(
+    pub(crate) fn update_pane(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -340,7 +342,7 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active_tab(window, cx)))
             .on_action(cx.listener(|this, _: &CloseActiveTab, window, cx| {
-                this.update_pane(window, cx, Pane::close_active_tab)
+                this.request_close_active_tab(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ActivateNextTab, window, cx| {
                 this.update_pane(window, cx, Pane::activate_next_tab)

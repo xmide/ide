@@ -242,8 +242,8 @@ fn the_focus_follows_the_active_tab(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(focused_tab(&workspace, cx), Some(0));
     pane.update(cx, |pane, cx| {
-        pane.close_tab(0);
-        cx.emit(PaneEvent::ActiveTabChanged);
+        let view = pane.active_view().unwrap().entity_id();
+        cx.emit(PaneEvent::CloseRequested(view));
     });
     cx.run_until_parked();
     assert_eq!(focused_tab(&workspace, cx), Some(0));
@@ -662,6 +662,9 @@ fn clicking_a_file_in_the_explorer_opens_it_in_a_tab(cx: &mut TestAppContext) {
     // Once its tab is closed, a file opens afresh, from disk.
     click_row(0, cx);
     cx.simulate_keystrokes("cmd-w");
+    // It has the `!` typed above.
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
     assert_eq!(tabs(cx).0, 2);
     click_row(0, cx);
     assert_eq!(tabs(cx), (3, Some("notes.txt".into())));
@@ -761,4 +764,95 @@ fn saving_an_untitled_tab_asks_where(cx: &mut TestAppContext) {
         workspace.read_with(cx, |workspace, cx| workspace.pane.read(cx).tab_count()),
         1
     );
+}
+
+#[gpui::test]
+fn closing_a_modified_tab_asks_first(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("close", &["notes.txt"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");
+    let (workspace, cx) = open_workspace(cx);
+    let tab_count = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.pane.read(cx).tab_count())
+    };
+    let answer = |button: &str, cx: &mut gpui::VisualTestContext| {
+        let (message, _) = cx.pending_prompt().expect("closing should have asked");
+        assert!(message.contains("save the changes"), "{message}");
+        cx.simulate_prompt_answer(button);
+        cx.run_until_parked();
+    };
+
+    // Nothing to lose: no question.
+    cx.simulate_keystrokes("cmd-n cmd-w");
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(tab_count(cx), 1);
+
+    // Cancel keeps the tab and its changes.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+    cx.simulate_input("draft");
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(tab_count(cx), 2);
+    answer("Cancel", cx);
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), true));
+
+    // Save writes the file, then closes.
+    cx.simulate_keystrokes("cmd-w");
+    answer("Save", cx);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft");
+    assert_eq!(active_tab(&workspace, cx), ("Untitled-1".into(), false));
+
+    // Don't Save closes without writing. The close button of a tab in the background asks
+    // too, and shows which tab it is asking about.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+    cx.simulate_input("more ");
+    cx.simulate_keystrokes("ctrl-tab");
+    workspace.update(cx, |workspace, cx| {
+        workspace.pane.update(cx, |pane, cx| {
+            let notes = pane
+                .index_of(pane.active_view().unwrap().entity_id())
+                .unwrap()
+                + 1;
+            pane.activate_tab(notes);
+            let view = pane.active_view().unwrap().entity_id();
+            pane.activate_tab(0);
+            cx.emit(PaneEvent::CloseRequested(view));
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), true));
+    answer("Don't Save", cx);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft");
+    assert_eq!(tab_count(cx), 1);
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+
+    // Save on a tab without a file asks where; giving up there keeps the tab open.
+    cx.simulate_input("unsaved");
+    cx.simulate_keystrokes("cmd-w");
+    answer("Save", cx);
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(active_tab(&workspace, cx), ("Untitled-1".into(), true));
+    cx.simulate_keystrokes("cmd-w");
+    answer("Save", cx);
+    let new_path = path.with_file_name("new.txt");
+    cx.simulate_new_path_selection(|_| Some(new_path.clone()));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&new_path).unwrap(), "unsaved");
+    assert_eq!(tab_count(cx), 0);
+
+    // A save that fails keeps the tab open as well.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+    cx.simulate_input("lost?");
+    std::fs::remove_dir_all(&folder.0).unwrap();
+    cx.simulate_keystrokes("cmd-w");
+    answer("Save", cx);
+    assert_eq!(cx.pending_prompt().unwrap().0, "Could not save notes.txt");
+    cx.simulate_prompt_answer("Ok");
+    cx.run_until_parked();
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), true));
 }

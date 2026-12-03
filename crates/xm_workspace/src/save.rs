@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, Entity, PromptLevel, Window};
+use gpui::{Context, Entity, PromptLevel, Task, Window};
 use xm_editor::Editor;
 use xm_project::{LineEnding, write_text_file};
 
@@ -14,35 +14,47 @@ impl Workspace {
     /// asks where to save, with the system's dialog. Does nothing if the active tab is not
     /// an editor.
     pub fn save_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.pane.read(cx);
-        let Some(editor) = pane
-            .active_view()
-            .and_then(|view| view.clone().downcast::<Editor>().ok())
-        else {
-            return;
-        };
+        let active = self.pane.read(cx).active_view().cloned();
+        if let Some(editor) = active.and_then(|view| view.downcast::<Editor>().ok()) {
+            self.save_editor(&editor, window, cx).detach();
+        }
+    }
+
+    /// Saves an editor that is in a tab, asking where if it has no file yet. The answer,
+    /// which may take as long as the user takes with the dialog, is whether the text is now
+    /// on disk: `false` if the user cancelled or the file could not be written.
+    pub(crate) fn save_editor(
+        &mut self,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let editor = editor.clone();
         let file = self
             .open_files
             .iter()
             .find(|file| file.view == editor.entity_id());
         if let Some(file) = file {
             let (path, line_ending) = (file.path.clone(), file.line_ending.unwrap_or_default());
-            self.write_editor(&editor, &path, line_ending, window, cx);
-            return;
+            return Task::ready(self.write_editor(&editor, &path, line_ending, window, cx));
         }
 
-        let title = pane.active_title().map(|title| title.to_string());
+        let pane = self.pane.read(cx);
+        let title = pane
+            .index_of(editor.entity_id())
+            .and_then(|index| pane.title(index))
+            .map(|title| title.to_string());
         // The dialog is the system's and answers later; the rest runs when it does.
         let answer = cx.prompt_for_new_path(&self.default_save_folder(), title.as_deref());
         cx.spawn_in(window, async move |workspace, cx| {
             let Ok(Ok(Some(path))) = answer.await else {
-                return;
+                return false;
             };
             workspace
                 .update_in(cx, |workspace, window, cx| {
                     let line_ending = LineEnding::default();
                     if !workspace.write_editor(&editor, &path, line_ending, window, cx) {
-                        return;
+                        return false;
                     }
                     // The tab now belongs to that file.
                     let view = editor.entity_id();
@@ -56,10 +68,10 @@ impl Workspace {
                         view,
                         line_ending: Some(line_ending),
                     });
+                    true
                 })
-                .ok();
+                .unwrap_or(false)
         })
-        .detach();
     }
 
     /// Writes an editor's text to `path` and, if that worked, takes it as the saved text,

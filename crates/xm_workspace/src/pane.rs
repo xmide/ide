@@ -9,7 +9,8 @@
 //! workspace handles the tab actions and calls the methods below; mouse clicks are handled
 //! here and reported with a [`PaneEvent`]. The pane cannot create content, so its `+` button
 //! only asks for a new tab. For the same reason it cannot tell whether a view has unsaved
-//! changes: the owner says so with [`Pane::set_modified`].
+//! changes: the owner says so with [`Pane::set_modified`], and a tab's close button only asks
+//! the owner to close it, who may first have to ask the user about those changes.
 
 use gpui::{
     AnyView, App, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
@@ -32,7 +33,10 @@ struct Tab {
 pub enum PaneEvent {
     /// The user clicked `+`. The owner of the pane decides what the new tab contains.
     NewTabRequested,
-    /// A click activated or closed a tab, so another view may be showing now. The owner
+    /// The user clicked the close button of the tab showing this view
+    /// (`entity.entity_id()`). The owner closes it, with [`Pane::close_tab`], or not.
+    CloseRequested(EntityId),
+    /// A click activated a tab, so another view is showing now. The owner
     /// decides where the keyboard focus goes.
     ActiveTabChanged,
 }
@@ -83,6 +87,19 @@ impl Pane {
             modified: false,
         });
         self.active = Some(self.tabs.len() - 1);
+    }
+
+    /// Where the tab showing this view (`entity.entity_id()`) is. Indexes shift when tabs
+    /// close, so an index is only good until then.
+    pub fn index_of(&self, view: EntityId) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.view.entity_id() == view)
+    }
+
+    /// The title of the tab at `index`.
+    pub fn title(&self, index: usize) -> Option<&SharedString> {
+        self.tabs.get(index).map(|tab| &tab.title)
     }
 
     /// Says whether the view of a tab has unsaved changes. The tab is found by its view
@@ -186,6 +203,7 @@ impl Pane {
         let is_active = self.active == Some(index);
         // A modified tab shows a dot where the cross is, as in VS Code. It still closes.
         let is_modified = self.tabs[index].modified;
+        let view = self.tabs[index].view.entity_id();
         let close_button = div()
             .px_1()
             .rounded_sm()
@@ -193,12 +211,10 @@ impl Pane {
             .hover(|style| style.bg(colors.border).text_color(colors.text))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                    this.close_tab(index);
+                cx.listener(move |_, _: &MouseDownEvent, _window, cx| {
                     // Do not let the tab underneath treat this as a click to activate it.
                     cx.stop_propagation();
-                    cx.emit(PaneEvent::ActiveTabChanged);
-                    cx.notify();
+                    cx.emit(PaneEvent::CloseRequested(view));
                 }),
             )
             .child(if is_modified { "●" } else { "×" });
