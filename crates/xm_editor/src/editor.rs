@@ -94,10 +94,10 @@ pub struct Editor {
     /// The left button went down on the text and has not been released: moving the mouse
     /// selects.
     dragging: bool,
-    /// Length, in characters, of the longest line drawn so far. Finding the longest line of
-    /// a large file would mean reading all of it, so horizontal scrolling goes as far as the
-    /// widest line seen, like VS Code.
-    longest_line_seen: usize,
+    /// Width of the widest line drawn so far. Finding the widest line of a large file would
+    /// mean measuring all of it, so horizontal scrolling goes as far as the widest line
+    /// seen, like VS Code.
+    widest_line_seen: Pixels,
 }
 
 impl Editor {
@@ -145,7 +145,7 @@ impl Editor {
             text_area: size(px(0.0), px(0.0)),
             text_origin: point(px(0.0), px(0.0)),
             dragging: false,
-            longest_line_seen: 0,
+            widest_line_seen: px(0.0),
         }
     }
 
@@ -631,9 +631,18 @@ impl Render for Editor {
                 })
                 .collect();
 
-        let longest_visible = lines.iter().map(|line| line.chars().count()).max();
-        self.longest_line_seen = self.longest_line_seen.max(longest_visible.unwrap_or(0));
-        let content_width = char_width * (self.longest_line_seen + RIGHT_MARGIN_COLUMNS) as f32;
+        // How wide each visible line is drawn. Counting cells is enough for a line of only
+        // ASCII; any other is measured, because its characters can be of any width.
+        let widths = lines.iter().zip(visible.rows.clone()).map(|(drawn, line)| {
+            if drawn.is_ascii() {
+                return char_width * drawn.len() as f32;
+            }
+            let text = self.buffer.line_text(line).unwrap_or_default();
+            LineMeasure::new(&text, char_width, window).width()
+        });
+        let widest_visible = widths.fold(px(0.0), |widest, width| widest.max(width));
+        self.widest_line_seen = self.widest_line_seen.max(widest_visible);
+        let content_width = self.widest_line_seen + char_width * RIGHT_MARGIN_COLUMNS as f32;
         if reveal_cursor {
             // One character of room, so the cursor is not glued to the edge.
             self.scroll.x = revealing(
@@ -1559,6 +1568,20 @@ pub(crate) mod tests {
         assert!(max_x > 300.0);
         scroll_by(500.0, 0.0, cx);
         assert_eq!(scroll_of(&editor, cx), (max_x, 0.0));
+    }
+
+    #[gpui::test]
+    fn a_long_line_of_wide_characters_can_be_scrolled_to_its_end(cx: &mut TestAppContext) {
+        // The text system of the tests draws an emoji two cells wide: this line is 600
+        // cells of 300 characters, and scrolling goes as far as what is drawn.
+        let (editor, cx) = open_editor(&"🙂".repeat(300), cx);
+        scroll_by(1.0e9, 0.0, cx);
+        let (max_x, _) = scroll_of(&editor, cx);
+        let expected = editor.read_with(cx, |editor, _| {
+            let cells = 600 + RIGHT_MARGIN_COLUMNS;
+            f32::from(editor.char_width * cells as f32 - editor.text_area.width)
+        });
+        assert!((max_x - expected).abs() < 0.5, "{max_x} is not {expected}");
     }
 
     #[gpui::test]

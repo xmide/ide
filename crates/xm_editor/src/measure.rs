@@ -45,6 +45,11 @@ impl<'a> LineMeasure<'a> {
         }
     }
 
+    /// How wide the whole line is drawn.
+    pub(crate) fn width(&self) -> Pixels {
+        self.x(self.line.len())
+    }
+
     /// How far from the start of the line the position at byte `column` is drawn. A column
     /// past the end counts as the end.
     pub(crate) fn x(&self, column: usize) -> Pixels {
