@@ -62,7 +62,7 @@ use gpui::{
     prelude::*, px,
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
-use xm_editor::{Editor, EditorEvent};
+use xm_editor::{Document, Editor, EditorEvent};
 use xm_project::Worktree;
 use xm_text::Buffer;
 
@@ -254,7 +254,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Editor> {
-        let editor = cx.new(|cx| Editor::new(buffer, window, cx));
+        let document = cx.new(|_| Document::new(buffer));
+        self.open_document_tab(title, document, window, cx)
+    }
+
+    /// Opens a tab in the active pane with a new editor on `document`, which other tabs may
+    /// be showing too, and gives it the keyboard focus.
+    pub(crate) fn open_document_tab(
+        &mut self,
+        title: String,
+        document: Entity<Document>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
+        let editor = cx.new(|cx| Editor::for_document(document, window, cx));
         // The pane draws the tab but cannot ask its view anything, so the editor's state
         // is passed on. The subscription ends by itself when the tab closes and the editor
         // is dropped.
@@ -275,8 +288,11 @@ impl Workspace {
             },
         )
         .detach();
+        // The document may have unsaved changes already, made in another tab.
+        let modified = editor.read(cx).is_modified(cx);
         self.pane.update(cx, |pane, cx| {
             pane.open_tab(title, editor.clone(), cx);
+            pane.set_modified(editor.entity_id(), modified);
             cx.notify();
         });
         self.focus_active_tab(window, cx);
@@ -393,10 +409,10 @@ impl Render for Workspace {
                 this.pane.update(cx, |pane, cx| pane.cycle_tabs(false, cx))
             }))
             .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
-                this.split_pane(Direction::Right, window, cx);
+                this.split_active_tab(Direction::Right, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
-                this.split_pane(Direction::Down, window, cx);
+                this.split_active_tab(Direction::Down, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusNextPane, window, cx| {
                 this.focus_adjacent_pane(true, window, cx)

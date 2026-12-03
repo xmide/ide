@@ -7,7 +7,7 @@ use gpui::{
     App, Context, Entity, EntityId, FocusHandle, Focusable, Global, SharedString, Window, div,
     prelude::*,
 };
-use xm_editor::Editor;
+use xm_editor::{Document, Editor};
 use xm_project::{LineEnding, read_text_file};
 use xm_syntax::{Language, LanguageRegistry, SyntaxTree};
 use xm_text::Buffer;
@@ -25,17 +25,18 @@ pub(crate) fn language_of(path: &Path, cx: &App) -> Option<Arc<Language>> {
     cx.try_global::<Languages>()?.0.for_path(path)
 }
 
-/// A file that has a tab.
+/// A file that has a tab, or several: one in each pane it was split into. They are editors
+/// of the same document, so what is typed in one shows in the others.
 pub(crate) struct OpenFile {
     pub(crate) path: PathBuf,
-    /// The view in the tab, to find the tab again.
-    pub(crate) view: EntityId,
+    /// The views in its tabs, to find the tabs again.
+    pub(crate) views: Vec<EntityId>,
     /// How the file's lines ended when it was read, for writing it back the same way.
     /// `None` for a file that could not be shown.
     pub(crate) line_ending: Option<LineEnding>,
     /// What the file is written in, if xmide knows the language: its editor is highlighted.
     pub(crate) language: Option<Arc<Language>>,
-    /// The editor's text as that language understands it, made the first time the editor is
+    /// The file's text as that language understands it, made the first time the file is
     /// highlighted and brought up to date after each edit.
     pub(crate) syntax: Option<SyntaxTree>,
 }
@@ -82,7 +83,8 @@ pub(crate) fn tab_title(path: &Path) -> String {
 
 impl Workspace {
     /// Shows a file in a tab named after it. If the file already has a tab, that tab is
-    /// activated instead of opening a second one.
+    /// activated instead of opening a second one: the one in the active pane if it has one
+    /// there, or else the user is taken to the pane that has it.
     ///
     /// A file that cannot be shown (too large, not UTF-8 text, unreadable) still gets a tab,
     /// with the reason in place of an editor.
@@ -96,10 +98,14 @@ impl Workspace {
         // Tabs are closed inside the pane without telling us, so files whose tab is gone
         // are forgotten here, when it matters.
         let panes = self.panes.clone();
-        self.open_files
-            .retain(|file| panes.iter().any(|pane| pane.read(cx).has_view(file.view)));
+        let has_tab = |view: &EntityId| panes.iter().any(|pane| pane.read(cx).has_view(*view));
+        self.open_files.retain_mut(|file| {
+            file.views.retain(has_tab);
+            !file.views.is_empty()
+        });
         if let Some(file) = self.open_files.iter().find(|file| file.path == path) {
-            let view = file.view;
+            let here = |view: &&EntityId| self.pane.read(cx).has_view(**view);
+            let view = *file.views.iter().find(here).unwrap_or(&file.views[0]);
             // Its tab may be in another pane: go there.
             if let Some(pane) = self.pane_of(view, cx) {
                 self.activate_pane(&pane, cx);
@@ -131,7 +137,7 @@ impl Workspace {
         };
         self.open_files.push(OpenFile {
             path: path.to_path_buf(),
-            view,
+            views: vec![view],
             line_ending,
             language: language_of(path, cx),
             syntax: None,
@@ -139,15 +145,17 @@ impl Workspace {
         self.highlight_view(view, cx);
     }
 
-    /// Colours the editor in the tab showing `view` according to its file's language. Called
-    /// when a file is opened and after every edit: the first time the whole text is parsed,
-    /// after that only what the edit changed. Does nothing for a tab without a file or a
-    /// file without a known language.
+    /// Colours the editors of the file that the tab showing `view` belongs to, according to
+    /// the file's language. Called when a file is opened and after every edit: the first
+    /// time the whole text is parsed, after that only what the edit changed (nothing, when
+    /// another editor of the file already reported that edit). Does nothing for a tab
+    /// without a file or a file without a known language.
     pub(crate) fn highlight_view(&mut self, view: EntityId, cx: &mut Context<Self>) {
         let Some(editor) = self.editor_of(view, cx) else {
             return;
         };
-        let Some(file) = self.open_files.iter_mut().find(|file| file.view == view) else {
+        let of_view = |file: &&mut OpenFile| file.views.contains(&view);
+        let Some(file) = self.open_files.iter_mut().find(of_view) else {
             return;
         };
         let Some(language) = file.language.clone() else {
@@ -162,11 +170,35 @@ impl Workspace {
             return;
         };
         let spans = syntax.spans().to_vec();
-        editor.update(cx, |editor, cx| editor.set_highlights(spans, cx));
+        for view in file.views.clone() {
+            if let Some(editor) = self.editor_of(view, cx) {
+                editor.update(cx, |editor, cx| editor.set_highlights(spans.clone(), cx));
+            }
+        }
+    }
+
+    /// The editors showing `document` in a tab, in whichever pane.
+    pub(crate) fn editors_of_document(
+        &self,
+        document: &Entity<Document>,
+        cx: &App,
+    ) -> Vec<Entity<Editor>> {
+        let mut editors = Vec::new();
+        for pane in &self.panes {
+            let pane = pane.read(cx);
+            let views = (0..pane.tab_count()).filter_map(|index| pane.view(index));
+            let of_document = |editor: &Entity<Editor>| editor.read(cx).document() == document;
+            editors.extend(
+                views
+                    .filter_map(|view| view.clone().downcast::<Editor>().ok())
+                    .filter(of_document),
+            );
+        }
+        editors
     }
 
     /// The editor in the tab showing `view`, in whichever pane, if that tab shows one.
-    fn editor_of(&self, view: EntityId, cx: &App) -> Option<Entity<Editor>> {
+    pub(crate) fn editor_of(&self, view: EntityId, cx: &App) -> Option<Entity<Editor>> {
         let pane = self.pane_of(view, cx)?;
         let pane = pane.read(cx);
         let view = pane.view(pane.index_of(view)?)?.clone();

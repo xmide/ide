@@ -8,7 +8,8 @@ use crate::Workspace;
 impl Workspace {
     /// Closes the tab showing `view` (`entity.entity_id()`). If its editor has unsaved
     /// changes the user is asked what to do with them: save them and close, close without
-    /// saving, or not close after all.
+    /// saving, or not close after all. Nothing is asked while another tab shows the same
+    /// text: the changes stay there.
     pub fn request_close(&mut self, view: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         self.close_tab_asking(view, window, cx).detach();
     }
@@ -30,7 +31,12 @@ impl Workspace {
         let Some(index) = pane.index_of(view) else {
             return Task::ready(true);
         };
-        if !pane.is_tab_modified(index) {
+        // With the same text in another tab, closing this one loses nothing.
+        let shown_elsewhere = self.editor_of(view, cx).is_some_and(|editor| {
+            let document = editor.read(cx).document().clone();
+            self.editors_of_document(&document, cx).len() > 1
+        });
+        if !pane.is_tab_modified(index) || shown_elsewhere {
             self.close_view(view, window, cx);
             return Task::ready(true);
         }

@@ -1169,22 +1169,28 @@ fn panes_are_split_visited_and_removed_from_the_keyboard(cx: &mut TestAppContext
     let (workspace, cx) = open_workspace(cx);
     assert_eq!(panes_state(&workspace, cx), "[Untitled-1]");
 
-    // Splitting opens an empty pane and goes to it.
+    // Splitting opens what the active tab shows in a new pane and goes to it.
     cx.simulate_keystrokes("cmd-\\");
-    assert_eq!(panes_state(&workspace, cx), "Untitled-1 | []");
-    assert_eq!(focused_tab(&workspace, cx), None);
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1 | [Untitled-1]");
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
     cx.simulate_keystrokes("cmd-n cmd-k cmd-\\");
-    assert_eq!(panes_state(&workspace, cx), "Untitled-1 | Untitled-2 | []");
+    let three = "Untitled-1 | Untitled-1,Untitled-2 | [Untitled-2]";
+    assert_eq!(panes_state(&workspace, cx), three);
 
     // Next and previous go round the panes.
     cx.simulate_keystrokes("cmd-k cmd-right");
-    assert_eq!(panes_state(&workspace, cx), "[Untitled-1] | Untitled-2 | ");
+    let first = "[Untitled-1] | Untitled-1,Untitled-2 | Untitled-2";
+    assert_eq!(panes_state(&workspace, cx), first);
     assert_eq!(focused_tab(&workspace, cx), Some(0));
     cx.simulate_keystrokes("cmd-k cmd-left");
-    assert_eq!(panes_state(&workspace, cx), "Untitled-1 | Untitled-2 | []");
+    assert_eq!(panes_state(&workspace, cx), three);
 
-    // Close Tab in an empty pane closes the pane; the one before it takes over.
+    // Closing the last tab of a pane closes the pane; the one before it takes over.
     cx.simulate_keystrokes("cmd-w");
+    let two = "Untitled-1 | [Untitled-1,Untitled-2]";
+    assert_eq!(panes_state(&workspace, cx), two);
+    assert_eq!(focused_tab(&workspace, cx), Some(1));
+    cx.simulate_keystrokes("ctrl-tab cmd-w");
     assert_eq!(panes_state(&workspace, cx), "Untitled-1 | [Untitled-2]");
     assert_eq!(focused_tab(&workspace, cx), Some(0));
 
@@ -1199,9 +1205,13 @@ fn panes_are_split_visited_and_removed_from_the_keyboard(cx: &mut TestAppContext
     cx.simulate_keystrokes("ctrl-cmd-right");
     assert_eq!(panes_state(&workspace, cx), "[Untitled-1,Untitled-2]");
 
+    // A modified tab closes without a question while its text is in another tab.
+    cx.simulate_keystrokes("cmd-\\ cmd-k cmd-left cmd-w");
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1] | Untitled-2");
     // Closing the last tab of a split pane removes the pane, once the user has answered
     // about its changes.
-    cx.simulate_keystrokes("cmd-\\ cmd-k cmd-left ctrl-cmd-right");
+    cx.simulate_keystrokes("cmd-k cmd-right");
     assert_eq!(panes_state(&workspace, cx), "Untitled-1 | [Untitled-2]");
     cx.simulate_keystrokes("cmd-w");
     assert_eq!(panes_state(&workspace, cx), "Untitled-1 | [Untitled-2]");
@@ -1216,6 +1226,109 @@ fn panes_are_split_visited_and_removed_from_the_keyboard(cx: &mut TestAppContext
     cx.simulate_keystrokes("cmd-w");
     assert_eq!(panes_state(&workspace, cx), "[]");
     assert_eq!(focused_tab(&workspace, cx), None);
+    // With no tab to show, a split opens an empty pane, which Close Tab closes.
+    cx.simulate_keystrokes("cmd-\\");
+    assert_eq!(panes_state(&workspace, cx), " | []");
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(panes_state(&workspace, cx), "[]");
     cx.simulate_keystrokes("cmd-n");
     assert_eq!(panes_state(&workspace, cx), "[Untitled-3]");
+}
+
+/// Whether each tab shows as modified, pane by pane in the order the panes were made.
+fn modified_marks(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Vec<bool> {
+    workspace.read_with(cx, |workspace, cx| {
+        let marks = |pane: &Entity<Pane>| {
+            let pane = pane.read(cx);
+            (0..pane.tab_count()).map(|index| pane.is_tab_modified(index))
+        };
+        workspace.panes().iter().flat_map(marks).collect()
+    })
+}
+
+#[gpui::test]
+fn a_split_shows_the_same_file_in_both_panes(cx: &mut TestAppContext) {
+    use xm_text::SyntaxKind::Comment;
+    let folder = TestFolder::new("split-file", &["main.rs"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("main.rs");
+    std::fs::write(&path, "fn main() {}\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    let open = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(&path, window, cx)
+        });
+    };
+    open(cx);
+    cx.simulate_keystrokes("cmd-\\");
+    assert_eq!(panes_state(&workspace, cx), "main.rs | [main.rs]");
+    // Opening the file again finds the tab of the pane the user is in.
+    open(cx);
+    assert_eq!(panes_state(&workspace, cx), "main.rs | [main.rs]");
+
+    // What is typed in one pane shows in the other, in the language's colours, and both
+    // tabs are marked.
+    cx.simulate_input("// ");
+    let first = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.panes()[0].read(cx).active_view().unwrap().clone();
+        view.downcast::<Editor>().unwrap()
+    });
+    first.read_with(cx, |editor, _| {
+        assert_eq!(editor.buffer().text(), "// fn main() {}\n");
+        assert_eq!(editor.highlights()[0].kind, Comment);
+    });
+    assert_eq!(modified_marks(&workspace, cx), [true, true]);
+
+    // Saving from either tab saves the file.
+    cx.simulate_keystrokes("cmd-s");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "// fn main() {}\n");
+    assert_eq!(modified_marks(&workspace, cx), [false, false]);
+
+    // The changes are asked about only when the last tab of the file closes.
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("cmd-w");
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(panes_state(&workspace, cx), "[main.rs]");
+    assert_eq!(active_tab(&workspace, cx), ("main.rs".into(), true));
+    cx.simulate_keystrokes("cmd-w");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert_eq!(panes_state(&workspace, cx), "[]");
+}
+
+#[gpui::test]
+fn an_untitled_tab_split_in_two_is_saved_as_one_file(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("split-untitled", &["other.txt"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("lib.rs");
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_input("fn f() {}");
+    cx.simulate_keystrokes("cmd-k cmd-\\");
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1 | [Untitled-1]");
+    assert_eq!(modified_marks(&workspace, cx), [true, true]);
+
+    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "fn f() {}");
+    assert_eq!(panes_state(&workspace, cx), "lib.rs | [lib.rs]");
+    assert_eq!(modified_marks(&workspace, cx), [false, false]);
+    // Both tabs are tabs of that file now, in its colours.
+    let highlighted = workspace.read_with(cx, |workspace, cx| {
+        let highlighted = |pane: &Entity<Pane>| {
+            let view = pane.read(cx).active_view().unwrap().clone();
+            !view
+                .downcast::<Editor>()
+                .unwrap()
+                .read(cx)
+                .highlights()
+                .is_empty()
+        };
+        workspace
+            .panes()
+            .iter()
+            .map(highlighted)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(highlighted, [true, true]);
 }

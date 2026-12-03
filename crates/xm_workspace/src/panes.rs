@@ -4,13 +4,16 @@
 //! are in `Workspace::panes`. One of them is the active pane, `Workspace::pane`: the one
 //! the user last clicked in. Everything that acts on "the tabs" acts on that one.
 //!
-//! Panes are added by splitting the active one. A pane goes away when its last tab is
+//! Panes are added by splitting the active one: the new pane shows the same text as the
+//! active tab, in an editor of its own. A pane goes away when its last tab is
 //! closed or moved out, unless it is the only pane: that one stays, empty.
 
 use gpui::{
     App, Context, Div, Entity, EntityId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
     Window, canvas, div, prelude::*, px, relative,
 };
+
+use xm_editor::Editor;
 
 use crate::{Axis, Direction, Pane, PaneEvent, RESIZE_HANDLE_SIZE, Workspace};
 
@@ -100,6 +103,38 @@ impl Workspace {
         self.panes.push(pane.clone());
         self.activate_pane(&pane, cx);
         self.focus_active_tab(window, cx);
+        pane
+    }
+
+    /// The Split Right and Split Down actions: opens a pane on the given side of the active
+    /// one, showing what the active tab shows, and goes to it. Both tabs are editors of the
+    /// same document, each with its own cursor and scroll position; the new one starts at
+    /// the top. If the active tab is not an editor, or there is none, the new pane is empty.
+    pub fn split_active_tab(
+        &mut self,
+        side: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Pane> {
+        let source = self.pane.read(cx);
+        let title = source.active_title().cloned();
+        let editor = source
+            .active_view()
+            .and_then(|view| view.clone().downcast::<Editor>().ok());
+        let pane = self.split_pane(side, window, cx);
+        let (Some(title), Some(editor)) = (title, editor) else {
+            return pane;
+        };
+        let document = editor.read(cx).document().clone();
+        let copy = self.open_document_tab(title.to_string(), document, window, cx);
+        // The new tab is one more tab of the same file, in the same colours.
+        let of_editor =
+            |file: &&mut crate::file_tab::OpenFile| file.views.contains(&editor.entity_id());
+        if let Some(file) = self.open_files.iter_mut().find(of_editor) {
+            file.views.push(copy.entity_id());
+        }
+        let spans = editor.read(cx).highlights().to_vec();
+        copy.update(cx, |copy, cx| copy.set_highlights(spans, cx));
         pane
     }
 

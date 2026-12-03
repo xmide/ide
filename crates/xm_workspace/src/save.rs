@@ -30,11 +30,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Task<bool> {
         let editor = editor.clone();
-        let file = self
-            .open_files
-            .iter()
-            .find(|file| file.view == editor.entity_id());
-        if let Some(file) = file {
+        let of_editor = |file: &&OpenFile| file.views.contains(&editor.entity_id());
+        if let Some(file) = self.open_files.iter().find(of_editor) {
             let (path, line_ending) = (file.path.clone(), file.line_ending.unwrap_or_default());
             return Task::ready(self.write_editor(&editor, &path, line_ending, window, cx));
         }
@@ -56,20 +53,26 @@ impl Workspace {
                     if !workspace.write_editor(&editor, &path, line_ending, window, cx) {
                         return false;
                     }
-                    // The tab now belongs to that file.
+                    // The tab now belongs to that file, and so do the other tabs showing
+                    // the same text.
                     let view = editor.entity_id();
+                    let document = editor.read(cx).document().clone();
+                    let editors = workspace.editors_of_document(&document, cx);
+                    let views: Vec<_> = editors.iter().map(|editor| editor.entity_id()).collect();
                     workspace.open_files.retain(|file| file.path != path);
-                    if let Some(pane) = workspace.pane_of(view, cx) {
-                        pane.update(cx, |pane, cx| {
-                            pane.set_title(view, tab_title(&path));
-                            cx.notify();
-                        });
+                    for &view in &views {
+                        if let Some(pane) = workspace.pane_of(view, cx) {
+                            pane.update(cx, |pane, cx| {
+                                pane.set_title(view, tab_title(&path));
+                                cx.notify();
+                            });
+                        }
                     }
                     workspace.open_files.push(OpenFile {
                         language: language_of(&path, cx),
                         syntax: None,
                         path,
-                        view,
+                        views,
                         line_ending: Some(line_ending),
                     });
                     // The name it was given may be that of a language.
@@ -81,7 +84,7 @@ impl Workspace {
     }
 
     /// Writes an editor's text to `path` and, if that worked, takes it as the saved text,
-    /// which clears the tab's marker. If it did not, tells the user why and leaves the
+    /// which clears the marker of every tab showing that text. If it did not, tells the user why and leaves the
     /// editor modified. Returns whether the file was written.
     fn write_editor(
         &mut self,
