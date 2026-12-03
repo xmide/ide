@@ -1754,3 +1754,39 @@ fn go_to_file_finds_a_file_of_the_project_and_opens_it(cx: &mut TestAppContext) 
         assert!(workspace.file_finder.is_some() && workspace.command_palette.is_none());
     });
 }
+
+#[gpui::test]
+fn go_to_file_lists_recently_opened_files_first(cx: &mut TestAppContext) {
+    let files = ["readme.md", "src/lib.rs", "src/main.rs", "src/ui.rs"];
+    let folder = TestFolder::new("go-to-file-recent", &files);
+    let elsewhere = TestFolder::new("go-to-file-recent-elsewhere", &["notes.md"]);
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        let project = workspace.project().unwrap();
+        let root = project.entry(project.root()).path().to_path_buf();
+        workspace.open_file(root.join("src/main.rs"), window, cx);
+        workspace.open_file(root.join("readme.md"), window, cx);
+        // A file outside the project is not one Go to File can list.
+        workspace.open_file(elsewhere.0.join("notes.md"), window, cx);
+    });
+
+    // Nothing typed: the recent files, most recent first, then the others as listed.
+    cx.simulate_keystrokes("cmd-shift-o");
+    let all = ["readme.md", "src/main.rs", "src/lib.rs", "src/ui.rs"];
+    expect_finder_rows(&all, &workspace, cx);
+
+    // `.rs` matches the three equally: the recent one first, though it is the longest,
+    // then the shorter path.
+    cx.simulate_input("rs");
+    expect_finder_rows(&["src/main.rs", "src/ui.rs", "src/lib.rs"], &workspace, cx);
+    // Recency does not beat a better match.
+    cx.simulate_keystrokes("escape cmd-shift-o");
+    cx.simulate_input("ui");
+    expect_finder_rows(&["src/ui.rs"], &workspace, cx);
+
+    // Opening a file puts it at the top.
+    cx.simulate_keystrokes("enter cmd-shift-o");
+    let all = ["src/ui.rs", "readme.md", "src/main.rs", "src/lib.rs"];
+    expect_finder_rows(&all, &workspace, cx);
+}

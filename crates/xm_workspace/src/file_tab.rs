@@ -98,6 +98,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let path = path.as_ref();
+        self.remember_recent_file(path);
         // Tabs are closed inside the pane without telling us, so files whose tab is gone
         // are forgotten here, when it matters.
         let panes = self.panes.clone();

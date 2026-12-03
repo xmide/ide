@@ -7,7 +7,11 @@
 //! A project can have a great many files, so the list is never filtered while handling a
 //! key: every change to the query starts the filtering in the background and the rows are
 //! replaced when it is done. A query typed meanwhile drops the one before it.
+//!
+//! Files opened recently come first among those that match equally well, so with nothing
+//! typed the list starts with them, most recent first.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
@@ -45,6 +49,8 @@ pub struct FileFinder {
     files: Option<Arc<Vec<String>>>,
     /// The version of the index `files` came from; zero while it is still listing.
     version: u64,
+    /// Files opened recently, most recent first, named like those in `files`.
+    recent: Arc<Vec<String>>,
     /// Where the user types what to look for.
     query_editor: Entity<Editor>,
     /// The best matches of the query, best first.
@@ -60,9 +66,11 @@ pub struct FileFinder {
 impl EventEmitter<FinderEvent> for FileFinder {}
 
 impl FileFinder {
-    /// `files` and `version` are those of the project's index, if a folder is open.
+    /// `files` and `version` are those of the project's index, if a folder is open;
+    /// `recent` the files opened recently, most recent first.
     pub fn new(
         files: Option<(Arc<Vec<String>>, u64)>,
+        recent: Arc<Vec<String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -81,6 +89,7 @@ impl FileFinder {
         let mut finder = Self {
             files,
             version: version.unwrap_or(0),
+            recent,
             query_editor,
             matches: Vec::new(),
             selected: 0,
@@ -120,8 +129,21 @@ impl FileFinder {
             return;
         };
         let query = self.query_editor.read(cx).buffer().text();
+        let recent = self.recent.clone();
         let filter = cx.background_spawn(async move {
             let mut found = filter_paths(&query, files.iter().map(String::as_str));
+            // Among equal scores, the most recently opened first; the rest stay as they were.
+            // With nothing typed every score is equal.
+            let recency: HashMap<&str, usize> = recent
+                .iter()
+                .enumerate()
+                .map(|(rank, path)| (path.as_str(), rank))
+                .collect();
+            let recency = |index: usize| recency.get(files[index].as_str()).copied();
+            found.sort_by_key(|(index, found)| {
+                let rank = recency(*index).unwrap_or(usize::MAX);
+                (std::cmp::Reverse(found.score), rank)
+            });
             found.truncate(MAX_MATCHES);
             let found = found.into_iter().map(|(index, found)| FoundFile {
                 path: files[index].clone().into(),

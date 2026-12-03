@@ -59,6 +59,7 @@ pub use placeholder_panel::PlaceholderPanel;
 pub use title_bar::title_bar_options;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use gpui::{
     AnyView, App, Bounds, Context, Div, Entity, EntityId, FocusHandle, Hsla, MouseButton,
@@ -201,6 +202,9 @@ pub struct Workspace {
     editor_area: Bounds<Pixels>,
     /// The files that have a tab. See `file_tab.rs`.
     open_files: Vec<file_tab::OpenFile>,
+    /// The files opened in this window, most recent first, for Go to File. Bounded by
+    /// `MAX_RECENT_FILES`; see `palette_host.rs`.
+    recent_files: Vec<PathBuf>,
     /// Number given to the last untitled tab, so titles are never reused.
     untitled_count: usize,
     /// Id of the panel the side dock shows. `None` when no panel is registered.
@@ -257,6 +261,7 @@ impl Workspace {
             pane,
             panel_views: HashMap::new(),
             open_files: Vec::new(),
+            recent_files: Vec::new(),
             untitled_count: 0,
         };
         // Start with one tab so the window is not empty.

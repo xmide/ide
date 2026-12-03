@@ -1,12 +1,18 @@
 //! The workspace side of the popups that open over the window, the command palette and Go
 //! to File: opening and closing them, drawing them, and doing what the user picked.
 
+use std::path::Path;
+use std::sync::Arc;
+
 use gpui::{
     AnyView, Context, Div, Entity, MouseButton, MouseDownEvent, Window, div, prelude::*, px,
 };
 use xm_actions::ActionRegistry;
 
 use crate::{CommandPalette, FileFinder, FinderEvent, PaletteEvent, Workspace};
+
+/// How many recently opened files the workspace remembers for Go to File.
+const MAX_RECENT_FILES: usize = 50;
 
 impl Workspace {
     pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -56,7 +62,8 @@ impl Workspace {
         self.command_palette = None;
         let files = self.file_index.as_ref();
         let files = files.map(|index| (index.files(), index.version()));
-        let finder = cx.new(|cx| FileFinder::new(files, window, cx));
+        let recent = Arc::new(self.recent_project_files());
+        let finder = cx.new(|cx| FileFinder::new(files, recent, window, cx));
         let subscription = cx.subscribe_in(&finder, window, Self::on_finder_event);
         self.file_finder = Some((finder, subscription));
         cx.notify();
@@ -78,6 +85,27 @@ impl Workspace {
             let path = project.entry(project.root()).path().join(file.as_ref());
             self.open_file(path, window, cx);
         }
+    }
+
+    /// Puts `path` at the top of the recently opened files.
+    pub(crate) fn remember_recent_file(&mut self, path: &Path) {
+        self.recent_files.retain(|recent| recent != path);
+        self.recent_files.insert(0, path.to_path_buf());
+        self.recent_files.truncate(MAX_RECENT_FILES);
+    }
+
+    /// The recently opened files that are in the project, most recent first, named like
+    /// the index names them: from the root of the project, with `/` between directories.
+    fn recent_project_files(&self) -> Vec<String> {
+        let Some(project) = &self.project else {
+            return Vec::new();
+        };
+        let root = project.entry(project.root()).path();
+        let relative = |path: &std::path::PathBuf| {
+            let relative = path.strip_prefix(root).ok()?.to_str()?;
+            Some(relative.replace(std::path::MAIN_SEPARATOR, "/"))
+        };
+        self.recent_files.iter().filter_map(relative).collect()
     }
 
     /// Gives an open Go to File the index's list, when the index has a newer one.
