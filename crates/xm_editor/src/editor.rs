@@ -9,8 +9,9 @@ use gpui::{
 use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection};
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
-use crate::display::{column_at, display_column, display_lines, line_runs, selected_cells};
+use crate::display::{column_at, display_lines, line_runs, selected_columns, stop_at};
 use crate::document::{Document, DocumentEvent};
+use crate::measure::LineMeasure;
 use crate::scroll::{Scroll, ScrollLimits, revealing, visible_rows};
 use crate::settings::{CURSOR_BLINK_INTERVAL, FONT_FAMILY, FONT_SIZE, LINE_HEIGHT, TAB_SIZE};
 
@@ -279,18 +280,35 @@ impl Editor {
     /// place a cursor can be, which is what a click wants; without it the result is the
     /// start of the character under the point, to know which word was double-clicked.
     /// Points outside the text give the nearest line and end of line.
-    fn offset_at(&self, position: gpui::Point<Pixels>, nearest: bool) -> usize {
+    fn offset_at(&self, position: gpui::Point<Pixels>, nearest: bool, window: &Window) -> usize {
         let x = f32::from(position.x - self.text_origin.x) + self.scroll.x;
         let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
         let line = (y / f32::from(LINE_HEIGHT)).max(0.0) as usize;
         let line = line.min(self.buffer.line_count() - 1);
-        let cells = x / f32::from(self.char_width).max(1.0);
-        let cells = if nearest { cells } else { cells.floor() };
         let line_text = self.buffer.line_text(line).unwrap_or_default();
-        let column = column_at(&line_text, cells, TAB_SIZE);
-        let offset = self.buffer.point_to_offset(Point::new(line, column));
-        // The column is that of a code point, which may be inside a grapheme cluster.
-        self.buffer.clip_offset(offset.unwrap_or(0))
+        let line_start = self.buffer.point_to_offset(Point::new(line, 0));
+        let line_start = line_start.unwrap_or(0);
+        let column = if line_text.is_ascii() {
+            // Every character is one cell (a tab, a few): the place is a matter of counting.
+            let cells = x / f32::from(self.char_width).max(1.0);
+            let cells = if nearest { cells } else { cells.floor() };
+            column_at(&line_text, cells, TAB_SIZE)
+        } else {
+            // Characters of any width: look at where each place a cursor can be is drawn.
+            let measure = LineMeasure::new(&line_text, self.char_width, window);
+            let mut stops = Vec::new();
+            let mut column = 0;
+            loop {
+                stops.push((column, f32::from(measure.x(column))));
+                if column >= line_text.len() {
+                    break;
+                }
+                let next = self.buffer.next_offset(line_start + column) - line_start;
+                column = next.min(line_text.len());
+            }
+            stop_at(&stops, x, nearest)
+        };
+        self.buffer.clip_offset(line_start + column)
     }
 
     /// A press of the left button on the text: one click places the cursor (with shift, it
@@ -298,20 +316,20 @@ impl Editor {
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let selection = match event.click_count {
             1 => {
-                let offset = self.offset_at(event.position, true);
+                let offset = self.offset_at(event.position, true, window);
                 if event.modifiers.shift {
                     Selection::new(self.selection.anchor(), offset)
                 } else {
                     Selection::cursor(offset)
                 }
             }
-            2 => Selection::word_at(self.offset_at(event.position, false), &self.buffer),
-            _ => Selection::line_at(self.offset_at(event.position, false), &self.buffer),
+            2 => Selection::word_at(self.offset_at(event.position, false, window), &self.buffer),
+            _ => Selection::line_at(self.offset_at(event.position, false, window), &self.buffer),
         };
         // Only a single click starts a drag, so a shaky double click keeps its word.
         self.dragging = event.click_count == 1;
@@ -319,13 +337,13 @@ impl Editor {
     }
 
     /// The mouse moved, anywhere in the window, while a drag was going on.
-    fn on_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn on_drag(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
             // The button was released where we could not see it, outside the window.
             self.dragging = false;
             return;
         }
-        let head = self.offset_at(event.position, true);
+        let head = self.offset_at(event.position, true, window);
         if head != self.selection.head() {
             self.set_selection(Selection::new(self.selection.anchor(), head), cx);
         }
@@ -522,11 +540,11 @@ impl Render for Editor {
         };
         let viewport_height = viewport.height;
 
-        // Where the cursor is: its line, and the cell on that line (tabs expanded).
+        // Where the cursor is: its line, and how far across that line it is drawn.
         let head = self.buffer.clip_offset(self.selection.head());
         let cursor = self.buffer.offset_to_point(head).unwrap_or_default();
         let cursor_line_text = self.buffer.line_text(cursor.line).unwrap_or_default();
-        let cursor_column = display_column(&cursor_line_text, cursor.column, TAB_SIZE);
+        let cursor_x = LineMeasure::new(&cursor_line_text, char_width, window).x(cursor.column);
         let reveal_cursor = std::mem::take(&mut self.reveal_cursor);
         if reveal_cursor {
             self.scroll.y = revealing(
@@ -589,7 +607,7 @@ impl Render for Editor {
             // One character of room, so the cursor is not glued to the edge.
             self.scroll.x = revealing(
                 self.scroll.x,
-                f32::from(char_width) * cursor_column as f32,
+                f32::from(cursor_x),
                 f32::from(char_width),
                 f32::from(viewport.width),
             );
@@ -654,9 +672,9 @@ impl Render for Editor {
                 window.handle_input(&focus_handle, input_handler, cx);
                 let Some(editor) = drag_target else { return };
                 let released = editor.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble {
-                        editor.update(cx, |editor, cx| editor.on_drag(event, cx));
+                        editor.update(cx, |editor, cx| editor.on_drag(event, window, cx));
                     }
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
@@ -672,7 +690,7 @@ impl Render for Editor {
         .absolute()
         .size_full();
 
-        // The cursor is a thin bar over the text, placed by row and cell. It lives inside
+        // The cursor is a thin bar over the text, placed by row and distance across. It lives inside
         // the scrolled content, so it moves with the text.
         let cursor_bar = (self.focus_handle.is_focused(window)
             && !self.cursor_hidden
@@ -681,7 +699,7 @@ impl Render for Editor {
             div()
                 .absolute()
                 .top(LINE_HEIGHT * (cursor.line - visible.rows.start) as f32)
-                .left(char_width * cursor_column as f32)
+                .left(cursor_x)
                 .w(CURSOR_WIDTH)
                 .h(LINE_HEIGHT)
                 .bg(colors.editor_cursor)
@@ -695,13 +713,17 @@ impl Render for Editor {
             Some(visible.rows.clone().enumerate().filter_map(|(row, line)| {
                 let line_text = self.buffer.line_text(line).ok()?;
                 let line_start = self.buffer.point_to_offset(Point::new(line, 0)).ok()?;
-                let cells = selected_cells(&line_text, line_start, &selected, TAB_SIZE)?;
+                let (columns, line_ending) = selected_columns(&line_text, line_start, &selected)?;
+                let measure = LineMeasure::new(&line_text, char_width, window);
+                let (left, right) = (measure.x(columns.start), measure.x(columns.end));
+                // A selected line ending shows as one more cell.
+                let line_ending = if line_ending { char_width } else { px(0.0) };
                 Some(
                     div()
                         .absolute()
                         .top(LINE_HEIGHT * row as f32)
-                        .left(char_width * cells.start as f32)
-                        .w(char_width * cells.len() as f32)
+                        .left(left)
+                        .w(right - left + line_ending)
                         .h(LINE_HEIGHT)
                         .bg(colors.editor_selection),
                 )
@@ -714,14 +736,15 @@ impl Render for Editor {
             let start = self.buffer.offset_to_point(marked.start).ok()?;
             let row = visible.rows.clone().position(|line| line == start.line)?;
             let line = self.buffer.line_text(start.line).ok()?;
-            let from = display_column(&line, start.column, TAB_SIZE);
-            let to = display_column(&line, start.column + marked.len(), TAB_SIZE);
+            let measure = LineMeasure::new(&line, char_width, window);
+            let from = measure.x(start.column);
+            let to = measure.x(start.column + marked.len());
             Some(
                 div()
                     .absolute()
                     .top(LINE_HEIGHT * (row + 1) as f32 - px(2.0))
-                    .left(char_width * from as f32)
-                    .w(char_width * to.saturating_sub(from) as f32)
+                    .left(from)
+                    .w((to - from).max(px(0.0)))
                     .h(px(1.0))
                     .bg(colors.editor_foreground),
             )
@@ -882,6 +905,25 @@ pub(crate) mod tests {
     const MOUSE_TEXT: &str = "one two\n\tthree four\nfive";
     // Offsets: `one two` 0..7; the tab at 8, `three` 9..14, `four` 15..19; `five` 20..24.
     // Cells of the second line: the tab fills 0..4, `three` 4..9, `four` 10..14.
+
+    #[gpui::test]
+    fn a_click_on_a_character_of_several_code_points_goes_to_its_nearer_edge(
+        cx: &mut TestAppContext,
+    ) {
+        // A flag is two code points of four bytes. The text system of the tests draws such
+        // a code point two cells wide, so the flag is cells 0..4 and `x` is cell 4.
+        let (editor, cx) = open_editor("🇪🇸x", cx);
+        let mut after = |cells, clicks| {
+            click(at(0, cells, &editor, cx), clicks, Modifiers::default(), cx);
+            selected(&editor, cx)
+        };
+        assert_eq!(after(1.8, 1), (0, 0));
+        assert_eq!(after(2.2, 1), (8, 8));
+        assert_eq!(after(4.6, 1), (9, 9));
+        assert_eq!(after(60.0, 1), (9, 9));
+        // A double click anywhere on the flag selects the flag.
+        assert_eq!(after(3.0, 2), (0, 8));
+    }
 
     #[gpui::test]
     fn a_click_places_the_cursor_and_shift_click_extends(cx: &mut TestAppContext) {

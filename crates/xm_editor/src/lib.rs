@@ -18,6 +18,7 @@ mod display;
 mod document;
 mod editor;
 mod input;
+mod measure;
 mod platform;
 mod scroll;
 pub mod settings;

@@ -22,8 +22,8 @@ use gpui::{
 use xm_text::Selection;
 
 use crate::Editor;
-use crate::display::display_column;
-use crate::settings::{LINE_HEIGHT, TAB_SIZE};
+use crate::measure::LineMeasure;
+use crate::settings::LINE_HEIGHT;
 
 impl Editor {
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
@@ -145,15 +145,15 @@ impl EntityInputHandler for Editor {
         &mut self,
         range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let offset = self.buffer.utf16_to_offset(range_utf16.start);
         let position = self.buffer.offset_to_point(offset).ok()?;
         let line = self.buffer.line_text(position.line).ok()?;
-        let column = display_column(&line, position.column, TAB_SIZE);
+        let across = LineMeasure::new(&line, self.char_width, window).x(position.column);
         // `element_bounds` is the text area: the same origin the rows are drawn from.
-        let x = self.char_width * column as f32 - px(self.scroll.x);
+        let x = across - px(self.scroll.x);
         let y = LINE_HEIGHT * position.line as f32 - px(self.scroll.y);
         Some(Bounds::new(
             element_bounds.origin + point(x, y),

@@ -9,7 +9,8 @@ use xm_text::{Buffer, HighlightSpan, SyntaxKind};
 /// A tab does not have a fixed width: it moves to the next column that is a multiple of
 /// `tab_size`, so `"a\tb"` and `"abc\tb"` both put `b` at column 4 when `tab_size` is 4.
 /// Columns are counted in characters, which is right for a monospace font except for
-/// double-width characters (CJK, emoji); those are handled later.
+/// characters that are not one cell wide (CJK, emoji, combining accents): after one of
+/// those a tab still ends where this function says, only that is no longer a tab stop.
 pub(crate) fn expand_tabs(line: &str, tab_size: usize) -> String {
     let mut expanded = String::with_capacity(line.len());
     let mut column = 0;
@@ -53,32 +54,52 @@ pub(crate) fn column_at(line: &str, cells: f32, tab_size: usize) -> usize {
     line.len()
 }
 
-/// The cells of a line that a selection covers, or `None` if it covers none.
+/// Where byte `column` of `line` is in the text drawn for it, which has spaces in place of
+/// tabs (see [`expand_tabs`]). A column past the end, or inside a character, is cut back.
+pub(crate) fn drawn_offset(line: &str, column: usize, tab_size: usize) -> usize {
+    let column = line.floor_char_boundary(column.min(line.len()));
+    expand_tabs(&line[..column], tab_size).len()
+}
+
+/// The place a cursor can be that a horizontal position points at.
+///
+/// `stops` are all such places on a line, in order: the byte column of each and how far
+/// from the start of the line it is drawn. Between two of them is one character. With
+/// `nearest` the answer is the closer end of the character under `x`, which is what a click
+/// wants; without it, the start of that character, to know which one was pointed at. Before
+/// the line is its start, past it its end.
+pub(crate) fn stop_at(stops: &[(usize, f32)], x: f32, nearest: bool) -> usize {
+    // The last stop at or before `x`: the start of the character under it.
+    let Some(under) = stops.iter().rposition(|(_, stop)| *stop <= x) else {
+        return stops.first().map_or(0, |(column, _)| *column);
+    };
+    let (column, start) = stops[under];
+    match stops.get(under + 1) {
+        Some((next, end)) if nearest && x - start > end - x => *next,
+        _ => column,
+    }
+}
+
+/// The part of a line that a selection covers, as byte columns of the line, and whether it
+/// covers the line ending too; `None` if it covers nothing of the line.
 ///
 /// `line` is the line's text without its ending, `line_start` its offset in the buffer and
-/// `selected` the selection, also in buffer offsets. When the selection goes on past the end
-/// of the line, the line ending is selected too: it gets one more cell, so that a selected
-/// empty line shows.
-pub(crate) fn selected_cells(
+/// `selected` the selection, also in buffer offsets. The line ending is selected when the
+/// selection goes on past the end of the line: it is drawn as one more cell, so that a
+/// selected empty line shows.
+pub(crate) fn selected_columns(
     line: &str,
     line_start: usize,
     selected: &Range<usize>,
-    tab_size: usize,
-) -> Option<Range<usize>> {
+) -> Option<(Range<usize>, bool)> {
     let line_end = line_start + line.len();
     if selected.start > line_end || selected.end < line_start {
         return None;
     }
-    let cell = |offset: usize| {
-        display_column(
-            line,
-            offset.clamp(line_start, line_end) - line_start,
-            tab_size,
-        )
-    };
-    let line_ending = usize::from(selected.end > line_end);
-    let cells = cell(selected.start)..cell(selected.end) + line_ending;
-    (!cells.is_empty()).then_some(cells)
+    let column = |offset: usize| offset.clamp(line_start, line_end) - line_start;
+    let columns = column(selected.start)..column(selected.end);
+    let line_ending = selected.end > line_end;
+    (!columns.is_empty() || line_ending).then_some((columns, line_ending))
 }
 
 /// The given lines of the buffer, ready to draw. Lines past the end of the buffer are left
@@ -107,7 +128,7 @@ pub(crate) fn line_runs(
     spans: &[HighlightSpan],
     tab_size: usize,
 ) -> Vec<(Range<usize>, SyntaxKind)> {
-    let drawn_offset = |column: usize| expand_tabs(&line[..column], tab_size).len();
+    let drawn_offset = |column: usize| drawn_offset(line, column, tab_size);
     let mut runs = Vec::new();
     // Up to where the line already has a colour, in bytes of `line`.
     let mut covered = 0;
@@ -179,25 +200,59 @@ mod tests {
     }
 
     #[test]
-    fn selected_cells_of_each_line_of_a_selection() {
+    fn selected_columns_of_each_line_of_a_selection() {
         // "ab\n\n\tcd": line 0 is "ab" at 0, line 1 is empty at 3, line 2 is "\tcd" at 4.
-        let cells = |line, line_start, selected: Range<usize>| {
-            selected_cells(line, line_start, &selected, 4)
+        let columns = |line, line_start, selected: Range<usize>| {
+            selected_columns(line, line_start, &selected)
         };
         // Inside one line.
-        assert_eq!(cells("ab", 0, 0..1), Some(0..1));
-        assert_eq!(cells("ab", 0, 1..2), Some(1..2));
+        assert_eq!(columns("ab", 0, 0..1), Some((0..1, false)));
+        assert_eq!(columns("ab", 0, 1..2), Some((1..2, false)));
         // From the middle of line 0 to after the `c` of line 2: the line endings of lines 0
-        // and 1 count as a cell, and the tab is as wide as it is drawn.
-        assert_eq!(cells("ab", 0, 1..6), Some(1..3));
-        assert_eq!(cells("", 3, 1..6), Some(0..1));
-        assert_eq!(cells("\tcd", 4, 1..6), Some(0..5));
+        // and 1 are selected, that of line 2 is not.
+        assert_eq!(columns("ab", 0, 1..6), Some((1..2, true)));
+        assert_eq!(columns("", 3, 1..6), Some((0..0, true)));
+        assert_eq!(columns("\tcd", 4, 1..6), Some((0..2, false)));
+        // From the end of a line: only its line ending.
+        assert_eq!(columns("ab", 0, 2..4), Some((2..2, true)));
         // Lines the selection does not reach, or only touches at an edge.
-        assert_eq!(cells("ab", 0, 3..4), None);
-        assert_eq!(cells("\tcd", 4, 0..3), None);
-        assert_eq!(cells("\tcd", 4, 0..4), None);
+        assert_eq!(columns("ab", 0, 3..4), None);
+        assert_eq!(columns("\tcd", 4, 0..3), None);
+        assert_eq!(columns("\tcd", 4, 0..4), None);
         // Nothing selected.
-        assert_eq!(cells("ab", 0, 1..1), None);
+        assert_eq!(columns("ab", 0, 1..1), None);
+    }
+
+    #[test]
+    fn stop_at_finds_the_character_under_a_position() {
+        // A flag of 8 bytes drawn 20 wide, then `x` drawn 10 wide: `🇪🇸x`.
+        let stops = [(0, 0.0), (8, 20.0), (9, 30.0)];
+        let nearest = |x| stop_at(&stops, x, true);
+        assert_eq!(nearest(9.0), 0);
+        assert_eq!(nearest(11.0), 8);
+        assert_eq!(nearest(24.0), 8);
+        assert_eq!(nearest(26.0), 9);
+        // Outside the line.
+        assert_eq!(nearest(-5.0), 0);
+        assert_eq!(nearest(99.0), 9);
+        // The start of the character under the position, wherever in it.
+        let under = |x| stop_at(&stops, x, false);
+        assert_eq!(under(19.0), 0);
+        assert_eq!(under(20.0), 8);
+        assert_eq!(under(29.0), 8);
+        assert_eq!(under(99.0), 9);
+        assert_eq!(stop_at(&[(0, 0.0)], 5.0, true), 0);
+    }
+
+    #[test]
+    fn drawn_offset_follows_expanded_tabs() {
+        assert_eq!(drawn_offset("ab", 1, 4), 1);
+        // "\té" is drawn as four spaces and `é`, which is two bytes.
+        assert_eq!(drawn_offset("\té", 1, 4), 4);
+        assert_eq!(drawn_offset("\té", 3, 4), 6);
+        // Inside `é`, and past the end.
+        assert_eq!(drawn_offset("\té", 2, 4), 4);
+        assert_eq!(drawn_offset("\té", 99, 4), 6);
     }
 
     #[test]
