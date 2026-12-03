@@ -31,6 +31,7 @@ mod dock_resize;
 mod explorer;
 mod file_tab;
 mod fuzzy;
+mod fuzzy_path;
 mod palette_host;
 mod pane;
 mod pane_group;
