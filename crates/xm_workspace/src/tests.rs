@@ -1832,3 +1832,38 @@ fn go_to_file_opens_at_a_line_and_in_a_split(cx: &mut TestAppContext) {
     });
     assert_eq!(lib, ("a\nxb\nc\ny".into(), 8));
 }
+
+#[gpui::test]
+fn go_to_file_lists_ignored_files_when_asked(cx: &mut TestAppContext) {
+    let files = [".gitignore", "src/lib.rs", "target/out.rs"];
+    let folder = TestFolder::new("go-to-file-ignored", &files);
+    std::fs::write(folder.0.join(".gitignore"), "target/\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let toggle = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let (finder, _) = workspace.file_finder.as_ref().unwrap();
+            finder.update(cx, |finder, cx| finder.toggle_include_ignored(cx));
+        });
+    };
+
+    // Off at first.
+    cx.simulate_keystrokes("cmd-shift-o");
+    cx.simulate_input("rs");
+    expect_finder_rows(&["src/lib.rs"], &workspace, cx);
+
+    // Ticked: the ignored file turns up, and the popup stays open.
+    toggle(cx);
+    expect_finder_rows(&["src/lib.rs", "target/out.rs"], &workspace, cx);
+
+    // It stays ticked the next time the popup opens.
+    cx.simulate_keystrokes("escape cmd-shift-o");
+    let all = [".gitignore", "src/lib.rs", "target/out.rs"];
+    expect_finder_rows(&all, &workspace, cx);
+
+    // Unticked: gone again.
+    toggle(cx);
+    expect_finder_rows(&[".gitignore", "src/lib.rs"], &workspace, cx);
+}

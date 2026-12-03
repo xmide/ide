@@ -67,7 +67,11 @@ impl Workspace {
         let files = self.file_index.as_ref();
         let files = files.map(|index| (index.files(), index.version()));
         let recent = Arc::new(self.recent_project_files());
-        let finder = cx.new(|cx| FileFinder::new(files, recent, window, cx));
+        let include_ignored = self
+            .file_index
+            .as_ref()
+            .is_some_and(|index| index.includes_ignored());
+        let finder = cx.new(|cx| FileFinder::new(files, recent, include_ignored, window, cx));
         let subscription = cx.subscribe_in(&finder, window, Self::on_finder_event);
         self.file_finder = Some((finder, subscription));
         cx.notify();
@@ -80,6 +84,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let FinderEvent::IncludeIgnored(include) = event {
+            // The index lists again; the popup gets the new list from `refresh_file_finder`.
+            if let Some(index) = &self.file_index {
+                index.set_include_ignored(*include);
+            }
+            return;
+        }
         self.close_command_palette(window, cx);
         if let FinderEvent::Confirmed(chosen) = event
             && let Some(project) = &self.project

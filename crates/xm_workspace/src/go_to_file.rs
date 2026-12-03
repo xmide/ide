@@ -10,6 +10,9 @@
 //!
 //! A query ending in `:line` opens the file at that line; Cmd+Enter opens it in a split.
 //!
+//! Files git ignores are left out unless the user ticks "Include ignored files"; the
+//! workspace then has the index list them too.
+//!
 //! Files opened recently come first among those that match equally well, so with nothing
 //! typed the list starts with them, most recent first.
 
@@ -36,6 +39,9 @@ pub enum FinderEvent {
     Dismissed,
     /// The user chose this file.
     Confirmed(ChosenFile),
+    /// The user ticked (`true`) or unticked "Include ignored files": the list of files is
+    /// to include those git ignores, or not. The popup stays open.
+    IncludeIgnored(bool),
 }
 
 /// The file the user chose, and how to open it.
@@ -80,6 +86,8 @@ pub struct FileFinder {
     version: u64,
     /// Files opened recently, most recent first, named like those in `files`.
     recent: Arc<Vec<String>>,
+    /// Whether "Include ignored files" is ticked.
+    include_ignored: bool,
     /// Where the user types what to look for.
     query_editor: Entity<Editor>,
     /// The best matches of the query, best first.
@@ -96,10 +104,12 @@ impl EventEmitter<FinderEvent> for FileFinder {}
 
 impl FileFinder {
     /// `files` and `version` are those of the project's index, if a folder is open;
-    /// `recent` the files opened recently, most recent first.
+    /// `recent` the files opened recently, most recent first; `include_ignored` whether
+    /// `files` has those git ignores.
     pub fn new(
         files: Option<(Arc<Vec<String>>, u64)>,
         recent: Arc<Vec<String>>,
+        include_ignored: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -119,6 +129,7 @@ impl FileFinder {
             files,
             version: version.unwrap_or(0),
             recent,
+            include_ignored,
             query_editor,
             matches: Vec::new(),
             selected: 0,
@@ -140,6 +151,14 @@ impl FileFinder {
         self.files = Some(files);
         self.version = version;
         self.update_matches(cx);
+    }
+
+    /// Ticks or unticks "Include ignored files". The rows change when the workspace gives
+    /// the new list.
+    pub(crate) fn toggle_include_ignored(&mut self, cx: &mut Context<Self>) {
+        self.include_ignored = !self.include_ignored;
+        cx.emit(FinderEvent::IncludeIgnored(self.include_ignored));
+        cx.notify();
     }
 
     /// The paths of the rows, best match first.
@@ -229,6 +248,49 @@ impl FileFinder {
     }
 }
 
+impl FileFinder {
+    /// The "Include ignored files" checkbox, ticked and unticked with a click.
+    fn render_include_ignored(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = xm_theme::colors(cx);
+        let ticked = self.include_ignored;
+        let check = div()
+            .size(px(14.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .border_1()
+            .border_color(if ticked {
+                colors.accent
+            } else {
+                colors.text_muted
+            })
+            .when(ticked, |this| {
+                this.bg(colors.accent).text_color(colors.text)
+            })
+            .text_xs()
+            .child(if ticked { "✓" } else { "" });
+        div()
+            .id("include-ignored")
+            .mx_3()
+            .mb_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .text_sm()
+            .text_color(colors.text_muted)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    this.toggle_include_ignored(cx)
+                }),
+            )
+            .child(check)
+            .child("Include ignored files")
+    }
+}
+
 impl Render for FileFinder {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
@@ -287,6 +349,7 @@ impl Render for FileFinder {
             .rounded_md()
             .shadow_lg()
             .child(input)
+            .child(self.render_include_ignored(cx))
             .children(self.empty_message().map(|message| {
                 div()
                     .px_3()
