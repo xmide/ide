@@ -969,3 +969,121 @@ fn files_in_a_known_language_are_highlighted(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(first_piece(cx), Some(("pub".into(), Keyword)));
 }
+
+#[gpui::test]
+fn the_editor_area_splits_into_panes_with_one_active(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point};
+    let (workspace, cx) = open_workspace(cx);
+    let first = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    let second = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.split_pane(Direction::Right, window, cx)
+    });
+    cx.run_until_parked();
+    // (tabs in the first pane, tabs in the second, which one is active)
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let counts = (
+            first.read_with(cx, |p, _| p.tab_count()),
+            second.read_with(cx, |p, _| p.tab_count()),
+        );
+        let active = workspace.read_with(cx, |workspace, cx| {
+            let marked: Vec<bool> = workspace
+                .panes()
+                .iter()
+                .map(|p| p.read(cx).is_active())
+                .collect();
+            assert_eq!(marked.iter().filter(|marked| **marked).count(), 1);
+            if workspace.pane == first { 1 } else { 2 }
+        });
+        (counts.0, counts.1, active)
+    };
+    // A place in the editor area, as fractions of its width and height.
+    let area = workspace.read_with(cx, |workspace, _| workspace.editor_area);
+    let at = |x: f32, y: f32| {
+        point(
+            area.origin.x + area.size.width * x,
+            area.origin.y + area.size.height * y,
+        )
+    };
+
+    // The new pane is empty and active: tab actions go to it.
+    assert_eq!(state(cx), (1, 0, 2));
+    cx.simulate_keystrokes("cmd-n");
+    assert_eq!(state(cx), (1, 1, 2));
+
+    // A click in the left half makes the first pane active, and typing goes to its editor.
+    cx.simulate_click(at(0.25, 0.5), Modifiers::default());
+    assert_eq!(state(cx), (1, 1, 1));
+    cx.simulate_input("left");
+    cx.simulate_keystrokes("cmd-n");
+    assert_eq!(state(cx), (2, 1, 1));
+    assert!(first.read_with(cx, |pane, _| pane.is_tab_modified(0)));
+    cx.simulate_click(at(0.75, 0.5), Modifiers::default());
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(state(cx), (2, 0, 2));
+
+    // Dragging the divider resizes the two panes, each keeping a minimum width.
+    let ratio = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.pane_group.dividers()[0].ratio)
+    };
+    let minimum = f32::from(panes::PANE_MIN_SIZE) / f32::from(area.size.width);
+    cx.simulate_mouse_down(at(0.5, 0.5), MouseButton::Left, Modifiers::default());
+    assert_eq!(
+        state(cx).2,
+        2,
+        "pressing the divider is not a click in a pane"
+    );
+    cx.simulate_mouse_move(at(0.7, 0.2), MouseButton::Left, Modifiers::default());
+    assert!((ratio(cx) - 0.7).abs() < 0.001);
+    cx.simulate_mouse_move(at(0.999, 0.5), MouseButton::Left, Modifiers::default());
+    assert!((ratio(cx) - (1.0 - minimum)).abs() < 0.001);
+    cx.simulate_mouse_move(at(0.3, 0.5), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(at(0.3, 0.5), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(at(0.6, 0.5), None, Modifiers::default());
+    assert!((ratio(cx) - 0.3).abs() < 0.001);
+    // The panes are where the divider says: a click at 40% is now in the second one.
+    cx.simulate_click(at(0.1, 0.5), Modifiers::default());
+    assert_eq!(state(cx).2, 1);
+    cx.simulate_click(at(0.4, 0.5), Modifiers::default());
+    assert_eq!(state(cx).2, 2);
+}
+
+#[gpui::test]
+fn tabs_in_a_pane_that_is_not_active_are_still_looked_after(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("panes", &["notes.txt"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");
+    let (workspace, cx) = open_workspace(cx);
+    let first = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+    cx.simulate_input("draft");
+    let second = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.split_pane(Direction::Down, window, cx)
+    });
+    let active = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.pane.clone())
+    };
+    assert!(active(cx) == second);
+
+    // Opening the file again goes to its tab, in the other pane, instead of a second copy.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+    assert!(active(cx) == first);
+    assert_eq!(second.read_with(cx, |pane, _| pane.tab_count()), 0);
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), true));
+
+    // Its unsaved changes are asked about from the other pane too, which shows them.
+    workspace.update(cx, |workspace, cx| workspace.activate_pane(&second, cx));
+    let closing = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.close_modified_tabs(window, cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().0.contains("notes.txt"));
+    assert!(active(cx) == first);
+    cx.simulate_prompt_answer("Save");
+    cx.run_until_parked();
+    drop(closing);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft");
+    assert_eq!(first.read_with(cx, |pane, _| pane.tab_count()), 1);
+}

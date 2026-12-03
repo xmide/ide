@@ -39,11 +39,11 @@ impl Workspace {
             return Task::ready(self.write_editor(&editor, &path, line_ending, window, cx));
         }
 
-        let pane = self.pane.read(cx);
-        let title = pane
-            .index_of(editor.entity_id())
-            .and_then(|index| pane.title(index))
-            .map(|title| title.to_string());
+        let title = self.pane_of(editor.entity_id(), cx).and_then(|pane| {
+            let pane = pane.read(cx);
+            let index = pane.index_of(editor.entity_id())?;
+            Some(pane.title(index)?.to_string())
+        });
         // The dialog is the system's and answers later; the rest runs when it does.
         let answer = cx.prompt_for_new_path(&self.default_save_folder(), title.as_deref());
         cx.spawn_in(window, async move |workspace, cx| {
@@ -59,10 +59,12 @@ impl Workspace {
                     // The tab now belongs to that file.
                     let view = editor.entity_id();
                     workspace.open_files.retain(|file| file.path != path);
-                    workspace.pane.update(cx, |pane, cx| {
-                        pane.set_title(view, tab_title(&path));
-                        cx.notify();
-                    });
+                    if let Some(pane) = workspace.pane_of(view, cx) {
+                        pane.update(cx, |pane, cx| {
+                            pane.set_title(view, tab_title(&path));
+                            cx.notify();
+                        });
+                    }
                     workspace.open_files.push(OpenFile {
                         language: language_of(&path, cx),
                         syntax: None,

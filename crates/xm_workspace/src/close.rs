@@ -33,6 +33,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
+        // The tab may be in a pane the user is not in: the question is asked there.
+        let Some(pane) = self.pane_of(view, cx) else {
+            return Task::ready(true);
+        };
+        self.activate_pane(&pane, cx);
         let pane = self.pane.read(cx);
         let Some(index) = pane.index_of(view) else {
             return Task::ready(true);
@@ -90,7 +95,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
-        let views = self.pane.read(cx).modified_views();
+        let views = self.modified_views(cx);
         if views.is_empty() {
             return Task::ready(true);
         }
@@ -117,7 +122,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.pane.read(cx).modified_views().is_empty() {
+        if self.modified_views(cx).is_empty() {
             return true;
         }
         let closing = self.close_modified_tabs(window, cx);
@@ -134,6 +139,10 @@ impl Workspace {
 
     /// Closes the tab showing `view`, whatever state it is in.
     fn close_view(&mut self, view: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.pane_of(view, cx) else {
+            return;
+        };
+        self.activate_pane(&pane, cx);
         self.update_pane(window, cx, |pane| {
             if let Some(index) = pane.index_of(view) {
                 pane.close_tab(index);

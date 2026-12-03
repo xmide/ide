@@ -57,6 +57,20 @@ pub struct Area {
     pub bottom: f32,
 }
 
+/// The line between the two halves of a split, which the user drags to resize them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Divider {
+    /// Which split it belongs to: its number, counting the splits from the root down, each
+    /// before its children and the first child's before the second's. It stays the same
+    /// until a pane is added or removed.
+    pub index: usize,
+    pub axis: Axis,
+    /// The area of the whole split, both halves.
+    pub area: Area,
+    /// The share of that area the first half has.
+    pub ratio: f32,
+}
+
 /// The panes of the editor area and how they are arranged. There is always at least one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaneGroup<P> {
@@ -122,8 +136,50 @@ impl<P: Copy + PartialEq> PaneGroup<P> {
             bottom: 1.0,
         };
         let mut placed = Vec::new();
-        place(&self.root, whole, &mut placed);
+        place(&self.root, whole, &mut placed, &mut Vec::new());
         placed
+    }
+
+    /// One per split, in the order of their [`Divider::index`].
+    pub fn dividers(&self) -> Vec<Divider> {
+        let whole = Area {
+            left: 0.0,
+            top: 0.0,
+            right: 1.0,
+            bottom: 1.0,
+        };
+        let mut dividers = Vec::new();
+        place(&self.root, whole, &mut Vec::new(), &mut dividers);
+        dividers
+    }
+
+    /// Gives the first half of a split this share of it, kept between 5% and 95% so that
+    /// neither half disappears. Returns false if there is no split with that index.
+    pub fn set_ratio(&mut self, index: usize, ratio: f32) -> bool {
+        fn nth_split<'a, P>(node: &'a mut Node<P>, skip: &mut usize) -> Option<&'a mut f32> {
+            let Node::Split {
+                ratio,
+                first,
+                second,
+                ..
+            } = node
+            else {
+                return None;
+            };
+            if *skip == 0 {
+                return Some(ratio);
+            }
+            *skip -= 1;
+            nth_split(first, skip).or_else(|| nth_split(second, skip))
+        }
+        let mut skip = index;
+        match nth_split(&mut self.root, &mut skip) {
+            Some(current) => {
+                *current = ratio.clamp(0.05, 0.95);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The pane touching `pane` on the given side, or `None` if that side is the edge of
@@ -191,7 +247,13 @@ fn remove<P: Copy + PartialEq>(node: &mut Node<P>, pane: P) -> bool {
     }
 }
 
-fn place<P: Copy>(node: &Node<P>, area: Area, placed: &mut Vec<(P, Area)>) {
+/// Walks the tree giving each node its area: panes go to `placed`, splits to `dividers`.
+fn place<P: Copy>(
+    node: &Node<P>,
+    area: Area,
+    placed: &mut Vec<(P, Area)>,
+    dividers: &mut Vec<Divider>,
+) {
     match node {
         Node::Pane(pane) => placed.push((*pane, area)),
         Node::Split {
@@ -200,6 +262,12 @@ fn place<P: Copy>(node: &Node<P>, area: Area, placed: &mut Vec<(P, Area)>) {
             first,
             second,
         } => {
+            dividers.push(Divider {
+                index: dividers.len(),
+                axis: *axis,
+                area,
+                ratio: *ratio,
+            });
             let (mut first_area, mut second_area) = (area, area);
             match axis {
                 Axis::Horizontal => {
@@ -211,8 +279,8 @@ fn place<P: Copy>(node: &Node<P>, area: Area, placed: &mut Vec<(P, Area)>) {
                     (first_area.bottom, second_area.top) = (cut, cut);
                 }
             }
-            place(first, first_area, placed);
-            place(second, second_area, placed);
+            place(first, first_area, placed, dividers);
+            place(second, second_area, placed, dividers);
         }
     }
 }
@@ -290,6 +358,44 @@ mod tests {
         assert!(!group.split('a', Right, 'b'));
         assert!(!group.split('a', Right, 'a'));
         assert_eq!(group, before);
+    }
+
+    #[test]
+    fn each_split_has_a_divider_that_moves_its_ratio() {
+        let mut group = four_panes();
+        // The root split, then the left half (a over d), then the right one (b over c).
+        let dividers = group.dividers();
+        assert_eq!(dividers.len(), 3);
+        assert_eq!(
+            dividers[0],
+            Divider {
+                index: 0,
+                axis: Axis::Horizontal,
+                area: area(0.0, 0.0, 1.0, 1.0),
+                ratio: 0.5
+            }
+        );
+        assert_eq!((dividers[1].index, dividers[1].axis), (1, Axis::Vertical));
+        assert_eq!(dividers[1].area, area(0.0, 0.0, 0.5, 1.0));
+        assert_eq!(dividers[2].area, area(0.5, 0.0, 1.0, 1.0));
+
+        // Moving the right one only resizes b and c.
+        assert!(group.set_ratio(2, 0.25));
+        let layout = group.layout();
+        assert_eq!(layout[0], ('a', area(0.0, 0.0, 0.5, 0.5)));
+        assert_eq!(layout[2], ('b', area(0.5, 0.0, 1.0, 0.25)));
+        assert_eq!(layout[3], ('c', area(0.5, 0.25, 1.0, 1.0)));
+        // Moving the root one resizes everything across.
+        assert!(group.set_ratio(0, 0.8));
+        assert_eq!(group.layout()[2], ('b', area(0.8, 0.0, 1.0, 0.25)));
+
+        // A half never disappears, and there is no fourth split.
+        group.set_ratio(0, 7.0);
+        assert_eq!(group.dividers()[0].ratio, 0.95);
+        group.set_ratio(0, -1.0);
+        assert_eq!(group.dividers()[0].ratio, 0.05);
+        assert!(!group.set_ratio(3, 0.5));
+        assert!(PaneGroup::new('a').dividers().is_empty());
     }
 
     #[test]

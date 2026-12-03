@@ -95,10 +95,15 @@ impl Workspace {
         let path = path.as_ref();
         // Tabs are closed inside the pane without telling us, so files whose tab is gone
         // are forgotten here, when it matters.
-        let pane = self.pane.read(cx);
-        self.open_files.retain(|file| pane.has_view(file.view));
+        let panes = self.panes.clone();
+        self.open_files
+            .retain(|file| panes.iter().any(|pane| pane.read(cx).has_view(file.view)));
         if let Some(file) = self.open_files.iter().find(|file| file.path == path) {
             let view = file.view;
+            // Its tab may be in another pane: go there.
+            if let Some(pane) = self.pane_of(view, cx) {
+                self.activate_pane(&pane, cx);
+            }
             self.update_pane(window, cx, |pane| pane.activate_view(view));
             return;
         }
@@ -139,8 +144,7 @@ impl Workspace {
     /// after that only what the edit changed. Does nothing for a tab without a file or a
     /// file without a known language.
     pub(crate) fn highlight_view(&mut self, view: EntityId, cx: &mut Context<Self>) {
-        let tab = self.pane.read(cx).index_of(view);
-        let Some(editor) = tab.and_then(|index| self.editor_at(index, cx)) else {
+        let Some(editor) = self.editor_of(view, cx) else {
             return;
         };
         let Some(file) = self.open_files.iter_mut().find(|file| file.view == view) else {
@@ -161,9 +165,11 @@ impl Workspace {
         editor.update(cx, |editor, cx| editor.set_highlights(spans, cx));
     }
 
-    /// The editor in the tab at `index`, if that tab shows one.
-    fn editor_at(&self, index: usize, cx: &App) -> Option<Entity<Editor>> {
-        let view = self.pane.read(cx).view(index)?.clone();
+    /// The editor in the tab showing `view`, in whichever pane, if that tab shows one.
+    fn editor_of(&self, view: EntityId, cx: &App) -> Option<Entity<Editor>> {
+        let pane = self.pane_of(view, cx)?;
+        let pane = pane.read(cx);
+        let view = pane.view(pane.index_of(view)?)?.clone();
         view.downcast::<Editor>().ok()
     }
 

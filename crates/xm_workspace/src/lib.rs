@@ -33,6 +33,7 @@ mod fuzzy;
 mod palette_host;
 mod pane;
 mod pane_group;
+mod panes;
 mod placeholder_panel;
 mod project;
 mod save;
@@ -49,15 +50,16 @@ pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
 pub use pane::{Pane, PaneEvent};
-pub use pane_group::{Area, Axis, Direction, PaneGroup};
+pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
 pub use title_bar::title_bar_options;
 
 use std::collections::HashMap;
 
 use gpui::{
-    AnyView, App, Context, Div, Entity, FocusHandle, Hsla, MouseButton, MouseUpEvent, Pixels,
-    SharedString, Subscription, Window, actions, div, prelude::*, px,
+    AnyView, App, Bounds, Context, Div, Entity, EntityId, FocusHandle, Hsla, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Subscription, Window, actions, div,
+    prelude::*, px,
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_editor::{Editor, EditorEvent};
@@ -145,8 +147,17 @@ pub struct Workspace {
     command_palette: Option<(Entity<CommandPalette>, Subscription)>,
     /// The folder the user opened, if any. See `project.rs`.
     project: Option<Worktree>,
-    /// The tabs in the editor area.
+    /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
+    /// open in it.
     pane: Entity<Pane>,
+    /// Every pane of the editor area. See `panes.rs`.
+    panes: Vec<Entity<Pane>>,
+    /// How those panes are arranged, each named by its entity id.
+    pane_group: PaneGroup<EntityId>,
+    /// The divider between panes being dragged: its [`Divider::index`].
+    dragged_divider: Option<usize>,
+    /// Where the editor area is in the window, measured while painting.
+    editor_area: Bounds<Pixels>,
     /// The files that have a tab. See `file_tab.rs`.
     open_files: Vec<file_tab::OpenFile>,
     /// Number given to the last untitled tab, so titles are never reused.
@@ -162,19 +173,8 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
 
-        let pane = cx.new(|_| Pane::new());
-        // The pane reports what its own buttons did; the workspace decides what a new tab
-        // contains and where the keyboard focus goes.
-        cx.subscribe_in(
-            &pane,
-            window,
-            |this, _pane, event: &PaneEvent, window, cx| match event {
-                PaneEvent::NewTabRequested => this.open_untitled_tab(window, cx),
-                PaneEvent::CloseRequested(view) => this.request_close(*view, window, cx),
-                PaneEvent::ActiveTabChanged => this.focus_active_tab(window, cx),
-            },
-        )
-        .detach();
+        let pane = Self::new_pane(window, cx);
+        pane.update(cx, |pane, _| pane.set_active(true));
 
         // Closing the window goes through the workspace, which may have unsaved changes.
         let this = cx.weak_entity();
@@ -197,6 +197,10 @@ impl Workspace {
                 .and_then(|panels| panels.iter().next())
                 .map(|panel| panel.id.clone()),
             project: None,
+            panes: vec![pane.clone()],
+            pane_group: PaneGroup::new(pane.entity_id()),
+            dragged_divider: None,
+            editor_area: Bounds::default(),
             pane,
             panel_views: HashMap::new(),
             open_files: Vec::new(),
@@ -207,7 +211,7 @@ impl Workspace {
         workspace
     }
 
-    /// The tabs in the editor area. Other crates open their own tabs through it, with
+    /// The pane the user is working in. Other crates open their own tabs through it, with
     /// [`Pane::open_tab`].
     pub fn pane(&self) -> &Entity<Pane> {
         &self.pane
@@ -237,10 +241,12 @@ impl Workspace {
             |this, editor, event: &EditorEvent, cx| match event {
                 EditorEvent::ModifiedChanged => {
                     let modified = editor.read(cx).is_modified();
-                    this.pane.update(cx, |pane, cx| {
-                        pane.set_modified(editor.entity_id(), modified);
-                        cx.notify();
-                    });
+                    if let Some(pane) = this.pane_of(editor.entity_id(), cx) {
+                        pane.update(cx, |pane, cx| {
+                            pane.set_modified(editor.entity_id(), modified);
+                            cx.notify();
+                        });
+                    }
                 }
                 // The colours follow the text.
                 EditorEvent::Edited => this.highlight_view(editor.entity_id(), cx),
@@ -291,7 +297,7 @@ impl Render for Workspace {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(div().flex_1().min_h_0().child(self.pane.clone()));
+            .child(self.render_panes(cx));
         if self.bottom_dock.is_visible() {
             let available =
                 viewport.height - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT - EDITOR_AREA_MIN_HEIGHT;
@@ -369,11 +375,15 @@ impl Render for Workspace {
             .flex_col()
             .text_color(colors.text)
             .text_sm()
-            .on_mouse_move(cx.listener(Self::drag_resize))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.drag_resize(event, window, cx);
+                this.drag_divider(event, cx);
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _window, cx| {
                     this.resizing = None;
+                    this.dragged_divider = None;
                     cx.notify();
                 }),
             )

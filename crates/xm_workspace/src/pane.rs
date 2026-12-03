@@ -36,6 +36,8 @@ pub enum PaneEvent {
     /// The user clicked the close button of the tab showing this view
     /// (`entity.entity_id()`). The owner closes it, with [`Pane::close_tab`], or not.
     CloseRequested(EntityId),
+    /// The mouse was pressed somewhere in the pane: the user is working here now.
+    Activated,
     /// A click activated a tab, so another view is showing now. The owner
     /// decides where the keyboard focus goes.
     ActiveTabChanged,
@@ -46,6 +48,8 @@ pub struct Pane {
     tabs: Vec<Tab>,
     /// Index of the tab whose content is shown. `None` only when there are no tabs.
     active: Option<usize>,
+    /// This is the pane the user is working in: its active tab is marked. The owner says so.
+    is_active: bool,
 }
 
 impl EventEmitter<PaneEvent> for Pane {}
@@ -53,6 +57,16 @@ impl EventEmitter<PaneEvent> for Pane {}
 impl Pane {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Says whether this is the pane the user is working in, of the several an editor area
+    /// can have. Only that one marks its active tab.
+    pub fn set_active(&mut self, is_active: bool) {
+        self.is_active = is_active;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.is_active
     }
 
     pub fn tab_count(&self) -> usize {
@@ -246,6 +260,20 @@ impl Pane {
             .cursor_pointer()
             .when(is_active, |this| this.bg(colors.tab_active_background))
             .when(!is_active, |this| this.text_color(colors.text_muted))
+            // A line under the active tab of the active pane. Not along its top, where the
+            // divider of a pane above would cover it.
+            .relative()
+            .when(is_active && self.is_active, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(2.0))
+                        .bg(colors.accent),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
@@ -323,6 +351,8 @@ impl Render for Pane {
             .size_full()
             .flex()
             .flex_col()
+            // Heard before whatever is under the mouse handles the press.
+            .capture_any_mouse_down(cx.listener(|_, _, _window, cx| cx.emit(PaneEvent::Activated)))
             .child(tab_bar)
             .child(content)
     }
