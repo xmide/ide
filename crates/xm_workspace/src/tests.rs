@@ -1493,3 +1493,164 @@ fn an_untitled_tab_split_in_two_is_saved_as_one_file(cx: &mut TestAppContext) {
     });
     assert_eq!(highlighted, [true, true]);
 }
+
+/// (text, where the cursor is) in the active tab of each pane.
+fn editors_state(
+    workspace: &Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<(String, usize)> {
+    workspace.read_with(cx, |workspace, cx| {
+        let state = |pane: &Entity<Pane>| {
+            let view = pane.read(cx).active_view().unwrap().clone();
+            let editor = view.downcast::<Editor>().unwrap().read(cx);
+            (editor.buffer().text(), editor.selection().head())
+        };
+        workspace.panes().iter().map(state).collect()
+    })
+}
+
+/// Another program writes the file while the user is away from the window.
+fn change_on_disk(path: &std::path::Path, text: Option<&str>, cx: &mut gpui::VisualTestContext) {
+    cx.deactivate_window();
+    match text {
+        Some(text) => std::fs::write(path, text).unwrap(),
+        None => std::fs::remove_file(path).unwrap(),
+    }
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn an_open_file_without_changes_follows_the_file_on_disk(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("disk-reload", &["notes.txt"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");
+    std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+    // Two tabs of the file, with the cursor at the end in one and at the start in the other.
+    cx.simulate_keystrokes("cmd-down cmd-\\ cmd-up");
+    let text = "one\ntwo\nthree\n".to_string();
+    assert_eq!(
+        editors_state(&workspace, cx),
+        [(text.clone(), 14), (text, 0)]
+    );
+
+    // Both tabs take the new text, and each cursor stays on the text it was on.
+    change_on_disk(&path, Some("one\n2\ntwo\nthree\n"), cx);
+    let text = "one\n2\ntwo\nthree\n".to_string();
+    assert_eq!(
+        editors_state(&workspace, cx),
+        [(text.clone(), 16), (text, 0)]
+    );
+    assert_eq!(modified_marks(&workspace, cx), [false, false]);
+    assert!(!cx.has_pending_prompt());
+
+    // The text that came from disk is not something typed here: there is nothing to undo.
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(editors_state(&workspace, cx)[0].0, "one\n2\ntwo\nthree\n");
+
+    // What is saved here is not taken for a change made by another program.
+    cx.simulate_input("zero\n");
+    cx.simulate_keystrokes("cmd-s");
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(
+        editors_state(&workspace, cx)[0].0,
+        "zero\none\n2\ntwo\nthree\n"
+    );
+}
+
+#[gpui::test]
+fn an_open_file_with_changes_is_not_replaced_without_asking(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("disk-conflict", &["notes.txt"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");
+    std::fs::write(&path, "one\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+    cx.simulate_input("mine ");
+
+    // The user is told, and keeps what they typed.
+    change_on_disk(&path, Some("one\ntheirs\n"), cx);
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "notes.txt was changed by another program");
+    assert!(detail.contains("unsaved changes"));
+    cx.simulate_prompt_answer("Keep My Changes");
+    cx.run_until_parked();
+    assert_eq!(editors_state(&workspace, cx)[0].0, "mine one\n");
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), true));
+
+    // The same version of the file is not asked about again.
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+
+    // A newer one is, and this time the user takes it.
+    change_on_disk(&path, Some("one\ntheirs again\n"), cx);
+    cx.simulate_prompt_answer("Reload from Disk");
+    cx.run_until_parked();
+    assert_eq!(editors_state(&workspace, cx)[0].0, "one\ntheirs again\n");
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), false));
+}
+
+#[gpui::test]
+fn a_file_deleted_on_disk_keeps_its_tab_and_its_text(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("disk-deleted", &["notes.txt"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");
+    std::fs::write(&path, "one\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+
+    change_on_disk(&path, None, cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), false));
+    assert_eq!(editors_state(&workspace, cx)[0].0, "one\n");
+
+    // Saving puts the file back.
+    cx.simulate_input("still here ");
+    cx.simulate_keystrokes("cmd-s");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "still here one\n");
+}
+
+#[gpui::test]
+fn an_open_file_follows_the_file_while_the_window_is_active(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("disk-watch", &["src/main.rs"]);
+    let outside = TestFolder::new("disk-watch-outside", &["notes.txt"]);
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        // One in a directory of the project that the explorer never showed, one outside it.
+        workspace.open_file(folder.0.join("src/main.rs"), window, cx);
+        workspace.open_file(outside.0.join("notes.txt"), window, cx);
+    });
+
+    std::fs::write(folder.0.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(outside.0.join("notes.txt"), "noted\n").unwrap();
+    let expected = ["fn main() {}\n", "noted\n"];
+    for _ in 0..200 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        cx.executor().advance_clock(project::WATCH_INTERVAL);
+        cx.run_until_parked();
+        let texts = workspace.read_with(cx, |workspace, cx| {
+            let text = |file: &file_tab::OpenFile| {
+                let editor = workspace.editor_of(file.views[0], cx).unwrap();
+                editor.read(cx).buffer().text()
+            };
+            workspace.open_files.iter().map(text).collect::<Vec<_>>()
+        });
+        if texts == expected {
+            return;
+        }
+    }
+    panic!("the files were not read again");
+}

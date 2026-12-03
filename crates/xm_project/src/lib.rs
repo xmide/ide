@@ -10,6 +10,9 @@ mod file;
 mod watch;
 mod worktree;
 
-pub use file::{LineEnding, MAX_FILE_SIZE, OpenError, TextFile, read_text_file, write_text_file};
+pub use file::{
+    FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile, file_stamp, read_text_file,
+    write_text_file,
+};
 pub use watch::FolderWatcher;
 pub use worktree::{Entry, EntryId, EntryKind, Listing, Worktree};

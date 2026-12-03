@@ -25,6 +25,7 @@ mod activity_bar;
 mod close;
 mod command_palette;
 mod contributions;
+mod disk_changes;
 mod dock;
 mod dock_resize;
 mod explorer;
@@ -219,6 +220,7 @@ impl Workspace {
         cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() {
                 workspace.refresh_project(cx);
+                workspace.check_open_files(window, cx);
             }
         })
         .detach();

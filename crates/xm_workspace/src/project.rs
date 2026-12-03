@@ -35,17 +35,20 @@ impl Workspace {
         self.watch_loaded_directories();
     }
 
-    /// Keeps the watch on the directories of the project that were read, and no others.
-    fn watch_loaded_directories(&mut self) {
+    /// Keeps the watch on the directories of the project that were read and on those of the
+    /// open files, and no others.
+    pub(crate) fn watch_loaded_directories(&mut self) {
         if let (Some(project), Some(watch)) = (&self.project, &mut self.project_watch) {
-            watch.watcher.set_directories(project.loaded_directories());
+            let of_files = self.open_files.iter().filter_map(|file| file.path.parent());
+            let directories = project.loaded_directories().into_iter().chain(of_files);
+            watch.watcher.set_directories(directories);
         }
     }
 
     /// Starts watching the project's folder: from now on, what other programs do in the
     /// directories that were read shows within a moment. Without a watcher (the system
     /// refused one) the tree is still refreshed when the window is activated.
-    fn start_project_watch(&mut self, cx: &mut Context<Self>) {
+    fn start_project_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.project_watch = None;
         let watcher = match FolderWatcher::new() {
             Ok(watcher) => watcher,
@@ -56,13 +59,14 @@ impl Workspace {
         };
         // The system reports changes on a thread of its own, which cannot touch the
         // workspace. It leaves a note, and this task comes by to read it.
-        let task = cx.spawn(async move |workspace, cx| {
+        let task = cx.spawn_in(window, async move |workspace, cx| {
             loop {
                 cx.background_executor().timer(WATCH_INTERVAL).await;
-                let alive = workspace.update(cx, |workspace, cx| {
+                let alive = workspace.update_in(cx, |workspace, window, cx| {
                     let changed = |watch: &ProjectWatch| watch.watcher.take_changed();
                     if workspace.project_watch.as_ref().is_some_and(changed) {
                         workspace.refresh_project(cx);
+                        workspace.check_open_files(window, cx);
                     }
                 });
                 if alive.is_err() {
@@ -96,7 +100,7 @@ impl Workspace {
         // The top level is always shown; deeper directories are read when expanded.
         project.load(project.root());
         self.project = Some(project);
-        self.start_project_watch(cx);
+        self.start_project_watch(window, cx);
         // The title the system knows the window by: the Window menu, Mission Control.
         window.set_window_title(self.project_name().unwrap_or_default());
         cx.notify();

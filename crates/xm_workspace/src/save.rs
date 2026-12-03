@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{Context, Entity, PromptLevel, Task, Window};
 use xm_editor::Editor;
-use xm_project::{LineEnding, write_text_file};
+use xm_project::{LineEnding, file_stamp, write_text_file};
 
 use crate::Workspace;
 use crate::file_tab::{OpenFile, language_of, tab_title};
@@ -71,6 +71,7 @@ impl Workspace {
                     workspace.open_files.push(OpenFile {
                         language: language_of(&path, cx),
                         syntax: None,
+                        disk: file_stamp(&path),
                         path,
                         views,
                         line_ending: Some(line_ending),
@@ -98,6 +99,10 @@ impl Workspace {
         match write_text_file(path, &text, line_ending) {
             Ok(()) => {
                 editor.update(cx, |editor, cx| editor.mark_saved(cx));
+                // The file on disk is ours again: not a change made by someone else.
+                if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
+                    file.disk = file_stamp(path);
+                }
                 true
             }
             Err(error) => {

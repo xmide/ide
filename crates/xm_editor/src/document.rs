@@ -83,6 +83,27 @@ impl Document {
         self.change(cx, |document| document.saved = document.buffer.clone());
     }
 
+    /// Takes `text` as the document's text and as the saved one: for when the file was
+    /// changed by another program and read again. The editors are told which part is
+    /// different (everything between what the two texts have in common at the start and at
+    /// the end), so a cursor outside that part stays on the same text. There is nothing to
+    /// undo afterwards: the steps recorded were about a text that is gone.
+    pub fn reload(&mut self, text: &str, cx: &mut Context<Self>) {
+        let old = self.buffer.text();
+        let difference = difference(&old, text);
+        self.change(cx, |document| {
+            if difference.is_some() {
+                document.buffer = Buffer::from(text);
+            }
+            document.saved = document.buffer.clone();
+        });
+        if let Some(change) = difference {
+            self.history = History::new();
+            self.version += 1;
+            cx.emit(DocumentEvent::Changed(Some(change)));
+        }
+    }
+
     /// Runs `change` and emits [`DocumentEvent::ModifiedChanged`] if it flipped
     /// [`Self::is_modified`]. Checking is cheap except when both texts have the same
     /// length, which is rare while typing.
@@ -151,9 +172,54 @@ impl Document {
     }
 }
 
+/// The one replacement that turns `old` into `new`: what is between the start they share and
+/// the end they share. `None` if they are the same text.
+fn difference(old: &str, new: &str) -> Option<Change> {
+    if old == new {
+        return None;
+    }
+    let same = |(a, b): &(&u8, &u8)| a == b;
+    let prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    // Not inside a character: the bytes before are the same in both, so one check does.
+    let prefix = old.floor_char_boundary(prefix);
+    let (old_rest, new_rest) = (&old.as_bytes()[prefix..], &new.as_bytes()[prefix..]);
+    let mut suffix = old_rest
+        .iter()
+        .rev()
+        .zip(new_rest.iter().rev())
+        .take_while(same)
+        .count();
+    while !old.is_char_boundary(old.len() - suffix) {
+        suffix -= 1;
+    }
+    Some(Change {
+        range: prefix..old.len() - suffix,
+        new_len: new.len() - suffix - prefix,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_difference_is_what_is_between_the_shared_start_and_end() {
+        let change = |range, new_len| Some(Change { range, new_len });
+        assert_eq!(difference("same", "same"), None);
+        assert_eq!(difference("one two", "one 2 two"), change(4..4, 2));
+        assert_eq!(difference("one 2 two", "one two"), change(4..6, 0));
+        assert_eq!(difference("abc", "abd"), change(2..3, 1));
+        assert_eq!(difference("", "new"), change(0..0, 3));
+        assert_eq!(difference("old", ""), change(0..3, 0));
+        // The shared end is not counted twice with the shared start.
+        assert_eq!(difference("aa", "aaa"), change(2..2, 1));
+        // `é` and `è` share their first byte: the change is the whole character.
+        assert_eq!(difference("aéb", "aèb"), change(1..3, 2));
+    }
 
     #[test]
     fn positions_follow_a_change() {

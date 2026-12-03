@@ -4,6 +4,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::time::SystemTime;
 
 /// Files larger than this are not opened: the editor keeps the whole text in memory.
 pub const MAX_FILE_SIZE: u64 = 50 * 1024 * 1024;
@@ -46,6 +47,24 @@ pub struct TextFile {
     /// The text exactly as it is in the file, line endings included.
     pub text: String,
     pub line_ending: LineEnding,
+}
+
+/// How a file looks from outside, without reading it: enough to tell that someone wrote it
+/// since. Two stamps of the same file are equal when it was not touched in between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    modified: SystemTime,
+    len: u64,
+}
+
+/// The stamp of a file as it is now. `None` if there is no such file, or it cannot be
+/// looked at.
+pub fn file_stamp(path: impl AsRef<Path>) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: metadata.modified().ok()?,
+        len: metadata.len(),
+    })
 }
 
 /// Why a file was not opened.

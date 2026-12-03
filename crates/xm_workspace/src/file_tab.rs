@@ -8,7 +8,7 @@ use gpui::{
     prelude::*,
 };
 use xm_editor::{Document, Editor};
-use xm_project::{LineEnding, read_text_file};
+use xm_project::{FileStamp, LineEnding, file_stamp, read_text_file};
 use xm_syntax::{Language, LanguageRegistry, SyntaxTree};
 use xm_text::Buffer;
 
@@ -34,6 +34,9 @@ pub(crate) struct OpenFile {
     /// How the file's lines ended when it was read, for writing it back the same way.
     /// `None` for a file that could not be shown.
     pub(crate) line_ending: Option<LineEnding>,
+    /// How the file looked on disk when it was read or last saved here, to notice that
+    /// another program changed it. See `disk_changes.rs`.
+    pub(crate) disk: Option<FileStamp>,
     /// What the file is written in, if xmide knows the language: its editor is highlighted.
     pub(crate) language: Option<Arc<Language>>,
     /// The file's text as that language understands it, made the first time the file is
@@ -115,6 +118,8 @@ impl Workspace {
         }
 
         let title = tab_title(path);
+        // Before reading: a change made while reading is then noticed, not missed.
+        let disk = file_stamp(path);
         let (view, line_ending) = match read_text_file(path) {
             Ok(file) => {
                 let buffer = Buffer::from(file.text.as_str());
@@ -139,10 +144,13 @@ impl Workspace {
             path: path.to_path_buf(),
             views: vec![view],
             line_ending,
+            disk,
             language: language_of(path, cx),
             syntax: None,
         });
         self.highlight_view(view, cx);
+        // Its folder is watched from now on, wherever it is.
+        self.watch_loaded_directories();
     }
 
     /// Colours the editors of the file that the tab showing `view` belongs to, according to
