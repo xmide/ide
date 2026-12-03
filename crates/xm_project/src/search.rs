@@ -1,0 +1,565 @@
+//! Finding text in the files of the project, like Find in Files.
+//!
+//! A [`TextSearch`] reads the files on a thread of its own and hands out what it finds one
+//! file at a time, as it goes: whoever shows the results shows the first ones while the
+//! rest are still being looked for. Dropping the search, or [`TextSearch::cancel`], stops
+//! it; a new query is a new search, and dropping the old one is what cancels it.
+//!
+//! The files are those the [`FileIndex`](crate::FileIndex) lists: what git ignores is left
+//! out. Files the editor would refuse to open, over [`MAX_FILE_SIZE`](crate::MAX_FILE_SIZE) or not UTF-8 (which
+//! is how binary files look), are skipped. Files open with unsaved edits are given by the
+//! caller and searched as they are in the editor, not as they are on disk.
+//!
+//! Matches are found within a line: a regular expression never matches across lines.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+
+use ignore::WalkBuilder;
+use ignore::overrides::OverrideBuilder;
+use regex::{Regex, RegexBuilder};
+
+use crate::read_text_file;
+
+/// What to look for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchQuery {
+    pub text: String,
+    /// `text` is a regular expression, not the text itself.
+    pub regex: bool,
+    /// Upper and lower case are different letters.
+    pub match_case: bool,
+    /// Only matches that are not part of a longer word: neither the character before nor
+    /// the one after is a letter, a digit or `_`.
+    pub whole_word: bool,
+}
+
+/// Where to look.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchScope {
+    /// Only this folder of the project, if given; the whole project otherwise.
+    pub folder: Option<PathBuf>,
+    /// Which files, by name: globs separated by commas, like `*.rs, *.toml`. A glob starting
+    /// with `!` leaves files out (`!*_test.rs`). Empty: every file.
+    pub file_mask: String,
+}
+
+/// The matches in one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileMatches {
+    /// From the root of the project, with `/` between directories.
+    pub path: String,
+    /// The lines that match, in order.
+    pub lines: Vec<LineMatch>,
+}
+
+/// A line that matches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineMatch {
+    /// Counted from zero. Lines end with `\n`, `\r\n` or a lone `\r`, as in the editor.
+    pub line: usize,
+    /// The line, without its line ending.
+    pub text: String,
+    /// Where in `text` each match is, in bytes, in order. Never empty.
+    pub ranges: Vec<Range<usize>>,
+}
+
+impl LineMatch {
+    /// The column of the first match, in bytes from the start of the line.
+    pub fn column(&self) -> usize {
+        self.ranges[0].start
+    }
+}
+
+/// Why a search could not start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchError {
+    /// The regular expression is not valid; the message says why.
+    Regex(String),
+    /// A glob of the file mask is not valid; the message says why.
+    FileMask(String),
+}
+
+impl fmt::Display for SearchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Regex(message) => write!(f, "Invalid regular expression: {message}"),
+            Self::FileMask(message) => write!(f, "Invalid file mask: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for SearchError {}
+
+/// A search in progress. Iterating it waits for the files with matches, one at a time, and
+/// ends when every file was read or the search was cancelled.
+pub struct TextSearch {
+    results: Receiver<FileMatches>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl TextSearch {
+    /// Starts looking for `query` in the files of the project at `root`. `unsaved` has the
+    /// text of files open with unsaved edits, by their path (under `root`, spelled the
+    /// same way). An empty query finds nothing.
+    pub fn start(
+        root: impl AsRef<Path>,
+        query: &SearchQuery,
+        scope: &SearchScope,
+        unsaved: HashMap<PathBuf, String>,
+    ) -> Result<Self, SearchError> {
+        let root = root.as_ref().to_path_buf();
+        let matcher = Matcher::new(query)?;
+        let walk_root = scope.folder.clone().unwrap_or_else(|| root.clone());
+        let walk = walk(&walk_root, &scope.file_mask)?;
+        let (sender, results) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let search = Self {
+            results,
+            cancelled: cancelled.clone(),
+        };
+        // Nothing to look for: the sender is dropped, so the search is over already.
+        let Some(matcher) = matcher else {
+            return Ok(search);
+        };
+        thread::spawn(move || {
+            for entry in walk.build().flatten() {
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                let path = entry.path();
+                // The second case is a link to a file.
+                let is_file = entry.file_type().is_some_and(|kind| kind.is_file());
+                if !is_file && !(entry.path_is_symlink() && path.is_file()) {
+                    continue;
+                }
+                // A name that is not Unicode cannot be shown, like in the index.
+                let Some(relative) = path.strip_prefix(&root).ok().and_then(Path::to_str) else {
+                    continue;
+                };
+                let lines = match unsaved.get(path) {
+                    Some(text) => matcher.find(text),
+                    None => match read_text_file(path) {
+                        Ok(file) => matcher.find(&file.text),
+                        // Too large, not text, or gone meanwhile.
+                        Err(_) => continue,
+                    },
+                };
+                if lines.is_empty() {
+                    continue;
+                }
+                let path = relative.replace(std::path::MAIN_SEPARATOR, "/");
+                // The receiver is gone: nobody wants the results any more.
+                if sender.send(FileMatches { path, lines }).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(search)
+    }
+
+    /// Stops the search. What was found so far is no longer handed out either.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+impl Iterator for TextSearch {
+    type Item = FileMatches;
+
+    fn next(&mut self) -> Option<FileMatches> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        self.results.recv().ok()
+    }
+}
+
+impl Drop for TextSearch {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// The files of `folder` to read: as the index lists them, filtered by the mask, in the
+/// order of their names so results come in a stable order.
+fn walk(folder: &Path, file_mask: &str) -> Result<WalkBuilder, SearchError> {
+    let mut mask = OverrideBuilder::new(folder);
+    let globs = file_mask.split(',').map(str::trim);
+    for glob in globs.filter(|glob| !glob.is_empty()) {
+        mask.add(glob)
+            .map_err(|error| SearchError::FileMask(error.to_string()))?;
+    }
+    let mask = mask
+        .build()
+        .map_err(|error| SearchError::FileMask(error.to_string()))?;
+    let mut walk = WalkBuilder::new(folder);
+    walk.hidden(false)
+        .require_git(false)
+        .overrides(mask)
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .filter_entry(|entry| entry.file_name() != ".git");
+    Ok(walk)
+}
+
+/// The query, ready to be looked for in a text.
+struct Matcher {
+    regex: Regex,
+    whole_word: bool,
+}
+
+impl Matcher {
+    /// `None` for an empty query.
+    fn new(query: &SearchQuery) -> Result<Option<Self>, SearchError> {
+        if query.text.is_empty() {
+            return Ok(None);
+        }
+        let pattern = match query.regex {
+            true => query.text.clone(),
+            false => regex::escape(&query.text),
+        };
+        let regex = RegexBuilder::new(&pattern)
+            .case_insensitive(!query.match_case)
+            // Larger than the default: a long alternation of words is a reasonable query.
+            .size_limit(1 << 24)
+            .build()
+            .map_err(|error| SearchError::Regex(error.to_string()))?;
+        Ok(Some(Self {
+            regex,
+            whole_word: query.whole_word,
+        }))
+    }
+
+    /// The lines of `text` that match, with where.
+    fn find(&self, text: &str) -> Vec<LineMatch> {
+        // Most files do not match: find that out in one pass.
+        if !self.regex.is_match(text) {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        for (line, line_text) in lines(text).enumerate() {
+            let matches = self.regex.find_iter(line_text);
+            // A pattern like `a*` also matches nothing, everywhere: that is not a match.
+            let matches = matches.filter(|found| !found.is_empty());
+            let matches =
+                matches.filter(|found| !self.whole_word || is_whole_word(line_text, found.range()));
+            let ranges: Vec<_> = matches.map(|found| found.range()).collect();
+            if !ranges.is_empty() {
+                let text = line_text.to_string();
+                found.push(LineMatch { line, text, ranges });
+            }
+        }
+        found
+    }
+}
+
+/// Whether `range` of `line` is neither preceded nor followed by a character of a word.
+fn is_whole_word(line: &str, range: Range<usize>) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let before = line[..range.start].chars().next_back();
+    let after = line[range.end..].chars().next();
+    !before.is_some_and(is_word) && !after.is_some_and(is_word)
+}
+
+/// The lines of `text`, without their endings: `\n`, `\r\n` or a lone `\r`.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        match text.find(['\n', '\r']) {
+            None => {
+                rest = None;
+                Some(text)
+            }
+            Some(end) => {
+                let ending = match text[end..].starts_with("\r\n") {
+                    true => 2,
+                    false => 1,
+                };
+                rest = Some(&text[end + ending..]);
+                Some(&text[..end])
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// A folder in the system's temporary directory with these files, deleted when dropped.
+    struct TestFolder(PathBuf);
+
+    impl TestFolder {
+        fn new(name: &str, files: &[(&str, &str)]) -> Self {
+            let folder =
+                std::env::temp_dir().join(format!("xmide-search-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&folder);
+            for (file, text) in files {
+                let path = folder.join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
+            }
+            Self(folder)
+        }
+    }
+
+    impl Drop for TestFolder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn query(text: &str) -> SearchQuery {
+        SearchQuery {
+            text: text.into(),
+            ..SearchQuery::default()
+        }
+    }
+
+    /// Every match, as `path:line:column`, in the order found.
+    fn search(folder: &TestFolder, query: &SearchQuery, scope: &SearchScope) -> Vec<String> {
+        let search = TextSearch::start(&folder.0, query, scope, HashMap::new()).unwrap();
+        let mut found = Vec::new();
+        for file in search {
+            for line in file.lines {
+                for range in line.ranges {
+                    found.push(format!(
+                        "{}:{}:{}",
+                        file.path,
+                        line.line + 1,
+                        range.start + 1
+                    ));
+                }
+            }
+        }
+        found
+    }
+
+    fn text_files(name: &str) -> TestFolder {
+        TestFolder::new(
+            name,
+            &[
+                ("a.rs", "fn foo() {}\nlet Foo = foo_bar;\r\nfoo\rx foo"),
+                ("b.md", "nothing here\n"),
+                ("src/c.rs", "// FOO\n"),
+            ],
+        )
+    }
+
+    #[test]
+    fn literal_text_ignoring_case_by_default() {
+        let folder = text_files("text-1");
+        let found = search(&folder, &query("foo"), &SearchScope::default());
+        // Lines end with \n, \r\n or \r, as in the editor.
+        let all = [
+            "a.rs:1:4",
+            "a.rs:2:5",
+            "a.rs:2:11",
+            "a.rs:3:1",
+            "a.rs:4:3",
+            "src/c.rs:1:4",
+        ];
+        assert_eq!(found, all);
+        // A literal query is not a regular expression.
+        assert_eq!(
+            search(&folder, &query("foo()"), &SearchScope::default()),
+            ["a.rs:1:4"]
+        );
+        assert!(search(&folder, &query("f.o"), &SearchScope::default()).is_empty());
+        // Nothing typed, nothing found.
+        assert!(search(&folder, &query(""), &SearchScope::default()).is_empty());
+    }
+
+    #[test]
+    fn match_case_and_whole_word() {
+        let folder = text_files("text-2");
+        let mut exact = query("Foo");
+        exact.match_case = true;
+        assert_eq!(
+            search(&folder, &exact, &SearchScope::default()),
+            ["a.rs:2:5"]
+        );
+        let mut word = query("foo");
+        word.whole_word = true;
+        // Not `foo_bar`; `foo()` is a whole word, the `(` is not part of it.
+        let found = search(&folder, &word, &SearchScope::default());
+        assert_eq!(
+            found,
+            [
+                "a.rs:1:4",
+                "a.rs:2:5",
+                "a.rs:3:1",
+                "a.rs:4:3",
+                "src/c.rs:1:4"
+            ]
+        );
+    }
+
+    #[test]
+    fn regular_expressions() {
+        let folder = text_files("text-3");
+        let mut regex = query(r"fo+\(\)|_\w+");
+        regex.regex = true;
+        let file = TextSearch::start(&folder.0, &regex, &SearchScope::default(), HashMap::new())
+            .unwrap()
+            .next()
+            .unwrap();
+        assert_eq!(file.path, "a.rs");
+        let ranges =
+            |line: &LineMatch| -> Vec<_> { line.ranges.iter().map(|r| (r.start, r.end)).collect() };
+        assert_eq!(ranges(&file.lines[0]), vec![(3, 8)]);
+        assert_eq!(file.lines[1].text, "let Foo = foo_bar;");
+        assert_eq!(file.lines[1].column(), 13);
+        assert_eq!(ranges(&file.lines[1]), vec![(13, 17)]);
+        // A pattern that also matches nothing finds only where it matches something.
+        let mut empty = query("x*");
+        empty.regex = true;
+        assert_eq!(
+            search(&folder, &empty, &SearchScope::default()),
+            ["a.rs:4:1"]
+        );
+        // A mistake in the pattern is said before searching.
+        let mut wrong = query("(foo");
+        wrong.regex = true;
+        let error = TextSearch::start(&folder.0, &wrong, &SearchScope::default(), HashMap::new());
+        assert!(matches!(error, Err(SearchError::Regex(_))));
+    }
+
+    #[test]
+    fn scopes_and_file_masks() {
+        let folder = TestFolder::new(
+            "scope",
+            &[
+                ("lib.rs", "x"),
+                ("lib_test.rs", "x"),
+                ("notes.md", "x"),
+                ("src/main.rs", "x"),
+                ("src/deep/util.rs", "x"),
+            ],
+        );
+        let files = |scope: SearchScope| -> Vec<String> {
+            let found = search(&folder, &query("x"), &scope);
+            found
+                .into_iter()
+                .map(|found| found.trim_end_matches(":1:1").to_string())
+                .collect()
+        };
+        let mask = |mask: &str| SearchScope {
+            file_mask: mask.into(),
+            ..SearchScope::default()
+        };
+        let all = [
+            "lib.rs",
+            "lib_test.rs",
+            "notes.md",
+            "src/deep/util.rs",
+            "src/main.rs",
+        ];
+        assert_eq!(files(SearchScope::default()), all);
+        // Globs match names in any folder.
+        let rust = ["lib.rs", "lib_test.rs", "src/deep/util.rs", "src/main.rs"];
+        assert_eq!(files(mask("*.rs")), rust);
+        assert_eq!(
+            files(mask("*.rs, !*_test.rs")),
+            ["lib.rs", "src/deep/util.rs", "src/main.rs"]
+        );
+        assert_eq!(files(mask("!*.rs")), ["notes.md"]);
+        assert_eq!(files(mask("*.md,main.rs")), ["notes.md", "src/main.rs"]);
+        // A folder of the project; paths are still from the root of the project.
+        let src = SearchScope {
+            folder: Some(folder.0.join("src")),
+            file_mask: "util.*".into(),
+        };
+        assert_eq!(files(src), ["src/deep/util.rs"]);
+        let error = TextSearch::start(&folder.0, &query("x"), &mask("a[b"), HashMap::new());
+        assert!(matches!(error, Err(SearchError::FileMask(_))));
+    }
+
+    #[test]
+    fn ignored_binary_and_too_large_files_are_skipped() {
+        let folder = TestFolder::new(
+            "skipped",
+            &[
+                (".gitignore", "target/\n"),
+                ("target/out.rs", "needle"),
+                ("image.png", "needle"),
+                ("src/lib.rs", "needle"),
+                (".git/config", "needle"),
+            ],
+        );
+        // Not UTF-8, as binary files are.
+        fs::write(folder.0.join("image.png"), b"needle\xff\x00").unwrap();
+        // Over the limit; the rest of it is zeros, which is valid UTF-8, so only its size
+        // keeps it out. Sparse: nothing is written to disk.
+        fs::write(folder.0.join("large.txt"), "needle").unwrap();
+        let large = fs::File::options()
+            .write(true)
+            .open(folder.0.join("large.txt"));
+        large.unwrap().set_len(crate::MAX_FILE_SIZE + 1).unwrap();
+        let found = search(&folder, &query("needle"), &SearchScope::default());
+        assert_eq!(found, ["src/lib.rs:1:1"]);
+    }
+
+    #[test]
+    fn unsaved_edits_are_searched_instead_of_the_disk() {
+        let folder = TestFolder::new("unsaved", &[("a.rs", "old"), ("b.rs", "old")]);
+        let unsaved = HashMap::from([(folder.0.join("a.rs"), "new\nold".to_string())]);
+        let search = TextSearch::start(&folder.0, &query("new"), &SearchScope::default(), unsaved);
+        let found: Vec<_> = search.unwrap().collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].path.as_str(), found[0].lines[0].line),
+            ("a.rs", 0)
+        );
+    }
+
+    #[test]
+    fn a_cancelled_search_hands_out_nothing_more() {
+        let files: Vec<_> = (0..200)
+            .map(|n| (format!("f{n:03}.txt"), "match"))
+            .collect();
+        let files: Vec<_> = files
+            .iter()
+            .map(|(name, text)| (name.as_str(), *text))
+            .collect();
+        let folder = TestFolder::new("cancel", &files);
+        let mut search = TextSearch::start(
+            &folder.0,
+            &query("match"),
+            &SearchScope::default(),
+            HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(search.next().unwrap().path, "f000.txt");
+        search.cancel();
+        assert_eq!(search.next(), None);
+        // Dropping a search (as a new query does) stops its thread: it finds its receiver
+        // gone at the next file with a match.
+        let search = TextSearch::start(
+            &folder.0,
+            &query("match"),
+            &SearchScope::default(),
+            HashMap::new(),
+        )
+        .unwrap();
+        let cancelled = search.cancelled.clone();
+        drop(search);
+        assert!(cancelled.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn lines_end_like_in_the_editor() {
+        let split = |text| lines(text).collect::<Vec<_>>();
+        assert_eq!(split("a\nb\r\nc\rd"), ["a", "b", "c", "d"]);
+        assert_eq!(split("a\n"), ["a", ""]);
+        assert_eq!(split(""), [""]);
+    }
+}

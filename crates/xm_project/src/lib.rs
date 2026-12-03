@@ -6,9 +6,11 @@
 //! - `worktree`: the folder as a tree of files and directories, read one directory at a time.
 //! - `watch`: hearing from the system that directories changed.
 //! - `index`: every file of the folder, listed in the background, to find one by name.
+//! - `search`: the files of the folder that contain some text, found in the background.
 
 mod file;
 mod index;
+mod search;
 mod watch;
 mod worktree;
 
@@ -17,5 +19,6 @@ pub use file::{
     write_text_file,
 };
 pub use index::FileIndex;
+pub use search::{FileMatches, LineMatch, SearchError, SearchQuery, SearchScope, TextSearch};
 pub use watch::FolderWatcher;
 pub use worktree::{Entry, EntryId, EntryKind, Listing, Worktree};
