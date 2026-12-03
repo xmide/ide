@@ -6,7 +6,7 @@ use gpui::{
     MouseUpEvent, Pixels, ScrollWheelEvent, SharedString, Size, StyledText, Subscription, Task,
     Window, canvas, div, font, point, prelude::*, px, size,
 };
-use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection};
+use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection, Selections};
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
 use crate::display::{column_at, display_lines, line_runs, selected_columns, stop_at};
@@ -25,9 +25,9 @@ const CURSOR_WIDTH: Pixels = px(2.0);
 /// Where an editor is in its text: what is selected (or where the cursor is) and how far the
 /// text is scrolled. Taken from one editor with [`Editor::view_position`] and given to
 /// another with [`Editor::set_view_position`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ViewPosition {
-    selection: Selection,
+    selections: Selections,
     scroll: Scroll,
 }
 
@@ -59,9 +59,10 @@ pub struct Editor {
     placeholder: Option<SharedString>,
     /// What to colour, sorted by where each span starts. See [`Editor::set_highlights`].
     highlights: Vec<HighlightSpan>,
-    /// What is selected. The cursor is drawn at its head; when nothing is selected it is
-    /// empty and just a cursor.
-    pub(crate) selection: Selection,
+    /// What is selected: usually one selection, several with multiple cursors. A cursor is
+    /// drawn at the head of each; one with nothing selected is just a cursor. The view
+    /// follows the primary one, which is what [`Self::selection`] gives.
+    pub(crate) selections: Selections,
     /// Text being composed: typed but not final yet, like the accent of a dead key waiting
     /// for its letter, or the syllables an input method is turning into a character. The
     /// next thing typed replaces it. It is in the buffer and drawn underlined.
@@ -132,7 +133,7 @@ impl Editor {
             single_line: false,
             placeholder: None,
             buffer,
-            selection: Selection::default(),
+            selections: Selections::default(),
             marked: None,
             char_width: px(0.0),
             focus_handle,
@@ -172,25 +173,47 @@ impl Editor {
         &self.buffer
     }
 
+    /// The primary selection: the only one, unless there are several cursors.
     pub fn selection(&self) -> Selection {
-        self.selection
+        self.selections.primary()
+    }
+
+    /// Every selection, in the order of the text.
+    pub fn selections(&self) -> &Selections {
+        &self.selections
+    }
+
+    /// Selects these, the way the user does: the primary cursor is shown and kept on
+    /// screen. Positions that do not fit the text are brought to the nearest that do.
+    pub fn set_selections(&mut self, selections: Selections, cx: &mut Context<Self>) {
+        let selections = self.clipped(&selections);
+        self.set_selection(selections, cx);
+    }
+
+    /// `selections` with every end at a place of this editor's text where a cursor can be.
+    fn clipped(&self, selections: &Selections) -> Selections {
+        let clip = |offset| self.buffer.clip_offset(offset);
+        selections.map(|selection| Selection::new(clip(selection.anchor()), clip(selection.head())))
+    }
+
+    /// Goes back to one cursor: of several selections, only the primary is left.
+    pub(crate) fn remove_secondary_cursors(&mut self, cx: &mut Context<Self>) {
+        self.set_selection(self.selection(), cx);
     }
 
     /// Where this editor is in its text, to put another editor of the same document there.
     pub fn view_position(&self) -> ViewPosition {
         ViewPosition {
-            selection: self.selection,
+            selections: self.selections.clone(),
             scroll: self.scroll,
         }
     }
 
-    /// Goes where another editor was: the same selection, scrolled as far. Nothing is
+    /// Goes where another editor was: the same selections, scrolled as far. Nothing is
     /// scrolled to bring the cursor into view; if it was off screen there, it is here too.
     /// A position that does not fit this editor's text is brought to the nearest that does.
     pub fn set_view_position(&mut self, position: ViewPosition, cx: &mut Context<Self>) {
-        let clip = |offset| self.buffer.clip_offset(offset);
-        let (anchor, head) = (position.selection.anchor(), position.selection.head());
-        self.selection = Selection::new(clip(anchor), clip(head));
+        self.selections = self.clipped(&position.selections);
         // Rendering keeps the scroll within what the text and the window allow.
         self.scroll = position.scroll;
         self.reveal_cursor = false;
@@ -266,7 +289,7 @@ impl Editor {
                     // This editor made the change, and has its text already.
                     return;
                 }
-                // Another editor did: take the text, and keep the selection on the same
+                // Another editor did: take the text, and keep the selections on the same
                 // text as far as possible.
                 self.buffer = document.buffer().clone();
                 self.document_version = document.version();
@@ -276,8 +299,10 @@ impl Editor {
                         .map_or(offset, |change| change.moved(offset));
                     self.buffer.clip_offset(offset)
                 };
-                self.selection =
-                    Selection::new(moved(self.selection.anchor()), moved(self.selection.head()));
+                let moved = |selection: Selection| {
+                    Selection::new(moved(selection.anchor()), moved(selection.head()))
+                };
+                self.selections = self.selections.map(moved);
                 self.marked = None;
                 cx.emit(EditorEvent::Edited);
             }
@@ -285,15 +310,17 @@ impl Editor {
         cx.notify();
     }
 
-    /// Moves the cursor and makes sure it is on screen afterwards, even if it did not move
-    /// (pressing an arrow key brings back a cursor that was scrolled away).
+    /// Moves every cursor and makes sure the primary is on screen afterwards, even if it did
+    /// not move (pressing an arrow key brings back a cursor that was scrolled away).
+    /// Cursors that end up in the same place become one.
     pub(crate) fn move_cursor(&mut self, movement: Movement, cx: &mut Context<Self>) {
-        self.set_selection(self.selection.moved(movement, &self.buffer), cx);
+        self.set_selection(self.selections.moved(movement, &self.buffer), cx);
     }
 
     /// Changes the selection the way the user does: the cursor is shown and kept on screen.
-    fn set_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        self.selection = selection;
+    /// Given one selection, it is the only one afterwards.
+    fn set_selection(&mut self, selections: impl Into<Selections>, cx: &mut Context<Self>) {
+        self.selections = selections.into();
         // What is typed after moving is another undo step.
         self.close_undo_group(cx);
         self.show_cursor(cx);
@@ -354,7 +381,7 @@ impl Editor {
             1 => {
                 let offset = self.offset_at(event.position, true, window);
                 if event.modifiers.shift {
-                    Selection::new(self.selection.anchor(), offset)
+                    Selection::new(self.selection().anchor(), offset)
                 } else {
                     Selection::cursor(offset)
                 }
@@ -375,19 +402,19 @@ impl Editor {
             return;
         }
         let head = self.offset_at(event.position, true, window);
-        if head != self.selection.head() {
-            self.set_selection(Selection::new(self.selection.anchor(), head), cx);
+        if head != self.selection().head() {
+            self.set_selection(Selection::new(self.selection().anchor(), head), cx);
         }
     }
 
     /// Moves the cursor like [`Self::move_cursor`], selecting what it passes over.
     pub(crate) fn select(&mut self, movement: Movement, cx: &mut Context<Self>) {
-        self.set_selection(self.selection.extended(movement, &self.buffer), cx);
+        self.set_selection(self.selections.extended(movement, &self.buffer), cx);
     }
 
     /// Selects the whole text, with the cursor at the end. The view does not scroll there.
     pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.selection = Selection::new(0, self.buffer.len());
+        self.selections = Selection::new(0, self.buffer.len()).into();
         self.close_undo_group(cx);
         self.marked = None;
         self.restart_blink(cx);
@@ -406,12 +433,13 @@ impl Editor {
         } else {
             text
         };
-        let selection = self.selection;
+        // Until edits are made at every selection (task 10.8), the primary is the one.
+        let selection = self.selection();
         let edited = self.update_document(cx, |document, cx| {
             document.edit(start..end, text, selection, cx)
         });
         if edited {
-            self.selection = Selection::cursor(start + text.len());
+            self.selections = Selection::cursor(start + text.len()).into();
         }
         cx.emit(EditorEvent::Edited);
         self.show_cursor(cx);
@@ -434,7 +462,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if let Some(selection) = self.update_document(cx, step) {
-            self.selection = selection;
+            self.selections = selection.into();
         }
         cx.emit(EditorEvent::Edited);
         self.show_cursor(cx);
@@ -443,10 +471,10 @@ impl Editor {
     /// What copy and cut take: the selection or, with nothing selected, the whole line the
     /// cursor is on with its line ending.
     fn clipboard_range(&self) -> Range<usize> {
-        if self.selection.is_empty() {
-            Selection::line_at(self.selection.head(), &self.buffer).range()
+        if self.selection().is_empty() {
+            Selection::line_at(self.selection().head(), &self.buffer).range()
         } else {
-            self.selection.range()
+            self.selection().range()
         }
     }
 
@@ -478,17 +506,17 @@ impl Editor {
 
     /// Types `text` at the cursor, in place of what is selected.
     pub(crate) fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.replace(self.selection.range(), text, cx);
+        self.replace(self.selection().range(), text, cx);
     }
 
     /// Deletes what is selected. With nothing selected, deletes from the cursor to where
     /// `movement` would take it: `Left` is backspace, `Right` is delete. At the edge of the
     /// buffer there is nothing to delete.
     pub(crate) fn delete(&mut self, movement: Movement, cx: &mut Context<Self>) {
-        let range = if self.selection.is_empty() {
-            self.selection.extended(movement, &self.buffer).range()
+        let range = if self.selection().is_empty() {
+            self.selection().extended(movement, &self.buffer).range()
         } else {
-            self.selection.range()
+            self.selection().range()
         };
         self.replace(range, "", cx);
     }
@@ -571,16 +599,21 @@ impl Render for Editor {
         };
         let viewport_height = viewport.height;
 
-        // Where the cursor is: its line, and how far across that line it is drawn.
-        let head = self.buffer.clip_offset(self.selection.head());
-        let cursor = self.buffer.offset_to_point(head).unwrap_or_default();
-        let cursor_line_text = self.buffer.line_text(cursor.line).unwrap_or_default();
-        let cursor_x = LineMeasure::new(&cursor_line_text, char_width, window).x(cursor.column);
+        // Where a cursor is: its line, and how far across that line it is drawn.
+        let cursor_at = |selection: Selection, window: &mut Window| {
+            let head = self.buffer.clip_offset(selection.head());
+            let cursor = self.buffer.offset_to_point(head).unwrap_or_default();
+            let line_text = self.buffer.line_text(cursor.line).unwrap_or_default();
+            let x = LineMeasure::new(&line_text, char_width, window).x(cursor.column);
+            (cursor.line, x)
+        };
+        // The view follows the primary one.
+        let (cursor_line, cursor_x) = cursor_at(self.selection(), window);
         let reveal_cursor = std::mem::take(&mut self.reveal_cursor);
         if reveal_cursor {
             self.scroll.y = revealing(
                 self.scroll.y,
-                cursor.line as f32 * line_height,
+                cursor_line as f32 * line_height,
                 line_height,
                 f32::from(viewport_height),
             );
@@ -730,35 +763,53 @@ impl Render for Editor {
         .absolute()
         .size_full();
 
-        // The cursor is a thin bar over the text, placed by row and distance across. It lives inside
-        // the scrolled content, so it moves with the text.
-        let cursor_bar = (self.focus_handle.is_focused(window)
-            && !self.cursor_hidden
-            && visible.rows.contains(&cursor.line))
-        .then(|| {
-            div()
-                .absolute()
-                .top(LINE_HEIGHT * (cursor.line - visible.rows.start) as f32)
-                .left(cursor_x)
-                .w(CURSOR_WIDTH)
-                .h(LINE_HEIGHT)
-                .bg(colors.editor_cursor)
-        });
+        // Only the selections that touch the visible text are drawn.
+        let in_view = |selection: &Selection| {
+            let range = selection.range();
+            range.start <= visible_end && range.end >= visible_start
+        };
+        let in_view: Vec<Selection> = self.selections.iter().filter(in_view).collect();
 
-        // One rectangle per visible line the selection covers.
-        let selected = self.selection.range();
-        let selection_rows = if selected.is_empty() {
-            None
-        } else {
-            Some(visible.rows.clone().enumerate().filter_map(|(row, line)| {
-                let line_text = self.buffer.line_text(line).ok()?;
-                let line_start = self.buffer.point_to_offset(Point::new(line, 0)).ok()?;
-                let (columns, line_ending) = selected_columns(&line_text, line_start, &selected)?;
-                let measure = LineMeasure::new(&line_text, char_width, window);
+        // A cursor is a thin bar over the text, placed by row and distance across. It lives
+        // inside the scrolled content, so it moves with the text. There is one at the head
+        // of every selection.
+        let cursors_shown = self.focus_handle.is_focused(window) && !self.cursor_hidden;
+        let cursors = in_view.iter().filter(|_| cursors_shown);
+        let cursor_bars: Vec<_> = cursors
+            .map(|selection| cursor_at(*selection, window))
+            .filter(|(line, _)| visible.rows.contains(line))
+            .map(|(line, x)| {
+                div()
+                    .absolute()
+                    .top(LINE_HEIGHT * (line - visible.rows.start) as f32)
+                    .left(x)
+                    .w(CURSOR_WIDTH)
+                    .h(LINE_HEIGHT)
+                    .bg(colors.editor_cursor)
+            })
+            .collect();
+
+        // One rectangle per visible line each selection covers.
+        let mut selection_rows = Vec::new();
+        for (row, line) in visible.rows.clone().enumerate() {
+            let Ok(line_text) = self.buffer.line_text(line) else {
+                continue;
+            };
+            let line_start = offset_of_line(line);
+            let mut measure = None;
+            for selection in in_view.iter().filter(|selection| !selection.is_empty()) {
+                let selected = selection.range();
+                let columns = selected_columns(&line_text, line_start, &selected);
+                let Some((columns, line_ending)) = columns else {
+                    continue;
+                };
+                // Measured once per line, and only for a line with something selected.
+                let measure =
+                    measure.get_or_insert_with(|| LineMeasure::new(&line_text, char_width, window));
                 let (left, right) = (measure.x(columns.start), measure.x(columns.end));
                 // A selected line ending shows as one more cell.
                 let line_ending = if line_ending { char_width } else { px(0.0) };
-                Some(
+                selection_rows.push(
                     div()
                         .absolute()
                         .top(LINE_HEIGHT * row as f32)
@@ -766,10 +817,9 @@ impl Render for Editor {
                         .w(right - left + line_ending)
                         .h(LINE_HEIGHT)
                         .bg(colors.editor_selection),
-                )
-            }))
-        };
-        let selection_rows: Vec<_> = selection_rows.into_iter().flatten().collect();
+                );
+            }
+        }
 
         // Text being composed is underlined, the way macOS shows it everywhere.
         let marked_underline = self.marked.clone().and_then(|marked| {
@@ -820,13 +870,14 @@ impl Render for Editor {
                     .children(placeholder)
                     .children(styled_lines.into_iter().map(|line| row().child(line)))
                     .children(marked_underline)
-                    .children(cursor_bar),
+                    .children(cursor_bars),
             );
 
         // `track_focus` ties the element to the focus handle: a click on it gives the editor
         // the focus. The key context is what the editor's key bindings are scoped to.
         let single_line = self.single_line;
-        handle_actions(div(), !single_line, cx)
+        let several = self.selections.len() > 1;
+        handle_actions(div(), !single_line, several, cx)
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .w_full()
@@ -1181,7 +1232,7 @@ pub(crate) mod tests {
             let document = first.read(cx).document().clone();
             cx.new(|cx| {
                 let mut editor = Editor::for_document(document, window, cx);
-                editor.selection = Selection::cursor(4);
+                editor.selections = Selection::cursor(4).into();
                 editor
             })
         });
@@ -1618,5 +1669,114 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("backspace");
         cx.run_until_parked();
         assert_eq!(editor.read_with(cx, |editor, _| editor.buffer().text()), "");
+    }
+
+    /// (anchor, head) of every selection, and which is the primary.
+    fn selections_of(
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> (Vec<(usize, usize)>, usize) {
+        editor.read_with(cx, |editor, _| {
+            let ends = |selection: Selection| (selection.anchor(), selection.head());
+            let selections = editor.selections();
+            (
+                selections.iter().map(ends).collect(),
+                selections.primary_index(),
+            )
+        })
+    }
+
+    /// Puts a cursor at each of `offsets`, the one at index `primary` being the primary.
+    fn set_cursors(
+        offsets: &[usize],
+        primary: usize,
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) {
+        let cursors = Selections::cursors(offsets.iter().copied(), primary).unwrap();
+        editor.update(cx, |editor, cx| editor.set_selections(cursors, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn several_cursors_move_and_select_together(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("one two\nthree\n", cx);
+        click_in_the_editor(cx);
+        // A cursor in `one`, in `two` and in `three`; one past the end is brought back.
+        set_cursors(&[1, 5, 10, 99], 1, &editor, cx);
+        let cursors = [(1, 1), (5, 5), (10, 10), (14, 14)];
+        assert_eq!(selections_of(&editor, cx), (cursors.to_vec(), 1));
+
+        cx.simulate_keystrokes("right");
+        let cursors = [(2, 2), (6, 6), (11, 11), (14, 14)];
+        assert_eq!(selections_of(&editor, cx), (cursors.to_vec(), 1));
+        cx.simulate_keystrokes("shift-left shift-left");
+        let selected = [(2, 0), (6, 4), (11, 9), (14, 12)];
+        assert_eq!(selections_of(&editor, cx), (selected.to_vec(), 1));
+
+        // Those that come to the same place become one.
+        cx.simulate_keystrokes("cmd-left");
+        let cursors = [(0, 0), (8, 8)];
+        assert_eq!(selections_of(&editor, cx), (cursors.to_vec(), 0));
+        cx.simulate_keystrokes("cmd-shift-down");
+        assert_eq!(selections_of(&editor, cx), (vec![(0, 14)], 0));
+    }
+
+    #[gpui::test]
+    fn escape_and_a_click_go_back_to_one_cursor(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(MOUSE_TEXT, cx);
+        click_in_the_editor(cx);
+        set_cursors(&[1, 5, 21], 1, &editor, cx);
+        cx.simulate_keystrokes("shift-right");
+        assert_eq!(selections_of(&editor, cx).0, [(1, 2), (5, 6), (21, 22)]);
+
+        // Escape leaves the primary, as it is.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(selections_of(&editor, cx), (vec![(5, 6)], 0));
+
+        // A click puts the one cursor there.
+        set_cursors(&[1, 5, 21], 1, &editor, cx);
+        click(at(2, 2.0, &editor, cx), 1, Modifiers::default(), cx);
+        assert_eq!(selections_of(&editor, cx), (vec![(22, 22)], 0));
+        // And so does selecting everything.
+        set_cursors(&[1, 5], 0, &editor, cx);
+        cx.simulate_keystrokes("cmd-a");
+        assert_eq!(selections_of(&editor, cx), (vec![(0, 24)], 0));
+    }
+
+    #[gpui::test]
+    fn several_cursors_follow_what_another_editor_types(cx: &mut TestAppContext) {
+        let (first, cx) = open_editor("one two three", cx);
+        click_in_the_editor(cx);
+        let second = cx.update(|window, cx| {
+            let document = first.read(cx).document().clone();
+            cx.new(|cx| Editor::for_document(document, window, cx))
+        });
+        // The second has `one` selected and a cursor before `three`; a split takes both.
+        let selections = {
+            let mut selections = Selections::from(Selection::new(0, 3));
+            selections.add(Selection::cursor(8));
+            selections
+        };
+        second.update(cx, |editor, cx| editor.set_selections(selections, cx));
+        let position = second.read_with(cx, |editor, _| editor.view_position());
+        let third = cx.update(|window, cx| {
+            let document = first.read(cx).document().clone();
+            cx.new(|cx| {
+                let mut editor = Editor::for_document(document, window, cx);
+                editor.set_view_position(position, cx);
+                editor
+            })
+        });
+
+        // The first types before `two`: what is after it moves, in both.
+        cx.simulate_keystrokes("alt-right right");
+        cx.simulate_input("2 ");
+        assert_eq!(
+            first.read_with(cx, |editor, _| editor.buffer().text()),
+            "one 2 two three"
+        );
+        assert_eq!(selections_of(&second, cx), (vec![(0, 3), (10, 10)], 1));
+        assert_eq!(selections_of(&third, cx), (vec![(0, 3), (10, 10)], 1));
     }
 }

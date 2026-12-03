@@ -1441,17 +1441,17 @@ fn a_split_starts_where_the_tab_it_came_from_is(cx: &mut TestAppContext) {
             workspace.panes().iter().map(position).collect::<Vec<_>>()
         })
     };
-    let at_the_top = positions(cx)[0];
+    let at_the_top = positions(cx)[0].clone();
 
     // The cursor in the middle of the last line, with a character selected: the editor
     // scrolled to show it.
     cx.simulate_keystrokes("cmd-down left shift-left");
-    let before = positions(cx)[0];
+    let before = positions(cx)[0].clone();
     assert_eq!((before.0.anchor(), before.0.head()), (1503, 1502));
     assert_ne!(before.1, at_the_top.1);
 
     cx.simulate_keystrokes("cmd-\\");
-    assert_eq!(positions(cx), [before, before]);
+    assert_eq!(positions(cx), [before.clone(), before.clone()]);
 
     // From there on each editor goes its own way.
     cx.simulate_keystrokes("cmd-up");

@@ -43,7 +43,8 @@ actions!(
         Newline,
         DeleteBackward,
         DeleteForward,
-        InsertTab
+        InsertTab,
+        RemoveSecondaryCursors
     ]
 );
 
@@ -118,7 +119,12 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     registry.register("editor.newline", "Insert Line Break", Newline)?;
     registry.register("editor.delete_backward", "Delete Left", DeleteBackward)?;
     registry.register("editor.delete_forward", "Delete Right", DeleteForward)?;
-    registry.register("editor.insert_tab", "Insert Tab", InsertTab)
+    registry.register("editor.insert_tab", "Insert Tab", InsertTab)?;
+    registry.register(
+        "editor.remove_secondary_cursors",
+        "Remove Secondary Cursors",
+        RemoveSecondaryCursors,
+    )
 }
 
 /// Adds the editor's default keys (the macOS ones) to a keymap. They only apply inside an
@@ -159,6 +165,7 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("backspace", "editor.delete_backward"),
         ("delete", "editor.delete_forward"),
         ("tab", "editor.insert_tab"),
+        ("escape", "editor.remove_secondary_cursors"),
     ]
     .into_iter()
     .fold(keymap, |keymap, (keys, id)| {
@@ -172,7 +179,15 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
 /// An editor of a single line does not handle the keys that need several lines (up, down,
 /// enter, tab). An action nobody handles leaves its key to the elements around, so the owner of
 /// the editor can use those keys: a list under a search field moves with up and down.
-pub(crate) fn handle_actions(element: Div, multi_line: bool, cx: &mut Context<Editor>) -> Div {
+///
+/// For the same reason escape is only handled while there are `several_cursors` to go back
+/// from: otherwise it is for whoever is around, to close a popup.
+pub(crate) fn handle_actions(
+    element: Div,
+    multi_line: bool,
+    several_cursors: bool,
+    cx: &mut Context<Editor>,
+) -> Div {
     /// What most actions are: one of the editor's methods, given a movement.
     type Act = fn(&mut Editor, Movement, &mut Context<Editor>);
     /// One handler: when action `A` arrives, call `act` with `movement`.
@@ -209,6 +224,13 @@ pub(crate) fn handle_actions(element: Div, multi_line: bool, cx: &mut Context<Ed
         .on_action(cx.listener(|editor, _: &Cut, _window, cx| editor.cut(cx)))
         .on_action(cx.listener(|editor, _: &Copy, _window, cx| editor.copy(cx)))
         .on_action(cx.listener(|editor, _: &Paste, _window, cx| editor.paste(cx)));
+    let element = element.when(several_cursors, |element| {
+        element.on_action(
+            cx.listener(|editor, _: &RemoveSecondaryCursors, _window, cx| {
+                editor.remove_secondary_cursors(cx)
+            }),
+        )
+    });
     if !multi_line {
         return element;
     }

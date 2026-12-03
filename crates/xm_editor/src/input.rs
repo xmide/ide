@@ -40,7 +40,7 @@ impl Editor {
         range_utf16
             .map(|range| self.range_from_utf16(&range))
             .or_else(|| self.marked.clone())
-            .unwrap_or_else(|| self.selection.range())
+            .unwrap_or_else(|| self.selection().range())
     }
 }
 
@@ -77,8 +77,8 @@ impl EntityInputHandler for Editor {
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: self.range_to_utf16(&self.selection.range()),
-            reversed: self.selection.head() < self.selection.anchor(),
+            range: self.range_to_utf16(&self.selection().range()),
+            reversed: self.selection().head() < self.selection().anchor(),
         })
     }
 
@@ -132,10 +132,11 @@ impl EntityInputHandler for Editor {
             self.marked = Some(start..start + new_text.len());
         }
         if let Some(selected) = new_selected_range_utf16 {
-            self.selection = Selection::new(
+            let selected = Selection::new(
                 start + utf16_to_byte(new_text, selected.start),
                 start + utf16_to_byte(new_text, selected.end),
             );
+            self.selections = selected.into();
         }
     }
 
@@ -181,7 +182,7 @@ mod tests {
     /// (text, cursor offset)
     fn state(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> (String, usize) {
         editor.read_with(cx, |editor, _| {
-            (editor.buffer.text(), editor.selection.head())
+            (editor.buffer.text(), editor.selection().head())
         })
     }
 
