@@ -8,6 +8,8 @@
 //! key: every change to the query starts the filtering in the background and the rows are
 //! replaced when it is done. A query typed meanwhile drops the one before it.
 //!
+//! A query ending in `:line` opens the file at that line; Cmd+Enter opens it in a split.
+//!
 //! Files opened recently come first among those that match equally well, so with nothing
 //! typed the list starts with them, most recent first.
 
@@ -32,8 +34,35 @@ const MAX_MATCHES: usize = 100;
 pub enum FinderEvent {
     /// The user gave up (Escape).
     Dismissed,
-    /// The user chose this file: its path from the root of the project.
-    Confirmed(SharedString),
+    /// The user chose this file.
+    Confirmed(ChosenFile),
+}
+
+/// The file the user chose, and how to open it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChosenFile {
+    /// Its path from the root of the project.
+    pub path: SharedString,
+    /// The line to put the cursor on, counted from zero, when the query ended in `:line`.
+    pub line: Option<usize>,
+    /// Whether to open it in a new pane beside the active one (Cmd+Enter).
+    pub split: bool,
+}
+
+/// The part of the query that names the file, and the line it asks for: `main.rs:12` is
+/// `main.rs` at line 12 (counted from one, as the user sees lines). A `:` with no number
+/// yet, as while typing one, is left out of the name too.
+fn split_line(query: &str) -> (&str, Option<usize>) {
+    let Some((name, line)) = query.trim_end().rsplit_once(':') else {
+        return (query, None);
+    };
+    if line.is_empty() {
+        return (name, None);
+    }
+    match line.parse::<usize>() {
+        Ok(line) => (name, Some(line)),
+        Err(_) => (query, None),
+    }
 }
 
 /// A file that matches the query.
@@ -129,6 +158,7 @@ impl FileFinder {
             return;
         };
         let query = self.query_editor.read(cx).buffer().text();
+        let query = split_line(&query).0.to_string();
         let recent = self.recent.clone();
         let filter = cx.background_spawn(async move {
             let mut found = filter_paths(&query, files.iter().map(String::as_str));
@@ -161,9 +191,12 @@ impl FileFinder {
         }));
     }
 
-    fn confirm(&mut self, row: usize, cx: &mut Context<Self>) {
+    fn confirm(&mut self, row: usize, split: bool, cx: &mut Context<Self>) {
         if let Some(found) = self.matches.get(row) {
-            cx.emit(FinderEvent::Confirmed(found.path.clone()));
+            let query = self.query_editor.read(cx).buffer().text();
+            let line = split_line(&query).1.map(|line| line.saturating_sub(1));
+            let path = found.path.clone();
+            cx.emit(FinderEvent::Confirmed(ChosenFile { path, line, split }));
         }
     }
 
@@ -172,7 +205,10 @@ impl FileFinder {
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" => cx.emit(FinderEvent::Dismissed),
-            "enter" => self.confirm(self.selected, cx),
+            "enter" => {
+                let split = event.keystroke.modifiers.platform;
+                self.confirm(self.selected, split, cx)
+            }
             "down" => self.selected = (self.selected + 1).min(self.matches.len().saturating_sub(1)),
             "up" => self.selected = self.selected.saturating_sub(1),
             // Anything else is not ours: text goes on to the editor as typed input.
@@ -231,7 +267,9 @@ impl Render for FileFinder {
                 })
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| this.confirm(row, cx)),
+                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                        this.confirm(row, false, cx)
+                    }),
                 )
                 .child(path)
         });
@@ -257,5 +295,22 @@ impl Render for FileFinder {
                     .child(message)
             }))
             .children(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_line;
+
+    #[test]
+    fn a_line_number_is_split_off_the_query() {
+        assert_eq!(split_line("main.rs:12"), ("main.rs", Some(12)));
+        assert_eq!(split_line("main.rs:12 "), ("main.rs", Some(12)));
+        // While the number is being typed.
+        assert_eq!(split_line("main.rs:"), ("main.rs", None));
+        assert_eq!(split_line("main.rs"), ("main.rs", None));
+        // Not a number: the colon is part of what to look for.
+        assert_eq!(split_line("a:b"), ("a:b", None));
+        assert_eq!(split_line(":3"), ("", Some(3)));
     }
 }

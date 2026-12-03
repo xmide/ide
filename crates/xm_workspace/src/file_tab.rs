@@ -99,14 +99,7 @@ impl Workspace {
     ) {
         let path = path.as_ref();
         self.remember_recent_file(path);
-        // Tabs are closed inside the pane without telling us, so files whose tab is gone
-        // are forgotten here, when it matters.
-        let panes = self.panes.clone();
-        let has_tab = |view: &EntityId| panes.iter().any(|pane| pane.read(cx).has_view(*view));
-        self.open_files.retain_mut(|file| {
-            file.views.retain(has_tab);
-            !file.views.is_empty()
-        });
+        self.forget_closed_tabs(cx);
         if let Some(file) = self.open_files.iter().find(|file| file.path == path) {
             let here = |view: &&EntityId| self.pane.read(cx).has_view(**view);
             let view = *file.views.iter().find(here).unwrap_or(&file.views[0]);
@@ -207,6 +200,23 @@ impl Workspace {
     }
 
     /// The editor in the tab showing `view`, in whichever pane, if that tab shows one.
+    /// Tabs are closed inside the pane without telling us, so files whose tab is gone are
+    /// forgotten when it matters, by calling this.
+    pub(crate) fn forget_closed_tabs(&mut self, cx: &App) {
+        let panes = self.panes.clone();
+        let has_tab = |view: &EntityId| panes.iter().any(|pane| pane.read(cx).has_view(*view));
+        self.open_files.retain_mut(|file| {
+            file.views.retain(has_tab);
+            !file.views.is_empty()
+        });
+    }
+
+    /// Whether the file at `path` has a tab.
+    pub(crate) fn has_tab(&mut self, path: &Path, cx: &App) -> bool {
+        self.forget_closed_tabs(cx);
+        self.open_files.iter().any(|file| file.path == path)
+    }
+
     pub(crate) fn editor_of(&self, view: EntityId, cx: &App) -> Option<Entity<Editor>> {
         let pane = self.pane_of(view, cx)?;
         let pane = pane.read(cx);

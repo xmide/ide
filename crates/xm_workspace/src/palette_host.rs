@@ -1,15 +1,19 @@
 //! The workspace side of the popups that open over the window, the command palette and Go
 //! to File: opening and closing them, drawing them, and doing what the user picked.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
     AnyView, Context, Div, Entity, MouseButton, MouseDownEvent, Window, div, prelude::*, px,
 };
 use xm_actions::ActionRegistry;
+use xm_editor::Editor;
+use xm_text::{Point, Selection};
 
-use crate::{CommandPalette, FileFinder, FinderEvent, PaletteEvent, Workspace};
+use crate::{
+    ChosenFile, CommandPalette, Direction, FileFinder, FinderEvent, PaletteEvent, Workspace,
+};
 
 /// How many recently opened files the workspace remembers for Go to File.
 const MAX_RECENT_FILES: usize = 50;
@@ -77,14 +81,51 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.close_command_palette(window, cx);
-        if let FinderEvent::Confirmed(file) = event
+        if let FinderEvent::Confirmed(chosen) = event
             && let Some(project) = &self.project
         {
             // From the folder as the Explorer names it, so a file is the same file whichever
             // of the two opened it.
-            let path = project.entry(project.root()).path().join(file.as_ref());
-            self.open_file(path, window, cx);
+            let path = project
+                .entry(project.root())
+                .path()
+                .join(chosen.path.as_ref());
+            self.open_chosen_file(path, chosen, window, cx);
         }
+    }
+
+    /// Opens what Go to File chose: in a new pane to the right if asked, and at a line.
+    fn open_chosen_file(
+        &mut self,
+        path: PathBuf,
+        chosen: &ChosenFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !chosen.split {
+            self.open_file(&path, window, cx);
+        } else if self.has_tab(&path, cx) {
+            // Split from its tab, so both are editors of the same document.
+            self.open_file(&path, window, cx);
+            self.split_active_tab(Direction::Right, window, cx);
+        } else {
+            self.split_pane(Direction::Right, window, cx);
+            self.open_file(&path, window, cx);
+        }
+        let Some(line) = chosen.line else {
+            return;
+        };
+        let editor = self.pane.read(cx).active_view().cloned();
+        let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            // A line past the end goes to the last one.
+            let buffer = editor.buffer();
+            let line = line.min(buffer.line_count() - 1);
+            let offset = buffer.point_to_offset(Point::new(line, 0)).unwrap_or(0);
+            editor.set_selections(Selection::cursor(offset).into(), cx);
+        });
     }
 
     /// Puts `path` at the top of the recently opened files.

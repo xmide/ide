@@ -1790,3 +1790,45 @@ fn go_to_file_lists_recently_opened_files_first(cx: &mut TestAppContext) {
     let all = ["src/ui.rs", "readme.md", "src/main.rs", "src/lib.rs"];
     expect_finder_rows(&all, &workspace, cx);
 }
+
+#[gpui::test]
+fn go_to_file_opens_at_a_line_and_in_a_split(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("go-to-file-split", &["src/lib.rs", "src/main.rs"]);
+    std::fs::write(folder.0.join("src/lib.rs"), "a\nb\nc\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+
+    // `:2` is not part of the name; the cursor goes to the start of the second line.
+    cx.simulate_keystrokes("cmd-shift-o");
+    cx.simulate_input("lib:2");
+    expect_finder_rows(&["src/lib.rs"], &workspace, cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(panes_state(&workspace, cx), "[lib.rs]");
+    cx.simulate_input("x");
+    assert_eq!(editors_state(&workspace, cx), [("a\nxb\nc\n".into(), 3)]);
+
+    // Cmd+Enter opens it in a new pane to the right.
+    cx.simulate_keystrokes("cmd-shift-o");
+    cx.simulate_input("main");
+    expect_finder_rows(&["src/main.rs"], &workspace, cx);
+    cx.simulate_keystrokes("cmd-enter");
+    assert_eq!(panes_state(&workspace, cx), "lib.rs | [main.rs]");
+
+    // A file that has a tab is split from that tab: one more editor of the same document.
+    // A line past the end goes to the last one.
+    cx.simulate_keystrokes("cmd-shift-o");
+    cx.simulate_input("lib:99");
+    expect_finder_rows(&["src/lib.rs"], &workspace, cx);
+    cx.simulate_keystrokes("cmd-enter");
+    assert_eq!(panes_state(&workspace, cx), "lib.rs | [lib.rs] | main.rs");
+    cx.simulate_input("y");
+    let lib = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.pane.read(cx).active_view().unwrap().clone();
+        let editor = view.downcast::<Editor>().unwrap().read(cx);
+        (editor.buffer().text(), editor.selection().head())
+    });
+    assert_eq!(lib, ("a\nxb\nc\ny".into(), 8));
+}

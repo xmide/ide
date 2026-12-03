@@ -52,7 +52,7 @@ pub use contributions::{
 pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
-pub use go_to_file::{FileFinder, FinderEvent};
+pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
 pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
