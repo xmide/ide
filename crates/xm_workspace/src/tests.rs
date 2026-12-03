@@ -17,6 +17,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .bind("cmd-j", "workspace.toggle_bottom_dock")
             .bind("cmd-shift-p", "workspace.toggle_command_palette")
             .bind("cmd-shift-o", "workspace.go_to_file")
+            .bind("cmd-shift-f", "workspace.find_in_files")
             .bind("cmd-n", "workspace.new_tab")
             .bind("cmd-s", "workspace.save")
             .bind("cmd-w", "workspace.close_active_tab")
@@ -37,7 +38,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .register("explorer", "Explorer", "E", Explorer::build())
             .unwrap();
         panels
-            .register("search", "Search", "S", PlaceholderPanel::build("Search"))
+            .register(SearchPanel::ID, "Search", "S", SearchPanel::build())
             .unwrap();
         cx.set_global(panels);
         cx.set_global(Languages(
@@ -1866,4 +1867,198 @@ fn go_to_file_lists_ignored_files_when_asked(cx: &mut TestAppContext) {
     // Unticked: gone again.
     toggle(cx);
     expect_finder_rows(&[".gitignore", "src/lib.rs"], &workspace, cx);
+}
+
+/// The Search panel of the window, once it was shown.
+fn search_panel(
+    workspace: &Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> Entity<SearchPanel> {
+    workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_views.get(SearchPanel::ID).unwrap().clone();
+        view.downcast::<SearchPanel>().unwrap()
+    })
+}
+
+/// Waits for the Search panel to show these rows and this line under the fields. The
+/// search starts after a pause in the test's clock and runs on a thread of its own.
+fn expect_search(
+    rows: &[&str],
+    status: Option<&str>,
+    workspace: &Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let panel = search_panel(workspace, cx);
+    let state = |cx: &mut gpui::VisualTestContext| {
+        panel.read_with(cx, |panel, cx| {
+            let query = panel.fields()[0].read(cx).buffer().text();
+            (query, panel.rows_text(), panel.status_text(cx))
+        })
+    };
+    for _ in 0..100 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        let (_, shown, shown_status) = state(cx);
+        if shown == rows && shown_status.as_deref() == status {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the Search panel shows {:?}", state(cx));
+}
+
+#[gpui::test]
+fn find_in_files_searches_the_project_as_the_user_types(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("find-in-files", &["src/lib.rs", "src/main.rs", "notes.md"]);
+    std::fs::write(
+        folder.0.join("src/lib.rs"),
+        "pub fn foo() {}\n    foo_bar(Foo);\n",
+    )
+    .unwrap();
+    std::fs::write(folder.0.join("src/main.rs"), "fn main() { foo() }\n").unwrap();
+    std::fs::write(folder.0.join("notes.md"), "nothing\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        let project = workspace.project().unwrap();
+        let path = project.entry(project.root()).path().join("src/main.rs");
+        workspace.open_file(path, window, cx);
+    });
+
+    // The word selected in the editor is the query; the panel shows, the field has the
+    // keyboard and the results come.
+    cx.simulate_keystrokes("right right right shift-alt-right cmd-shift-f");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.side_dock.is_visible());
+        assert_eq!(
+            workspace.active_panel().map(|id| id.as_ref()),
+            Some(SearchPanel::ID)
+        );
+    });
+    let main = ["src/main.rs", "  1: fn [main]() { foo() }"];
+    expect_search(&main, Some("1 result in 1 file"), &workspace, cx);
+
+    // Typing replaces the selected query.
+    cx.simulate_input("foo");
+    let foo = [
+        "src/lib.rs",
+        "  1: pub fn [foo]() {}",
+        "  2:     [foo]_bar([Foo]);",
+        "src/main.rs",
+        "  1: fn main() { [foo]() }",
+    ];
+    expect_search(&foo, Some("4 results in 2 files"), &workspace, cx);
+
+    // The toggles narrow it down.
+    let panel = search_panel(&workspace, cx);
+    let toggle = |toggle, cx: &mut gpui::VisualTestContext| {
+        panel.update(cx, |panel, cx| panel.toggle(toggle, cx));
+    };
+    toggle(search_panel::Toggle::MatchCase, cx);
+    toggle(search_panel::Toggle::WholeWord, cx);
+    let whole = [
+        "src/lib.rs",
+        "  1: pub fn [foo]() {}",
+        "src/main.rs",
+        "  1: fn main() { [foo]() }",
+    ];
+    expect_search(&whole, Some("2 results in 2 files"), &workspace, cx);
+
+    // A file collapses to its name.
+    panel.update(cx, |panel, cx| panel.toggle_file(0, cx));
+    let collapsed = ["src/lib.rs", "src/main.rs", "  1: fn main() { [foo]() }"];
+    expect_search(&collapsed, Some("2 results in 2 files"), &workspace, cx);
+
+    // An invalid regular expression is said instead of searching.
+    toggle(search_panel::Toggle::Regex, cx);
+    cx.simulate_input("(");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    let status = panel
+        .read_with(cx, |panel, cx| panel.status_text(cx))
+        .unwrap();
+    assert!(status.starts_with("Invalid regular expression"), "{status}");
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.rows_text()),
+        [] as [String; 0]
+    );
+}
+
+#[gpui::test]
+fn the_search_panel_keeps_its_results_and_reads_unsaved_edits(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("find-in-files-unsaved", &["a.rs", "b.rs", "target/c.rs"]);
+    std::fs::write(folder.0.join(".gitignore"), "target/\n").unwrap();
+    for file in ["a.rs", "b.rs", "target/c.rs"] {
+        std::fs::write(folder.0.join(file), "old\n").unwrap();
+    }
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        let project = workspace.project().unwrap();
+        let path = project.entry(project.root()).path().join("a.rs");
+        workspace.open_file(path, window, cx);
+    });
+    // Not saved: the search reads the editor, not the disk.
+    cx.simulate_input("new ");
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("new");
+    expect_search(
+        &["a.rs", "  1: [new] old"],
+        Some("1 result in 1 file"),
+        &workspace,
+        cx,
+    );
+
+    // Only the query shows at first; the arrow opens the replace field, `···` the include
+    // and exclude fields.
+    let panel = search_panel(&workspace, cx);
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.open_parts()),
+        (false, false)
+    );
+    panel.update(cx, |panel, cx| {
+        panel.toggle_replace(cx);
+        panel.toggle_details(cx);
+    });
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.open_parts()),
+        (true, true)
+    );
+
+    // What git ignores is never searched.
+    let [query, _, exclude] = panel.read_with(cx, |panel, _| panel.fields());
+    let set = |editor: &Entity<Editor>, text: &str, cx: &mut gpui::VisualTestContext| {
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        document.update(cx, |document, cx| document.reload(text, cx));
+    };
+    set(&query, "old", cx);
+    let both = ["a.rs", "  1: new [old]", "b.rs", "  1: [old]"];
+    expect_search(&both, Some("2 results in 2 files"), &workspace, cx);
+    // Nor what the user excludes.
+    set(&exclude, "a.rs", cx);
+    expect_search(
+        &["b.rs", "  1: [old]"],
+        Some("1 result in 1 file"),
+        &workspace,
+        cx,
+    );
+    set(&exclude, "", cx);
+    expect_search(&both, Some("2 results in 2 files"), &workspace, cx);
+
+    // Another panel and back: the same query and results.
+    workspace.update(cx, |workspace, cx| {
+        workspace.select_panel(&"explorer".into(), cx)
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| {
+        workspace.select_panel(&SearchPanel::ID.into(), cx)
+    });
+    cx.run_until_parked();
+    let text = query.read_with(cx, |editor, _| editor.buffer().text());
+    assert_eq!(text, "old");
+    expect_search(&both, Some("2 results in 2 files"), &workspace, cx);
 }

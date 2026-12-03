@@ -40,6 +40,7 @@ mod panes;
 mod placeholder_panel;
 mod project;
 mod save;
+mod search_panel;
 mod status_bar;
 mod title_bar;
 
@@ -56,6 +57,7 @@ pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
 pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
+pub use search_panel::SearchPanel;
 pub use title_bar::title_bar_options;
 
 use std::collections::HashMap;
@@ -81,6 +83,7 @@ actions!(
         ToggleBottomDock,
         ToggleCommandPalette,
         GoToFile,
+        FindInFiles,
         OpenFolder,
         RefreshExplorer,
         NewTab,
@@ -114,6 +117,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         ToggleCommandPalette,
     )?;
     registry.register("workspace.go_to_file", "Go to File...", GoToFile)?;
+    registry.register("workspace.find_in_files", "Find in Files", FindInFiles)?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
     registry.register(
         "workspace.refresh_explorer",
@@ -425,6 +429,9 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, _: &GoToFile, window, cx| this.toggle_go_to_file(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),

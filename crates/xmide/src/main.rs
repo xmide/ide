@@ -9,8 +9,8 @@ use gpui::{
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_workspace::{
-    Explorer, OpenFolder, PlaceholderPanel, Save, SidePanelRegistry, StatusAlignment,
-    StatusBarRegistry, ToggleBottomDock, ToggleCommandPalette, ToggleSideDock, Workspace,
+    Explorer, OpenFolder, Save, SearchPanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
+    ToggleBottomDock, ToggleCommandPalette, ToggleSideDock, Workspace,
 };
 
 actions!(xmide, [Quit]);
@@ -23,6 +23,7 @@ fn default_keymap() -> Keymap {
         .bind("cmd-j", "workspace.toggle_bottom_dock")
         .bind("cmd-shift-p", "workspace.toggle_command_palette")
         .bind("cmd-shift-o", "workspace.go_to_file")
+        .bind("cmd-shift-f", "workspace.find_in_files")
         .bind("cmd-o", "workspace.open_folder")
         .bind("cmd-n", "workspace.new_tab")
         .bind("cmd-s", "workspace.save")
@@ -61,13 +62,12 @@ fn init_actions(cx: &mut App) {
     cx.set_global(xm_workspace::Languages(languages));
 }
 
-/// Registers what the shell shows before any plugin exists. Search is a placeholder until
-/// the real one arrives.
+/// Registers what the shell shows before any plugin exists.
 fn init_contributions(cx: &mut App) {
     let mut panels = SidePanelRegistry::default();
     panels
         .register("explorer", "Explorer", "E", Explorer::build())
-        .and_then(|()| panels.register("search", "Search", "S", PlaceholderPanel::build("Search")))
+        .and_then(|()| panels.register(SearchPanel::ID, "Search", "S", SearchPanel::build()))
         .expect("built-in panel ids are unique");
     cx.set_global(panels);
 
