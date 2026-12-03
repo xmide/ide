@@ -856,3 +856,69 @@ fn closing_a_modified_tab_asks_first(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), true));
 }
+
+#[gpui::test]
+fn closing_the_window_or_quitting_asks_about_unsaved_changes(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("quit", &["a.txt", "b.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let window_count = |cx: &mut gpui::VisualTestContext| cx.windows().len();
+    let titles = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.pane.read(cx);
+            (0..pane.tab_count())
+                .map(|index| pane.title(index).unwrap().to_string())
+                .collect()
+        })
+    };
+    let answer = |file: &str, button: &str, cx: &mut gpui::VisualTestContext| {
+        let (message, _) = cx.pending_prompt().expect("there are unsaved changes");
+        assert!(message.contains(file), "{message}");
+        cx.simulate_prompt_answer(button);
+        cx.run_until_parked();
+    };
+    // Two files with changes and, between them, one without.
+    for (file, text) in [("a.txt", "one"), ("b.txt", "two")] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(file), window, cx);
+            if file == "a.txt" {
+                workspace.open_untitled_tab(window, cx);
+                workspace.open_file(root.join(file), window, cx);
+            }
+        });
+        cx.simulate_input(text);
+    }
+
+    // Quitting asks about each in turn; Cancel on the second one stops there. What was
+    // answered before stays answered.
+    cx.update(|_, cx| quit(cx));
+    cx.run_until_parked();
+    answer("a.txt", "Save", cx);
+    answer("b.txt", "Cancel", cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one");
+    assert_eq!(titles(cx), ["Untitled-1", "Untitled-2", "b.txt"]);
+
+    // The same for the window: it stays open while there is something to ask...
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    answer("b.txt", "Cancel", cx);
+    assert_eq!(window_count(cx), 1);
+    // ...and closes by itself once the last change is dealt with.
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    answer("b.txt", "Don't Save", cx);
+    assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "");
+    assert_eq!(window_count(cx), 0);
+}
+
+#[gpui::test]
+fn closing_the_window_without_changes_asks_nothing(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-n");
+    cx.update(|_, cx| quit(cx));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(cx.simulate_close());
+    assert!(!cx.has_pending_prompt());
+}

@@ -1,6 +1,6 @@
-//! Closing tabs, without losing what was typed in them.
+//! Closing tabs, the window and the application, without losing what was typed.
 
-use gpui::{Context, EntityId, PromptLevel, Window};
+use gpui::{App, Context, EntityId, PromptLevel, Task, Window};
 use xm_editor::Editor;
 
 use crate::Workspace;
@@ -22,13 +22,24 @@ impl Workspace {
     /// changes the user is asked what to do with them: save them and close, close without
     /// saving, or not close after all.
     pub fn request_close(&mut self, view: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab_asking(view, window, cx).detach();
+    }
+
+    /// Does what [`Self::request_close`] says. The answer, once the user has given theirs,
+    /// is whether the tab is closed: `false` if they cancelled or the save did not work.
+    fn close_tab_asking(
+        &mut self,
+        view: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
         let pane = self.pane.read(cx);
         let Some(index) = pane.index_of(view) else {
-            return;
+            return Task::ready(true);
         };
         if !pane.is_tab_modified(index) {
             self.close_view(view, window, cx);
-            return;
+            return Task::ready(true);
         }
         // Show the tab the question is about.
         self.update_pane(window, cx, |pane| pane.activate_tab(index));
@@ -50,27 +61,75 @@ impl Workspace {
             let save = match answer.await {
                 Ok(0) => true,
                 Ok(1) => false,
-                _ => return,
+                _ => return false,
             };
             if let Some(editor) = editor.filter(|_| save) {
                 let Ok(saving) = workspace.update_in(cx, |workspace, window, cx| {
                     workspace.save_editor(&editor, window, cx)
                 }) else {
-                    return;
+                    return false;
                 };
                 // Cancelled in the save dialog, or the file could not be written: the
                 // changes are still only here, so the tab stays.
                 if !saving.await {
-                    return;
+                    return false;
                 }
             }
             workspace
                 .update_in(cx, |workspace, window, cx| {
                     workspace.close_view(view, window, cx)
                 })
-                .ok();
+                .is_ok()
+        })
+    }
+
+    /// Closes every tab that has unsaved changes, asking about each in turn. The answer is
+    /// whether they are all closed; it stops at the first one the user keeps open.
+    pub fn close_modified_tabs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let views = self.pane.read(cx).modified_views();
+        if views.is_empty() {
+            return Task::ready(true);
+        }
+        cx.spawn_in(window, async move |workspace, cx| {
+            for view in views {
+                let Ok(closing) = workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.close_tab_asking(view, window, cx)
+                }) else {
+                    return false;
+                };
+                if !closing.await {
+                    return false;
+                }
+            }
+            true
+        })
+    }
+
+    /// The system asks this when the user closes the window. With unsaved changes the
+    /// answer is no for now: the user is asked about them, and if none is left afterwards
+    /// the window closes itself.
+    pub(crate) fn window_should_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.pane.read(cx).modified_views().is_empty() {
+            return true;
+        }
+        let closing = self.close_modified_tabs(window, cx);
+        cx.spawn_in(window, async move |workspace, cx| {
+            if closing.await {
+                workspace
+                    .update_in(cx, |_, window, _| window.remove_window())
+                    .ok();
+            }
         })
         .detach();
+        false
     }
 
     /// Closes the tab showing `view`, whatever state it is in.
@@ -81,4 +140,29 @@ impl Workspace {
             }
         });
     }
+}
+
+/// Quits the application, unless the user decides to keep a tab with unsaved changes open
+/// when asked about it. This is what a Quit command should call instead of `App::quit`.
+pub fn quit(cx: &mut App) {
+    let windows: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<Workspace>())
+        .collect();
+    cx.spawn(async move |cx| {
+        for window in windows {
+            let Ok(closing) = window.update(cx, |workspace, window, cx| {
+                workspace.close_modified_tabs(window, cx)
+            }) else {
+                // The window is gone already.
+                continue;
+            };
+            if !closing.await {
+                return;
+            }
+        }
+        cx.update(|cx| cx.quit()).ok();
+    })
+    .detach();
 }

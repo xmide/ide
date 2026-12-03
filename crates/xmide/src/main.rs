@@ -47,7 +47,8 @@ fn init_actions(cx: &mut App) {
     cx.set_global(registry);
     cx.set_global(keymap);
 
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    // Not `cx.quit()`: the workspace first asks about unsaved changes.
+    cx.on_action(|_: &Quit, cx| xm_workspace::quit(cx));
 }
 
 /// Registers what the shell shows before any plugin exists. Search is a placeholder until

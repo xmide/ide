@@ -38,6 +38,7 @@ mod save;
 mod status_bar;
 mod title_bar;
 
+pub use close::quit;
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use contributions::{
     BuildPanelView, DuplicateId, SidePanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
@@ -172,6 +173,15 @@ impl Workspace {
             },
         )
         .detach();
+
+        // Closing the window goes through the workspace, which may have unsaved changes.
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |workspace, cx| {
+                workspace.window_should_close(window, cx)
+            })
+            .unwrap_or(true)
+        });
 
         let mut workspace = Self {
             focus_handle,

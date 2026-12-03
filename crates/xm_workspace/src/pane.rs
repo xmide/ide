@@ -131,6 +131,15 @@ impl Pane {
         self.tabs.get(index).is_some_and(|tab| tab.modified)
     }
 
+    /// The views (`entity.entity_id()`) of the tabs marked as modified, left to right.
+    pub fn modified_views(&self) -> Vec<EntityId> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.modified)
+            .map(|tab| tab.view.entity_id())
+            .collect()
+    }
+
     /// The view of the active tab. `None` when there are no tabs.
     pub fn active_view(&self) -> Option<&AnyView> {
         self.active.map(|index| &self.tabs[index].view)
