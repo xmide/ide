@@ -22,6 +22,15 @@ const RIGHT_MARGIN_COLUMNS: usize = 2;
 /// Width of the bar drawn at the cursor.
 const CURSOR_WIDTH: Pixels = px(2.0);
 
+/// Where an editor is in its text: what is selected (or where the cursor is) and how far the
+/// text is scrolled. Taken from one editor with [`Editor::view_position`] and given to
+/// another with [`Editor::set_view_position`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewPosition {
+    selection: Selection,
+    scroll: Scroll,
+}
+
 /// What an editor tells whoever subscribed to it (GPUI's `cx.subscribe`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
@@ -165,6 +174,28 @@ impl Editor {
 
     pub fn selection(&self) -> Selection {
         self.selection
+    }
+
+    /// Where this editor is in its text, to put another editor of the same document there.
+    pub fn view_position(&self) -> ViewPosition {
+        ViewPosition {
+            selection: self.selection,
+            scroll: self.scroll,
+        }
+    }
+
+    /// Goes where another editor was: the same selection, scrolled as far. Nothing is
+    /// scrolled to bring the cursor into view; if it was off screen there, it is here too.
+    /// A position that does not fit this editor's text is brought to the nearest that does.
+    pub fn set_view_position(&mut self, position: ViewPosition, cx: &mut Context<Self>) {
+        let clip = |offset| self.buffer.clip_offset(offset);
+        let (anchor, head) = (position.selection.anchor(), position.selection.head());
+        self.selection = Selection::new(clip(anchor), clip(head));
+        // Rendering keeps the scroll within what the text and the window allow.
+        self.scroll = position.scroll;
+        self.reveal_cursor = false;
+        self.marked = None;
+        cx.notify();
     }
 
     /// The document this editor shows, to show it in another editor too.

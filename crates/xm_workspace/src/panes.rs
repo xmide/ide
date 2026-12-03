@@ -108,8 +108,8 @@ impl Workspace {
 
     /// The Split Right and Split Down actions: opens a pane on the given side of the active
     /// one, showing what the active tab shows, and goes to it. Both tabs are editors of the
-    /// same document, each with its own cursor and scroll position; the new one starts at
-    /// the top. If the active tab is not an editor, or there is none, the new pane is empty.
+    /// same document, each with its own cursor and scroll position; the new one starts
+    /// where the other is. If the active tab is not an editor, or there is none, the new pane is empty.
     pub fn split_active_tab(
         &mut self,
         side: Direction,
@@ -134,7 +134,11 @@ impl Workspace {
             file.views.push(copy.entity_id());
         }
         let spans = editor.read(cx).highlights().to_vec();
-        copy.update(cx, |copy, cx| copy.set_highlights(spans, cx));
+        let position = editor.read(cx).view_position();
+        copy.update(cx, |copy, cx| {
+            copy.set_highlights(spans, cx);
+            copy.set_view_position(position, cx);
+        });
         pane
     }
 

@@ -25,4 +25,4 @@ pub mod settings;
 
 pub use actions::*;
 pub use document::{Change, Document, DocumentEvent};
-pub use editor::{Editor, EditorEvent};
+pub use editor::{Editor, EditorEvent, ViewPosition};

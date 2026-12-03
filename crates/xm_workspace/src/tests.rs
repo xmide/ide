@@ -1352,6 +1352,44 @@ fn a_split_shows_the_same_file_in_both_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_split_starts_where_the_tab_it_came_from_is(cx: &mut TestAppContext) {
+    // Enough lines to scroll.
+    let folder = TestFolder::new("split-position", &["long.txt"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("long.txt");
+    std::fs::write(&path, "line\n".repeat(300) + "last").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+    // (selection, selection and scroll) of the active editor of every pane.
+    let positions = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let position = |pane: &Entity<Pane>| {
+                let view = pane.read(cx).active_view().unwrap().clone();
+                let editor = view.downcast::<Editor>().unwrap().read(cx);
+                (editor.selection(), editor.view_position())
+            };
+            workspace.panes().iter().map(position).collect::<Vec<_>>()
+        })
+    };
+    let at_the_top = positions(cx)[0];
+
+    // The cursor in the middle of the last line, with a character selected: the editor
+    // scrolled to show it.
+    cx.simulate_keystrokes("cmd-down left shift-left");
+    let before = positions(cx)[0];
+    assert_eq!((before.0.anchor(), before.0.head()), (1503, 1502));
+    assert_ne!(before.1, at_the_top.1);
+
+    cx.simulate_keystrokes("cmd-\\");
+    assert_eq!(positions(cx), [before, before]);
+
+    // From there on each editor goes its own way.
+    cx.simulate_keystrokes("cmd-up");
+    assert_eq!(positions(cx), [before, at_the_top]);
+}
+
+#[gpui::test]
 fn an_untitled_tab_split_in_two_is_saved_as_one_file(cx: &mut TestAppContext) {
     let folder = TestFolder::new("split-untitled", &["other.txt"]);
     let path = std::fs::canonicalize(&folder.0).unwrap().join("lib.rs");
