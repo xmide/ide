@@ -304,9 +304,8 @@ impl Editor {
                 self.buffer = document.buffer().clone();
                 self.document_version = document.version();
                 let moved = |offset: usize| {
-                    let offset = change
-                        .as_ref()
-                        .map_or(offset, |change| change.moved(offset));
+                    let changes = change.iter().flatten();
+                    let offset = changes.fold(offset, |offset, change| change.moved(offset));
                     self.buffer.clip_offset(offset)
                 };
                 let moved = |selection: Selection| {
@@ -439,32 +438,62 @@ impl Editor {
         self.restart_blink(cx);
     }
 
-    /// Replaces the text in `range` with `text` and leaves the cursor after it. Every change
-    /// to the text goes through here.
+    /// Replaces the text in `range` with `text` and leaves the cursor after it.
+    ///
+    /// With several cursors the same is done at each: `range` is taken as said of the
+    /// primary, and every other selection gets the range that is at the same place from
+    /// its own cursor. That is what typing needs (the range is the selection itself) and
+    /// what the system asks while composing (the range is the few characters before the
+    /// cursor that the next key replaces).
     pub(crate) fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
-        let start = self.buffer.clip_offset(range.start);
-        let end = self.buffer.clip_offset(range.end).max(start);
-        // A text field stays one line whatever is pasted into it.
-        let one_line;
-        let text = if self.single_line && text.contains(['\n', '\r']) {
-            one_line = text.replace(['\n', '\r'], " ");
-            &one_line
-        } else {
-            text
-        };
-        // Until edits are made at every selection (task 10.8), the primary is the one.
-        let selection = self.selection();
-        let edited = self.update_document(cx, |document, cx| {
-            document.edit(start..end, text, selection, cx)
+        let primary = self.selection();
+        let ranges = self.selections.iter().map(|selection| {
+            if range == primary.range() {
+                return selection.range();
+            }
+            // As far before and after this head as `range` is from the primary's.
+            let from = |offset: usize| (selection.head() + offset).saturating_sub(primary.head());
+            from(range.start)..from(range.end)
         });
-        if edited {
-            self.selections = Selection::cursor(start + text.len()).into();
+        let edits = ranges.map(|range| (range, text)).collect();
+        self.replace_each(edits, cx);
+    }
+
+    /// Makes these replacements, given in the order of the text, as one undo step, and
+    /// leaves a cursor after each. Every change to the text goes through here.
+    fn replace_each(&mut self, edits: Vec<(Range<usize>, &str)>, cx: &mut Context<Self>) {
+        // A text field stays one line whatever is pasted into it.
+        let single_line = self.single_line;
+        let one_line = |(_, text): &(Range<usize>, &str)| -> String {
+            match single_line {
+                true => text.replace(['\n', '\r'], " "),
+                false => text.to_string(),
+            }
+        };
+        let texts: Vec<String> = edits.iter().map(one_line).collect();
+        // Ranges that fit the text and do not overlap: two that do become one, replaced
+        // once (two cursors on a line that is cut, cut it once).
+        let mut fitted: Vec<(Range<usize>, &str)> = Vec::with_capacity(edits.len());
+        for ((range, _), text) in edits.iter().zip(&texts) {
+            let start = self.buffer.clip_offset(range.start);
+            let end = self.buffer.clip_offset(range.end).max(start);
+            match fitted.last_mut() {
+                Some((last, _)) if start < last.end => last.end = last.end.max(end),
+                _ => fitted.push((start..end, text)),
+            }
+        }
+        let selections = self.selections.clone();
+        let after = self.update_document(cx, |document, cx| {
+            document.edit_all(&fitted, selections, cx)
+        });
+        if let Some(after) = after {
+            self.selections = after;
         }
         cx.emit(EditorEvent::Edited);
         self.show_cursor(cx);
     }
 
-    /// Takes back the last undo step and puts the selection back as it was before it.
+    /// Takes back the last undo step and puts the selections back as they were before it.
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
         self.travel(Document::undo, cx);
     }
@@ -477,29 +506,43 @@ impl Editor {
     /// One step back or forward in the history.
     fn travel(
         &mut self,
-        step: fn(&mut Document, &mut Context<Document>) -> Option<Selection>,
+        step: fn(&mut Document, &mut Context<Document>) -> Option<Selections>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(selection) = self.update_document(cx, step) {
-            self.selections = selection.into();
+        if let Some(selections) = self.update_document(cx, step) {
+            self.selections = self.clipped(&selections);
         }
         cx.emit(EditorEvent::Edited);
         self.show_cursor(cx);
     }
 
-    /// What copy and cut take: the selection or, with nothing selected, the whole line the
-    /// cursor is on with its line ending.
-    fn clipboard_range(&self) -> Range<usize> {
-        if self.selection().is_empty() {
-            Selection::line_at(self.selection().head(), &self.buffer).range()
-        } else {
-            self.selection().range()
+    /// What copy and cut take: every selection or, where nothing is selected, the whole
+    /// line the cursor is on with its line ending. A line with two cursors is taken once.
+    fn clipboard_ranges(&self) -> Vec<Range<usize>> {
+        let mut ranges: Vec<Range<usize>> = Vec::with_capacity(self.selections.len());
+        for selection in self.selections.iter() {
+            let range = match selection.is_empty() {
+                true => Selection::line_at(selection.head(), &self.buffer).range(),
+                false => selection.range(),
+            };
+            match ranges.last_mut() {
+                Some(last) if range.start < last.end => last.end = last.end.max(range.end),
+                _ => ranges.push(range),
+            }
         }
+        ranges
     }
 
-    /// Puts the selection, or the cursor's line, on the system clipboard.
+    /// Puts the selections, or the cursors' lines, on the system clipboard: one after the
+    /// other, each on a line of its own.
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
-        let text = self.buffer.text_in_range(self.clipboard_range());
+        let mut text = String::new();
+        for range in self.clipboard_ranges() {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&self.buffer.text_in_range(range));
+        }
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -509,35 +552,45 @@ impl Editor {
     pub(crate) fn cut(&mut self, cx: &mut Context<Self>) {
         self.copy(cx);
         self.close_undo_group(cx);
-        self.replace(self.clipboard_range(), "", cx);
+        let ranges = self.clipboard_ranges();
+        self.replace_each(ranges.into_iter().map(|range| (range, "")).collect(), cx);
         self.close_undo_group(cx);
     }
 
-    /// Types the text on the system clipboard, as an undo step of its own.
+    /// Types the text on the system clipboard, as an undo step of its own. With several
+    /// cursors and as many lines on the clipboard, each cursor gets its line: what was
+    /// copied from several cursors goes back to several cursors.
     pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
         self.close_undo_group(cx);
-        self.insert(&text, cx);
+        let cursors = self.selections.len();
+        if cursors > 1 && text.lines().count() == cursors {
+            let ranges = self.selections.iter().map(|selection| selection.range());
+            self.replace_each(ranges.zip(text.lines()).collect(), cx);
+        } else {
+            self.insert(&text, cx);
+        }
         self.close_undo_group(cx);
     }
 
-    /// Types `text` at the cursor, in place of what is selected.
+    /// Types `text` at every cursor, in place of what is selected.
     pub(crate) fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.replace(self.selection().range(), text, cx);
+        let ranges = self.selections.iter().map(|selection| selection.range());
+        self.replace_each(ranges.map(|range| (range, text)).collect(), cx);
     }
 
-    /// Deletes what is selected. With nothing selected, deletes from the cursor to where
+    /// Deletes what is selected. Where nothing is selected, deletes from the cursor to where
     /// `movement` would take it: `Left` is backspace, `Right` is delete. At the edge of the
     /// buffer there is nothing to delete.
     pub(crate) fn delete(&mut self, movement: Movement, cx: &mut Context<Self>) {
-        let range = if self.selection().is_empty() {
-            self.selection().extended(movement, &self.buffer).range()
-        } else {
-            self.selection().range()
+        let range = |selection: Selection| match selection.is_empty() {
+            true => selection.extended(movement, &self.buffer).range(),
+            false => selection.range(),
         };
-        self.replace(range, "", cx);
+        let ranges = self.selections.iter().map(range);
+        self.replace_each(ranges.map(|range| (range, "")).collect(), cx);
     }
 
     /// Shows the cursor and starts the blink timer from zero. Called when the editor gets
@@ -1858,5 +1911,144 @@ pub(crate) mod tests {
         click(at(0, 2.0, &field, cx), 1, alt, cx);
         cx.simulate_keystrokes("cmd-alt-up cmd-alt-down");
         assert_eq!(selections_of(&field, cx), (vec![(2, 2)], 0));
+    }
+
+    /// The text of an editor and the head of each of its cursors.
+    fn text_and_cursors(
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> (String, Vec<usize>) {
+        let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+        let heads = selections_of(editor, cx)
+            .0
+            .into_iter()
+            .map(|(_, head)| head);
+        (text, heads.collect())
+    }
+
+    #[gpui::test]
+    fn typing_and_deleting_apply_at_every_cursor(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("one\ntwo\nthrée", cx);
+        click_in_the_editor(cx);
+        // At the end of each line.
+        set_cursors(&[3, 7, 14], 2, &editor, cx);
+        let state = |text: &str, cursors: &[usize]| (text.to_string(), cursors.to_vec());
+
+        cx.simulate_input(";!");
+        assert_eq!(
+            text_and_cursors(&editor, cx),
+            state("one;!\ntwo;!\nthrée;!", &[5, 11, 20])
+        );
+        // Each cursor deletes a character of its own size.
+        cx.simulate_keystrokes("backspace backspace backspace backspace");
+        assert_eq!(
+            text_and_cursors(&editor, cx),
+            state("o\nt\nthr", &[1, 3, 7])
+        );
+
+        // What was typed is one undo step and what was deleted another; both give every
+        // selection back, and redo every cursor.
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(
+            text_and_cursors(&editor, cx),
+            state("one;!\ntwo;!\nthrée;!", &[5, 11, 20])
+        );
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(
+            text_and_cursors(&editor, cx),
+            state("one\ntwo\nthrée", &[3, 7, 14])
+        );
+        assert_eq!(selections_of(&editor, cx).1, 2);
+        cx.simulate_keystrokes("cmd-shift-z");
+        assert_eq!(
+            text_and_cursors(&editor, cx),
+            state("one;!\ntwo;!\nthrée;!", &[5, 11, 20])
+        );
+        cx.simulate_keystrokes("cmd-z");
+
+        // Typing replaces what each one has selected; enter and delete work at each too.
+        cx.simulate_keystrokes("alt-shift-left");
+        cx.simulate_input("x");
+        assert_eq!(text_and_cursors(&editor, cx), state("x\nx\nx", &[1, 3, 5]));
+        cx.simulate_keystrokes("enter left left delete");
+        assert_eq!(
+            text_and_cursors(&editor, cx),
+            state("\n\n\n\n\n", &[0, 2, 4])
+        );
+        // Cursors that the deleting brings together are one: the next key is typed once.
+        cx.simulate_keystrokes("delete delete");
+        cx.simulate_input("a");
+        assert_eq!(text_and_cursors(&editor, cx), state("a", &[1]));
+    }
+
+    #[gpui::test]
+    fn the_clipboard_takes_and_gives_every_selection(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("one two\nthree\nfour", cx);
+        click_in_the_editor(cx);
+        let clipboard =
+            |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
+        let state = |text: &str, cursors: &[usize]| (text.to_string(), cursors.to_vec());
+
+        // `one` and `three` selected: copied one per line, and pasted back one per cursor.
+        set_cursors(&[0, 8], 0, &editor, cx);
+        cx.simulate_keystrokes("alt-shift-right cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("one\nthree"));
+        cx.simulate_keystrokes("cmd-x");
+        assert_eq!(
+            text_and_cursors(&editor, cx),
+            state(" two\n\nfour", &[0, 5])
+        );
+        cx.simulate_keystrokes("cmd-v cmd-v");
+        assert_eq!(
+            text_and_cursors(&editor, cx),
+            state("oneone two\nthreethree\nfour", &[6, 21])
+        );
+        // The paste is one undo step.
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(
+            text_and_cursors(&editor, cx),
+            state("one two\nthree\nfour", &[3, 13])
+        );
+
+        // Something else on the clipboard is pasted whole at each cursor.
+        cx.write_to_clipboard(ClipboardItem::new_string("-".into()));
+        cx.simulate_keystrokes("cmd-v");
+        assert_eq!(
+            text_and_cursors(&editor, cx),
+            state("one- two\nthree-\nfour", &[4, 15])
+        );
+
+        // With nothing selected, cut takes the lines: once each, even with two cursors on
+        // one, and a cursor is left where each was.
+        set_cursors(&[1, 5, 18], 0, &editor, cx);
+        cx.simulate_keystrokes("cmd-x");
+        assert_eq!(clipboard(cx).as_deref(), Some("one- two\nfour"));
+        assert_eq!(text_and_cursors(&editor, cx), state("three-\n", &[0, 7]));
+    }
+
+    #[gpui::test]
+    fn another_editor_follows_edits_made_at_several_cursors(cx: &mut TestAppContext) {
+        let (first, cx) = open_editor("one two three", cx);
+        click_in_the_editor(cx);
+        let second = cx.update(|window, cx| {
+            let document = first.read(cx).document().clone();
+            cx.new(|cx| Editor::for_document(document, window, cx))
+        });
+        // The second has `two` selected and a cursor at the end.
+        let selections = {
+            let mut selections = Selections::from(Selection::new(4, 7));
+            selections.add(Selection::cursor(13));
+            selections
+        };
+        second.update(cx, |editor, cx| editor.set_selections(selections, cx));
+
+        // The first types before each word.
+        set_cursors(&[0, 4, 8], 0, &first, cx);
+        cx.simulate_input("<<");
+        assert_eq!(
+            first.read_with(cx, |editor, _| editor.buffer().text()),
+            "<<one <<two <<three"
+        );
+        assert_eq!(selections_of(&second, cx).0, [(6, 11), (19, 19)]);
     }
 }

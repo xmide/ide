@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use gpui::{Context, EventEmitter};
-use xm_text::{Buffer, History, Selection};
+use xm_text::{Buffer, History, Selections};
 
 /// One replacement of text: `range` of the old text became `new_len` bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,9 +34,10 @@ impl Change {
 /// What a document tells whoever subscribed to it (GPUI's `cx.subscribe`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentEvent {
-    /// The text may have changed. With the replacement that was made, when it was a single
-    /// one; `None` after an undo or a redo, which can be several.
-    Changed(Option<Change>),
+    /// The text may have changed. With the replacements that were made, in the order they
+    /// were made (each is a replacement in the text the one before it left); `None` after
+    /// an undo or a redo, which this does not describe.
+    Changed(Option<Vec<Change>>),
     /// [`Document::is_modified`] now answers differently.
     ModifiedChanged,
 }
@@ -100,7 +101,7 @@ impl Document {
         if let Some(change) = difference {
             self.history = History::new();
             self.version += 1;
-            cx.emit(DocumentEvent::Changed(Some(change)));
+            cx.emit(DocumentEvent::Changed(Some(vec![change])));
         }
     }
 
@@ -116,54 +117,54 @@ impl Document {
         result
     }
 
-    /// Replaces the text in `range` with `text`. `selection` is the selection of the editor
-    /// making the edit, before it; undo gives it back. Returns false if the buffer refused
-    /// the range.
-    pub(crate) fn edit(
+    /// Makes several replacements at once, as one undo step: see [`History::edit_all`],
+    /// which says how `edits` are given. `selections` are those of the editor making the
+    /// edit, before it; undo gives them back. Returns a cursor after each replacement, or
+    /// `None` if the buffer refused a range and nothing changed.
+    pub(crate) fn edit_all(
         &mut self,
-        range: Range<usize>,
-        text: &str,
-        selection: Selection,
+        edits: &[(Range<usize>, &str)],
+        selections: Selections,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let edited = self.change(cx, |document| {
+    ) -> Option<Selections> {
+        let after = self.change(cx, |document| {
             let buffer = &mut document.buffer;
-            let edited = document
-                .history
-                .edit(buffer, range.clone(), text, selection);
-            edited.is_ok()
-        });
-        if edited {
-            self.version += 1;
-            let new_len = text.len();
-            cx.emit(DocumentEvent::Changed(Some(Change { range, new_len })));
-        }
-        edited
+            document.history.edit_all(buffer, edits, selections).ok()
+        })?;
+        self.version += 1;
+        // From the last to the first, as they were made: none moves the one after it.
+        let change = |(range, text): &(Range<usize>, &str)| Change {
+            range: range.clone(),
+            new_len: text.len(),
+        };
+        let changes = edits.iter().rev().map(change).collect();
+        cx.emit(DocumentEvent::Changed(Some(changes)));
+        Some(after)
     }
 
-    /// Takes back the last undo step. Returns the selection as it was before that step, or
-    /// `None` if there was nothing to undo.
-    pub(crate) fn undo(&mut self, cx: &mut Context<Self>) -> Option<Selection> {
-        self.travel(|history, buffer| Some(history.undo(buffer)?.primary()), cx)
+    /// Takes back the last undo step. Returns the selections as they were before that step,
+    /// or `None` if there was nothing to undo.
+    pub(crate) fn undo(&mut self, cx: &mut Context<Self>) -> Option<Selections> {
+        self.travel(History::undo, cx)
     }
 
-    /// Makes again the step that was last undone. Returns the selection to show.
-    pub(crate) fn redo(&mut self, cx: &mut Context<Self>) -> Option<Selection> {
-        self.travel(|history, buffer| Some(history.redo(buffer)?.primary()), cx)
+    /// Makes again the step that was last undone. Returns the selections to show.
+    pub(crate) fn redo(&mut self, cx: &mut Context<Self>) -> Option<Selections> {
+        self.travel(History::redo, cx)
     }
 
     /// One step back or forward in the history.
     fn travel(
         &mut self,
-        step: fn(&mut History, &mut Buffer) -> Option<Selection>,
+        step: fn(&mut History, &mut Buffer) -> Option<Selections>,
         cx: &mut Context<Self>,
-    ) -> Option<Selection> {
-        let selection = self.change(cx, |document| {
+    ) -> Option<Selections> {
+        let selections = self.change(cx, |document| {
             step(&mut document.history, &mut document.buffer)
         });
         self.version += 1;
         cx.emit(DocumentEvent::Changed(None));
-        selection
+        selections
     }
 
     /// Ends the current undo step: what is typed next is another one.

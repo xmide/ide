@@ -126,17 +126,21 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         let range = self.replacement_range(range_utf16);
-        let start = self.buffer.clip_offset(range.start);
         self.replace(range, new_text, cx);
+        // Every cursor is now right after its copy of the text. The one remembered as
+        // marked is the primary's; the next replacement finds the others from it.
+        let start = |selection: Selection| selection.head().saturating_sub(new_text.len());
         if !new_text.is_empty() {
+            let start = start(self.selection());
             self.marked = Some(start..start + new_text.len());
         }
         if let Some(selected) = new_selected_range_utf16 {
-            let selected = Selection::new(
-                start + utf16_to_byte(new_text, selected.start),
-                start + utf16_to_byte(new_text, selected.end),
-            );
-            self.selections = selected.into();
+            let from = utf16_to_byte(new_text, selected.start);
+            let to = utf16_to_byte(new_text, selected.end);
+            self.selections = self.selections.map(|selection| {
+                let start = start(selection);
+                Selection::new(start + from, start + to)
+            });
         }
     }
 
@@ -290,5 +294,36 @@ mod tests {
         assert_eq!(utf16_to_byte("a🙂é", 1), 1);
         assert_eq!(utf16_to_byte("a🙂é", 3), 5);
         assert_eq!(utf16_to_byte("a🙂é", 9), 7);
+    }
+
+    #[gpui::test]
+    fn composing_works_at_every_cursor(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("ab\ncd", cx);
+        click_in_the_editor(cx);
+        let cursors = xm_text::Selections::cursors([1, 4], 1).unwrap();
+        editor.update(cx, |editor, cx| editor.set_selections(cursors, cx));
+        let heads = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                let heads = editor.selections().iter().map(|selection| selection.head());
+                (editor.buffer.text(), heads.collect::<Vec<_>>())
+            })
+        };
+
+        // The dead key shows at both, and the letter replaces it at both.
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replace_and_mark_text_in_range(None, "´", Some(1..1), window, cx);
+        });
+        assert_eq!(heads(cx), ("a´b\nc´d".into(), vec![3, 8]));
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replace_text_in_range(None, "é", window, cx);
+        });
+        assert_eq!(heads(cx), ("aéb\ncéd".into(), vec![3, 8]));
+
+        // The system can name the range itself, as for the accents offered when a key is
+        // held: the character before the primary cursor, so the one before each.
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replace_text_in_range(Some(5..6), "ë", window, cx);
+        });
+        assert_eq!(heads(cx), ("aëb\ncëd".into(), vec![3, 8]));
     }
 }
