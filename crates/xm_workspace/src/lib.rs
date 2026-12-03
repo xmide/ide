@@ -32,6 +32,7 @@ mod file_tab;
 mod fuzzy;
 mod palette_host;
 mod pane;
+mod pane_group;
 mod placeholder_panel;
 mod project;
 mod save;
@@ -48,6 +49,7 @@ pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
 pub use pane::{Pane, PaneEvent};
+pub use pane_group::{Area, Axis, Direction, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
 pub use title_bar::title_bar_options;
 
