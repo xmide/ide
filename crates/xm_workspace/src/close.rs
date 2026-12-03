@@ -125,7 +125,8 @@ impl Workspace {
         false
     }
 
-    /// Closes the tab showing `view`, whatever state it is in.
+    /// Closes the tab showing `view`, whatever state it is in. A pane left without tabs goes
+    /// away with it, unless it is the only one.
     fn close_view(&mut self, view: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.pane_of(view, cx) else {
             return;
@@ -136,6 +137,7 @@ impl Workspace {
                 pane.close_tab(index);
             }
         });
+        self.remove_empty_pane(&pane, window, cx);
     }
 }
 

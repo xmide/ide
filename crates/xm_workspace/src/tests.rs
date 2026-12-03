@@ -20,7 +20,12 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .bind("cmd-s", "workspace.save")
             .bind("cmd-w", "workspace.close_active_tab")
             .bind("ctrl-tab", "workspace.activate_next_tab")
-            .bind("ctrl-shift-tab", "workspace.activate_previous_tab");
+            .bind("ctrl-shift-tab", "workspace.activate_previous_tab")
+            .bind("cmd-\\", "workspace.split_right")
+            .bind("cmd-k cmd-\\", "workspace.split_down")
+            .bind("cmd-k cmd-right", "workspace.focus_next_pane")
+            .bind("cmd-k cmd-left", "workspace.focus_previous_pane")
+            .bind("ctrl-cmd-right", "workspace.move_tab_to_next_pane");
         let keymap = xm_editor::bind_default_keys(keymap);
         keymap.install(&registry, cx).unwrap();
         cx.set_global(registry);
@@ -1018,8 +1023,7 @@ fn the_editor_area_splits_into_panes_with_one_active(cx: &mut TestAppContext) {
     assert_eq!(state(cx), (2, 1, 1));
     assert!(first.read_with(cx, |pane, _| pane.is_tab_modified(0)));
     cx.simulate_click(at(0.75, 0.5), Modifiers::default());
-    cx.simulate_keystrokes("cmd-w");
-    assert_eq!(state(cx), (2, 0, 2));
+    assert_eq!(state(cx), (2, 1, 2));
 
     // Dragging the divider resizes the two panes, each keeping a minimum width.
     let ratio = |cx: &mut gpui::VisualTestContext| {
@@ -1109,17 +1113,17 @@ fn tab_actions_go_to_the_pane_with_the_focus(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-n cmd-n ctrl-tab");
     assert_eq!(counts(cx), (1, 2));
     assert_eq!(focused_tab(&workspace, cx), Some(0));
-    cx.simulate_keystrokes("cmd-w cmd-w");
-    assert_eq!(counts(cx), (1, 0));
-    assert_eq!(focused_tab(&workspace, cx), None);
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(counts(cx), (1, 1));
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
 
     // The pane that has the focus handles the action, even when it is not the active one:
     // the workspace's own handler would have opened the tab in the second pane.
     first.update_in(cx, |pane, window, _| pane.focus_target().focus(window));
     cx.simulate_keystrokes("cmd-n");
-    assert_eq!(counts(cx), (2, 0));
+    assert_eq!(counts(cx), (2, 1));
     cx.simulate_keystrokes("cmd-w");
-    assert_eq!(counts(cx), (1, 0));
+    assert_eq!(counts(cx), (1, 1));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.activate_pane(&second, cx);
         workspace.focus_active_tab(window, cx);
@@ -1132,6 +1136,86 @@ fn tab_actions_go_to_the_pane_with_the_focus(cx: &mut TestAppContext) {
         assert!(workspace.focus_handle.is_focused(window));
     });
     cx.simulate_keystrokes("cmd-n");
-    assert_eq!(counts(cx), (1, 1));
+    assert_eq!(counts(cx), (1, 2));
+    assert_eq!(focused_tab(&workspace, cx), Some(1));
+}
+
+/// The tabs of every pane, in the order of the layout, with the active pane in brackets:
+/// `a.rs,b.rs | [Untitled-1]`.
+fn panes_state(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> String {
+    workspace.read_with(cx, |workspace, cx| {
+        let describe = |id: &EntityId| {
+            let pane = workspace
+                .panes()
+                .iter()
+                .find(|pane| pane.entity_id() == *id);
+            let pane = pane.expect("a pane of the layout is not kept").read(cx);
+            let titles: Vec<_> = (0..pane.tab_count())
+                .map(|index| pane.title(index).unwrap().to_string())
+                .collect();
+            match *id == workspace.pane.entity_id() {
+                true => format!("[{}]", titles.join(",")),
+                false => titles.join(","),
+            }
+        };
+        let order = workspace.pane_group.panes();
+        assert_eq!(order.len(), workspace.panes().len());
+        order.iter().map(describe).collect::<Vec<_>>().join(" | ")
+    })
+}
+
+#[gpui::test]
+fn panes_are_split_visited_and_removed_from_the_keyboard(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1]");
+
+    // Splitting opens an empty pane and goes to it.
+    cx.simulate_keystrokes("cmd-\\");
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1 | []");
+    assert_eq!(focused_tab(&workspace, cx), None);
+    cx.simulate_keystrokes("cmd-n cmd-k cmd-\\");
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1 | Untitled-2 | []");
+
+    // Next and previous go round the panes.
+    cx.simulate_keystrokes("cmd-k cmd-right");
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1] | Untitled-2 | ");
     assert_eq!(focused_tab(&workspace, cx), Some(0));
+    cx.simulate_keystrokes("cmd-k cmd-left");
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1 | Untitled-2 | []");
+
+    // Close Tab in an empty pane closes the pane; the one before it takes over.
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1 | [Untitled-2]");
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+
+    // A tab moves to the next pane with its modified mark and the focus, and the pane it
+    // leaves empty goes away.
+    cx.simulate_input("typed");
+    cx.simulate_keystrokes("ctrl-cmd-right");
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1,Untitled-2]");
+    assert_eq!(focused_tab(&workspace, cx), Some(1));
+    assert_eq!(active_tab(&workspace, cx), ("Untitled-2".into(), true));
+    // With a single pane there is nowhere to move it.
+    cx.simulate_keystrokes("ctrl-cmd-right");
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1,Untitled-2]");
+
+    // Closing the last tab of a split pane removes the pane, once the user has answered
+    // about its changes.
+    cx.simulate_keystrokes("cmd-\\ cmd-k cmd-left ctrl-cmd-right");
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1 | [Untitled-2]");
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1 | [Untitled-2]");
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1]");
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+
+    // The last pane stays, empty.
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(panes_state(&workspace, cx), "[]");
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(panes_state(&workspace, cx), "[]");
+    assert_eq!(focused_tab(&workspace, cx), None);
+    cx.simulate_keystrokes("cmd-n");
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-3]");
 }

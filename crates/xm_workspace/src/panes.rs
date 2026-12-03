@@ -3,6 +3,9 @@
 //! The arrangement is a [`PaneGroup`](crate::PaneGroup) of entity ids; the panes themselves
 //! are in `Workspace::panes`. One of them is the active pane, `Workspace::pane`: the one
 //! the user last clicked in. Everything that acts on "the tabs" acts on that one.
+//!
+//! Panes are added by splitting the active one. A pane goes away when its last tab is
+//! closed or moved out, unless it is the only pane: that one stays, empty.
 
 use gpui::{
     App, Context, Div, Entity, EntityId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
@@ -38,6 +41,7 @@ impl Workspace {
                 match event {
                     PaneEvent::NewTabRequested => this.open_untitled_tab(window, cx),
                     PaneEvent::CloseRequested(view) => this.request_close(*view, window, cx),
+                    PaneEvent::ClosePaneRequested => this.remove_empty_pane(pane, window, cx),
                     PaneEvent::ActiveTabChanged | PaneEvent::Activated => {
                         this.focus_active_tab(window, cx)
                     }
@@ -97,6 +101,94 @@ impl Workspace {
         self.activate_pane(&pane, cx);
         self.focus_active_tab(window, cx);
         pane
+    }
+
+    /// Takes `pane` out of the editor area if it has no tab left and is not the only pane.
+    /// Its neighbour in the split gets its space. If it was the active pane, the one before
+    /// it (after it, if it was the first) becomes active and gets the focus.
+    pub(crate) fn remove_empty_pane(
+        &mut self,
+        pane: &Entity<Pane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if pane.read(cx).tab_count() > 0 {
+            return;
+        }
+        let id = pane.entity_id();
+        let order = self.pane_group.panes();
+        let Some(position) = order.iter().position(|other| *other == id) else {
+            return;
+        };
+        // False for the only pane, which stays.
+        if !self.pane_group.remove(id) {
+            return;
+        }
+        self.panes.retain(|other| other != pane);
+        // Dividers are numbered again when a split goes away.
+        self.dragged_divider = None;
+        if self.pane == *pane {
+            let next = order[if position == 0 { 1 } else { position - 1 }];
+            if let Some(next) = self.panes.iter().find(|pane| pane.entity_id() == next) {
+                self.activate_pane(&next.clone(), cx);
+            }
+            self.focus_active_tab(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The pane after the active one (or before it), in the order of
+    /// [`PaneGroup::panes`](crate::PaneGroup::panes), going round at the ends. `None` when
+    /// there is only one pane.
+    fn adjacent_pane(&self, forward: bool) -> Option<Entity<Pane>> {
+        let order = self.pane_group.panes();
+        if order.len() < 2 {
+            return None;
+        }
+        let active = self.pane.entity_id();
+        let position = order.iter().position(|pane| *pane == active)?;
+        let step = if forward { 1 } else { order.len() - 1 };
+        let id = order[(position + step) % order.len()];
+        self.panes
+            .iter()
+            .find(|pane| pane.entity_id() == id)
+            .cloned()
+    }
+
+    /// The Focus Next Pane and Focus Previous Pane actions.
+    pub fn focus_adjacent_pane(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pane) = self.adjacent_pane(forward) {
+            self.activate_pane(&pane, cx);
+            self.focus_active_tab(window, cx);
+        }
+    }
+
+    /// Moves the active tab to the end of the next pane and goes there with it. The pane it
+    /// leaves goes away if that was its last tab. Does nothing with a single pane.
+    pub fn move_tab_to_next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.adjacent_pane(true) else {
+            return;
+        };
+        let source = self.pane.clone();
+        let tab = source.update(cx, |pane, cx| {
+            cx.notify();
+            pane.take_tab(pane.active_index()?)
+        });
+        let Some(tab) = tab else {
+            return;
+        };
+        target.update(cx, |pane, cx| {
+            pane.add_tab(tab);
+            cx.notify();
+        });
+        self.activate_pane(&target, cx);
+        self.remove_empty_pane(&source, window, cx);
+        self.focus_active_tab(window, cx);
     }
 
     /// Follows the mouse while a divider is held: the divider goes where the pointer is, as

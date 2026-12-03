@@ -27,7 +27,12 @@ fn default_keymap() -> Keymap {
         .bind("cmd-s", "workspace.save")
         .bind("cmd-w", "workspace.close_active_tab")
         .bind("ctrl-tab", "workspace.activate_next_tab")
-        .bind("ctrl-shift-tab", "workspace.activate_previous_tab");
+        .bind("ctrl-shift-tab", "workspace.activate_previous_tab")
+        .bind("cmd-\\", "workspace.split_right")
+        .bind("cmd-k cmd-\\", "workspace.split_down")
+        .bind("cmd-k cmd-right", "workspace.focus_next_pane")
+        .bind("cmd-k cmd-left", "workspace.focus_previous_pane")
+        .bind("ctrl-cmd-right", "workspace.move_tab_to_next_pane");
     xm_editor::bind_default_keys(keymap)
 }
 

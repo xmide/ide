@@ -32,12 +32,17 @@ struct Tab {
     modified: bool,
 }
 
+/// A tab taken out of a pane with [`Pane::take_tab`], on its way into another pane.
+pub struct DetachedTab(Tab);
+
 pub enum PaneEvent {
     /// The user clicked `+`. The owner of the pane decides what the new tab contains.
     NewTabRequested,
     /// The user clicked the close button of the tab showing this view
     /// (`entity.entity_id()`). The owner closes it, with [`Pane::close_tab`], or not.
     CloseRequested(EntityId),
+    /// Close Tab was asked for and the pane has no tab: the owner may close the pane itself.
+    ClosePaneRequested,
     /// The mouse was pressed somewhere in the pane: the user is working here now.
     Activated,
     /// Another tab was activated, by a click or a tab action, so another view is showing. The owner
@@ -87,10 +92,12 @@ impl Pane {
         cx.emit(PaneEvent::NewTabRequested);
     }
 
-    /// The Close Tab action: the owner closes the active tab, or not.
+    /// The Close Tab action: the owner closes the active tab, or not. With no tab left it is
+    /// the pane that is asked to go.
     pub fn request_close_active_tab(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_view() {
-            cx.emit(PaneEvent::CloseRequested(view.entity_id()));
+        match self.active_view() {
+            Some(view) => cx.emit(PaneEvent::CloseRequested(view.entity_id())),
+            None => cx.emit(PaneEvent::ClosePaneRequested),
         }
     }
 
@@ -252,10 +259,16 @@ impl Pane {
     /// the one that takes its place (its right neighbour) becomes active, or the new last tab
     /// if it was the last.
     pub fn close_tab(&mut self, index: usize) {
+        self.take_tab(index);
+    }
+
+    /// Takes the tab at `index` out, to put it in another pane with [`Pane::add_tab`]. What
+    /// becomes active is as in [`Pane::close_tab`]. `None` if there is no such tab.
+    pub fn take_tab(&mut self, index: usize) -> Option<DetachedTab> {
         if index >= self.tabs.len() {
-            return;
+            return None;
         }
-        self.tabs.remove(index);
+        let tab = self.tabs.remove(index);
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             // A tab to the left of the active one went away: the active tab moved left.
@@ -263,6 +276,14 @@ impl Pane {
             Some(active) => Some(active.min(self.tabs.len() - 1)),
             None => None,
         };
+        Some(DetachedTab(tab))
+    }
+
+    /// Puts a tab taken from another pane at the end and makes it active. It keeps its
+    /// title and its modified mark.
+    pub fn add_tab(&mut self, tab: DetachedTab) {
+        self.tabs.push(tab.0);
+        self.active = Some(self.tabs.len() - 1);
     }
 
     pub fn close_active_tab(&mut self) {

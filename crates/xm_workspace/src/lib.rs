@@ -49,7 +49,7 @@ pub use contributions::{
 pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
-pub use pane::{Pane, PaneEvent};
+pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
 pub use title_bar::title_bar_options;
@@ -80,7 +80,12 @@ actions!(
         Save,
         CloseActiveTab,
         ActivateNextTab,
-        ActivatePreviousTab
+        ActivatePreviousTab,
+        SplitRight,
+        SplitDown,
+        FocusNextPane,
+        FocusPreviousPane,
+        MoveTabToNextPane
     ]
 );
 
@@ -110,6 +115,23 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.activate_previous_tab",
         "Previous Tab",
         ActivatePreviousTab,
+    )?;
+    registry.register("workspace.split_right", "Split Right", SplitRight)?;
+    registry.register("workspace.split_down", "Split Down", SplitDown)?;
+    registry.register(
+        "workspace.focus_next_pane",
+        "Focus Next Pane",
+        FocusNextPane,
+    )?;
+    registry.register(
+        "workspace.focus_previous_pane",
+        "Focus Previous Pane",
+        FocusPreviousPane,
+    )?;
+    registry.register(
+        "workspace.move_tab_to_next_pane",
+        "Move Tab to Next Pane",
+        MoveTabToNextPane,
     )
 }
 
@@ -369,6 +391,21 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ActivatePreviousTab, _window, cx| {
                 this.pane.update(cx, |pane, cx| pane.cycle_tabs(false, cx))
+            }))
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                this.split_pane(Direction::Right, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                this.split_pane(Direction::Down, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusNextPane, window, cx| {
+                this.focus_adjacent_pane(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPreviousPane, window, cx| {
+                this.focus_adjacent_pane(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveTabToNextPane, window, cx| {
+                this.move_tab_to_next_pane(window, cx)
             }))
             .relative()
             .size_full()
