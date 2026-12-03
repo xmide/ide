@@ -1,15 +1,16 @@
 use std::ops::Range;
 
 use gpui::{
-    App, ClipboardItem, Context, DispatchPhase, ElementInputHandler, EventEmitter, FocusHandle,
-    Focusable, HighlightStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    ScrollWheelEvent, SharedString, Size, StyledText, Subscription, Task, Window, canvas, div,
-    font, point, prelude::*, px, size,
+    App, ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EventEmitter,
+    FocusHandle, Focusable, HighlightStyle, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, ScrollWheelEvent, SharedString, Size, StyledText, Subscription, Task,
+    Window, canvas, div, font, point, prelude::*, px, size,
 };
-use xm_text::{Buffer, HighlightSpan, History, Movement, Point, Selection};
+use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection};
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
 use crate::display::{column_at, display_column, display_lines, line_runs, selected_cells};
+use crate::document::{Document, DocumentEvent};
 use crate::scroll::{Scroll, ScrollLimits, revealing, visible_rows};
 use crate::settings::{CURSOR_BLINK_INTERVAL, FONT_FAMILY, FONT_SIZE, LINE_HEIGHT, TAB_SIZE};
 
@@ -29,19 +30,23 @@ pub enum EditorEvent {
     Edited,
 }
 
-/// A view showing the text of a buffer, with line numbers and a cursor.
+/// A view showing the text of a document, with line numbers and a cursor.
 pub struct Editor {
+    /// The text, with its saved state and undo history. Other editors may show it too; every
+    /// change to the text is made through it.
+    document: Entity<Document>,
+    /// The document's text, as a copy this editor reads from: copying a buffer is cheap.
+    /// Replaced after every change to the document, by this editor or by another.
     pub(crate) buffer: Buffer,
-    /// The text as it was opened or last saved. The buffer is modified while it differs
-    /// from this.
-    saved: Buffer,
+    /// The version of the document `buffer` was copied from.
+    document_version: u64,
+    /// Listening to the document; kept because dropping a subscription stops it.
+    _document_subscription: Subscription,
     /// A text field instead of a code editor: one line, no line numbers. See
     /// [`Editor::single_line`].
     pub(crate) single_line: bool,
     /// Shown, dimmed, while there is no text.
     placeholder: Option<SharedString>,
-    /// The edits made, for undo and redo. Every change to `buffer` goes through it.
-    history: History,
     /// What to colour, sorted by where each span starts. See [`Editor::set_highlights`].
     highlights: Vec<HighlightSpan>,
     /// What is selected. The cursor is drawn at its head; when nothing is selected it is
@@ -86,7 +91,22 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// An editor with a document of its own.
     pub fn new(buffer: Buffer, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let document = cx.new(|_| Document::new(buffer));
+        Self::for_document(document, window, cx)
+    }
+
+    /// An editor showing `document`, which other editors may be showing too. What is typed
+    /// in one appears in all; each has its own cursor and scroll position.
+    pub fn for_document(
+        document: Entity<Document>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let buffer = document.read(cx).buffer().clone();
+        let document_version = document.read(cx).version();
+        let document_subscription = cx.subscribe(&document, Self::on_document_event);
         let focus_handle = cx.focus_handle();
         let on_focus = cx.on_focus(&focus_handle, window, |editor, _window, cx| {
             editor.restart_blink(cx);
@@ -95,8 +115,9 @@ impl Editor {
             editor.stop_blink(cx);
         });
         Self {
-            saved: buffer.clone(),
-            history: History::new(),
+            document,
+            document_version,
+            _document_subscription: document_subscription,
             highlights: Vec::new(),
             single_line: false,
             placeholder: None,
@@ -145,10 +166,15 @@ impl Editor {
         self.selection
     }
 
+    /// The document this editor shows, to show it in another editor too.
+    pub fn document(&self) -> &Entity<Document> {
+        &self.document
+    }
+
     /// Whether the text differs from what was opened or last saved. It compares the text,
     /// so typing a character and deleting it again leaves the editor unmodified.
-    pub fn is_modified(&self) -> bool {
-        self.buffer != self.saved
+    pub fn is_modified(&self, cx: &App) -> bool {
+        self.document.read(cx).is_modified()
     }
 
     /// Says what the text is, so it is drawn in the theme's syntax colours; text no span
@@ -170,19 +196,61 @@ impl Editor {
 
     /// Takes the current text as the saved one. For whoever writes the buffer to disk.
     pub fn mark_saved(&mut self, cx: &mut Context<Self>) {
-        self.change_text(cx, |editor| editor.saved = editor.buffer.clone());
+        self.document
+            .update(cx, |document, cx| document.mark_saved(cx));
     }
 
-    /// Runs `change` and emits [`EditorEvent::ModifiedChanged`] if it flipped
-    /// [`Self::is_modified`]. Checking is cheap except when both texts have the same
-    /// length, which is rare while typing.
-    fn change_text(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
-        let was_modified = self.is_modified();
-        change(self);
-        if self.is_modified() != was_modified {
-            cx.emit(EditorEvent::ModifiedChanged);
-            cx.notify();
+    /// Changes the document and takes its new text. The document also tells every editor
+    /// showing it, this one included: [`Self::on_document_event`] sees it is up to date.
+    fn update_document<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Document, &mut Context<Document>) -> R,
+    ) -> R {
+        let result = self.document.update(cx, change);
+        let document = self.document.read(cx);
+        self.buffer = document.buffer().clone();
+        self.document_version = document.version();
+        result
+    }
+
+    /// Ends the current undo step: what is typed next is another one.
+    fn close_undo_group(&mut self, cx: &mut Context<Self>) {
+        self.document
+            .update(cx, |document, _| document.close_undo_group());
+    }
+
+    fn on_document_event(
+        &mut self,
+        document: Entity<Document>,
+        event: &DocumentEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            DocumentEvent::ModifiedChanged => cx.emit(EditorEvent::ModifiedChanged),
+            DocumentEvent::Changed(change) => {
+                let document = document.read(cx);
+                if document.version() == self.document_version {
+                    // This editor made the change, and has its text already.
+                    return;
+                }
+                // Another editor did: take the text, and keep the selection on the same
+                // text as far as possible.
+                self.buffer = document.buffer().clone();
+                self.document_version = document.version();
+                let moved = |offset: usize| {
+                    let offset = change
+                        .as_ref()
+                        .map_or(offset, |change| change.moved(offset));
+                    self.buffer.clip_offset(offset)
+                };
+                self.selection =
+                    Selection::new(moved(self.selection.anchor()), moved(self.selection.head()));
+                self.marked = None;
+                cx.emit(EditorEvent::Edited);
+            }
         }
+        cx.notify();
     }
 
     /// Moves the cursor and makes sure it is on screen afterwards, even if it did not move
@@ -195,7 +263,7 @@ impl Editor {
     fn set_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.selection = selection;
         // What is typed after moving is another undo step.
-        self.history.close_group();
+        self.close_undo_group(cx);
         self.show_cursor(cx);
     }
 
@@ -271,7 +339,7 @@ impl Editor {
     /// Selects the whole text, with the cursor at the end. The view does not scroll there.
     pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.selection = Selection::new(0, self.buffer.len());
-        self.history.close_group();
+        self.close_undo_group(cx);
         self.marked = None;
         self.restart_blink(cx);
     }
@@ -289,40 +357,36 @@ impl Editor {
         } else {
             text
         };
-        self.change_text(cx, |editor| {
-            let edited =
-                editor
-                    .history
-                    .edit(&mut editor.buffer, start..end, text, editor.selection);
-            if edited.is_ok() {
-                editor.selection = Selection::cursor(start + text.len());
-            }
+        let selection = self.selection;
+        let edited = self.update_document(cx, |document, cx| {
+            document.edit(start..end, text, selection, cx)
         });
+        if edited {
+            self.selection = Selection::cursor(start + text.len());
+        }
         cx.emit(EditorEvent::Edited);
         self.show_cursor(cx);
     }
 
     /// Takes back the last undo step and puts the selection back as it was before it.
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
-        self.travel(History::undo, cx);
+        self.travel(Document::undo, cx);
     }
 
     /// Makes again the step that was last undone.
     pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
-        self.travel(History::redo, cx);
+        self.travel(Document::redo, cx);
     }
 
     /// One step back or forward in the history.
     fn travel(
         &mut self,
-        step: fn(&mut History, &mut Buffer) -> Option<Selection>,
+        step: fn(&mut Document, &mut Context<Document>) -> Option<Selection>,
         cx: &mut Context<Self>,
     ) {
-        self.change_text(cx, |editor| {
-            if let Some(selection) = step(&mut editor.history, &mut editor.buffer) {
-                editor.selection = selection;
-            }
-        });
+        if let Some(selection) = self.update_document(cx, step) {
+            self.selection = selection;
+        }
         cx.emit(EditorEvent::Edited);
         self.show_cursor(cx);
     }
@@ -348,9 +412,9 @@ impl Editor {
     /// Copies, then deletes what was copied. Always an undo step of its own.
     pub(crate) fn cut(&mut self, cx: &mut Context<Self>) {
         self.copy(cx);
-        self.history.close_group();
+        self.close_undo_group(cx);
         self.replace(self.clipboard_range(), "", cx);
-        self.history.close_group();
+        self.close_undo_group(cx);
     }
 
     /// Types the text on the system clipboard, as an undo step of its own.
@@ -358,9 +422,9 @@ impl Editor {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
-        self.history.close_group();
+        self.close_undo_group(cx);
         self.insert(&text, cx);
-        self.history.close_group();
+        self.close_undo_group(cx);
     }
 
     /// Types `text` at the cursor, in place of what is selected.
@@ -393,7 +457,7 @@ impl Editor {
                 let toggled = editor.update(cx, |editor, cx| {
                     // A blink means nothing was typed for a whole interval: that pause
                     // ends the undo step.
-                    editor.history.close_group();
+                    editor.close_undo_group(cx);
                     editor.cursor_hidden = !editor.cursor_hidden;
                     cx.notify();
                 });
@@ -409,7 +473,7 @@ impl Editor {
     fn stop_blink(&mut self, cx: &mut Context<Self>) {
         self.blink_task = None;
         self.cursor_hidden = false;
-        self.history.close_group();
+        self.close_undo_group(cx);
         cx.notify();
     }
 
@@ -981,14 +1045,14 @@ pub(crate) mod tests {
             let reported = reported.clone();
             cx.subscribe(&editor, move |editor, event, cx| {
                 if *event == EditorEvent::ModifiedChanged {
-                    reported.borrow_mut().push(editor.read(cx).is_modified());
+                    reported.borrow_mut().push(editor.read(cx).is_modified(cx));
                 }
             })
         });
         let mut after = |act: &dyn Fn(&mut VisualTestContext)| {
             act(cx);
             cx.run_until_parked();
-            let modified = editor.read_with(cx, |editor, _| editor.is_modified());
+            let modified = editor.read_with(cx, |editor, cx| editor.is_modified(cx));
             (modified, std::mem::take(&mut *reported.borrow_mut()))
         };
         let no_event = Vec::<bool>::new();
@@ -1024,6 +1088,58 @@ pub(crate) mod tests {
             after(&|cx| cx.simulate_keystrokes("backspace")),
             (true, vec![true])
         );
+    }
+
+    #[gpui::test]
+    fn editors_of_the_same_document_show_the_same_text(cx: &mut TestAppContext) {
+        let (first, cx) = open_editor("one two", cx);
+        click_in_the_editor(cx);
+        // A second editor on the same document, with its cursor before "two".
+        let second = cx.update(|window, cx| {
+            let document = first.read(cx).document().clone();
+            cx.new(|cx| {
+                let mut editor = Editor::for_document(document, window, cx);
+                editor.selection = Selection::cursor(4);
+                editor
+            })
+        });
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let events = events.clone();
+            cx.subscribe(&second, move |_, event, _| events.borrow_mut().push(*event))
+        });
+        // (text, cursor, modified) of an editor.
+        let state = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, cx| {
+                let text = editor.buffer().text();
+                (text, editor.selection().head(), editor.is_modified(cx))
+            })
+        };
+        let state_of = |text: &str, cursor, modified| (text.to_string(), cursor, modified);
+
+        // Typed in the first: the second has it too, and its cursor stays before "two".
+        cx.simulate_keystrokes("cmd-left");
+        cx.simulate_input("0 ");
+        assert_eq!(state(&first, cx), state_of("0 one two", 2, true));
+        assert_eq!(state(&second, cx), state_of("0 one two", 6, true));
+        use EditorEvent::{Edited, ModifiedChanged};
+        assert_eq!(events.take(), [ModifiedChanged, Edited, Edited]);
+
+        // Typed in the second, after the first's cursor: that cursor does not move.
+        second.update(cx, |editor, cx| editor.insert("and ", cx));
+        cx.run_until_parked();
+        assert_eq!(state(&first, cx), state_of("0 one and two", 2, true));
+        assert_eq!(state(&second, cx), state_of("0 one and two", 10, true));
+
+        // The history is the document's: the first undoes what the second typed. An undo
+        // can be several changes, so the other cursor is only kept inside the text.
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(state(&first, cx).0, "0 one two");
+        assert_eq!(state(&second, cx), state_of("0 one two", 9, true));
+        // Saving through either makes both unmodified.
+        second.update(cx, |editor, cx| editor.mark_saved(cx));
+        cx.run_until_parked();
+        assert!(!state(&first, cx).2 && !state(&second, cx).2);
     }
 
     #[gpui::test]
@@ -1158,7 +1274,7 @@ pub(crate) mod tests {
         assert_eq!(after("cmd-shift-z", cx), ("onetwo".into(), 6, 6));
         assert_eq!(after("cmd-z cmd-z", cx), ("".into(), 0, 0));
         // Back to the text it was opened with: not modified any more.
-        assert!(!editor.read_with(cx, |editor, _| editor.is_modified()));
+        assert!(!editor.read_with(cx, |editor, cx| editor.is_modified(cx)));
         assert_eq!(
             after("cmd-shift-z cmd-shift-z cmd-shift-z", cx),
             ("onetwo3".into(), 7, 7)

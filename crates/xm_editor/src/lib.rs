@@ -7,12 +7,15 @@
 //! - `settings`: font size, line height, tab size. Constants until user settings exist.
 //! - `platform`: what differs per operating system (the default monospace font).
 //! - `display`: turning buffer lines into what is drawn (tab expansion), without any GPUI.
+//! - `document`: the text itself, its saved state and undo history, shared by the editors
+//!   showing it.
 //! - `actions`: the editor's keyboard actions and their default keys.
 //! - `input`: how typed text reaches the editor, including dead keys and input methods.
 //! - `scroll`: the scroll position, its limits and the rows it makes visible, also pure.
 
 mod actions;
 mod display;
+mod document;
 mod editor;
 mod input;
 mod platform;
@@ -20,4 +23,5 @@ mod scroll;
 pub mod settings;
 
 pub use actions::*;
+pub use document::{Change, Document, DocumentEvent};
 pub use editor::{Editor, EditorEvent};

@@ -637,7 +637,7 @@ fn clicking_a_file_in_the_explorer_opens_it_in_a_tab(cx: &mut TestAppContext) {
     );
     assert_eq!(focused_tab(&workspace, cx), Some(1));
     cx.simulate_input("!");
-    assert!(editor.read_with(cx, |editor, _| editor.is_modified()));
+    assert!(editor.read_with(cx, |editor, cx| editor.is_modified(cx)));
     // How its lines end is remembered.
     workspace.read_with(cx, |workspace, _| {
         assert_eq!(
@@ -683,7 +683,7 @@ fn clicking_a_file_in_the_explorer_opens_it_in_a_tab(cx: &mut TestAppContext) {
             .downcast::<Editor>()
             .unwrap()
     });
-    assert!(!reopened.read_with(cx, |editor, _| editor.is_modified()));
+    assert!(!reopened.read_with(cx, |editor, cx| editor.is_modified(cx)));
 }
 
 /// (title of the active tab, whether it shows as modified)

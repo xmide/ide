@@ -262,7 +262,7 @@ impl Workspace {
             &editor,
             |this, editor, event: &EditorEvent, cx| match event {
                 EditorEvent::ModifiedChanged => {
-                    let modified = editor.read(cx).is_modified();
+                    let modified = editor.read(cx).is_modified(cx);
                     if let Some(pane) = this.pane_of(editor.entity_id(), cx) {
                         pane.update(cx, |pane, cx| {
                             pane.set_modified(editor.entity_id(), modified);
