@@ -9,10 +9,15 @@
 //! - an **offset**: the number of UTF-8 bytes before the position;
 //! - a [`Point`]: a line number and the number of bytes before the position on that line.
 //!
-//! Not every offset is a place where a cursor can be. A position is *valid* when it is
+//! Not every offset is a place where text can be cut. A position is *valid* when it is
 //! inside the buffer, not in the middle of a multi-byte character, and not between the two
 //! halves of a `\r\n` line ending. Everything here rejects invalid positions with a
 //! [`PositionError`] instead of panicking or corrupting the text.
+//!
+//! A cursor is stricter: it also stays out of a *grapheme cluster*, the group of code
+//! points a reader takes for one character (a letter with a combining accent, a flag, an
+//! emoji family). [`Buffer::clip_offset`] and everything that moves a cursor only give such
+//! positions. See `grapheme.rs`.
 //!
 //! # Lines
 //!
@@ -39,6 +44,7 @@
 //! colours them.
 
 mod buffer;
+mod grapheme;
 mod highlight;
 mod history;
 mod selection;

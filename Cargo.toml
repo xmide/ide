@@ -13,6 +13,7 @@ gpui = "=0.2.2"
 ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lines"] }
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
+unicode-segmentation = "1.13"
 xm_actions = { path = "crates/xm_actions" }
 xm_editor = { path = "crates/xm_editor" }
 xm_project = { path = "crates/xm_project" }

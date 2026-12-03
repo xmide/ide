@@ -11,7 +11,8 @@ use crate::Buffer;
 pub struct Selection {
     anchor: usize,
     head: usize,
-    /// The column the cursor tries to return to while moving up and down, in characters.
+    /// The column the cursor tries to return to while moving up and down, in characters
+    /// (grapheme clusters).
     /// Going down from a long line through a short one and on to another long one should not
     /// leave the cursor stuck at the short line's length. Set by the first vertical movement,
     /// forgotten by any other.
@@ -21,7 +22,8 @@ pub struct Selection {
 /// A way of moving the head of a selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Movement {
-    /// One character back. A `\r\n` line ending is one character.
+    /// One character back: a whole grapheme cluster, so a letter with its accent, an emoji
+    /// made of several code points or a `\r\n` line ending is one step.
     Left,
     /// One character forward.
     Right,
@@ -99,9 +101,18 @@ impl Selection {
         let before = run(&mut buffer.chars_before(offset));
         let after = run(&mut buffer.chars_after(offset));
         // Line endings count as spaces, so a run of spaces could go past the line.
+        let start = (offset - before).max(line.start);
+        let end = (offset + after).min(line.end);
+        // A run can end between a letter and its accent, which is not a letter: the word
+        // takes the whole cluster.
+        let whole = |offset| offset == buffer.clip_offset(offset);
         Self::new(
-            (offset - before).max(line.start),
-            (offset + after).min(line.end),
+            buffer.clip_offset(start),
+            if whole(end) {
+                end
+            } else {
+                buffer.next_offset(end)
+            },
         )
     }
 
@@ -181,31 +192,29 @@ impl Selection {
     }
 }
 
-/// How many characters are before `offset` on its line.
+/// How many characters (grapheme clusters) are before `offset` on its line.
 fn column_of(buffer: &Buffer, line: usize, offset: usize) -> usize {
-    let start = buffer.line_bounds(line).start;
-    let mut at = start;
-    buffer
-        .chars_after(start)
-        .take_while(|c| {
-            let before = at < offset;
-            at += c.len_utf8();
-            before
-        })
-        .count()
+    let mut at = buffer.line_bounds(line).start;
+    let mut column = 0;
+    while at < offset {
+        at = buffer.next_offset(at);
+        column += 1;
+    }
+    column
 }
 
-/// The offset `column` characters into a line, or the end of the line if it is shorter.
+/// The offset `column` characters (grapheme clusters) into a line, or the end of the line
+/// if it is shorter.
 fn offset_at_column(buffer: &Buffer, line: usize, column: usize) -> usize {
     let bounds = buffer.line_bounds(line);
     let mut offset = bounds.start;
-    for c in buffer.chars_after(bounds.start).take(column) {
+    for _ in 0..column {
         if offset >= bounds.end {
             break;
         }
-        offset += c.len_utf8();
+        offset = buffer.next_offset(offset);
     }
-    offset.min(bounds.end)
+    offset
 }
 
 /// What a character is for word movement. A word is a run of characters of the same kind,
@@ -229,31 +238,38 @@ fn kind(c: char) -> CharKind {
     }
 }
 
-/// Number of bytes covered by skipping spaces and then one word. Works in either direction:
-/// it only sees a sequence of characters. Line endings are spaces, so the result is never
-/// between a `\r` and its `\n`.
-fn word_len(chars: impl Iterator<Item = char>) -> usize {
+/// Where skipping spaces and then one word from `offset` ends, forward or backward. It goes
+/// one grapheme cluster at a time, and a cluster is of the kind of its first character: an
+/// accent goes with its letter, and a `\r\n` is a space.
+fn word_edge(buffer: &Buffer, mut offset: usize, forward: bool) -> usize {
     let mut word = None;
-    let mut len = 0;
-    for c in chars {
-        match (kind(c), word) {
+    loop {
+        let next = match forward {
+            true => buffer.next_offset(offset),
+            false => buffer.prev_offset(offset),
+        };
+        let Some(first) = buffer.chars_after(offset.min(next)).next() else {
+            return offset;
+        };
+        match (kind(first), word) {
+            // The end of the buffer that way.
+            _ if next == offset => return offset,
             (CharKind::Space, None) => {}
-            (CharKind::Space, Some(_)) => break,
+            (CharKind::Space, Some(_)) => return offset,
             (this, None) => word = Some(this),
-            (this, Some(started)) if this != started => break,
+            (this, Some(started)) if this != started => return offset,
             _ => {}
         }
-        len += c.len_utf8();
+        offset = next;
     }
-    len
 }
 
 fn word_end_after(buffer: &Buffer, offset: usize) -> usize {
-    offset + word_len(buffer.chars_after(offset))
+    word_edge(buffer, offset, true)
 }
 
 fn word_start_before(buffer: &Buffer, offset: usize) -> usize {
-    offset - word_len(buffer.chars_before(offset))
+    word_edge(buffer, offset, false)
 }
 
 #[cfg(test)]
@@ -341,6 +357,30 @@ mod tests {
         // Only spaces left: go to the edge of the buffer.
         assert_eq!(walk("a  \n ", 1, &[WordRight]), [5]);
         assert_eq!(walk(" \n a", 3, &[WordLeft]), [0]);
+    }
+
+    #[test]
+    fn a_grapheme_cluster_is_one_character() {
+        // e + combining accent: 0..3, a family of three joined emoji: 3..21, x: 21..22.
+        let text = "e\u{301}👨\u{200d}👩\u{200d}👧x";
+        let there_and_back = [Right, Right, Right, Left, Left, Left];
+        assert_eq!(walk(text, 0, &there_and_back), [3, 21, 22, 21, 3, 0]);
+        // A cursor that an edit left inside a cluster moves from the start of the cluster.
+        assert_eq!(walk(text, 10, &[Right]), [21]);
+        assert_eq!(walk(text, 10, &[Left]), [0]);
+
+        // Up and down count clusters: after `e◌́` (0..3) and a hand with a skin tone
+        // (3..11) the cursor is in column 2, which on the next line is after `ab`.
+        let text = "e\u{301}👋🏽cd\nabcd";
+        assert_eq!(walk(text, 11, &[Down, Up]), [16, 11]);
+        assert_eq!(walk(text, 15, &[Up, Down]), [3, 15]);
+
+        // An accent belongs to the word of its letter: `cafe◌́` is 0..6.
+        let text = "cafe\u{301} ok";
+        let words = [WordRight, WordRight, WordLeft, WordLeft];
+        assert_eq!(walk(text, 0, &words), [6, 9, 7, 0]);
+        let buffer = Buffer::from(text);
+        assert_eq!(Selection::word_at(1, &buffer).range(), 0..6);
     }
 
     #[test]

@@ -3,6 +3,8 @@ use std::ops::Range;
 
 use ropey::Rope;
 
+use crate::grapheme;
+
 /// A position as a line and a column, both starting at zero.
 ///
 /// The column counts UTF-8 bytes from the start of the line, not characters: on the line
@@ -218,41 +220,29 @@ impl Buffer {
 /// they accept any offset and bring it to a valid position first, which is what cursor
 /// movement needs (a cursor must always end up somewhere).
 impl Buffer {
-    /// The valid position at `offset`, or the closest one before it: the end of the buffer
-    /// for an offset past it, the start of the character or of the `\r\n` it is inside.
+    /// The place a cursor can be at `offset`, or the closest one before it: the end of the
+    /// buffer for an offset past it, the start of the grapheme cluster it is inside (a
+    /// multi-byte character, a letter with its accent, an emoji made of several, a `\r\n`).
     pub fn clip_offset(&self, offset: usize) -> usize {
         let offset = offset.min(self.len());
         let offset = self.rope.char_to_byte(self.rope.byte_to_char(offset));
-        if self.check_offset(offset).is_ok() {
+        if grapheme::is_boundary(&self.rope, offset) {
             offset
         } else {
-            // Only one way left to be invalid: between `\r` and `\n`.
-            offset - 1
+            grapheme::prev_boundary(&self.rope, offset)
         }
     }
 
-    /// The position one character before `offset`; the start of the buffer has none, and
-    /// stays. A `\r\n` counts as one character.
+    /// The position one character before `offset`, a character being a whole grapheme
+    /// cluster; the start of the buffer has none, and stays. A `\r\n` is one character.
     pub fn prev_offset(&self, offset: usize) -> usize {
-        let offset = self.clip_offset(offset);
-        let mut before = self.chars_before(offset);
-        match (before.next(), before.next()) {
-            (Some('\n'), Some('\r')) => offset - 2,
-            (Some(c), _) => offset - c.len_utf8(),
-            (None, _) => offset,
-        }
+        grapheme::prev_boundary(&self.rope, self.clip_offset(offset))
     }
 
-    /// The position one character after `offset`; the end of the buffer has none, and stays.
-    /// A `\r\n` counts as one character.
+    /// The position one character after `offset`, a character being a whole grapheme
+    /// cluster; the end of the buffer has none, and stays. A `\r\n` is one character.
     pub fn next_offset(&self, offset: usize) -> usize {
-        let offset = self.clip_offset(offset);
-        let mut after = self.chars_after(offset);
-        match (after.next(), after.next()) {
-            (Some('\r'), Some('\n')) => offset + 2,
-            (Some(c), _) => offset + c.len_utf8(),
-            (None, _) => offset,
-        }
+        grapheme::next_boundary(&self.rope, self.clip_offset(offset))
     }
 
     /// The text between two offsets. Both are brought to valid positions first, and a range
@@ -339,6 +329,11 @@ mod tests {
         let clipped: Vec<usize> = (0..=8).map(|offset| buffer.clip_offset(offset)).collect();
         assert_eq!(clipped, [0, 1, 1, 3, 3, 5, 6, 6, 6]);
         assert_eq!(Buffer::new().clip_offset(3), 0);
+
+        // Never inside a grapheme cluster: e + accent 0..3, a flag 3..11, \r\n 11..13.
+        let buffer = Buffer::from("e\u{301}🇪🇸\r\n");
+        let clipped: Vec<usize> = (0..=14).map(|offset| buffer.clip_offset(offset)).collect();
+        assert_eq!(clipped, [0, 0, 0, 3, 3, 3, 3, 3, 3, 3, 3, 11, 11, 13, 13]);
     }
 
     #[test]

@@ -288,9 +288,9 @@ impl Editor {
         let cells = if nearest { cells } else { cells.floor() };
         let line_text = self.buffer.line_text(line).unwrap_or_default();
         let column = column_at(&line_text, cells, TAB_SIZE);
-        self.buffer
-            .point_to_offset(Point::new(line, column))
-            .unwrap_or(0)
+        let offset = self.buffer.point_to_offset(Point::new(line, column));
+        // The column is that of a code point, which may be inside a grapheme cluster.
+        self.buffer.clip_offset(offset.unwrap_or(0))
     }
 
     /// A press of the left button on the text: one click places the cursor (with shift, it
