@@ -728,6 +728,46 @@ fn the_explorer_scrolls_a_long_tree(cx: &mut TestAppContext) {
     assert_eq!(scroll(-1.0e6, cx), 0.0);
 }
 
+// Symbolic links are made the Unix way here.
+#[cfg(unix)]
+#[gpui::test]
+fn a_file_reached_through_another_path_goes_to_its_tab(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("same-file", &["sub/notes.txt", "other/notes.txt"]);
+    std::os::unix::fs::symlink(folder.0.join("sub"), folder.0.join("link")).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.pane.read(cx).tab_count())
+    };
+    let open = |path: std::path::PathBuf, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path, window, cx)
+        });
+        cx.run_until_parked();
+    };
+    let real = std::fs::canonicalize(&folder.0)
+        .unwrap()
+        .join("sub/notes.txt");
+    open(real.clone(), cx);
+    assert_eq!(tabs(cx), 2);
+
+    // Through a symbolic link (the temporary folder itself is one on macOS), with `..`, or
+    // with both: the same tab, which keeps the path it was opened with.
+    open(folder.0.join("link/notes.txt"), cx);
+    open(folder.0.join("other/../sub/notes.txt"), cx);
+    assert_eq!(tabs(cx), 2);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.split_pane(Direction::Right, window, cx);
+    });
+    open(folder.0.join("link/../link/notes.txt"), cx);
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1,notes.txt] | ");
+    assert!(workspace.read_with(cx, |workspace, _| workspace.line_ending_of(&real).is_some()));
+
+    // Another file of the same name is another tab.
+    open(folder.0.join("other/notes.txt"), cx);
+    assert_eq!(tabs(cx), 3);
+    std::fs::remove_dir_all(&folder.0).unwrap();
+}
+
 #[gpui::test]
 fn clicking_a_file_in_the_explorer_opens_it_in_a_tab(cx: &mut TestAppContext) {
     let folder = TestFolder::new("open-files", &["notes.txt", "picture.bin"]);
