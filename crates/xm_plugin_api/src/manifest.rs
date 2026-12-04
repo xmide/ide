@@ -1,0 +1,509 @@
+//! `xmide-plugin.toml`, format v0:
+//!
+//! ```toml
+//! id = "acme.hello"            # publisher.name: lowercase letters, digits and '-'
+//! name = "Hello"               # shown to the user
+//! version = "1.2.0"            # the plugin's own version: major.minor.patch
+//! api_version = "0.1"          # the plugin API it is written against
+//! entry = "hello.wasm"         # the WebAssembly component, inside the plugin's folder
+//! capabilities = ["process"]   # optional: what it may do beyond the API ("fs", "process",
+//!                              # "network")
+//!
+//! [[contributes.commands]]     # optional, any number
+//! id = "say-hello"             # unique in this plugin; the action id is "acme.hello.say-hello"
+//! title = "Say Hello"          # shown in the command palette
+//! key = "cmd-alt-h"            # optional default key binding
+//!
+//! [[contributes.views]]        # optional, any number
+//! id = "greetings"             # unique in this plugin
+//! title = "Greetings"
+//! location = "side-panel"      # the only location in v0
+//! ```
+//!
+//! Unknown keys are refused rather than ignored, so a typo is found when the plugin is
+//! written, not when a feature silently does not work.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
+
+/// The name of the manifest file in a plugin's folder.
+pub const MANIFEST_FILE: &str = "xmide-plugin.toml";
+
+/// The plugin API version this xmide implements. A manifest must ask for this one.
+pub const API_VERSION: &str = "0.1";
+
+/// What a plugin may do beyond the plugin API itself. The user sees these before enabling
+/// a plugin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Capability {
+    /// Read and write files outside the open project.
+    Fs,
+    /// Have the host run programs for it (language servers, debug adapters, build tools).
+    Process,
+    /// Make network requests through the host.
+    Network,
+}
+
+impl Capability {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "fs" => Some(Self::Fs),
+            "process" => Some(Self::Process),
+            "network" => Some(Self::Network),
+            _ => None,
+        }
+    }
+}
+
+/// A command the plugin adds: an action in the command palette, with an optional key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandContribution {
+    /// Unique within the plugin. The action's id is `<plugin id>.<id>`.
+    pub id: String,
+    pub title: String,
+    /// The default key binding, in the keymap's syntax (`cmd-alt-h`). Checked by the host
+    /// when it installs the binding.
+    pub key: Option<String>,
+}
+
+/// Where a plugin's view is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewLocation {
+    /// A panel of the side dock, with an entry in the activity bar.
+    SidePanel,
+}
+
+/// A view the plugin draws with the UI tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewContribution {
+    /// Unique within the plugin.
+    pub id: String,
+    pub title: String,
+    pub location: ViewLocation,
+}
+
+/// A plugin's `xmide-plugin.toml`, checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub api_version: String,
+    /// The component's path, relative to the plugin's folder and inside it.
+    pub entry: PathBuf,
+    pub capabilities: Vec<Capability>,
+    pub commands: Vec<CommandContribution>,
+    pub views: Vec<ViewContribution>,
+}
+
+/// Why a manifest cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ManifestError {
+    /// Not valid TOML, a key missing or unknown, or a value of the wrong type. The message
+    /// comes from the TOML reader and names the key and the line.
+    Syntax(String),
+    /// A value that is not allowed, at `field` (`contributes.commands[1].id`).
+    Invalid { field: String, message: String },
+}
+
+impl fmt::Display for ManifestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Syntax(message) => write!(f, "{MANIFEST_FILE}: {message}"),
+            Self::Invalid { field, message } => write!(f, "{MANIFEST_FILE}: {field}: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ManifestError {}
+
+/// The file as written, before it is checked.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawManifest {
+    id: String,
+    name: String,
+    version: String,
+    api_version: String,
+    entry: String,
+    #[serde(default)]
+    capabilities: Vec<String>,
+    #[serde(default)]
+    contributes: RawContributions,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawContributions {
+    #[serde(default)]
+    commands: Vec<RawCommand>,
+    #[serde(default)]
+    views: Vec<RawView>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCommand {
+    id: String,
+    title: String,
+    key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawView {
+    id: String,
+    title: String,
+    location: String,
+}
+
+fn invalid(field: impl Into<String>, message: impl Into<String>) -> ManifestError {
+    ManifestError::Invalid {
+        field: field.into(),
+        message: message.into(),
+    }
+}
+
+/// Whether `name` is a lowercase name: a letter, then letters, digits and `-`.
+fn is_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|first| first.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !name.ends_with('-')
+}
+
+/// Whether `version` is `major.minor.patch`, each a number.
+fn is_version(version: &str) -> bool {
+    let parts: Vec<_> = version.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `title` must say something.
+fn check_title(field: String, title: &str) -> Result<(), ManifestError> {
+    match title.trim().is_empty() {
+        true => Err(invalid(field, "must not be empty")),
+        false => Ok(()),
+    }
+}
+
+/// `id` must be a name, and not one already used by an entry of the same list.
+fn check_local_id(
+    field: String,
+    id: &str,
+    seen: &mut HashSet<String>,
+) -> Result<(), ManifestError> {
+    if !is_name(id) {
+        let message = format!("'{id}' must be lowercase letters, digits and '-'");
+        return Err(invalid(field, message));
+    }
+    if !seen.insert(id.to_string()) {
+        return Err(invalid(field, format!("'{id}' is used twice")));
+    }
+    Ok(())
+}
+
+impl Manifest {
+    /// Reads and checks the text of an `xmide-plugin.toml`.
+    pub fn parse(text: &str) -> Result<Self, ManifestError> {
+        let raw: RawManifest =
+            toml::from_str(text).map_err(|error| ManifestError::Syntax(error.to_string()))?;
+
+        match raw.id.split_once('.') {
+            Some((publisher, name)) if is_name(publisher) && is_name(name) => {}
+            _ => {
+                let message = format!(
+                    "'{}' must be publisher.name, each lowercase letters, digits and '-'",
+                    raw.id
+                );
+                return Err(invalid("id", message));
+            }
+        }
+        check_title("name".into(), &raw.name)?;
+        if !is_version(&raw.version) {
+            let message = format!("'{}' must be major.minor.patch, as in 1.0.0", raw.version);
+            return Err(invalid("version", message));
+        }
+        if raw.api_version != API_VERSION {
+            let message = format!(
+                "plugin API {} is not supported; this xmide supports {API_VERSION}",
+                raw.api_version
+            );
+            return Err(invalid("api_version", message));
+        }
+
+        let entry = PathBuf::from(&raw.entry);
+        let inside = entry
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)));
+        if !inside || entry.as_os_str().is_empty() {
+            let message = format!("'{}' must be a path inside the plugin's folder", raw.entry);
+            return Err(invalid("entry", message));
+        }
+        if entry.extension().and_then(|e| e.to_str()) != Some("wasm") {
+            return Err(invalid(
+                "entry",
+                format!("'{}' must be a .wasm file", raw.entry),
+            ));
+        }
+
+        let mut capabilities = Vec::new();
+        for (index, name) in raw.capabilities.iter().enumerate() {
+            let field = format!("capabilities[{index}]");
+            let Some(capability) = Capability::parse(name) else {
+                let message = format!("'{name}' is not a capability: fs, process or network");
+                return Err(invalid(field, message));
+            };
+            if capabilities.contains(&capability) {
+                return Err(invalid(field, format!("'{name}' is listed twice")));
+            }
+            capabilities.push(capability);
+        }
+
+        let mut seen = HashSet::new();
+        let mut commands = Vec::new();
+        for (index, command) in raw.contributes.commands.into_iter().enumerate() {
+            let field = |key: &str| format!("contributes.commands[{index}].{key}");
+            check_local_id(field("id"), &command.id, &mut seen)?;
+            check_title(field("title"), &command.title)?;
+            if command
+                .key
+                .as_deref()
+                .is_some_and(|key| key.trim().is_empty())
+            {
+                return Err(invalid(
+                    field("key"),
+                    "must not be empty; leave it out instead",
+                ));
+            }
+            commands.push(CommandContribution {
+                id: command.id,
+                title: command.title,
+                key: command.key,
+            });
+        }
+
+        let mut seen = HashSet::new();
+        let mut views = Vec::new();
+        for (index, view) in raw.contributes.views.into_iter().enumerate() {
+            let field = |key: &str| format!("contributes.views[{index}].{key}");
+            check_local_id(field("id"), &view.id, &mut seen)?;
+            check_title(field("title"), &view.title)?;
+            let location = match view.location.as_str() {
+                "side-panel" => ViewLocation::SidePanel,
+                other => {
+                    let message = format!("'{other}' is not a view location: side-panel");
+                    return Err(invalid(field("location"), message));
+                }
+            };
+            views.push(ViewContribution {
+                id: view.id,
+                title: view.title,
+                location,
+            });
+        }
+
+        Ok(Self {
+            id: raw.id,
+            name: raw.name,
+            version: raw.version,
+            api_version: raw.api_version,
+            entry,
+            capabilities,
+            commands,
+            views,
+        })
+    }
+
+    /// The id of the action that runs the plugin's command `command`.
+    pub fn action_id(&self, command: &CommandContribution) -> String {
+        format!("{}.{}", self.id, command.id)
+    }
+
+    /// Where the component is, for a plugin installed in `folder`.
+    pub fn entry_path(&self, folder: &Path) -> PathBuf {
+        folder.join(&self.entry)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: &str = r#"
+id = "acme.hello"
+name = "Hello"
+version = "1.2.0"
+api_version = "0.1"
+entry = "bin/hello.wasm"
+capabilities = ["process", "network"]
+
+[[contributes.commands]]
+id = "say-hello"
+title = "Say Hello"
+key = "cmd-alt-h"
+
+[[contributes.commands]]
+id = "say-bye"
+title = "Say Goodbye"
+
+[[contributes.views]]
+id = "greetings"
+title = "Greetings"
+location = "side-panel"
+"#;
+
+    /// `FULL` with `from` replaced by `to`, which must be there.
+    fn changed(from: &str, to: &str) -> String {
+        assert!(FULL.contains(from), "{from}");
+        FULL.replacen(from, to, 1)
+    }
+
+    fn refusal(text: &str) -> (String, String) {
+        match Manifest::parse(text) {
+            Err(ManifestError::Invalid { field, message }) => (field, message),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_full_manifest_is_read() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        assert_eq!(manifest.id, "acme.hello");
+        assert_eq!(manifest.name, "Hello");
+        assert_eq!(manifest.version, "1.2.0");
+        assert_eq!(manifest.api_version, API_VERSION);
+        assert_eq!(manifest.entry, PathBuf::from("bin/hello.wasm"));
+        assert_eq!(
+            manifest.entry_path(Path::new("/plugins/hello")),
+            PathBuf::from("/plugins/hello/bin/hello.wasm")
+        );
+        assert_eq!(
+            manifest.capabilities,
+            [Capability::Process, Capability::Network]
+        );
+        assert_eq!(
+            manifest.commands,
+            [
+                CommandContribution {
+                    id: "say-hello".into(),
+                    title: "Say Hello".into(),
+                    key: Some("cmd-alt-h".into()),
+                },
+                CommandContribution {
+                    id: "say-bye".into(),
+                    title: "Say Goodbye".into(),
+                    key: None,
+                },
+            ]
+        );
+        assert_eq!(
+            manifest.action_id(&manifest.commands[0]),
+            "acme.hello.say-hello"
+        );
+        assert_eq!(
+            manifest.views,
+            [ViewContribution {
+                id: "greetings".into(),
+                title: "Greetings".into(),
+                location: ViewLocation::SidePanel,
+            }]
+        );
+    }
+
+    #[test]
+    fn only_the_required_keys_are_needed() {
+        let text = r#"
+id = "acme.tiny"
+name = "Tiny"
+version = "0.1.0"
+api_version = "0.1"
+entry = "tiny.wasm"
+"#;
+        let manifest = Manifest::parse(text).unwrap();
+        assert!(manifest.capabilities.is_empty());
+        assert!(manifest.commands.is_empty() && manifest.views.is_empty());
+    }
+
+    #[test]
+    fn missing_unknown_and_mistyped_keys_are_refused_by_name() {
+        let syntax = |text: &str| match Manifest::parse(text) {
+            Err(ManifestError::Syntax(message)) => message,
+            other => panic!("expected a syntax error, got {other:?}"),
+        };
+        let missing = syntax(&changed("entry = \"bin/hello.wasm\"\n", ""));
+        assert!(missing.contains("entry"), "{missing}");
+        let unknown = syntax(&changed(
+            "title = \"Greetings\"",
+            "title = \"G\"\nicon = \"x\"",
+        ));
+        assert!(unknown.contains("icon"), "{unknown}");
+        let mistyped = syntax(&changed("capabilities = [", "capabilities = 1 #["));
+        assert!(mistyped.contains("capabilities"), "{mistyped}");
+    }
+
+    #[test]
+    fn values_that_are_not_allowed_are_refused_with_their_field() {
+        let cases = [
+            (changed("\"acme.hello\"", "\"hello\""), "id"),
+            (changed("\"acme.hello\"", "\"Acme.Hello\""), "id"),
+            (changed("\"acme.hello\"", "\"acme.hello.world\""), "id"),
+            (changed("name = \"Hello\"", "name = \" \""), "name"),
+            (changed("\"1.2.0\"", "\"1.2\""), "version"),
+            (
+                changed("api_version = \"0.1\"", "api_version = \"2.0\""),
+                "api_version",
+            ),
+            (changed("\"bin/hello.wasm\"", "\"../hello.wasm\""), "entry"),
+            (
+                changed("\"bin/hello.wasm\"", "\"/tmp/hello.wasm\""),
+                "entry",
+            ),
+            (changed("\"bin/hello.wasm\"", "\"hello.so\""), "entry"),
+            (changed("\"network\"]", "\"gpu\"]"), "capabilities[1]"),
+            (changed("\"network\"]", "\"process\"]"), "capabilities[1]"),
+            (
+                changed("\"say-bye\"", "\"say-hello\""),
+                "contributes.commands[1].id",
+            ),
+            (
+                changed("\"say-bye\"", "\"Say Bye\""),
+                "contributes.commands[1].id",
+            ),
+            (
+                changed("\"Say Goodbye\"", "\"\""),
+                "contributes.commands[1].title",
+            ),
+            (
+                changed("\"cmd-alt-h\"", "\"\""),
+                "contributes.commands[0].key",
+            ),
+            (
+                changed("\"side-panel\"", "\"status-bar\""),
+                "contributes.views[0].location",
+            ),
+        ];
+        for (text, expected) in cases {
+            let (field, message) = refusal(&text);
+            assert_eq!(field, expected, "{message}");
+            assert!(!message.is_empty());
+        }
+        // Said with the file's name, the field and why.
+        let error = Manifest::parse(&changed("\"network\"]", "\"gpu\"]")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "xmide-plugin.toml: capabilities[1]: 'gpu' is not a capability: fs, process or network"
+        );
+    }
+
+    #[test]
+    fn a_command_and_a_view_may_share_an_id() {
+        let text = changed("id = \"greetings\"", "id = \"say-hello\"");
+        assert!(Manifest::parse(&text).is_ok());
+    }
+}

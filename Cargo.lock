@@ -7031,6 +7031,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_plugin_api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "xm_project"
 version = "0.1.0"
 dependencies = [

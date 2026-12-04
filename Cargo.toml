@@ -23,11 +23,15 @@ notify = { version = "9", default-features = false, features = ["macos_fsevent"]
 # Without `unicode_lines`: only LF, CRLF and CR break lines, like LSP and other editors.
 regex = "1"
 ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lines"] }
+# MIT OR Apache-2.0. Plugin manifests (xm_plugin_api).
+serde = { version = "1", features = ["derive"] }
+toml = "1"
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
 unicode-segmentation = "1.13"
 xm_actions = { path = "crates/xm_actions" }
 xm_editor = { path = "crates/xm_editor" }
+xm_plugin_api = { path = "crates/xm_plugin_api" }
 xm_project = { path = "crates/xm_project" }
 xm_syntax = { path = "crates/xm_syntax" }
 xm_text = { path = "crates/xm_text" }

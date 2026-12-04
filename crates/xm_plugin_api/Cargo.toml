@@ -1,0 +1,12 @@
+[package]
+name = "xm_plugin_api"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true
