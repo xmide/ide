@@ -1,8 +1,9 @@
-//! The plugin-facing API of xmide: what a plugin declares about itself, and (later) the WIT
-//! interfaces it implements and the Rust SDK to write one.
+//! The plugin-facing API of xmide: what a plugin declares about itself, the WIT interfaces it
+//! implements, and (later) the Rust SDK to write one.
 //!
 //! Every plugin is a folder with an `xmide-plugin.toml` [`Manifest`] next to its WebAssembly
-//! component. See `backlog/decisions` for the format and the rules for changing it.
+//! component, which implements the `plugin` world of the WIT package in this crate's `wit/`
+//! folder. See `backlog/decisions` for both and the rules for changing them.
 
 mod manifest;
 

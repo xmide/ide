@@ -1,0 +1,48 @@
+//! The WIT package in `wit/` must parse and resolve, and say what the rest of the crate says.
+
+use std::path::Path;
+
+use wit_parser::{Resolve, WorldItem, WorldKey};
+use xm_plugin_api::API_VERSION;
+
+fn names<'a>(items: impl Iterator<Item = (&'a WorldKey, &'a WorldItem)>) -> Vec<&'a str> {
+    items
+        .filter_map(|(key, item)| match (key, item) {
+            (WorldKey::Name(name), WorldItem::Function(_)) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
+    let mut resolve = Resolve::default();
+    let (package, _) = resolve
+        .push_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("wit"))
+        .expect("the WIT package parses and resolves");
+    let package = &resolve.packages[package];
+
+    assert_eq!(package.name.namespace, "xmide");
+    assert_eq!(package.name.name, "plugin");
+    let version = package.name.version.as_ref().expect("a package version");
+    assert_eq!(
+        format!("{}.{}", version.major, version.minor),
+        API_VERSION,
+        "the WIT package version and the manifest api_version go together"
+    );
+
+    let host = &resolve.interfaces[package.interfaces["host"]];
+    let mut functions: Vec<&str> = host.functions.keys().map(String::as_str).collect();
+    functions.sort_unstable();
+    assert_eq!(functions, ["log", "show-message"]);
+
+    let world = &resolve.worlds[package.worlds["plugin"]];
+    assert_eq!(names(world.exports.iter()), ["activate", "run-command"]);
+    assert!(
+        world
+            .imports
+            .keys()
+            .any(|key| *key == WorldKey::Interface(package.interfaces["host"])),
+        "the plugin world imports the host interface"
+    );
+}

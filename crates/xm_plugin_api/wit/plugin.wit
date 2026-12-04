@@ -1,0 +1,45 @@
+/// The xmide plugin API: what a plugin (a WebAssembly component) exports to the IDE and what it
+/// may import from it.
+///
+/// The package version's major.minor is the `api_version` of `xmide-plugin.toml`. Any change
+/// here is a change to the plugin API: it needs a recorded decision, and a breaking one bumps
+/// the version.
+package xmide:plugin@0.1.0;
+
+/// Functions the IDE gives to every plugin. None of them needs a capability.
+interface host {
+    /// How serious a log line is.
+    enum log-level {
+        trace,
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    /// How a message to the user is presented.
+    enum message-level {
+        info,
+        warning,
+        error,
+    }
+
+    /// Writes a line to the IDE's log, tagged with the plugin's id. Not shown to the user.
+    log: func(level: log-level, message: string);
+
+    /// Shows a short message to the user, as a notification.
+    show-message: func(level: message-level, message: string);
+}
+
+/// What every plugin implements.
+world plugin {
+    import host;
+
+    /// Called once, after the component is loaded and before anything else.
+    export activate: func();
+
+    /// Runs one of the commands the plugin's manifest declares in `contributes.commands`.
+    /// `id` is the command id as written in the manifest, without the plugin id prefix.
+    /// An error is a message for the user.
+    export run-command: func(id: string) -> result<_, string>;
+}
