@@ -65,6 +65,60 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Rename: shows the Explorer, with a field for the new name of the selected entry.
+    pub(crate) fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.is_none() {
+            return;
+        }
+        self.active_panel = Some(Explorer::ID.into());
+        self.side_dock.show();
+        let explorer = self.active_panel_view(window, cx);
+        let Some(Ok(explorer)) = explorer.map(|view| view.downcast::<Explorer>()) else {
+            return;
+        };
+        if let Some(project) = &self.project {
+            explorer.update(cx, |explorer, cx| {
+                explorer.start_rename(project, window, cx)
+            });
+        }
+        cx.notify();
+    }
+
+    /// Renames the entry `id` to `name`, in the same directory. Open files at that path, or
+    /// inside it for a directory, go on at the new path. Returns the entry under its new
+    /// name, once the project has read it.
+    pub(crate) fn rename_entry(
+        &mut self,
+        id: EntryId,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> io::Result<Option<EntryId>> {
+        let Some(project) = &self.project else {
+            return Ok(None);
+        };
+        let entry = project.entry(id);
+        let Some(parent) = entry.parent() else {
+            return Ok(None);
+        };
+        let from = entry.path().to_path_buf();
+        let to = project.entry(parent).path().join(name);
+        // `fs::rename` replaces a file that is there: never do that. Only a change of case
+        // may find "itself" there, on a file system that ignores case.
+        let case_only = entry.name().eq_ignore_ascii_case(name);
+        if !case_only && to.symlink_metadata().is_ok() {
+            let message = format!("A file or folder named '{name}' already exists here.");
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
+        }
+        fs::rename(&from, &to)?;
+        self.refresh_project(cx);
+        self.move_open_files(&from, &to, cx);
+        let renamed = self.project.as_ref().and_then(|project| {
+            let named = |id: &&EntryId| project.entry(**id).name() == name;
+            project.children(parent).iter().find(named).copied()
+        });
+        Ok(renamed)
+    }
+
     /// Creates the file or directory `name` in the directory `parent` and, for a file, opens
     /// it in a tab. Returns the new entry, once the project has read it.
     pub(crate) fn create_entry(

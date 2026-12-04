@@ -932,6 +932,89 @@ fn new_files_and_folders_are_named_in_the_explorer(cx: &mut TestAppContext) {
     assert_eq!(explorer_rows(&explorer, cx).len(), 5);
 }
 
+#[gpui::test]
+fn entries_are_renamed_in_the_explorer_and_their_tabs_follow(cx: &mut TestAppContext) {
+    let folder = TestFolder::new(
+        "explorer-rename",
+        &["src/main.rs", "src/lib.rs", "readme.md"],
+    );
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let is_open = |path: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.line_ending_of(root.join(path)).is_some()
+        })
+    };
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    cx.simulate_click(explorer_row(2), Modifiers::default());
+    assert_eq!(active_tab(&workspace, cx).0, "main.rs");
+
+    // The field takes the entry's place, the name without its extension selected.
+    cx.dispatch_action(RenameEntry);
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "  lib.rs", "  [main.rs]", "readme.md"]
+    );
+    cx.simulate_input("app");
+    assert_eq!(explorer_rows(&explorer, cx)[2], "  [app.rs]");
+
+    // A name in use, or not valid, is said and changes nothing.
+    for (name, error) in [
+        (
+            "lib.rs",
+            "A file or folder named 'lib.rs' already exists here.",
+        ),
+        ("..", "'..' is not a valid name."),
+    ] {
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(explorer_rows(&explorer, cx)[3], format!("  ! {error}"));
+    }
+    assert!(folder.0.join("src/main.rs").is_file());
+
+    // Enter renames; the open file's tab follows.
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("app.rs");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "  app.rs", "  lib.rs", "readme.md"]
+    );
+    assert!(folder.0.join("src/app.rs").is_file());
+    assert!(!folder.0.join("src/main.rs").exists());
+    assert_eq!(active_tab(&workspace, cx).0, "app.rs");
+    assert!(is_open("src/app.rs", cx));
+
+    // F2 in the tree; a directory is renamed whole and stays open, with the files in it.
+    cx.simulate_keystrokes("up f2");
+    assert_eq!(explorer_rows(&explorer, cx)[0], "[src]");
+    cx.simulate_input("core");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["core/", "  app.rs", "  lib.rs", "readme.md"]
+    );
+    assert!(is_open("core/app.rs", cx));
+    assert!(!is_open("src/app.rs", cx));
+    assert_eq!(active_tab(&workspace, cx).0, "app.rs");
+
+    // Escape, or Enter on the same name, changes nothing.
+    cx.simulate_keystrokes("f2");
+    cx.simulate_input("gone");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("f2 enter");
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["core/", "  app.rs", "  lib.rs", "readme.md"]
+    );
+    assert!(folder.0.join("core/lib.rs").is_file());
+}
+
 /// (title of the active tab, whether it shows as modified)
 fn active_tab(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> (String, bool) {
     workspace.read_with(cx, |workspace, cx| {

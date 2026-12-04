@@ -211,6 +211,57 @@ impl Workspace {
         });
     }
 
+    /// After `from` was renamed to `to`: the open files at `from`, or inside it, take the
+    /// new path, their tabs its name, and their highlighting its language.
+    pub(crate) fn move_open_files(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        let mut moved = Vec::new();
+        for file in &mut self.open_files {
+            let Ok(inside) = file.path.strip_prefix(from) else {
+                continue;
+            };
+            file.path = match inside.as_os_str().is_empty() {
+                true => to.to_path_buf(),
+                false => to.join(inside),
+            };
+            let language = language_of(&file.path, cx);
+            let name =
+                |language: &Option<Arc<Language>>| language.as_ref().map(|l| l.name().to_string());
+            if name(&language) != name(&file.language) {
+                file.language = language;
+                file.syntax = None;
+            }
+            moved.push((file.path.clone(), file.views.clone(), file.syntax.is_none()));
+        }
+        for recent in &mut self.recent_files {
+            if let Ok(inside) = recent.strip_prefix(from) {
+                *recent = match inside.as_os_str().is_empty() {
+                    true => to.to_path_buf(),
+                    false => to.join(inside),
+                };
+            }
+        }
+        for (path, views, recolour) in moved {
+            let title = tab_title(&path);
+            for &view in &views {
+                if let Some(pane) = self.pane_of(view, cx) {
+                    pane.update(cx, |pane, cx| {
+                        pane.set_title(view, title.clone());
+                        cx.notify();
+                    });
+                }
+                // Another language: none of the old one's colours.
+                if recolour && let Some(editor) = self.editor_of(view, cx) {
+                    editor.update(cx, |editor, cx| editor.set_highlights(Vec::new(), cx));
+                }
+            }
+            if recolour && let Some(&view) = views.first() {
+                self.highlight_view(view, cx);
+            }
+        }
+        // Their folders are watched, wherever they now are.
+        self.watch_loaded_directories();
+    }
+
     /// Whether the file at `path` has a tab.
     pub(crate) fn has_tab(&mut self, path: &Path, cx: &App) -> bool {
         self.forget_closed_tabs(cx);

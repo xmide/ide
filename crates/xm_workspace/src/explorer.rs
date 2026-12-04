@@ -13,7 +13,8 @@
 //! Left and Right collapse and expand a directory, and Enter opens a file or toggles a
 //! directory. New File and New Folder put a name field in the tree, in the selected
 //! directory (or the selected file's, or the root): Enter creates the entry, Escape gives up,
-//! and a name that cannot be used is said under the field.
+//! and a name that cannot be used is said under the field. Rename (F2) puts the same field in
+//! place of the selected entry, with its name.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -26,8 +27,9 @@ use gpui::{
 };
 use xm_editor::{Editor, EditorEvent};
 use xm_project::{EntryId, Listing, Worktree};
+use xm_text::Selection;
 
-use crate::{NewFile, NewFolder, OpenFolder, Workspace};
+use crate::{NewFile, NewFolder, OpenFolder, RenameEntry, Workspace};
 
 const ROW_HEIGHT: Pixels = px(22.0);
 /// How far each level of the tree is pushed to the right.
@@ -46,13 +48,16 @@ pub(crate) enum Row {
     NameError { depth: usize, message: SharedString },
 }
 
-/// A new file or directory whose name is being typed.
-struct NewEntry {
-    /// The directory it goes in.
+/// A name being typed: of a new file or directory, or of one being renamed.
+struct NameEdit {
+    /// The directory the entry goes in, or is in.
     parent: EntryId,
     /// Where that directory is on disk, to check the name against what is there.
     parent_path: PathBuf,
+    /// New File (false) or New Folder (true); unused for a rename.
     directory: bool,
+    /// The entry being renamed, with its name as it is; `None` for a new entry.
+    renaming: Option<(EntryId, String)>,
     name_editor: Entity<Editor>,
     /// Why the name typed so far cannot be used.
     error: Option<SharedString>,
@@ -60,16 +65,29 @@ struct NewEntry {
     _subscription: Subscription,
 }
 
-/// Why `name` cannot be the name of a new entry in `parent`, or `None` if it can. An empty
-/// name is not an error: Enter then gives up.
-fn name_error(name: &str, parent: &Path) -> Option<SharedString> {
+impl NameEdit {
+    /// Why `name` cannot be used here, or `None` if it can.
+    fn error_of(&self, name: &str) -> Option<SharedString> {
+        let original = self
+            .renaming
+            .as_ref()
+            .map(|(_, original)| original.as_str());
+        name_error(name, &self.parent_path, original)
+    }
+}
+
+/// Why `name` cannot be the name of an entry in `parent`, or `None` if it can. An empty
+/// name is not an error: Enter then gives up. `original` is the name of the entry being
+/// renamed: it, or a change of its case only, is no clash.
+fn name_error(name: &str, parent: &Path, original: Option<&str>) -> Option<SharedString> {
+    let is_original = original.is_some_and(|original| original.eq_ignore_ascii_case(name));
     let message = if name.contains(['/', std::path::MAIN_SEPARATOR]) {
         format!("A name cannot contain '{}'.", std::path::MAIN_SEPARATOR)
     } else if name == "." || name == ".." {
         format!("'{name}' is not a valid name.")
     } else if name.trim() != name {
         "A name cannot start or end with a space.".into()
-    } else if !name.is_empty() && parent.join(name).symlink_metadata().is_ok() {
+    } else if !name.is_empty() && !is_original && parent.join(name).symlink_metadata().is_ok() {
         format!("A file or folder named '{name}' already exists here.")
     } else {
         return None;
@@ -119,8 +137,8 @@ pub struct Explorer {
     selected: Option<EntryId>,
     /// The keyboard focus of the tree.
     focus_handle: FocusHandle,
-    /// The entry being created, while its name is typed.
-    new_entry: Option<NewEntry>,
+    /// The entry being created or renamed, while its name is typed.
+    name_edit: Option<NameEdit>,
     /// Redraws when the workspace changes (a folder was opened); kept because dropping a
     /// subscription stops it.
     _workspace_subscription: Option<Subscription>,
@@ -144,7 +162,7 @@ impl Explorer {
             scroll_handle: UniformListScrollHandle::new(),
             selected: None,
             focus_handle: cx.focus_handle(),
-            new_entry: None,
+            name_edit: None,
             _workspace_subscription: subscription,
         }
     }
@@ -190,18 +208,19 @@ impl Explorer {
         let name_editor = cx.new(|cx| Editor::single_line(window, cx));
         let subscription = cx.subscribe(&name_editor, |explorer, editor, event, cx| {
             if matches!(event, EditorEvent::Edited)
-                && let Some(new_entry) = &mut explorer.new_entry
+                && let Some(new_entry) = &mut explorer.name_edit
             {
                 let name = editor.read(cx).buffer().text();
-                new_entry.error = name_error(&name, &new_entry.parent_path);
+                new_entry.error = new_entry.error_of(&name);
                 cx.notify();
             }
         });
         name_editor.focus_handle(cx).focus(window);
-        self.new_entry = Some(NewEntry {
+        self.name_edit = Some(NameEdit {
             parent,
             parent_path: project.entry(parent).path().to_path_buf(),
             directory,
+            renaming: None,
             name_editor,
             error: None,
             _subscription: subscription,
@@ -210,46 +229,114 @@ impl Explorer {
         parent
     }
 
-    /// Enter in the name field: creates the entry, selects it and, for a file, opens it.
-    /// Nothing happens while the name cannot be used; an empty name gives up.
-    fn create_new_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(new_entry) = &mut self.new_entry else {
+    /// Rename: shows the name field in place of the selected entry, with its name, the part
+    /// before the extension selected. Nothing happens without a selection on screen.
+    pub(crate) fn start_rename(
+        &mut self,
+        project: &Worktree,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = |id: EntryId| {
+            let is_it = |row: &Row| matches!(row, Row::Entry { id: e, .. } if *e == id);
+            self.rows.iter().any(is_it)
+        };
+        let Some(id) = self.selected.filter(|&id| shown(id)) else {
             return;
         };
-        let name = new_entry.name_editor.read(cx).buffer().text();
-        if name.is_empty() {
-            self.cancel_new_entry(window, cx);
+        let entry = project.entry(id);
+        let Some(parent) = entry.parent() else {
+            return;
+        };
+        let name = entry.name().to_string();
+        // `notes.txt`: `notes`. `.gitignore` and directories: all of it.
+        let stem = match name.rfind('.') {
+            Some(dot) if dot > 0 && !entry.is_directory() => dot,
+            _ => name.len(),
+        };
+        let name_editor = cx.new(|cx| Editor::single_line(window, cx));
+        let document = name_editor.read(cx).document().clone();
+        document.update(cx, |document, cx| document.reload(&name, cx));
+        // After the editor has taken the name, which moves its selection.
+        let editor = name_editor.clone();
+        cx.defer(move |cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_selections(Selection::new(0, stem).into(), cx)
+            })
+        });
+        let subscription = cx.subscribe(&name_editor, |explorer, editor, event, cx| {
+            if matches!(event, EditorEvent::Edited)
+                && let Some(name_edit) = &mut explorer.name_edit
+            {
+                let name = editor.read(cx).buffer().text();
+                name_edit.error = name_edit.error_of(&name);
+                cx.notify();
+            }
+        });
+        name_editor.focus_handle(cx).focus(window);
+        self.name_edit = Some(NameEdit {
+            parent,
+            parent_path: project.entry(parent).path().to_path_buf(),
+            directory: entry.is_directory(),
+            renaming: Some((id, name)),
+            name_editor,
+            error: None,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Enter in the name field: creates the entry, selects it and, for a file, opens it; or
+    /// renames the entry. Nothing happens while the name cannot be used; an empty name, or
+    /// the name the entry already has, gives up.
+    fn commit_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name_edit) = &mut self.name_edit else {
+            return;
+        };
+        let name = name_edit.name_editor.read(cx).buffer().text();
+        let unchanged = name_edit.renaming.as_ref().map(|(_, original)| original) == Some(&name);
+        if name.is_empty() || unchanged {
+            self.cancel_name_edit(window, cx);
             return;
         }
-        new_entry.error = name_error(&name, &new_entry.parent_path);
-        if new_entry.error.is_some() {
+        name_edit.error = name_edit.error_of(&name);
+        if name_edit.error.is_some() {
             cx.notify();
             return;
         }
-        let (parent, directory) = (new_entry.parent, new_entry.directory);
-        let created = self.workspace.update(cx, |workspace, cx| {
-            workspace.create_entry(parent, &name, directory, window, cx)
+        let (parent, directory) = (name_edit.parent, name_edit.directory);
+        let renaming = name_edit.renaming.as_ref().map(|(id, _)| *id);
+        let done = self.workspace.update(cx, |workspace, cx| match renaming {
+            Some(id) => workspace.rename_entry(id, &name, cx),
+            None => workspace.create_entry(parent, &name, directory, window, cx),
         });
-        match created {
+        match done {
             Ok(Ok(id)) => {
-                self.new_entry = None;
+                self.name_edit = None;
                 self.selected = id;
-                if directory {
+                if let (Some(old), Some(new)) = (renaming, id)
+                    && self.expanded.remove(&old)
+                {
+                    // A renamed directory stays open. What was open inside it is not: its
+                    // entries have new ids.
+                    self.toggle(new, cx);
+                }
+                if directory || renaming.is_some() {
                     self.focus_handle.focus(window);
                 }
             }
             Ok(Err(error)) => {
-                let new_entry = self.new_entry.as_mut().expect("checked above");
-                new_entry.error = Some(error.to_string().into());
+                let name_edit = self.name_edit.as_mut().expect("checked above");
+                name_edit.error = Some(error.to_string().into());
             }
-            Err(_) => self.new_entry = None,
+            Err(_) => self.name_edit = None,
         }
         cx.notify();
     }
 
-    /// Escape in the name field: nothing is created.
-    fn cancel_new_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_entry = None;
+    /// Escape in the name field: nothing is created or renamed.
+    fn cancel_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.name_edit = None;
         self.focus_handle.focus(window);
         cx.notify();
     }
@@ -257,10 +344,10 @@ impl Explorer {
     /// The keys of the tree, and Enter and Escape of the name field, which it does not use.
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        if self.new_entry.is_some() {
+        if self.name_edit.is_some() {
             match key {
-                "enter" => self.create_new_entry(window, cx),
-                "escape" => self.cancel_new_entry(window, cx),
+                "enter" => self.commit_name(window, cx),
+                "escape" => self.cancel_name_edit(window, cx),
                 _ => return,
             }
             cx.stop_propagation();
@@ -305,6 +392,7 @@ impl Explorer {
             ("left", Some(at)) if self.expanded.contains(&entries[at]) => {
                 self.toggle(entries[at], cx)
             }
+            ("f2", Some(_)) => window.dispatch_action(Box::new(RenameEntry), cx),
             ("enter", Some(at)) => {
                 self.activate(entries[at], window, cx);
                 if is_directory(self, entries[at], cx) {
@@ -332,7 +420,7 @@ impl Explorer {
     fn activate(&mut self, id: EntryId, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = Some(id);
         // Clicking elsewhere gives up on a name being typed.
-        self.new_entry = None;
+        self.name_edit = None;
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -393,7 +481,7 @@ impl Explorer {
                 })
                 .collect()
         };
-        let name_editor = self.new_entry.as_ref().map(|new| new.name_editor.clone());
+        let name_editor = self.name_edit.as_ref().map(|new| new.name_editor.clone());
         shown
             .into_iter()
             .map(|(depth, entry, marker, shown)| {
@@ -496,7 +584,7 @@ impl Explorer {
                 }
                 Row::Unreadable { depth, .. } => format!("{}(unreadable)", "  ".repeat(*depth)),
                 Row::NameField { depth } => {
-                    let name = self.new_entry.as_ref().unwrap().name_editor.read(cx);
+                    let name = self.name_edit.as_ref().unwrap().name_editor.read(cx);
                     format!("{}[{}]", "  ".repeat(*depth), name.buffer().text())
                 }
                 Row::NameError { depth, message } => format!("{}! {message}", "  ".repeat(*depth)),
@@ -522,7 +610,7 @@ impl Render for Explorer {
                 // Another folder: the ids of the old one are not ours to use.
                 self.expanded.clear();
                 self.selected = None;
-                self.new_entry = None;
+                self.name_edit = None;
                 self.project_path = Some(path);
             }
             Some((
@@ -534,23 +622,30 @@ impl Render for Explorer {
             self.rows.clear();
             self.expanded.clear();
             self.selected = None;
-            self.new_entry = None;
+            self.name_edit = None;
             self.project_path = None;
             return self.render_prompt(cx);
         };
         self.rows = rows;
-        if let Some(new_entry) = &self.new_entry {
-            // First in the directory it goes in, as the user types its name.
-            let parent = self
-                .rows
-                .iter()
-                .position(|row| matches!(row, Row::Entry { id, .. } if *id == new_entry.parent));
-            let (at, depth) = match parent.map(|at| (at, &self.rows[at])) {
-                Some((at, Row::Entry { depth, .. })) => (at + 1, depth + 1),
-                _ => (0, 0),
+        if let Some(name_edit) = &self.name_edit {
+            let row_of = |entry: EntryId| {
+                let is_it = |row: &Row| matches!(row, Row::Entry { id, .. } if *id == entry);
+                self.rows.iter().position(is_it)
+            };
+            let (at, depth) = match &name_edit.renaming {
+                // In place of the entry being renamed.
+                Some((id, _)) => match row_of(*id).map(|at| (at, self.rows.remove(at))) {
+                    Some((at, Row::Entry { depth, .. })) => (at, depth),
+                    _ => (0, 0),
+                },
+                // First in the directory it goes in.
+                None => match row_of(name_edit.parent).map(|at| (at, &self.rows[at])) {
+                    Some((at, Row::Entry { depth, .. })) => (at + 1, depth + 1),
+                    _ => (0, 0),
+                },
             };
             self.rows.insert(at, Row::NameField { depth });
-            if let Some(message) = &new_entry.error {
+            if let Some(message) = &name_edit.error {
                 let message = message.clone();
                 self.rows.insert(at + 1, Row::NameError { depth, message });
             }
