@@ -7036,6 +7036,7 @@ version = "0.1.0"
 dependencies = [
  "ignore",
  "notify",
+ "objc2-foundation",
  "regex",
 ]
 

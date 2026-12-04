@@ -182,6 +182,24 @@ impl Explorer {
     /// The identifier the Explorer is registered under.
     pub const ID: &str = "explorer";
 
+    /// The key context of the tree: bindings made with
+    /// `Keymap::bind_in(Explorer::KEY_CONTEXT, ...)` apply while it has the keyboard.
+    pub const KEY_CONTEXT: &str = "Explorer";
+
+    /// The selected entry, if it is on screen.
+    pub(crate) fn selected_entry(&self) -> Option<EntryId> {
+        let shown = |id: EntryId| {
+            let is_it = |row: &Row| matches!(row, Row::Entry { id: e, .. } if *e == id);
+            self.rows.iter().any(is_it)
+        };
+        self.selected.filter(|&id| shown(id))
+    }
+
+    /// Gives the tree the keyboard.
+    pub(crate) fn focus_tree(&self, window: &mut Window) {
+        self.focus_handle.focus(window);
+    }
+
     /// New File (`directory` false) or New Folder: shows the name field in the directory of
     /// the selection, and gives it the keyboard. Returns that directory, which the workspace
     /// is to read from disk if it was not.
@@ -193,11 +211,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> EntryId {
         // The selection, if it is still on screen: a directory, or the one a file is in.
-        let shown = |id: EntryId| {
-            let is_it = |row: &Row| matches!(row, Row::Entry { id: e, .. } if *e == id);
-            self.rows.iter().any(is_it)
-        };
-        let parent = match self.selected.filter(|&id| shown(id)) {
+        let parent = match self.selected_entry() {
             Some(id) if project.entry(id).is_directory() => id,
             Some(id) => project.entry(id).parent().unwrap_or(project.root()),
             None => project.root(),
@@ -237,11 +251,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let shown = |id: EntryId| {
-            let is_it = |row: &Row| matches!(row, Row::Entry { id: e, .. } if *e == id);
-            self.rows.iter().any(is_it)
-        };
-        let Some(id) = self.selected.filter(|&id| shown(id)) else {
+        let Some(id) = self.selected_entry() else {
             return;
         };
         let entry = project.entry(id);
@@ -691,6 +701,7 @@ impl Render for Explorer {
             .size_full()
             .flex()
             .flex_col()
+            .key_context(Self::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(header)

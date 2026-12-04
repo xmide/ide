@@ -17,6 +17,11 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .bind("cmd-j", "workspace.toggle_bottom_dock")
             .bind("cmd-shift-p", "workspace.toggle_command_palette")
             .bind("cmd-shift-o", "workspace.go_to_file")
+            .bind_in(
+                Explorer::KEY_CONTEXT,
+                "cmd-backspace",
+                "workspace.delete_entry",
+            )
             .bind("cmd-shift-f", "workspace.find_in_files")
             .bind("cmd-shift-h", "workspace.replace_in_files")
             .bind("f4", "workspace.next_search_result")
@@ -1013,6 +1018,97 @@ fn entries_are_renamed_in_the_explorer_and_their_tabs_follow(cx: &mut TestAppCon
         ["core/", "  app.rs", "  lib.rs", "readme.md"]
     );
     assert!(folder.0.join("core/lib.rs").is_file());
+}
+
+#[gpui::test]
+fn deleting_in_the_explorer_asks_then_closes_the_tabs_of_what_went(cx: &mut TestAppContext) {
+    let folder = TestFolder::new(
+        "explorer-delete",
+        &["src/main.rs", "src/lib.rs", "notes.txt", "readme.md"],
+    );
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let click_row = |index, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_click(explorer_row(index), Modifiers::default());
+    };
+    // (title, deleted, modified) of each tab
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.pane.read(cx);
+            (0..pane.tab_count())
+                .map(|index| {
+                    let title = pane.title(index).unwrap().to_string();
+                    (
+                        title,
+                        pane.is_tab_deleted(index),
+                        pane.is_tab_modified(index),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let tab = |title: &str, deleted, modified| (title.to_string(), deleted, modified);
+    click_row(0, cx);
+    click_row(1, cx);
+    click_row(3, cx);
+    cx.simulate_input("!");
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "  lib.rs", "  main.rs", "notes.txt", "readme.md"]
+    );
+
+    // Cmd+Backspace in the tree asks first; Cancel leaves it be.
+    click_row(0, cx);
+    click_row(0, cx);
+    cx.simulate_keystrokes("cmd-backspace");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(folder.0.join("src").is_dir());
+
+    // A directory goes with what is in it, and the tabs of its files close.
+    cx.simulate_keystrokes("cmd-backspace");
+    cx.simulate_prompt_answer("Move to Trash");
+    cx.run_until_parked();
+    assert!(!folder.0.join("src").exists());
+    assert_eq!(explorer_rows(&explorer, cx), ["notes.txt", "readme.md"]);
+    assert_eq!(
+        tabs(cx),
+        [
+            tab("Untitled-1", false, false),
+            tab("notes.txt", false, true)
+        ]
+    );
+
+    // A file with unsaved edits keeps its tab, marked deleted, until it is saved again.
+    click_row(0, cx);
+    cx.dispatch_action(DeleteEntry);
+    cx.simulate_prompt_answer("Move to Trash");
+    cx.run_until_parked();
+    assert!(!folder.0.join("notes.txt").exists());
+    assert_eq!(explorer_rows(&explorer, cx), ["readme.md"]);
+    assert_eq!(
+        tabs(cx),
+        [
+            tab("Untitled-1", false, false),
+            tab("notes.txt", true, true)
+        ]
+    );
+    cx.simulate_keystrokes("cmd-s");
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("notes.txt")).unwrap(),
+        "!"
+    );
+    assert_eq!(
+        tabs(cx),
+        [
+            tab("Untitled-1", false, false),
+            tab("notes.txt", false, false)
+        ]
+    );
 }
 
 /// (title of the active tab, whether it shows as modified)

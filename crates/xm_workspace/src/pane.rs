@@ -30,6 +30,8 @@ struct Tab {
     focus_handle: FocusHandle,
     /// The view has unsaved changes: the tab shows a dot.
     modified: bool,
+    /// The file it shows was deleted: its title is struck through.
+    deleted: bool,
 }
 
 /// A tab taken out of a pane with [`Pane::take_tab`], on its way into another pane.
@@ -151,6 +153,7 @@ impl Pane {
             focus_handle: view.focus_handle(cx),
             view: view.into(),
             modified: false,
+            deleted: false,
         });
         self.active = Some(self.tabs.len() - 1);
     }
@@ -190,6 +193,19 @@ impl Pane {
         {
             tab.title = title.into();
         }
+    }
+
+    /// Marks the tab showing `view` as showing a deleted file, or no longer. Does nothing if
+    /// no tab shows it.
+    pub fn set_deleted(&mut self, view: EntityId, deleted: bool) {
+        if let Some(index) = self.index_of(view) {
+            self.tabs[index].deleted = deleted;
+        }
+    }
+
+    /// Whether the tab at `index` is marked as showing a deleted file.
+    pub fn is_tab_deleted(&self, index: usize) -> bool {
+        self.tabs.get(index).is_some_and(|tab| tab.deleted)
     }
 
     /// Whether the tab at `index` is marked as modified. False if there is no such tab.
@@ -348,7 +364,11 @@ impl Pane {
                     cx.notify();
                 }),
             )
-            .child(self.tabs[index].title.clone())
+            .child(
+                div()
+                    .when(self.tabs[index].deleted, |title| title.line_through())
+                    .child(self.tabs[index].title.clone()),
+            )
             .child(close_button)
     }
 }

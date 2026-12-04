@@ -10,6 +10,7 @@
 
 mod file;
 mod index;
+mod platform;
 mod search;
 mod watch;
 mod worktree;
@@ -19,6 +20,7 @@ pub use file::{
     write_text_file,
 };
 pub use index::FileIndex;
+pub use platform::move_to_trash;
 pub use search::{
     FileMatches, LineMatch, Replacer, SearchError, SearchQuery, SearchScope, TextSearch,
     line_starts,

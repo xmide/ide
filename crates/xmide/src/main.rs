@@ -23,6 +23,11 @@ fn default_keymap() -> Keymap {
         .bind("cmd-j", "workspace.toggle_bottom_dock")
         .bind("cmd-shift-p", "workspace.toggle_command_palette")
         .bind("cmd-shift-o", "workspace.go_to_file")
+        .bind_in(
+            Explorer::KEY_CONTEXT,
+            "cmd-backspace",
+            "workspace.delete_entry",
+        )
         .bind("cmd-shift-f", "workspace.find_in_files")
         .bind("cmd-shift-h", "workspace.replace_in_files")
         .bind("f4", "workspace.next_search_result")

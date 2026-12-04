@@ -25,6 +25,7 @@ mod activity_bar;
 mod close;
 mod command_palette;
 mod contributions;
+mod delete;
 mod disk_changes;
 mod dock;
 mod dock_resize;
@@ -93,6 +94,7 @@ actions!(
         NewFile,
         NewFolder,
         RenameEntry,
+        DeleteEntry,
         NewTab,
         Save,
         CloseActiveTab,
@@ -149,6 +151,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     registry.register("workspace.new_file", "New File...", NewFile)?;
     registry.register("workspace.new_folder", "New Folder...", NewFolder)?;
     registry.register("workspace.rename_entry", "Rename...", RenameEntry)?;
+    registry.register("workspace.delete_entry", "Delete", DeleteEntry)?;
     registry.register("workspace.new_tab", "New Tab", NewTab)?;
     registry.register("workspace.save", "Save", Save)?;
     registry.register("workspace.close_active_tab", "Close Tab", CloseActiveTab)?;
@@ -487,6 +490,9 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &RenameEntry, window, cx| this.start_rename(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &DeleteEntry, window, cx| this.start_delete(window, cx)),
             )
             // The tab actions belong to the panes, which handle them when the focus is in
             // one. These are reached when it is not (after a click on a dock): the action is

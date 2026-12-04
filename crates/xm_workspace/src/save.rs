@@ -102,6 +102,15 @@ impl Workspace {
                 // The file on disk is ours again: not a change made by someone else.
                 if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
                     file.disk = file_stamp(path);
+                    // Saving puts a deleted file back.
+                    for view in file.views.clone() {
+                        if let Some(pane) = self.pane_of(view, cx) {
+                            pane.update(cx, |pane, cx| {
+                                pane.set_deleted(view, false);
+                                cx.notify();
+                            });
+                        }
+                    }
                 }
                 true
             }
