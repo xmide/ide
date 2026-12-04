@@ -18,21 +18,28 @@
 //!
 //! An entry dragged onto a directory, or onto a file in it, moves into that directory; dropped
 //! anywhere else in the panel, it moves to the root.
+//!
+//! A right-click on an entry selects it and opens a menu of what can be done to it; on empty
+//! space, of what can be done in the root.
 
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Action, AnyElement, AnyView, App, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    KeyDownEvent, MouseButton, Pixels, PromptLevel, ScrollStrategy, SharedString, Subscription,
-    UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
+    Action, AnyElement, AnyView, App, ClickEvent, Context, DismissEvent, Entity, FocusHandle,
+    Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, PromptLevel,
+    ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, WeakEntity, Window, div,
+    prelude::*, px, uniform_list,
 };
 use xm_editor::{Editor, EditorEvent};
 use xm_project::{EntryId, Listing, Worktree};
 use xm_text::Selection;
 
-use crate::{NewFile, NewFolder, OpenFolder, RenameEntry, Workspace};
+use crate::{
+    ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder, RenameEntry,
+    Workspace,
+};
 
 const ROW_HEIGHT: Pixels = px(22.0);
 /// How far each level of the tree is pushed to the right.
@@ -162,6 +169,8 @@ pub struct Explorer {
     focus_handle: FocusHandle,
     /// The entry being created or renamed, while its name is typed.
     name_edit: Option<NameEdit>,
+    /// The right-click menu while it is open, with the subscription that closes it.
+    context_menu: Option<(Entity<ContextMenu>, Subscription)>,
     /// Redraws when the workspace changes (a folder was opened); kept because dropping a
     /// subscription stops it.
     _workspace_subscription: Option<Subscription>,
@@ -186,6 +195,7 @@ impl Explorer {
             selected: None,
             focus_handle: cx.focus_handle(),
             name_edit: None,
+            context_menu: None,
             _workspace_subscription: subscription,
         }
     }
@@ -421,6 +431,51 @@ impl Explorer {
         cx.notify();
     }
 
+    /// A right-click: on `entry`, which is selected, or on empty space (`None`), which means
+    /// the root. Opens a menu at `position` whose actions apply to that selection.
+    fn open_context_menu(
+        &mut self,
+        entry: Option<EntryId>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.name_edit = None;
+        self.selected = entry;
+        let mut items = vec![
+            ContextMenuItem::new("New File...", NewFile),
+            ContextMenuItem::new("New Folder...", NewFolder),
+        ];
+        if entry.is_some() {
+            items.push(ContextMenuItem::new("Rename...", RenameEntry));
+            items.push(ContextMenuItem::new("Delete", DeleteEntry));
+        }
+        let menu = cx.new(|cx| ContextMenu::new(items, position, window, cx));
+        let subscription =
+            cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
+                // Not a menu opened since, by a right-click that closed this one.
+                if this
+                    .context_menu
+                    .as_ref()
+                    .is_some_and(|(open, _)| open == menu)
+                {
+                    this.context_menu = None;
+                    // The keyboard back to the tree, for the chosen action to act on.
+                    this.focus_handle.focus(window);
+                    cx.notify();
+                }
+            });
+        self.context_menu = Some((menu, subscription));
+        cx.notify();
+    }
+
+    /// The right-click menu, if it is open, for tests.
+    #[cfg(test)]
+    pub(crate) fn context_menu_labels(&self, cx: &App) -> Option<Vec<String>> {
+        let (menu, _) = self.context_menu.as_ref()?;
+        Some(menu.read(cx).labels())
+    }
+
     /// Escape in the name field: nothing is created or renamed.
     fn cancel_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.name_edit = None;
@@ -628,6 +683,15 @@ impl Explorer {
                             move |this, _: &ClickEvent, window, cx| this.activate(id, window, cx),
                         ))
                     })
+                    .when_some(entry, |row, id| {
+                        row.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_context_menu(Some(id), event.position, window, cx)
+                            }),
+                        )
+                    })
                     .when_some(dragged, |row, dragged| {
                         row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                     })
@@ -809,12 +873,24 @@ impl Render for Explorer {
             .key_context(Self::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            // Not on an entry: the root.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.open_context_menu(None, event.position, window, cx)
+                }),
+            )
             // Not dropped on an entry: to the root.
             .on_drop(cx.listener(|this, dragged: &DraggedEntry, window, cx| {
                 this.drop_entry(dragged.id, None, window, cx)
             }))
             .child(header)
             .child(tree)
+            .children(
+                self.context_menu
+                    .as_ref()
+                    .map(|(menu, _)| ContextMenu::overlay(menu, cx)),
+            )
             .into_any_element()
     }
 }

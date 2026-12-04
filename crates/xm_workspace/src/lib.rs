@@ -24,6 +24,7 @@
 mod activity_bar;
 mod close;
 mod command_palette;
+mod context_menu;
 mod contributions;
 mod delete;
 mod disk_changes;
@@ -48,6 +49,7 @@ mod title_bar;
 
 pub use close::quit;
 pub use command_palette::{CommandPalette, PaletteEvent};
+pub use context_menu::{ContextMenu, ContextMenuItem};
 pub use contributions::{
     BuildPanelView, DuplicateId, SidePanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
     StatusItem,

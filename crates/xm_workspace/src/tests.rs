@@ -1135,6 +1135,70 @@ fn entries_are_moved_by_dragging_them_in_the_explorer(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&folder.0).unwrap();
 }
 
+/// Right-clicks at `position` in the window.
+fn right_click(position: gpui::Point<Pixels>, cx: &mut gpui::VisualTestContext) {
+    cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_explorer_context_menu_acts_on_the_entry_right_clicked(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("explorer-menu", &["src/main.rs", "readme.md"]);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let menu = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        explorer.read_with(cx, |explorer, cx| explorer.context_menu_labels(cx))
+    };
+    let entry_items = ["New File...", "New Folder...", "Rename...", "Delete"].map(String::from);
+
+    // On an entry: it is selected, and the menu has what applies to it. Escape closes it.
+    right_click(explorer_row(1), cx);
+    assert_eq!(menu(cx), Some(entry_items.to_vec()));
+    assert_eq!(
+        explorer.read_with(cx, |e, cx| e.selected_label(cx)),
+        Some("readme.md".into())
+    );
+    cx.simulate_keystrokes("escape");
+    assert_eq!(menu(cx), None);
+
+    // Chosen with the keys: Rename acts on the entry right-clicked.
+    right_click(explorer_row(0), cx);
+    cx.simulate_keystrokes("down down down enter");
+    assert_eq!(menu(cx), None);
+    assert_eq!(explorer_rows(&explorer, cx)[0], "[src]");
+    cx.simulate_keystrokes("escape");
+
+    // Delete asks first, as from its key.
+    right_click(explorer_row(1), cx);
+    cx.simulate_keystrokes("up enter");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(folder.0.join("readme.md").is_file());
+
+    // On empty space: only what applies to the root. A click outside closes it.
+    let empty = explorer_row(8);
+    right_click(empty, cx);
+    assert_eq!(menu(cx), Some(entry_items[..2].to_vec()));
+    cx.simulate_click(point(px(700.0), px(300.0)), Modifiers::default());
+    assert_eq!(menu(cx), None);
+
+    // Chosen with a click: New File goes in the root.
+    right_click(empty, cx);
+    cx.simulate_click(empty + point(px(30.0), px(14.0)), Modifiers::default());
+    assert_eq!(menu(cx), None);
+    assert_eq!(explorer_rows(&explorer, cx), ["[]", "src/", "readme.md"]);
+    cx.simulate_input("todo.txt");
+    cx.simulate_keystrokes("enter");
+    assert!(folder.0.join("todo.txt").is_file());
+    std::fs::remove_dir_all(&folder.0).unwrap();
+}
+
 #[gpui::test]
 fn deleting_in_the_explorer_asks_then_closes_the_tabs_of_what_went(cx: &mut TestAppContext) {
     let folder = TestFolder::new(
