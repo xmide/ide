@@ -90,6 +90,8 @@ actions!(
         PreviousSearchResult,
         OpenFolder,
         RefreshExplorer,
+        NewFile,
+        NewFolder,
         NewTab,
         Save,
         CloseActiveTab,
@@ -143,6 +145,8 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Refresh Explorer",
         RefreshExplorer,
     )?;
+    registry.register("workspace.new_file", "New File...", NewFile)?;
+    registry.register("workspace.new_folder", "New Folder...", NewFolder)?;
     registry.register("workspace.new_tab", "New Tab", NewTab)?;
     registry.register("workspace.save", "Save", Save)?;
     registry.register("workspace.close_active_tab", "Close Tab", CloseActiveTab)?;
@@ -468,6 +472,16 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &RefreshExplorer, _window, cx| this.refresh_project(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NewFile, window, cx| {
+                    this.start_new_entry(false, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &NewFolder, window, cx| {
+                    this.start_new_entry(true, window, cx)
+                }),
             )
             // The tab actions belong to the panes, which handle them when the focus is in
             // one. These are reached when it is not (after a click on a dock): the action is

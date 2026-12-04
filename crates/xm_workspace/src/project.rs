@@ -1,5 +1,6 @@
 //! The workspace's project: the folder the user opened, if any.
 
+use std::fs;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -7,7 +8,7 @@ use std::time::Duration;
 use gpui::{Context, PathPromptOptions, Task, Window};
 use xm_project::{EntryId, FileIndex, FolderWatcher, Worktree};
 
-use crate::Workspace;
+use crate::{Explorer, Workspace};
 
 /// How often the workspace looks whether the project's folder changed. Changes that come
 /// together (a build writing a hundred files) are then one refresh, not a hundred.
@@ -33,6 +34,66 @@ impl Workspace {
             project.load(id);
         }
         self.watch_loaded_directories();
+    }
+
+    /// New File (`directory` false) or New Folder: shows the Explorer, with a field for the
+    /// name in the selected directory. Nothing happens while no folder is open.
+    pub(crate) fn start_new_entry(
+        &mut self,
+        directory: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.is_none() {
+            return;
+        }
+        self.active_panel = Some(Explorer::ID.into());
+        self.side_dock.show();
+        let explorer = self.active_panel_view(window, cx);
+        let Some(Ok(explorer)) = explorer.map(|view| view.downcast::<Explorer>()) else {
+            return;
+        };
+        let Some(project) = &self.project else {
+            return;
+        };
+        // The Explorer gets the project, rather than reading it from the workspace, which is
+        // being updated here.
+        let parent = explorer.update(cx, |explorer, cx| {
+            explorer.start_new_entry(directory, project, window, cx)
+        });
+        self.load_project_directory(parent);
+        cx.notify();
+    }
+
+    /// Creates the file or directory `name` in the directory `parent` and, for a file, opens
+    /// it in a tab. Returns the new entry, once the project has read it.
+    pub(crate) fn create_entry(
+        &mut self,
+        parent: EntryId,
+        name: &str,
+        directory: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<Option<EntryId>> {
+        let Some(project) = &self.project else {
+            return Ok(None);
+        };
+        let path = project.entry(parent).path().join(name);
+        if directory {
+            fs::create_dir(&path)?;
+        } else {
+            // Never over a file that appeared since the name was checked.
+            fs::File::create_new(&path)?;
+        }
+        self.refresh_project(cx);
+        let created = self.project.as_ref().and_then(|project| {
+            let named = |id: &&EntryId| project.entry(**id).name() == name;
+            project.children(parent).iter().find(named).copied()
+        });
+        if !directory {
+            self.open_file(&path, window, cx);
+        }
+        Ok(created)
     }
 
     /// Keeps the watch on the directories of the project that were read and on those of the

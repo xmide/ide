@@ -69,7 +69,7 @@ fn init_actions(cx: &mut App) {
 fn init_contributions(cx: &mut App) {
     let mut panels = SidePanelRegistry::default();
     panels
-        .register("explorer", "Explorer", "E", Explorer::build())
+        .register(Explorer::ID, "Explorer", "E", Explorer::build())
         .and_then(|()| panels.register(SearchPanel::ID, "Search", "S", SearchPanel::build()))
         .expect("built-in panel ids are unique");
     cx.set_global(panels);

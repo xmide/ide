@@ -38,7 +38,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
 
         let mut panels = SidePanelRegistry::default();
         panels
-            .register("explorer", "Explorer", "E", Explorer::build())
+            .register(Explorer::ID, "Explorer", "E", Explorer::build())
             .unwrap();
         panels
             .register(SearchPanel::ID, "Search", "S", SearchPanel::build())
@@ -812,6 +812,124 @@ fn clicking_a_file_in_the_explorer_opens_it_in_a_tab(cx: &mut TestAppContext) {
             .unwrap()
     });
     assert!(!reopened.read_with(cx, |editor, cx| editor.is_modified(cx)));
+}
+
+#[gpui::test]
+fn the_explorer_is_walked_with_the_keyboard(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("explorer-keys", &["src/main.rs", "readme.md"]);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let selected = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        explorer.read_with(cx, |explorer, cx| explorer.selected_label(cx))
+    };
+    // A click on a directory selects it, and the keys go on from there.
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    assert_eq!(selected(cx).as_deref(), Some("src/"));
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(cx).as_deref(), Some("main.rs"));
+    cx.simulate_keystrokes("down down");
+    assert_eq!(selected(cx).as_deref(), Some("readme.md"));
+    cx.simulate_keystrokes("up up");
+    assert_eq!(selected(cx).as_deref(), Some("src/"));
+
+    // Left collapses, Right expands, Enter toggles a directory.
+    cx.simulate_keystrokes("left");
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "readme.md"]);
+    cx.simulate_keystrokes("right");
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "  main.rs", "readme.md"]
+    );
+    cx.simulate_keystrokes("enter");
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "readme.md"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "  main.rs", "readme.md"]
+    );
+
+    // Enter on a file opens it.
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(active_tab(&workspace, cx).0, "main.rs");
+}
+
+#[gpui::test]
+fn new_files_and_folders_are_named_in_the_explorer(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("explorer-new", &["src/main.rs", "readme.md"]);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    // No folder: nothing to create in.
+    cx.dispatch_action(NewFile);
+    assert!(explorer_rows(&explorer, cx).is_empty());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+
+    // In the selected directory, first; a name in use or not valid is said under the field.
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    cx.dispatch_action(NewFile);
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "  []", "  main.rs", "readme.md"]
+    );
+    cx.simulate_input("main.rs");
+    let clash = "  ! A file or folder named 'main.rs' already exists here.";
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "  [main.rs]", clash, "  main.rs", "readme.md"]
+    );
+    cx.simulate_keystrokes("enter");
+    assert_eq!(explorer_rows(&explorer, cx)[2], clash);
+    for (name, error) in [
+        ("a/b", "A name cannot contain '/'."),
+        ("..", "'..' is not a valid name."),
+    ] {
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(explorer_rows(&explorer, cx)[2], format!("  ! {error}"));
+    }
+    assert!(!folder.0.join("src/a").exists());
+
+    // Enter creates the file and opens it.
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("lib.rs");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "  lib.rs", "  main.rs", "readme.md"]
+    );
+    assert!(folder.0.join("src/lib.rs").is_file());
+    assert_eq!(active_tab(&workspace, cx).0, "lib.rs");
+
+    // With a file selected, the new entry goes beside it.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_new_entry(true, window, cx)
+    });
+    cx.simulate_input("util");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "  util/", "  lib.rs", "  main.rs", "readme.md"]
+    );
+    assert!(folder.0.join("src/util").is_dir());
+    let selected = explorer.read_with(cx, |explorer, cx| explorer.selected_label(cx));
+    assert_eq!(selected.as_deref(), Some("util/"));
+
+    // Escape gives up; so does Enter with no name.
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("gone.txt");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(explorer_rows(&explorer, cx).len(), 5);
+    assert!(!folder.0.join("src/util/gone.txt").exists());
+    cx.dispatch_action(NewFolder);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(explorer_rows(&explorer, cx).len(), 5);
 }
 
 /// (title of the active tab, whether it shows as modified)
