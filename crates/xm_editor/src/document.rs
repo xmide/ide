@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use gpui::{Context, EventEmitter};
-use xm_text::{Buffer, History, Selections};
+use xm_text::{Buffer, History, Selection, Selections};
 
 /// One replacement of text: `range` of the old text became `new_len` bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,6 +140,19 @@ impl Document {
         let changes = edits.iter().rev().map(change).collect();
         cx.emit(DocumentEvent::Changed(Some(changes)));
         Some(after)
+    }
+
+    /// Replaces ranges of the text, given in its order without overlapping, as one undo
+    /// step of its own: for changes made from outside an editor, such as Replace in Files.
+    /// The editors of the document keep their cursors where they were in the text. Returns
+    /// `false`, and changes nothing, if a range does not fit the text.
+    pub fn replace(&mut self, edits: &[(Range<usize>, &str)], cx: &mut Context<Self>) -> bool {
+        // Undo puts a cursor back where the first change was.
+        let first = edits.first().map_or(0, |(range, _)| range.start);
+        self.history.close_group();
+        let done = self.edit_all(edits, Selection::cursor(first).into(), cx);
+        self.history.close_group();
+        done.is_some()
     }
 
     /// Takes back the last undo step. Returns the selections as they were before that step,

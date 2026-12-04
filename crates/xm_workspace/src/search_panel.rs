@@ -13,6 +13,10 @@
 //! match from anywhere. The header has Refresh, Clear and Collapse/Expand All, and a result
 //! or a file can be dismissed from the list with the `×` shown on its row.
 //!
+//! With the replace field shown (the arrow, or Replace in Files: Cmd+Shift+H), each match
+//! shows struck through with its replacement after it, and a line, a file or everything can
+//! be replaced; see `replace.rs` for how the files are changed.
+//!
 //! The panel is kept for the life of the window (see [`BuildPanelView`]), so the query and
 //! the results are still there after looking at another panel.
 //!
@@ -30,11 +34,13 @@ use gpui::{
     Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px,
     uniform_list,
 };
+use gpui::{PromptLevel, StrikethroughStyle};
 use xm_editor::{Editor, EditorEvent};
-use xm_project::{FileMatches, LineMatch, SearchQuery, SearchScope, TextSearch};
+use xm_project::{FileMatches, LineMatch, Replacer, SearchQuery, SearchScope, TextSearch};
 use xm_text::{Point, Selection};
 
 use crate::Workspace;
+use crate::replace::FileReplacement;
 
 const ROW_HEIGHT: Pixels = px(22.0);
 
@@ -69,8 +75,13 @@ pub(crate) enum Toggle {
 pub struct SearchPanel {
     workspace: WeakEntity<Workspace>,
     query_editor: Entity<Editor>,
-    /// What to replace the matches with. Nothing uses it yet: Replace in Files is to come.
+    /// What to replace the matches with.
     replace_editor: Entity<Editor>,
+    /// Makes the replacement of each match, while the replace field shows; `None` when it
+    /// is hidden or the query is not a valid regular expression.
+    replacer: Option<Replacer>,
+    /// What the last replacement did, until the next search.
+    notice: Option<SharedString>,
     include_editor: Entity<Editor>,
     exclude_editor: Entity<Editor>,
     /// The replace field shows.
@@ -114,6 +125,7 @@ impl SearchPanel {
             });
             let subscription = cx.subscribe(&editor, |panel, _, event, cx| {
                 if matches!(event, EditorEvent::Edited) {
+                    panel.update_replacer(cx);
                     panel.start_search(DEBOUNCE, cx);
                 }
             });
@@ -127,10 +139,17 @@ impl SearchPanel {
             editor.set_placeholder("Replace");
             editor
         });
+        let replace = cx.subscribe(&replace_editor, |panel, _, event, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                panel.update_replacer(cx);
+            }
+        });
         Self {
             workspace,
             query_editor,
             replace_editor,
+            replacer: None,
+            notice: None,
             include_editor,
             exclude_editor,
             replace_open: false,
@@ -145,7 +164,7 @@ impl SearchPanel {
             scroll_handle: UniformListScrollHandle::new(),
             selected: None,
             results_focus: cx.focus_handle(),
-            _subscriptions: vec![query, include, exclude],
+            _subscriptions: vec![query, include, exclude, replace],
         }
     }
 
@@ -180,19 +199,37 @@ impl SearchPanel {
             Toggle::Regex => &mut self.regex,
         };
         *flag = !*flag;
+        self.update_replacer(cx);
         self.start_search(Duration::ZERO, cx);
+        cx.notify();
+    }
+
+    /// The query as the field and the toggles say.
+    fn query(&self, cx: &App) -> SearchQuery {
+        SearchQuery {
+            text: self.query_editor.read(cx).buffer().text(),
+            regex: self.regex,
+            match_case: self.match_case,
+            whole_word: self.whole_word,
+        }
+    }
+
+    /// Makes the replacer again, for a new query or replacement text.
+    fn update_replacer(&mut self, cx: &mut Context<Self>) {
+        self.replacer = match self.replace_open {
+            true => {
+                let template = self.replace_editor.read(cx).buffer().text();
+                Replacer::new(&self.query(cx), &template).ok()
+            }
+            false => None,
+        };
         cx.notify();
     }
 
     /// Searches again with what the fields and toggles say, after `delay`.
     fn start_search(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let text = |editor: &Entity<Editor>| editor.read(cx).buffer().text();
-        let query = SearchQuery {
-            text: text(&self.query_editor),
-            regex: self.regex,
-            match_case: self.match_case,
-            whole_word: self.whole_word,
-        };
+        let query = self.query(cx);
         let scope = SearchScope {
             folder: None,
             file_mask: file_mask(&text(&self.include_editor), &text(&self.exclude_editor)),
@@ -212,6 +249,7 @@ impl SearchPanel {
             let started = panel.update(cx, |panel, cx| {
                 panel.results.clear();
                 panel.selected = None;
+                panel.notice = None;
                 panel.error = None;
                 panel.searching = false;
                 cx.notify();
@@ -265,7 +303,7 @@ impl SearchPanel {
     /// Shows or hides the replace field.
     pub(crate) fn toggle_replace(&mut self, cx: &mut Context<Self>) {
         self.replace_open = !self.replace_open;
-        cx.notify();
+        self.update_replacer(cx);
     }
 
     /// Shows or hides the include and exclude fields.
@@ -476,10 +514,10 @@ impl SearchPanel {
 
     /// The highlighted row as `rows_text` writes it, and the match it is at.
     #[cfg(test)]
-    pub(crate) fn selected_text(&self) -> Option<(String, usize)> {
+    pub(crate) fn selected_text(&self, cx: &App) -> Option<(String, usize)> {
         let (row, matched) = self.selected?;
         let at = self.rows().iter().position(|&r| r == row)?;
-        Some((self.rows_text()[at].clone(), matched))
+        Some((self.rows_text(cx)[at].clone(), matched))
     }
 
     /// Highlights the first row and gives the results the keyboard.
@@ -488,6 +526,115 @@ impl SearchPanel {
         self.selected = self.rows().first().map(|&row| (row, 0));
         self.results_focus.focus(window);
         cx.notify();
+    }
+
+    /// What replaces each match of `line`, for the results to show: only once some
+    /// replacement text is typed, though replacing with nothing deletes the matches.
+    fn shown_replacements(&self, line: &LineMatch, cx: &App) -> Option<Vec<String>> {
+        let typed = !self.replace_editor.read(cx).buffer().is_empty();
+        self.replacements(line).filter(|_| typed)
+    }
+
+    /// What replaces each match of `line`, while the replace field shows.
+    fn replacements(&self, line: &LineMatch) -> Option<Vec<String>> {
+        let replacer = self.replacer.as_ref()?;
+        let each = line.ranges.iter();
+        Some(
+            each.map(|range| replacer.replacement(&line.text, range.clone()))
+                .collect(),
+        )
+    }
+
+    /// Shows the replace field (Replace in Files).
+    pub(crate) fn open_replace(&mut self, cx: &mut Context<Self>) {
+        if !self.replace_open {
+            self.toggle_replace(cx);
+        }
+    }
+
+    /// Replaces the matches of these rows: a line's, or all of a file's. They leave the
+    /// list, and what was done is said under the fields.
+    pub(crate) fn replace_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
+        let mut files: Vec<FileReplacement> = Vec::new();
+        let mut done: Vec<Row> = Vec::new();
+        for &row in rows {
+            let (file, lines) = match row {
+                Row::File(file) => (file, 0..self.results[file].lines.len()),
+                Row::Line(file, line) => (file, line..line + 1),
+            };
+            let result = &self.results[file];
+            let lines = result.lines[lines].iter().map(|line| {
+                let replacements = self.replacements(line).unwrap_or_default();
+                (line.clone(), replacements)
+            });
+            let path = result.path.to_string();
+            match files.last_mut() {
+                Some(last) if last.path == path => last.lines.extend(lines),
+                _ => files.push(FileReplacement {
+                    path,
+                    lines: lines.collect(),
+                }),
+            }
+            done.push(row);
+        }
+        if self.replacer.is_none() || files.is_empty() {
+            return;
+        }
+        let report = self
+            .workspace
+            .update(cx, |workspace, cx| workspace.apply_replacements(files, cx));
+        // From the last, so the rows before keep their place.
+        for row in done.into_iter().rev() {
+            self.dismiss(row, cx);
+        }
+        if let Ok(report) = report {
+            self.notice = Some(report.to_string().into());
+        }
+        cx.notify();
+    }
+
+    /// Replace All, once the user confirms.
+    pub(crate) fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let matches: usize = self
+            .results
+            .iter()
+            .flat_map(|file| &file.lines)
+            .map(|line| line.ranges.len())
+            .sum();
+        if self.replacer.is_none() || matches == 0 {
+            return;
+        }
+        let files = self.results.len();
+        let with = self.replace_editor.read(cx).buffer().text();
+        let message = format!(
+            "Replace {matches} occurrence{} across {files} file{} with '{with}'?",
+            if matches == 1 { "" } else { "s" },
+            if files == 1 { "" } else { "s" },
+        );
+        let detail = "Files that are not open are changed on disk.";
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some(detail),
+            &["Replace", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |panel, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let _ = panel.update(cx, |panel, cx| {
+                let rows: Vec<Row> = (0..panel.results.len()).map(Row::File).collect();
+                panel.replace_rows(&rows, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// What the last replacement did.
+    #[cfg(test)]
+    pub(crate) fn notice(&self) -> Option<&str> {
+        self.notice.as_ref().map(|notice| notice.as_ref())
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -528,14 +675,16 @@ impl SearchPanel {
     /// The rows as text, for tests: files as their path, lines indented with the matches
     /// in brackets.
     #[cfg(test)]
-    pub(crate) fn rows_text(&self) -> Vec<String> {
+    pub(crate) fn rows_text(&self, cx: &App) -> Vec<String> {
         let rows = self.rows().into_iter().map(|row| match row {
             Row::File(file) => self.results[file].path.to_string(),
             Row::Line(file, line) => {
                 let line = &self.results[file].lines[line];
+                let replacements = self.shown_replacements(line, cx);
                 let mut text = line.text.clone();
-                for range in line.ranges.iter().rev() {
-                    text.insert(range.end, ']');
+                for (index, range) in line.ranges.iter().enumerate().rev() {
+                    let new = replacements.as_ref().map(|new| format!("→{}", new[index]));
+                    text.insert_str(range.end, &format!("{}]", new.unwrap_or_default()));
                     text.insert(range.start, '[');
                 }
                 format!("  {}: {text}", line.line + 1)
@@ -552,29 +701,66 @@ impl SearchPanel {
             .or_else(|| self.summary(cx))
     }
 
-    /// The query, include and exclude fields.
+    /// The query, include, exclude and replace fields.
     #[cfg(test)]
-    pub(crate) fn fields(&self) -> [Entity<Editor>; 3] {
+    pub(crate) fn fields(&self) -> [Entity<Editor>; 4] {
         let fields = [
             &self.query_editor,
             &self.include_editor,
             &self.exclude_editor,
+            &self.replace_editor,
         ];
         fields.map(Entity::clone)
     }
 
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let colors = xm_theme::colors(cx);
-        let matched = HighlightStyle {
-            color: Some(colors.accent),
-            font_weight: Some(FontWeight::BOLD),
-            ..HighlightStyle::default()
+        let style = |mark| match mark {
+            Mark::Matched => HighlightStyle {
+                color: Some(colors.accent),
+                font_weight: Some(FontWeight::BOLD),
+                ..HighlightStyle::default()
+            },
+            Mark::Removed => HighlightStyle {
+                color: Some(colors.text_muted),
+                strikethrough: Some(StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: Some(colors.text_muted),
+                }),
+                ..HighlightStyle::default()
+            },
+            Mark::Added => HighlightStyle {
+                color: Some(colors.syntax.string),
+                font_weight: Some(FontWeight::BOLD),
+                ..HighlightStyle::default()
+            },
         };
         let rows = self.rows();
         let selected = self.selected.map(|(row, _)| row);
+        let replacing = self.replacer.is_some();
         rows[range]
             .iter()
             .map(|&row| {
+                // Shown on the row under the mouse while replacing: replaces what it shows.
+                let replace = div()
+                    .id("replace")
+                    .flex_none()
+                    .px_1()
+                    .rounded_sm()
+                    .text_color(colors.text_muted)
+                    .opacity(0.0)
+                    .group_hover("result", |style| style.opacity(1.0))
+                    .hover(|style| style.bg(colors.border))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            this.replace_rows(&[row], cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child("⇄");
+                let replace = replacing.then_some(replace);
                 // Shown on the row under the mouse: takes it off the list.
                 let dismiss = div()
                     .id("dismiss")
@@ -643,11 +829,15 @@ impl SearchPanel {
                                     .text_color(colors.text_muted)
                                     .child(count.to_string()),
                             )
+                            .children(replace)
                             .child(dismiss)
                     }
                     Row::Line(file, line) => {
-                        let (text, ranges) = preview(&self.results[file].lines[line]);
-                        let highlights = ranges.into_iter().map(|range| (range, matched));
+                        let found = &self.results[file].lines[line];
+                        let replacements = self.shown_replacements(found, cx);
+                        let (text, marks) = preview(found, replacements.as_deref());
+                        let highlights =
+                            marks.into_iter().map(|(range, mark)| (range, style(mark)));
                         row_div
                             .pl(px(30.0))
                             .text_sm()
@@ -658,6 +848,7 @@ impl SearchPanel {
                                     .overflow_hidden()
                                     .child(StyledText::new(text).with_highlights(highlights)),
                             )
+                            .children(replace)
                             .child(dismiss)
                     }
                 }
@@ -768,7 +959,30 @@ impl Render for SearchPanel {
                     .gap_1()
                     .child(query)
                     .when(self.replace_open, |this| {
-                        this.child(field().child(self.replace_editor.clone()))
+                        let replace_all = div()
+                            .id("replace-all")
+                            .flex_none()
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_color(colors.text_muted)
+                            .hover(|style| style.bg(colors.border))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    this.replace_all(window, cx);
+                                    window.prevent_default();
+                                }),
+                            )
+                            .child("⇄");
+                        this.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(field().child(self.replace_editor.clone()))
+                                .child(replace_all),
+                        )
                     }),
             );
         // A thin row: the dots sit just under the fields, the labels just under the dots.
@@ -843,7 +1057,14 @@ impl Render for SearchPanel {
                     .child(fields)
                     .child(more)
                     .children(details)
-                    .children(status.map(|status| status.pl(px(20.0)).text_xs())),
+                    .children(status.map(|status| status.pl(px(20.0)).text_xs()))
+                    .children(self.notice.clone().map(|notice| {
+                        div()
+                            .pl(px(20.0))
+                            .text_xs()
+                            .text_color(colors.text_muted)
+                            .child(notice)
+                    })),
             )
             .child(results)
     }
@@ -853,6 +1074,15 @@ impl Workspace {
     /// Find in Files: shows the Search panel and puts the keyboard in its query, filled
     /// with the text selected in the editor if any (on one line).
     pub fn find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_search(false, window, cx);
+    }
+
+    /// Replace in Files: Find in Files with the replace field shown.
+    pub fn replace_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_search(true, window, cx);
+    }
+
+    fn show_search(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.pane.read(cx).active_view().cloned();
         let editor = view.and_then(|view| view.downcast::<Editor>().ok());
         let selected = editor.and_then(|editor| {
@@ -865,7 +1095,12 @@ impl Workspace {
         cx.notify();
         let view = self.active_panel_view(window, cx);
         if let Some(panel) = view.and_then(|view| view.downcast::<SearchPanel>().ok()) {
-            panel.update(cx, |panel, cx| panel.focus_query(selected, window, cx));
+            panel.update(cx, |panel, cx| {
+                if replace {
+                    panel.open_replace(cx);
+                }
+                panel.focus_query(selected, window, cx)
+            });
         }
     }
 
@@ -953,20 +1188,51 @@ fn file_mask(include: &str, exclude: &str) -> String {
     mask.join(",")
 }
 
+/// How a part of a result's line is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    /// A match.
+    Matched,
+    /// A match that is to be replaced: struck through.
+    Removed,
+    /// What replaces it.
+    Added,
+}
+
 /// What a result shows of its line: without the indentation, and at most [`MAX_PREVIEW`]
-/// bytes; with the matches moved to fit.
-fn preview(line: &LineMatch) -> (SharedString, Vec<Range<usize>>) {
+/// bytes of it, with the matches marked. With `replacements` (one per match), each match is
+/// followed by what replaces it.
+fn preview(
+    line: &LineMatch,
+    replacements: Option<&[String]>,
+) -> (SharedString, Vec<(Range<usize>, Mark)>) {
     let start = line.text.len() - line.text.trim_start().len();
     let mut end = line.text.len().min(start + MAX_PREVIEW);
     while !line.text.is_char_boundary(end) {
         end -= 1;
     }
-    let ranges = line
-        .ranges
-        .iter()
-        .filter(|range| range.start >= start && range.end <= end);
-    let ranges = ranges.map(|range| range.start - start..range.end - start);
-    (line.text[start..end].to_string().into(), ranges.collect())
+    let (mut text, mut marks, mut copied) = (String::new(), Vec::new(), start);
+    for (index, range) in line.ranges.iter().enumerate() {
+        if range.start < start || range.end > end {
+            continue;
+        }
+        text.push_str(&line.text[copied..range.start]);
+        let mut mark = |part: &str, how| {
+            marks.push((text.len()..text.len() + part.len(), how));
+            text.push_str(part);
+        };
+        let replacement = replacements.and_then(|replacements| replacements.get(index));
+        match replacement {
+            Some(replacement) => {
+                mark(&line.text[range.clone()], Mark::Removed);
+                mark(replacement, Mark::Added);
+            }
+            None => mark(&line.text[range.clone()], Mark::Matched),
+        }
+        copied = range.end;
+    }
+    text.push_str(&line.text[copied..end]);
+    (text.into(), marks)
 }
 
 #[cfg(test)]
@@ -991,8 +1257,12 @@ mod tests {
             text: "    let x = 1;".into(),
             ranges: std::iter::once(8..9).collect(),
         };
-        let (text, ranges) = preview(&line);
+        let (text, marks) = preview(&line, None);
         assert_eq!(text.as_ref(), "let x = 1;");
-        assert_eq!((ranges[0].start, ranges[0].end, ranges.len()), (4, 5, 1));
+        assert_eq!(marks, [((4..5), Mark::Matched)]);
+        // With a replacement, the old text and the new one after it.
+        let (text, marks) = preview(&line, Some(&["yy".to_string()]));
+        assert_eq!(text.as_ref(), "let xyy = 1;");
+        assert_eq!(marks, [((4..5), Mark::Removed), ((5..7), Mark::Added)]);
     }
 }

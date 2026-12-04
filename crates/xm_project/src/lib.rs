@@ -19,6 +19,9 @@ pub use file::{
     write_text_file,
 };
 pub use index::FileIndex;
-pub use search::{FileMatches, LineMatch, SearchError, SearchQuery, SearchScope, TextSearch};
+pub use search::{
+    FileMatches, LineMatch, Replacer, SearchError, SearchQuery, SearchScope, TextSearch,
+    line_starts,
+};
 pub use watch::FolderWatcher;
 pub use worktree::{Entry, EntryId, EntryKind, Listing, Worktree};

@@ -208,6 +208,56 @@ fn walk(folder: &Path, file_mask: &str) -> Result<WalkBuilder, SearchError> {
     Ok(walk)
 }
 
+/// What replaces each match of a query: the replacement text as typed or, for a regular
+/// expression, with `$1`, `${name}` and the like taken from what the match captured.
+pub struct Replacer {
+    /// The query's regular expression, when it is one; `None` for literal text.
+    regex: Option<Regex>,
+    template: String,
+}
+
+impl Replacer {
+    /// Fails like [`TextSearch::start`] for an invalid regular expression.
+    pub fn new(query: &SearchQuery, template: &str) -> Result<Self, SearchError> {
+        let regex = match query.regex {
+            true => Matcher::new(query)?.map(|matcher| matcher.regex),
+            false => None,
+        };
+        Ok(Self {
+            regex,
+            template: template.to_string(),
+        })
+    }
+
+    /// The text that replaces the match at `range` of `line` (a [`LineMatch`]'s text and one
+    /// of its ranges).
+    pub fn replacement(&self, line: &str, range: Range<usize>) -> String {
+        let Some(regex) = &self.regex else {
+            return self.template.clone();
+        };
+        // Captured again where the search found the match, so `^` and look-arounds see
+        // the same line.
+        let captures = regex.captures_at(line, range.start);
+        match captures.filter(|captures| captures.get_match().range() == range) {
+            Some(captures) => {
+                let mut replacement = String::new();
+                captures.expand(&self.template, &mut replacement);
+                replacement
+            }
+            None => self.template.clone(),
+        }
+    }
+}
+
+/// Where each line of `text` starts, in bytes, with lines ending like in the editor and in
+/// [`LineMatch::line`]: to find a match's line in the text it was found in.
+pub fn line_starts(text: &str) -> Vec<usize> {
+    let base = text.as_ptr() as usize;
+    lines(text)
+        .map(|line| line.as_ptr() as usize - base)
+        .collect()
+}
+
 /// The query, ready to be looked for in a text.
 struct Matcher {
     regex: Regex,
@@ -561,5 +611,30 @@ mod tests {
         assert_eq!(split("a\nb\r\nc\rd"), ["a", "b", "c", "d"]);
         assert_eq!(split("a\n"), ["a", ""]);
         assert_eq!(split(""), [""]);
+    }
+
+    #[test]
+    fn replacements_are_literal_or_expand_captures() {
+        let replace = |query: SearchQuery, template, line: &str, range: Range<usize>| {
+            Replacer::new(&query, template)
+                .unwrap()
+                .replacement(line, range)
+        };
+        // Literal: `$1` is just text.
+        assert_eq!(replace(query("foo"), "$1x", "a foo", 2..5), "$1x");
+        let mut regex = query(r"(\w+)\((\d)\)");
+        regex.regex = true;
+        assert_eq!(replace(regex.clone(), "${2}_$1", "call f(3);", 5..9), "3_f");
+        // The capture is made where the match is, not at the first place it could be.
+        assert_eq!(replace(regex, "$1", "g(1) h(2)", 5..9), "h");
+        let mut wrong = query("(");
+        wrong.regex = true;
+        assert!(Replacer::new(&wrong, "x").is_err());
+    }
+
+    #[test]
+    fn line_starts_follow_the_line_endings() {
+        assert_eq!(line_starts("a\nbb\r\nc\rd"), [0, 2, 6, 8]);
+        assert_eq!(line_starts(""), [0]);
     }
 }

@@ -24,6 +24,7 @@ fn default_keymap() -> Keymap {
         .bind("cmd-shift-p", "workspace.toggle_command_palette")
         .bind("cmd-shift-o", "workspace.go_to_file")
         .bind("cmd-shift-f", "workspace.find_in_files")
+        .bind("cmd-shift-h", "workspace.replace_in_files")
         .bind("f4", "workspace.next_search_result")
         .bind("shift-f4", "workspace.previous_search_result")
         .bind("cmd-o", "workspace.open_folder")

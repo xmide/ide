@@ -18,6 +18,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .bind("cmd-shift-p", "workspace.toggle_command_palette")
             .bind("cmd-shift-o", "workspace.go_to_file")
             .bind("cmd-shift-f", "workspace.find_in_files")
+            .bind("cmd-shift-h", "workspace.replace_in_files")
             .bind("f4", "workspace.next_search_result")
             .bind("shift-f4", "workspace.previous_search_result")
             .bind("cmd-n", "workspace.new_tab")
@@ -1894,7 +1895,7 @@ fn expect_search(
     let state = |cx: &mut gpui::VisualTestContext| {
         panel.read_with(cx, |panel, cx| {
             let query = panel.fields()[0].read(cx).buffer().text();
-            (query, panel.rows_text(), panel.status_text(cx))
+            (query, panel.rows_text(cx), panel.status_text(cx))
         })
     };
     for _ in 0..100 {
@@ -1984,7 +1985,7 @@ fn find_in_files_searches_the_project_as_the_user_types(cx: &mut TestAppContext)
         .unwrap();
     assert!(status.starts_with("Invalid regular expression"), "{status}");
     assert_eq!(
-        panel.read_with(cx, |panel, _| panel.rows_text()),
+        panel.read_with(cx, |panel, cx| panel.rows_text(cx)),
         [] as [String; 0]
     );
 }
@@ -2032,7 +2033,7 @@ fn the_search_panel_keeps_its_results_and_reads_unsaved_edits(cx: &mut TestAppCo
     );
 
     // What git ignores is never searched.
-    let [query, _, exclude] = panel.read_with(cx, |panel, _| panel.fields());
+    let [query, _, exclude, _] = panel.read_with(cx, |panel, _| panel.fields());
     let set = |editor: &Entity<Editor>, text: &str, cx: &mut gpui::VisualTestContext| {
         let document = editor.read_with(cx, |editor, _| editor.document().clone());
         document.update(cx, |document, cx| document.reload(text, cx));
@@ -2100,7 +2101,7 @@ fn search_results_are_opened_and_walked_through(cx: &mut TestAppContext) {
     expect_search(&all, Some("3 results in 2 files"), &workspace, cx);
     let panel = search_panel(&workspace, cx);
     let selected = |cx: &mut gpui::VisualTestContext| {
-        let selected = panel.read_with(cx, |panel, _| panel.selected_text());
+        let selected = panel.read_with(cx, |panel, cx| panel.selected_text(cx));
         selected.map(|(row, matched)| (row.trim().to_string(), matched))
     };
 
@@ -2146,4 +2147,75 @@ fn search_results_are_opened_and_walked_through(cx: &mut TestAppContext) {
     // Clear empties the query and the results.
     panel.update(cx, |panel, cx| panel.clear(cx));
     expect_search(&[], None, &workspace, cx);
+}
+
+#[gpui::test]
+fn replace_in_files_changes_open_buffers_and_files_on_disk(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("replace-in-files", &["a.rs", "b.rs"]);
+    std::fs::write(folder.0.join("a.rs"), "call f(1)\n").unwrap();
+    std::fs::write(folder.0.join("b.rs"), "g(2) h(3)\r\nend\r\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        let project = workspace.project().unwrap();
+        let path = project.entry(project.root()).path().join("a.rs");
+        workspace.open_file(path, window, cx);
+    });
+
+    // Cmd+Shift+H shows the replace field; a regular expression's groups go in the
+    // replacement, and each match shows what replaces it.
+    cx.simulate_keystrokes("cmd-shift-h");
+    let panel = search_panel(&workspace, cx);
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.open_parts()),
+        (true, false)
+    );
+    panel.update(cx, |panel, cx| {
+        panel.toggle(search_panel::Toggle::Regex, cx)
+    });
+    cx.simulate_input(r"(\w)\((\d)\)");
+    let [_, _, _, replace] = panel.read_with(cx, |panel, _| panel.fields());
+    let document = replace.read_with(cx, |editor, _| editor.document().clone());
+    document.update(cx, |document, cx| document.reload("${2}_$1", cx));
+    let previews = [
+        "a.rs",
+        "  1: call [f(1)→1_f]",
+        "b.rs",
+        "  1: [g(2)→2_g] [h(3)→3_h]",
+    ];
+    expect_search(&previews, Some("3 results in 2 files"), &workspace, cx);
+
+    // One line of an open file: through its editor, unsaved, and undone with Cmd+Z.
+    let replace_line = |cx: &mut gpui::VisualTestContext| {
+        panel.update(cx, |panel, cx| {
+            panel.replace_rows(&[search_panel::Row::Line(0, 0)], cx)
+        });
+    };
+    replace_line(cx);
+    assert_eq!(editors_state(&workspace, cx)[0].0, "call 1_f\n");
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("a.rs")).unwrap(),
+        "call f(1)\n"
+    );
+    let notice = panel.read_with(cx, |panel, _| panel.notice().map(str::to_string));
+    assert_eq!(notice.as_deref(), Some("Replaced 1 occurrence in 1 file."));
+    expect_search(&previews[2..], Some("2 results in 1 file"), &workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_active_tab(window, cx)
+    });
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(editors_state(&workspace, cx)[0].0, "call f(1)\n");
+
+    // Replace All asks first; a file that is not open is changed on disk, keeping its
+    // line endings.
+    panel.update_in(cx, |panel, window, cx| panel.replace_all(window, cx));
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    let written = std::fs::read_to_string(folder.0.join("b.rs")).unwrap();
+    assert_eq!(written, "2_g 3_h\r\nend\r\n");
+    let notice = panel.read_with(cx, |panel, _| panel.notice().map(str::to_string));
+    let said = "Replaced 2 occurrences in 1 file; 1 file not open saved on disk.";
+    assert_eq!(notice.as_deref(), Some(said));
+    expect_search(&[], Some("No results found"), &workspace, cx);
 }

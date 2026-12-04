@@ -39,6 +39,7 @@ mod pane_group;
 mod panes;
 mod placeholder_panel;
 mod project;
+mod replace;
 mod save;
 mod search_panel;
 mod status_bar;
@@ -84,6 +85,7 @@ actions!(
         ToggleCommandPalette,
         GoToFile,
         FindInFiles,
+        ReplaceInFiles,
         NextSearchResult,
         PreviousSearchResult,
         OpenFolder,
@@ -120,6 +122,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     )?;
     registry.register("workspace.go_to_file", "Go to File...", GoToFile)?;
     registry.register("workspace.find_in_files", "Find in Files", FindInFiles)?;
+    registry.register(
+        "workspace.replace_in_files",
+        "Replace in Files",
+        ReplaceInFiles,
+    )?;
     registry.register(
         "workspace.next_search_result",
         "Next Search Result",
@@ -444,6 +451,11 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ReplaceInFiles, window, cx| {
+                    this.replace_in_files(window, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &NextSearchResult, window, cx| {
                 this.step_search_result(true, window, cx)
