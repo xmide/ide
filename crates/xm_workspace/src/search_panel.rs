@@ -8,6 +8,11 @@
 //! user stops typing; the search runs on a thread of its own ([`TextSearch`]) and the files
 //! are added as they are found. A new search drops the one before, which stops it.
 //!
+//! A result is opened with a click or Enter, the match selected in its editor; Up and Down
+//! move through the tree, and Next/Previous Search Result (F4 / Shift+F4) walk through every
+//! match from anywhere. The header has Refresh, Clear and Collapse/Expand All, and a result
+//! or a file can be dismissed from the list with the `×` shown on its row.
+//!
 //! The panel is kept for the life of the window (see [`BuildPanelView`]), so the query and
 //! the results are still there after looking at another panel.
 //!
@@ -20,13 +25,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AnyView, App, Context, Entity, Focusable, FontWeight, HighlightStyle, MouseButton,
-    MouseDownEvent, Pixels, SharedString, StyledText, Subscription, Task, UniformListScrollHandle,
-    WeakEntity, Window, div, prelude::*, px, uniform_list,
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ScrollStrategy, SharedString, StyledText,
+    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px,
+    uniform_list,
 };
 use xm_editor::{Editor, EditorEvent};
 use xm_project::{FileMatches, LineMatch, SearchQuery, SearchScope, TextSearch};
-use xm_text::Selection;
+use xm_text::{Point, Selection};
 
 use crate::Workspace;
 
@@ -46,8 +52,8 @@ struct FileResult {
 }
 
 /// A row of the results tree.
-#[derive(Clone, Copy)]
-enum Row {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Row {
     File(usize),
     Line(usize, usize),
 }
@@ -82,6 +88,10 @@ pub struct SearchPanel {
     /// The search in progress. Replacing it drops the one before, which stops it.
     search: Option<Task<()>>,
     scroll_handle: UniformListScrollHandle,
+    /// The highlighted row, and which match of its line Next/Previous Search Result is at.
+    selected: Option<(Row, usize)>,
+    /// The keyboard focus of the results, for Up, Down and Enter.
+    results_focus: FocusHandle,
     /// Listening to the three fields being edited; kept because dropping stops it.
     _subscriptions: Vec<Subscription>,
 }
@@ -133,6 +143,8 @@ impl SearchPanel {
             searching: false,
             search: None,
             scroll_handle: UniformListScrollHandle::new(),
+            selected: None,
+            results_focus: cx.focus_handle(),
             _subscriptions: vec![query, include, exclude],
         }
     }
@@ -199,6 +211,7 @@ impl SearchPanel {
                 project.map(|(root, unsaved)| TextSearch::start(root, &query, &scope, unsaved));
             let started = panel.update(cx, |panel, cx| {
                 panel.results.clear();
+                panel.selected = None;
                 panel.error = None;
                 panel.searching = false;
                 cx.notify();
@@ -273,6 +286,208 @@ impl SearchPanel {
             file.collapsed = !file.collapsed;
             cx.notify();
         }
+    }
+
+    /// Collapses every file, or expands them all if they all are collapsed.
+    pub(crate) fn toggle_all(&mut self, cx: &mut Context<Self>) {
+        let collapse = self.results.iter().any(|file| !file.collapsed);
+        for file in &mut self.results {
+            file.collapsed = collapse;
+        }
+        if collapse && let Some((Row::Line(file, _), _)) = self.selected {
+            self.selected = Some((Row::File(file), 0));
+        }
+        cx.notify();
+    }
+
+    /// Clear: the query is emptied, and with it the results.
+    pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
+        let document = self.query_editor.read(cx).document().clone();
+        document.update(cx, |document, cx| document.reload("", cx));
+        self.results.clear();
+        self.selected = None;
+        self.search = None;
+        cx.notify();
+    }
+
+    /// Refresh: the same search again, for files changed since.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.start_search(Duration::ZERO, cx);
+    }
+
+    /// Takes a line, or a whole file, off the list. The files stay as they are.
+    pub(crate) fn dismiss(&mut self, row: Row, cx: &mut Context<Self>) {
+        match row {
+            Row::File(file) => {
+                self.results.remove(file);
+            }
+            Row::Line(file, line) => {
+                self.results[file].lines.remove(line);
+                if self.results[file].lines.is_empty() {
+                    self.results.remove(file);
+                }
+            }
+        }
+        // The indices after it moved.
+        self.selected = None;
+        cx.notify();
+    }
+
+    /// Highlights the row `by` rows below the highlighted one (above if negative); the first
+    /// row if none is.
+    fn move_selection(&mut self, by: isize, cx: &mut Context<Self>) {
+        let rows = self.rows();
+        let current = self
+            .selected
+            .and_then(|(row, _)| rows.iter().position(|r| *r == row));
+        let next = match current {
+            Some(at) => at
+                .saturating_add_signed(by)
+                .min(rows.len().saturating_sub(1)),
+            None => 0,
+        };
+        if let Some(&row) = rows.get(next) {
+            self.selected = Some((row, 0));
+            self.scroll_handle.scroll_to_item(next, ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
+    /// What a click or Enter does to `row`: a file collapses or expands, a line opens at
+    /// its first match. The editor gets the keyboard only if `focus_editor`.
+    fn activate(
+        &mut self,
+        row: Row,
+        focus_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = Some((row, 0));
+        match row {
+            Row::File(file) => self.toggle_file(file, cx),
+            Row::Line(..) => {
+                self.open_selected(window, cx);
+                if !focus_editor {
+                    self.results_focus.focus(window);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Opens the selected match in an editor, the match selected.
+    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((path, line, range)) = self.selected_match() {
+            let _ = self.workspace.update(cx, |workspace, cx| {
+                workspace.open_search_match(&path, line, range, window, cx)
+            });
+        }
+    }
+
+    /// The file, line and columns of the selected match, if a match is selected.
+    fn selected_match(&self) -> Option<(SharedString, usize, Range<usize>)> {
+        let Some((Row::Line(file, line), matched)) = self.selected else {
+            return None;
+        };
+        let file = &self.results[file];
+        let line = &file.lines[line];
+        let range = line.ranges.get(matched)?.clone();
+        Some((file.path.clone(), line.line, range))
+    }
+
+    /// Next/Previous Search Result: selects the match after (or before) the selected one,
+    /// back to the first (or last) after the end. Gives its file, line and columns, for the
+    /// workspace to open; `None` if there are no matches.
+    pub(crate) fn step(
+        &mut self,
+        forward: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<(SharedString, usize, Range<usize>)> {
+        // Every match in order, as (file, line, match).
+        let all: Vec<(usize, usize, usize)> = self
+            .results
+            .iter()
+            .enumerate()
+            .flat_map(|(file, result)| {
+                result
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .flat_map(move |(line, found)| {
+                        (0..found.ranges.len()).map(move |matched| (file, line, matched))
+                    })
+            })
+            .collect();
+        if all.is_empty() {
+            return None;
+        }
+        let after = |at: usize| (at + 1) % all.len();
+        let before = |at: usize| (at + all.len() - 1) % all.len();
+        let next = match self.selected {
+            // On a match: the one after or before it.
+            Some((Row::Line(file, line), matched)) => {
+                match all.iter().position(|&m| m == (file, line, matched)) {
+                    Some(at) if forward => after(at),
+                    Some(at) => before(at),
+                    None => 0,
+                }
+            }
+            // On a file: its first match, or the last one before the file.
+            Some((Row::File(file), _)) => {
+                let first = all.iter().position(|&(f, ..)| f == file).unwrap_or(0);
+                if forward { first } else { before(first) }
+            }
+            None if forward => 0,
+            None => all.len() - 1,
+        };
+        let (file, line, matched) = all[next];
+        self.results[file].collapsed = false;
+        self.selected = Some((Row::Line(file, line), matched));
+        if let Some(row) = self
+            .rows()
+            .iter()
+            .position(|&row| row == Row::Line(file, line))
+        {
+            self.scroll_handle
+                .scroll_to_item(row, ScrollStrategy::Center);
+        }
+        cx.notify();
+        self.selected_match()
+    }
+
+    /// Up, Down and Enter in the results.
+    fn on_results_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "up" => self.move_selection(-1, cx),
+            "down" => self.move_selection(1, cx),
+            "enter" => match self.selected {
+                Some((row, _)) => self.activate(row, true, window, cx),
+                None => return,
+            },
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// The highlighted row as `rows_text` writes it, and the match it is at.
+    #[cfg(test)]
+    pub(crate) fn selected_text(&self) -> Option<(String, usize)> {
+        let (row, matched) = self.selected?;
+        let at = self.rows().iter().position(|&r| r == row)?;
+        Some((self.rows_text()[at].clone(), matched))
+    }
+
+    /// Highlights the first row and gives the results the keyboard.
+    #[cfg(test)]
+    pub(crate) fn focus_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = self.rows().first().map(|&row| (row, 0));
+        self.results_focus.focus(window);
+        cx.notify();
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -356,19 +571,53 @@ impl SearchPanel {
             ..HighlightStyle::default()
         };
         let rows = self.rows();
+        let selected = self.selected.map(|(row, _)| row);
         rows[range]
             .iter()
             .map(|&row| {
+                // Shown on the row under the mouse: takes it off the list.
+                let dismiss = div()
+                    .id("dismiss")
+                    .flex_none()
+                    .px_1()
+                    .rounded_sm()
+                    .text_color(colors.text_muted)
+                    .opacity(0.0)
+                    .group_hover("result", |style| style.opacity(1.0))
+                    .hover(|style| style.bg(colors.border))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            this.dismiss(row, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child("×");
                 let row_div = div()
+                    .group("result")
                     .w_full()
                     .h(ROW_HEIGHT)
                     .flex()
                     .items_center()
                     .gap_1()
-                    .pr_2()
+                    .pr_1()
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .hover(|style| style.bg(colors.border));
+                    .cursor_pointer()
+                    .hover(|style| style.bg(colors.border))
+                    .when(selected == Some(row), |this| {
+                        this.bg(colors.list_selection_background)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            this.activate(row, false, window, cx);
+                            // The results keep the keyboard, for Up and Down.
+                            this.results_focus.focus(window);
+                            window.prevent_default();
+                        }),
+                    );
                 match row {
                     Row::File(index) => {
                         let file = &self.results[index];
@@ -384,13 +633,6 @@ impl SearchPanel {
                             .sum::<usize>();
                         row_div
                             .pl_2()
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                                    this.toggle_file(index, cx)
-                                }),
-                            )
                             .child(div().w(px(14.0)).flex_none().child(marker))
                             .child(name)
                             .child(div().text_xs().text_color(colors.text_muted).child(folder))
@@ -401,6 +643,7 @@ impl SearchPanel {
                                     .text_color(colors.text_muted)
                                     .child(count.to_string()),
                             )
+                            .child(dismiss)
                     }
                     Row::Line(file, line) => {
                         let (text, ranges) = preview(&self.results[file].lines[line]);
@@ -408,7 +651,14 @@ impl SearchPanel {
                         row_div
                             .pl(px(30.0))
                             .text_sm()
-                            .child(StyledText::new(text).with_highlights(highlights))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(StyledText::new(text).with_highlights(highlights)),
+                            )
+                            .child(dismiss)
                     }
                 }
                 .into_any_element()
@@ -552,17 +802,44 @@ impl Render for SearchPanel {
             cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
         )
         .track_scroll(self.scroll_handle.clone())
-        .flex_1();
+        .size_full();
+        let results = div()
+            .track_focus(&self.results_focus)
+            .on_key_down(cx.listener(Self::on_results_key))
+            .flex_1()
+            .min_h_0()
+            .child(results);
+        let all_collapsed = self.results.iter().all(|file| file.collapsed);
+        let header = div()
+            .h(ROW_HEIGHT)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .text_xs()
+            .text_color(colors.text_muted)
+            .child(div().flex_1().child("SEARCH"))
+            .child(self.render_button("refresh", "↻", Self::refresh, cx))
+            .child(self.render_button("clear", "✕", Self::clear, cx))
+            .child(self.render_button(
+                "collapse-all",
+                if all_collapsed { "⊞" } else { "⊟" },
+                Self::toggle_all,
+                cx,
+            ));
         div()
             .size_full()
             .flex()
             .flex_col()
+            .child(header)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .p_2()
+                    .px_2()
+                    .pb_2()
                     .child(fields)
                     .child(more)
                     .children(details)
@@ -589,6 +866,53 @@ impl Workspace {
         let view = self.active_panel_view(window, cx);
         if let Some(panel) = view.and_then(|view| view.downcast::<SearchPanel>().ok()) {
             panel.update(cx, |panel, cx| panel.focus_query(selected, window, cx));
+        }
+    }
+
+    /// Opens a file of the project (`relative` to its root) with the match at `columns` of
+    /// `line` selected. A file changed since the search gets the nearest place that exists.
+    pub(crate) fn open_search_match(
+        &mut self,
+        relative: &str,
+        line: usize,
+        columns: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = &self.project else {
+            return;
+        };
+        let path = project.entry(project.root()).path().join(relative);
+        self.open_file(path, window, cx);
+        let view = self.pane.read(cx).active_view().cloned();
+        let Some(editor) = view.and_then(|view| view.downcast::<Editor>().ok()) else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            let buffer = editor.buffer();
+            let line = line.min(buffer.line_count() - 1);
+            let line_len = buffer.line_len(line).unwrap_or(0);
+            let offset = |column: usize| {
+                let point = Point::new(line, column.min(line_len));
+                buffer.point_to_offset(point).unwrap_or(0)
+            };
+            let selection = Selection::new(offset(columns.start), offset(columns.end));
+            editor.set_selections(selection.into(), cx);
+        });
+    }
+
+    /// Next/Previous Search Result: the next match of the Search panel, opened.
+    pub fn step_search_result(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.panel_views.get(SearchPanel::ID).cloned();
+        let panel = view.and_then(|view| view.downcast::<SearchPanel>().ok());
+        let found = panel.and_then(|panel| panel.update(cx, |panel, cx| panel.step(forward, cx)));
+        if let Some((path, line, range)) = found {
+            self.open_search_match(&path, line, range, window, cx);
         }
     }
 

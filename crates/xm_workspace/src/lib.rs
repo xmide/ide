@@ -84,6 +84,8 @@ actions!(
         ToggleCommandPalette,
         GoToFile,
         FindInFiles,
+        NextSearchResult,
+        PreviousSearchResult,
         OpenFolder,
         RefreshExplorer,
         NewTab,
@@ -118,6 +120,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     )?;
     registry.register("workspace.go_to_file", "Go to File...", GoToFile)?;
     registry.register("workspace.find_in_files", "Find in Files", FindInFiles)?;
+    registry.register(
+        "workspace.next_search_result",
+        "Next Search Result",
+        NextSearchResult,
+    )?;
+    registry.register(
+        "workspace.previous_search_result",
+        "Previous Search Result",
+        PreviousSearchResult,
+    )?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
     registry.register(
         "workspace.refresh_explorer",
@@ -433,6 +445,12 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &NextSearchResult, window, cx| {
+                this.step_search_result(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousSearchResult, window, cx| {
+                this.step_search_result(false, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),
             )

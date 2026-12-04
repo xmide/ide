@@ -18,6 +18,8 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .bind("cmd-shift-p", "workspace.toggle_command_palette")
             .bind("cmd-shift-o", "workspace.go_to_file")
             .bind("cmd-shift-f", "workspace.find_in_files")
+            .bind("f4", "workspace.next_search_result")
+            .bind("shift-f4", "workspace.previous_search_result")
             .bind("cmd-n", "workspace.new_tab")
             .bind("cmd-s", "workspace.save")
             .bind("cmd-w", "workspace.close_active_tab")
@@ -2061,4 +2063,87 @@ fn the_search_panel_keeps_its_results_and_reads_unsaved_edits(cx: &mut TestAppCo
     let text = query.read_with(cx, |editor, _| editor.buffer().text());
     assert_eq!(text, "old");
     expect_search(&both, Some("2 results in 2 files"), &workspace, cx);
+}
+
+/// The title of the active tab and what its editor has selected.
+fn active_selection(
+    workspace: &Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> (String, std::ops::Range<usize>) {
+    workspace.read_with(cx, |workspace, cx| {
+        let pane = workspace.pane.read(cx);
+        let title = pane.active_title().unwrap().to_string();
+        let editor = pane
+            .active_view()
+            .unwrap()
+            .clone()
+            .downcast::<Editor>()
+            .unwrap();
+        let selection = editor.read(cx).selection();
+        (title, selection.anchor()..selection.head())
+    })
+}
+
+#[gpui::test]
+fn search_results_are_opened_and_walked_through(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("search-navigation", &["a.rs", "b.rs"]);
+    std::fs::write(folder.0.join("a.rs"), "foo foo\nbar\n").unwrap();
+    std::fs::write(folder.0.join("b.rs"), "x foo\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("foo");
+    let all = ["a.rs", "  1: [foo] [foo]", "b.rs", "  1: x [foo]"];
+    expect_search(&all, Some("3 results in 2 files"), &workspace, cx);
+    let panel = search_panel(&workspace, cx);
+    let selected = |cx: &mut gpui::VisualTestContext| {
+        let selected = panel.read_with(cx, |panel, _| panel.selected_text());
+        selected.map(|(row, matched)| (row.trim().to_string(), matched))
+    };
+
+    // Up and Down move through the tree; Enter opens the line at its match.
+    panel.update_in(cx, |panel, window, cx| panel.focus_results(window, cx));
+    cx.simulate_keystrokes("down down down up");
+    assert_eq!(selected(cx), Some(("b.rs".into(), 0)));
+    cx.simulate_keystrokes("up enter");
+    assert_eq!(active_selection(&workspace, cx), ("a.rs".into(), 0..3));
+
+    // F4 and Shift+F4 walk through every match from the editor, round and round.
+    cx.simulate_keystrokes("f4");
+    assert_eq!(active_selection(&workspace, cx), ("a.rs".into(), 4..7));
+    assert_eq!(selected(cx), Some(("1: [foo] [foo]".into(), 1)));
+    cx.simulate_keystrokes("f4");
+    assert_eq!(active_selection(&workspace, cx), ("b.rs".into(), 2..5));
+    cx.simulate_keystrokes("f4");
+    assert_eq!(active_selection(&workspace, cx), ("a.rs".into(), 0..3));
+    cx.simulate_keystrokes("shift-f4");
+    assert_eq!(active_selection(&workspace, cx), ("b.rs".into(), 2..5));
+
+    // Collapse All, and again to expand them all.
+    panel.update(cx, |panel, cx| panel.toggle_all(cx));
+    expect_search(
+        &["a.rs", "b.rs"],
+        Some("3 results in 2 files"),
+        &workspace,
+        cx,
+    );
+    panel.update(cx, |panel, cx| panel.toggle_all(cx));
+    expect_search(&all, Some("3 results in 2 files"), &workspace, cx);
+
+    // Dismissing its only line takes the file off the list; Refresh searches again.
+    panel.update(cx, |panel, cx| {
+        panel.dismiss(search_panel::Row::Line(1, 0), cx)
+    });
+    expect_search(&all[..2], Some("2 results in 1 file"), &workspace, cx);
+    std::fs::write(folder.0.join("b.rs"), "foo\n").unwrap();
+    panel.update(cx, |panel, cx| panel.refresh(cx));
+    let refreshed = ["a.rs", "  1: [foo] [foo]", "b.rs", "  1: [foo]"];
+    expect_search(&refreshed, Some("3 results in 2 files"), &workspace, cx);
+
+    // Clear empties the query and the results.
+    panel.update(cx, |panel, cx| panel.clear(cx));
+    expect_search(&[], None, &workspace, cx);
 }
