@@ -288,16 +288,16 @@ impl Workspace {
             .into_iter()
             .filter_map(|(id, area)| {
                 let pane = self.panes.iter().find(|pane| pane.entity_id() == id)?;
-                Some(
-                    div()
-                        .absolute()
-                        .left(relative(area.left))
-                        .top(relative(area.top))
-                        .w(relative(area.right - area.left))
-                        .h(relative(area.bottom - area.top))
-                        .child(pane.clone()),
-                )
-            });
+                let element = div()
+                    .absolute()
+                    .left(relative(area.left))
+                    .top(relative(area.top))
+                    .w(relative(area.right - area.left))
+                    .h(relative(area.bottom - area.top))
+                    .child(pane.clone());
+                Some(self.pane_drop_target(element, id, cx))
+            })
+            .collect::<Vec<_>>();
 
         let dividers = self.pane_group.dividers().into_iter().map(|divider| {
             let index = divider.index;

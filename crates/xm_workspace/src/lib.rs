@@ -37,6 +37,7 @@ mod fuzzy_path;
 mod go_to_file;
 mod palette_host;
 mod pane;
+mod pane_drop;
 mod pane_group;
 mod panes;
 mod placeholder_panel;
@@ -230,6 +231,8 @@ pub struct Workspace {
     panes: Vec<Entity<Pane>>,
     /// How those panes are arranged, each named by its entity id.
     pane_group: PaneGroup<EntityId>,
+    /// Where a file being dragged over the editor area would land. See `pane_drop.rs`.
+    pane_drop: Option<pane_drop::PaneDrop>,
     /// The divider between panes being dragged: its [`Divider::index`].
     dragged_divider: Option<usize>,
     /// Where the editor area is in the window, measured while painting.
@@ -290,6 +293,7 @@ impl Workspace {
             project_watch: None,
             panes: vec![pane.clone()],
             pane_group: PaneGroup::new(pane.entity_id()),
+            pane_drop: None,
             dragged_divider: None,
             editor_area: Bounds::default(),
             pane,
@@ -543,6 +547,8 @@ impl Render for Workspace {
                 cx.listener(|this, _: &MouseUpEvent, _window, cx| {
                     this.resizing = None;
                     this.dragged_divider = None;
+                    // A drag that ended anywhere but on a pane.
+                    this.pane_drop = None;
                     cx.notify();
                 }),
             )

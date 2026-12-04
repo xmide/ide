@@ -1769,6 +1769,113 @@ fn panes_state(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) 
 }
 
 #[gpui::test]
+fn files_dragged_onto_the_editor_area_open_there_or_in_a_split(cx: &mut TestAppContext) {
+    let folder = TestFolder::new(
+        "drop-on-panes",
+        &["sub/inner.txt", "a.txt", "b.txt", "c.txt"],
+    );
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    explorer_of(&workspace, cx);
+    let area = workspace.read_with(cx, |workspace, _| workspace.editor_area);
+    let at = |x: f32, y: f32| {
+        point(
+            area.origin.x + area.size.width * x,
+            area.origin.y + area.size.height * y,
+        )
+    };
+    let drop_target = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.pane_drop.map(|drop| drop.side))
+    };
+
+    // While dragging, where it would land is known. With one pane, that is the whole
+    // editor, even near an edge: it opens there.
+    let start = explorer_row(1);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    let moved = start + point(px(10.0), px(0.0));
+    cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(at(0.5, 0.5), MouseButton::Left, Modifiers::default());
+    assert_eq!(drop_target(cx), Some(None));
+    cx.simulate_mouse_move(at(0.95, 0.5), MouseButton::Left, Modifiers::default());
+    assert_eq!(drop_target(cx), Some(None));
+    cx.simulate_mouse_up(at(0.95, 0.5), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(drop_target(cx), None);
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1,a.txt]");
+
+    // Once the editor is split, near an edge of a pane: in a new pane on that side.
+    cx.dispatch_action(SplitRight);
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1,a.txt | [a.txt]");
+    drag_explorer_row(2, at(0.95, 0.5), cx);
+    assert_eq!(
+        panes_state(&workspace, cx),
+        "Untitled-1,a.txt | a.txt | [b.txt]"
+    );
+
+    // A file already open goes to its tab, wherever it is; no pane is made for it.
+    drag_explorer_row(1, at(0.98, 0.5), cx);
+    assert_eq!(
+        panes_state(&workspace, cx),
+        "[Untitled-1,a.txt] | a.txt | b.txt"
+    );
+    assert_eq!(active_tab(&workspace, cx).0, "a.txt");
+
+    // A drag that ends elsewhere leaves nothing behind.
+    drag_explorer_row(3, explorer_row(9), cx);
+    assert_eq!(drop_target(cx), None);
+
+    // From another app: several files at once, the last one active. A folder is not opened
+    // while one is, and that is said.
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        let third = workspace.panes()[2].clone();
+        let paths = vec![
+            root.join("c.txt"),
+            root.join("sub"),
+            root.join("sub/inner.txt"),
+        ];
+        workspace.drop_paths(paths, &third, None, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Ok");
+    assert_eq!(
+        panes_state(&workspace, cx),
+        "Untitled-1,a.txt | a.txt | [b.txt,c.txt,inner.txt]"
+    );
+    std::fs::remove_dir_all(&folder.0).unwrap();
+}
+
+#[gpui::test]
+fn a_folder_dropped_with_no_project_opens_and_a_binary_file_shows_why_not(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("drop-folder", &["readme.md"]);
+    std::fs::write(folder.0.join("image.bin"), [0xff, 0xfe, 0x00, 0x80]).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace.pane.clone();
+        let paths = vec![folder.0.clone(), folder.0.join("image.bin")];
+        workspace.drop_paths(paths, &pane, None, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    let root = workspace.read_with(cx, |workspace, _| {
+        let project = workspace.project().unwrap();
+        project.entry(project.root()).path().to_path_buf()
+    });
+    assert_eq!(root, std::fs::canonicalize(&folder.0).unwrap());
+    // The tab says why the file cannot be shown, instead of showing it broken.
+    assert_eq!(active_tab(&workspace, cx).0, "image.bin");
+    let is_editor = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.pane.read(cx).active_view().unwrap().clone();
+        view.downcast::<xm_editor::Editor>().is_ok()
+    });
+    assert!(!is_editor);
+    std::fs::remove_dir_all(&folder.0).unwrap();
+}
+
+#[gpui::test]
 fn panes_are_split_visited_and_removed_from_the_keyboard(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);
     assert_eq!(panes_state(&workspace, cx), "[Untitled-1]");

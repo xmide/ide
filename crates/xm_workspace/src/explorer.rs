@@ -61,7 +61,7 @@ pub(crate) enum Row {
 /// What is carried while an entry of the tree is dragged, and drawn under the pointer.
 #[derive(Clone)]
 pub(crate) struct DraggedEntry {
-    id: EntryId,
+    pub(crate) id: EntryId,
     name: SharedString,
 }
 
