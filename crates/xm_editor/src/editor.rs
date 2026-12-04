@@ -682,6 +682,11 @@ impl Render for Editor {
         // The view follows the primary one.
         let (cursor_line, cursor_x) = cursor_at(self.selection(), window);
         let reveal_cursor = std::mem::take(&mut self.reveal_cursor);
+        // Not measured yet: the window's height is a guess, which may be taller than the
+        // editor. Reveal again on the render after the measure, with the real height.
+        if reveal_cursor && self.text_area.height <= px(0.0) {
+            self.reveal_cursor = true;
+        }
         if reveal_cursor {
             self.scroll.y = revealing(
                 self.scroll.y,
@@ -807,9 +812,16 @@ impl Render for Editor {
         let drag_target = self.dragging.then(|| cx.entity());
         let measure = canvas(
             move |bounds, _window, cx| {
-                editor.update(cx, |editor, _| {
+                editor.update(cx, |editor, cx| {
+                    let first_measure = editor.text_area.height <= px(0.0);
                     editor.text_area = bounds.size;
                     editor.text_origin = bounds.origin;
+                    // A reveal waits for this measure: render again to do it, once this
+                    // frame is drawn (a notify while drawing is not heard).
+                    if first_measure && editor.reveal_cursor {
+                        let id = cx.entity_id();
+                        cx.defer(move |cx| cx.notify(id));
+                    }
                 });
             },
             move |bounds, _, window, cx| {
@@ -1002,6 +1014,13 @@ pub(crate) mod tests {
         cx: &mut TestAppContext,
         build: impl FnOnce(&mut Window, &mut Context<Editor>) -> Editor,
     ) -> (Entity<Editor>, &mut VisualTestContext) {
+        init(cx);
+        // Opening a window draws the view once; a panic while rendering fails the test.
+        cx.add_window_view(build)
+    }
+
+    /// The theme and the real key bindings, as the app has them.
+    fn init(cx: &mut TestAppContext) {
         cx.update(|cx| {
             xm_theme::init(cx);
             let mut registry = xm_actions::ActionRegistry::new();
@@ -1010,8 +1029,44 @@ pub(crate) mod tests {
                 .install(&registry, cx)
                 .unwrap();
         });
-        // Opening a window draws the view once; a panic while rendering fails the test.
-        cx.add_window_view(build)
+    }
+
+    /// An editor in a box shorter than the window, like a pane under a split or above the
+    /// bottom dock.
+    struct ShortBox(Entity<Editor>);
+
+    impl Render for ShortBox {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(div().h(px(200.0)).flex().child(self.0.clone()))
+        }
+    }
+
+    #[gpui::test]
+    fn an_editor_opened_at_a_line_shows_it_in_a_box_shorter_than_the_window(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let line = 30;
+        let (short_box, cx) = cx.add_window_view(|window, cx| {
+            ShortBox(cx.new(|cx| {
+                let mut editor = Editor::new(Buffer::from("x\n".repeat(100).as_str()), window, cx);
+                // Where Go to File or a Search result puts the cursor, before any render.
+                let offset = line * 2;
+                editor.set_selections(Selection::new(offset, offset).into(), cx);
+                editor
+            }))
+        });
+        cx.run_until_parked();
+        let editor = short_box.read_with(cx, |short_box, _| short_box.0.clone());
+        let (area, (_, y)) = (
+            editor.read_with(cx, |e, _| e.text_area),
+            scroll_of(&editor, cx),
+        );
+        assert!(area.height < px(201.0), "the box is {area:?}");
+        let top = line as f32 * f32::from(LINE_HEIGHT);
+        assert!(top >= y && top + f32::from(LINE_HEIGHT) <= y + f32::from(area.height));
     }
 
     /// Scrolls like a trackpad would: `dy` pixels down, `dx` pixels right.
