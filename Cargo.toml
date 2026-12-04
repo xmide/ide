@@ -29,6 +29,9 @@ toml = "1"
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
 unicode-segmentation = "1.13"
+# Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT. Guest bindings for plugins (xm_plugin_api,
+# `guest` feature); never built into the IDE itself.
+wit-bindgen = "0.64"
 # Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT. Test-only: checks the plugin WIT package.
 wit-parser = "0.264"
 xm_actions = { path = "crates/xm_actions" }

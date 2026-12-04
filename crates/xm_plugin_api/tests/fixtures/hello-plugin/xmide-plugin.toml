@@ -1,0 +1,9 @@
+id = "xmide.hello"
+name = "Hello"
+version = "0.1.0"
+api_version = "0.1"
+entry = "hello_plugin.wasm"
+
+[[contributes.commands]]
+id = "say-hello"
+title = "Hello: Say Hello"

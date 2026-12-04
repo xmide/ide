@@ -1,0 +1,15 @@
+# A minimal plugin, built by xm_plugin_api's tests for wasm32-wasip2. It is not a member of the
+# workspace, so the IDE's own builds never compile it.
+[package]
+name = "hello-plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+xm_plugin_api = { path = "../../..", features = ["guest"] }
+
+[workspace]
