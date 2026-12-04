@@ -119,6 +119,49 @@ impl Workspace {
         Ok(renamed)
     }
 
+    /// Moves the entry `id` into the directory `into`; its open tabs follow. Returns the
+    /// entry at its new place, once the project has read it, or `None` if nothing moved:
+    /// `into` is where it already is. A directory cannot go into itself or one inside it,
+    /// and nothing is moved over an entry of the same name.
+    pub(crate) fn move_entry(
+        &mut self,
+        id: EntryId,
+        into: EntryId,
+        cx: &mut Context<Self>,
+    ) -> io::Result<Option<EntryId>> {
+        let Some(project) = &self.project else {
+            return Ok(None);
+        };
+        let entry = project.entry(id);
+        if entry.parent().is_none_or(|parent| parent == into) {
+            return Ok(None);
+        }
+        let name = entry.name().to_string();
+        let from = entry.path().to_path_buf();
+        let target = project.entry(into);
+        if target.path().starts_with(&from) {
+            let message = format!("Cannot move '{name}' into itself.");
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+        }
+        let to = target.path().join(&name);
+        if to.symlink_metadata().is_ok() {
+            let message = format!(
+                "A file or folder named '{name}' already exists in '{}'.",
+                target.name()
+            );
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
+        }
+        fs::rename(&from, &to)?;
+        self.load_project_directory(into);
+        self.refresh_project(cx);
+        self.move_open_files(&from, &to, cx);
+        let moved = self.project.as_ref().and_then(|project| {
+            let named = |id: &&EntryId| project.entry(**id).name() == name;
+            project.children(into).iter().find(named).copied()
+        });
+        Ok(moved)
+    }
+
     /// Creates the file or directory `name` in the directory `parent` and, for a file, opens
     /// it in a tab. Returns the new entry, once the project has read it.
     pub(crate) fn create_entry(

@@ -15,14 +15,17 @@
 //! directory (or the selected file's, or the root): Enter creates the entry, Escape gives up,
 //! and a name that cannot be used is said under the field. Rename (F2) puts the same field in
 //! place of the selected entry, with its name.
+//!
+//! An entry dragged onto a directory, or onto a file in it, moves into that directory; dropped
+//! anywhere else in the panel, it moves to the root.
 
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Action, AnyElement, AnyView, App, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, MouseDownEvent, Pixels, ScrollStrategy, SharedString, Subscription,
+    Action, AnyElement, AnyView, App, ClickEvent, Context, Entity, FocusHandle, Focusable,
+    KeyDownEvent, MouseButton, Pixels, PromptLevel, ScrollStrategy, SharedString, Subscription,
     UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 use xm_editor::{Editor, EditorEvent};
@@ -46,6 +49,26 @@ pub(crate) enum Row {
     NameField { depth: usize },
     /// Under the name field: why that name cannot be used.
     NameError { depth: usize, message: SharedString },
+}
+
+/// What is carried while an entry of the tree is dragged, and drawn under the pointer.
+#[derive(Clone)]
+pub(crate) struct DraggedEntry {
+    id: EntryId,
+    name: SharedString,
+}
+
+impl Render for DraggedEntry {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = xm_theme::colors(cx);
+        div()
+            .px_2()
+            .py_0p5()
+            .rounded_sm()
+            .bg(colors.list_selection_background)
+            .text_color(colors.text)
+            .child(self.name.clone())
+    }
 }
 
 /// A name being typed: of a new file or directory, or of one being renamed.
@@ -344,6 +367,60 @@ impl Explorer {
         cx.notify();
     }
 
+    /// An entry dropped on the tree: moves it into the directory `into`, or the root. The
+    /// directory opens to show it there, selected. Why it cannot move is said in an alert.
+    fn drop_entry(
+        &mut self,
+        id: EntryId,
+        into: Option<EntryId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.name_edit = None;
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let Some(into) = into.or_else(|| workspace.read(cx).project().map(Worktree::root)) else {
+            return;
+        };
+        let was_expanded = self.expanded.remove(&id);
+        let moved = workspace.update(cx, |workspace, cx| workspace.move_entry(id, into, cx));
+        match moved {
+            Ok(Some(moved)) => {
+                let root = workspace.read(cx).project().map(Worktree::root);
+                if Some(into) != root {
+                    self.expanded.insert(into);
+                }
+                // A directory moved open stays open. What was open inside it is not: its
+                // entries have new ids.
+                if was_expanded {
+                    self.toggle(moved, cx);
+                }
+                self.selected = Some(moved);
+            }
+            Ok(None) => {
+                if was_expanded {
+                    self.expanded.insert(id);
+                }
+            }
+            Err(error) => {
+                if was_expanded {
+                    self.expanded.insert(id);
+                }
+                // Nothing depends on the answer: the alert only has to be seen.
+                drop(window.prompt(
+                    PromptLevel::Critical,
+                    "The item could not be moved.",
+                    Some(&error.to_string()),
+                    &["OK"],
+                    cx,
+                ));
+            }
+        }
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
     /// Escape in the name field: nothing is created or renamed.
     fn cancel_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.name_edit = None;
@@ -459,12 +536,14 @@ impl Explorer {
     /// Draws the rows in `range`: called by the list with the part that is in view.
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let colors = xm_theme::colors(cx);
+        let range_start = range.start;
         let Some(workspace) = self.workspace.upgrade() else {
             return Vec::new();
         };
         // First what each row shows, read from the project; then the elements, which need
         // `cx` again for their click handlers.
-        let shown: Vec<(usize, Option<EntryId>, &'static str, Shown)> = {
+        type Target = Option<EntryId>;
+        let shown: Vec<(usize, Option<EntryId>, Target, &'static str, Shown)> = {
             let Some(project) = workspace.read(cx).project() else {
                 return Vec::new();
             };
@@ -479,22 +558,36 @@ impl Explorer {
                             false => "",
                         };
                         let name = Shown::Label(entry.name().to_string().into());
-                        (*depth, Some(*id), marker, name)
+                        // Dropped on a file: into the directory the file is in.
+                        let target = match entry.is_directory() {
+                            true => Some(*id),
+                            false => entry.parent(),
+                        };
+                        (*depth, Some(*id), target, marker, name)
                     }
                     Row::Unreadable { depth, reason } => {
-                        (*depth, None, "", Shown::Label(reason.clone().into()))
+                        (*depth, None, None, "", Shown::Label(reason.clone().into()))
                     }
-                    Row::NameField { depth } => (*depth, None, "", Shown::NameField),
+                    Row::NameField { depth } => (*depth, None, None, "", Shown::NameField),
                     Row::NameError { depth, message } => {
-                        (*depth, None, "", Shown::Error(message.clone()))
+                        (*depth, None, None, "", Shown::Error(message.clone()))
                     }
                 })
                 .collect()
         };
         let name_editor = self.name_edit.as_ref().map(|new| new.name_editor.clone());
+        let first = range_start;
         shown
             .into_iter()
-            .map(|(depth, entry, marker, shown)| {
+            .enumerate()
+            .map(|(index, (depth, entry, target, marker, shown))| {
+                let dragged = match &shown {
+                    Shown::Label(name) => entry.map(|id| DraggedEntry {
+                        id,
+                        name: name.clone(),
+                    }),
+                    _ => None,
+                };
                 let label = match shown {
                     Shown::Label(label) => label.into_any_element(),
                     Shown::NameField => div()
@@ -518,6 +611,7 @@ impl Explorer {
                 };
                 let selected = entry.is_some() && entry == self.selected;
                 div()
+                    .id(("explorer-row", first + index))
                     // The whole width of the panel, so a click anywhere on the line counts.
                     .w_full()
                     .h(ROW_HEIGHT)
@@ -529,12 +623,23 @@ impl Explorer {
                     .when(selected, |row| row.bg(colors.list_selection_background))
                     .hover(|style| style.bg(colors.border))
                     .when_some(entry, |row, id| {
-                        row.cursor_pointer().on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                this.activate(id, window, cx)
-                            }),
-                        )
+                        // On the click, not the press: a press may start a drag instead.
+                        row.cursor_pointer().on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| this.activate(id, window, cx),
+                        ))
+                    })
+                    .when_some(dragged, |row, dragged| {
+                        row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                    })
+                    .when_some(target, |row, into| {
+                        row.drag_over::<DraggedEntry>(move |style, _, _, _| {
+                            style.bg(colors.list_selection_background)
+                        })
+                        .on_drop(cx.listener(
+                            move |this, dragged: &DraggedEntry, window, cx| {
+                                this.drop_entry(dragged.id, Some(into), window, cx)
+                            },
+                        ))
                     })
                     // The marker has a fixed width so file names line up with directories.
                     .child(div().w(px(14.0)).flex_none().child(marker))
@@ -704,6 +809,10 @@ impl Render for Explorer {
             .key_context(Self::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            // Not dropped on an entry: to the root.
+            .on_drop(cx.listener(|this, dragged: &DraggedEntry, window, cx| {
+                this.drop_entry(dragged.id, None, window, cx)
+            }))
             .child(header)
             .child(tree)
             .into_any_element()

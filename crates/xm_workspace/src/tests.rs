@@ -1,7 +1,7 @@
 //! Tests that drive a whole workspace window through keys and actions.
 
 use super::*;
-use gpui::{Focusable, Modifiers, TestAppContext, point};
+use gpui::{Focusable, Modifiers, MouseButton, TestAppContext, point};
 use xm_actions::Keymap;
 
 /// Sets up actions and keys the way the binary does, and opens a workspace window.
@@ -1018,6 +1018,121 @@ fn entries_are_renamed_in_the_explorer_and_their_tabs_follow(cx: &mut TestAppCon
         ["core/", "  app.rs", "  lib.rs", "readme.md"]
     );
     assert!(folder.0.join("core/lib.rs").is_file());
+}
+
+/// Drags the Explorer's row `from` and drops it on its row `to`, or at `to` if it is a point.
+fn drag_explorer_row(from: usize, to: gpui::Point<Pixels>, cx: &mut gpui::VisualTestContext) {
+    let start = explorer_row(from);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        start + point(px(10.0), px(0.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn entries_are_moved_by_dragging_them_in_the_explorer(cx: &mut TestAppContext) {
+    let folder = TestFolder::new(
+        "explorer-move",
+        &["docs/guide.md", "src/main.rs", "src/lib.rs", "notes.txt"],
+    );
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let is_open = |path: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.line_ending_of(root.join(path)).is_some()
+        })
+    };
+    // Open `src` and `notes.txt`.
+    cx.simulate_click(explorer_row(1), Modifiers::default());
+    cx.simulate_click(explorer_row(4), Modifiers::default());
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["docs/", "src/", "  lib.rs", "  main.rs", "notes.txt"]
+    );
+    assert_eq!(active_tab(&workspace, cx).0, "notes.txt");
+
+    // A file onto a directory: it moves in, the directory opens, the tab follows.
+    drag_explorer_row(4, explorer_row(0), cx);
+    assert!(folder.0.join("docs/notes.txt").is_file());
+    assert!(!folder.0.join("notes.txt").exists());
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        [
+            "docs/",
+            "  guide.md",
+            "  notes.txt",
+            "src/",
+            "  lib.rs",
+            "  main.rs"
+        ]
+    );
+    assert_eq!(
+        explorer.read_with(cx, |e, cx| e.selected_label(cx)),
+        Some("notes.txt".into())
+    );
+    assert!(is_open("docs/notes.txt", cx));
+    assert_eq!(active_tab(&workspace, cx).0, "notes.txt");
+
+    // A directory onto a file of another: into the file's directory, still open.
+    drag_explorer_row(3, explorer_row(1), cx);
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        [
+            "docs/",
+            "  src/",
+            "    lib.rs",
+            "    main.rs",
+            "  guide.md",
+            "  notes.txt"
+        ]
+    );
+    assert!(folder.0.join("docs/src/main.rs").is_file());
+
+    // Into itself, or one inside it, is refused with an alert, and nothing moves.
+    drag_explorer_row(1, explorer_row(2), cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Ok");
+    cx.run_until_parked();
+    assert!(folder.0.join("docs/src/main.rs").is_file());
+
+    // A clash too.
+    std::fs::write(folder.0.join("guide.md"), "").unwrap();
+    workspace.update(cx, |workspace, cx| workspace.refresh_project(cx));
+    drag_explorer_row(4, explorer_row(12), cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Ok");
+    cx.run_until_parked();
+    assert!(folder.0.join("docs/guide.md").is_file());
+
+    // Below the last row: to the root. The tab of a file inside follows its directory.
+    cx.simulate_click(explorer_row(2), Modifiers::default());
+    assert_eq!(active_tab(&workspace, cx).0, "lib.rs");
+    drag_explorer_row(1, explorer_row(12), cx);
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        [
+            "docs/",
+            "  guide.md",
+            "  notes.txt",
+            "src/",
+            "  lib.rs",
+            "  main.rs",
+            "guide.md"
+        ]
+    );
+    assert_eq!(active_tab(&workspace, cx).0, "lib.rs");
+    assert!(is_open("src/lib.rs", cx));
+    assert!(!is_open("docs/src/lib.rs", cx));
+    std::fs::remove_dir_all(&folder.0).unwrap();
 }
 
 #[gpui::test]
