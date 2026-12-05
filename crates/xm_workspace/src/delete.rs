@@ -28,7 +28,7 @@ impl Workspace {
     /// Delete: asks whether to move the entry selected in the Explorer to the Trash, and
     /// does if the user says so. Nothing happens without a selection.
     pub(crate) fn start_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let explorer = self.panel_views.get(Explorer::ID).cloned();
+        let explorer = self.panel_view(Explorer::ID).cloned();
         let explorer = explorer.and_then(|view| view.downcast::<Explorer>().ok());
         let (Some(project), Some(explorer)) = (&self.project, explorer) else {
             return;

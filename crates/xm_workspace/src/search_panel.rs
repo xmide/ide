@@ -1143,7 +1143,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = self.panel_views.get(SearchPanel::ID).cloned();
+        let view = self.panel_view(SearchPanel::ID).cloned();
         let panel = view.and_then(|view| view.downcast::<SearchPanel>().ok());
         let found = panel.and_then(|panel| panel.update(cx, |panel, cx| panel.step(forward, cx)));
         if let Some((path, line, range)) = found {

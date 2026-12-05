@@ -23,25 +23,46 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Drops the views built for panels that have been removed from the registry, or
+    /// removed and registered again, since they were built. If the active panel is gone, the
+    /// first one takes its place. Called before drawing.
+    pub(crate) fn forget_removed_panels(&mut self, cx: &mut Context<Self>) {
+        let registry = cx.try_global::<SidePanelRegistry>();
+        let find = |id: &SharedString| registry.and_then(|registry| registry.get(id));
+        self.panel_views.retain(|id, (registration, _)| {
+            find(id).map(|panel| panel.registration) == Some(*registration)
+        });
+        if self
+            .active_panel
+            .as_ref()
+            .is_some_and(|id| find(id).is_none())
+        {
+            let first = registry.and_then(|registry| registry.iter().next());
+            self.active_panel = first.map(|panel| panel.id.clone());
+        }
+    }
+
     /// The view of the active panel, built the first time it is asked for. `None` when no
-    /// panel is active or the active one is no longer registered.
+    /// panel is active.
     pub(crate) fn active_panel_view(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyView> {
         let id = self.active_panel.clone()?;
-        if let Some(view) = self.panel_views.get(&id) {
+        if let Some((_, view)) = self.panel_views.get(&id) {
             return Some(view.clone());
         }
-        let build_view = cx
-            .try_global::<SidePanelRegistry>()?
-            .get(&id)?
-            .build_view
-            .clone();
+        let panel = cx.try_global::<SidePanelRegistry>()?.get(&id)?;
+        let (build_view, registration) = (panel.build_view.clone(), panel.registration);
         let view = build_view(cx.weak_entity(), window, cx);
-        self.panel_views.insert(id, view.clone());
+        self.panel_views.insert(id, (registration, view.clone()));
         Some(view)
+    }
+
+    /// The view built for a panel in this window, if it has been shown.
+    pub(crate) fn panel_view(&self, id: &str) -> Option<&AnyView> {
+        self.panel_views.get(id).map(|(_, view)| view)
     }
 
     /// One square per registered panel, top to bottom.

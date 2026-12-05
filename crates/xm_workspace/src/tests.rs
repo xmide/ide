@@ -503,7 +503,7 @@ fn a_panel_view_is_built_when_first_shown_and_kept(cx: &mut TestAppContext) {
     let views = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, _| {
-            let view = |id| workspace.panel_views.get(id).map(|view| view.entity_id());
+            let view = |id| workspace.panel_view(id).map(|view| view.entity_id());
             (view("explorer"), view("search"))
         })
     };
@@ -524,6 +524,46 @@ fn a_panel_view_is_built_when_first_shown_and_kept(cx: &mut TestAppContext) {
     select("explorer", cx);
     select("search", cx);
     assert_eq!(views(cx), (explorer, search));
+}
+
+#[gpui::test]
+fn a_removed_panel_loses_its_view_and_its_place_on_screen(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let view = workspace.panel_view("search").map(|view| view.entity_id());
+            (workspace.active_panel().map(|id| id.to_string()), view)
+        })
+    };
+    let change = |add: bool, remove: bool, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let registry = cx.global_mut::<SidePanelRegistry>();
+            assert!(!remove || registry.unregister("search"));
+            if add {
+                let build = SearchPanel::build();
+                registry.register("search", "Search", "S", build).unwrap();
+            }
+            cx.refresh_windows();
+        });
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.select_panel(&"search".into(), cx);
+    });
+    let (active, first) = state(cx);
+    assert_eq!(active.as_deref(), Some("search"));
+
+    // Replaced before the window is drawn again: it stays on screen, with a new view.
+    change(true, true, cx);
+    let (active, second) = state(cx);
+    assert_eq!(active.as_deref(), Some("search"));
+    assert!(second.is_some() && second != first);
+
+    // Removed: the first panel takes its place, and its view is not kept for later.
+    change(false, true, cx);
+    assert_eq!(state(cx), (Some("explorer".into()), None));
+    change(true, false, cx);
+    assert_eq!(state(cx), (Some("explorer".into()), None));
 }
 
 /// A folder in the system's temporary directory with these files (and the directories
@@ -555,7 +595,7 @@ fn explorer_of(
 ) -> Entity<Explorer> {
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
-        let view = workspace.panel_views.get("explorer").unwrap().clone();
+        let view = workspace.panel_view("explorer").unwrap().clone();
         view.downcast::<Explorer>().unwrap()
     })
 }
@@ -2501,7 +2541,7 @@ fn search_panel(
     cx: &mut gpui::VisualTestContext,
 ) -> Entity<SearchPanel> {
     workspace.read_with(cx, |workspace, _| {
-        let view = workspace.panel_views.get(SearchPanel::ID).unwrap().clone();
+        let view = workspace.panel_view(SearchPanel::ID).unwrap().clone();
         view.downcast::<SearchPanel>().unwrap()
     })
 }

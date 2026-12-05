@@ -253,7 +253,8 @@ pub struct Workspace {
     active_panel: Option<SharedString>,
     /// The views of the panels shown so far in this window, by panel id. A view is built
     /// the first time its panel is shown and kept, with whatever state it has.
-    panel_views: HashMap<SharedString, AnyView>,
+    /// Each with the number of the registration it was built from.
+    panel_views: HashMap<SharedString, (u64, AnyView)>,
 }
 
 impl Workspace {
@@ -404,6 +405,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.forget_removed_panels(cx);
         let viewport = window.viewport_size();
         let colors = xm_theme::colors(cx);
 

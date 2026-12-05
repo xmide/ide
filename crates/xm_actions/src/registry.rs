@@ -76,6 +76,14 @@ impl ActionRegistry {
         Ok(())
     }
 
+    /// Removes an action, as when the plugin that added it is unloaded. Returns whether it
+    /// was registered. Its keys are not touched: see `Keymap::unbind`.
+    pub fn unregister(&mut self, id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.id.as_ref() != id);
+        self.entries.len() != before
+    }
+
     pub fn get(&self, id: &str) -> Option<&ActionEntry> {
         self.entries.iter().find(|entry| entry.id.as_ref() == id)
     }
@@ -125,6 +133,19 @@ mod tests {
         let built = registry.get("test.second").unwrap().build();
         assert!(built.partial_eq(&Second));
         assert!(!built.partial_eq(&First));
+    }
+
+    #[test]
+    fn an_unregistered_action_is_gone_and_its_id_free() {
+        let mut registry = ActionRegistry::new();
+        registry.register("test.first", "First", First).unwrap();
+        registry.register("test.second", "Second", Second).unwrap();
+
+        assert!(registry.unregister("test.first"));
+        assert!(!registry.unregister("test.first"));
+        assert!(registry.get("test.first").is_none());
+        assert_eq!(registry.len(), 1);
+        registry.register("test.first", "Again", First).unwrap();
     }
 
     #[test]

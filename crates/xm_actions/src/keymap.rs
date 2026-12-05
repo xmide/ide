@@ -177,8 +177,42 @@ impl Keymap {
         Ok(())
     }
 
+    /// Removes the bindings of an action that were added with [`Self::bind_unused`] or
+    /// before, so its keys are free again. GPUI cannot forget one binding, so it is given
+    /// the whole keymap anew: `registry` must still hold every other bound action. Nothing
+    /// changes if that fails.
+    pub fn unbind(
+        &mut self,
+        action_id: &str,
+        registry: &ActionRegistry,
+        cx: &mut App,
+    ) -> Result<(), KeymapError> {
+        let bound = |binding: &Binding| binding.action_id.as_ref() == action_id;
+        if !self.bindings.iter().any(bound) {
+            return Ok(());
+        }
+        let mut without = self.clone();
+        without.bindings.retain(|binding| !bound(binding));
+        let key_bindings = without.key_bindings(registry, cx)?;
+        cx.clear_key_bindings();
+        cx.bind_keys(key_bindings);
+        *self = without;
+        Ok(())
+    }
+
     /// Hands every binding to GPUI. Nothing is installed if any binding is invalid.
     pub fn install(&self, registry: &ActionRegistry, cx: &mut App) -> Result<(), KeymapError> {
+        let key_bindings = self.key_bindings(registry, cx)?;
+        cx.bind_keys(key_bindings);
+        Ok(())
+    }
+
+    /// Every binding as GPUI wants it.
+    fn key_bindings(
+        &self,
+        registry: &ActionRegistry,
+        cx: &App,
+    ) -> Result<Vec<KeyBinding>, KeymapError> {
         let mut key_bindings = Vec::with_capacity(self.bindings.len());
         for binding in &self.bindings {
             let Binding {
@@ -215,8 +249,7 @@ impl Keymap {
             })?;
             key_bindings.push(key_binding);
         }
-        cx.bind_keys(key_bindings);
-        Ok(())
+        Ok(key_bindings)
     }
 }
 
@@ -235,7 +268,7 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, actions};
 
-    actions!(keymap_test, [Added]);
+    actions!(keymap_test, [Added, Kept]);
 
     #[gpui::test]
     fn a_binding_is_added_only_if_its_keys_are_free(cx: &mut TestAppContext) {
@@ -274,6 +307,44 @@ mod tests {
             keymap.keystrokes_for("test.added"),
             Some(&"shift-cmd-b".into())
         );
+    }
+
+    #[gpui::test]
+    fn unbinding_an_action_frees_its_keys_and_keeps_the_others(cx: &mut TestAppContext) {
+        let mut registry = ActionRegistry::new();
+        registry.register("test.kept", "Kept", Kept).unwrap();
+        registry.register("test.added", "Added", Added).unwrap();
+        let mut keymap = Keymap::new().bind("cmd-b", "test.kept");
+        cx.update(|cx| keymap.install(&registry, cx).unwrap());
+        // What GPUI runs for a key, by action name.
+        let bound = |keys: &str, cx: &mut TestAppContext| -> Vec<String> {
+            let typed = parse_keystrokes(keys).unwrap();
+            cx.update(|cx| {
+                let keymap = cx.key_bindings();
+                let keymap = keymap.borrow();
+                let (bindings, _) = keymap.bindings_for_input(&typed, &[]);
+                let name = |binding: &KeyBinding| binding.action().name().to_owned();
+                bindings.iter().map(name).collect()
+            })
+        };
+
+        let bind = |keymap: &mut Keymap, cx: &mut TestAppContext| {
+            cx.update(|cx| keymap.bind_unused("cmd-g", "test.added", Box::new(Added), cx))
+        };
+        assert_eq!(bind(&mut keymap, cx), Ok(()));
+        assert_eq!(bound("cmd-g", cx), ["keymap_test::Added"]);
+
+        let unbind = |keymap: &mut Keymap, cx: &mut TestAppContext| {
+            cx.update(|cx| keymap.unbind("test.added", &registry, cx))
+        };
+        assert_eq!(unbind(&mut keymap, cx), Ok(()));
+        assert_eq!(keymap.keystrokes_for("test.added"), None);
+        assert!(bound("cmd-g", cx).is_empty());
+        assert_eq!(bound("cmd-b", cx), ["keymap_test::Kept"]);
+        // Nothing to do the second time; and the keys can be given again.
+        assert_eq!(unbind(&mut keymap, cx), Ok(()));
+        assert_eq!(bind(&mut keymap, cx), Ok(()));
+        assert_eq!(bound("cmd-g", cx), ["keymap_test::Added"]);
     }
 
     #[test]

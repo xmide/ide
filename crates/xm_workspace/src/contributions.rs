@@ -43,12 +43,17 @@ pub struct SidePanel {
     pub icon: SharedString,
     /// Builds what the side dock shows for this panel.
     pub build_view: BuildPanelView,
+    /// Different for every registration, also of the same id again: how a workspace knows
+    /// that a view it built belongs to a panel that has since been removed or replaced.
+    pub(crate) registration: u64,
 }
 
 /// The side panels, in registration order, which is also their order in the activity bar.
 #[derive(Default)]
 pub struct SidePanelRegistry {
     panels: Vec<SidePanel>,
+    /// How many panels have been registered so far.
+    registered: u64,
 }
 
 impl Global for SidePanelRegistry {}
@@ -65,13 +70,24 @@ impl SidePanelRegistry {
         if self.get(&id).is_some() {
             return Err(DuplicateId(id));
         }
+        self.registered += 1;
         self.panels.push(SidePanel {
             id,
             title: title.into(),
             icon: icon.into(),
             build_view: Rc::new(build_view),
+            registration: self.registered,
         });
         Ok(())
+    }
+
+    /// Removes a panel, as when the plugin that added it is unloaded. Returns whether it was
+    /// registered. Each workspace drops the view it built for it the next time it is drawn
+    /// (`cx.refresh_windows()` makes that now).
+    pub fn unregister(&mut self, id: &str) -> bool {
+        let before = self.panels.len();
+        self.panels.retain(|panel| panel.id.as_ref() != id);
+        self.panels.len() != before
     }
 
     pub fn get(&self, id: &str) -> Option<&SidePanel> {
@@ -155,6 +171,17 @@ mod tests {
         assert_eq!(ids, ["explorer", "search"]);
         assert_eq!(registry.get("search").unwrap().title.as_ref(), "Search");
         assert!(registry.get("debug").is_none());
+
+        // Removed and added again, a panel goes last and is a new registration.
+        let first = registry.get("explorer").unwrap().registration;
+        assert!(registry.unregister("explorer"));
+        assert!(!registry.unregister("explorer"));
+        registry
+            .register("explorer", "Explorer", "E", no_view)
+            .unwrap();
+        let ids: Vec<&str> = registry.iter().map(|panel| panel.id.as_ref()).collect();
+        assert_eq!(ids, ["search", "explorer"]);
+        assert_ne!(registry.get("explorer").unwrap().registration, first);
     }
 
     #[test]

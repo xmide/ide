@@ -205,9 +205,14 @@ impl Plugins {
                 self.problems.push(PluginProblem { folder, error });
             }
             PluginEvent::Ready => self.ready = true,
-            // What it contributed stays registered for now.
             PluginEvent::Unloaded { plugin_id } => {
-                self.active.retain(|plugin| plugin.manifest.id != plugin_id);
+                let running = |plugin: &ActivePlugin| plugin.manifest.id == plugin_id;
+                if let Some(index) = self.active.iter().position(running) {
+                    let plugin = self.active.remove(index);
+                    unregister_contributions(&plugin.manifest, cx);
+                }
+                // Loaded again, it must not answer to the panels of the one that is gone.
+                self.panels.retain(|built| built.plugin_id != plugin_id);
             }
             PluginEvent::Log {
                 plugin_id,
@@ -367,6 +372,31 @@ fn register_views(manifest: &Manifest, cx: &mut App) {
         }
     }
     // The activity bar is drawn from the registry, which windows do not observe.
+    cx.refresh_windows();
+}
+
+/// Takes what a plugin contributed out of the IDE when it is unloaded: its commands are no
+/// longer actions, their keys are free, and its views are no longer side panels. A window
+/// showing one of them goes back to its first panel.
+fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
+    cx.update_global::<ActionRegistry, _>(|registry, cx| {
+        for command in &manifest.commands {
+            let action_id = format!("{}.{}", manifest.id, command.id);
+            let unbound =
+                cx.update_global::<Keymap, _>(|keymap, cx| keymap.unbind(&action_id, registry, cx));
+            if let Err(error) = unbound {
+                eprintln!(
+                    "xmide: [{}] {action_id} keeps its key: {error}",
+                    manifest.id
+                );
+            }
+            registry.unregister(&action_id);
+        }
+    });
+    let registry = cx.default_global::<SidePanelRegistry>();
+    for contributed in &manifest.views {
+        registry.unregister(&format!("{}.{}", manifest.id, contributed.id));
+    }
     cx.refresh_windows();
 }
 
@@ -544,6 +574,40 @@ mod tests {
                 "Error Hello: plugin acme.hello crashed: unreachable",
             ]
         );
+
+        // Unloaded: its commands and its key are gone, the core's are untouched.
+        apply(
+            PluginEvent::Unloaded {
+                plugin_id: plugin_id(),
+            },
+            cx,
+        );
+        cx.update(|cx| {
+            let registry = cx.global::<ActionRegistry>();
+            let ids: Vec<&str> = registry.iter().map(|entry| entry.id().as_ref()).collect();
+            assert_eq!(ids, ["core.thing"]);
+            let keymap = cx.global::<Keymap>();
+            assert_eq!(keymap.keystrokes_for("acme.hello.greet"), None);
+            assert_eq!(keymap.keystrokes_for("core.thing"), Some(&"cmd-b".into()));
+            assert!(cx.global::<Plugins>().active().is_empty());
+        });
+
+        // Loaded again, everything is added as the first time: the same two warnings about
+        // keys, and none about commands or a key that is already there.
+        let manifest = Manifest::parse(MANIFEST).unwrap();
+        let folder = PathBuf::from("/plugins/hello");
+        apply(PluginEvent::Activated { manifest, folder }, cx);
+        cx.update(|cx| {
+            assert_eq!(cx.global::<ActionRegistry>().len(), 4);
+            let keymap = cx.global::<Keymap>();
+            assert_eq!(
+                keymap.keystrokes_for("acme.hello.greet"),
+                Some(&"cmd-alt-g".into())
+            );
+        });
+        let shown = notifications(cx);
+        assert_eq!(shown.len(), 6, "{shown:?}");
+        assert_eq!(shown[4..], shown[..2]);
     }
 
     const VIEW_MANIFEST: &str = r#"
@@ -673,6 +737,41 @@ mod tests {
             Some("This view could not be loaded.")
         );
         assert_eq!(tree(cx), shown);
+
+        // Unloaded: the view is no longer a side panel, and the panels built for it are
+        // forgotten, so what a plugin loaded in its place renders does not reach them.
+        let unloaded = PluginEvent::Unloaded {
+            plugin_id: "acme.hello".into(),
+        };
+        apply(unloaded, cx);
+        cx.update(|_, cx| {
+            assert!(cx.global::<SidePanelRegistry>().iter().next().is_none());
+            assert!(cx.global::<Plugins>().panels.is_empty());
+        });
+        let manifest = Manifest::parse(VIEW_MANIFEST).unwrap();
+        let folder = PathBuf::from("/plugins/hello");
+        apply(PluginEvent::Activated { manifest, folder }, cx);
+        apply(rendered(Ok(column(&[2], vec![text(2, "New")]))), cx);
+        assert_eq!(tree(cx), shown);
+        // Shown again, the view is a new panel that takes the new plugin's tree.
+        let build = cx.update(|_, cx| {
+            let registry = cx.global::<SidePanelRegistry>();
+            let panel = registry.get("acme.hello.greeter").expect("a side panel");
+            panel.build_view.clone()
+        });
+        let again = host.update_in(cx, |_, window, cx| {
+            let view = build(WeakEntity::new_invalid(), window, cx);
+            view.downcast::<PluginViewPanel>().ok().unwrap()
+        });
+        assert_eq!(message(&again, cx), Some("Loading…"));
+        apply(rendered(Ok(column(&[2], vec![text(2, "New")]))), cx);
+        let new = again.read_with(cx, |panel, cx| panel.tree(cx).cloned().unwrap());
+        assert_eq!(
+            new.node(2).unwrap().kind,
+            xm_ui_tree::NodeKind::Text("New".into())
+        );
+        assert_eq!(tree(cx), shown);
+
         assert_eq!(
             notifications(cx),
             [
