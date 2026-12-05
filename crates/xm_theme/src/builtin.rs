@@ -36,6 +36,9 @@ impl Theme {
                 elevated_border: hex(0x454545),
                 input_background: hex(0x3c3c3c),
                 list_selection_background: hex(0x04395e),
+                notification_info: hex(0x3794ff),
+                notification_warning: hex(0xcca700),
+                notification_error: hex(0xf14c4c),
                 syntax: SyntaxColors {
                     comment: hex(0x6a9955),
                     keyword: hex(0x569cd6),
@@ -80,6 +83,9 @@ impl Theme {
                 elevated_border: hex(0xc8c8c8),
                 input_background: hex(0xffffff),
                 list_selection_background: hex(0xc4e0f9),
+                notification_info: hex(0x1a85ff),
+                notification_warning: hex(0xbf8803),
+                notification_error: hex(0xe51400),
                 syntax: SyntaxColors {
                     comment: hex(0x008000),
                     keyword: hex(0x0000ff),

@@ -63,6 +63,10 @@ pub struct ThemeColors {
     pub input_background: Hsla,
     /// The selected row of a list.
     pub list_selection_background: Hsla,
+    /// The stripe that marks how serious a notification is.
+    pub notification_info: Hsla,
+    pub notification_warning: Hsla,
+    pub notification_error: Hsla,
 
     /// Code in the editor, by what it is.
     pub syntax: SyntaxColors,

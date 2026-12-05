@@ -9,6 +9,7 @@ async-channel.workspace = true
 gpui.workspace = true
 xm_plugin_api.workspace = true
 xm_plugin_host.workspace = true
+xm_workspace.workspace = true
 
 [lints]
 workspace = true

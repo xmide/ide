@@ -7,9 +7,10 @@
 
 use std::path::PathBuf;
 
-use gpui::{App, Global};
+use gpui::{App, BorrowAppContext, Global};
 use xm_plugin_api::Manifest;
 use xm_plugin_host::{PluginEvent, PluginRuntime};
+use xm_workspace::{Notification, NotificationLevel};
 
 /// A plugin that is loaded and activated.
 #[derive(Clone, Debug)]
@@ -66,15 +67,20 @@ impl Plugins {
         }
     }
 
-    /// Applies one message from the plugin thread. Until the workspace can show notifications
-    /// (TASK-59), what the user should see goes to the log.
-    fn apply(&mut self, event: PluginEvent) {
+    /// Applies one message from the plugin thread.
+    fn apply(&mut self, event: PluginEvent, cx: &mut App) {
         match event {
             PluginEvent::Activated { manifest, folder } => {
                 self.active.push(ActivePlugin { manifest, folder });
             }
             PluginEvent::Problem { folder, error } => {
                 eprintln!("xmide: plugin in {} not started: {error}", folder.display());
+                let text = format!(
+                    "The plugin in {} was not started: {error}",
+                    folder.display()
+                );
+                let notification = Notification::new(NotificationLevel::Error, "Plugins", text);
+                xm_workspace::notify(notification, cx);
                 self.problems.push(PluginProblem { folder, error });
             }
             PluginEvent::Ready => self.ready = true,
@@ -123,10 +129,10 @@ pub fn init(cx: &mut App) {
 
     cx.spawn(async move |cx| {
         while let Ok(event) = events.recv().await {
-            if cx
-                .update(|cx| cx.global_mut::<Plugins>().apply(event))
-                .is_err()
-            {
+            let applied = cx.update(|cx| {
+                cx.update_global::<Plugins, _>(|plugins, cx| plugins.apply(event, cx));
+            });
+            if applied.is_err() {
                 break;
             }
         }

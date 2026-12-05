@@ -165,6 +165,14 @@ fn main() {
         }
         // After the window: plugins load in the background and must not delay it.
         xm_plugins::init(cx);
+        if let Ok(demo) = std::env::var("XM_DEMO") {
+            use xm_workspace::{Notification, NotificationLevel, notify};
+            if demo == "light" {
+                xm_theme::set_theme(xm_theme::Theme::light(), cx);
+            }
+            notify(Notification::new(NotificationLevel::Info, "Rust", "Indexing finished: 214 files."), cx);
+            notify(Notification::new(NotificationLevel::Warning, "Git", "The branch has no upstream; changes will not be pushed."), cx);
+        }
         cx.activate(true);
     });
 }

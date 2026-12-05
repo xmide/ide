@@ -7846,6 +7846,7 @@ dependencies = [
  "gpui",
  "xm_plugin_api",
  "xm_plugin_host",
+ "xm_workspace",
 ]
 
 [[package]]

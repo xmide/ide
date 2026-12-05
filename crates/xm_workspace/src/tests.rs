@@ -2842,3 +2842,45 @@ fn replace_in_files_changes_open_buffers_and_files_on_disk(cx: &mut TestAppConte
     assert_eq!(notice.as_deref(), Some(said));
     expect_search(&[], Some("No results found"), &workspace, cx);
 }
+
+#[gpui::test]
+fn notifications_stack_and_are_dismissed_by_a_click_or_by_time(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open_workspace(cx);
+    let center = cx.update(|_, cx| NotificationCenter::global(cx));
+    let shown = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        center.read_with(cx, |center, _| {
+            center
+                .shown()
+                .map(|(_, shown)| shown.text.to_string())
+                .collect()
+        })
+    };
+
+    // Posted without a window at hand; shown oldest first, so the newest is at the bottom.
+    for (level, text) in [
+        (NotificationLevel::Error, "an error"),
+        (NotificationLevel::Info, "some news"),
+        (NotificationLevel::Warning, "a warning"),
+    ] {
+        cx.update(|_, cx| notify(Notification::new(level, "Test", text), cx));
+    }
+    cx.run_until_parked();
+    assert_eq!(shown(cx), ["an error", "some news", "a warning"]);
+
+    // A click on a toast dismisses that one: the bottom one sits just above the status bar,
+    // in the right-hand corner.
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let bottom_toast = point(
+        viewport.width - px(60.0),
+        viewport.height - STATUS_BAR_HEIGHT - px(20.0),
+    );
+    cx.simulate_click(bottom_toast, Modifiers::default());
+    assert_eq!(shown(cx), ["an error", "some news"]);
+
+    // Information goes away by itself; an error stays until dismissed.
+    cx.executor().advance_clock(INFO_LIFETIME);
+    cx.run_until_parked();
+    assert_eq!(shown(cx), ["an error"]);
+    cx.simulate_click(bottom_toast, Modifiers::default());
+    assert!(shown(cx).is_empty());
+}

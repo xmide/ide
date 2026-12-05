@@ -19,7 +19,8 @@
 //! All colours come from the active theme (`xm_theme`). The two docks can be resized by
 //! dragging the thin handle on their inner edge, and hidden or shown again with the
 //! [`ToggleSideDock`] and [`ToggleBottomDock`] actions. [`ToggleCommandPalette`] shows the
-//! command palette on top of everything.
+//! command palette on top of everything. Notifications ([`notify`]) are toasts over the
+//! bottom-right corner.
 
 mod activity_bar;
 mod close;
@@ -35,6 +36,7 @@ mod file_tab;
 mod fuzzy;
 mod fuzzy_path;
 mod go_to_file;
+mod notifications;
 mod palette_host;
 mod pane;
 mod pane_drop;
@@ -59,6 +61,9 @@ pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
+pub use notifications::{
+    INFO_LIFETIME, Notification, NotificationCenter, NotificationLevel, notify,
+};
 pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
@@ -275,6 +280,8 @@ impl Workspace {
             }
         })
         .detach();
+
+        Self::observe_notifications(cx);
 
         let mut workspace = Self {
             focus_handle,
@@ -555,6 +562,7 @@ impl Render for Workspace {
             .child(self.render_title_bar(cx))
             .child(body)
             .child(status_bar)
+            .children(self.render_notifications(cx))
             .children(self.render_palette_overlay(cx))
     }
 }
