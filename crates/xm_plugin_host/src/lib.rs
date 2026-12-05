@@ -372,9 +372,11 @@ impl Plugin {
                     budget: self.budget,
                 }
             } else {
+                // The cause alone: the full chain carries a WebAssembly backtrace, which is
+                // of no use to the user this is shown to.
                 PluginError::Trap {
                     plugin_id,
-                    reason: format!("{error:#}"),
+                    reason: error.root_cause().to_string(),
                 }
             };
             self.failure = Some(error.to_string());

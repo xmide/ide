@@ -123,7 +123,14 @@ fn a_command_error_and_a_crash_are_different_errors() {
     );
 
     match plugin.run_command("crash") {
-        Err(PluginError::Trap { plugin_id, .. }) => assert_eq!(plugin_id, "xmide.hello"),
+        Err(PluginError::Trap { plugin_id, reason }) => {
+            assert_eq!(plugin_id, "xmide.hello");
+            // Short enough to show to the user: the cause, without the backtrace.
+            assert!(
+                !reason.contains('\n') && reason.contains("unreachable"),
+                "{reason}"
+            );
+        }
         other => panic!("expected a trap, got {other:?}"),
     }
     assert_stopped(&mut plugin);

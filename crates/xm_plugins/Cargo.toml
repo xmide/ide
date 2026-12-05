@@ -7,9 +7,13 @@ publish = false
 [dependencies]
 async-channel.workspace = true
 gpui.workspace = true
+xm_actions.workspace = true
 xm_plugin_api.workspace = true
 xm_plugin_host.workspace = true
 xm_workspace.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

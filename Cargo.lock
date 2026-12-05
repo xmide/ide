@@ -7844,6 +7844,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
  "gpui",
+ "xm_actions",
  "xm_plugin_api",
  "xm_plugin_host",
  "xm_workspace",

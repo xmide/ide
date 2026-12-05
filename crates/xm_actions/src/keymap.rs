@@ -4,7 +4,7 @@ use std::fmt;
 
 use std::rc::Rc;
 
-use gpui::{App, Global, KeyBinding, KeyBindingContextPredicate, SharedString};
+use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, SharedString};
 
 use crate::ActionRegistry;
 
@@ -37,6 +37,11 @@ pub enum KeymapError {
     InvalidKeystrokes { keystrokes: SharedString },
     /// The context of a binding could not be parsed.
     InvalidContext { context: SharedString },
+    /// The keys, or the keys they start with, already run another action.
+    KeysTaken {
+        keystrokes: SharedString,
+        action_id: SharedString,
+    },
 }
 
 impl fmt::Display for KeymapError {
@@ -52,6 +57,10 @@ impl fmt::Display for KeymapError {
             Self::InvalidContext { context } => {
                 write!(f, "`{context}` is not a valid key context")
             }
+            Self::KeysTaken {
+                keystrokes,
+                action_id,
+            } => write!(f, "`{keystrokes}` is already used by `{action_id}`"),
         }
     }
 }
@@ -126,6 +135,48 @@ impl Keymap {
             .map(|binding| &binding.keystrokes)
     }
 
+    /// Adds one binding to a keymap that is already installed and hands it to GPUI, unless
+    /// its keys are taken: by the same keys, or by a binding one of the two would hide
+    /// (`cmd-k` and `cmd-k cmd-s`), in any context. This is how something added while the
+    /// application runs (a plugin's command) gets its default key without changing what the
+    /// user's keys already do.
+    pub fn bind_unused(
+        &mut self,
+        keystrokes: impl Into<SharedString>,
+        action_id: impl Into<SharedString>,
+        action: Box<dyn Action>,
+        cx: &mut App,
+    ) -> Result<(), KeymapError> {
+        let keystrokes = keystrokes.into();
+        let invalid = || KeymapError::InvalidKeystrokes {
+            keystrokes: keystrokes.clone(),
+        };
+        let wanted = parse_keystrokes(&keystrokes).ok_or_else(invalid)?;
+        let taken = self.bindings.iter().find(|binding| {
+            parse_keystrokes(&binding.keystrokes).is_some_and(|bound| {
+                let shared = wanted.len().min(bound.len());
+                wanted[..shared] == bound[..shared]
+            })
+        });
+        if let Some(taken) = taken {
+            return Err(KeymapError::KeysTaken {
+                keystrokes,
+                action_id: taken.action_id.clone(),
+            });
+        }
+
+        let mapper = cx.keyboard_mapper().clone();
+        let key_binding = KeyBinding::load(&keystrokes, action, None, false, None, mapper.as_ref())
+            .map_err(|_| invalid())?;
+        cx.bind_keys([key_binding]);
+        self.bindings.push(Binding {
+            keystrokes,
+            action_id: action_id.into(),
+            context: None,
+        });
+        Ok(())
+    }
+
     /// Hands every binding to GPUI. Nothing is installed if any binding is invalid.
     pub fn install(&self, registry: &ActionRegistry, cx: &mut App) -> Result<(), KeymapError> {
         let mut key_bindings = Vec::with_capacity(self.bindings.len());
@@ -169,9 +220,61 @@ impl Keymap {
     }
 }
 
+/// The keystrokes of a binding, one per key press. `None` if any is not valid, or there is
+/// none.
+fn parse_keystrokes(keystrokes: &str) -> Option<Vec<Keystroke>> {
+    let parsed: Option<Vec<Keystroke>> = keystrokes
+        .split_whitespace()
+        .map(|keystroke| Keystroke::parse(keystroke).ok())
+        .collect();
+    parsed.filter(|keystrokes| !keystrokes.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{TestAppContext, actions};
+
+    actions!(keymap_test, [Added]);
+
+    #[gpui::test]
+    fn a_binding_is_added_only_if_its_keys_are_free(cx: &mut TestAppContext) {
+        let mut keymap = Keymap::new()
+            .bind("cmd-b", "workspace.toggle_side_dock")
+            .bind("cmd-k cmd-s", "workspace.save_all");
+        let mut bind = |keys: &'static str| {
+            cx.update(|cx| keymap.bind_unused(keys, "test.added", Box::new(Added), cx))
+        };
+        let taken = |keystrokes: &'static str, action_id: &'static str| {
+            Err(KeymapError::KeysTaken {
+                keystrokes: keystrokes.into(),
+                action_id: action_id.into(),
+            })
+        };
+
+        // The same keys, however they are written, and keys that would hide a sequence or
+        // be hidden by one.
+        assert_eq!(bind("shift-cmd-b"), Ok(()));
+        assert_eq!(bind("cmd-shift-b"), taken("cmd-shift-b", "test.added"));
+        assert_eq!(bind("cmd-b"), taken("cmd-b", "workspace.toggle_side_dock"));
+        assert_eq!(bind("cmd-k"), taken("cmd-k", "workspace.save_all"));
+        assert_eq!(
+            bind("cmd-k cmd-s cmd-x"),
+            taken("cmd-k cmd-s cmd-x", "workspace.save_all")
+        );
+        let invalid = |keystrokes: &'static str| {
+            Err(KeymapError::InvalidKeystrokes {
+                keystrokes: keystrokes.into(),
+            })
+        };
+        assert_eq!(bind("cmd-nope-b"), invalid("cmd-nope-b"));
+        assert_eq!(bind(""), invalid(""));
+
+        assert_eq!(
+            keymap.keystrokes_for("test.added"),
+            Some(&"shift-cmd-b".into())
+        );
+    }
 
     #[test]
     fn keystrokes_are_found_by_action_id() {
