@@ -61,6 +61,17 @@ impl Plugin for Hello {
             }
             // For the host's tests: what a plugin that fails looks like from outside.
             "crash" => panic!("the crash command always panics"),
+            // For the host's tests: a plugin that never answers.
+            "spin" => loop {
+                std::hint::spin_loop();
+            },
+            // For the host's tests: a plugin that takes memory until it is refused.
+            "hog-memory" => {
+                let mut hoard = Vec::new();
+                loop {
+                    hoard.push(vec![1u8; 1024 * 1024]);
+                }
+            }
             // For the host's tests: an error if anything of the machine is visible.
             "probe-sandbox" => probe_sandbox(),
             _ => Err(format!("unknown command: {id}")),

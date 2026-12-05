@@ -3,18 +3,25 @@
 //!
 //! A [`PluginHost`] loads a plugin folder into a [`Plugin`], whose exports the IDE calls. What
 //! the plugin calls back (`log`, `show-message`, `update-view`) goes to the [`HostHandler`]
-//! given at load time. A plugin is isolated: it gets an empty WASI context, so it has no files,
-//! environment, arguments, network or standard streams.
+//! given at load time.
+//!
+//! A plugin is isolated. It gets an empty WASI context, so it has no files, environment,
+//! arguments, network or standard streams, whatever capabilities its manifest declares:
+//! capabilities only gate functions of the plugin API. Each call has a time budget and the
+//! instance a memory cap ([`Limits`]); a plugin that crashes or overruns is marked failed and
+//! not run again.
 //!
 //! No GPUI here: calls are synchronous and the embedder chooses the thread.
 
 use std::{
     fmt, fs,
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 use wasmtime::{
-    Engine, Store,
+    Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap,
     component::{Component, HasSelf, Linker, ResourceTable},
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
@@ -51,6 +58,31 @@ pub trait HostHandler: Send + 'static {
     fn update_view(&mut self, plugin_id: &str, view_id: &str, patches: Vec<view::Patch>);
 }
 
+/// How often the clock that enforces [`Limits::call_timeout`] ticks: a call is interrupted at
+/// most this long after its budget.
+const TICK: Duration = Duration::from_millis(10);
+
+/// What a plugin may use of the machine it runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// How long one call into the plugin may run. Time spent inside the host's own functions
+    /// is not interrupted.
+    pub call_timeout: Duration,
+    /// The most memory, in bytes, the plugin's instance may hold.
+    pub max_memory: usize,
+}
+
+impl Default for Limits {
+    /// Five seconds per call and 256 MiB: generous for glue code, which is what a plugin is
+    /// (heavy work belongs in sidecar processes).
+    fn default() -> Self {
+        Self {
+            call_timeout: Duration::from_secs(5),
+            max_memory: 256 * 1024 * 1024,
+        }
+    }
+}
+
 /// Why a plugin could not be loaded or a call to it failed.
 #[derive(Debug)]
 pub enum PluginError {
@@ -66,9 +98,14 @@ pub enum PluginError {
     },
     /// The entry file is missing, is not a component, or is not of the plugin world.
     Component { path: PathBuf, reason: String },
-    /// The plugin's code failed while running (a panic, an out-of-bounds access...). The plugin
-    /// is in an unknown state and must not be called again.
+    /// The plugin's code failed while running: a panic, an out-of-bounds access, more memory
+    /// than [`Limits::max_memory`]... The plugin is now failed.
     Trap { plugin_id: String, reason: String },
+    /// A call ran longer than [`Limits::call_timeout`] and was interrupted. The plugin is now
+    /// failed.
+    Timeout { plugin_id: String, budget: Duration },
+    /// The plugin failed earlier (`reason` says how) and was not run. Load it again to use it.
+    Failed { plugin_id: String, reason: String },
     /// The command ran and reported an error: a message for the user.
     Command { plugin_id: String, message: String },
 }
@@ -88,6 +125,18 @@ impl fmt::Display for PluginError {
                 )
             }
             Self::Trap { plugin_id, reason } => write!(f, "plugin {plugin_id} crashed: {reason}"),
+            Self::Timeout { plugin_id, budget } => {
+                write!(
+                    f,
+                    "plugin {plugin_id} did not answer within {budget:?} and was stopped"
+                )
+            }
+            Self::Failed { plugin_id, reason } => {
+                write!(
+                    f,
+                    "plugin {plugin_id} is stopped because it failed earlier: {reason}"
+                )
+            }
             Self::Command { plugin_id, message } => write!(f, "{plugin_id}: {message}"),
         }
     }
@@ -101,6 +150,7 @@ struct State {
     handler: Box<dyn HostHandler>,
     wasi: WasiCtx,
     table: ResourceTable,
+    limits: StoreLimits,
 }
 
 impl WasiView for State {
@@ -133,21 +183,51 @@ impl bindings::xmide::plugin::host::Host for State {
 pub struct PluginHost {
     engine: Engine,
     linker: Linker<State>,
+    limits: Limits,
 }
 
 impl PluginHost {
-    /// # Panics
-    /// If the host functions cannot be registered, which would be a bug in this crate.
+    /// A host with the default [`Limits`].
     #[must_use]
     pub fn new() -> Self {
-        let engine = Engine::default();
+        Self::with_limits(Limits::default())
+    }
+
+    /// # Panics
+    /// If the engine cannot be configured or the host functions registered, which would be a
+    /// bug in this crate.
+    #[must_use]
+    pub fn with_limits(limits: Limits) -> Self {
+        let mut config = Config::new();
+        config.epoch_interruption(true);
+        let engine = Engine::new(&config).expect("the engine configuration is valid");
+
+        // The clock behind `Limits::call_timeout`: running plugin code checks the engine's
+        // epoch and stops once it passes the deadline set before the call. The thread ends when
+        // the host and its plugins are gone.
+        let clock = engine.weak();
+        thread::Builder::new()
+            .name("xm-plugin-clock".into())
+            .spawn(move || {
+                while let Some(engine) = clock.upgrade() {
+                    engine.increment_epoch();
+                    drop(engine);
+                    thread::sleep(TICK);
+                }
+            })
+            .expect("the plugin clock thread starts");
+
         let mut linker = Linker::new(&engine);
         // Rust plugins use std, which imports WASI. What WASI can reach is decided by each
         // plugin's context (see `load`), not here.
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker).expect("WASI links");
         bindings::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
             .expect("the host interface links");
-        Self { engine, linker }
+        Self {
+            engine,
+            linker,
+            limits,
+        }
     }
 
     /// Loads the plugin in `folder`: reads its manifest, compiles its entry component and
@@ -182,10 +262,19 @@ impl PluginHost {
             plugin_id: manifest.id.clone(),
             handler,
             // Nothing granted: no preopened folders, environment, arguments, network or stdio.
+            // The manifest's capabilities do not change this: they gate functions of the plugin
+            // API, never direct access to the machine.
             wasi: WasiCtxBuilder::new().build(),
             table: ResourceTable::new(),
+            limits: StoreLimitsBuilder::new()
+                .memory_size(self.limits.max_memory)
+                .trap_on_grow_failure(true)
+                .build(),
         };
         let mut store = Store::new(&self.engine, state);
+        store.limiter(|state| &mut state.limits);
+        let budget = self.limits.call_timeout;
+        store.set_epoch_deadline(ticks(budget));
         let exports = bindings::Plugin::instantiate(&mut store, &component, &self.linker)
             .map_err(component_error)?;
 
@@ -193,6 +282,8 @@ impl PluginHost {
             manifest,
             store,
             exports,
+            budget,
+            failure: None,
         })
     }
 }
@@ -203,11 +294,19 @@ impl Default for PluginHost {
     }
 }
 
+/// The epoch deadline for a time budget: its ticks, rounded up, plus the tick in progress.
+fn ticks(budget: Duration) -> u64 {
+    u64::try_from(budget.as_nanos().div_ceil(TICK.as_nanos())).unwrap_or(u64::MAX - 1) + 1
+}
+
 /// A loaded plugin: one instance of its component.
 pub struct Plugin {
     manifest: Manifest,
     store: Store<State>,
     exports: bindings::Plugin,
+    budget: Duration,
+    /// Why the plugin is no longer run, once a call crashed or overran.
+    failure: Option<String>,
 }
 
 impl Plugin {
@@ -216,34 +315,63 @@ impl Plugin {
         &self.manifest
     }
 
+    /// Whether a call crashed or overran. A failed plugin is not run again: every call returns
+    /// [`PluginError::Failed`].
+    #[must_use]
+    pub fn is_failed(&self) -> bool {
+        self.failure.is_some()
+    }
+
     /// Calls the plugin's `activate`. Call it once, before anything else.
     ///
     /// # Errors
-    /// [`PluginError::Trap`] if the plugin's code failed.
+    /// [`PluginError::Trap`], [`PluginError::Timeout`] or [`PluginError::Failed`].
     pub fn activate(&mut self) -> Result<(), PluginError> {
-        let result = self.exports.call_activate(&mut self.store);
-        result.map_err(|error| self.trap(&error))
+        self.call(|exports, store| exports.call_activate(store))
     }
 
     /// Runs one of the plugin's commands; `id` is the command id as written in the manifest.
     ///
     /// # Errors
-    /// [`PluginError::Command`] if the command reported an error, [`PluginError::Trap`] if the
-    /// plugin's code failed.
+    /// [`PluginError::Command`] if the command reported an error (the plugin stays usable);
+    /// [`PluginError::Trap`], [`PluginError::Timeout`] or [`PluginError::Failed`] otherwise.
     pub fn run_command(&mut self, id: &str) -> Result<(), PluginError> {
-        let result = self.exports.call_run_command(&mut self.store, id);
-        result
-            .map_err(|error| self.trap(&error))?
+        self.call(|exports, store| exports.call_run_command(store, id))?
             .map_err(|message| PluginError::Command {
                 plugin_id: self.manifest.id.clone(),
                 message,
             })
     }
 
-    fn trap(&self, error: &wasmtime::Error) -> PluginError {
-        PluginError::Trap {
-            plugin_id: self.manifest.id.clone(),
-            reason: format!("{error:#}"),
+    /// Runs one call into the plugin within the time budget, unless it already failed, and
+    /// marks it failed if the call crashes or overruns.
+    fn call<T>(
+        &mut self,
+        call: impl FnOnce(&bindings::Plugin, &mut Store<State>) -> wasmtime::Result<T>,
+    ) -> Result<T, PluginError> {
+        let plugin_id = self.manifest.id.clone();
+        if let Some(reason) = &self.failure {
+            return Err(PluginError::Failed {
+                plugin_id,
+                reason: reason.clone(),
+            });
         }
+
+        self.store.set_epoch_deadline(ticks(self.budget));
+        call(&self.exports, &mut self.store).map_err(|error| {
+            let error = if error.downcast_ref::<Trap>() == Some(&Trap::Interrupt) {
+                PluginError::Timeout {
+                    plugin_id,
+                    budget: self.budget,
+                }
+            } else {
+                PluginError::Trap {
+                    plugin_id,
+                    reason: format!("{error:#}"),
+                }
+            };
+            self.failure = Some(error.to_string());
+            error
+        })
     }
 }

@@ -6,10 +6,13 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 use xm_plugin_api::MANIFEST_FILE;
-use xm_plugin_host::{HostHandler, LogLevel, MessageLevel, Plugin, PluginError, PluginHost, view};
+use xm_plugin_host::{
+    HostHandler, Limits, LogLevel, MessageLevel, Plugin, PluginError, PluginHost, view,
+};
 
 const TARGET: &str = "wasm32-wasip2";
 
@@ -90,6 +93,28 @@ fn load_fixture() -> (Plugin, Recorder) {
     (plugin, recorder)
 }
 
+/// The fixture under limits small enough to hit in a test.
+fn load_fixture_with_tight_limits() -> Plugin {
+    let limits = Limits {
+        call_timeout: Duration::from_millis(200),
+        max_memory: 32 * 1024 * 1024,
+    };
+    PluginHost::with_limits(limits)
+        .load(fixture_folder(), Box::new(Recorder::default()))
+        .expect("the fixture plugin loads")
+}
+
+/// A failed plugin refuses every call without running.
+fn assert_stopped(plugin: &mut Plugin) {
+    assert!(plugin.is_failed());
+    for result in [plugin.run_command("say-hello"), plugin.activate()] {
+        assert!(
+            matches!(result, Err(PluginError::Failed { .. })),
+            "{result:?}"
+        );
+    }
+}
+
 fn load_error(folder: &Path) -> PluginError {
     match PluginHost::new().load(folder, Box::new(Recorder::default())) {
         Err(error) => error,
@@ -134,10 +159,66 @@ fn a_command_error_and_a_crash_are_different_errors() {
         other => panic!("expected a command error, got {other:?}"),
     }
 
+    assert!(
+        !plugin.is_failed(),
+        "a command error leaves the plugin usable"
+    );
+
     match plugin.run_command("crash") {
         Err(PluginError::Trap { plugin_id, .. }) => assert_eq!(plugin_id, "xmide.hello"),
         other => panic!("expected a trap, got {other:?}"),
     }
+    assert_stopped(&mut plugin);
+}
+
+#[test]
+fn a_call_past_its_time_budget_is_interrupted() {
+    let mut plugin = load_fixture_with_tight_limits();
+    plugin.run_command("say-hello").unwrap();
+
+    let started = Instant::now();
+    let result = plugin.run_command("spin");
+    let elapsed = started.elapsed();
+    match result {
+        Err(PluginError::Timeout { plugin_id, budget }) => {
+            assert_eq!(plugin_id, "xmide.hello");
+            assert_eq!(budget, Duration::from_millis(200));
+        }
+        other => panic!("expected a timeout, got {other:?}"),
+    }
+    assert!(elapsed >= Duration::from_millis(200), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert_stopped(&mut plugin);
+}
+
+#[test]
+fn a_plugin_cannot_take_more_memory_than_its_cap() {
+    let mut plugin = load_fixture_with_tight_limits();
+    let result = plugin.run_command("hog-memory");
+    assert!(
+        matches!(result, Err(PluginError::Trap { .. })),
+        "{result:?}"
+    );
+    assert_stopped(&mut plugin);
+}
+
+#[test]
+fn declaring_capabilities_does_not_open_the_sandbox() {
+    let manifest = fs::read_to_string(fixture_folder().join(MANIFEST_FILE)).unwrap();
+    let manifest = manifest.replacen(
+        "entry =",
+        "capabilities = [\"fs\", \"process\", \"network\"]\nentry =",
+        1,
+    );
+    let folder = folder_with_manifest("all-capabilities", &manifest);
+    let wasm = "hello_plugin.wasm";
+    fs::copy(fixture_folder().join(wasm), folder.join(wasm)).unwrap();
+
+    let mut plugin = PluginHost::new()
+        .load(&folder, Box::new(Recorder::default()))
+        .unwrap();
+    assert_eq!(plugin.manifest().capabilities.len(), 3);
+    plugin.run_command("probe-sandbox").unwrap();
 }
 
 #[test]

@@ -13,6 +13,14 @@ id = "crash"
 title = "Hello: Crash (test)"
 
 [[contributes.commands]]
+id = "spin"
+title = "Hello: Never Answer (test)"
+
+[[contributes.commands]]
+id = "hog-memory"
+title = "Hello: Take All the Memory (test)"
+
+[[contributes.commands]]
 id = "probe-sandbox"
 title = "Hello: Probe the Sandbox (test)"
 
