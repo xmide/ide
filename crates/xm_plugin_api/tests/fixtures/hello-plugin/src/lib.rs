@@ -27,6 +27,25 @@ fn leaf(id: NodeId, kind: NodeKind) -> Node {
     }
 }
 
+/// Looks for what a plugin without capabilities must not have.
+fn probe_sandbox() -> Result<(), String> {
+    if let Some((name, _)) = std::env::vars().next() {
+        return Err(format!("sees the environment variable {name}"));
+    }
+    if std::env::args().next().is_some() {
+        return Err("sees program arguments".into());
+    }
+    for folder in ["/", "."] {
+        if std::fs::read_dir(folder).is_ok() {
+            return Err(format!("can list the folder {folder}"));
+        }
+    }
+    if std::net::TcpStream::connect("127.0.0.1:80").is_ok() {
+        return Err("can open a network connection".into());
+    }
+    Ok(())
+}
+
 struct Hello;
 
 impl Plugin for Hello {
@@ -40,6 +59,10 @@ impl Plugin for Hello {
                 guest::show_message(MessageLevel::Info, "Hello from a plugin");
                 Ok(())
             }
+            // For the host's tests: what a plugin that fails looks like from outside.
+            "crash" => panic!("the crash command always panics"),
+            // For the host's tests: an error if anything of the machine is visible.
+            "probe-sandbox" => probe_sandbox(),
             _ => Err(format!("unknown command: {id}")),
         }
     }

@@ -29,6 +29,14 @@ toml = "1"
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
 unicode-segmentation = "1.13"
+# Apache-2.0 WITH LLVM-exception. Runs plugin components (xm_plugin_host).
+wasmtime = { version = "51", default-features = false, features = [
+    "component-model",
+    "cranelift",
+    "runtime",
+    "std",
+] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
 # Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT. Guest bindings for plugins (xm_plugin_api,
 # `guest` feature); never built into the IDE itself.
 wit-bindgen = "0.64"
@@ -37,6 +45,7 @@ wit-parser = "0.264"
 xm_actions = { path = "crates/xm_actions" }
 xm_editor = { path = "crates/xm_editor" }
 xm_plugin_api = { path = "crates/xm_plugin_api" }
+xm_plugin_host = { path = "crates/xm_plugin_host" }
 xm_project = { path = "crates/xm_project" }
 xm_syntax = { path = "crates/xm_syntax" }
 xm_text = { path = "crates/xm_text" }

@@ -1,0 +1,13 @@
+[package]
+name = "xm_plugin_host"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+wasmtime.workspace = true
+wasmtime-wasi.workspace = true
+xm_plugin_api.workspace = true
+
+[lints]
+workspace = true

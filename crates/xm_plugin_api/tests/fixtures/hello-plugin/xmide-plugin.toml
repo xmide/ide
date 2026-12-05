@@ -8,6 +8,14 @@ entry = "hello_plugin.wasm"
 id = "say-hello"
 title = "Hello: Say Hello"
 
+[[contributes.commands]]
+id = "crash"
+title = "Hello: Crash (test)"
+
+[[contributes.commands]]
+id = "probe-sandbox"
+title = "Hello: Probe the Sandbox (test)"
+
 [[contributes.views]]
 id = "greeter"
 title = "Greeter"
