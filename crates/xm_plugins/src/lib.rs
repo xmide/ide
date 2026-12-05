@@ -205,6 +205,10 @@ impl Plugins {
                 self.problems.push(PluginProblem { folder, error });
             }
             PluginEvent::Ready => self.ready = true,
+            // What it contributed stays registered for now.
+            PluginEvent::Unloaded { plugin_id } => {
+                self.active.retain(|plugin| plugin.manifest.id != plugin_id);
+            }
             PluginEvent::Log {
                 plugin_id,
                 level,

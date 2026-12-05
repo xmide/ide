@@ -51,6 +51,9 @@ pub enum PluginEvent {
     Activated { manifest: Manifest, folder: PathBuf },
     /// The plugin in `folder` could not be loaded or activated, and is not running.
     Problem { folder: PathBuf, error: String },
+    /// The answer to [`PluginRuntime::unload`]: the plugin is gone, with the processes it
+    /// started. Nothing more is reported under its id unless it is loaded again.
+    Unloaded { plugin_id: String },
     /// Every plugin folder found at startup has been reported as activated or as a problem.
     Ready,
     /// A plugin wrote a line for the IDE's log.
@@ -105,6 +108,8 @@ type Emit = Arc<dyn Fn(PluginEvent) + Send + Sync>;
 struct Forward {
     emit: Emit,
     requests: mpsc::Sender<Request>,
+    /// Which loaded plugin this is: see [`Running::instance`].
+    instance: u64,
 }
 
 impl HostHandler for Forward {
@@ -134,10 +139,12 @@ impl HostHandler for Forward {
 
     fn sidecar_events(&mut self, plugin_id: &str) -> Box<dyn Fn(SidecarEvent) + Send + Sync> {
         let (requests, plugin_id) = (self.requests.clone(), plugin_id.to_owned());
+        let instance = self.instance;
         Box::new(move |event| {
             // Fails once the plugin thread has stopped: nobody is left to tell.
             let _ = requests.send(Request::Sidecar {
                 plugin_id: plugin_id.clone(),
+                instance,
                 event,
             });
         })
@@ -145,6 +152,12 @@ impl HostHandler for Forward {
 }
 
 enum Request {
+    Load {
+        folder: PathBuf,
+    },
+    Unload {
+        plugin_id: String,
+    },
     RunCommand {
         plugin_id: String,
         command_id: String,
@@ -162,6 +175,7 @@ enum Request {
     /// requests, so a plugin gets everything in the order it happened.
     Sidecar {
         plugin_id: String,
+        instance: u64,
         event: SidecarEvent,
     },
     /// The runtime was dropped.
@@ -200,17 +214,23 @@ impl PluginRuntime {
     ) -> io::Result<Self> {
         let (requests, incoming) = mpsc::channel();
         let emit: Emit = Arc::new(on_event);
-        let for_sidecars = requests.clone();
+        let mut plugins = Plugins {
+            host: PluginHost::new(),
+            running: HashMap::new(),
+            loaded: 0,
+            emit,
+            requests: requests.clone(),
+        };
         let thread = thread::Builder::new()
             .name("xm-plugins".into())
             .spawn(move || {
-                let mut plugins = activate_all(&plugins_dir, &emit, &for_sidecars);
-                emit(PluginEvent::Ready);
+                plugins.activate_all(&plugins_dir);
+                (plugins.emit)(PluginEvent::Ready);
                 for request in incoming {
                     if matches!(request, Request::Stop) {
                         break;
                     }
-                    serve(request, &mut plugins, &emit);
+                    plugins.serve(request);
                 }
                 // The plugins are dropped here, and their sidecars killed.
             })?;
@@ -218,6 +238,23 @@ impl PluginRuntime {
             requests,
             thread: Some(thread),
         })
+    }
+
+    /// Asks for the plugin in `folder` to be loaded and activated, next to those already
+    /// running. The answer arrives later as [`PluginEvent::Activated`], or as
+    /// [`PluginEvent::Problem`] if it cannot be loaded or its id is already running.
+    pub fn load(&self, folder: PathBuf) {
+        let _ = self.requests.send(Request::Load { folder });
+    }
+
+    /// Asks for a plugin to be stopped, with the processes it started; the others keep
+    /// running. The answer arrives later as [`PluginEvent::Unloaded`]; there is none if the
+    /// plugin is not running. Followed by [`Self::load`] of its folder, this runs the
+    /// component that is on disk now.
+    pub fn unload(&self, plugin_id: &str) {
+        let _ = self.requests.send(Request::Unload {
+            plugin_id: plugin_id.into(),
+        });
     }
 
     /// Asks the plugin to run one of its commands. The answer arrives later as
@@ -250,136 +287,203 @@ impl PluginRuntime {
     }
 }
 
-/// Loads every plugin of the folder, then activates those whose id is theirs alone.
-fn activate_all(
-    plugins_dir: &Path,
-    emit: &Emit,
-    requests: &mpsc::Sender<Request>,
-) -> HashMap<String, Plugin> {
-    let host = PluginHost::new();
-    let mut loaded: Vec<(PathBuf, Plugin)> = Vec::new();
-    for folder in discover(plugins_dir) {
+/// A plugin on the plugin thread.
+struct Running {
+    plugin: Plugin,
+    folder: PathBuf,
+    /// Different for every plugin loaded, also for the same folder loaded again: what the
+    /// processes of an unloaded plugin still report must not reach the one that replaced it.
+    instance: u64,
+}
+
+/// The state of the plugin thread.
+struct Plugins {
+    host: PluginHost,
+    /// By plugin id. A plugin that failed stays here, refusing calls, until it is unloaded.
+    running: HashMap<String, Running>,
+    /// How many plugins have been loaded so far.
+    loaded: u64,
+    emit: Emit,
+    requests: mpsc::Sender<Request>,
+}
+
+impl Plugins {
+    /// Reads the plugin of a folder and compiles it, without running it.
+    fn load(&mut self, folder: &Path) -> Result<(Plugin, u64), PluginError> {
+        self.loaded += 1;
         let forward = Forward {
-            emit: emit.clone(),
-            requests: requests.clone(),
+            emit: self.emit.clone(),
+            requests: self.requests.clone(),
+            instance: self.loaded,
         };
-        match host.load(&folder, Box::new(forward)) {
-            Ok(plugin) => loaded.push((folder, plugin)),
-            Err(error) => emit(PluginEvent::Problem {
+        let plugin = self.host.load(folder, Box::new(forward))?;
+        Ok((plugin, self.loaded))
+    }
+
+    /// Activates a loaded plugin unless `refusal` says why not, and reports how it went.
+    fn activate(&mut self, folder: PathBuf, loaded: (Plugin, u64), refusal: Option<String>) {
+        let (mut plugin, instance) = loaded;
+        let result = match refusal {
+            None => plugin.activate().map_err(|error| error.to_string()),
+            Some(refusal) => Err(refusal),
+        };
+        match result {
+            Ok(()) => {
+                let manifest = plugin.manifest().clone();
+                let running = Running {
+                    plugin,
+                    folder: folder.clone(),
+                    instance,
+                };
+                self.running.insert(manifest.id.clone(), running);
+                (self.emit)(PluginEvent::Activated { manifest, folder });
+            }
+            Err(error) => (self.emit)(PluginEvent::Problem { folder, error }),
+        }
+    }
+
+    /// Loads every plugin of the folder, then activates those whose id is theirs alone.
+    fn activate_all(&mut self, plugins_dir: &Path) {
+        let mut loaded = Vec::new();
+        for folder in discover(plugins_dir) {
+            match self.load(&folder) {
+                Ok(plugin) => loaded.push((folder, plugin)),
+                Err(error) => (self.emit)(PluginEvent::Problem {
+                    folder,
+                    error: error.to_string(),
+                }),
+            }
+        }
+
+        let mut folders_by_id: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for (folder, (plugin, _)) in &loaded {
+            let folders = folders_by_id.entry(plugin.manifest().id.clone());
+            folders.or_default().push(folder.clone());
+        }
+
+        for (folder, plugin) in loaded {
+            let id = &plugin.0.manifest().id;
+            let others: Vec<String> = folders_by_id[id]
+                .iter()
+                .filter(|other| **other != folder)
+                .map(|other| other.display().to_string())
+                .collect();
+            // Neither is run: which one the user meant cannot be known.
+            let refusal = (!others.is_empty()).then(|| {
+                format!(
+                    "the plugin id {id} is used by more than one installed plugin: {} and {}",
+                    folder.display(),
+                    others.join(", ")
+                )
+            });
+            self.activate(folder, plugin, refusal);
+        }
+    }
+
+    /// Loads and activates one more plugin, unless its id is already running.
+    fn load_one(&mut self, folder: PathBuf) {
+        match self.load(&folder) {
+            Ok(plugin) => {
+                let id = &plugin.0.manifest().id;
+                let refusal = self.running.get(id).map(|running| {
+                    format!(
+                        "the plugin id {id} is already used by the plugin running from {}",
+                        running.folder.display()
+                    )
+                });
+                self.activate(folder, plugin, refusal);
+            }
+            Err(error) => (self.emit)(PluginEvent::Problem {
                 folder,
                 error: error.to_string(),
             }),
         }
     }
 
-    let mut folders_by_id: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    for (folder, plugin) in &loaded {
-        let folders = folders_by_id.entry(plugin.manifest().id.clone());
-        folders.or_default().push(folder.clone());
+    /// Calls the plugin `plugin_id`, or says it is not running. Errors become messages.
+    fn call<T>(
+        &mut self,
+        plugin_id: &str,
+        call: impl FnOnce(&mut Plugin) -> Result<T, PluginError>,
+    ) -> Result<T, String> {
+        match self.running.get_mut(plugin_id) {
+            Some(running) => call(&mut running.plugin).map_err(|error| error.to_string()),
+            None => Err(format!("the plugin {plugin_id} is not running")),
+        }
     }
 
-    let mut plugins = HashMap::new();
-    for (folder, mut plugin) in loaded {
-        let id = plugin.manifest().id.clone();
-        let others: Vec<String> = folders_by_id[&id]
-            .iter()
-            .filter(|other| **other != folder)
-            .map(|other| other.display().to_string())
-            .collect();
-        let result = if others.is_empty() {
-            plugin.activate().map_err(|error| error.to_string())
-        } else {
-            // Neither is run: which one the user meant cannot be known.
-            Err(format!(
-                "the plugin id {id} is used by more than one installed plugin: {} and {}",
-                folder.display(),
-                others.join(", ")
-            ))
-        };
-        match result {
-            Ok(()) => {
-                let manifest = plugin.manifest().clone();
-                emit(PluginEvent::Activated { manifest, folder });
-                plugins.insert(id, plugin);
+    fn serve(&mut self, request: Request) {
+        match request {
+            Request::Load { folder } => self.load_one(folder),
+            Request::Unload { plugin_id } => {
+                // Dropping the plugin kills its processes.
+                if self.running.remove(&plugin_id).is_some() {
+                    (self.emit)(PluginEvent::Unloaded { plugin_id });
+                }
             }
-            Err(error) => emit(PluginEvent::Problem { folder, error }),
-        }
-    }
-    plugins
-}
-
-/// Calls the plugin `plugin_id`, or says it is not running. Errors become messages.
-fn call_plugin<T>(
-    plugins: &mut HashMap<String, Plugin>,
-    plugin_id: &str,
-    call: impl FnOnce(&mut Plugin) -> Result<T, PluginError>,
-) -> Result<T, String> {
-    match plugins.get_mut(plugin_id) {
-        Some(plugin) => call(plugin).map_err(|error| error.to_string()),
-        None => Err(format!("the plugin {plugin_id} is not running")),
-    }
-}
-
-fn serve(request: Request, plugins: &mut HashMap<String, Plugin>, emit: &Emit) {
-    match request {
-        Request::RenderView { plugin_id, view_id } => {
-            let result = call_plugin(plugins, &plugin_id, |plugin| plugin.render_view(&view_id));
-            emit(PluginEvent::ViewRendered {
-                plugin_id,
-                view_id,
-                result,
-            });
-        }
-        Request::SendEvent {
-            plugin_id,
-            view_id,
-            event,
-        } => {
-            let result = call_plugin(plugins, &plugin_id, |plugin| {
-                plugin.handle_event(&view_id, &event)
-            });
-            if let Err(error) = result {
-                emit(PluginEvent::ViewEventFailed {
+            Request::RenderView { plugin_id, view_id } => {
+                let result = self.call(&plugin_id, |plugin| plugin.render_view(&view_id));
+                (self.emit)(PluginEvent::ViewRendered {
                     plugin_id,
                     view_id,
-                    error,
+                    result,
                 });
             }
-        }
-        Request::Sidecar { plugin_id, event } => {
-            // A plugin that failed has had its sidecars killed; what they still report is
-            // of no use to it.
-            let Some(plugin) = plugins
-                .get_mut(&plugin_id)
-                .filter(|plugin| !plugin.is_failed())
-            else {
-                return;
-            };
-            let delivered = match event {
-                SidecarEvent::Output { id, stream, bytes } => {
-                    plugin.process_output(id, stream, &bytes)
+            Request::SendEvent {
+                plugin_id,
+                view_id,
+                event,
+            } => {
+                let result = self.call(&plugin_id, |plugin| plugin.handle_event(&view_id, &event));
+                if let Err(error) = result {
+                    (self.emit)(PluginEvent::ViewEventFailed {
+                        plugin_id,
+                        view_id,
+                        error,
+                    });
                 }
-                SidecarEvent::Exited { id, code } => plugin.process_exited(id, code),
-            };
-            if let Err(error) = delivered {
-                let error = error.to_string();
-                emit(PluginEvent::ProcessEventFailed { plugin_id, error });
             }
-        }
-        // Taken by the thread's loop.
-        Request::Stop => {}
-        Request::RunCommand {
-            plugin_id,
-            command_id,
-        } => {
-            let result = call_plugin(plugins, &plugin_id, |plugin| {
-                plugin.run_command(&command_id)
-            });
-            emit(PluginEvent::CommandFinished {
+            Request::Sidecar {
+                plugin_id,
+                instance,
+                event,
+            } => {
+                // A plugin that failed has had its sidecars killed; what they still report is
+                // of no use to it. Nor is what the sidecars of an unloaded plugin report to
+                // the one loaded in its place.
+                let Some(plugin) = self
+                    .running
+                    .get_mut(&plugin_id)
+                    .filter(|running| running.instance == instance)
+                    .map(|running| &mut running.plugin)
+                    .filter(|plugin| !plugin.is_failed())
+                else {
+                    return;
+                };
+                let delivered = match event {
+                    SidecarEvent::Output { id, stream, bytes } => {
+                        plugin.process_output(id, stream, &bytes)
+                    }
+                    SidecarEvent::Exited { id, code } => plugin.process_exited(id, code),
+                };
+                if let Err(error) = delivered {
+                    let error = error.to_string();
+                    (self.emit)(PluginEvent::ProcessEventFailed { plugin_id, error });
+                }
+            }
+            // Taken by the thread's loop.
+            Request::Stop => {}
+            Request::RunCommand {
                 plugin_id,
                 command_id,
-                result,
-            });
+            } => {
+                let result = self.call(&plugin_id, |plugin| plugin.run_command(&command_id));
+                (self.emit)(PluginEvent::CommandFinished {
+                    plugin_id,
+                    command_id,
+                    result,
+                });
+            }
         }
     }
 }

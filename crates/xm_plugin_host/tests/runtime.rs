@@ -272,3 +272,135 @@ fn sidecar_output_reaches_the_plugin_and_sidecars_stop_with_their_plugin() {
     drop(runtime);
     wait_until_gone(&pid);
 }
+
+/// Runs `say-hello` in `plugin_id` and returns how it ended, with the messages plugins showed
+/// until then.
+#[cfg(unix)]
+fn say_hello(
+    runtime: &PluginRuntime,
+    events: &mpsc::Receiver<(PluginEvent, String)>,
+    plugin_id: &str,
+) -> (Result<(), String>, Vec<String>) {
+    runtime.run_command(plugin_id, "say-hello");
+    let mut messages = Vec::new();
+    loop {
+        match next(events) {
+            PluginEvent::Message { message, .. } => messages.push(message),
+            PluginEvent::CommandFinished {
+                command_id, result, ..
+            } if command_id == "say-hello" => return (result, messages),
+            PluginEvent::ProcessEventFailed { error, .. } => panic!("{error}"),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plugin_is_loaded_unloaded_and_loaded_again_while_the_others_run() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-reload");
+    let _ = fs::remove_dir_all(&root);
+    let plugins_dir = root.join("plugins");
+    let hello = install(&plugins_dir, "hello", None, true);
+    let manifest = fs::read_to_string(hello.join(MANIFEST_FILE)).unwrap();
+    let manifest = manifest.replacen("entry =", "capabilities = [\"process\"]\nentry =", 1);
+    fs::write(hello.join(MANIFEST_FILE), &manifest).unwrap();
+    // Not in the plugins folder: only loaded when asked.
+    let other = install(&root.join("elsewhere"), "other", Some("xmide.other"), true);
+    let twin = install(&root.join("elsewhere"), "twin", None, true);
+
+    let (runtime, events, pid) = start_with_a_sleep(&plugins_dir);
+    let typed = view::Event::InputChanged(view::InputChange {
+        node: 2,
+        value: "Ada".into(),
+    });
+    runtime.send_event("xmide.hello", "greeter", typed);
+
+    // One more plugin is started; a folder whose id is running is refused.
+    runtime.load(other.clone());
+    runtime.load(twin.clone());
+    runtime.load(root.join("missing"));
+    let mut problems = Vec::new();
+    while problems.len() < 2 {
+        match next(&events) {
+            PluginEvent::Activated { manifest, folder } => {
+                assert_eq!((manifest.id.as_str(), &folder), ("xmide.other", &other));
+            }
+            PluginEvent::Problem { folder, error } => problems.push((folder, error)),
+            _ => {}
+        }
+    }
+    assert_eq!(problems[0].0, twin);
+    let running_from = format!(
+        "already used by the plugin running from {}",
+        hello.display()
+    );
+    assert!(problems[0].1.contains(&running_from), "{}", problems[0].1);
+    assert_eq!(problems[1].0, root.join("missing"));
+    assert_eq!(say_hello(&runtime, &events, "xmide.other").0, Ok(()));
+
+    // Reloaded, as after a rebuild: the folder is read anew and the plugin starts from
+    // nothing. The old one's process is killed, and its end, reported while the new one is
+    // being loaded, does not reach the new one (whose first process would also be number 1).
+    fs::write(
+        hello.join(MANIFEST_FILE),
+        manifest.replacen("name = \"", "name = \"New ", 1),
+    )
+    .unwrap();
+    runtime.unload("xmide.nobody");
+    runtime.unload("xmide.hello");
+    runtime.load(hello.clone());
+    let mut unloaded = Vec::new();
+    loop {
+        match next(&events) {
+            PluginEvent::Unloaded { plugin_id } => unloaded.push(plugin_id),
+            PluginEvent::Activated { manifest, .. } => {
+                assert!(manifest.name.starts_with("New "), "{}", manifest.name);
+                break;
+            }
+            PluginEvent::Problem { error, .. } => panic!("{error}"),
+            _ => {}
+        }
+    }
+    assert_eq!(unloaded, ["xmide.hello"]);
+    wait_until_gone(&pid);
+    // Long enough for the old process's exit to have been queued.
+    thread::sleep(Duration::from_millis(300));
+    runtime.render_view("xmide.hello", "greeter");
+    loop {
+        match next(&events) {
+            PluginEvent::ViewRendered { result, .. } => {
+                let tree = result.unwrap();
+                assert!(matches!(
+                    &tree.nodes[1].kind,
+                    view::NodeKind::TextInput(input) if input.value.is_empty()
+                ));
+                break;
+            }
+            PluginEvent::Message { message, .. } => panic!("unexpected message: {message}"),
+            _ => {}
+        }
+    }
+    let (result, messages) = say_hello(&runtime, &events, "xmide.hello");
+    assert_eq!(result, Ok(()));
+    assert_eq!(messages, ["Hello from a plugin"]);
+
+    // Unloaded: it no longer answers, the other one does, and a component that no longer
+    // loads is a problem.
+    runtime.unload("xmide.hello");
+    let (result, _) = say_hello(&runtime, &events, "xmide.hello");
+    assert!(result.unwrap_err().contains("not running"));
+    assert_eq!(say_hello(&runtime, &events, "xmide.other").0, Ok(()));
+    fs::write(hello.join(WASM), "not a component").unwrap();
+    runtime.load(hello.clone());
+    loop {
+        match next(&events) {
+            PluginEvent::Problem { folder, .. } => {
+                assert_eq!(folder, hello);
+                break;
+            }
+            PluginEvent::Activated { .. } => panic!("a broken component was activated"),
+            _ => {}
+        }
+    }
+}
