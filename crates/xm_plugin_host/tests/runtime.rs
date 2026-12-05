@@ -1,0 +1,114 @@
+//! Starts the plugin runtime on a folder of plugins and follows its events.
+
+mod common;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
+
+use common::{WASM, fixture_folder};
+use xm_plugin_api::MANIFEST_FILE;
+use xm_plugin_host::{PluginEvent, PluginRuntime, discover};
+
+/// Installs the fixture plugin as `name`, with its id replaced when `id` is given and without
+/// its component when `with_component` is false.
+fn install(plugins_dir: &Path, name: &str, id: Option<&str>, with_component: bool) -> PathBuf {
+    let folder = plugins_dir.join(name);
+    fs::create_dir_all(&folder).unwrap();
+    let manifest = fs::read_to_string(fixture_folder().join(MANIFEST_FILE)).unwrap();
+    let manifest = manifest.replacen("xmide.hello", id.unwrap_or("xmide.hello"), 1);
+    fs::write(folder.join(MANIFEST_FILE), manifest).unwrap();
+    if with_component {
+        fs::copy(fixture_folder().join(WASM), folder.join(WASM)).unwrap();
+    }
+    folder
+}
+
+/// The next event, with the name of the thread that reported it.
+fn next(events: &mpsc::Receiver<(PluginEvent, String)>) -> PluginEvent {
+    let (event, thread) = events
+        .recv_timeout(Duration::from_secs(120))
+        .expect("the plugin thread reports an event");
+    assert_eq!(thread, "xm-plugins", "{event:?}");
+    event
+}
+
+#[test]
+fn plugins_are_activated_and_called_on_their_own_thread() {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-plugins");
+    let _ = fs::remove_dir_all(&plugins_dir);
+    let hello = install(&plugins_dir, "a-hello", None, true);
+    let broken = install(&plugins_dir, "b-broken", Some("xmide.broken"), false);
+    let twin_1 = install(&plugins_dir, "c-twin", Some("xmide.twin"), true);
+    let twin_2 = install(&plugins_dir, "d-twin", Some("xmide.twin"), true);
+    fs::create_dir_all(plugins_dir.join("not-a-plugin")).unwrap();
+    let installed = [&hello, &broken, &twin_1, &twin_2].map(|folder| folder.as_path());
+    assert_eq!(discover(&plugins_dir), installed);
+    assert!(discover(&plugins_dir.join("missing")).is_empty());
+
+    let (sender, events) = mpsc::channel();
+    let runtime = PluginRuntime::start(plugins_dir, move |event| {
+        let thread = thread::current().name().unwrap_or_default().to_owned();
+        sender.send((event, thread)).unwrap();
+    })
+    .unwrap();
+
+    // Startup: every folder ends as activated or as a problem, and the others still load.
+    let mut activated = Vec::new();
+    let mut problems = Vec::new();
+    let mut logs = Vec::new();
+    loop {
+        match next(&events) {
+            PluginEvent::Activated { manifest, folder } => activated.push((manifest.id, folder)),
+            PluginEvent::Problem { folder, error } => problems.push((folder, error)),
+            PluginEvent::Log { message, .. } => logs.push(message),
+            PluginEvent::Ready => break,
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    assert_eq!(activated, [("xmide.hello".to_owned(), hello)]);
+    assert_eq!(logs, ["hello plugin activated"]);
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert_eq!(problems[0].0, broken);
+    assert!(problems[0].1.contains(WASM), "{}", problems[0].1);
+    for (problem, twin) in problems[1..].iter().zip([&twin_1, &twin_2]) {
+        assert_eq!(&problem.0, twin);
+        for named in [&twin_1, &twin_2] {
+            assert!(
+                problem.1.contains(&named.display().to_string()),
+                "{}",
+                problem.1
+            );
+        }
+    }
+
+    // A command: what the plugin asks of the host and the result both come back as events.
+    runtime.run_command("xmide.hello", "say-hello");
+    assert!(matches!(
+        next(&events),
+        PluginEvent::Message { plugin_id, message, .. }
+            if plugin_id == "xmide.hello" && message == "Hello from a plugin"
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::CommandFinished { command_id, result: Ok(()), .. } if command_id == "say-hello"
+    ));
+
+    runtime.run_command("xmide.hello", "no-such-command");
+    assert!(matches!(
+        next(&events),
+        PluginEvent::CommandFinished { result: Err(message), .. }
+            if message.contains("unknown command")
+    ));
+
+    runtime.run_command("xmide.twin", "say-hello");
+    assert!(matches!(
+        next(&events),
+        PluginEvent::CommandFinished { result: Err(message), .. }
+            if message.contains("not running")
+    ));
+}

@@ -1,0 +1,14 @@
+[package]
+name = "xm_plugins"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+async-channel.workspace = true
+gpui.workspace = true
+xm_plugin_api.workspace = true
+xm_plugin_host.workspace = true
+
+[lints]
+workspace = true

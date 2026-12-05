@@ -11,7 +11,9 @@
 //! instance a memory cap ([`Limits`]); a plugin that crashes or overruns is marked failed and
 //! not run again.
 //!
-//! No GPUI here: calls are synchronous and the embedder chooses the thread.
+//! No GPUI here. [`Plugin`] calls are synchronous; the IDE does not make them itself but starts
+//! a [`PluginRuntime`], which owns every plugin on one background thread and reports what
+//! happens there as [`PluginEvent`]s.
 
 use std::{
     fmt, fs,
@@ -26,6 +28,11 @@ use wasmtime::{
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use xm_plugin_api::{MANIFEST_FILE, Manifest, ManifestError};
+
+mod platform;
+mod runtime;
+
+pub use runtime::{PLUGINS_DIR_VARIABLE, PluginEvent, PluginRuntime, discover, plugins_dir};
 
 // Generated code: not ours to lint.
 #[allow(clippy::all)]

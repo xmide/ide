@@ -163,6 +163,8 @@ fn main() {
                 })
                 .expect("the main window was just opened");
         }
+        // After the window: plugins load in the background and must not delay it.
+        xm_plugins::init(cx);
         cx.activate(true);
     });
 }

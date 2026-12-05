@@ -1,62 +1,20 @@
-//! Loads and calls the fixture plugin of `xm_plugin_api`, built for `wasm32-wasip2`
-//! (`rustup target add wasm32-wasip2`).
+//! Loads and calls the fixture plugin (see `common`).
+
+mod common;
 
 use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{Arc, Mutex, OnceLock},
+    fs,
+    path::Path,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+use common::{WASM, fixture_folder, folder_with_manifest};
 
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::{
     HostHandler, Limits, LogLevel, MessageLevel, Plugin, PluginError, PluginHost, view,
 };
-
-const TARGET: &str = "wasm32-wasip2";
-
-/// A plugin folder holding the fixture's manifest and its component, built once per test run.
-fn fixture_folder() -> &'static Path {
-    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
-    FOLDER.get_or_init(|| {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../xm_plugin_api/tests/fixtures/hello-plugin");
-        let target_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hello-plugin-build");
-        let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let output = Command::new(cargo)
-            .args(["build", "--locked", "--target", TARGET, "--target-dir"])
-            .arg(&target_dir)
-            .current_dir(&source)
-            .output()
-            .expect("cargo runs");
-        assert!(
-            output.status.success(),
-            "building the fixture plugin for {TARGET} failed (is the target installed? \
-             `rustup target add {TARGET}`):\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-
-        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hello-plugin");
-        fs::create_dir_all(&folder).unwrap();
-        fs::copy(source.join(MANIFEST_FILE), folder.join(MANIFEST_FILE)).unwrap();
-        let wasm = "hello_plugin.wasm";
-        fs::copy(
-            target_dir.join(TARGET).join("debug").join(wasm),
-            folder.join(wasm),
-        )
-        .unwrap();
-        folder
-    })
-}
-
-/// A plugin folder with only the given manifest in it.
-fn folder_with_manifest(name: &str, manifest: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join(MANIFEST_FILE), manifest).unwrap();
-    folder
-}
 
 /// Records what the plugin asked of the host, one line per call.
 #[derive(Clone, Default)]
@@ -211,8 +169,7 @@ fn declaring_capabilities_does_not_open_the_sandbox() {
         1,
     );
     let folder = folder_with_manifest("all-capabilities", &manifest);
-    let wasm = "hello_plugin.wasm";
-    fs::copy(fixture_folder().join(wasm), folder.join(wasm)).unwrap();
+    fs::copy(fixture_folder().join(WASM), folder.join(WASM)).unwrap();
 
     let mut plugin = PluginHost::new()
         .load(&folder, Box::new(Recorder::default()))

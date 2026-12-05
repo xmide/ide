@@ -1,0 +1,231 @@
+//! Runs every installed plugin on one background thread, so no plugin call is ever made on
+//! the thread that draws the IDE.
+
+use std::{
+    collections::HashMap,
+    env, fs, io,
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+    thread,
+};
+
+use xm_plugin_api::{MANIFEST_FILE, Manifest};
+
+use crate::{HostHandler, LogLevel, MessageLevel, Plugin, PluginHost, platform, view};
+
+/// Overrides [`plugins_dir`]: for development and tests.
+pub const PLUGINS_DIR_VARIABLE: &str = "XMIDE_PLUGINS_DIR";
+
+/// Where the user's plugins are installed, one folder per plugin: `xmide/plugins` in the
+/// system's folder for application data, or the folder named by [`PLUGINS_DIR_VARIABLE`].
+#[must_use]
+pub fn plugins_dir() -> Option<PathBuf> {
+    match env::var_os(PLUGINS_DIR_VARIABLE) {
+        Some(folder) if !folder.is_empty() => Some(PathBuf::from(folder)),
+        _ => Some(platform::user_data_dir()?.join("xmide").join("plugins")),
+    }
+}
+
+/// The plugin folders inside `plugins_dir`: its direct subfolders that hold a manifest, in
+/// name order. A folder that does not exist has no plugins.
+#[must_use]
+pub fn discover(plugins_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(plugins_dir) else {
+        return Vec::new();
+    };
+    let mut folders: Vec<PathBuf> = entries
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.join(MANIFEST_FILE).is_file())
+        .collect();
+    folders.sort();
+    folders
+}
+
+/// What the plugin thread tells the IDE.
+#[derive(Debug)]
+pub enum PluginEvent {
+    /// A plugin was loaded and its `activate` returned.
+    Activated { manifest: Manifest, folder: PathBuf },
+    /// The plugin in `folder` could not be loaded or activated, and is not running.
+    Problem { folder: PathBuf, error: String },
+    /// Every plugin folder found at startup has been reported as activated or as a problem.
+    Ready,
+    /// A plugin wrote a line for the IDE's log.
+    Log {
+        plugin_id: String,
+        level: LogLevel,
+        message: String,
+    },
+    /// A plugin has a short message for the user.
+    Message {
+        plugin_id: String,
+        level: MessageLevel,
+        message: String,
+    },
+    /// A plugin changed the tree of one of its views.
+    ViewUpdate {
+        plugin_id: String,
+        view_id: String,
+        patches: Vec<view::Patch>,
+    },
+    /// A command asked for with [`PluginRuntime::run_command`] ended; an error is a message
+    /// for the user.
+    CommandFinished {
+        plugin_id: String,
+        command_id: String,
+        result: Result<(), String>,
+    },
+}
+
+type Emit = Arc<dyn Fn(PluginEvent) + Send + Sync>;
+
+/// Turns what a plugin asks of the host into events.
+struct Forward(Emit);
+
+impl HostHandler for Forward {
+    fn log(&mut self, plugin_id: &str, level: LogLevel, message: &str) {
+        (self.0)(PluginEvent::Log {
+            plugin_id: plugin_id.into(),
+            level,
+            message: message.into(),
+        });
+    }
+
+    fn show_message(&mut self, plugin_id: &str, level: MessageLevel, message: &str) {
+        (self.0)(PluginEvent::Message {
+            plugin_id: plugin_id.into(),
+            level,
+            message: message.into(),
+        });
+    }
+
+    fn update_view(&mut self, plugin_id: &str, view_id: &str, patches: Vec<view::Patch>) {
+        (self.0)(PluginEvent::ViewUpdate {
+            plugin_id: plugin_id.into(),
+            view_id: view_id.into(),
+            patches,
+        });
+    }
+}
+
+enum Request {
+    RunCommand {
+        plugin_id: String,
+        command_id: String,
+    },
+}
+
+/// The running plugins. They live on their own thread; this is the handle to ask things of
+/// them. Dropping it stops the thread once the call in progress, if any, ends.
+pub struct PluginRuntime {
+    requests: mpsc::Sender<Request>,
+}
+
+impl PluginRuntime {
+    /// Starts the plugin thread, which loads and activates every plugin of `plugins_dir` and
+    /// then waits for requests. Returns at once.
+    ///
+    /// `on_event` is called on the plugin thread for everything that happens there; it should
+    /// only hand the event over to the thread that wants it.
+    ///
+    /// # Errors
+    /// If the thread cannot be started.
+    pub fn start(
+        plugins_dir: PathBuf,
+        on_event: impl Fn(PluginEvent) + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let (requests, incoming) = mpsc::channel();
+        let emit: Emit = Arc::new(on_event);
+        thread::Builder::new()
+            .name("xm-plugins".into())
+            .spawn(move || {
+                let mut plugins = activate_all(&plugins_dir, &emit);
+                emit(PluginEvent::Ready);
+                for request in incoming {
+                    serve(request, &mut plugins, &emit);
+                }
+            })?;
+        Ok(Self { requests })
+    }
+
+    /// Asks the plugin to run one of its commands. The answer arrives later as
+    /// [`PluginEvent::CommandFinished`].
+    pub fn run_command(&self, plugin_id: &str, command_id: &str) {
+        // The thread only ends when this handle is dropped, so the request is always taken.
+        let _ = self.requests.send(Request::RunCommand {
+            plugin_id: plugin_id.into(),
+            command_id: command_id.into(),
+        });
+    }
+}
+
+/// Loads every plugin of the folder, then activates those whose id is theirs alone.
+fn activate_all(plugins_dir: &Path, emit: &Emit) -> HashMap<String, Plugin> {
+    let host = PluginHost::new();
+    let mut loaded: Vec<(PathBuf, Plugin)> = Vec::new();
+    for folder in discover(plugins_dir) {
+        match host.load(&folder, Box::new(Forward(emit.clone()))) {
+            Ok(plugin) => loaded.push((folder, plugin)),
+            Err(error) => emit(PluginEvent::Problem {
+                folder,
+                error: error.to_string(),
+            }),
+        }
+    }
+
+    let mut folders_by_id: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for (folder, plugin) in &loaded {
+        let folders = folders_by_id.entry(plugin.manifest().id.clone());
+        folders.or_default().push(folder.clone());
+    }
+
+    let mut plugins = HashMap::new();
+    for (folder, mut plugin) in loaded {
+        let id = plugin.manifest().id.clone();
+        let others: Vec<String> = folders_by_id[&id]
+            .iter()
+            .filter(|other| **other != folder)
+            .map(|other| other.display().to_string())
+            .collect();
+        let result = if others.is_empty() {
+            plugin.activate().map_err(|error| error.to_string())
+        } else {
+            // Neither is run: which one the user meant cannot be known.
+            Err(format!(
+                "the plugin id {id} is used by more than one installed plugin: {} and {}",
+                folder.display(),
+                others.join(", ")
+            ))
+        };
+        match result {
+            Ok(()) => {
+                let manifest = plugin.manifest().clone();
+                emit(PluginEvent::Activated { manifest, folder });
+                plugins.insert(id, plugin);
+            }
+            Err(error) => emit(PluginEvent::Problem { folder, error }),
+        }
+    }
+    plugins
+}
+
+fn serve(request: Request, plugins: &mut HashMap<String, Plugin>, emit: &Emit) {
+    match request {
+        Request::RunCommand {
+            plugin_id,
+            command_id,
+        } => {
+            let result = match plugins.get_mut(&plugin_id) {
+                Some(plugin) => plugin
+                    .run_command(&command_id)
+                    .map_err(|error| error.to_string()),
+                None => Err(format!("the plugin {plugin_id} is not running")),
+            };
+            emit(PluginEvent::CommandFinished {
+                plugin_id,
+                command_id,
+                result,
+            });
+        }
+    }
+}

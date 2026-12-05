@@ -7839,6 +7839,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_plugins"
+version = "0.1.0"
+dependencies = [
+ "async-channel 2.5.0",
+ "gpui",
+ "xm_plugin_api",
+ "xm_plugin_host",
+]
+
+[[package]]
 name = "xm_project"
 version = "0.1.0"
 dependencies = [
@@ -7894,6 +7904,7 @@ dependencies = [
  "gpui",
  "xm_actions",
  "xm_editor",
+ "xm_plugins",
  "xm_syntax",
  "xm_theme",
  "xm_workspace",
