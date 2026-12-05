@@ -144,8 +144,18 @@ impl Plugins {
                     xm_workspace::notify(notification, cx);
                 }
             }
-            // Nothing renders plugin views yet (TASK-17).
-            PluginEvent::ViewUpdate { .. } => {}
+            PluginEvent::ViewEventFailed {
+                plugin_id,
+                view_id,
+                error,
+            } => {
+                eprintln!("xmide: [{plugin_id}] view {view_id} failed: {error}");
+                let source = self.display_name(&plugin_id);
+                let notification = Notification::new(NotificationLevel::Error, source, error);
+                xm_workspace::notify(notification, cx);
+            }
+            // Nothing shows plugin views yet (TASK-17.4).
+            PluginEvent::ViewUpdate { .. } | PluginEvent::ViewRendered { .. } => {}
         }
     }
 }

@@ -12,7 +12,7 @@ use std::{
 
 use common::{WASM, fixture_folder};
 use xm_plugin_api::MANIFEST_FILE;
-use xm_plugin_host::{PluginEvent, PluginRuntime, discover};
+use xm_plugin_host::{PluginEvent, PluginRuntime, discover, view};
 
 /// Installs the fixture plugin as `name`, with its id replaced when `id` is given and without
 /// its component when `with_component` is false.
@@ -103,6 +103,58 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         next(&events),
         PluginEvent::CommandFinished { result: Err(message), .. }
             if message.contains("unknown command")
+    ));
+
+    // A view: the tree comes back as an event, and so do the patches an event causes.
+    runtime.render_view("xmide.hello", "greeter");
+    match next(&events) {
+        PluginEvent::ViewRendered {
+            plugin_id,
+            view_id,
+            result: Ok(tree),
+        } => {
+            assert_eq!(
+                (plugin_id.as_str(), view_id.as_str()),
+                ("xmide.hello", "greeter")
+            );
+            assert_eq!(tree.nodes.len(), 4);
+        }
+        other => panic!("expected the rendered view, got {other:?}"),
+    }
+    let typed = view::Event::InputChanged(view::InputChange {
+        node: 2,
+        value: "Ada".into(),
+    });
+    runtime.send_event("xmide.hello", "greeter", typed);
+    runtime.send_event("xmide.hello", "greeter", view::Event::Click(3));
+    match next(&events) {
+        PluginEvent::ViewUpdate {
+            plugin_id,
+            view_id,
+            patches,
+        } => {
+            assert_eq!(
+                (plugin_id.as_str(), view_id.as_str()),
+                ("xmide.hello", "greeter")
+            );
+            assert!(matches!(
+                &patches[..],
+                [view::Patch::SetNode(view::Node { id: 4, kind: view::NodeKind::Text(text), .. })]
+                    if text == "Hello, Ada"
+            ));
+        }
+        other => panic!("expected a view update, got {other:?}"),
+    }
+    runtime.send_event("xmide.hello", "nope", view::Event::Click(3));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::ViewEventFailed { view_id, error, .. }
+            if view_id == "nope" && error.contains("declares no view nope")
+    ));
+    runtime.render_view("xmide.twin", "greeter");
+    assert!(matches!(
+        next(&events),
+        PluginEvent::ViewRendered { result: Err(message), .. } if message.contains("not running")
     ));
 
     runtime.run_command("xmide.twin", "say-hello");

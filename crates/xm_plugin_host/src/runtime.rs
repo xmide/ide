@@ -11,7 +11,7 @@ use std::{
 
 use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
-use crate::{HostHandler, LogLevel, MessageLevel, Plugin, PluginHost, platform, view};
+use crate::{HostHandler, LogLevel, MessageLevel, Plugin, PluginError, PluginHost, platform, view};
 
 /// Overrides [`plugins_dir`]: for development and tests.
 pub const PLUGINS_DIR_VARIABLE: &str = "XMIDE_PLUGINS_DIR";
@@ -68,6 +68,21 @@ pub enum PluginEvent {
         view_id: String,
         patches: Vec<view::Patch>,
     },
+    /// The answer to [`PluginRuntime::render_view`]: the view's whole tree, or why the plugin
+    /// could not give it.
+    ViewRendered {
+        plugin_id: String,
+        view_id: String,
+        result: Result<view::Tree, String>,
+    },
+    /// An event sent with [`PluginRuntime::send_event`] could not be delivered: the plugin
+    /// crashed on it, overran, is stopped or has no such view. Nothing is reported when it
+    /// was taken; what it changes arrives as [`PluginEvent::ViewUpdate`].
+    ViewEventFailed {
+        plugin_id: String,
+        view_id: String,
+        error: String,
+    },
     /// A command asked for with [`PluginRuntime::run_command`] ended; an error is a message
     /// for the user.
     CommandFinished {
@@ -113,6 +128,15 @@ enum Request {
         plugin_id: String,
         command_id: String,
     },
+    RenderView {
+        plugin_id: String,
+        view_id: String,
+    },
+    SendEvent {
+        plugin_id: String,
+        view_id: String,
+        event: view::Event,
+    },
 }
 
 /// The running plugins. They live on their own thread; this is the handle to ask things of
@@ -155,6 +179,25 @@ impl PluginRuntime {
         let _ = self.requests.send(Request::RunCommand {
             plugin_id: plugin_id.into(),
             command_id: command_id.into(),
+        });
+    }
+
+    /// Asks the plugin for the tree of one of its views. The answer arrives later as
+    /// [`PluginEvent::ViewRendered`].
+    pub fn render_view(&self, plugin_id: &str, view_id: &str) {
+        let _ = self.requests.send(Request::RenderView {
+            plugin_id: plugin_id.into(),
+            view_id: view_id.into(),
+        });
+    }
+
+    /// Tells the plugin what the user did in one of its views. Its changes to the view arrive
+    /// as [`PluginEvent::ViewUpdate`]; a failure as [`PluginEvent::ViewEventFailed`].
+    pub fn send_event(&self, plugin_id: &str, view_id: &str, event: view::Event) {
+        let _ = self.requests.send(Request::SendEvent {
+            plugin_id: plugin_id.into(),
+            view_id: view_id.into(),
+            event,
         });
     }
 }
@@ -209,18 +252,51 @@ fn activate_all(plugins_dir: &Path, emit: &Emit) -> HashMap<String, Plugin> {
     plugins
 }
 
+/// Calls the plugin `plugin_id`, or says it is not running. Errors become messages.
+fn call_plugin<T>(
+    plugins: &mut HashMap<String, Plugin>,
+    plugin_id: &str,
+    call: impl FnOnce(&mut Plugin) -> Result<T, PluginError>,
+) -> Result<T, String> {
+    match plugins.get_mut(plugin_id) {
+        Some(plugin) => call(plugin).map_err(|error| error.to_string()),
+        None => Err(format!("the plugin {plugin_id} is not running")),
+    }
+}
+
 fn serve(request: Request, plugins: &mut HashMap<String, Plugin>, emit: &Emit) {
     match request {
+        Request::RenderView { plugin_id, view_id } => {
+            let result = call_plugin(plugins, &plugin_id, |plugin| plugin.render_view(&view_id));
+            emit(PluginEvent::ViewRendered {
+                plugin_id,
+                view_id,
+                result,
+            });
+        }
+        Request::SendEvent {
+            plugin_id,
+            view_id,
+            event,
+        } => {
+            let result = call_plugin(plugins, &plugin_id, |plugin| {
+                plugin.handle_event(&view_id, &event)
+            });
+            if let Err(error) = result {
+                emit(PluginEvent::ViewEventFailed {
+                    plugin_id,
+                    view_id,
+                    error,
+                });
+            }
+        }
         Request::RunCommand {
             plugin_id,
             command_id,
         } => {
-            let result = match plugins.get_mut(&plugin_id) {
-                Some(plugin) => plugin
-                    .run_command(&command_id)
-                    .map_err(|error| error.to_string()),
-                None => Err(format!("the plugin {plugin_id} is not running")),
-            };
+            let result = call_plugin(plugins, &plugin_id, |plugin| {
+                plugin.run_command(&command_id)
+            });
             emit(PluginEvent::CommandFinished {
                 plugin_id,
                 command_id,

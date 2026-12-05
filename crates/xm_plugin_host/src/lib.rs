@@ -115,6 +115,9 @@ pub enum PluginError {
     Failed { plugin_id: String, reason: String },
     /// The command ran and reported an error: a message for the user.
     Command { plugin_id: String, message: String },
+    /// A view the plugin's manifest does not declare was asked for. The plugin was not
+    /// called and stays usable.
+    UnknownView { plugin_id: String, view_id: String },
 }
 
 impl fmt::Display for PluginError {
@@ -145,6 +148,9 @@ impl fmt::Display for PluginError {
                 )
             }
             Self::Command { plugin_id, message } => write!(f, "{plugin_id}: {message}"),
+            Self::UnknownView { plugin_id, view_id } => {
+                write!(f, "plugin {plugin_id} declares no view {view_id}")
+            }
         }
     }
 }
@@ -348,6 +354,41 @@ impl Plugin {
                 plugin_id: self.manifest.id.clone(),
                 message,
             })
+    }
+
+    /// Asks the plugin for the whole tree of one of its views, as it starts being shown;
+    /// `view_id` is the view id as written in the manifest. Later changes arrive through the
+    /// handler's [`HostHandler::update_view`].
+    ///
+    /// # Errors
+    /// [`PluginError::UnknownView`] for a view the manifest does not declare (the plugin is
+    /// not called); [`PluginError::Trap`], [`PluginError::Timeout`] or
+    /// [`PluginError::Failed`] otherwise.
+    pub fn render_view(&mut self, view_id: &str) -> Result<view::Tree, PluginError> {
+        self.check_view(view_id)?;
+        self.call(|exports, store| exports.call_render_view(store, view_id))
+    }
+
+    /// Tells the plugin what the user did in one of its views. What it changes in the view
+    /// arrives through the handler's [`HostHandler::update_view`], during this call or later.
+    ///
+    /// # Errors
+    /// As [`Plugin::render_view`].
+    pub fn handle_event(&mut self, view_id: &str, event: &view::Event) -> Result<(), PluginError> {
+        self.check_view(view_id)?;
+        self.call(|exports, store| exports.call_handle_event(store, view_id, event))
+    }
+
+    /// Refuses a view the manifest does not declare: the plugin only has to answer for its
+    /// own.
+    fn check_view(&self, view_id: &str) -> Result<(), PluginError> {
+        match self.manifest.views.iter().any(|view| view.id == view_id) {
+            true => Ok(()),
+            false => Err(PluginError::UnknownView {
+                plugin_id: self.manifest.id.clone(),
+                view_id: view_id.into(),
+            }),
+        }
     }
 
     /// Runs one call into the plugin within the time budget, unless it already failed, and

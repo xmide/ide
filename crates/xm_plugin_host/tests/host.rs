@@ -38,7 +38,7 @@ impl HostHandler for Recorder {
     }
 
     fn update_view(&mut self, plugin_id: &str, view_id: &str, patches: Vec<view::Patch>) {
-        let line = format!("{plugin_id} update {view_id}: {} patches", patches.len());
+        let line = format!("{plugin_id} update {view_id}: {patches:?}");
         self.0.lock().unwrap().push(line);
     }
 }
@@ -65,7 +65,13 @@ fn load_fixture_with_tight_limits() -> Plugin {
 /// A failed plugin refuses every call without running.
 fn assert_stopped(plugin: &mut Plugin) {
     assert!(plugin.is_failed());
-    for result in [plugin.run_command("say-hello"), plugin.activate()] {
+    let click = view::Event::Click(3);
+    for result in [
+        plugin.run_command("say-hello"),
+        plugin.activate(),
+        plugin.render_view("greeter").map(|_| ()),
+        plugin.handle_event("greeter", &click),
+    ] {
         assert!(
             matches!(result, Err(PluginError::Failed { .. })),
             "{result:?}"
@@ -104,6 +110,60 @@ fn a_command_runs_and_reaches_the_handler() {
         recorder.calls(),
         ["xmide.hello message MessageLevel::Info: Hello from a plugin"]
     );
+}
+
+#[test]
+fn a_view_is_rendered_and_answers_events_with_patches() {
+    let (mut plugin, recorder) = load_fixture();
+    let tree = plugin.render_view("greeter").unwrap();
+    assert_eq!(tree.root, 1);
+    assert_eq!(tree.nodes.len(), 4);
+    assert!(matches!(&tree.nodes[0].kind, view::NodeKind::Column));
+    assert_eq!(tree.nodes[0].children, [2, 3, 4]);
+    assert!(matches!(&tree.nodes[2].kind, view::NodeKind::Button(label) if label == "Greet"));
+
+    // Typing only changes the plugin's state; the click sends a patch back.
+    let typed = view::Event::InputChanged(view::InputChange {
+        node: 2,
+        value: "Ada".into(),
+    });
+    plugin.handle_event("greeter", &typed).unwrap();
+    assert!(recorder.calls().is_empty());
+    plugin
+        .handle_event("greeter", &view::Event::Click(3))
+        .unwrap();
+    let calls = recorder.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(
+        calls[0].starts_with("xmide.hello update greeter: [Patch::SetNode(")
+            && calls[0].contains("\"Hello, Ada\""),
+        "{}",
+        calls[0]
+    );
+
+    // Shown again: the tree has what was typed.
+    let tree = plugin.render_view("greeter").unwrap();
+    assert!(matches!(
+        &tree.nodes[1].kind,
+        view::NodeKind::TextInput(input) if input.value == "Ada"
+    ));
+
+    // A view the manifest does not declare is refused without calling the plugin.
+    for result in [
+        plugin.render_view("nope").map(|_| ()),
+        plugin.handle_event("nope", &view::Event::Click(3)),
+    ] {
+        match result {
+            Err(PluginError::UnknownView { plugin_id, view_id }) => {
+                assert_eq!(
+                    (plugin_id.as_str(), view_id.as_str()),
+                    ("xmide.hello", "nope")
+                );
+            }
+            other => panic!("expected an unknown view, got {other:?}"),
+        }
+    }
+    assert!(!plugin.is_failed());
 }
 
 #[test]
