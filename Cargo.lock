@@ -7887,6 +7887,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_ui_tree"
+version = "0.1.0"
+
+[[package]]
 name = "xm_workspace"
 version = "0.1.0"
 dependencies = [

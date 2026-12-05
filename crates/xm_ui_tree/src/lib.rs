@@ -1,0 +1,82 @@
+//! The host side of a plugin view: the tree of UI nodes a plugin describes, kept by node id
+//! and changed with patches (decision-8, `xm_plugin_api/wit/view.wit`).
+//!
+//! This crate has its own plain types, so neither the WebAssembly runtime nor GPUI is needed
+//! to hold, check or test a tree. For now it is the model only: [`UiTree`] holds the current
+//! nodes and [`UiTree::apply`] changes them, refusing anything that would leave the tree
+//! malformed.
+
+mod tree;
+
+pub use tree::{TreeError, UiTree};
+
+/// Identifies a node inside one view. Chosen by the plugin and stable for as long as the node
+/// means the same thing.
+pub type NodeId = u32;
+
+/// A single-line text field.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextInput {
+    pub value: String,
+    /// Shown, dimmed, while the field is empty.
+    pub placeholder: Option<String>,
+}
+
+/// What a node is. Containers lay out the node's children; the other kinds are leaves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NodeKind {
+    /// Children stacked top to bottom.
+    Column,
+    /// Children placed left to right.
+    Row,
+    /// A run of plain text.
+    Text(String),
+    /// A push button with its label.
+    Button(String),
+    TextInput(TextInput),
+    /// A scrollable vertical list; each child is one item.
+    List,
+}
+
+impl NodeKind {
+    /// Whether nodes of this kind may have children.
+    #[must_use]
+    pub fn is_container(&self) -> bool {
+        matches!(self, Self::Column | Self::Row | Self::List)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Node {
+    pub id: NodeId,
+    pub kind: NodeKind,
+    /// In display order.
+    pub children: Vec<NodeId>,
+}
+
+/// A whole view as a plugin sends it: `nodes` holds `root` and everything reachable from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tree {
+    pub root: NodeId,
+    pub nodes: Vec<Node>,
+}
+
+/// One change to a view's tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Patch {
+    /// Replaces the whole tree.
+    SetTree(Tree),
+    /// Adds a node, or replaces the kind and children of the node with the same id.
+    SetNode(Node),
+    /// Removes a node and everything below it.
+    RemoveNode(NodeId),
+}
+
+/// Something the user did in a view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A button or a list item was clicked.
+    Click(NodeId),
+    /// New text in a text input, after an edit by the user.
+    InputChanged { node: NodeId, value: String },
+}

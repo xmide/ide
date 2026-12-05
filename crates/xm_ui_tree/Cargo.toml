@@ -1,0 +1,8 @@
+[package]
+name = "xm_ui_tree"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
