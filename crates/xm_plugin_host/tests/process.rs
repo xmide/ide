@@ -135,7 +135,13 @@ fn a_failed_plugin_is_not_given_process_events_and_its_processes_stop_with_it() 
         );
     }
 
-    drop(plugin);
-    let exited = events.recv_timeout(Duration::from_secs(20));
-    assert_eq!(exited, Ok(SidecarEvent::Exited { id: 1, code: None }));
+    // The crash already stopped the process: the plugin does not have to be dropped.
+    let ended = SidecarEvent::Exited { id: 1, code: None };
+    loop {
+        let event = events.recv_timeout(Duration::from_secs(20));
+        match event.expect("the sidecar is killed") {
+            SidecarEvent::Output { .. } => {}
+            exited => break assert_eq!(exited, ended),
+        }
+    }
 }

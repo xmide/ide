@@ -83,7 +83,8 @@ impl Plugin for Hello {
                 Ok(())
             }
             // For the host's tests: a process that does not end by itself.
-            "run-sleep" => spawn("sleep", &["600"]).map(|_| ()),
+            // It prints its process id first, so a test can see whether it is still there.
+            "run-sleep" => spawn("sh", &["-c", "echo $$; exec sleep 600"]).map(|_| ()),
             // For the host's tests: what a plugin that fails looks like from outside.
             "crash" => panic!("the crash command always panics"),
             // For the host's tests: a plugin that never answers.
@@ -137,7 +138,10 @@ impl Plugin for Hello {
         }
     }
 
-    fn handle_process_output(process: ProcessId, _output: OutputStream, bytes: Vec<u8>) {
+    fn handle_process_output(process: ProcessId, output: OutputStream, bytes: Vec<u8>) {
+        let text = String::from_utf8_lossy(&bytes);
+        let line = format!("process {process} printed {:?} on {output:?}", text.trim());
+        guest::log(LogLevel::Debug, &line);
         let mut printed = PRINTED.lock().unwrap();
         match printed.iter_mut().find(|(id, _)| *id == process) {
             Some((_, so_far)) => so_far.extend(bytes),

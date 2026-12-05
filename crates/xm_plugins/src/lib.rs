@@ -247,6 +247,12 @@ impl Plugins {
                 let notification = Notification::new(NotificationLevel::Error, source, error);
                 xm_workspace::notify(notification, cx);
             }
+            PluginEvent::ProcessEventFailed { plugin_id, error } => {
+                eprintln!("xmide: [{plugin_id}] process output not taken: {error}");
+                let source = self.display_name(&plugin_id);
+                let notification = Notification::new(NotificationLevel::Error, source, error);
+                xm_workspace::notify(notification, cx);
+            }
             PluginEvent::ViewRendered {
                 plugin_id,
                 view_id,
@@ -387,6 +393,15 @@ pub fn init_in(plugins_dir: Option<PathBuf>, cx: &mut App) {
         runtime,
         ..Plugins::default()
     });
+
+    // Quitting does not drop globals: without this the sidecars would outlive the IDE.
+    // Dropping the runtime waits for a plugin call in progress, so it is done off this
+    // thread, within the short time an application is given to quit.
+    cx.on_app_quit(|cx| {
+        let runtime = cx.global_mut::<Plugins>().runtime.take();
+        cx.background_spawn(async move { drop(runtime) })
+    })
+    .detach();
 
     cx.spawn(async move |cx| {
         while let Ok(event) = events.recv().await {

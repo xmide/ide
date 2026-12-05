@@ -11,7 +11,10 @@ use std::{
 
 use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
-use crate::{HostHandler, LogLevel, MessageLevel, Plugin, PluginError, PluginHost, platform, view};
+use crate::{
+    HostHandler, LogLevel, MessageLevel, Plugin, PluginError, PluginHost, SidecarEvent, platform,
+    view,
+};
 
 /// Overrides [`plugins_dir`]: for development and tests.
 pub const PLUGINS_DIR_VARIABLE: &str = "XMIDE_PLUGINS_DIR";
@@ -83,6 +86,9 @@ pub enum PluginEvent {
         view_id: String,
         error: String,
     },
+    /// A plugin could not take what one of its processes printed, or its exit: it crashed on
+    /// it or overran. Reported once: nothing more is delivered to a plugin that failed.
+    ProcessEventFailed { plugin_id: String, error: String },
     /// A command asked for with [`PluginRuntime::run_command`] ended; an error is a message
     /// for the user.
     CommandFinished {
@@ -94,12 +100,16 @@ pub enum PluginEvent {
 
 type Emit = Arc<dyn Fn(PluginEvent) + Send + Sync>;
 
-/// Turns what a plugin asks of the host into events.
-struct Forward(Emit);
+/// Turns what a plugin asks of the host into events, and puts what its sidecars do in the
+/// plugin thread's queue.
+struct Forward {
+    emit: Emit,
+    requests: mpsc::Sender<Request>,
+}
 
 impl HostHandler for Forward {
     fn log(&mut self, plugin_id: &str, level: LogLevel, message: &str) {
-        (self.0)(PluginEvent::Log {
+        (self.emit)(PluginEvent::Log {
             plugin_id: plugin_id.into(),
             level,
             message: message.into(),
@@ -107,7 +117,7 @@ impl HostHandler for Forward {
     }
 
     fn show_message(&mut self, plugin_id: &str, level: MessageLevel, message: &str) {
-        (self.0)(PluginEvent::Message {
+        (self.emit)(PluginEvent::Message {
             plugin_id: plugin_id.into(),
             level,
             message: message.into(),
@@ -115,11 +125,22 @@ impl HostHandler for Forward {
     }
 
     fn update_view(&mut self, plugin_id: &str, view_id: &str, patches: Vec<view::Patch>) {
-        (self.0)(PluginEvent::ViewUpdate {
+        (self.emit)(PluginEvent::ViewUpdate {
             plugin_id: plugin_id.into(),
             view_id: view_id.into(),
             patches,
         });
+    }
+
+    fn sidecar_events(&mut self, plugin_id: &str) -> Box<dyn Fn(SidecarEvent) + Send + Sync> {
+        let (requests, plugin_id) = (self.requests.clone(), plugin_id.to_owned());
+        Box::new(move |event| {
+            // Fails once the plugin thread has stopped: nobody is left to tell.
+            let _ = requests.send(Request::Sidecar {
+                plugin_id: plugin_id.clone(),
+                event,
+            });
+        })
     }
 }
 
@@ -137,12 +158,31 @@ enum Request {
         view_id: String,
         event: view::Event,
     },
+    /// One of the plugin's sidecars printed something or ended. Queued with the other
+    /// requests, so a plugin gets everything in the order it happened.
+    Sidecar {
+        plugin_id: String,
+        event: SidecarEvent,
+    },
+    /// The runtime was dropped.
+    Stop,
 }
 
 /// The running plugins. They live on their own thread; this is the handle to ask things of
-/// them. Dropping it stops the thread once the call in progress, if any, ends.
+/// them. Dropping it waits for the call in progress, if any, then stops the thread, the
+/// plugins and the processes they started.
 pub struct PluginRuntime {
     requests: mpsc::Sender<Request>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for PluginRuntime {
+    fn drop(&mut self) {
+        let _ = self.requests.send(Request::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl PluginRuntime {
@@ -160,16 +200,24 @@ impl PluginRuntime {
     ) -> io::Result<Self> {
         let (requests, incoming) = mpsc::channel();
         let emit: Emit = Arc::new(on_event);
-        thread::Builder::new()
+        let for_sidecars = requests.clone();
+        let thread = thread::Builder::new()
             .name("xm-plugins".into())
             .spawn(move || {
-                let mut plugins = activate_all(&plugins_dir, &emit);
+                let mut plugins = activate_all(&plugins_dir, &emit, &for_sidecars);
                 emit(PluginEvent::Ready);
                 for request in incoming {
+                    if matches!(request, Request::Stop) {
+                        break;
+                    }
                     serve(request, &mut plugins, &emit);
                 }
+                // The plugins are dropped here, and their sidecars killed.
             })?;
-        Ok(Self { requests })
+        Ok(Self {
+            requests,
+            thread: Some(thread),
+        })
     }
 
     /// Asks the plugin to run one of its commands. The answer arrives later as
@@ -203,11 +251,19 @@ impl PluginRuntime {
 }
 
 /// Loads every plugin of the folder, then activates those whose id is theirs alone.
-fn activate_all(plugins_dir: &Path, emit: &Emit) -> HashMap<String, Plugin> {
+fn activate_all(
+    plugins_dir: &Path,
+    emit: &Emit,
+    requests: &mpsc::Sender<Request>,
+) -> HashMap<String, Plugin> {
     let host = PluginHost::new();
     let mut loaded: Vec<(PathBuf, Plugin)> = Vec::new();
     for folder in discover(plugins_dir) {
-        match host.load(&folder, Box::new(Forward(emit.clone()))) {
+        let forward = Forward {
+            emit: emit.clone(),
+            requests: requests.clone(),
+        };
+        match host.load(&folder, Box::new(forward)) {
             Ok(plugin) => loaded.push((folder, plugin)),
             Err(error) => emit(PluginEvent::Problem {
                 folder,
@@ -290,6 +346,28 @@ fn serve(request: Request, plugins: &mut HashMap<String, Plugin>, emit: &Emit) {
                 });
             }
         }
+        Request::Sidecar { plugin_id, event } => {
+            // A plugin that failed has had its sidecars killed; what they still report is
+            // of no use to it.
+            let Some(plugin) = plugins
+                .get_mut(&plugin_id)
+                .filter(|plugin| !plugin.is_failed())
+            else {
+                return;
+            };
+            let delivered = match event {
+                SidecarEvent::Output { id, stream, bytes } => {
+                    plugin.process_output(id, stream, &bytes)
+                }
+                SidecarEvent::Exited { id, code } => plugin.process_exited(id, code),
+            };
+            if let Err(error) = delivered {
+                let error = error.to_string();
+                emit(PluginEvent::ProcessEventFailed { plugin_id, error });
+            }
+        }
+        // Taken by the thread's loop.
+        Request::Stop => {}
         Request::RunCommand {
             plugin_id,
             command_id,

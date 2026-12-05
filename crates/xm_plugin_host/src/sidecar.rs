@@ -221,6 +221,13 @@ impl Sidecars {
         }
     }
 
+    /// Kills every sidecar still running. Their exits are still reported.
+    pub fn kill_all(&self) {
+        for running in lock(&self.running).values_mut() {
+            let _ = running.child.kill();
+        }
+    }
+
     fn stdin(&self, id: SidecarId) -> Option<Stdin> {
         lock(&self.running)
             .get(&id)
@@ -230,9 +237,7 @@ impl Sidecars {
 
 impl Drop for Sidecars {
     fn drop(&mut self) {
-        for running in lock(&self.running).values_mut() {
-            let _ = running.child.kill();
-        }
+        self.kill_all();
     }
 }
 

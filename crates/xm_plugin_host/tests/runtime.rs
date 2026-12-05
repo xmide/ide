@@ -164,3 +164,111 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
             if message.contains("not running")
     ));
 }
+
+/// Whether a process still exists.
+#[cfg(unix)]
+fn is_running(pid: &str) -> bool {
+    let status = std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status();
+    status.expect("kill runs").success()
+}
+
+/// Starts the runtime on `plugins_dir`, has the fixture run its `sleep` and returns the
+/// sleep's process id once the plugin has been given it.
+#[cfg(unix)]
+fn start_with_a_sleep(
+    plugins_dir: &Path,
+) -> (PluginRuntime, mpsc::Receiver<(PluginEvent, String)>, String) {
+    let (sender, events) = mpsc::channel();
+    let runtime = PluginRuntime::start(plugins_dir.to_owned(), move |event| {
+        let thread = thread::current().name().unwrap_or_default().to_owned();
+        // The receiver may be gone: sidecars report after the test stopped listening.
+        let _ = sender.send((event, thread));
+    })
+    .unwrap();
+    runtime.run_command("xmide.hello", "run-sleep");
+    let pid = loop {
+        match next(&events) {
+            PluginEvent::Log { message, .. } if message.contains("printed") => {
+                let digits = message.chars().filter(char::is_ascii_digit);
+                // "process 1 printed "<pid>" on ...": the pid follows the process number.
+                break digits.skip(1).collect::<String>();
+            }
+            PluginEvent::Problem { error, .. } => panic!("{error}"),
+            PluginEvent::CommandFinished { result, .. } => result.unwrap(),
+            _ => {}
+        }
+    };
+    assert!(is_running(&pid), "process {pid} runs");
+    (runtime, events, pid)
+}
+
+#[cfg(unix)]
+fn wait_until_gone(pid: &str) {
+    for _ in 0..2000 {
+        if !is_running(pid) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("process {pid} is still running");
+}
+
+#[cfg(unix)]
+#[test]
+fn sidecar_output_reaches_the_plugin_and_sidecars_stop_with_their_plugin() {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-sidecars");
+    let _ = fs::remove_dir_all(&plugins_dir);
+    let folder = install(&plugins_dir, "hello", None, true);
+    let manifest = fs::read_to_string(folder.join(MANIFEST_FILE)).unwrap();
+    let manifest = manifest.replacen("entry =", "capabilities = [\"process\"]\nentry =", 1);
+    fs::write(folder.join(MANIFEST_FILE), manifest).unwrap();
+
+    // What a process prints goes to the plugin on the plugin thread (`next` checks the
+    // thread), each output before the exit: the plugin logs the first and then shows both.
+    let (runtime, events, pid) = start_with_a_sleep(&plugins_dir);
+    runtime.run_command("xmide.hello", "run-echo");
+    let mut logged = false;
+    loop {
+        match next(&events) {
+            PluginEvent::Log { message, .. } => {
+                logged |=
+                    message == "process 2 printed \"hello from a sidecar\" on OutputStream::Stdout";
+            }
+            PluginEvent::Message { message, .. } => {
+                assert_eq!(
+                    message,
+                    "The process printed \"hello from a sidecar\" and ended with Some(0)"
+                );
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(logged, "the output is delivered before the exit");
+
+    // A plugin that fails loses its processes, and is told nothing more about them.
+    runtime.run_command("xmide.hello", "crash");
+    wait_until_gone(&pid);
+    runtime.run_command("xmide.hello", "say-hello");
+    loop {
+        match next(&events) {
+            PluginEvent::CommandFinished {
+                command_id, result, ..
+            } if command_id == "say-hello" => {
+                assert!(result.unwrap_err().contains("crashed"));
+                break;
+            }
+            PluginEvent::ProcessEventFailed { error, .. } => panic!("{error}"),
+            _ => {}
+        }
+    }
+    drop(runtime);
+
+    // Dropping the runtime stops the processes of the plugins that were running.
+    let (runtime, _events, pid) = start_with_a_sleep(&plugins_dir);
+    drop(runtime);
+    wait_until_gone(&pid);
+}

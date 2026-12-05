@@ -479,8 +479,8 @@ impl Plugin {
         }
     }
 
-    /// Runs one call into the plugin within the time budget, unless it already failed, and
-    /// marks it failed if the call crashes or overruns.
+    /// Runs one call into the plugin within the time budget, unless it already failed. If the
+    /// call crashes or overruns, marks the plugin failed and kills its sidecars.
     fn call<T>(
         &mut self,
         call: impl FnOnce(&bindings::Plugin, &mut Store<State>) -> wasmtime::Result<T>,
@@ -509,6 +509,8 @@ impl Plugin {
                 }
             };
             self.failure = Some(error.to_string());
+            // Nobody is left to run them for.
+            self.store.data().sidecars.kill_all();
             error
         })
     }
