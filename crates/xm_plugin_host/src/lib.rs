@@ -14,6 +14,8 @@
 //! No GPUI here. [`Plugin`] calls are synchronous; the IDE does not make them itself but starts
 //! a [`PluginRuntime`], which owns every plugin on one background thread and reports what
 //! happens there as [`PluginEvent`]s.
+//!
+//! [`Sidecars`] runs the processes plugins will ask the host for, and streams their output.
 
 use std::{
     fmt, fs,
@@ -31,8 +33,10 @@ use xm_plugin_api::{MANIFEST_FILE, Manifest, ManifestError};
 
 mod platform;
 mod runtime;
+mod sidecar;
 
 pub use runtime::{PLUGINS_DIR_VARIABLE, PluginEvent, PluginRuntime, discover, plugins_dir};
+pub use sidecar::{OutputStream, SidecarError, SidecarEvent, SidecarId, SidecarSpec, Sidecars};
 
 // Generated code: not ours to lint.
 #[allow(clippy::all)]
