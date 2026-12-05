@@ -42,7 +42,7 @@ xm_plugin_api = { path = "<xmide>/ide/crates/xm_plugin_api", features = ["guest"
 `src/lib.rs`: implement `Plugin` on a type and export it once.
 
 ```rust
-use xm_plugin_api::guest::{self, LogLevel, MessageLevel, Plugin};
+use xm_plugin_api::guest::{self, LogLevel, MessageLevel, Plugin, view};
 
 struct Hello;
 
@@ -62,10 +62,25 @@ impl Plugin for Hello {
             _ => Err(format!("unknown command: {id}")),
         }
     }
+
+    // The tree of a view from the manifest, each time the IDE starts showing it.
+    fn render_view(_view_id: String) -> view::Tree {
+        let text = view::NodeKind::Text("Hello".into());
+        view::Tree {
+            root: 1,
+            nodes: vec![view::Node { id: 1, kind: text, children: vec![] }],
+        }
+    }
+
+    // What the user did in a view: a click, or new text in a text input.
+    fn handle_event(_view_id: String, _event: view::Event) {}
 }
 
 xm_plugin_api::export_plugin!(Hello);
 ```
+
+Every plugin implements the whole trait for now, including one without views (return any
+small tree: `render_view` is only called for views the manifest declares).
 
 `xmide-plugin.toml`, next to `Cargo.toml` (format: decision-6):
 
@@ -94,6 +109,32 @@ point `entry` at where it is built.
 A complete example is the fixture the tests build:
 [`tests/fixtures/hello-plugin`](tests/fixtures/hello-plugin).
 
+## Views
+
+A view is a tree of nodes the plugin describes and the IDE draws (`guest::view`, from
+[`wit/view.wit`](wit/view.wit)). The tree is flat: a `Tree` is a root id plus a list of `Node`s,
+and each node names its children by id.
+
+| Node kind | Shows | Reports |
+| --- | --- | --- |
+| `Column`, `Row` | Its children, stacked or side by side | |
+| `Text(text)` | Plain text | |
+| `Button(label)` | A push button | `Event::Click(id)` |
+| `TextInput { value, placeholder }` | A single-line text field | `Event::InputChanged { node, value }` |
+| `List` | Its children as the items of a scrollable list | `Event::Click(item id)` |
+
+Node ids are chosen by the plugin. Keep the same id for the same thing: the IDE keeps focus,
+scroll position and typed text by id.
+
+`render_view` returns the first tree. To change it later, usually from `handle_event`, send
+patches with `guest::update_view(view_id, &[...])`:
+
+- `Patch::SetNode(node)` adds a node or replaces the one with that id (kind and children);
+- `Patch::RemoveNode(id)` removes a node and everything below it;
+- `Patch::SetTree(tree)` replaces everything.
+
+The tree must be well formed once the whole batch is applied: children exist, one parent each.
+
 ## What a plugin can call
 
 `xm_plugin_api::guest` re-exports the host functions of the WIT package. In API 0.1:
@@ -102,3 +143,4 @@ A complete example is the fixture the tests build:
 | --- | --- |
 | `log(level, message)` | A line in the IDE's log, tagged with the plugin id |
 | `show_message(level, message)` | A notification shown to the user |
+| `update_view(view_id, patches)` | Changes the tree of one of the plugin's views |

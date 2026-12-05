@@ -8,6 +8,8 @@ package xmide:plugin@0.1.0;
 
 /// Functions the IDE gives to every plugin. None of them needs a capability.
 interface host {
+    use view.{patch};
+
     /// How serious a log line is.
     enum log-level {
         trace,
@@ -29,10 +31,17 @@ interface host {
 
     /// Shows a short message to the user, as a notification.
     show-message: func(level: message-level, message: string);
+
+    /// Changes the tree of one of the plugin's views, at any time after `render-view` returned
+    /// it. `view-id` is the view id as written in the manifest's `contributes.views`. Patches
+    /// for a view that is not shown are dropped: the IDE asks again with `render-view`.
+    update-view: func(view-id: string, patches: list<patch>);
 }
 
 /// What every plugin implements.
 world plugin {
+    use view.{tree, event};
+
     import host;
 
     /// Called once, after the component is loaded and before anything else.
@@ -42,4 +51,12 @@ world plugin {
     /// `id` is the command id as written in the manifest, without the plugin id prefix.
     /// An error is a message for the user.
     export run-command: func(id: string) -> result<_, string>;
+
+    /// Returns the tree of one of the views the plugin's manifest declares in
+    /// `contributes.views`, each time the IDE starts showing it. `view-id` is the view id as
+    /// written in the manifest. Later changes go through the host's `update-view`.
+    export render-view: func(view-id: string) -> tree;
+
+    /// Tells the plugin what the user did in one of its views.
+    export handle-event: func(view-id: string, event: event);
 }

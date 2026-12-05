@@ -7,3 +7,8 @@ entry = "hello_plugin.wasm"
 [[contributes.commands]]
 id = "say-hello"
 title = "Hello: Say Hello"
+
+[[contributes.views]]
+id = "greeter"
+title = "Greeter"
+location = "side-panel"

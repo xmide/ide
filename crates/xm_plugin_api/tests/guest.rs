@@ -46,7 +46,10 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
             _ => None,
         })
         .collect();
-    assert_eq!(exports, ["activate", "run-command"]);
+    assert_eq!(
+        exports,
+        ["activate", "run-command", "render-view", "handle-event"]
+    );
 
     let imports_host = world.imports.keys().any(|key| match key {
         WorldKey::Interface(id) => resolve.id_of(*id).as_deref() == Some("xmide:plugin/host@0.1.0"),

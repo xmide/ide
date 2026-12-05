@@ -1,0 +1,74 @@
+/// The types of a plugin view: a retained tree of UI nodes the plugin describes and the IDE
+/// renders, the patches that change it, and the events the IDE sends back.
+///
+/// WIT has no recursive types, so a tree is a flat list of nodes that name their children by
+/// id. The node set is part of the plugin API: adding a node kind needs a recorded decision.
+interface view {
+    /// Identifies a node inside one view. Chosen by the plugin and stable for as long as the
+    /// node means the same thing: the IDE keeps focus, scroll position and typed text by id.
+    type node-id = u32;
+
+    /// A single-line text field. The IDE owns the text while the user types and reports it
+    /// with `input-changed`; setting the node again with another `value` replaces the text.
+    record text-input {
+        value: string,
+        /// Shown, dimmed, while the field is empty.
+        placeholder: option<string>,
+    }
+
+    /// What a node is. Containers (`column`, `row`, `list`) lay out the node's children; the
+    /// other kinds are leaves and must have none.
+    variant node-kind {
+        /// Children stacked top to bottom.
+        column,
+        /// Children placed left to right.
+        row,
+        /// A run of plain text.
+        text(string),
+        /// A push button with its label. Reports `click`.
+        button(string),
+        /// A text field. Reports `input-changed`.
+        text-input(text-input),
+        /// A scrollable vertical list; each child is one item. Clicking an item reports
+        /// `click` with the item's id.
+        %list,
+    }
+
+    record node {
+        id: node-id,
+        kind: node-kind,
+        /// In display order. Every id must name a node of the same tree, and a node has at
+        /// most one parent.
+        children: list<node-id>,
+    }
+
+    /// A whole view: `nodes` holds `root` and everything reachable from it.
+    record tree {
+        root: node-id,
+        nodes: list<node>,
+    }
+
+    /// One change to a view's tree. Patches are applied in order, and the tree only has to be
+    /// well formed (see `node`) once the whole batch is applied.
+    variant patch {
+        /// Replaces the whole tree. Nodes that keep their id keep their state.
+        set-tree(tree),
+        /// Adds a node, or replaces the kind and children of the node with the same id.
+        set-node(node),
+        /// Removes a node and everything below it.
+        remove-node(node-id),
+    }
+
+    /// New text in a `text-input`, after each edit by the user.
+    record input-change {
+        node: node-id,
+        value: string,
+    }
+
+    /// Something the user did in a view.
+    variant event {
+        /// A `button` or a `list` item was clicked.
+        click(node-id),
+        input-changed(input-change),
+    }
+}

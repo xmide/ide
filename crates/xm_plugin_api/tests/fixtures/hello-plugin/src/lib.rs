@@ -1,6 +1,31 @@
-//! The smallest xmide plugin: one command that greets the user.
+//! The smallest xmide plugin: one command that greets the user, and one view that does the
+//! same for a name typed in it.
 
-use xm_plugin_api::guest::{self, LogLevel, MessageLevel, Plugin};
+use std::sync::Mutex;
+
+use xm_plugin_api::guest::{
+    self, LogLevel, MessageLevel, Plugin,
+    view::{Event, Node, NodeId, NodeKind, Patch, TextInput, Tree},
+};
+
+const VIEW: &str = "greeter";
+
+// Node ids of the view. They never change, so the IDE keeps the typed text across updates.
+const ROOT: NodeId = 1;
+const NAME: NodeId = 2;
+const GREET: NodeId = 3;
+const GREETING: NodeId = 4;
+
+/// The name typed so far.
+static TYPED: Mutex<String> = Mutex::new(String::new());
+
+fn leaf(id: NodeId, kind: NodeKind) -> Node {
+    Node {
+        id,
+        kind,
+        children: Vec::new(),
+    }
+}
 
 struct Hello;
 
@@ -16,6 +41,40 @@ impl Plugin for Hello {
                 Ok(())
             }
             _ => Err(format!("unknown command: {id}")),
+        }
+    }
+
+    fn render_view(_view_id: String) -> Tree {
+        let name = TextInput {
+            value: TYPED.lock().unwrap().clone(),
+            placeholder: Some("Your name".into()),
+        };
+        Tree {
+            root: ROOT,
+            nodes: vec![
+                Node {
+                    id: ROOT,
+                    kind: NodeKind::Column,
+                    children: vec![NAME, GREET, GREETING],
+                },
+                leaf(NAME, NodeKind::TextInput(name)),
+                leaf(GREET, NodeKind::Button("Greet".into())),
+                leaf(GREETING, NodeKind::Text(String::new())),
+            ],
+        }
+    }
+
+    fn handle_event(_view_id: String, event: Event) {
+        match event {
+            Event::InputChanged(change) if change.node == NAME => {
+                *TYPED.lock().unwrap() = change.value;
+            }
+            Event::Click(GREET) => {
+                let greeting = format!("Hello, {}", TYPED.lock().unwrap());
+                let patch = Patch::SetNode(leaf(GREETING, NodeKind::Text(greeting)));
+                guest::update_view(VIEW, &[patch]);
+            }
+            _ => {}
         }
     }
 }

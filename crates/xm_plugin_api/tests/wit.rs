@@ -34,10 +34,30 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     let host = &resolve.interfaces[package.interfaces["host"]];
     let mut functions: Vec<&str> = host.functions.keys().map(String::as_str).collect();
     functions.sort_unstable();
-    assert_eq!(functions, ["log", "show-message"]);
+    assert_eq!(functions, ["log", "show-message", "update-view"]);
 
     let world = &resolve.worlds[package.worlds["plugin"]];
-    assert_eq!(names(world.exports.iter()), ["activate", "run-command"]);
+    assert_eq!(
+        names(world.exports.iter()),
+        ["activate", "run-command", "render-view", "handle-event"]
+    );
+
+    let view = &resolve.interfaces[package.interfaces["view"]];
+    let mut types: Vec<&str> = view.types.keys().map(String::as_str).collect();
+    types.sort_unstable();
+    assert_eq!(
+        types,
+        [
+            "event",
+            "input-change",
+            "node",
+            "node-id",
+            "node-kind",
+            "patch",
+            "text-input",
+            "tree"
+        ]
+    );
     assert!(
         world
             .imports
