@@ -15,7 +15,10 @@
 //! a [`PluginRuntime`], which owns every plugin on one background thread and reports what
 //! happens there as [`PluginEvent`]s.
 //!
-//! [`Sidecars`] runs the processes plugins will ask the host for, and streams their output.
+//! A plugin with the `process` capability can have the host run processes for it
+//! ([`Sidecars`], one set per plugin, stopped with it). What they print is reported to
+//! [`HostHandler::sidecar_events`]; whoever receives it gives it back to the plugin with
+//! [`Plugin::process_output`] and [`Plugin::process_exited`].
 
 use std::{
     fmt, fs,
@@ -29,7 +32,7 @@ use wasmtime::{
     component::{Component, HasSelf, Linker, ResourceTable},
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
-use xm_plugin_api::{MANIFEST_FILE, Manifest, ManifestError};
+use xm_plugin_api::{Capability, MANIFEST_FILE, Manifest, ManifestError};
 
 mod platform;
 mod runtime;
@@ -67,6 +70,13 @@ pub trait HostHandler: Send + 'static {
 
     /// Changes to the tree of one of the plugin's views.
     fn update_view(&mut self, plugin_id: &str, view_id: &str, patches: Vec<view::Patch>);
+
+    /// Where what the plugin's sidecars do is reported. Asked once, when the plugin is
+    /// loaded; the result is called on background threads, so it should only hand the event
+    /// over. By default the events are dropped.
+    fn sidecar_events(&mut self, _plugin_id: &str) -> Box<dyn Fn(SidecarEvent) + Send + Sync> {
+        Box::new(|_| {})
+    }
 }
 
 /// How often the clock that enforces [`Limits::call_timeout`] ticks: a call is interrupted at
@@ -165,6 +175,10 @@ impl std::error::Error for PluginError {}
 struct State {
     plugin_id: String,
     handler: Box<dyn HostHandler>,
+    /// The processes the plugin asked for. Killed when the plugin is dropped.
+    sidecars: Sidecars,
+    /// Whether the manifest declares the `process` capability.
+    may_spawn: bool,
     wasi: WasiCtx,
     table: ResourceTable,
     limits: StoreLimits,
@@ -192,6 +206,40 @@ impl bindings::xmide::plugin::host::Host for State {
 
     fn update_view(&mut self, view_id: String, patches: Vec<view::Patch>) {
         self.handler.update_view(&self.plugin_id, &view_id, patches);
+    }
+}
+
+impl bindings::xmide::plugin::process::Host for State {
+    fn spawn(
+        &mut self,
+        options: bindings::xmide::plugin::process::SpawnOptions,
+    ) -> Result<u64, String> {
+        if !self.may_spawn {
+            let capability = "the plugin's manifest does not declare the process capability";
+            return Err(format!("cannot start {}: {capability}", options.program));
+        }
+        let spec = SidecarSpec {
+            program: options.program,
+            args: options.args,
+            cwd: options.cwd.map(Into::into),
+            env: options.env,
+        };
+        self.sidecars
+            .start(&spec)
+            .map_err(|error| error.to_string())
+    }
+
+    fn write_stdin(&mut self, process: u64, bytes: Vec<u8>) -> Result<(), String> {
+        let written = self.sidecars.write(process, &bytes);
+        written.map_err(|error| error.to_string())
+    }
+
+    fn close_stdin(&mut self, process: u64) {
+        self.sidecars.close_stdin(process);
+    }
+
+    fn kill(&mut self, process: u64) {
+        self.sidecars.kill(process);
     }
 }
 
@@ -255,7 +303,7 @@ impl PluginHost {
     pub fn load(
         &self,
         folder: &Path,
-        handler: Box<dyn HostHandler>,
+        mut handler: Box<dyn HostHandler>,
     ) -> Result<Plugin, PluginError> {
         let manifest_path = folder.join(MANIFEST_FILE);
         let text = fs::read_to_string(&manifest_path).map_err(|source| {
@@ -277,6 +325,8 @@ impl PluginHost {
         let component = Component::from_file(&self.engine, &entry).map_err(component_error)?;
         let state = State {
             plugin_id: manifest.id.clone(),
+            sidecars: Sidecars::new(handler.sidecar_events(&manifest.id)),
+            may_spawn: manifest.capabilities.contains(&Capability::Process),
             handler,
             // Nothing granted: no preopened folders, environment, arguments, network or stdio.
             // The manifest's capabilities do not change this: they gate functions of the plugin
@@ -381,6 +431,40 @@ impl Plugin {
     pub fn handle_event(&mut self, view_id: &str, event: &view::Event) -> Result<(), PluginError> {
         self.check_view(view_id)?;
         self.call(|exports, store| exports.call_handle_event(store, view_id, event))
+    }
+
+    /// Gives the plugin what one of its sidecars printed
+    /// ([`SidecarEvent::Output`](crate::SidecarEvent::Output)).
+    ///
+    /// # Errors
+    /// [`PluginError::Trap`], [`PluginError::Timeout`] or [`PluginError::Failed`].
+    pub fn process_output(
+        &mut self,
+        process: SidecarId,
+        stream: OutputStream,
+        bytes: &[u8],
+    ) -> Result<(), PluginError> {
+        use bindings::xmide::plugin::process::OutputStream as Wit;
+        let output = match stream {
+            OutputStream::Stdout => Wit::Stdout,
+            OutputStream::Stderr => Wit::Stderr,
+        };
+        self.call(|exports, store| {
+            exports.call_handle_process_output(store, process, output, bytes)
+        })
+    }
+
+    /// Tells the plugin that one of its sidecars ended
+    /// ([`SidecarEvent::Exited`](crate::SidecarEvent::Exited)).
+    ///
+    /// # Errors
+    /// As [`Plugin::process_output`].
+    pub fn process_exited(
+        &mut self,
+        process: SidecarId,
+        code: Option<i32>,
+    ) -> Result<(), PluginError> {
+        self.call(|exports, store| exports.call_handle_process_exit(store, process, code))
     }
 
     /// Refuses a view the manifest does not declare: the plugin only has to answer for its

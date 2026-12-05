@@ -42,7 +42,7 @@ xm_plugin_api = { path = "<xmide>/ide/crates/xm_plugin_api", features = ["guest"
 `src/lib.rs`: implement `Plugin` on a type and export it once.
 
 ```rust
-use xm_plugin_api::guest::{self, LogLevel, MessageLevel, Plugin, view};
+use xm_plugin_api::guest::{self, LogLevel, MessageLevel, Plugin, process, view};
 
 struct Hello;
 
@@ -74,13 +74,19 @@ impl Plugin for Hello {
 
     // What the user did in a view: a click, or new text in a text input.
     fn handle_event(_view_id: String, _event: view::Event) {}
+
+    // What a process the plugin started printed, and its end (see "Processes").
+    fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
+
+    fn handle_process_exit(_: process::ProcessId, _exit_code: Option<i32>) {}
 }
 
 xm_plugin_api::export_plugin!(Hello);
 ```
 
 Every plugin implements the whole trait for now, including one without views (return any
-small tree: `render_view` is only called for views the manifest declares).
+small tree: `render_view` is only called for views the manifest declares) or without processes
+(leave the two handlers empty).
 
 `xmide-plugin.toml`, next to `Cargo.toml` (format: decision-6):
 
@@ -135,6 +141,33 @@ patches with `guest::update_view(view_id, &[...])`:
 
 The tree must be well formed once the whole batch is applied: children exist, one parent each.
 
+## Processes
+
+A plugin cannot start a process itself: it asks the IDE to run one (a language server, a build
+tool) with `guest::process`, from [`wit/process.wit`](wit/process.wit). The manifest must
+declare the capability, or `spawn` returns an error:
+
+```toml
+capabilities = ["process"]
+```
+
+```rust
+let server = process::spawn(&process::SpawnOptions {
+    program: "rust-analyzer".into(), // a path, or a name looked up in PATH
+    args: vec![],
+    cwd: Some(project_folder),       // without one: the IDE's own working folder
+    env: vec![],                     // added to the IDE's environment
+})?;
+process::write_stdin(server, request.as_bytes())?;
+```
+
+What the process prints arrives in `handle_process_output(id, output, bytes)`, where `output`
+is `Stdout` or `Stderr`. The bytes of one output come in order but split anywhere: collect them
+and cut the lines or messages yourself. `handle_process_exit(id, exit_code)` is the last call
+for a process; `exit_code` is `None` if it was killed. `process::close_stdin(id)` tells the
+process its input is over and `process::kill(id)` stops it. The IDE stops the processes of a
+plugin when the plugin stops.
+
 ## What a plugin can call
 
 `xm_plugin_api::guest` re-exports the host functions of the WIT package. In API 0.1:
@@ -144,3 +177,7 @@ The tree must be well formed once the whole batch is applied: children exist, on
 | `log(level, message)` | A line in the IDE's log, tagged with the plugin id |
 | `show_message(level, message)` | A notification shown to the user |
 | `update_view(view_id, patches)` | Changes the tree of one of the plugin's views |
+| `process::spawn(options)` | Starts a process; needs the `process` capability |
+| `process::write_stdin(id, bytes)` | Writes to its standard input |
+| `process::close_stdin(id)` | Closes its standard input |
+| `process::kill(id)` | Stops it |

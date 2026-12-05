@@ -1,0 +1,42 @@
+/// Sidecars: processes the IDE runs for a plugin (a language server, a debug adapter, a build
+/// tool). A plugin cannot start a process itself; it asks for one here, writes to its standard
+/// input, and receives what it prints through the `handle-process-output` and
+/// `handle-process-exit` exports of the `plugin` world.
+///
+/// Every function needs the `process` capability in the plugin's manifest.
+interface process {
+    /// Identifies a process among those the plugin started. Never reused.
+    type process-id = u64;
+
+    record spawn-options {
+        /// A path, or a name looked up in `PATH`.
+        program: string,
+        args: list<string>,
+        /// The folder the process runs in. Without one it runs in the IDE's own working
+        /// folder, which is not the open project: pass a folder whenever it matters.
+        cwd: option<string>,
+        /// Variables set on top of the IDE's environment, which the process inherits.
+        env: list<tuple<string, string>>,
+    }
+
+    /// Which output of a process some bytes came from.
+    enum output-stream {
+        stdout,
+        stderr,
+    }
+
+    /// Starts a process. Returns at once; an error says why it could not be started (the
+    /// capability is missing, the program was not found...).
+    spawn: func(options: spawn-options) -> result<process-id, string>;
+
+    /// Writes to the standard input of a process. An error if the process ended or its
+    /// standard input is closed.
+    write-stdin: func(process: process-id, bytes: list<u8>) -> result<_, string>;
+
+    /// Closes the standard input of a process: it has no more input to read. Does nothing if
+    /// it is already closed or the process ended.
+    close-stdin: func(process: process-id);
+
+    /// Stops a process. Its exit is still reported. Does nothing if it already ended.
+    kill: func(process: process-id);
+}

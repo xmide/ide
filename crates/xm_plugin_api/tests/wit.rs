@@ -39,8 +39,19 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     let world = &resolve.worlds[package.worlds["plugin"]];
     assert_eq!(
         names(world.exports.iter()),
-        ["activate", "run-command", "render-view", "handle-event"]
+        [
+            "activate",
+            "run-command",
+            "render-view",
+            "handle-event",
+            "handle-process-output",
+            "handle-process-exit"
+        ]
     );
+
+    let process = &resolve.interfaces[package.interfaces["process"]];
+    let functions: Vec<&str> = process.functions.keys().map(String::as_str).collect();
+    assert_eq!(functions, ["spawn", "write-stdin", "close-stdin", "kill"]);
 
     let view = &resolve.interfaces[package.interfaces["view"]];
     let mut types: Vec<&str> = view.types.keys().map(String::as_str).collect();

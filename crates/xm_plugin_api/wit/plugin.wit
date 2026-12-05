@@ -41,8 +41,10 @@ interface host {
 /// What every plugin implements.
 world plugin {
     use view.{tree, event};
+    use process.{process-id, output-stream};
 
     import host;
+    import process;
 
     /// Called once, after the component is loaded and before anything else.
     export activate: func();
@@ -59,4 +61,13 @@ world plugin {
 
     /// Tells the plugin what the user did in one of its views.
     export handle-event: func(view-id: string, event: event);
+
+    /// Gives the plugin what one of the processes it started printed. The bytes of one output
+    /// arrive in order, split wherever they happened to be read: a line or a message may come
+    /// in several calls, and several in one.
+    export handle-process-output: func(process: process-id, output: output-stream, bytes: list<u8>);
+
+    /// Tells the plugin that one of its processes ended, after all of its output. `exit-code`
+    /// is empty if the process was killed.
+    export handle-process-exit: func(process: process-id, exit-code: option<s32>);
 }

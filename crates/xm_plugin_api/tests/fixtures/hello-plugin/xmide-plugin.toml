@@ -9,6 +9,18 @@ id = "say-hello"
 title = "Hello: Say Hello"
 
 [[contributes.commands]]
+id = "run-echo"
+title = "Hello: Run echo"
+
+[[contributes.commands]]
+id = "run-cat"
+title = "Hello: Run cat"
+
+[[contributes.commands]]
+id = "run-sleep"
+title = "Hello: Run sleep (test)"
+
+[[contributes.commands]]
 id = "crash"
 title = "Hello: Crash (test)"
 

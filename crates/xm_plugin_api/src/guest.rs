@@ -4,7 +4,7 @@
 //! and exports it once with [`export_plugin!`](crate::export_plugin):
 //!
 //! ```ignore
-//! use xm_plugin_api::guest::{self, MessageLevel, Plugin, view};
+//! use xm_plugin_api::guest::{self, MessageLevel, Plugin, process, view};
 //!
 //! struct Hello;
 //!
@@ -22,6 +22,10 @@
 //!     }
 //!
 //!     fn handle_event(_view_id: String, _event: view::Event) {}
+//!
+//!     fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
+//!
+//!     fn handle_process_exit(_: process::ProcessId, _exit_code: Option<i32>) {}
 //! }
 //!
 //! xm_plugin_api::export_plugin!(Hello);
@@ -49,5 +53,13 @@ pub use bindings::xmide::plugin::host::{LogLevel, MessageLevel, log, show_messag
 pub mod view {
     pub use super::bindings::xmide::plugin::view::{
         Event, InputChange, Node, NodeId, NodeKind, Patch, TextInput, Tree,
+    };
+}
+
+/// Sidecars, the processes the IDE runs for a plugin: the `process` interface. Needs the
+/// `process` capability.
+pub mod process {
+    pub use super::bindings::xmide::plugin::process::{
+        OutputStream, ProcessId, SpawnOptions, close_stdin, kill, spawn, write_stdin,
     };
 }

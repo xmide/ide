@@ -48,7 +48,14 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
         .collect();
     assert_eq!(
         exports,
-        ["activate", "run-command", "render-view", "handle-event"]
+        [
+            "activate",
+            "run-command",
+            "render-view",
+            "handle-event",
+            "handle-process-output",
+            "handle-process-exit"
+        ]
     );
 
     let imports_host = world.imports.keys().any(|key| match key {
