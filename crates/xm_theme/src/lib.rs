@@ -63,6 +63,9 @@ pub struct ThemeColors {
     pub input_background: Hsla,
     /// The selected row of a list.
     pub list_selection_background: Hsla,
+    /// Push buttons.
+    pub button_background: Hsla,
+    pub button_foreground: Hsla,
     /// The stripe that marks how serious a notification is.
     pub notification_info: Hsla,
     pub notification_warning: Hsla,

@@ -4,5 +4,14 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[dependencies]
+gpui.workspace = true
+xm_editor.workspace = true
+xm_theme.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+xm_actions.workspace = true
+
 [lints]
 workspace = true

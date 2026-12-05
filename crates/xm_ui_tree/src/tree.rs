@@ -82,6 +82,11 @@ impl UiTree {
         ids.iter().map(|child| &self.nodes[child])
     }
 
+    /// Every node, in no particular order.
+    pub fn nodes(&self) -> impl Iterator<Item = &Node> {
+        self.nodes.values()
+    }
+
     /// How many nodes the tree has.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -245,8 +250,8 @@ mod tests {
         assert_eq!(tree.len(), 6);
         assert_eq!(ids(tree.children(1)), [2, 3, 4]);
         assert_eq!(ids(tree.children(4)), [5, 6]);
-        assert_eq!(ids(tree.children(3)), []);
-        assert_eq!(ids(tree.children(99)), []);
+        assert!(ids(tree.children(3)).is_empty());
+        assert!(ids(tree.children(99)).is_empty());
         assert_eq!(tree.node(6), Some(&text(6, "two")));
         assert_eq!(tree.node(99), None);
     }

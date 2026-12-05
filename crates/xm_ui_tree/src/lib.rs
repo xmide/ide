@@ -1,14 +1,16 @@
 //! The host side of a plugin view: the tree of UI nodes a plugin describes, kept by node id
 //! and changed with patches (decision-8, `xm_plugin_api/wit/view.wit`).
 //!
-//! This crate has its own plain types, so neither the WebAssembly runtime nor GPUI is needed
-//! to hold, check or test a tree. For now it is the model only: [`UiTree`] holds the current
-//! nodes and [`UiTree::apply`] changes them, refusing anything that would leave the tree
-//! malformed.
+//! This crate has its own plain types, so the WebAssembly runtime is not needed to hold, check,
+//! draw or test a tree. [`UiTree`] is the model: it holds the current nodes and
+//! [`UiTree::apply`] changes them, refusing anything that would leave the tree malformed.
+//! [`TreeView`] draws a tree with GPUI and reports what the user does in it as [`Event`]s.
 
 mod tree;
+mod view;
 
 pub use tree::{TreeError, UiTree};
+pub use view::TreeView;
 
 /// Identifies a node inside one view. Chosen by the plugin and stable for as long as the node
 /// means the same thing.

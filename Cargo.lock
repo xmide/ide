@@ -7889,6 +7889,12 @@ dependencies = [
 [[package]]
 name = "xm_ui_tree"
 version = "0.1.0"
+dependencies = [
+ "gpui",
+ "xm_actions",
+ "xm_editor",
+ "xm_theme",
+]
 
 [[package]]
 name = "xm_workspace"
