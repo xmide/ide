@@ -7845,8 +7845,11 @@ dependencies = [
  "async-channel 2.5.0",
  "gpui",
  "xm_actions",
+ "xm_editor",
  "xm_plugin_api",
  "xm_plugin_host",
+ "xm_theme",
+ "xm_ui_tree",
  "xm_workspace",
 ]
 

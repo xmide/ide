@@ -8,14 +8,27 @@
 //! A plugin's commands become actions named `<plugin id>.<command id>`: they are listed in the
 //! command palette, get their default key if it is free, and run on the plugin thread. What
 //! a plugin has to tell the user (`show-message`, a command that failed) is a notification.
+//!
+//! A plugin's side-panel views become side panels named `<plugin id>.<view id>`, each a
+//! [`PluginViewPanel`]: it asks the plugin for its tree when first shown, sends it what the
+//! user does there, and is changed by the plugin's `update-view`.
 
 use std::path::PathBuf;
 
-use gpui::{Action, App, BorrowAppContext, Global};
+use gpui::{
+    Action, AnyView, AnyWindowHandle, App, AppContext, BorrowAppContext, Context, Entity, Global,
+    WeakEntity, Window,
+};
 use xm_actions::{ActionRegistry, Keymap};
-use xm_plugin_api::Manifest;
-use xm_plugin_host::{MessageLevel, PluginEvent, PluginRuntime};
-use xm_workspace::{Notification, NotificationLevel};
+use xm_plugin_api::{Manifest, ViewLocation};
+use xm_plugin_host::{MessageLevel, PluginEvent, PluginRuntime, view};
+use xm_ui_tree::TreeError;
+use xm_workspace::{Notification, NotificationLevel, SidePanelRegistry};
+
+mod convert;
+mod view_panel;
+
+pub use view_panel::PluginViewPanel;
 
 /// Runs a command of a plugin. One value per contributed command is registered in the
 /// [`ActionRegistry`] under `<plugin id>.<command id>`.
@@ -50,6 +63,16 @@ pub struct Plugins {
     active: Vec<ActivePlugin>,
     problems: Vec<PluginProblem>,
     ready: bool,
+    /// The view panels built so far, in every window.
+    panels: Vec<BuiltPanel>,
+}
+
+/// A panel showing a plugin view, and the window it is in.
+struct BuiltPanel {
+    plugin_id: String,
+    view_id: String,
+    window: AnyWindowHandle,
+    panel: WeakEntity<PluginViewPanel>,
 }
 
 impl Global for Plugins {}
@@ -82,6 +105,75 @@ impl Plugins {
         }
     }
 
+    /// Tells a plugin what the user did in one of its views, on the plugin thread.
+    pub(crate) fn send_event(&self, plugin_id: &str, view_id: &str, event: view::Event) {
+        if let Some(runtime) = &self.runtime {
+            runtime.send_event(plugin_id, view_id, event);
+        }
+    }
+
+    /// A panel for a view was built: remembers it and asks the plugin for the view's tree.
+    fn panel_built(
+        &mut self,
+        plugin_id: &str,
+        view_id: &str,
+        window: AnyWindowHandle,
+        panel: &Entity<PluginViewPanel>,
+    ) {
+        self.panels.push(BuiltPanel {
+            plugin_id: plugin_id.to_owned(),
+            view_id: view_id.to_owned(),
+            window,
+            panel: panel.downgrade(),
+        });
+        if let Some(runtime) = &self.runtime {
+            runtime.render_view(plugin_id, view_id);
+        }
+    }
+
+    /// Runs `change` on every panel of a view, each in its window, and forgets the panels
+    /// that are gone. Returns a refusal if any panel refused.
+    fn update_panels(
+        &mut self,
+        plugin_id: &str,
+        view_id: &str,
+        cx: &mut App,
+        change: impl Fn(
+            &mut PluginViewPanel,
+            &mut Window,
+            &mut Context<PluginViewPanel>,
+        ) -> Result<(), TreeError>,
+    ) -> Result<(), TreeError> {
+        self.panels.retain(|built| built.panel.upgrade().is_some());
+        let mut outcome = Ok(());
+        for built in &self.panels {
+            if built.plugin_id != plugin_id || built.view_id != view_id {
+                continue;
+            }
+            let Some(panel) = built.panel.upgrade() else {
+                continue;
+            };
+            let changed = built.window.update(cx, |_, window, cx| {
+                panel.update(cx, |panel, cx| change(panel, window, cx))
+            });
+            if let Ok(Err(error)) = changed {
+                outcome = Err(error);
+            }
+        }
+        outcome
+    }
+
+    /// Tells the user, under the plugin's name, why one of its views was not shown or changed.
+    fn report_view(&self, plugin_id: &str, view_id: &str, problem: &str, cx: &mut App) {
+        eprintln!("xmide: [{plugin_id}] view {view_id}: {problem}");
+        let text = format!("The view \"{view_id}\" {problem}.");
+        let source = self.display_name(plugin_id);
+        xm_workspace::notify(
+            Notification::new(NotificationLevel::Error, source, text),
+            cx,
+        );
+    }
+
     /// The name a plugin shows to the user: its manifest name, or its id if it is not running.
     fn display_name(&self, plugin_id: &str) -> String {
         let plugin = self
@@ -99,6 +191,7 @@ impl Plugins {
         match event {
             PluginEvent::Activated { manifest, folder } => {
                 register_commands(&manifest, cx);
+                register_views(&manifest, cx);
                 self.active.push(ActivePlugin { manifest, folder });
             }
             PluginEvent::Problem { folder, error } => {
@@ -154,8 +247,43 @@ impl Plugins {
                 let notification = Notification::new(NotificationLevel::Error, source, error);
                 xm_workspace::notify(notification, cx);
             }
-            // Nothing shows plugin views yet (TASK-17.4).
-            PluginEvent::ViewUpdate { .. } | PluginEvent::ViewRendered { .. } => {}
+            PluginEvent::ViewRendered {
+                plugin_id,
+                view_id,
+                result,
+            } => {
+                let shown = match result.map(convert::tree) {
+                    Ok(tree) => self
+                        .update_panels(&plugin_id, &view_id, cx, |panel, window, cx| {
+                            panel.show_tree(tree.clone(), window, cx)
+                        })
+                        .map_err(|error| format!("was not shown: {error}")),
+                    Err(error) => {
+                        let _ = self.update_panels(&plugin_id, &view_id, cx, |panel, _, cx| {
+                            panel.show_failure(cx);
+                            Ok(())
+                        });
+                        Err(format!("was not shown: {error}"))
+                    }
+                };
+                if let Err(problem) = shown {
+                    self.report_view(&plugin_id, &view_id, &problem, cx);
+                }
+            }
+            PluginEvent::ViewUpdate {
+                plugin_id,
+                view_id,
+                patches,
+            } => {
+                let patches: Vec<_> = patches.into_iter().map(convert::patch).collect();
+                let applied = self.update_panels(&plugin_id, &view_id, cx, |panel, window, cx| {
+                    panel.apply(patches.clone(), window, cx)
+                });
+                if let Err(error) = applied {
+                    let problem = format!("was not changed: {error}");
+                    self.report_view(&plugin_id, &view_id, &problem, cx);
+                }
+            }
         }
     }
 }
@@ -198,11 +326,50 @@ fn register_commands(manifest: &Manifest, cx: &mut App) {
     }
 }
 
+/// Makes the side-panel views of a plugin that was just activated into side panels, named
+/// `<plugin id>.<view id>` and listed in the activity bar under the first letter of their
+/// title, until icon themes exist. A view that cannot be registered is reported to the user; the plugin stays active.
+fn register_views(manifest: &Manifest, cx: &mut App) {
+    for contributed in &manifest.views {
+        // The only location in v0; a new one has to be handled here.
+        let ViewLocation::SidePanel = contributed.location;
+        let panel_id = format!("{}.{}", manifest.id, contributed.id);
+        let icon: String = contributed.title.chars().take(1).collect();
+        let icon = icon.to_uppercase();
+        let (plugin_id, view_id) = (manifest.id.clone(), contributed.id.clone());
+        let build = move |_, window: &mut Window, cx: &mut App| -> AnyView {
+            let panel = cx.new(|_| PluginViewPanel::new(plugin_id.clone(), view_id.clone()));
+            let window = window.window_handle();
+            cx.update_global::<Plugins, _>(|plugins, _| {
+                plugins.panel_built(&plugin_id, &view_id, window, &panel);
+            });
+            panel.into()
+        };
+        let registry = cx.default_global::<SidePanelRegistry>();
+        let registered = registry.register(panel_id, contributed.title.clone(), icon, build);
+        if let Err(error) = registered {
+            let title = &contributed.title;
+            let text = format!("The view \"{title}\" was not added: {error}.");
+            eprintln!("xmide: [{}] {text}", manifest.id);
+            let notification =
+                Notification::new(NotificationLevel::Warning, manifest.name.clone(), text);
+            xm_workspace::notify(notification, cx);
+        }
+    }
+    // The activity bar is drawn from the registry, which windows do not observe.
+    cx.refresh_windows();
+}
+
 /// Sets the [`Plugins`] global and starts loading the plugins of the user's plugins folder in
 /// the background. The [`ActionRegistry`] and [`Keymap`] globals must be set before.
 pub fn init(cx: &mut App) {
+    init_in(xm_plugin_host::plugins_dir(), cx);
+}
+
+/// [`init`] with the plugins of another folder, or with none.
+pub fn init_in(plugins_dir: Option<PathBuf>, cx: &mut App) {
     let (sender, events) = async_channel::unbounded();
-    let runtime = xm_plugin_host::plugins_dir().and_then(|folder| {
+    let runtime = plugins_dir.and_then(|folder| {
         // The receiver lives as long as the application, so sending only fails at exit.
         let on_event = move |event| drop(sender.send_blocking(event));
         PluginRuntime::start(folder, on_event)
@@ -236,7 +403,7 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, actions};
+    use gpui::{Render, TestAppContext, actions, div, prelude::*};
     use xm_workspace::NotificationCenter;
 
     use super::*;
@@ -356,6 +523,143 @@ mod tests {
             [
                 "Warning Hello: Careful",
                 "Error Hello: plugin acme.hello crashed: unreachable",
+            ]
+        );
+    }
+
+    const VIEW_MANIFEST: &str = r#"
+        id = "acme.hello"
+        name = "Hello"
+        version = "1.0.0"
+        api_version = "0.1"
+        entry = "hello.wasm"
+
+        [[contributes.views]]
+        id = "greeter"
+        title = "greeter view"
+        location = "side-panel"
+    "#;
+
+    /// A window's content: the panels built in the test.
+    struct Host(Vec<AnyView>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().children(self.0.clone())
+        }
+    }
+
+    fn text(id: view::NodeId, text: &str) -> view::Node {
+        view::Node {
+            id,
+            kind: view::NodeKind::Text(text.into()),
+            children: Vec::new(),
+        }
+    }
+
+    /// A column (1) holding the given nodes.
+    fn column(children: &[view::NodeId], nodes: Vec<view::Node>) -> view::Tree {
+        let root = view::Node {
+            id: 1,
+            kind: view::NodeKind::Column,
+            children: children.to_vec(),
+        };
+        view::Tree {
+            root: 1,
+            nodes: [vec![root], nodes].concat(),
+        }
+    }
+
+    #[gpui::test]
+    fn views_become_side_panels_that_refuse_malformed_trees_and_patches(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            xm_theme::init(cx);
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+            cx.set_global(Plugins::default());
+        });
+        let manifest = Manifest::parse(VIEW_MANIFEST).unwrap();
+        let folder = PathBuf::from("/plugins/hello");
+        apply(PluginEvent::Activated { manifest, folder }, cx);
+
+        let build = cx.update(|cx| {
+            let registry = cx.global::<SidePanelRegistry>();
+            let panel = registry.get("acme.hello.greeter").expect("a side panel");
+            assert_eq!(
+                (panel.title.as_ref(), panel.icon.as_ref()),
+                ("greeter view", "G")
+            );
+            panel.build_view.clone()
+        });
+        let (host, cx) = cx.add_window_view(|_, _| Host(Vec::new()));
+        let show = |cx: &mut gpui::VisualTestContext| {
+            host.update_in(cx, |host, window, cx| {
+                let view = build(WeakEntity::new_invalid(), window, cx);
+                host.0.push(view.clone());
+                cx.notify();
+                view.downcast::<PluginViewPanel>().ok().unwrap()
+            })
+        };
+        let rendered = |result| PluginEvent::ViewRendered {
+            plugin_id: "acme.hello".into(),
+            view_id: "greeter".into(),
+            result,
+        };
+        let updated = |patches| PluginEvent::ViewUpdate {
+            plugin_id: "acme.hello".into(),
+            view_id: "greeter".into(),
+            patches,
+        };
+
+        // Until the plugin answers, a message; then its tree, changed by its patches.
+        let panel = show(cx);
+        let message = |panel: &Entity<PluginViewPanel>, cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |panel, _| panel.message())
+        };
+        assert_eq!(message(&panel, cx), Some("Loading…"));
+        apply(updated(vec![view::Patch::RemoveNode(1)]), cx);
+        apply(rendered(Ok(column(&[2], vec![text(2, "Hi")]))), cx);
+        apply(updated(vec![view::Patch::SetNode(text(2, "Hello"))]), cx);
+        let tree = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |panel, cx| panel.tree(cx).cloned().unwrap())
+        };
+        let shown = tree(cx);
+        assert_eq!(
+            shown.node(2).unwrap().kind,
+            xm_ui_tree::NodeKind::Text("Hello".into())
+        );
+        assert_eq!(message(&panel, cx), None);
+        assert!(notifications(cx).is_empty());
+
+        // A malformed batch is refused whole and reported; the panel stays as it was.
+        let batch = vec![
+            view::Patch::SetNode(text(2, "Bye")),
+            view::Patch::RemoveNode(9),
+        ];
+        apply(updated(batch), cx);
+        assert_eq!(tree(cx), shown);
+
+        // A malformed tree, or a plugin that fails, leaves a message in the panel that was
+        // waiting and nothing else changed.
+        let waiting = show(cx);
+        apply(rendered(Ok(column(&[7], Vec::new()))), cx);
+        assert_eq!(
+            message(&waiting, cx),
+            Some("This view could not be loaded.")
+        );
+        let waiting = show(cx);
+        apply(rendered(Err("plugin acme.hello crashed".into())), cx);
+        assert_eq!(
+            message(&waiting, cx),
+            Some("This view could not be loaded.")
+        );
+        assert_eq!(tree(cx), shown);
+        assert_eq!(
+            notifications(cx),
+            [
+                "Error Hello: The view \"greeter\" was not changed: node 9 cannot be removed: it does not exist.",
+                "Error Hello: The view \"greeter\" was not shown: node 1 has a child that does not exist, node 7.",
+                "Error Hello: The view \"greeter\" was not shown: plugin acme.hello crashed.",
             ]
         );
     }
