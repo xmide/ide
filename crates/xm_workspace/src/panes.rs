@@ -109,7 +109,8 @@ impl Workspace {
     /// The Split Right and Split Down actions: opens a pane on the given side of the active
     /// one, showing what the active tab shows, and goes to it. Both tabs are editors of the
     /// same document, each with its own cursor and scroll position; the new one starts
-    /// where the other is. If the active tab is not an editor, or there is none, the new pane is empty.
+    /// where the other is. A tab of a custom editor gets a second view of that editor for
+    /// the same file. If the active tab is neither, or there is none, the new pane is empty.
     pub fn split_active_tab(
         &mut self,
         side: Direction,
@@ -121,8 +122,21 @@ impl Workspace {
         let editor = source
             .active_view()
             .and_then(|view| view.clone().downcast::<Editor>().ok());
+        let custom = source
+            .active_view()
+            .and_then(|view| self.custom_editor_of(view.entity_id(), cx));
         let pane = self.split_pane(side, window, cx);
-        let (Some(title), Some(editor)) = (title, editor) else {
+        let Some(title) = title else {
+            return pane;
+        };
+        if let Some((custom, path)) = custom {
+            let copy = self.open_custom_tab(&custom, &path, title, window, cx);
+            if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
+                file.views.push(copy);
+            }
+            return pane;
+        }
+        let Some(editor) = editor else {
             return pane;
         };
         let document = editor.read(cx).document().clone();

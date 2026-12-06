@@ -3022,3 +3022,182 @@ fn notifications_stack_and_are_dismissed_by_a_click_or_by_time(cx: &mut TestAppC
     cx.simulate_click(bottom_toast, Modifiers::default());
     assert!(shown(cx).is_empty());
 }
+
+/// What the custom editors of these tests show: the path they were built for.
+struct Card {
+    path: std::path::PathBuf,
+    focus_handle: gpui::FocusHandle,
+}
+
+impl Render for Card {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .track_focus(&self.focus_handle)
+            .child(self.path.display().to_string())
+    }
+}
+
+impl Focusable for Card {
+    fn focus_handle(&self, _cx: &App) -> gpui::FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+/// Registers a custom editor showing a [`Card`] for the files with this extension.
+fn register_card_editor(
+    id: &'static str,
+    is_default: bool,
+    extension: &'static str,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let opens = move |path: &std::path::Path| path.extension().is_some_and(|e| e == extension);
+    let build = |path: &std::path::Path, _: &mut Window, cx: &mut App| {
+        let path = path.to_path_buf();
+        let focus_handle = cx.focus_handle();
+        CustomEditorView::new(cx.new(|_| Card { path, focus_handle }), cx)
+    };
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<CustomEditorRegistry>();
+        registry.register(id, id, is_default, opens, build).unwrap();
+    });
+    cx.run_until_parked();
+}
+
+/// What the tabs of every pane show, pane by pane: `card` with the path's file name for a
+/// [`Card`], `text` for an editor.
+fn tab_kinds(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    workspace.read_with(cx, |workspace, cx| {
+        let mut kinds = Vec::new();
+        for pane in workspace.panes() {
+            let pane = pane.read(cx);
+            for view in (0..pane.tab_count()).filter_map(|index| pane.view(index)) {
+                kinds.push(match view.clone().downcast::<Card>() {
+                    Ok(card) => format!("card {}", file_tab::tab_title(&card.read(cx).path)),
+                    Err(_) => "text".to_string(),
+                });
+            }
+        }
+        kinds
+    })
+}
+
+#[gpui::test]
+fn a_default_custom_editor_opens_its_files_in_a_tab_like_any_file(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("custom-editor", &["a.card", "b.txt", "c.raw"]);
+    let (workspace, cx) = open_workspace(cx);
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let path = folder.0.join(name);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path, window, cx)
+        });
+        cx.run_until_parked();
+    };
+    let showing = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let path = folder.0.join(name);
+        workspace.read_with(cx, |workspace, _| {
+            let editor = workspace.custom_editor_showing(path);
+            editor.map(ToString::to_string)
+        })
+    };
+    register_card_editor("cards", true, "card", cx);
+    register_card_editor("raw", false, "raw", cx);
+
+    // Its own view, built for that file, in a tab that has the focus. Other files, and the
+    // files of an editor that is only an option, are text.
+    open("a.card", cx);
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1,a.card]");
+    assert_eq!(tab_kinds(&workspace, cx), ["text", "card a.card"]);
+    assert_eq!(focused_tab(&workspace, cx), Some(1));
+    assert_eq!(showing("a.card", cx).as_deref(), Some("cards"));
+    open("b.txt", cx);
+    open("c.raw", cx);
+    assert_eq!(
+        tab_kinds(&workspace, cx),
+        ["text", "card a.card", "text", "text"]
+    );
+    assert_eq!(showing("c.raw", cx), None);
+
+    // Opened again: the same tab.
+    open("a.card", cx);
+    assert_eq!(
+        panes_state(&workspace, cx),
+        "[Untitled-1,a.card,b.txt,c.raw]"
+    );
+    assert_eq!(focused_tab(&workspace, cx), Some(1));
+
+    // Split: a second view of the same editor for the same file. Moved to another pane
+    // (the one it leaves empty goes away), the tab is still that file's.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.split_active_tab(Direction::Right, window, cx);
+        workspace.split_pane(Direction::Right, window, cx);
+        workspace.focus_adjacent_pane(false, window, cx);
+        workspace.move_tab_to_next_pane(window, cx);
+    });
+    assert_eq!(
+        panes_state(&workspace, cx),
+        "Untitled-1,a.card,b.txt,c.raw | [a.card]"
+    );
+    assert_eq!(
+        tab_kinds(&workspace, cx),
+        ["text", "card a.card", "text", "text", "card a.card"]
+    );
+    open("a.card", cx);
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+
+    // Renamed: both tabs take the new name.
+    workspace.update(cx, |workspace, cx| {
+        workspace.move_open_files(&folder.0.join("a.card"), &folder.0.join("z.card"), cx);
+    });
+    assert_eq!(
+        panes_state(&workspace, cx),
+        "Untitled-1,z.card,b.txt,c.raw | [z.card]"
+    );
+    assert_eq!(showing("z.card", cx).as_deref(), Some("cards"));
+}
+
+#[gpui::test]
+fn the_files_of_a_removed_custom_editor_are_opened_again_as_text(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("custom-editor-removed", &["a.card", "b.txt"]);
+    std::fs::write(folder.0.join("a.card"), "ace of spades").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    register_card_editor("cards", true, "card", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("a.card"), window, cx);
+        workspace.split_active_tab(Direction::Right, window, cx);
+        workspace.open_file(folder.0.join("b.txt"), window, cx);
+    });
+    assert_eq!(
+        panes_state(&workspace, cx),
+        "Untitled-1,a.card | [a.card,b.txt]"
+    );
+
+    // Another editor leaving changes nothing here.
+    register_card_editor("other", true, "other", cx);
+    cx.update(|_, cx| cx.global_mut::<CustomEditorRegistry>().unregister("other"));
+    cx.run_until_parked();
+    assert_eq!(
+        tab_kinds(&workspace, cx),
+        ["text", "card a.card", "card a.card", "text"]
+    );
+
+    // Its own leaving: one text tab where the first tab was; the user stays where they were.
+    cx.update(|_, cx| cx.global_mut::<CustomEditorRegistry>().unregister("cards"));
+    cx.run_until_parked();
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1,a.card | [b.txt]");
+    assert_eq!(tab_kinds(&workspace, cx), ["text", "text", "text"]);
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(
+            workspace
+                .custom_editor_showing(folder.0.join("a.card"))
+                .is_none()
+        );
+        let view = workspace.panes()[0].read(cx).view(1).unwrap().clone();
+        let editor = view.downcast::<Editor>().unwrap();
+        assert_eq!(editor.read(cx).buffer().text(), "ace of spades");
+    });
+
+    // Registered again, it is a new editor: the text tab stays until the file is reopened.
+    register_card_editor("cards", true, "card", cx);
+    assert_eq!(tab_kinds(&workspace, cx), ["text", "text", "text"]);
+}

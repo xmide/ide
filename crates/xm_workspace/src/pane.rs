@@ -148,10 +148,22 @@ impl Pane {
         view: Entity<V>,
         cx: &App,
     ) {
+        let focus_handle = view.focus_handle(cx);
+        self.open_view_tab(title, view.into(), focus_handle);
+    }
+
+    /// [`Pane::open_tab`] for a view whose type is not known here: `focus_handle` is what
+    /// gives it the keyboard.
+    pub fn open_view_tab(
+        &mut self,
+        title: impl Into<SharedString>,
+        view: AnyView,
+        focus_handle: FocusHandle,
+    ) {
         self.tabs.push(Tab {
             title: title.into(),
-            focus_handle: view.focus_handle(cx),
-            view: view.into(),
+            focus_handle,
+            view,
             modified: false,
             deleted: false,
         });

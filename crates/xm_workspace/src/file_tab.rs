@@ -12,7 +12,7 @@ use xm_project::{FileStamp, LineEnding, file_stamp, read_text_file};
 use xm_syntax::{Language, LanguageRegistry, SyntaxTree};
 use xm_text::Buffer;
 
-use crate::Workspace;
+use crate::{CustomEditorRegistry, Workspace};
 
 /// The languages files can be highlighted in, as a GPUI global set once at startup. Without
 /// it every file is plain text.
@@ -53,6 +53,9 @@ pub(crate) struct OpenFile {
     /// The file's text as that language understands it, made the first time the file is
     /// highlighted and brought up to date after each edit.
     pub(crate) syntax: Option<SyntaxTree>,
+    /// The custom editor its tabs show instead of a text editor, by id and registration.
+    /// See `custom_editors.rs`.
+    pub(crate) custom_editor: Option<(SharedString, u64)>,
 }
 
 /// What a tab shows for a file that cannot be opened as text: the reason.
@@ -101,7 +104,8 @@ impl Workspace {
     /// there, or else the user is taken to the pane that has it.
     ///
     /// A file that cannot be shown (too large, not UTF-8 text, unreadable) still gets a tab,
-    /// with the reason in place of an editor.
+    /// with the reason in place of an editor. A file that a custom editor is the default
+    /// for gets a tab with that editor's view, and is not read here.
     pub fn open_file(
         &mut self,
         path: impl AsRef<Path>,
@@ -130,6 +134,22 @@ impl Workspace {
         let title = tab_title(path);
         // Before reading: a change made while reading is then noticed, not missed.
         let disk = file_stamp(path);
+        let registry = cx.try_global::<CustomEditorRegistry>();
+        if let Some(editor) = registry.and_then(|registry| registry.default_for(path)) {
+            let editor = editor.clone();
+            let view = self.open_custom_tab(&editor, path, title, window, cx);
+            self.open_files.push(OpenFile {
+                path: path.to_path_buf(),
+                views: vec![view],
+                line_ending: None,
+                disk,
+                language: None,
+                syntax: None,
+                custom_editor: Some((editor.id, editor.registration)),
+            });
+            self.watch_loaded_directories();
+            return;
+        }
         let (view, line_ending) = match read_text_file(path) {
             Ok(file) => {
                 let buffer = Buffer::from(file.text.as_str());
@@ -157,6 +177,7 @@ impl Workspace {
             disk,
             language: language_of(path, cx),
             syntax: None,
+            custom_editor: None,
         });
         self.highlight_view(view, cx);
         // Its folder is watched from now on, wherever it is.

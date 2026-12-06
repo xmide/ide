@@ -28,6 +28,7 @@ mod close;
 mod command_palette;
 mod context_menu;
 mod contributions;
+mod custom_editors;
 mod delete;
 mod disk_changes;
 mod dock;
@@ -59,6 +60,7 @@ pub use contributions::{
     BuildPanelView, DuplicateId, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry,
     StatusAlignment, StatusBarRegistry, StatusItem,
 };
+pub use custom_editors::{BuildEditorView, CustomEditor, CustomEditorRegistry, CustomEditorView};
 pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
@@ -297,6 +299,12 @@ impl Workspace {
         .detach();
 
         Self::observe_notifications(cx);
+
+        // An editor that leaves the registry (its plugin was unloaded) leaves its tabs.
+        cx.observe_global_in::<CustomEditorRegistry>(window, |workspace, window, cx| {
+            workspace.reopen_files_of_removed_editors(window, cx);
+        })
+        .detach();
 
         let mut workspace = Self {
             focus_handle,

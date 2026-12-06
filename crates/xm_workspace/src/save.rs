@@ -75,6 +75,7 @@ impl Workspace {
                         path,
                         views,
                         line_ending: Some(line_ending),
+                        custom_editor: None,
                     });
                     // The name it was given may be that of a language.
                     workspace.highlight_view(view, cx);
