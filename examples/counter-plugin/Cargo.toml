@@ -1,0 +1,15 @@
+# An example plugin: see README.md. It is not a member of the workspace, so the IDE's own
+# builds never compile it; a test of xm_plugin_host builds it for wasm32-wasip2.
+[package]
+name = "counter-plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+xm_plugin_api = { path = "../../crates/xm_plugin_api", features = ["guest"] }
+
+[workspace]

@@ -112,7 +112,9 @@ The component is `target/wasm32-wasip2/release/hello_plugin.wasm` (the crate nam
 `-`). `entry` is a path inside the plugin folder, so copy the file next to the manifest, or
 point `entry` at where it is built.
 
-A complete example is the fixture the tests build:
+A complete example, with the steps to install it in a running xmide and to reload it after a
+change, is [`examples/counter-plugin`](../../examples/counter-plugin). The plugin the tests
+use, with commands that crash and probe the sandbox on purpose, is
 [`tests/fixtures/hello-plugin`](tests/fixtures/hello-plugin).
 
 ## Views

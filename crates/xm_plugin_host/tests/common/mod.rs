@@ -16,38 +16,59 @@ const TARGET: &str = "wasm32-wasip2";
 /// The fixture's component, as its manifest names it.
 pub const WASM: &str = "hello_plugin.wasm";
 
+/// Builds the plugin crate in `source` for [`TARGET`] and returns the folder its component
+/// is in. `name` keeps the builds of different plugins apart.
+fn build(source: &Path, name: &str, release: bool) -> PathBuf {
+    let target_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-build"));
+    let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let output = Command::new(cargo)
+        .args(["build", "--locked", "--target", TARGET, "--target-dir"])
+        .arg(&target_dir)
+        .args(release.then_some("--release"))
+        .current_dir(source)
+        .output()
+        .expect("cargo runs");
+    assert!(
+        output.status.success(),
+        "building {} for {TARGET} failed (is the target installed? \
+         `rustup target add {TARGET}`):\n{}",
+        source.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let profile = if release { "release" } else { "debug" };
+    target_dir.join(TARGET).join(profile)
+}
+
 /// A plugin folder holding the fixture's manifest and its component, built once per test run.
 pub fn fixture_folder() -> &'static Path {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
     FOLDER.get_or_init(|| {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../xm_plugin_api/tests/fixtures/hello-plugin");
-        let target_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hello-plugin-build");
-        let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let output = Command::new(cargo)
-            .args(["build", "--locked", "--target", TARGET, "--target-dir"])
-            .arg(&target_dir)
-            .current_dir(&source)
-            .output()
-            .expect("cargo runs");
-        assert!(
-            output.status.success(),
-            "building the fixture plugin for {TARGET} failed (is the target installed? \
-             `rustup target add {TARGET}`):\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let built = build(&source, "hello-plugin", false);
 
         let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hello-plugin");
         fs::create_dir_all(&folder).unwrap();
         fs::copy(source.join(MANIFEST_FILE), folder.join(MANIFEST_FILE)).unwrap();
-        let wasm = "hello_plugin.wasm";
-        fs::copy(
-            target_dir.join(TARGET).join("debug").join(wasm),
-            folder.join(wasm),
-        )
-        .unwrap();
+        fs::copy(built.join(WASM), folder.join(WASM)).unwrap();
         folder
     })
+}
+
+/// A plugin folder holding the example plugin (`examples/counter-plugin`) as its guide says
+/// to build it: its manifest, and its release component where the manifest expects it.
+pub fn example_folder() -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter-plugin");
+    let built = build(&source, "counter-plugin", true);
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("counter-plugin");
+    let manifest = fs::read_to_string(source.join(MANIFEST_FILE)).unwrap();
+    let entry = xm_plugin_api::Manifest::parse(&manifest).unwrap().entry;
+    let component = folder.join(&entry);
+    fs::create_dir_all(component.parent().unwrap()).unwrap();
+    fs::write(folder.join(MANIFEST_FILE), manifest).unwrap();
+    fs::copy(built.join(entry.file_name().unwrap()), component).unwrap();
+    folder
 }
 
 /// A plugin folder with only the given manifest in it.

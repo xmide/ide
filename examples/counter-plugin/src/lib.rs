@@ -1,0 +1,89 @@
+//! An example xmide plugin: a side panel that counts the clicks on its button, and a command
+//! that sets the count back to zero.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use xm_plugin_api::guest::{
+    self, LogLevel, MessageLevel, Plugin, process,
+    view::{Event, Node, NodeId, NodeKind, Patch, Tree},
+};
+
+/// The view's id in the manifest.
+const VIEW: &str = "counter";
+
+// The nodes of the view. An id stays with its node for as long as the view lives.
+const ROOT: NodeId = 1;
+const COUNT: NodeId = 2;
+const BUTTON: NodeId = 3;
+
+/// The plugin's state lives in statics: the component stays loaded between calls.
+static CLICKS: AtomicU32 = AtomicU32::new(0);
+
+/// The text node that shows the count.
+fn count_node() -> Node {
+    let text = match CLICKS.load(Ordering::Relaxed) {
+        1 => "Clicked 1 time".to_owned(),
+        clicks => format!("Clicked {clicks} times"),
+    };
+    Node {
+        id: COUNT,
+        kind: NodeKind::Text(text),
+        children: Vec::new(),
+    }
+}
+
+/// Redraws the count. Nothing happens if the view is not on screen.
+fn show_count() {
+    guest::update_view(VIEW, &[Patch::SetNode(count_node())]);
+}
+
+struct Counter;
+
+impl Plugin for Counter {
+    fn activate() {
+        guest::log(LogLevel::Info, "counter plugin activated");
+    }
+
+    fn run_command(id: String) -> Result<(), String> {
+        match id.as_str() {
+            "reset" => {
+                CLICKS.store(0, Ordering::Relaxed);
+                show_count();
+                guest::show_message(MessageLevel::Info, "The counter is back to 0.");
+                Ok(())
+            }
+            _ => Err(format!("unknown command: {id}")),
+        }
+    }
+
+    fn render_view(_view_id: String) -> Tree {
+        let button = Node {
+            id: BUTTON,
+            kind: NodeKind::Button("Click me".into()),
+            children: Vec::new(),
+        };
+        let root = Node {
+            id: ROOT,
+            kind: NodeKind::Column,
+            children: vec![COUNT, BUTTON],
+        };
+        Tree {
+            root: ROOT,
+            nodes: vec![root, count_node(), button],
+        }
+    }
+
+    fn handle_event(_view_id: String, event: Event) {
+        if let Event::Click(BUTTON) = event {
+            CLICKS.fetch_add(1, Ordering::Relaxed);
+            show_count();
+        }
+    }
+
+    // This plugin starts no process.
+    fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
+
+    fn handle_process_exit(_: process::ProcessId, _exit_code: Option<i32>) {}
+}
+
+xm_plugin_api::export_plugin!(Counter);
