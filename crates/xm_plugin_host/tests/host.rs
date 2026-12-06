@@ -286,6 +286,28 @@ fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
     let none = Err("no card 99 is open".to_string());
     assert_eq!(ask(99, EditorRequest::Save), (none, String::new()));
 
+    // The file was renamed: the plugin is told, and saves it where it is now.
+    let renamed = &folder.join("wishes.greeting");
+    fs::rename(path, renamed).unwrap();
+    let before = recorder.calls().len();
+    plugin.editor_moved(7, renamed).unwrap();
+    let told = format!("card 7 moved to {}", renamed.display());
+    assert!(
+        recorder.calls()[before].ends_with(&told),
+        "{:?}",
+        recorder.calls()
+    );
+    plugin
+        .editor_request(7, EditorRequest::Undo)
+        .unwrap()
+        .unwrap();
+    plugin
+        .editor_request(7, EditorRequest::Save)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read_to_string(renamed).unwrap(), "Signed 1 times\n");
+    assert!(!path.exists());
+
     // Closed: the plugin is told, and has forgotten the instance.
     let before = recorder.calls().len();
     plugin.close_editor(7).unwrap();

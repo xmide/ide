@@ -94,6 +94,9 @@ impl Plugin for Hello {
         Ok(())
     }
 
+    // The file of an open editor was renamed or moved.
+    fn handle_editor_moved(_: editor::InstanceId, _path: String) {}
+
     fn close_editor(_: editor::InstanceId) {}
 
     // What a process the plugin started printed, and its end (see "Processes").
@@ -206,6 +209,8 @@ by a number the IDE chooses instead of a view id:
 - `handle_editor_event(instance, event)` says what the user did in that tab.
 - `guest::editor::update(instance, &[...])` changes that tab's tree with patches, at any time
   until it is closed.
+- `handle_editor_moved(instance, path)` says the user renamed or moved the file in the IDE:
+  the tab stays, with the same instance, and `path` is the file's new place (decision-17).
 - `close_editor(instance)` is the last call for an instance: forget what you kept for it.
 
 Keep per-instance state by `instance`, as

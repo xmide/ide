@@ -398,12 +398,13 @@ fn a_plugin_editor_reports_unsaved_changes_and_answers_requests(cx: &mut TestApp
     let card = plugins_dir.join("a.greeting");
     fs::write(&card, "Happy birthday").unwrap();
     let (host, cx) = cx.add_window_view(|_, _| Host(None));
-    let (panel, data) = host.update_in(cx, |host, window, cx| {
+    let (panel, data, moved) = host.update_in(cx, |host, window, cx| {
         let built = build(&card, None, window, cx);
         host.0 = Some(built.view.clone());
         cx.notify();
         let panel = built.view.downcast::<PluginViewPanel>().ok().unwrap();
-        (panel, built.data.expect("an editor that keeps its data"))
+        let data = built.data.expect("an editor that keeps its data");
+        (panel, data, built.moved.expect("an editor told of renames"))
     });
     // Node 3: how many times the card was signed. With whether the plugin said it has
     // unsaved changes.
@@ -455,6 +456,14 @@ fn a_plugin_editor_reports_unsaved_changes_and_answers_requests(cx: &mut TestApp
     assert_eq!(ask(EditorRequest::Save, cx), refused);
     assert_eq!(ask(EditorRequest::Reload, cx), Ok(()));
     wait_for("the reload", cx, shows("Signed 1 times", true));
+
+    // The file was renamed: the next save goes where it is now.
+    let renamed = plugins_dir.join("b.greeting");
+    fs::rename(&card, &renamed).unwrap();
+    cx.update(|_, cx| moved(&renamed, cx));
+    assert_eq!(ask(EditorRequest::Save, cx), Ok(()));
+    assert_eq!(fs::read_to_string(&renamed).unwrap(), "Signed 1 times\n");
+    assert!(!card.exists());
 
     // The plugin is gone: a request is answered all the same.
     cx.update(|_, cx| xm_plugins::reload(cx));

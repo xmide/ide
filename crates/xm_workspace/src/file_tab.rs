@@ -297,6 +297,7 @@ impl Workspace {
             !file.views.is_empty()
         });
         self.editor_data.retain(|view, _| has_tab(view));
+        self.editor_moves.retain(|view, _| has_tab(view));
     }
 
     /// After `from` was renamed to `to`: the open files at `from`, or inside it, take the
@@ -336,6 +337,10 @@ impl Workspace {
                         pane.set_title(view, title.clone());
                         cx.notify();
                     });
+                }
+                // A custom editor may hold the path: it is told the new one.
+                if let Some(editor_moved) = self.editor_moves.get(&view).cloned() {
+                    editor_moved(&path, cx);
                 }
                 // Another language: none of the old one's colours.
                 if recolour && let Some(editor) = self.editor_of(view, cx) {

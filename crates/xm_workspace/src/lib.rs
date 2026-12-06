@@ -62,7 +62,7 @@ pub use contributions::{
 };
 pub use custom_editors::{
     AnswerEditorRequest, BuildEditorView, CustomEditor, CustomEditorData, CustomEditorRegistry,
-    CustomEditorView, EditorRequest,
+    CustomEditorView, EditorMoved, EditorRequest,
 };
 pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
@@ -265,6 +265,8 @@ pub struct Workspace {
     /// What the custom editors that keep their file's data gave for their tabs, by view. See
     /// `custom_editors.rs`.
     editor_data: HashMap<EntityId, Entity<CustomEditorData>>,
+    /// What the custom editors that want to know of a new path gave for their tabs, by view.
+    editor_moves: HashMap<EntityId, EditorMoved>,
     /// The files opened in this window, most recent first, for Go to File. Bounded by
     /// `MAX_RECENT_FILES`; see `palette_host.rs`.
     recent_files: Vec<PathBuf>,
@@ -342,6 +344,7 @@ impl Workspace {
             secondary_panel_views: HashMap::new(),
             open_files: Vec::new(),
             editor_data: HashMap::new(),
+            editor_moves: HashMap::new(),
             recent_files: Vec::new(),
             untitled_count: 0,
         };

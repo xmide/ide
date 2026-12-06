@@ -241,6 +241,10 @@ impl Plugin for Hello {
         );
     }
 
+    fn handle_editor_moved(instance: InstanceId, path: String) {
+        guest::log(LogLevel::Debug, &format!("card {instance} moved to {path}"));
+    }
+
     fn close_editor(instance: InstanceId) {
         TEXTS.lock().unwrap().retain(|(open, ..)| *open != instance);
         CARDS.lock().unwrap().retain(|(open, _)| *open != instance);

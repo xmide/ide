@@ -96,6 +96,8 @@ impl Plugin for Counter {
         Ok(())
     }
 
+    fn handle_editor_moved(_: editor::InstanceId, _path: String) {}
+
     fn close_editor(_: editor::InstanceId) {}
 
     // This plugin starts no process.

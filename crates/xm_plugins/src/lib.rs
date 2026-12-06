@@ -695,7 +695,13 @@ fn register_editors(manifest: &Manifest, cx: &mut App) {
                     &plugin_id, &editor_id, instance, path, window, &panel, document, weak, cx,
                 );
             });
-            let view = CustomEditorView::new(panel, cx);
+            // Renamed or moved: the plugin is told, and reads and writes the file there.
+            let moved_plugin = plugin_id.clone();
+            let view = CustomEditorView::new(panel, cx).on_moved(move |path, cx| {
+                if let Some(runtime) = &cx.global::<Plugins>().runtime {
+                    runtime.move_editor(&moved_plugin, instance, path.to_path_buf());
+                }
+            });
             match data {
                 Some(data) => view.with_data(data),
                 None => view,

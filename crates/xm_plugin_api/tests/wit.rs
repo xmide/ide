@@ -48,6 +48,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "handle-editor-event",
             "handle-editor-text",
             "handle-editor-request",
+            "handle-editor-moved",
             "close-editor",
             "handle-process-output",
             "handle-process-exit"

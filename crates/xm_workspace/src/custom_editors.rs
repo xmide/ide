@@ -102,6 +102,9 @@ impl CustomEditorData {
     }
 }
 
+/// How a custom editor is told its file's new path.
+pub type EditorMoved = Rc<dyn Fn(&Path, &mut App)>;
+
 /// What a custom editor shows in a tab for one file.
 pub struct CustomEditorView {
     pub view: AnyView,
@@ -110,6 +113,8 @@ pub struct CustomEditorView {
     /// For an editor that keeps the file's data itself and can have unsaved changes. Not
     /// used for a text-backed editor, whose changes are the document's.
     pub data: Option<Entity<CustomEditorData>>,
+    /// Called with the file's new path when the user renames or moves it: the tab stays.
+    pub moved: Option<EditorMoved>,
 }
 
 impl CustomEditorView {
@@ -118,7 +123,15 @@ impl CustomEditorView {
             focus_handle: view.focus_handle(cx),
             view: view.into(),
             data: None,
+            moved: None,
         }
+    }
+
+    /// Has the editor told when its file is renamed or moved.
+    #[must_use]
+    pub fn on_moved(mut self, moved: impl Fn(&Path, &mut App) + 'static) -> Self {
+        self.moved = Some(Rc::new(moved));
+        self
     }
 
     #[must_use]
@@ -277,6 +290,9 @@ impl Workspace {
         let view = built.view.entity_id();
         // The document may have unsaved changes already, made in another tab.
         let mut modified = document.is_some_and(|document| document.read(cx).is_modified());
+        if let Some(moved) = built.moved {
+            self.editor_moves.insert(view, moved);
+        }
         if let Some(data) = built.data.filter(|_| document.is_none()) {
             modified = data.read(cx).is_modified();
             // The editor says when it has unsaved changes: its tab shows it.

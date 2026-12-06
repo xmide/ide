@@ -600,6 +600,23 @@ impl Plugin {
         self.call(|exports, store| exports.call_handle_editor_request(store, instance, request))
     }
 
+    /// The file of one of the plugin's open editors is now at `path`: the plugin is told,
+    /// and what it reads and writes through that editor is the file there.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn editor_moved(
+        &mut self,
+        instance: EditorInstanceId,
+        path: &Path,
+    ) -> Result<(), PluginError> {
+        if let Some(file) = self.store.data_mut().editor_files.get_mut(&instance) {
+            *file = path.to_path_buf();
+        }
+        let path = path.to_string_lossy();
+        self.call(|exports, store| exports.call_handle_editor_moved(store, instance, &path))
+    }
+
     /// Tells the plugin that one of its editors is closed: the last call for `instance`.
     ///
     /// # Errors

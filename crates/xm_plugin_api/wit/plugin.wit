@@ -88,6 +88,11 @@ world plugin {
     /// `set-modified` if that changed. Never called for editors declared with `text = true`.
     export handle-editor-request: func(instance: instance-id, request: request) -> result<_, string>;
 
+    /// Tells the plugin that the file of an open editor was renamed or moved by the user in
+    /// the IDE: `path` is where it is now. The instance stays the same, and `read-file` and
+    /// `write-file` of the `editor` interface already act on the file at its new place.
+    export handle-editor-moved: func(instance: instance-id, path: string);
+
     /// Tells the plugin that an editor's tab is gone: the last call for that instance.
     export close-editor: func(instance: instance-id);
 

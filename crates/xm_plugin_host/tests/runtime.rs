@@ -204,6 +204,12 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         PluginEvent::EditorRequestAnswered { id: 43, result: Err(error), .. }
             if error.contains("not running")
     ));
+    // A renamed file: the plugin is told where it is.
+    runtime.move_editor("xmide.hello", 5, PathBuf::from("/work/wishes.greeting"));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::Log { message, .. } if message == "card 5 moved to /work/wishes.greeting"
+    ));
     runtime.close_editor("xmide.hello", 5);
     assert!(matches!(
         next(&events),

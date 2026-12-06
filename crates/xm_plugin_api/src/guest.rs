@@ -36,6 +36,8 @@
 //!         Ok(())
 //!     }
 //!
+//!     fn handle_editor_moved(_: editor::InstanceId, _path: String) {}
+//!
 //!     fn close_editor(_: editor::InstanceId) {}
 //!
 //!     fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}

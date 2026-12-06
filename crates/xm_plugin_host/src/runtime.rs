@@ -274,6 +274,11 @@ enum Request {
         id: u64,
         request: EditorRequest,
     },
+    MoveEditor {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        path: PathBuf,
+    },
     CloseEditor {
         plugin_id: String,
         instance: EditorInstanceId,
@@ -461,6 +466,17 @@ impl PluginRuntime {
             instance,
             id,
             request,
+        });
+    }
+
+    /// The file of one of the plugin's open editors was renamed or moved to `path`: the
+    /// plugin is told, and reads and writes it there from now on. A failure arrives as
+    /// [`PluginEvent::EditorEventFailed`].
+    pub fn move_editor(&self, plugin_id: &str, instance: EditorInstanceId, path: PathBuf) {
+        let _ = self.requests.send(Request::MoveEditor {
+            plugin_id: plugin_id.into(),
+            instance,
+            path,
         });
     }
 
@@ -693,6 +709,20 @@ impl Plugins {
                     id,
                     result,
                 });
+            }
+            Request::MoveEditor {
+                plugin_id,
+                instance,
+                path,
+            } => {
+                let result = self.call(&plugin_id, |plugin| plugin.editor_moved(instance, &path));
+                if let Err(error) = result {
+                    (self.emit)(PluginEvent::EditorEventFailed {
+                        plugin_id,
+                        instance,
+                        error,
+                    });
+                }
             }
             Request::CloseEditor {
                 plugin_id,

@@ -3577,3 +3577,42 @@ fn a_custom_editor_that_keeps_its_data_is_asked_to_save_undo_and_reload(cx: &mut
     assert_eq!(taken(cx), [EditorRequest::Save]);
     assert_eq!(panes_state(&workspace, cx), "[Untitled-1]");
 }
+
+#[gpui::test]
+fn a_custom_editor_is_told_when_its_file_is_renamed(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let folder = TestFolder::new("editor-moved", &["a.pic"]);
+    let (workspace, cx) = open_workspace(cx);
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let log = told.clone();
+    let build = move |path: &std::path::Path,
+                      _: Option<&Entity<Document>>,
+                      _: &mut Window,
+                      cx: &mut App| {
+        let (path, focus_handle, log) = (path.to_path_buf(), cx.focus_handle(), log.clone());
+        CustomEditorView::new(cx.new(|_| Card { path, focus_handle }), cx)
+            .on_moved(move |path, _| log.borrow_mut().push(path.to_path_buf()))
+    };
+    cx.update(|_, cx| {
+        let opens = |path: &std::path::Path| path.extension().is_some_and(|e| e == "pic");
+        let registry = cx.default_global::<CustomEditorRegistry>();
+        registry
+            .register("pics", "Pics", true, opens, build)
+            .unwrap();
+    });
+    let (from, to) = (folder.0.join("a.pic"), folder.0.join("b.pic"));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&from, window, cx);
+        workspace.split_active_tab(Direction::Right, window, cx);
+        workspace.move_open_files(&from, &to, cx);
+    });
+    // Both tabs of the file, each its own view, and the tabs carry the new name.
+    assert_eq!(*told.borrow(), [to.clone(), to.clone()]);
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1,b.pic | [b.pic]");
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(
+            workspace.custom_editor_showing(&to).map(AsRef::as_ref),
+            Some("pics")
+        );
+    });
+}
