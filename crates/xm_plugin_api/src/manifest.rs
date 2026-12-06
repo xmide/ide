@@ -17,7 +17,7 @@
 //! [[contributes.views]]        # optional, any number
 //! id = "greetings"             # unique in this plugin
 //! title = "Greetings"
-//! location = "side-panel"      # the only location in v0
+//! location = "side-panel"      # or "secondary-side-panel", the dock on the right
 //! ```
 //!
 //! Unknown keys are refused rather than ignored, so a typo is found when the plugin is
@@ -74,6 +74,9 @@ pub struct CommandContribution {
 pub enum ViewLocation {
     /// A panel of the side dock, with an entry in the activity bar.
     SidePanel,
+    /// A panel of the secondary side dock, on the other side of the editor area. That dock
+    /// is only there while a plugin has a view in it (decision-11).
+    SecondarySidePanel,
 }
 
 /// A view the plugin draws with the UI tree.
@@ -296,8 +299,11 @@ impl Manifest {
             check_title(field("title"), &view.title)?;
             let location = match view.location.as_str() {
                 "side-panel" => ViewLocation::SidePanel,
+                "secondary-side-panel" => ViewLocation::SecondarySidePanel,
                 other => {
-                    let message = format!("'{other}' is not a view location: side-panel");
+                    let message = format!(
+                        "'{other}' is not a view location: side-panel, secondary-side-panel"
+                    );
                     return Err(invalid(field("location"), message));
                 }
             };
@@ -356,6 +362,11 @@ title = "Say Goodbye"
 id = "greetings"
 title = "Greetings"
 location = "side-panel"
+
+[[contributes.views]]
+id = "chat"
+title = "Chat"
+location = "secondary-side-panel"
 "#;
 
     /// `FULL` with `from` replaced by `to`, which must be there.
@@ -408,11 +419,18 @@ location = "side-panel"
         );
         assert_eq!(
             manifest.views,
-            [ViewContribution {
-                id: "greetings".into(),
-                title: "Greetings".into(),
-                location: ViewLocation::SidePanel,
-            }]
+            [
+                ViewContribution {
+                    id: "greetings".into(),
+                    title: "Greetings".into(),
+                    location: ViewLocation::SidePanel,
+                },
+                ViewContribution {
+                    id: "chat".into(),
+                    title: "Chat".into(),
+                    location: ViewLocation::SecondarySidePanel,
+                },
+            ]
         );
     }
 

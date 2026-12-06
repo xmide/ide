@@ -148,6 +148,19 @@ fn a_view_is_rendered_and_answers_events_with_patches() {
         view::NodeKind::TextInput(input) if input.value == "Ada"
     ));
 
+    // Its other view, declared for the secondary side dock, is asked and answered by its own
+    // id.
+    assert_eq!(plugin.render_view("companion").unwrap().nodes.len(), 4);
+    plugin
+        .handle_event("companion", &view::Event::Click(3))
+        .unwrap();
+    let calls = recorder.calls();
+    assert!(
+        calls[1].starts_with("xmide.hello update companion: "),
+        "{}",
+        calls[1]
+    );
+
     // A view the manifest does not declare is refused without calling the plugin.
     for result in [
         plugin.render_view("nope").map(|_| ()),

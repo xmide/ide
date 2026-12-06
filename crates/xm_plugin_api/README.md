@@ -123,6 +123,18 @@ A view is a tree of nodes the plugin describes and the IDE draws (`guest::view`,
 [`wit/view.wit`](wit/view.wit)). The tree is flat: a `Tree` is a root id plus a list of `Node`s,
 and each node names its children by id.
 
+The manifest says where each view is shown, with `location`:
+
+| `location` | Where |
+| --- | --- |
+| `side-panel` | The side dock, with an entry in the activity bar |
+| `secondary-side-panel` | The secondary side dock, on the other side of the editor area |
+
+The secondary side dock is for views that stay beside the code, such as a chat. It has no
+content of its own: it appears when a plugin has a view there, shows a row to switch between
+views when there are several, and the user hides it with "Toggle Secondary Side Bar"
+(`cmd-alt-b`). A view is written the same way wherever it is shown.
+
 | Node kind | Shows | Reports |
 | --- | --- | --- |
 | `Column`, `Row` | Its children, stacked or side by side | |

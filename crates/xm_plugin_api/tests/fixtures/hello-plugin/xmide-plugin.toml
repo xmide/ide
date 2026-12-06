@@ -40,3 +40,9 @@ title = "Hello: Probe the Sandbox (test)"
 id = "greeter"
 title = "Greeter"
 location = "side-panel"
+
+# The same view again, in the dock on the right.
+[[contributes.views]]
+id = "companion"
+title = "Companion"
+location = "secondary-side-panel"

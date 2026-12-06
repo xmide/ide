@@ -9,7 +9,8 @@
 //! command palette, get their default key if it is free, and run on the plugin thread. What
 //! a plugin has to tell the user (`show-message`, a command that failed) is a notification.
 //!
-//! A plugin's side-panel views become side panels named `<plugin id>.<view id>`, each a
+//! A plugin's views become panels of the side dock or of the secondary side dock, as their
+//! location says, named `<plugin id>.<view id>`, each a
 //! [`PluginViewPanel`]: it asks the plugin for its tree when first shown, sends it what the
 //! user does there, and is changed by the plugin's `update-view`.
 //!
@@ -26,7 +27,9 @@ use xm_actions::{ActionRegistry, Keymap};
 use xm_plugin_api::{Manifest, ViewLocation};
 use xm_plugin_host::{MessageLevel, PluginEvent, PluginRuntime, view};
 use xm_ui_tree::TreeError;
-use xm_workspace::{Notification, NotificationLevel, SidePanelRegistry};
+use xm_workspace::{
+    Notification, NotificationLevel, SecondarySidePanelRegistry, SidePanelRegistry,
+};
 
 mod convert;
 mod manage;
@@ -348,13 +351,21 @@ fn register_commands(manifest: &Manifest, cx: &mut App) {
     }
 }
 
-/// Makes the side-panel views of a plugin that was just activated into side panels, named
-/// `<plugin id>.<view id>` and listed in the activity bar under the first letter of their
-/// title, until icon themes exist. A view that cannot be registered is reported to the user; the plugin stays active.
+/// The panels of the dock a view location names.
+fn panel_registry(location: ViewLocation, cx: &mut App) -> &mut SidePanelRegistry {
+    match location {
+        ViewLocation::SidePanel => cx.default_global::<SidePanelRegistry>(),
+        ViewLocation::SecondarySidePanel => cx.default_global::<SecondarySidePanelRegistry>(),
+    }
+}
+
+/// Makes the views of a plugin that was just activated into panels named
+/// `<plugin id>.<view id>`, in the dock their location says: the side dock, where they are
+/// listed in the activity bar under the first letter of their title until icon themes exist,
+/// or the secondary side dock. A view that cannot be registered is reported to the user; the
+/// plugin stays active.
 fn register_views(manifest: &Manifest, cx: &mut App) {
     for contributed in &manifest.views {
-        // The only location in v0; a new one has to be handled here.
-        let ViewLocation::SidePanel = contributed.location;
         let panel_id = format!("{}.{}", manifest.id, contributed.id);
         let icon: String = contributed.title.chars().take(1).collect();
         let icon = icon.to_uppercase();
@@ -367,7 +378,7 @@ fn register_views(manifest: &Manifest, cx: &mut App) {
             });
             panel.into()
         };
-        let registry = cx.default_global::<SidePanelRegistry>();
+        let registry = panel_registry(contributed.location, cx);
         let registered = registry.register(panel_id, contributed.title.clone(), icon, build);
         if let Err(error) = registered {
             let title = &contributed.title;
@@ -400,8 +411,8 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
             registry.unregister(&action_id);
         }
     });
-    let registry = cx.default_global::<SidePanelRegistry>();
     for contributed in &manifest.views {
+        let registry = panel_registry(contributed.location, cx);
         registry.unregister(&format!("{}.{}", manifest.id, contributed.id));
     }
     cx.refresh_windows();
@@ -630,6 +641,11 @@ mod tests {
         id = "greeter"
         title = "greeter view"
         location = "side-panel"
+
+        [[contributes.views]]
+        id = "chat"
+        title = "Chat"
+        location = "secondary-side-panel"
     "#;
 
     /// A window's content: the panels built in the test.
@@ -681,6 +697,12 @@ mod tests {
                 (panel.title.as_ref(), panel.icon.as_ref()),
                 ("greeter view", "G")
             );
+            // The other view is a panel of the secondary side dock, and only of that one.
+            let secondary = cx.global::<SecondarySidePanelRegistry>();
+            let titles: Vec<&str> = secondary.iter().map(|panel| panel.title.as_ref()).collect();
+            assert_eq!(titles, ["Chat"]);
+            assert!(secondary.get("acme.hello.chat").is_some());
+            assert!(registry.get("acme.hello.chat").is_none());
             panel.build_view.clone()
         });
         let (host, cx) = cx.add_window_view(|_, _| Host(Vec::new()));
@@ -754,7 +776,8 @@ mod tests {
         };
         apply(unloaded, cx);
         cx.update(|_, cx| {
-            assert!(cx.global::<SidePanelRegistry>().iter().next().is_none());
+            assert!(cx.global::<SidePanelRegistry>().is_empty());
+            assert!(cx.global::<SecondarySidePanelRegistry>().is_empty());
             assert!(cx.global::<Plugins>().panels.is_empty());
         });
         let manifest = Manifest::parse(VIEW_MANIFEST).unwrap();
@@ -766,6 +789,7 @@ mod tests {
         let build = cx.update(|_, cx| {
             let registry = cx.global::<SidePanelRegistry>();
             let panel = registry.get("acme.hello.greeter").expect("a side panel");
+            assert_eq!(cx.global::<SecondarySidePanelRegistry>().len(), 1);
             panel.build_view.clone()
         });
         let again = host.update_in(cx, |_, window, cx| {

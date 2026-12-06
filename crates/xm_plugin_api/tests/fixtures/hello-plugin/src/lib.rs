@@ -9,8 +9,6 @@ use xm_plugin_api::guest::{
     view::{Event, Node, NodeId, NodeKind, Patch, TextInput, Tree},
 };
 
-const VIEW: &str = "greeter";
-
 // Node ids of the view. They never change, so the IDE keeps the typed text across updates.
 const ROOT: NodeId = 1;
 const NAME: NodeId = 2;
@@ -124,7 +122,7 @@ impl Plugin for Hello {
         }
     }
 
-    fn handle_event(_view_id: String, event: Event) {
+    fn handle_event(view_id: String, event: Event) {
         match event {
             Event::InputChanged(change) if change.node == NAME => {
                 *TYPED.lock().unwrap() = change.value;
@@ -132,7 +130,8 @@ impl Plugin for Hello {
             Event::Click(GREET) => {
                 let greeting = format!("Hello, {}", TYPED.lock().unwrap());
                 let patch = Patch::SetNode(leaf(GREETING, NodeKind::Text(greeting)));
-                guest::update_view(VIEW, &[patch]);
+                // Both views show the same tree; the one that was clicked is answered.
+                guest::update_view(&view_id, &[patch]);
             }
             _ => {}
         }
