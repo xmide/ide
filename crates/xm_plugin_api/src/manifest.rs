@@ -25,6 +25,8 @@
 //! patterns = ["*.ipynb"]       # the file names it opens: '*' any run, '?' one character
 //! priority = "default"         # optional: "default" opens such files, "option" is only
 //!                              # offered for them
+//! text = false                 # optional: true if it works on the file's text, which the
+//!                              # IDE then reads, saves and undoes (decision-14)
 //! ```
 //!
 //! Unknown keys are refused rather than ignored, so a typo is found when the plugin is
@@ -116,6 +118,10 @@ pub struct EditorContribution {
     /// one, and letters match in either case.
     pub patterns: Vec<String>,
     pub priority: EditorPriority,
+    /// Whether it works on the file's text (decision-14): the IDE then reads the file, gives
+    /// the editor the text and its changes, and saves and undoes as it does for a text tab.
+    /// Otherwise the file is the plugin's to read.
+    pub text: bool,
 }
 
 impl EditorContribution {
@@ -251,6 +257,8 @@ struct RawEditor {
     title: String,
     patterns: Vec<String>,
     priority: Option<String>,
+    #[serde(default)]
+    text: bool,
 }
 
 fn invalid(field: impl Into<String>, message: impl Into<String>) -> ManifestError {
@@ -436,6 +444,7 @@ impl Manifest {
                 title: editor.title,
                 patterns: editor.patterns,
                 priority,
+                text: editor.text,
             });
         }
 
@@ -504,6 +513,7 @@ id = "hex"
 title = "Hex"
 patterns = ["*"]
 priority = "option"
+text = true
 "#;
 
     /// `FULL` with `from` replaced by `to`, which must be there.
@@ -577,12 +587,14 @@ priority = "option"
                     title: "Notebook".into(),
                     patterns: vec!["*.ipynb".into(), "notebook-?.json".into()],
                     priority: EditorPriority::Default,
+                    text: false,
                 },
                 EditorContribution {
                     id: "hex".into(),
                     title: "Hex".into(),
                     patterns: vec!["*".into()],
                     priority: EditorPriority::Option,
+                    text: true,
                 },
             ]
         );

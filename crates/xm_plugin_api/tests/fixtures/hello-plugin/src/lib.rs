@@ -1,12 +1,13 @@
 //! The smallest xmide plugin: one command that greets the user, one view that does the same
 //! for a name typed in it, two commands that run a process and say what it printed, and a
 //! custom editor for `*.greeting` files that counts the signatures put on each open card.
+//! The same editor declared with `text = true` shows the card's text and signs it by editing.
 
 use std::sync::Mutex;
 
 use xm_plugin_api::guest::{
     self, LogLevel, MessageLevel, Plugin,
-    editor::{self, InstanceId},
+    editor::{self, InstanceId, TextEdit},
     process::{self, OutputStream, ProcessId, SpawnOptions},
     view::{Event, Node, NodeId, NodeKind, Patch, TextInput, Tree},
 };
@@ -28,6 +29,9 @@ const OPEN: NodeId = 4;
 
 /// The open greeting cards, each with how many times it was signed.
 static CARDS: Mutex<Vec<(InstanceId, u32)>> = Mutex::new(Vec::new());
+
+/// The open cards that were given their text: its version and how long it is.
+static TEXTS: Mutex<Vec<(InstanceId, u64, u32)>> = Mutex::new(Vec::new());
 
 /// What the processes started so far have printed, both outputs together.
 static PRINTED: Mutex<Vec<(ProcessId, Vec<u8>)>> = Mutex::new(Vec::new());
@@ -169,6 +173,18 @@ impl Plugin for Hello {
     }
 
     fn handle_editor_event(instance: InstanceId, event: Event) {
+        let texts = TEXTS.lock().unwrap();
+        let text = texts.iter().find(|(open, ..)| *open == instance);
+        if let (Event::Click(SIGN), Some(&(_, version, end))) = (&event, text) {
+            // A card with a text is signed in the text, for the version last seen.
+            let signature = TextEdit {
+                start: end,
+                end,
+                text: " -- signed".into(),
+            };
+            editor::edit_text(instance, version, &[signature]);
+            return;
+        }
         let mut cards = CARDS.lock().unwrap();
         let card = cards.iter_mut().find(|(open, _)| *open == instance);
         if let (Event::Click(SIGN), Some((_, signatures))) = (event, card) {
@@ -181,7 +197,19 @@ impl Plugin for Hello {
         }
     }
 
+    fn handle_editor_text(instance: InstanceId, version: u64, text: String) {
+        let mut texts = TEXTS.lock().unwrap();
+        texts.retain(|(open, ..)| *open != instance);
+        texts.push((instance, version, text.len() as u32));
+        let shown = format!("v{version}: {text}");
+        editor::update(
+            instance,
+            &[Patch::SetNode(leaf(SIGNED, NodeKind::Text(shown)))],
+        );
+    }
+
     fn close_editor(instance: InstanceId) {
+        TEXTS.lock().unwrap().retain(|(open, ..)| *open != instance);
         CARDS.lock().unwrap().retain(|(open, _)| *open != instance);
         guest::log(LogLevel::Debug, &format!("card {instance} closed"));
     }

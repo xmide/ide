@@ -86,6 +86,9 @@ impl Plugin for Hello {
 
     fn handle_editor_event(_: editor::InstanceId, _event: view::Event) {}
 
+    // The text of a file open in an editor declared with `text = true`.
+    fn handle_editor_text(_: editor::InstanceId, _version: u64, _text: String) {}
+
     fn close_editor(_: editor::InstanceId) {}
 
     // What a process the plugin started printed, and its end (see "Processes").
@@ -99,7 +102,7 @@ xm_plugin_api::export_plugin!(Hello);
 
 Every plugin implements the whole trait for now, including one without views (return any
 small tree: `render_view` is only called for views the manifest declares), without custom
-editors (the same for `open_editor`) or without processes (leave the two handlers empty).
+editors (the same for `open_editor`; leave `handle_editor_text` empty) or without processes (leave the two handlers empty).
 
 `xmide-plugin.toml`, next to `Cargo.toml` (format: decision-6):
 
@@ -178,6 +181,7 @@ id = "notebook"            # unique in the plugin
 title = "Notebook"         # shown where the user chooses an editor
 patterns = ["*.ipynb"]     # at least one
 priority = "default"       # optional
+text = false               # optional: see "Editors of a file's text"
 ```
 
 A pattern describes a file's name, without its folders: `*` stands for any run of characters,
@@ -202,9 +206,31 @@ by a number the IDE chooses instead of a view id:
 Keep per-instance state by `instance`, as
 [`tests/fixtures/hello-plugin`](tests/fixtures/hello-plugin) does for its greeting cards.
 
-Not there yet: the plugin is only told the path. Reading the file, editing it, saving and
-undo come with later versions of the API, and the IDE does not open files with plugin
-editors until its side of these calls is in place.
+Such an editor is only told the path: the file is the plugin's to read and write, and the
+IDE knows nothing of unsaved changes in it.
+
+### Editors of a file's text
+
+An editor that is another way to look at a text file (a table for a CSV, a form for a
+configuration file) declares `text = true` (decision-14). The IDE then keeps the text, as it
+does for a text tab: it reads the file, marks the tab as modified, saves, undoes and redoes,
+and follows the file on disk. The user can move the file to the text editor and back without
+losing changes.
+
+- `handle_editor_text(instance, version, text)` gives the plugin the whole text: once after
+  `open_editor`, and each time the text changes, whoever changed it (the plugin, the same
+  file in another tab, Undo, the file on disk). A later text has a greater `version`.
+- `guest::editor::edit_text(instance, version, &[TextEdit { start, end, text }])` replaces
+  bytes `start..end` of the text with `text`. Offsets are for the text of that `version`,
+  count UTF-8 bytes and fall between characters; the edits of one call do not overlap and
+  are one step for Undo.
+
+An edit for a version that is no longer the current one is dropped: the newer text is on its
+way to `handle_editor_text`, and the plugin decides again from it. So show what
+`handle_editor_text` gave you, not what you asked for.
+
+Not there yet: this is the API only. The IDE opens such editors like any other, without
+giving them the text, until its side of these calls is in place.
 
 ## Processes
 
@@ -243,6 +269,7 @@ plugin when the plugin stops.
 | `show_message(level, message)` | A notification shown to the user |
 | `update_view(view_id, patches)` | Changes the tree of one of the plugin's views |
 | `editor::update(instance, patches)` | Changes the tree of one of the plugin's open editors |
+| `editor::edit_text(instance, version, edits)` | Changes the text of an open editor declared with `text = true` |
 | `process::spawn(options)` | Starts a process; needs the `process` capability |
 | `process::write_stdin(id, bytes)` | Writes to its standard input |
 | `process::close_stdin(id)` | Closes its standard input |

@@ -13,7 +13,7 @@ use common::{WASM, fixture_folder, folder_with_manifest};
 
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::{
-    HostHandler, Limits, LogLevel, MessageLevel, Plugin, PluginError, PluginHost, view,
+    HostHandler, Limits, LogLevel, MessageLevel, Plugin, PluginError, PluginHost, TextEdit, view,
 };
 
 /// Records what the plugin asked of the host, one line per call.
@@ -44,6 +44,18 @@ impl HostHandler for Recorder {
 
     fn update_editor(&mut self, plugin_id: &str, instance: u64, patches: Vec<view::Patch>) {
         let line = format!("{plugin_id} update editor {instance}: {patches:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn edit_editor_text(
+        &mut self,
+        plugin_id: &str,
+        instance: u64,
+        version: u64,
+        edits: Vec<TextEdit>,
+    ) {
+        let edits: Vec<_> = edits.iter().map(|e| (e.start, e.end, &e.text)).collect();
+        let line = format!("{plugin_id} edit text {instance} v{version}: {edits:?}");
         self.0.lock().unwrap().push(line);
     }
 }
@@ -221,8 +233,23 @@ fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
         ["xmide.hello log LogLevel::Debug: card 7 closed"]
     );
 
+    // An editor of the file's text: given the text and its version, it shows it, and edits
+    // it through the host for the version it saw last.
+    plugin.open_editor("greeting-text", 9, path).unwrap();
+    plugin.editor_text(9, 1, "Happy birthday").unwrap();
+    plugin.editor_text(9, 4, "Félicitations").unwrap();
+    plugin.editor_event(9, &sign).unwrap();
+    let calls = recorder.calls();
+    assert!(calls[4].contains("update editor 9") && calls[4].contains("v1: Happy birthday"));
+    assert!(calls[5].contains("v4: Félicitations"), "{}", calls[5]);
+    assert_eq!(
+        calls[6..],
+        ["xmide.hello edit text 9 v4: [(14, 14, \" -- signed\")]"]
+    );
+    plugin.close_editor(9).unwrap();
+
     // An editor the manifest does not declare: refused without calling the plugin.
-    let refused = plugin.open_editor("nope", 9, path).unwrap_err();
+    let refused = plugin.open_editor("nope", 10, path).unwrap_err();
     assert!(
         matches!(&refused, PluginError::UnknownEditor { editor_id, .. } if editor_id == "nope"),
         "{refused}"

@@ -5,6 +5,11 @@
 /// `plugin` world, which returns the instance's tree, tells the plugin what the user does in
 /// it with `handle-editor-event`, and ends it with `close-editor`. The plugin changes the
 /// tree with `update` here. Trees, patches and events are those of the `view` interface.
+///
+/// An editor declared with `text = true` works on the file's text, which the IDE keeps: it
+/// reads the file, saves it, undoes and redoes. After `open-editor`, and again each time the
+/// text changes whoever changed it, the plugin is given the whole text and its version with
+/// the `handle-editor-text` export; it changes the text with `edit-text` here.
 interface editor {
     use view.{patch};
 
@@ -16,4 +21,21 @@ interface editor {
     /// returned it and its `close-editor`. Patches for an instance that is not open are
     /// dropped.
     update: func(instance: instance-id, patches: list<patch>);
+
+    /// One change to a text: the bytes from `start` up to `end` are replaced by `text`.
+    /// Offsets count bytes of the text as UTF-8 and fall between characters.
+    record text-edit {
+        start: u32,
+        end: u32,
+        text: string,
+    }
+
+    /// Changes the text of an open editor declared with `text = true`, as one step for Undo.
+    /// `version` is the version of the text the offsets are for, as given by
+    /// `handle-editor-text`; every edit's offsets are for that text, and the edits do not
+    /// overlap. The call is dropped if the text has another version by now (the plugin is
+    /// being given the newer text), if an edit does not fit the text, or if the instance is
+    /// not open or not of such an editor. A text that changed comes back with
+    /// `handle-editor-text`.
+    edit-text: func(instance: instance-id, version: u64, edits: list<text-edit>);
 }

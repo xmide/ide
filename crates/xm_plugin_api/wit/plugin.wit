@@ -74,6 +74,13 @@ world plugin {
     /// Tells the plugin what the user did in an open editor.
     export handle-editor-event: func(instance: instance-id, event: event);
 
+    /// Gives the plugin the text of the file of an open editor declared with `text = true`:
+    /// once after `open-editor`, and each time the text changes, whether the plugin, the
+    /// user in another tab, Undo or the file on disk changed it. `version` names this text
+    /// in `edit-text` of the `editor` interface; a later text has a greater version. Never
+    /// called for other editors.
+    export handle-editor-text: func(instance: instance-id, version: u64, text: string);
+
     /// Tells the plugin that an editor's tab is gone: the last call for that instance.
     export close-editor: func(instance: instance-id);
 

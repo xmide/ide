@@ -179,6 +179,36 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         next(&events),
         PluginEvent::Log { message, .. } if message == "card 5 closed"
     ));
+    // An editor of the file's text is sent the text, and its edits come back as events.
+    runtime.open_editor("xmide.hello", "greeting-text", 8, card.clone());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorOpened {
+            instance: 8,
+            result: Ok(_),
+            ..
+        }
+    ));
+    runtime.send_editor_text("xmide.hello", 8, 3, "Hi".into());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorUpdate { instance: 8, .. }
+    ));
+    runtime.send_editor_event("xmide.hello", 8, view::Event::Click(2));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorTextEdit { plugin_id, instance: 8, version: 3, edits }
+            if plugin_id == "xmide.hello"
+                && matches!(&edits[..], [edit] if (edit.start, edit.end) == (2, 2)
+                    && edit.text == " -- signed")
+    ));
+    runtime.close_editor("xmide.hello", 8);
+    assert!(matches!(next(&events), PluginEvent::Log { .. }));
+    runtime.send_editor_text("xmide.twin", 7, 1, "Hi".into());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorEventFailed { instance: 7, error, .. } if error.contains("not running")
+    ));
     // What cannot be opened is answered; a close or an event nobody can take is not.
     runtime.open_editor("xmide.hello", "nope", 6, card.clone());
     assert!(matches!(

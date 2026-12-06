@@ -420,6 +420,9 @@ impl Plugins {
                 instance,
                 patches,
             } => self.patches_arrived(&plugin_id, &Shown::Editor(instance), patches, cx),
+            // Editors of a file's text are not offered to the workspace as such yet
+            // (TASK-47.10): no plugin was given a text it could edit.
+            PluginEvent::EditorTextEdit { .. } => {}
         }
     }
 }

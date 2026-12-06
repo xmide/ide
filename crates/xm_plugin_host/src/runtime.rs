@@ -13,7 +13,7 @@ use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
 use crate::{
     EditorInstanceId, HostHandler, LogLevel, MessageLevel, Plugin, PluginError, PluginHost,
-    SidecarEvent, platform, view,
+    SidecarEvent, TextEdit, platform, view,
 };
 
 /// Overrides [`plugins_dir`]: for development and tests.
@@ -102,7 +102,17 @@ pub enum PluginEvent {
         instance: EditorInstanceId,
         patches: Vec<view::Patch>,
     },
-    /// An event sent with [`PluginRuntime::send_editor_event`] could not be delivered, as
+    /// A plugin asks to change the text of one of its open editors: `edits` are for the text
+    /// it was sent as `version` with [`PluginRuntime::send_editor_text`], and are to be
+    /// dropped if the text has another version by now.
+    EditorTextEdit {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        version: u64,
+        edits: Vec<TextEdit>,
+    },
+    /// An event sent with [`PluginRuntime::send_editor_event`], or a text sent with
+    /// [`PluginRuntime::send_editor_text`], could not be delivered, as
     /// [`PluginEvent::ViewEventFailed`].
     EditorEventFailed {
         plugin_id: String,
@@ -170,6 +180,21 @@ impl HostHandler for Forward {
         });
     }
 
+    fn edit_editor_text(
+        &mut self,
+        plugin_id: &str,
+        instance: EditorInstanceId,
+        version: u64,
+        edits: Vec<TextEdit>,
+    ) {
+        (self.emit)(PluginEvent::EditorTextEdit {
+            plugin_id: plugin_id.into(),
+            instance,
+            version,
+            edits,
+        });
+    }
+
     fn sidecar_events(&mut self, plugin_id: &str) -> Box<dyn Fn(SidecarEvent) + Send + Sync> {
         let (requests, plugin_id) = (self.requests.clone(), plugin_id.to_owned());
         let instance = self.instance;
@@ -214,6 +239,12 @@ enum Request {
         plugin_id: String,
         instance: EditorInstanceId,
         event: view::Event,
+    },
+    SendEditorText {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        version: u64,
+        text: String,
     },
     CloseEditor {
         plugin_id: String,
@@ -365,6 +396,25 @@ impl PluginRuntime {
             plugin_id: plugin_id.into(),
             instance,
             event,
+        });
+    }
+
+    /// Gives the plugin the text of the file of one of its open editors, for an editor its
+    /// manifest declares with `text = true`: after opening it and each time the text
+    /// changes, with a greater `version` each time. The edits the plugin asks for arrive as
+    /// [`PluginEvent::EditorTextEdit`]; a failure as [`PluginEvent::EditorEventFailed`].
+    pub fn send_editor_text(
+        &self,
+        plugin_id: &str,
+        instance: EditorInstanceId,
+        version: u64,
+        text: String,
+    ) {
+        let _ = self.requests.send(Request::SendEditorText {
+            plugin_id: plugin_id.into(),
+            instance,
+            version,
+            text,
         });
     }
 
@@ -555,6 +605,23 @@ impl Plugins {
                 event,
             } => {
                 let result = self.call(&plugin_id, |plugin| plugin.editor_event(instance, &event));
+                if let Err(error) = result {
+                    (self.emit)(PluginEvent::EditorEventFailed {
+                        plugin_id,
+                        instance,
+                        error,
+                    });
+                }
+            }
+            Request::SendEditorText {
+                plugin_id,
+                instance,
+                version,
+                text,
+            } => {
+                let result = self.call(&plugin_id, |plugin| {
+                    plugin.editor_text(instance, version, &text)
+                });
                 if let Err(error) = result {
                     (self.emit)(PluginEvent::EditorEventFailed {
                         plugin_id,

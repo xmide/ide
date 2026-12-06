@@ -59,6 +59,10 @@ pub mod view {
     };
 }
 
+/// One change a plugin asks for in the text of one of its editors: bytes `start..end` of the
+/// text, as UTF-8, are replaced by `text`.
+pub use bindings::xmide::plugin::editor::TextEdit;
+
 /// Identifies one open editor of a plugin: one tab. Chosen by whoever calls
 /// [`Plugin::open_editor`], and not to be reused while the plugin runs.
 pub type EditorInstanceId = u64;
@@ -81,6 +85,18 @@ pub trait HostHandler: Send + 'static {
         _plugin_id: &str,
         _instance: EditorInstanceId,
         _patches: Vec<view::Patch>,
+    ) {
+    }
+
+    /// The plugin asks to change the text of one of its open editors: `edits` are for the
+    /// text it was given as `version` with [`Plugin::editor_text`]. Whoever keeps the text
+    /// drops them if it has another version by now. By default they are dropped.
+    fn edit_editor_text(
+        &mut self,
+        _plugin_id: &str,
+        _instance: EditorInstanceId,
+        _version: u64,
+        _edits: Vec<TextEdit>,
     ) {
     }
 
@@ -237,6 +253,11 @@ impl bindings::xmide::plugin::editor::Host for State {
     fn update(&mut self, instance: EditorInstanceId, patches: Vec<view::Patch>) {
         self.handler
             .update_editor(&self.plugin_id, instance, patches);
+    }
+
+    fn edit_text(&mut self, instance: EditorInstanceId, version: u64, edits: Vec<TextEdit>) {
+        self.handler
+            .edit_editor_text(&self.plugin_id, instance, version, edits);
     }
 }
 
@@ -500,6 +521,21 @@ impl Plugin {
         event: &view::Event,
     ) -> Result<(), PluginError> {
         self.call(|exports, store| exports.call_handle_editor_event(store, instance, event))
+    }
+
+    /// Gives the plugin the text of the file of one of its open editors, for an editor the
+    /// manifest declares with `text = true`: after opening it and each time the text
+    /// changes, with a `version` greater than the one before.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn editor_text(
+        &mut self,
+        instance: EditorInstanceId,
+        version: u64,
+        text: &str,
+    ) -> Result<(), PluginError> {
+        self.call(|exports, store| exports.call_handle_editor_text(store, instance, version, text))
     }
 
     /// Tells the plugin that one of its editors is closed: the last call for `instance`.

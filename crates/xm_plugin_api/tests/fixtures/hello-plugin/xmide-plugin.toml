@@ -52,3 +52,11 @@ location = "secondary-side-panel"
 id = "greeting-card"
 title = "Greeting Card"
 patterns = ["*.greeting"]
+
+# The same card, working on the file's text: the IDE reads, saves and undoes it.
+[[contributes.editors]]
+id = "greeting-text"
+title = "Greeting Card (text)"
+patterns = ["*.greeting"]
+priority = "option"
+text = true

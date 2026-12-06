@@ -90,6 +90,8 @@ impl Plugin for Counter {
 
     fn handle_editor_event(_: editor::InstanceId, _event: Event) {}
 
+    fn handle_editor_text(_: editor::InstanceId, _version: u64, _text: String) {}
+
     fn close_editor(_: editor::InstanceId) {}
 
     // This plugin starts no process.
