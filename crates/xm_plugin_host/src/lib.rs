@@ -67,6 +67,10 @@ pub use bindings::xmide::plugin::editor::TextEdit;
 /// What the IDE asks of an open editor that keeps the file's data: save, undo, redo, reload.
 pub use bindings::xmide::plugin::editor::Request as EditorRequest;
 
+/// The first instance id the host gives to a view tab a plugin opens. Whoever opens editors
+/// for files with [`Plugin::open_editor`] stays below it.
+pub const FIRST_TAB_INSTANCE: EditorInstanceId = 1 << 63;
+
 /// Identifies one open editor of a plugin: one tab. Chosen by whoever calls
 /// [`Plugin::open_editor`], and not to be reused while the plugin runs.
 pub type EditorInstanceId = u64;
@@ -113,6 +117,28 @@ pub trait HostHandler: Send + 'static {
         _modified: bool,
     ) {
     }
+
+    /// The plugin opens a view tab: an editor instance without a file, named `instance`
+    /// (chosen by the host, from [`FIRST_TAB_INSTANCE`] up), with its title and first tree.
+    /// By default it is dropped, as are the three calls below.
+    fn open_tab(
+        &mut self,
+        _plugin_id: &str,
+        _instance: EditorInstanceId,
+        _title: &str,
+        _tree: view::Tree,
+    ) {
+    }
+
+    /// The plugin changes the title of one of its view tabs.
+    fn set_tab_title(&mut self, _plugin_id: &str, _instance: EditorInstanceId, _title: &str) {}
+
+    /// The plugin wants one of its view tabs in front, with the keyboard.
+    fn focus_tab(&mut self, _plugin_id: &str, _instance: EditorInstanceId) {}
+
+    /// The plugin closes one of its view tabs. Whoever shows it answers with
+    /// [`Plugin::close_editor`] once it is gone.
+    fn close_tab(&mut self, _plugin_id: &str, _instance: EditorInstanceId) {}
 
     /// Where what the plugin's sidecars do is reported. Asked once, when the plugin is
     /// loaded; the result is called on background threads, so it should only hand the event
@@ -236,6 +262,8 @@ struct State {
     /// The file of every open editor that keeps the file's data: what the plugin may read
     /// and write, through that editor.
     editor_files: HashMap<EditorInstanceId, PathBuf>,
+    /// How many view tabs the plugin has opened so far.
+    tabs_opened: u64,
     wasi: WasiCtx,
     table: ResourceTable,
     limits: StoreLimits,
@@ -290,6 +318,29 @@ impl bindings::xmide::plugin::editor::Host for State {
     fn write_file(&mut self, instance: EditorInstanceId, bytes: Vec<u8>) -> Result<(), String> {
         let path = self.editor_file(instance)?;
         fs::write(path, bytes).map_err(|error| format!("cannot write {}: {error}", path.display()))
+    }
+}
+
+impl bindings::xmide::plugin::tab::Host for State {
+    fn open(&mut self, title: String, tree: view::Tree) -> EditorInstanceId {
+        let instance = FIRST_TAB_INSTANCE + self.tabs_opened;
+        self.tabs_opened += 1;
+        self.handler
+            .open_tab(&self.plugin_id, instance, &title, tree);
+        instance
+    }
+
+    fn set_title(&mut self, instance: EditorInstanceId, title: String) {
+        self.handler
+            .set_tab_title(&self.plugin_id, instance, &title);
+    }
+
+    fn focus(&mut self, instance: EditorInstanceId) {
+        self.handler.focus_tab(&self.plugin_id, instance);
+    }
+
+    fn close(&mut self, instance: EditorInstanceId) {
+        self.handler.close_tab(&self.plugin_id, instance);
     }
 }
 
@@ -420,6 +471,7 @@ impl PluginHost {
             plugin_id: manifest.id.clone(),
             sidecars: Sidecars::new(handler.sidecar_events(&manifest.id)),
             editor_files: HashMap::new(),
+            tabs_opened: 0,
             may_spawn: manifest.capabilities.contains(&Capability::Process),
             handler,
             // Nothing granted: no preopened folders, environment, arguments, network or stdio.

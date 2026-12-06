@@ -12,7 +12,9 @@ use std::{
 
 use common::{WASM, fixture_folder};
 use xm_plugin_api::MANIFEST_FILE;
-use xm_plugin_host::{EditorRequest, PluginEvent, PluginRuntime, discover, view};
+use xm_plugin_host::{
+    EditorRequest, FIRST_TAB_INSTANCE, PluginEvent, PluginRuntime, discover, view,
+};
 
 /// Installs the fixture plugin as `name`, with its id replaced when `id` is given and without
 /// its component when `with_component` is false.
@@ -245,6 +247,47 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         next(&events),
         PluginEvent::EditorEventFailed { instance: 7, error, .. } if error.contains("not running")
     ));
+    // A view tab the plugin opens itself: an instance of the host's, with its tree.
+    runtime.run_command("xmide.hello", "open-card");
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TabOpened { plugin_id, instance: FIRST_TAB_INSTANCE, title, tree }
+            if plugin_id == "xmide.hello" && title == "Card" && tree.nodes.len() == 4
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::CommandFinished { result: Ok(()), .. }
+    ));
+    runtime.send_editor_event("xmide.hello", FIRST_TAB_INSTANCE, view::Event::Click(2));
+    assert!(matches!(next(&events), PluginEvent::EditorUpdate { .. }));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorModified { modified: true, .. }
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TabTitled { instance: FIRST_TAB_INSTANCE, title, .. } if title == "Card (1)"
+    ));
+    runtime.run_command("xmide.hello", "focus-card");
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TabFocused {
+            instance: FIRST_TAB_INSTANCE,
+            ..
+        }
+    ));
+    assert!(matches!(next(&events), PluginEvent::CommandFinished { .. }));
+    runtime.run_command("xmide.hello", "close-card");
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TabClosed {
+            instance: FIRST_TAB_INSTANCE,
+            ..
+        }
+    ));
+    assert!(matches!(next(&events), PluginEvent::CommandFinished { .. }));
+    runtime.close_editor("xmide.hello", FIRST_TAB_INSTANCE);
+    assert!(matches!(next(&events), PluginEvent::Log { .. }));
     // What cannot be opened is answered; a close or an event nobody can take is not.
     runtime.open_editor("xmide.hello", "nope", 6, card.clone());
     assert!(matches!(

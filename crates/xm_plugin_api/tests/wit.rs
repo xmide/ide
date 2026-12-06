@@ -75,6 +75,10 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     assert!(editor.types.contains_key("instance-id"));
     assert!(editor.types.contains_key("text-edit"));
 
+    let tab = &resolve.interfaces[package.interfaces["tab"]];
+    let functions: Vec<&str> = tab.functions.keys().map(String::as_str).collect();
+    assert_eq!(functions, ["open", "set-title", "focus", "close"]);
+
     let view = &resolve.interfaces[package.interfaces["view"]];
     let mut types: Vec<&str> = view.types.keys().map(String::as_str).collect();
     types.sort_unstable();

@@ -1,0 +1,29 @@
+/// View tabs: tabs a plugin opens itself, not for a file, such as the results of a query or
+/// the response to a request.
+///
+/// A view tab is an editor instance without a file. `open` here gives it its title and its
+/// first tree and returns its instance id; from then on it is one of the plugin's open
+/// editors: changed with `update` and marked with `set-modified` of the `editor` interface,
+/// sent what the user does with `handle-editor-event`, asked to save, undo and redo with
+/// `handle-editor-request` (never to reload), and ended with `close-editor` when the tab is
+/// gone, whoever closed it. It has no file: `read-file` and `write-file` refuse it.
+interface tab {
+    use view.{tree};
+    use editor.{instance-id};
+
+    /// Opens a tab with this title, showing `tree`, where the user is working, and gives it
+    /// the keyboard. Returns its instance id, which is in a range of its own: never that of
+    /// an editor the IDE opened for a file.
+    open: func(title: string, tree: tree) -> instance-id;
+
+    /// Changes the title of a view tab. Dropped for an instance that is not an open view
+    /// tab, as are the two calls below.
+    set-title: func(instance: instance-id, title: string);
+
+    /// Brings a view tab to the front of its pane and gives it the keyboard.
+    focus: func(instance: instance-id);
+
+    /// Closes a view tab without asking the user, whatever `set-modified` said: the plugin
+    /// is the one closing it. `close-editor` follows.
+    close: func(instance: instance-id);
+}

@@ -47,6 +47,7 @@ world plugin {
     import host;
     import process;
     import editor;
+    import tab;
 
     /// Called once, after the component is loaded and before anything else.
     export activate: func();

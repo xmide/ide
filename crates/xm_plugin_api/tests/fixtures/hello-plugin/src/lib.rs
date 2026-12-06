@@ -2,6 +2,7 @@
 //! for a name typed in it, two commands that run a process and say what it printed, and a
 //! custom editor for `*.greeting` files that counts the signatures put on each open card:
 //! they are its unsaved changes, which it saves to the file, undoes and reads back when asked.
+//! Three commands open such a card in a tab of its own, go to it and close it.
 //! The same editor declared with `text = true` shows the card's text and signs it by editing.
 
 use std::sync::Mutex;
@@ -10,6 +11,7 @@ use xm_plugin_api::guest::{
     self, LogLevel, MessageLevel, Plugin,
     editor::{self, InstanceId, Request, TextEdit},
     process::{self, OutputStream, ProcessId, SpawnOptions},
+    tab,
     view::{Event, Node, NodeId, NodeKind, Patch, TextInput, Tree},
 };
 
@@ -30,6 +32,9 @@ const OPEN: NodeId = 4;
 
 /// The open greeting cards, each with how many times it was signed.
 static CARDS: Mutex<Vec<(InstanceId, u32)>> = Mutex::new(Vec::new());
+
+/// The cards open in tabs of their own, oldest first.
+static TABS: Mutex<Vec<InstanceId>> = Mutex::new(Vec::new());
 
 /// The open cards that were given their text: its version and how long it is.
 static TEXTS: Mutex<Vec<(InstanceId, u64, u32)>> = Mutex::new(Vec::new());
@@ -118,6 +123,26 @@ impl Plugin for Hello {
             }
             // For the host's tests: an error if anything of the machine is visible.
             "probe-sandbox" => probe_sandbox(),
+            "open-card" => {
+                let mut cards = CARDS.lock().unwrap();
+                let tree = card_tree("A card of its own".into(), cards.len() + 1);
+                let instance = tab::open("Card", &tree);
+                cards.push((instance, 0));
+                TABS.lock().unwrap().push(instance);
+                Ok(())
+            }
+            "focus-card" => {
+                let tabs = TABS.lock().unwrap();
+                let last = tabs.last().ok_or("no card is open in a tab")?;
+                tab::focus(*last);
+                Ok(())
+            }
+            // The tab goes, and `close_editor` forgets the card.
+            "close-card" => {
+                let last = TABS.lock().unwrap().pop();
+                tab::close(last.ok_or("no card is open in a tab")?);
+                Ok(())
+            }
             _ => Err(format!("unknown command: {id}")),
         }
     }
@@ -160,21 +185,7 @@ impl Plugin for Hello {
     fn open_editor(editor_id: String, instance: InstanceId, path: String) -> Tree {
         let mut cards = CARDS.lock().unwrap();
         cards.push((instance, 0));
-        // How many cards are open, this one included: shows that closed ones were forgotten.
-        let open = format!("{} open", cards.len());
-        Tree {
-            root: CARD,
-            nodes: vec![
-                Node {
-                    id: CARD,
-                    kind: NodeKind::Column,
-                    children: vec![SIGN, SIGNED, OPEN],
-                },
-                leaf(SIGN, NodeKind::Button("Sign".into())),
-                leaf(SIGNED, NodeKind::Text(format!("{editor_id}: {path}"))),
-                leaf(OPEN, NodeKind::Text(open)),
-            ],
-        }
+        card_tree(format!("{editor_id}: {path}"), cards.len())
     }
 
     fn handle_editor_event(instance: InstanceId, event: Event) {
@@ -197,6 +208,10 @@ impl Plugin for Hello {
             show_signatures(instance, *signatures);
             // A signature is a change that is not in the file.
             editor::set_modified(instance, true);
+            // A card in a tab of its own says so in its title.
+            if TABS.lock().unwrap().contains(&instance) {
+                tab::set_title(instance, &format!("Card ({signatures})"));
+            }
         }
     }
 
@@ -248,6 +263,7 @@ impl Plugin for Hello {
     fn close_editor(instance: InstanceId) {
         TEXTS.lock().unwrap().retain(|(open, ..)| *open != instance);
         CARDS.lock().unwrap().retain(|(open, _)| *open != instance);
+        TABS.lock().unwrap().retain(|open| *open != instance);
         guest::log(LogLevel::Debug, &format!("card {instance} closed"));
     }
 
@@ -274,6 +290,24 @@ impl Plugin for Hello {
             text.trim()
         );
         guest::show_message(MessageLevel::Info, &message);
+    }
+}
+
+/// The tree of a card: a button to sign it, a line, and how many cards are open, this one
+/// included (which shows that closed ones were forgotten).
+fn card_tree(line: String, open: usize) -> Tree {
+    Tree {
+        root: CARD,
+        nodes: vec![
+            Node {
+                id: CARD,
+                kind: NodeKind::Column,
+                children: vec![SIGN, SIGNED, OPEN],
+            },
+            leaf(SIGN, NodeKind::Button("Sign".into())),
+            leaf(SIGNED, NodeKind::Text(line)),
+            leaf(OPEN, NodeKind::Text(format!("{open} open"))),
+        ],
     }
 }
 

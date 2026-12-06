@@ -13,8 +13,8 @@ use common::{WASM, fixture_folder, folder_with_manifest};
 
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::{
-    EditorRequest, HostHandler, Limits, LogLevel, MessageLevel, Plugin, PluginError, PluginHost,
-    TextEdit, view,
+    EditorRequest, FIRST_TAB_INSTANCE, HostHandler, Limits, LogLevel, MessageLevel, Plugin,
+    PluginError, PluginHost, TextEdit, view,
 };
 
 /// Records what the plugin asked of the host, one line per call.
@@ -57,6 +57,29 @@ impl HostHandler for Recorder {
     ) {
         let edits: Vec<_> = edits.iter().map(|e| (e.start, e.end, &e.text)).collect();
         let line = format!("{plugin_id} edit text {instance} v{version}: {edits:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn open_tab(&mut self, plugin_id: &str, instance: u64, title: &str, tree: view::Tree) {
+        let nodes = tree.nodes.len();
+        let tab = instance - FIRST_TAB_INSTANCE;
+        let line = format!("{plugin_id} open tab {tab} {title:?} with {nodes} nodes");
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn set_tab_title(&mut self, plugin_id: &str, instance: u64, title: &str) {
+        let tab = instance - FIRST_TAB_INSTANCE;
+        let line = format!("{plugin_id} tab {tab} title: {title}");
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn focus_tab(&mut self, plugin_id: &str, instance: u64) {
+        let line = format!("{plugin_id} focus tab {}", instance - FIRST_TAB_INSTANCE);
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn close_tab(&mut self, plugin_id: &str, instance: u64) {
+        let line = format!("{plugin_id} close tab {}", instance - FIRST_TAB_INSTANCE);
         self.0.lock().unwrap().push(line);
     }
 
@@ -456,4 +479,57 @@ fn load_errors_name_the_file_and_the_reason() {
     let error = load_error(&not_wasm);
     assert!(matches!(error, PluginError::Component { .. }), "{error:?}");
     assert!(error.to_string().contains("hello_plugin.wasm"), "{error}");
+}
+
+#[test]
+fn a_view_tab_is_an_editor_instance_the_plugin_opens_retitles_focuses_and_closes() {
+    let (mut plugin, recorder) = load_fixture();
+    let no_tab = plugin.run_command("close-card").unwrap_err();
+    assert!(
+        matches!(&no_tab, PluginError::Command { message, .. } if message == "no card is open in a tab"),
+        "{no_tab}"
+    );
+
+    // Each tab gets an instance id of the host's, apart from those of editors for files.
+    plugin.run_command("open-card").unwrap();
+    plugin.run_command("open-card").unwrap();
+    assert_eq!(
+        recorder.calls(),
+        [
+            "xmide.hello open tab 0 \"Card\" with 4 nodes",
+            "xmide.hello open tab 1 \"Card\" with 4 nodes"
+        ]
+    );
+
+    // From then on it is one of the plugin's editors: events, patches, unsaved changes.
+    let second = FIRST_TAB_INSTANCE + 1;
+    plugin.editor_event(second, &view::Event::Click(2)).unwrap();
+    let calls = recorder.calls();
+    assert!(calls[2].contains("Signed 1 times"), "{}", calls[2]);
+    assert!(calls[3].ends_with("modified: true"), "{}", calls[3]);
+    assert_eq!(calls[4..], ["xmide.hello tab 1 title: Card (1)"]);
+    assert_eq!(
+        plugin.editor_request(second, EditorRequest::Undo).unwrap(),
+        Ok(())
+    );
+    // It has no file to save to.
+    let refused = plugin.editor_request(second, EditorRequest::Save).unwrap();
+    assert!(refused.unwrap_err().contains("is not open"));
+
+    // The plugin asks for it to be shown and to be closed; told it is closed, it forgets.
+    let before = recorder.calls().len();
+    plugin.run_command("focus-card").unwrap();
+    plugin.run_command("close-card").unwrap();
+    plugin.close_editor(second).unwrap();
+    plugin.run_command("focus-card").unwrap();
+    let closed = format!("xmide.hello log LogLevel::Debug: card {second} closed");
+    assert_eq!(
+        recorder.calls()[before..],
+        [
+            "xmide.hello focus tab 1",
+            "xmide.hello close tab 1",
+            closed.as_str(),
+            "xmide.hello focus tab 0"
+        ]
+    );
 }

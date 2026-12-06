@@ -260,6 +260,27 @@ An edit for a version that is no longer the current one is dropped: the newer te
 way to `handle_editor_text`, and the plugin decides again from it. So show what
 `handle_editor_text` gave you, not what you asked for.
 
+## View tabs
+
+A plugin can open a tab of its own, not for a file: the results of a query, the response to a
+request (decision-18). A view tab is an editor instance without a file:
+
+```rust
+let instance = guest::tab::open("Results", &tree); // where the user is working
+guest::tab::set_title(instance, "Results (42)");
+guest::tab::focus(instance);                        // to the front, with the keyboard
+guest::tab::close(instance);                        // without asking the user
+```
+
+From `open` on, the tab is one of the plugin's open editors (see "Custom editors"): change it
+with `editor::update`, take clicks in `handle_editor_event`, mark unsaved changes with
+`editor::set_modified` and answer `Request::Save`, `Undo` and `Redo` in
+`handle_editor_request`. `close_editor(instance)` is called when the tab is gone, whether the
+user or the plugin closed it. It has no file: `read_file` and `write_file` refuse it.
+
+Not there yet: this is the API only. The IDE shows the tabs once its side is in place, and a
+tab is not restored when the IDE starts again.
+
 ## Processes
 
 A plugin cannot start a process itself: it asks the IDE to run one (a language server, a build
@@ -301,6 +322,10 @@ plugin when the plugin stops.
 | `editor::set_modified(instance, modified)` | Says whether an open editor that keeps the file's data has unsaved changes |
 | `editor::read_file(instance)` | Reads the file of such an editor |
 | `editor::write_file(instance, bytes)` | Writes it |
+| `tab::open(title, tree)` | Opens a view tab and returns its instance id |
+| `tab::set_title(instance, title)` | Changes its title |
+| `tab::focus(instance)` | Brings it to the front |
+| `tab::close(instance)` | Closes it |
 | `process::spawn(options)` | Starts a process; needs the `process` capability |
 | `process::write_stdin(id, bytes)` | Writes to its standard input |
 | `process::close_stdin(id)` | Closes its standard input |

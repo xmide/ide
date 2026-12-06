@@ -80,6 +80,12 @@ pub mod editor {
     };
 }
 
+/// View tabs, the tabs a plugin opens itself: the `tab` interface. A view tab is then one of
+/// the plugin's open editors, without a file.
+pub mod tab {
+    pub use super::bindings::xmide::plugin::tab::{close, focus, open, set_title};
+}
+
 /// Sidecars, the processes the IDE runs for a plugin: the `process` interface. Needs the
 /// `process` capability.
 pub mod process {

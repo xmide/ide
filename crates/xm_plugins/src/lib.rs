@@ -561,6 +561,11 @@ impl Plugins {
                     let _ = answer.try_send(result);
                 }
             }
+            // View tabs are not shown yet (TASK-48.2).
+            PluginEvent::TabOpened { .. }
+            | PluginEvent::TabTitled { .. }
+            | PluginEvent::TabFocused { .. }
+            | PluginEvent::TabClosed { .. } => {}
         }
     }
 }

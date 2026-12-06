@@ -111,6 +111,31 @@ pub enum PluginEvent {
         version: u64,
         edits: Vec<TextEdit>,
     },
+    /// A plugin opened a view tab: an editor instance without a file, to be shown in a tab
+    /// with this title and tree. Events, requests and the close go to it as to any editor.
+    TabOpened {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        title: String,
+        tree: view::Tree,
+    },
+    /// A plugin changed the title of one of its view tabs.
+    TabTitled {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        title: String,
+    },
+    /// A plugin wants one of its view tabs in front, with the keyboard.
+    TabFocused {
+        plugin_id: String,
+        instance: EditorInstanceId,
+    },
+    /// A plugin closes one of its view tabs: to be closed without asking the user, and
+    /// answered with [`PluginRuntime::close_editor`].
+    TabClosed {
+        plugin_id: String,
+        instance: EditorInstanceId,
+    },
     /// One of a plugin's open editors says whether it has unsaved changes.
     EditorModified {
         plugin_id: String,
@@ -206,6 +231,43 @@ impl HostHandler for Forward {
             instance,
             version,
             edits,
+        });
+    }
+
+    fn open_tab(
+        &mut self,
+        plugin_id: &str,
+        instance: EditorInstanceId,
+        title: &str,
+        tree: view::Tree,
+    ) {
+        (self.emit)(PluginEvent::TabOpened {
+            plugin_id: plugin_id.into(),
+            instance,
+            title: title.into(),
+            tree,
+        });
+    }
+
+    fn set_tab_title(&mut self, plugin_id: &str, instance: EditorInstanceId, title: &str) {
+        (self.emit)(PluginEvent::TabTitled {
+            plugin_id: plugin_id.into(),
+            instance,
+            title: title.into(),
+        });
+    }
+
+    fn focus_tab(&mut self, plugin_id: &str, instance: EditorInstanceId) {
+        (self.emit)(PluginEvent::TabFocused {
+            plugin_id: plugin_id.into(),
+            instance,
+        });
+    }
+
+    fn close_tab(&mut self, plugin_id: &str, instance: EditorInstanceId) {
+        (self.emit)(PluginEvent::TabClosed {
+            plugin_id: plugin_id.into(),
+            instance,
         });
     }
 

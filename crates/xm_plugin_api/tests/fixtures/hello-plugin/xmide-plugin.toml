@@ -36,6 +36,19 @@ title = "Hello: Take All the Memory (test)"
 id = "probe-sandbox"
 title = "Hello: Probe the Sandbox (test)"
 
+# A card in a tab of its own, not for a file.
+[[contributes.commands]]
+id = "open-card"
+title = "Hello: Open a Card"
+
+[[contributes.commands]]
+id = "focus-card"
+title = "Hello: Go to the Last Card"
+
+[[contributes.commands]]
+id = "close-card"
+title = "Hello: Close the Last Card"
+
 [[contributes.views]]
 id = "greeter"
 title = "Greeter"
