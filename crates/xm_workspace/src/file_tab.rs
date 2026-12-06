@@ -12,7 +12,7 @@ use xm_project::{FileStamp, LineEnding, file_stamp, read_text_file};
 use xm_syntax::{Language, LanguageRegistry, SyntaxTree};
 use xm_text::Buffer;
 
-use crate::{CustomEditorRegistry, Workspace};
+use crate::{CustomEditorRegistry, Workspace, custom_editors::OpenWith};
 
 /// The languages files can be highlighted in, as a GPUI global set once at startup. Without
 /// it every file is plain text.
@@ -112,7 +112,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path = path.as_ref();
+        self.open_file_with(path.as_ref(), OpenWith::Default, window, cx);
+    }
+
+    /// [`Workspace::open_file`], saying what the file opens in if it has no tab yet.
+    pub(crate) fn open_file_with(
+        &mut self,
+        path: &Path,
+        with: OpenWith,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.remember_recent_file(path);
         self.forget_closed_tabs(cx);
         // However the path is spelled: one file, one tab. The tab keeps the first spelling.
@@ -135,7 +145,13 @@ impl Workspace {
         // Before reading: a change made while reading is then noticed, not missed.
         let disk = file_stamp(path);
         let registry = cx.try_global::<CustomEditorRegistry>();
-        if let Some(editor) = registry.and_then(|registry| registry.default_for(path)) {
+        let editor = registry.and_then(|registry| match &with {
+            OpenWith::Default => registry.default_for(path),
+            OpenWith::Text => None,
+            // Only if it is for this file: a wrong id opens the file as text.
+            OpenWith::Editor(id) => registry.get(id).filter(|editor| (editor.opens)(path)),
+        });
+        if let Some(editor) = editor {
             let editor = editor.clone();
             let view = self.open_custom_tab(&editor, path, title, window, cx);
             self.open_files.push(OpenFile {

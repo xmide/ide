@@ -98,6 +98,7 @@ actions!(
         ToggleBottomDock,
         ToggleCommandPalette,
         GoToFile,
+        ReopenWith,
         FindInFiles,
         ReplaceInFiles,
         NextSearchResult,
@@ -144,6 +145,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         ToggleCommandPalette,
     )?;
     registry.register("workspace.go_to_file", "Go to File...", GoToFile)?;
+    registry.register("workspace.reopen_with", "Reopen With...", ReopenWith)?;
     registry.register("workspace.find_in_files", "Find in Files", FindInFiles)?;
     registry.register(
         "workspace.replace_in_files",
@@ -514,6 +516,9 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, _: &GoToFile, window, cx| this.toggle_go_to_file(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ReopenWith, window, cx| this.show_reopen_with(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),

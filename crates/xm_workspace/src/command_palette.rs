@@ -7,6 +7,9 @@
 //! palette is open; cursor, selection, clipboard and composition are the editor's. The
 //! palette listens for its changes to filter the list, and handles the few keys the editor
 //! leaves alone: escape, enter, up and down.
+//!
+//! The same popup also lets the user pick one of a few things that are not actions
+//! ([`CommandPalette::pick`]): the event then carries the id of the item chosen.
 
 use gpui::{
     Context, Entity, EventEmitter, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -23,7 +26,7 @@ const MAX_VISIBLE_ROWS: usize = 12;
 pub enum PaletteEvent {
     /// The user gave up (Escape).
     Dismissed,
-    /// The user chose the action with this id.
+    /// The user chose the action, or the item, with this id.
     Confirmed(SharedString),
 }
 
@@ -43,6 +46,8 @@ pub struct CommandPalette {
     matches: Vec<usize>,
     /// Index into `matches` of the highlighted row.
     selected: usize,
+    /// Said in place of the list when nothing matches.
+    nothing_matches: &'static str,
     /// Listening to the query being edited; kept because dropping it stops it.
     _query_subscription: Subscription,
 }
@@ -64,10 +69,36 @@ impl CommandPalette {
                     .map(|keystrokes| display_keystrokes(keystrokes).into()),
             })
             .collect();
+        let placeholder = "Type the name of a command";
+        Self::with_rows(commands, placeholder, "No matching commands", window, cx)
+    }
 
+    /// The popup with these items, each an id and what the user reads, in place of the
+    /// actions: [`PaletteEvent::Confirmed`] carries the id of the one chosen.
+    pub fn pick(
+        items: impl IntoIterator<Item = (SharedString, SharedString)>,
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let rows = items.into_iter().map(|(id, title)| Command {
+            id,
+            title,
+            keystrokes: None,
+        });
+        Self::with_rows(rows.collect(), placeholder, "Nothing matches", window, cx)
+    }
+
+    fn with_rows(
+        commands: Vec<Command>,
+        placeholder: &'static str,
+        nothing_matches: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let query_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder("Type the name of a command");
+            editor.set_placeholder(placeholder);
             editor
         });
         query_editor.focus_handle(cx).focus(window);
@@ -82,10 +113,18 @@ impl CommandPalette {
             query_editor,
             matches: Vec::new(),
             selected: 0,
+            nothing_matches,
             _query_subscription: query_subscription,
         };
         palette.update_matches(cx);
         palette
+    }
+
+    /// What the rows that match the query say, best match first.
+    pub fn rows(&self) -> impl Iterator<Item = &SharedString> {
+        self.matches
+            .iter()
+            .map(|&command| &self.commands[command].title)
     }
 
     /// The editor the query is typed in.
@@ -187,7 +226,7 @@ impl Render for CommandPalette {
                         .px_3()
                         .py_1()
                         .text_color(colors.text_muted)
-                        .child("No matching commands"),
+                        .child(self.nothing_matches),
                 )
             })
             .children(rows)

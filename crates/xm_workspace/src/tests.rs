@@ -3201,3 +3201,90 @@ fn the_files_of_a_removed_custom_editor_are_opened_again_as_text(cx: &mut TestAp
     register_card_editor("cards", true, "card", cx);
     assert_eq!(tab_kinds(&workspace, cx), ["text", "text", "text"]);
 }
+
+#[gpui::test]
+fn reopen_with_moves_the_active_file_between_the_editors_that_are_for_it(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("reopen-with", &["a.card", "b.txt"]);
+    std::fs::write(folder.0.join("a.card"), "ace of spades").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    register_card_editor("cards", true, "card", cx);
+    register_card_editor("fancy", false, "card", cx);
+    register_card_editor("plain", false, "txt", cx);
+    let showing = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let path = folder.0.join(name);
+        workspace.read_with(cx, |workspace, _| {
+            let editor = workspace.custom_editor_showing(path);
+            editor.map(ToString::to_string)
+        })
+    };
+    // What the picker offers, once the action was run from the command palette.
+    let offered = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("cmd-shift-p");
+        cx.simulate_input("reopen with");
+        cx.simulate_keystrokes("enter");
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref().expect("the picker");
+            let rows = picker.read(cx).rows();
+            rows.map(ToString::to_string).collect::<Vec<_>>()
+        })
+    };
+
+    // A tab without a file has nothing to reopen.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.show_reopen_with(window, cx);
+        assert!(workspace.command_palette.is_none());
+        workspace.open_file(folder.0.join("a.card"), window, cx);
+        workspace.split_active_tab(Direction::Right, window, cx);
+    });
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1,a.card | [a.card]");
+
+    // The text editor and the editors for this file, default or not. Text: one tab, where
+    // the user was, in place of both.
+    assert_eq!(offered(cx), ["Text Editor", "cards (current)", "fancy"]);
+    cx.simulate_input("text");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1 | [a.card]");
+    assert_eq!(tab_kinds(&workspace, cx), ["text", "text"]);
+    assert_eq!(showing("a.card", cx), None);
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+    workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.pane.read(cx).active_view().unwrap().clone();
+        let editor = view.downcast::<Editor>().unwrap();
+        assert_eq!(editor.read(cx).buffer().text(), "ace of spades");
+    });
+
+    // From text to an editor that is only an option; escape leaves things as they are.
+    assert_eq!(offered(cx), ["Text Editor (current)", "cards", "fancy"]);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(tab_kinds(&workspace, cx), ["text", "text"]);
+    assert_eq!(offered(cx).len(), 3);
+    cx.simulate_input("fancy");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(tab_kinds(&workspace, cx), ["text", "card a.card"]);
+    assert_eq!(showing("a.card", cx).as_deref(), Some("fancy"));
+    assert_eq!(offered(cx), ["Text Editor", "cards", "fancy (current)"]);
+    cx.simulate_keystrokes("escape");
+
+    // With unsaved changes the file stays where it is, and the user is told why.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("b.txt"), window, cx);
+    });
+    cx.simulate_input("x");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.reopen_active_file(Some("plain".into()), window, cx);
+    });
+    assert_eq!(showing("b.txt", cx), None);
+    let warned = cx.update(|_, cx| {
+        let center = NotificationCenter::global(cx);
+        let texts: Vec<_> = center
+            .read(cx)
+            .shown()
+            .map(|(_, n)| n.text.clone())
+            .collect();
+        texts
+    });
+    assert_eq!(
+        warned,
+        ["Save b.txt before reopening it with another editor."]
+    );
+}

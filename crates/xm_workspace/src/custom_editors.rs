@@ -5,7 +5,8 @@
 //! later). The workspace asks it when a file is opened: the first editor registered as the
 //! default for that file builds the tab's view, and the tab is otherwise a file's tab like
 //! any other. When an editor leaves the registry, the files it was showing are opened again
-//! as text.
+//! as text. The Reopen With action lets the user move the active file between the text
+//! editor and the custom editors that are for it.
 //!
 //! The workspace only knows the file's path. It does not read the file for a custom editor,
 //! and such a tab has no unsaved changes as far as the workspace can tell.
@@ -14,11 +15,26 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, Context, Entity, EntityId, FocusHandle, Focusable, Global, Render, SharedString,
-    Window,
+    AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, Focusable, Global, Render,
+    SharedString, Window,
 };
 
-use crate::{DuplicateId, Workspace, file_tab::OpenFile};
+use crate::{
+    CommandPalette, DuplicateId, Notification, NotificationLevel, PaletteEvent, Workspace,
+    file_tab::{OpenFile, tab_title},
+};
+
+/// What Reopen With calls the editor every file can open in.
+const TEXT_EDITOR: &str = "Text Editor";
+
+/// What a file that has no tab yet opens in.
+pub(crate) enum OpenWith {
+    /// The editor that is the default for it, or else the text editor.
+    Default,
+    Text,
+    /// The custom editor with this id.
+    Editor(SharedString),
+}
 
 /// What a custom editor shows in a tab for one file.
 pub struct CustomEditorView {
@@ -194,20 +210,127 @@ impl Workspace {
         }
         let active = self.pane.clone();
         for (path, views) in gone {
-            self.open_files.retain(|file| file.path != path);
-            if let Some(pane) = self.pane_of(views[0], cx) {
-                self.activate_pane(&pane, cx);
-            }
-            // Opened before the old tabs close, so that no pane is left empty in between.
-            self.open_file(&path, window, cx);
-            for view in views {
-                self.close_view(view, window, cx);
-            }
+            self.replace_file_tabs(&path, views, OpenWith::Default, window, cx);
         }
         if self.panes.contains(&active) {
             self.activate_pane(&active, cx);
         }
         self.focus_active_tab(window, cx);
+        cx.notify();
+    }
+
+    /// Opens the file at `path` again, in what `with` says, in the pane of the first of
+    /// `views`, the views of its tabs, and closes those tabs. The user ends up in the new
+    /// tab.
+    fn replace_file_tabs(
+        &mut self,
+        path: &Path,
+        views: Vec<EntityId>,
+        with: OpenWith,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_files.retain(|file| file.path != path);
+        if let Some(pane) = self.pane_of(views[0], cx) {
+            self.activate_pane(&pane, cx);
+        }
+        // Opened before the old tabs close, so that no pane is left empty in between.
+        self.open_file_with(path, with, window, cx);
+        let (pane, new) = (self.pane.clone(), self.pane.read(cx).active_view().cloned());
+        for view in views {
+            self.close_view(view, window, cx);
+        }
+        // Closing a tab goes to its pane: back to the new one.
+        self.activate_pane(&pane, cx);
+        if let Some(new) = new {
+            self.update_pane(window, cx, |pane| pane.activate_view(new.entity_id()));
+        }
+    }
+
+    /// The file of the active tab with the views of all its tabs, that one first, and the
+    /// custom editor showing it. `None` if the active tab does not show a file.
+    fn active_file(&mut self, cx: &App) -> Option<(PathBuf, Vec<EntityId>, Option<SharedString>)> {
+        self.forget_closed_tabs(cx);
+        let active = self.pane.read(cx).active_view()?.entity_id();
+        let file = self
+            .open_files
+            .iter()
+            .find(|file| file.views.contains(&active))?;
+        let mut views = vec![active];
+        views.extend(file.views.iter().filter(|view| **view != active));
+        let editor = file.custom_editor.as_ref().map(|(id, _)| id.clone());
+        Some((file.path.clone(), views, editor))
+    }
+
+    /// The Reopen With action: lets the user pick, among the text editor and the custom
+    /// editors that are for the file of the active tab, the one to show it in. Does nothing
+    /// if the active tab does not show a file.
+    pub fn show_reopen_with(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, _, current)) = self.active_file(cx) else {
+            return;
+        };
+        // The text editor is the item without an id.
+        let mut items = vec![(SharedString::default(), SharedString::from(TEXT_EDITOR))];
+        if let Some(registry) = cx.try_global::<CustomEditorRegistry>() {
+            let editors = registry.for_path(&path);
+            items.extend(editors.map(|editor| (editor.id.clone(), editor.title.clone())));
+        }
+        for (id, title) in &mut items {
+            if current.as_ref().unwrap_or(&SharedString::default()) == id {
+                *title = format!("{title} (current)").into();
+            }
+        }
+        self.file_finder = None;
+        let placeholder = "Reopen the file with";
+        let picker = cx.new(|cx| CommandPalette::pick(items, placeholder, window, cx));
+        let subscription = cx.subscribe_in(&picker, window, Self::on_reopen_with_event);
+        self.command_palette = Some((picker, subscription));
+        cx.notify();
+    }
+
+    fn on_reopen_with_event(
+        &mut self,
+        _picker: &Entity<CommandPalette>,
+        event: &PaletteEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_command_palette(window, cx);
+        if let PaletteEvent::Confirmed(id) = event {
+            let editor = (!id.is_empty()).then(|| id.clone());
+            self.reopen_active_file(editor, window, cx);
+        }
+    }
+
+    /// Shows the file of the active tab in the custom editor with this id, or in the text
+    /// editor without one, in place of all its tabs. A file with unsaved changes is left as
+    /// it is, and the user is told to save it first: the other editor would show what is on
+    /// disk.
+    pub fn reopen_active_file(
+        &mut self,
+        editor: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((path, views, current)) = self.active_file(cx) else {
+            return;
+        };
+        if editor == current {
+            return;
+        }
+        let is_modified = |view: &EntityId| {
+            let editor = self.editor_of(*view, cx);
+            editor.is_some_and(|editor| editor.read(cx).is_modified(cx))
+        };
+        if views.iter().any(is_modified) {
+            let name = tab_title(&path);
+            let text = format!("Save {name} before reopening it with another editor.");
+            let notification = Notification::new(NotificationLevel::Warning, "Reopen With", text);
+            crate::notify(notification, cx);
+            return;
+        }
+        let with = editor.map_or(OpenWith::Text, OpenWith::Editor);
+        self.replace_file_tabs(&path, views, with, window, cx);
         cx.notify();
     }
 }
