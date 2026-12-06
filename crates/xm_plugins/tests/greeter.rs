@@ -4,6 +4,7 @@
 use std::{
     fs,
     path::Path,
+    rc::Rc,
     thread,
     time::{Duration, Instant},
 };
@@ -16,7 +17,7 @@ use xm_actions::{ActionRegistry, Keymap};
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugins::{PluginViewPanel, Plugins};
 use xm_ui_tree::NodeKind;
-use xm_workspace::SidePanelRegistry;
+use xm_workspace::{BuildPanelView, Notification, NotificationCenter, SidePanelRegistry};
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
 mod common;
@@ -52,6 +53,129 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
     cx.simulate_click(bounds.center(), Modifiers::default());
 }
 
+/// Starts the IDE's side of the plugins on a plugins folder and waits for those in it.
+fn start(plugins_dir: &Path, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        xm_theme::init(cx);
+        let mut registry = ActionRegistry::new();
+        xm_editor::register_actions(&mut registry).unwrap();
+        xm_plugins::register_actions(&mut registry).unwrap();
+        let keymap = xm_editor::bind_default_keys(Keymap::new());
+        keymap.install(&registry, cx).unwrap();
+        cx.set_global(registry);
+        cx.set_global(keymap);
+        xm_plugins::init_in(Some(plugins_dir.to_owned()), cx);
+    });
+    wait_for("the plugins", cx, |cx| {
+        cx.update(|cx| cx.global::<Plugins>().is_ready())
+    });
+}
+
+/// How the greeter's side panel is built, once the plugin has contributed it.
+fn greeter_panel(cx: &mut TestAppContext) -> Option<BuildPanelView> {
+    cx.update(|cx| {
+        let registry = cx.try_global::<SidePanelRegistry>()?;
+        Some(registry.get("xmide.hello.greeter")?.build_view.clone())
+    })
+}
+
+/// The notifications on screen, as `level source: text`.
+fn notifications(cx: &mut TestAppContext) -> Vec<String> {
+    cx.update(|cx| {
+        let center = NotificationCenter::global(cx);
+        let center = center.read(cx);
+        let line = |(_, shown): (u64, &Notification)| {
+            format!("{:?} {}: {}", shown.level, shown.source, shown.text)
+        };
+        center.shown().map(line).collect()
+    })
+}
+
+#[gpui::test]
+fn a_plugin_is_installed_from_a_folder_and_reloaded(cx: &mut TestAppContext) {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-install");
+    let _ = fs::remove_dir_all(&plugins_dir);
+    start(&plugins_dir, cx);
+    assert!(greeter_panel(cx).is_none());
+
+    // A folder that holds no plugin is refused, with the reason.
+    let empty = plugins_dir.join("../xm-plugins-install-empty");
+    fs::create_dir_all(&empty).unwrap();
+    cx.update(|cx| xm_plugins::install_from_folder(empty, cx))
+        .detach();
+    wait_for("the refusal", cx, |cx| !notifications(cx).is_empty());
+    let refusal = &notifications(cx)[0];
+    assert!(
+        refusal.starts_with("Error Plugins: ")
+            && refusal.contains("was not installed: cannot read xmide-plugin.toml"),
+        "{refusal}"
+    );
+
+    // The fixture is copied into the plugins folder under its id, and started.
+    let source = common::fixture_folder().to_owned();
+    cx.update(|cx| xm_plugins::install_from_folder(source.clone(), cx))
+        .detach();
+    wait_for("the plugin", cx, |cx| greeter_panel(cx).is_some());
+    let installed = plugins_dir.join("xmide.hello");
+    assert!(installed.join(MANIFEST_FILE).is_file() && installed.join(common::WASM).is_file());
+    cx.update(|cx| {
+        let active = cx.global::<Plugins>().active();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].folder, installed);
+        let registry = cx.global::<ActionRegistry>();
+        assert!(registry.get("xmide.hello.say-hello").is_some());
+    });
+    let hello =
+        xm_plugin_api::Manifest::parse(&fs::read_to_string(installed.join(MANIFEST_FILE)).unwrap())
+            .unwrap();
+    let installed_note = format!("Info Plugins: Installed {} {}.", hello.name, hello.version);
+    assert_eq!(
+        notifications(cx)[1..],
+        *std::slice::from_ref(&installed_note)
+    );
+
+    // Reloaded, and installed over itself: each time the plugin is a new one, and its view
+    // works.
+    let (host, cx) = cx.add_window_view(|_, _| Host(None));
+    let mut build = greeter_panel(cx).unwrap();
+    for again in ["reload", "install"] {
+        match again {
+            "reload" => cx.update(|_, cx| xm_plugins::reload(cx)),
+            _ => cx
+                .update(|_, cx| xm_plugins::install_from_folder(source.clone(), cx))
+                .detach(),
+        }
+        wait_for("the new plugin", cx, |cx| {
+            greeter_panel(cx).is_some_and(|new| !Rc::ptr_eq(&new, &build))
+        });
+        build = greeter_panel(cx).unwrap();
+        let panel = host.update_in(cx, |host, window, cx| {
+            let view = build(WeakEntity::new_invalid(), window, cx);
+            host.0 = Some(view.clone());
+            cx.notify();
+            view.downcast::<PluginViewPanel>().ok().unwrap()
+        });
+        let greeting = |cx: &mut TestAppContext| {
+            panel.read_with(cx, |panel, cx| Some(panel.tree(cx)?.node(4)?.kind.clone()))
+        };
+        wait_for("the tree", cx, |cx| greeting(cx).is_some());
+        click("ui-node-2", cx);
+        cx.simulate_input(again);
+        click("ui-node-3", cx);
+        // Only what was typed into this one: the one before is gone.
+        let greeted = Some(NodeKind::Text(format!("Hello, {again}")));
+        wait_for("the greeting", cx, |cx| greeting(cx) == greeted);
+    }
+    cx.update(|_, cx| assert_eq!(cx.global::<Plugins>().active().len(), 1));
+    assert_eq!(
+        notifications(cx)[2..],
+        [
+            "Info Plugins: Reloading 1 plugin.".to_owned(),
+            installed_note
+        ]
+    );
+}
+
 #[gpui::test]
 fn the_greeter_panel_shows_the_plugins_tree_and_greets(cx: &mut TestAppContext) {
     let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-greeter");
@@ -60,20 +184,7 @@ fn the_greeter_panel_shows_the_plugins_tree_and_greets(cx: &mut TestAppContext) 
     for file in [MANIFEST_FILE, common::WASM] {
         fs::copy(common::fixture_folder().join(file), folder.join(file)).unwrap();
     }
-
-    cx.update(|cx| {
-        xm_theme::init(cx);
-        let mut registry = ActionRegistry::new();
-        xm_editor::register_actions(&mut registry).unwrap();
-        let keymap = xm_editor::bind_default_keys(Keymap::new());
-        keymap.install(&registry, cx).unwrap();
-        cx.set_global(registry);
-        cx.set_global(keymap);
-        xm_plugins::init_in(Some(plugins_dir), cx);
-    });
-    wait_for("the plugins", cx, |cx| {
-        cx.update(|cx| cx.global::<Plugins>().is_ready())
-    });
+    start(&plugins_dir, cx);
 
     // The view is a side panel; showing it asks the plugin for its tree.
     let build = cx.update(|cx| {

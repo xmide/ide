@@ -12,6 +12,9 @@
 //! A plugin's side-panel views become side panels named `<plugin id>.<view id>`, each a
 //! [`PluginViewPanel`]: it asks the plugin for its tree when first shown, sends it what the
 //! user does there, and is changed by the plugin's `update-view`.
+//!
+//! Two commands of the IDE itself ([`register_actions`]) install a plugin from a folder and
+//! reload the plugins while it runs.
 
 use std::path::PathBuf;
 
@@ -26,8 +29,10 @@ use xm_ui_tree::TreeError;
 use xm_workspace::{Notification, NotificationLevel, SidePanelRegistry};
 
 mod convert;
+mod manage;
 mod view_panel;
 
+pub use manage::{InstallFromFolder, ReloadPlugins, install_from_folder, register_actions, reload};
 pub use view_panel::PluginViewPanel;
 
 /// Runs a command of a plugin. One value per contributed command is registered in the
@@ -60,6 +65,8 @@ pub struct Plugins {
     /// `None` when there is no plugins folder on this system or the plugin thread did not
     /// start.
     runtime: Option<PluginRuntime>,
+    /// Where plugins are installed, if anywhere.
+    plugins_dir: Option<PathBuf>,
     active: Vec<ActivePlugin>,
     problems: Vec<PluginProblem>,
     ready: bool,
@@ -409,7 +416,7 @@ pub fn init(cx: &mut App) {
 /// [`init`] with the plugins of another folder, or with none.
 pub fn init_in(plugins_dir: Option<PathBuf>, cx: &mut App) {
     let (sender, events) = async_channel::unbounded();
-    let runtime = plugins_dir.and_then(|folder| {
+    let runtime = plugins_dir.clone().and_then(|folder| {
         // The receiver lives as long as the application, so sending only fails at exit.
         let on_event = move |event| drop(sender.send_blocking(event));
         PluginRuntime::start(folder, on_event)
@@ -421,10 +428,12 @@ pub fn init_in(plugins_dir: Option<PathBuf>, cx: &mut App) {
         cx.global::<Plugins>()
             .run_command(&action.plugin_id, &action.command_id);
     });
+    manage::handle_actions(cx);
     cx.set_global(Plugins {
         // Without a runtime nothing will ever be reported: there is nothing to wait for.
         ready: runtime.is_none(),
         runtime,
+        plugins_dir,
         ..Plugins::default()
     });
 

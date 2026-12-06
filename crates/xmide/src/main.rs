@@ -54,6 +54,7 @@ fn init_actions(cx: &mut App) {
         .and_then(|()| xm_workspace::register_actions(&mut registry))
         .and_then(|()| xm_editor::register_actions(&mut registry))
         .and_then(|()| xm_theme::register_actions(&mut registry))
+        .and_then(|()| xm_plugins::register_actions(&mut registry))
         .expect("built-in action ids are unique");
     let keymap = default_keymap();
     keymap
