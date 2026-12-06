@@ -89,6 +89,11 @@ impl Plugin for Hello {
     // The text of a file open in an editor declared with `text = true`.
     fn handle_editor_text(_: editor::InstanceId, _version: u64, _text: String) {}
 
+    // Save, undo, redo or reload, asked of an editor that keeps the file's data.
+    fn handle_editor_request(_: editor::InstanceId, _: editor::Request) -> Result<(), String> {
+        Ok(())
+    }
+
     fn close_editor(_: editor::InstanceId) {}
 
     // What a process the plugin started printed, and its end (see "Processes").
@@ -102,7 +107,7 @@ xm_plugin_api::export_plugin!(Hello);
 
 Every plugin implements the whole trait for now, including one without views (return any
 small tree: `render_view` is only called for views the manifest declares), without custom
-editors (the same for `open_editor`; leave `handle_editor_text` empty) or without processes (leave the two handlers empty).
+editors (the same for `open_editor`; leave `handle_editor_text` empty and answer `Ok(())` in `handle_editor_request`) or without processes (leave the two handlers empty).
 
 `xmide-plugin.toml`, next to `Cargo.toml` (format: decision-6):
 
@@ -206,8 +211,20 @@ by a number the IDE chooses instead of a view id:
 Keep per-instance state by `instance`, as
 [`tests/fixtures/hello-plugin`](tests/fixtures/hello-plugin) does for its greeting cards.
 
-Such an editor is only told the path: the file is the plugin's to read and write, and the
-IDE knows nothing of unsaved changes in it.
+Such an editor keeps the file's data itself (decision-15), and tells the IDE about it:
+
+- `guest::editor::set_modified(instance, true)` says the editor has changes that are not in
+  the file: the tab is marked, and the user is asked before it is closed. `false` takes the
+  mark away.
+- `handle_editor_request(instance, request)` is the IDE asking the editor for something:
+  `Request::Save` (write the data to the file), `Request::Undo`, `Request::Redo`, and
+  `Request::Reload` (the file was changed by another program: read it again and drop unsaved
+  changes; the user agreed if there were any). Answer `Err(message)` if it did not work:
+  the user is told. After a `Save` or a `Reload` that worked the IDE takes the mark away
+  itself; after `Undo` and `Redo` call `set_modified` if that changed.
+
+Not there yet: the editor is only told the file's path and has no call to read or write the
+file, and the IDE does not use these calls until its side is in place.
 
 ### Editors of a file's text
 
@@ -267,6 +284,7 @@ plugin when the plugin stops.
 | `update_view(view_id, patches)` | Changes the tree of one of the plugin's views |
 | `editor::update(instance, patches)` | Changes the tree of one of the plugin's open editors |
 | `editor::edit_text(instance, version, edits)` | Changes the text of an open editor declared with `text = true` |
+| `editor::set_modified(instance, modified)` | Says whether an open editor that keeps the file's data has unsaved changes |
 | `process::spawn(options)` | Starts a process; needs the `process` capability |
 | `process::write_stdin(id, bytes)` | Writes to its standard input |
 | `process::close_stdin(id)` | Closes its standard input |

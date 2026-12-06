@@ -13,7 +13,8 @@ use common::{WASM, fixture_folder, folder_with_manifest};
 
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::{
-    HostHandler, Limits, LogLevel, MessageLevel, Plugin, PluginError, PluginHost, TextEdit, view,
+    EditorRequest, HostHandler, Limits, LogLevel, MessageLevel, Plugin, PluginError, PluginHost,
+    TextEdit, view,
 };
 
 /// Records what the plugin asked of the host, one line per call.
@@ -56,6 +57,11 @@ impl HostHandler for Recorder {
     ) {
         let edits: Vec<_> = edits.iter().map(|e| (e.start, e.end, &e.text)).collect();
         let line = format!("{plugin_id} edit text {instance} v{version}: {edits:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn set_editor_modified(&mut self, plugin_id: &str, instance: u64, modified: bool) {
+        let line = format!("{plugin_id} editor {instance} modified: {modified}");
         self.0.lock().unwrap().push(line);
     }
 }
@@ -213,25 +219,68 @@ fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
     plugin.editor_event(7, &sign).unwrap();
     plugin.editor_event(7, &sign).unwrap();
     plugin.editor_event(8, &sign).unwrap();
+    // Each signature changes the card and is an unsaved change.
     let calls = recorder.calls();
     let updates = [
         (7, "Signed 1 times"),
         (7, "Signed 2 times"),
         (8, "Signed 1 times"),
     ];
-    assert_eq!(calls.len(), updates.len(), "{calls:?}");
-    for (call, (instance, text)) in calls.iter().zip(updates) {
+    assert_eq!(calls.len(), 2 * updates.len(), "{calls:?}");
+    for (pair, (instance, text)) in calls.chunks(2).zip(updates) {
         let start = format!("xmide.hello update editor {instance}: [Patch::SetNode(");
-        assert!(call.starts_with(&start) && call.contains(text), "{call}");
+        assert!(
+            pair[0].starts_with(&start) && pair[0].contains(text),
+            "{pair:?}"
+        );
+        assert_eq!(
+            pair[1],
+            format!("xmide.hello editor {instance} modified: true")
+        );
     }
 
+    // The editor is asked to save, undo, redo and reload, and answers each.
+    let mut ask = |instance, request| {
+        let before = recorder.calls().len();
+        let answer = plugin.editor_request(instance, request).unwrap();
+        (answer, recorder.calls()[before..].join("; "))
+    };
+    assert_eq!(ask(7, EditorRequest::Save), (Ok(()), String::new()));
+    let (answer, calls) = ask(8, EditorRequest::Undo);
+    assert!(
+        answer.is_ok() && calls.contains("Signed 0 times"),
+        "{calls}"
+    );
+    assert!(
+        calls.ends_with("xmide.hello editor 8 modified: false"),
+        "{calls}"
+    );
+    assert_eq!(ask(8, EditorRequest::Undo), (Ok(()), String::new()));
+    let (answer, calls) = ask(7, EditorRequest::Redo);
+    assert!(
+        answer.is_ok() && calls.contains("Signed 3 times"),
+        "{calls}"
+    );
+    let refused = Err("a card takes two signatures at most".to_string());
+    assert_eq!(ask(7, EditorRequest::Save), (refused, String::new()));
+    let (answer, calls) = ask(7, EditorRequest::Reload);
+    assert!(
+        answer.is_ok() && calls.contains("Signed 0 times"),
+        "{calls}"
+    );
+    assert!(!calls.contains("modified"), "{calls}");
+    let none = Err("no card 99 is open".to_string());
+    assert_eq!(ask(99, EditorRequest::Save), (none, String::new()));
+
     // Closed: the plugin is told, and has forgotten the instance.
+    let before = recorder.calls().len();
     plugin.close_editor(7).unwrap();
     plugin.editor_event(7, &sign).unwrap();
     assert_eq!(
-        recorder.calls()[3..],
+        recorder.calls()[before..],
         ["xmide.hello log LogLevel::Debug: card 7 closed"]
     );
+    let before = recorder.calls().len();
 
     // An editor of the file's text: given the text and its version, it shows it, and edits
     // it through the host for the version it saw last.
@@ -239,11 +288,11 @@ fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
     plugin.editor_text(9, 1, "Happy birthday").unwrap();
     plugin.editor_text(9, 4, "Félicitations").unwrap();
     plugin.editor_event(9, &sign).unwrap();
-    let calls = recorder.calls();
-    assert!(calls[4].contains("update editor 9") && calls[4].contains("v1: Happy birthday"));
-    assert!(calls[5].contains("v4: Félicitations"), "{}", calls[5]);
+    let calls = &recorder.calls()[before..];
+    assert!(calls[0].contains("update editor 9") && calls[0].contains("v1: Happy birthday"));
+    assert!(calls[1].contains("v4: Félicitations"), "{}", calls[1]);
     assert_eq!(
-        calls[6..],
+        calls[2..],
         ["xmide.hello edit text 9 v4: [(14, 14, \" -- signed\")]"]
     );
     plugin.close_editor(9).unwrap();

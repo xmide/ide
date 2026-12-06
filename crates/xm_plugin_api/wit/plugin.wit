@@ -42,7 +42,7 @@ interface host {
 world plugin {
     use view.{tree, event};
     use process.{process-id, output-stream};
-    use editor.{instance-id};
+    use editor.{instance-id, request};
 
     import host;
     import process;
@@ -80,6 +80,13 @@ world plugin {
     /// in `edit-text` of the `editor` interface; a later text has a greater version. Never
     /// called for other editors.
     export handle-editor-text: func(instance: instance-id, version: u64, text: string);
+
+    /// Asks an open editor that keeps the file's data to save, undo, redo or reload. An
+    /// error is a message for the user, who is told that it did not work. After a `save` or
+    /// a `reload` answered without error the IDE takes the editor as having no unsaved
+    /// changes, without a `set-modified`; after `undo` and `redo` the plugin says with
+    /// `set-modified` if that changed. Never called for editors declared with `text = true`.
+    export handle-editor-request: func(instance: instance-id, request: request) -> result<_, string>;
 
     /// Tells the plugin that an editor's tab is gone: the last call for that instance.
     export close-editor: func(instance: instance-id);

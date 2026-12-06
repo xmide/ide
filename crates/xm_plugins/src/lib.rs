@@ -483,6 +483,8 @@ impl Plugins {
                 version,
                 edits,
             } => self.edit_text(&plugin_id, instance, version, edits, cx),
+            // Not told to the workspace yet (TASK-47.12): no editor is asked for anything.
+            PluginEvent::EditorModified { .. } | PluginEvent::EditorRequestAnswered { .. } => {}
         }
     }
 }

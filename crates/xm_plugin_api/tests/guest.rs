@@ -56,6 +56,7 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
             "open-editor",
             "handle-editor-event",
             "handle-editor-text",
+            "handle-editor-request",
             "close-editor",
             "handle-process-output",
             "handle-process-exit"

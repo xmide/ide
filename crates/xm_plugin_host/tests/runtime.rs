@@ -12,7 +12,7 @@ use std::{
 
 use common::{WASM, fixture_folder};
 use xm_plugin_api::MANIFEST_FILE;
-use xm_plugin_host::{PluginEvent, PluginRuntime, discover, view};
+use xm_plugin_host::{EditorRequest, PluginEvent, PluginRuntime, discover, view};
 
 /// Installs the fixture plugin as `name`, with its id replaced when `id` is given and without
 /// its component when `with_component` is false.
@@ -173,6 +173,35 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
             [view::Patch::SetNode(view::Node { kind: view::NodeKind::Text(text), .. })]
                 if text == "Signed 1 times"
         )
+    ));
+    // The signature is an unsaved change, which the editor is asked to save: answered under
+    // the number the request was given.
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorModified { plugin_id, instance: 5, modified: true }
+            if plugin_id == "xmide.hello"
+    ));
+    runtime.send_editor_request("xmide.hello", 5, 41, EditorRequest::Save);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorRequestAnswered {
+            instance: 5,
+            id: 41,
+            result: Ok(()),
+            ..
+        }
+    ));
+    runtime.send_editor_request("xmide.hello", 99, 42, EditorRequest::Undo);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorRequestAnswered { instance: 99, id: 42, result: Err(error), .. }
+            if error == "no card 99 is open"
+    ));
+    runtime.send_editor_request("xmide.twin", 7, 43, EditorRequest::Save);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorRequestAnswered { id: 43, result: Err(error), .. }
+            if error.contains("not running")
     ));
     runtime.close_editor("xmide.hello", 5);
     assert!(matches!(

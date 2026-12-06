@@ -32,6 +32,10 @@
 //!
 //!     fn handle_editor_text(_: editor::InstanceId, _version: u64, _text: String) {}
 //!
+//!     fn handle_editor_request(_: editor::InstanceId, _: editor::Request) -> Result<(), String> {
+//!         Ok(())
+//!     }
+//!
 //!     fn close_editor(_: editor::InstanceId) {}
 //!
 //!     fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
@@ -69,7 +73,9 @@ pub mod view {
 
 /// Custom editors, the plugin's views that open files in tabs: the `editor` interface.
 pub mod editor {
-    pub use super::bindings::xmide::plugin::editor::{InstanceId, TextEdit, edit_text, update};
+    pub use super::bindings::xmide::plugin::editor::{
+        InstanceId, Request, TextEdit, edit_text, set_modified, update,
+    };
 }
 
 /// Sidecars, the processes the IDE runs for a plugin: the `process` interface. Needs the

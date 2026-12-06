@@ -12,8 +12,8 @@ use std::{
 use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
 use crate::{
-    EditorInstanceId, HostHandler, LogLevel, MessageLevel, Plugin, PluginError, PluginHost,
-    SidecarEvent, TextEdit, platform, view,
+    EditorInstanceId, EditorRequest, HostHandler, LogLevel, MessageLevel, Plugin, PluginError,
+    PluginHost, SidecarEvent, TextEdit, platform, view,
 };
 
 /// Overrides [`plugins_dir`]: for development and tests.
@@ -111,6 +111,20 @@ pub enum PluginEvent {
         version: u64,
         edits: Vec<TextEdit>,
     },
+    /// One of a plugin's open editors says whether it has unsaved changes.
+    EditorModified {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        modified: bool,
+    },
+    /// The answer to [`PluginRuntime::send_editor_request`], with the `id` given there: the
+    /// editor did it, or why not (its own reason, or that the plugin could not be asked).
+    EditorRequestAnswered {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        id: u64,
+        result: Result<(), String>,
+    },
     /// An event sent with [`PluginRuntime::send_editor_event`], or a text sent with
     /// [`PluginRuntime::send_editor_text`], could not be delivered, as
     /// [`PluginEvent::ViewEventFailed`].
@@ -195,6 +209,14 @@ impl HostHandler for Forward {
         });
     }
 
+    fn set_editor_modified(&mut self, plugin_id: &str, instance: EditorInstanceId, modified: bool) {
+        (self.emit)(PluginEvent::EditorModified {
+            plugin_id: plugin_id.into(),
+            instance,
+            modified,
+        });
+    }
+
     fn sidecar_events(&mut self, plugin_id: &str) -> Box<dyn Fn(SidecarEvent) + Send + Sync> {
         let (requests, plugin_id) = (self.requests.clone(), plugin_id.to_owned());
         let instance = self.instance;
@@ -245,6 +267,12 @@ enum Request {
         instance: EditorInstanceId,
         version: u64,
         text: String,
+    },
+    AskEditor {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        id: u64,
+        request: EditorRequest,
     },
     CloseEditor {
         plugin_id: String,
@@ -415,6 +443,24 @@ impl PluginRuntime {
             instance,
             version,
             text,
+        });
+    }
+
+    /// Asks one of the plugin's open editors to save, undo, redo or reload. Always answered,
+    /// with a [`PluginEvent::EditorRequestAnswered`] carrying `id`, which is the caller's to
+    /// choose.
+    pub fn send_editor_request(
+        &self,
+        plugin_id: &str,
+        instance: EditorInstanceId,
+        id: u64,
+        request: EditorRequest,
+    ) {
+        let _ = self.requests.send(Request::AskEditor {
+            plugin_id: plugin_id.into(),
+            instance,
+            id,
+            request,
         });
     }
 
@@ -629,6 +675,24 @@ impl Plugins {
                         error,
                     });
                 }
+            }
+            Request::AskEditor {
+                plugin_id,
+                instance,
+                id,
+                request,
+            } => {
+                let result = self
+                    .call(&plugin_id, |plugin| {
+                        plugin.editor_request(instance, request)
+                    })
+                    .and_then(|answer| answer);
+                (self.emit)(PluginEvent::EditorRequestAnswered {
+                    plugin_id,
+                    instance,
+                    id,
+                    result,
+                });
             }
             Request::CloseEditor {
                 plugin_id,

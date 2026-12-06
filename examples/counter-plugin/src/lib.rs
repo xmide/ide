@@ -92,6 +92,10 @@ impl Plugin for Counter {
 
     fn handle_editor_text(_: editor::InstanceId, _version: u64, _text: String) {}
 
+    fn handle_editor_request(_: editor::InstanceId, _: editor::Request) -> Result<(), String> {
+        Ok(())
+    }
+
     fn close_editor(_: editor::InstanceId) {}
 
     // This plugin starts no process.

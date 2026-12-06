@@ -1,13 +1,14 @@
 //! The smallest xmide plugin: one command that greets the user, one view that does the same
 //! for a name typed in it, two commands that run a process and say what it printed, and a
-//! custom editor for `*.greeting` files that counts the signatures put on each open card.
+//! custom editor for `*.greeting` files that counts the signatures put on each open card:
+//! they are its unsaved changes, which it saves, undoes and drops when asked.
 //! The same editor declared with `text = true` shows the card's text and signs it by editing.
 
 use std::sync::Mutex;
 
 use xm_plugin_api::guest::{
     self, LogLevel, MessageLevel, Plugin,
-    editor::{self, InstanceId, TextEdit},
+    editor::{self, InstanceId, Request, TextEdit},
     process::{self, OutputStream, ProcessId, SpawnOptions},
     view::{Event, Node, NodeId, NodeKind, Patch, TextInput, Tree},
 };
@@ -189,12 +190,32 @@ impl Plugin for Hello {
         let card = cards.iter_mut().find(|(open, _)| *open == instance);
         if let (Event::Click(SIGN), Some((_, signatures))) = (event, card) {
             *signatures += 1;
-            let text = format!("Signed {signatures} times");
-            editor::update(
-                instance,
-                &[Patch::SetNode(leaf(SIGNED, NodeKind::Text(text)))],
-            );
+            show_signatures(instance, *signatures);
+            // A signature is a change that is not in the file.
+            editor::set_modified(instance, true);
         }
+    }
+
+    fn handle_editor_request(instance: InstanceId, request: Request) -> Result<(), String> {
+        let mut cards = CARDS.lock().unwrap();
+        let card = cards.iter_mut().find(|(open, _)| *open == instance);
+        let (_, signatures) = card.ok_or_else(|| format!("no card {instance} is open"))?;
+        match request {
+            // There is nothing to write: what matters is the answer.
+            Request::Save if *signatures > 2 => {
+                return Err("a card takes two signatures at most".into());
+            }
+            Request::Save => return Ok(()),
+            Request::Undo if *signatures == 0 => return Ok(()),
+            Request::Undo => *signatures -= 1,
+            Request::Redo => *signatures += 1,
+            Request::Reload => *signatures = 0,
+        }
+        show_signatures(instance, *signatures);
+        if request != Request::Reload {
+            editor::set_modified(instance, *signatures > 0);
+        }
+        Ok(())
     }
 
     fn handle_editor_text(instance: InstanceId, version: u64, text: String) {
@@ -238,6 +259,15 @@ impl Plugin for Hello {
         );
         guest::show_message(MessageLevel::Info, &message);
     }
+}
+
+/// Shows on a card how many times it was signed.
+fn show_signatures(instance: InstanceId, signatures: u32) {
+    let text = format!("Signed {signatures} times");
+    editor::update(
+        instance,
+        &[Patch::SetNode(leaf(SIGNED, NodeKind::Text(text)))],
+    );
 }
 
 xm_plugin_api::export_plugin!(Hello);

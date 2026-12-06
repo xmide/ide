@@ -63,6 +63,9 @@ pub mod view {
 /// text, as UTF-8, are replaced by `text`.
 pub use bindings::xmide::plugin::editor::TextEdit;
 
+/// What the IDE asks of an open editor that keeps the file's data: save, undo, redo, reload.
+pub use bindings::xmide::plugin::editor::Request as EditorRequest;
+
 /// Identifies one open editor of a plugin: one tab. Chosen by whoever calls
 /// [`Plugin::open_editor`], and not to be reused while the plugin runs.
 pub type EditorInstanceId = u64;
@@ -97,6 +100,16 @@ pub trait HostHandler: Send + 'static {
         _instance: EditorInstanceId,
         _version: u64,
         _edits: Vec<TextEdit>,
+    ) {
+    }
+
+    /// One of the plugin's open editors says whether it has unsaved changes. By default it
+    /// is dropped.
+    fn set_editor_modified(
+        &mut self,
+        _plugin_id: &str,
+        _instance: EditorInstanceId,
+        _modified: bool,
     ) {
     }
 
@@ -258,6 +271,11 @@ impl bindings::xmide::plugin::editor::Host for State {
     fn edit_text(&mut self, instance: EditorInstanceId, version: u64, edits: Vec<TextEdit>) {
         self.handler
             .edit_editor_text(&self.plugin_id, instance, version, edits);
+    }
+
+    fn set_modified(&mut self, instance: EditorInstanceId, modified: bool) {
+        self.handler
+            .set_editor_modified(&self.plugin_id, instance, modified);
     }
 }
 
@@ -536,6 +554,20 @@ impl Plugin {
         text: &str,
     ) -> Result<(), PluginError> {
         self.call(|exports, store| exports.call_handle_editor_text(store, instance, version, text))
+    }
+
+    /// Asks one of the plugin's open editors, one that keeps the file's data, to save, undo,
+    /// redo or reload. The inner error is the plugin's answer that it could not: a message
+    /// for the user.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn editor_request(
+        &mut self,
+        instance: EditorInstanceId,
+        request: EditorRequest,
+    ) -> Result<Result<(), String>, PluginError> {
+        self.call(|exports, store| exports.call_handle_editor_request(store, instance, request))
     }
 
     /// Tells the plugin that one of its editors is closed: the last call for `instance`.

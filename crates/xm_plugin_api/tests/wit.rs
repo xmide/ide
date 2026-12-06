@@ -47,6 +47,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "open-editor",
             "handle-editor-event",
             "handle-editor-text",
+            "handle-editor-request",
             "close-editor",
             "handle-process-output",
             "handle-process-exit"
@@ -59,7 +60,8 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
 
     let editor = &resolve.interfaces[package.interfaces["editor"]];
     let functions: Vec<&str> = editor.functions.keys().map(String::as_str).collect();
-    assert_eq!(functions, ["update", "edit-text"]);
+    assert_eq!(functions, ["update", "edit-text", "set-modified"]);
+    assert!(editor.types.contains_key("request"));
     assert!(editor.types.contains_key("instance-id"));
     assert!(editor.types.contains_key("text-edit"));
 
