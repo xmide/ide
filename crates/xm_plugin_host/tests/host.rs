@@ -205,12 +205,15 @@ fn a_view_is_rendered_and_answers_events_with_patches() {
 #[test]
 fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
     let (mut plugin, recorder) = load_fixture();
-    let path = Path::new("/work/birthday.greeting");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("card-host");
+    fs::create_dir_all(&folder).unwrap();
+    let path = &folder.join("birthday.greeting");
+    fs::write(path, "Happy birthday").unwrap();
     let tree = plugin.open_editor("greeting-card", 7, path).unwrap();
     assert_eq!((tree.root, tree.nodes.len()), (1, 4));
     assert!(matches!(
         &tree.nodes[2].kind,
-        view::NodeKind::Text(text) if text == "greeting-card: /work/birthday.greeting"
+        view::NodeKind::Text(text) if *text == format!("greeting-card: {}", path.display())
     ));
     // The same file again is another editor, with its own state.
     plugin.open_editor("greeting-card", 8, path).unwrap();
@@ -245,7 +248,9 @@ fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
         let answer = plugin.editor_request(instance, request).unwrap();
         (answer, recorder.calls()[before..].join("; "))
     };
+    // Saving writes the card's file, through the host: the plugin has no other way.
     assert_eq!(ask(7, EditorRequest::Save), (Ok(()), String::new()));
+    assert_eq!(fs::read_to_string(path).unwrap(), "Signed 2 times\n");
     let (answer, calls) = ask(8, EditorRequest::Undo);
     assert!(
         answer.is_ok() && calls.contains("Signed 0 times"),
@@ -263,12 +268,21 @@ fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
     );
     let refused = Err("a card takes two signatures at most".to_string());
     assert_eq!(ask(7, EditorRequest::Save), (refused, String::new()));
+    // Reloading reads it back; a file that cannot be read is the plugin's answer.
     let (answer, calls) = ask(7, EditorRequest::Reload);
     assert!(
-        answer.is_ok() && calls.contains("Signed 0 times"),
+        answer.is_ok() && calls.contains("Signed 2 times"),
         "{calls}"
     );
     assert!(!calls.contains("modified"), "{calls}");
+    fs::remove_file(path).unwrap();
+    let (answer, calls) = ask(7, EditorRequest::Reload);
+    let error = answer.unwrap_err();
+    assert!(
+        error.starts_with("cannot read ") && calls.is_empty(),
+        "{error}; {calls}"
+    );
+    fs::write(path, "Happy birthday").unwrap();
     let none = Err("no card 99 is open".to_string());
     assert_eq!(ask(99, EditorRequest::Save), (none, String::new()));
 

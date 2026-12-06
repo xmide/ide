@@ -395,9 +395,11 @@ fn a_plugin_editor_reports_unsaved_changes_and_answers_requests(cx: &mut TestApp
     }
     start(&plugins_dir, cx);
     let build = card_editor(cx).expect("the plugin's editor is registered");
+    let card = plugins_dir.join("a.greeting");
+    fs::write(&card, "Happy birthday").unwrap();
     let (host, cx) = cx.add_window_view(|_, _| Host(None));
     let (panel, data) = host.update_in(cx, |host, window, cx| {
-        let built = build(Path::new("/work/a.greeting"), None, window, cx);
+        let built = build(&card, None, window, cx);
         host.0 = Some(built.view.clone());
         cx.notify();
         let panel = built.view.downcast::<PluginViewPanel>().ok().unwrap();
@@ -441,16 +443,18 @@ fn a_plugin_editor_reports_unsaved_changes_and_answers_requests(cx: &mut TestApp
     wait_for("the undo", cx, shows("Signed 0 times", false));
     assert_eq!(ask(EditorRequest::Redo, cx), Ok(()));
     wait_for("the redo", cx, shows("Signed 1 times", true));
+    // Saving writes the file, which the plugin does through the host.
     assert_eq!(ask(EditorRequest::Save, cx), Ok(()));
+    assert_eq!(fs::read_to_string(&card).unwrap(), "Signed 1 times\n");
 
-    // The plugin's reason for not saving comes back as it is; reloading drops the changes.
+    // The plugin's reason for not saving comes back as it is; reloading reads the file.
     click("ui-node-2", cx);
     click("ui-node-2", cx);
     wait_for("three signatures", cx, shows("Signed 3 times", true));
     let refused = Err("a card takes two signatures at most".to_string());
     assert_eq!(ask(EditorRequest::Save, cx), refused);
     assert_eq!(ask(EditorRequest::Reload, cx), Ok(()));
-    wait_for("the reload", cx, shows("Signed 0 times", true));
+    wait_for("the reload", cx, shows("Signed 1 times", true));
 
     // The plugin is gone: a request is answered all the same.
     cx.update(|_, cx| xm_plugins::reload(cx));

@@ -74,7 +74,7 @@ pub mod view {
 /// Custom editors, the plugin's views that open files in tabs: the `editor` interface.
 pub mod editor {
     pub use super::bindings::xmide::plugin::editor::{
-        InstanceId, Request, TextEdit, edit_text, set_modified, update,
+        InstanceId, Request, TextEdit, edit_text, read_file, set_modified, update, write_file,
     };
 }
 

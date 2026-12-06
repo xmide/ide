@@ -13,7 +13,8 @@
 ///
 /// Any other editor keeps the file's data itself. It tells the IDE whether it has unsaved
 /// changes with `set-modified` here, and the IDE asks it to save them, to undo and redo, and
-/// to read the file again with the `handle-editor-request` export.
+/// to read the file again with the `handle-editor-request` export. It reads and writes its
+/// file with `read-file` and `write-file` here: a plugin has no other access to files.
 interface editor {
     use view.{patch};
 
@@ -48,6 +49,16 @@ interface editor {
     /// data; dropped for an editor declared with `text = true`, whose changes the IDE knows,
     /// and for an instance that is not open.
     set-modified: func(instance: instance-id, modified: bool);
+
+    /// Reads the whole file an open editor was opened for, as it is on disk now. For editors
+    /// that keep the file's data, from their `open-editor` to their `close-editor`: an error
+    /// for any other instance, and if the file cannot be read.
+    read-file: func(instance: instance-id) -> result<list<u8>, string>;
+
+    /// Replaces the contents of the file an open editor was opened for, on the same terms
+    /// as `read-file`. Meant for answering a `save` request: the IDE takes a file written at
+    /// another time for one changed by another program, and asks the editor to `reload`.
+    write-file: func(instance: instance-id, bytes: list<u8>) -> result<_, string>;
 
     /// What the IDE asks of an open editor that keeps the file's data.
     enum request {

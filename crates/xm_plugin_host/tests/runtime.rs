@@ -158,7 +158,8 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
     ));
 
     // An editor: opened as an instance, which the tree, the patches and the close are for.
-    let card = PathBuf::from("/work/birthday.greeting");
+    let card = Path::new(env!("CARGO_TARGET_TMPDIR")).join("card-runtime.greeting");
+    fs::write(&card, "Happy birthday").unwrap();
     runtime.open_editor("xmide.hello", "greeting-card", 5, card.clone());
     assert!(matches!(
         next(&events),

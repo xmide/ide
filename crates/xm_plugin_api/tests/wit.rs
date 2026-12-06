@@ -60,7 +60,16 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
 
     let editor = &resolve.interfaces[package.interfaces["editor"]];
     let functions: Vec<&str> = editor.functions.keys().map(String::as_str).collect();
-    assert_eq!(functions, ["update", "edit-text", "set-modified"]);
+    assert_eq!(
+        functions,
+        [
+            "update",
+            "edit-text",
+            "set-modified",
+            "read-file",
+            "write-file"
+        ]
+    );
     assert!(editor.types.contains_key("request"));
     assert!(editor.types.contains_key("instance-id"));
     assert!(editor.types.contains_key("text-edit"));

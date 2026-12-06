@@ -223,8 +223,17 @@ Such an editor keeps the file's data itself (decision-15), and tells the IDE abo
   the user is told. After a `Save` or a `Reload` that worked the IDE takes the mark away
   itself; after `Undo` and `Redo` call `set_modified` if that changed.
 
-Not there yet: the editor is only told the file's path and has no call to read or write the
-file.
+A plugin has no access to files of its own. Such an editor reaches its file, and only that
+one, through the IDE (decision-16):
+
+- `guest::editor::read_file(instance)` returns the bytes of the file as it is on disk now:
+  in `open_editor` to show it, and for a `Request::Reload`.
+- `guest::editor::write_file(instance, &bytes)` replaces the file's contents: the answer to
+  a `Request::Save`. A file written at another time looks to the IDE like one changed by
+  another program, and the editor is asked to reload it.
+
+Both answer `Err(message)` if the file cannot be read or written, and for an instance that
+is not open or belongs to an editor with `text = true`.
 
 ### Editors of a file's text
 
@@ -285,6 +294,8 @@ plugin when the plugin stops.
 | `editor::update(instance, patches)` | Changes the tree of one of the plugin's open editors |
 | `editor::edit_text(instance, version, edits)` | Changes the text of an open editor declared with `text = true` |
 | `editor::set_modified(instance, modified)` | Says whether an open editor that keeps the file's data has unsaved changes |
+| `editor::read_file(instance)` | Reads the file of such an editor |
+| `editor::write_file(instance, bytes)` | Writes it |
 | `process::spawn(options)` | Starts a process; needs the `process` capability |
 | `process::write_stdin(id, bytes)` | Writes to its standard input |
 | `process::close_stdin(id)` | Closes its standard input |

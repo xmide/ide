@@ -21,6 +21,7 @@
 //! [`Plugin::process_output`] and [`Plugin::process_exited`].
 
 use std::{
+    collections::HashMap,
     fmt, fs,
     path::{Path, PathBuf},
     thread,
@@ -232,6 +233,9 @@ struct State {
     sidecars: Sidecars,
     /// Whether the manifest declares the `process` capability.
     may_spawn: bool,
+    /// The file of every open editor that keeps the file's data: what the plugin may read
+    /// and write, through that editor.
+    editor_files: HashMap<EditorInstanceId, PathBuf>,
     wasi: WasiCtx,
     table: ResourceTable,
     limits: StoreLimits,
@@ -276,6 +280,25 @@ impl bindings::xmide::plugin::editor::Host for State {
     fn set_modified(&mut self, instance: EditorInstanceId, modified: bool) {
         self.handler
             .set_editor_modified(&self.plugin_id, instance, modified);
+    }
+
+    fn read_file(&mut self, instance: EditorInstanceId) -> Result<Vec<u8>, String> {
+        let path = self.editor_file(instance)?;
+        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+    }
+
+    fn write_file(&mut self, instance: EditorInstanceId, bytes: Vec<u8>) -> Result<(), String> {
+        let path = self.editor_file(instance)?;
+        fs::write(path, bytes).map_err(|error| format!("cannot write {}: {error}", path.display()))
+    }
+}
+
+impl State {
+    /// The file a plugin may reach through one of its editors.
+    fn editor_file(&self, instance: EditorInstanceId) -> Result<&PathBuf, String> {
+        self.editor_files.get(&instance).ok_or_else(|| {
+            format!("editor {instance} is not open, or is an editor of the file's text")
+        })
     }
 }
 
@@ -396,6 +419,7 @@ impl PluginHost {
         let state = State {
             plugin_id: manifest.id.clone(),
             sidecars: Sidecars::new(handler.sidecar_events(&manifest.id)),
+            editor_files: HashMap::new(),
             may_spawn: manifest.capabilities.contains(&Capability::Process),
             handler,
             // Nothing granted: no preopened folders, environment, arguments, network or stdio.
@@ -518,11 +542,17 @@ impl Plugin {
         instance: EditorInstanceId,
         path: &Path,
     ) -> Result<view::Tree, PluginError> {
-        if !self.manifest.editors.iter().any(|e| e.id == editor_id) {
+        let Some(editor) = self.manifest.editors.iter().find(|e| e.id == editor_id) else {
             return Err(PluginError::UnknownEditor {
                 plugin_id: self.manifest.id.clone(),
                 editor_id: editor_id.into(),
             });
+        };
+        // Before the call, which may read the file already. The text of an editor of the
+        // file's text is the IDE's to read and write.
+        if !editor.text {
+            let files = &mut self.store.data_mut().editor_files;
+            files.insert(instance, path.to_path_buf());
         }
         let path = path.to_string_lossy();
         self.call(|exports, store| exports.call_open_editor(store, editor_id, instance, &path))
@@ -575,7 +605,10 @@ impl Plugin {
     /// # Errors
     /// As [`Plugin::editor_event`].
     pub fn close_editor(&mut self, instance: EditorInstanceId) -> Result<(), PluginError> {
-        self.call(|exports, store| exports.call_close_editor(store, instance))
+        let closed = self.call(|exports, store| exports.call_close_editor(store, instance));
+        // After the call: the plugin can still write what it kept for the file.
+        self.store.data_mut().editor_files.remove(&instance);
+        closed
     }
 
     /// Gives the plugin what one of its sidecars printed

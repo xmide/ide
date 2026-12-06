@@ -1,7 +1,7 @@
 //! The smallest xmide plugin: one command that greets the user, one view that does the same
 //! for a name typed in it, two commands that run a process and say what it printed, and a
 //! custom editor for `*.greeting` files that counts the signatures put on each open card:
-//! they are its unsaved changes, which it saves, undoes and drops when asked.
+//! they are its unsaved changes, which it saves to the file, undoes and reads back when asked.
 //! The same editor declared with `text = true` shows the card's text and signs it by editing.
 
 use std::sync::Mutex;
@@ -70,6 +70,10 @@ fn probe_sandbox() -> Result<(), String> {
     }
     if std::net::TcpStream::connect("127.0.0.1:80").is_ok() {
         return Err("can open a network connection".into());
+    }
+    // No editor is open under this number: there is no file to reach through it.
+    if editor::read_file(u64::MAX).is_ok() || editor::write_file(u64::MAX, b"x").is_ok() {
+        return Err("reaches a file through an editor that is not open".into());
     }
     Ok(())
 }
@@ -201,15 +205,23 @@ impl Plugin for Hello {
         let card = cards.iter_mut().find(|(open, _)| *open == instance);
         let (_, signatures) = card.ok_or_else(|| format!("no card {instance} is open"))?;
         match request {
-            // There is nothing to write: what matters is the answer.
             Request::Save if *signatures > 2 => {
                 return Err("a card takes two signatures at most".into());
             }
-            Request::Save => return Ok(()),
+            // The card's file is its signatures.
+            Request::Save => {
+                let saved = format!("Signed {signatures} times\n");
+                return editor::write_file(instance, saved.as_bytes());
+            }
             Request::Undo if *signatures == 0 => return Ok(()),
             Request::Undo => *signatures -= 1,
             Request::Redo => *signatures += 1,
-            Request::Reload => *signatures = 0,
+            Request::Reload => {
+                let saved = String::from_utf8_lossy(&editor::read_file(instance)?).into_owned();
+                let count = saved.trim().strip_prefix("Signed ");
+                let count = count.and_then(|rest| rest.strip_suffix(" times"));
+                *signatures = count.and_then(|count| count.parse().ok()).unwrap_or(0);
+            }
         }
         show_signatures(instance, *signatures);
         if request != Request::Reload {
