@@ -20,6 +20,9 @@
 //! close when the tab is gone. An editor declared with `text = true` works on the document
 //! the workspace keeps for the file: the plugin is sent its text when the tab opens and each
 //! time it changes, and the plugin's edits are made in the document, one undo step each.
+//! Any other editor keeps the file's data itself: its tab comes with a
+//! [`CustomEditorData`], which carries the plugin's word on unsaved changes to the workspace
+//! and the workspace's requests (save, undo, redo, reload) to the plugin.
 //!
 //! Two commands of the IDE itself ([`register_actions`]) install a plugin from a folder and
 //! reload the plugins while it runs.
@@ -28,16 +31,19 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     Action, AnyView, AnyWindowHandle, App, AppContext, BorrowAppContext, Context, Entity, Global,
-    Subscription, WeakEntity, Window,
+    Subscription, Task, WeakEntity, Window,
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_editor::{Document, DocumentEvent};
 use xm_plugin_api::{EditorPriority, Manifest, ViewLocation};
-use xm_plugin_host::{EditorInstanceId, MessageLevel, PluginEvent, PluginRuntime, TextEdit, view};
+use xm_plugin_host::{
+    EditorInstanceId, EditorRequest as PluginEditorRequest, MessageLevel, PluginEvent,
+    PluginRuntime, TextEdit, view,
+};
 use xm_ui_tree::TreeError;
 use xm_workspace::{
-    CustomEditorRegistry, CustomEditorView, Notification, NotificationLevel,
-    SecondarySidePanelRegistry, SidePanelRegistry,
+    CustomEditorData, CustomEditorRegistry, CustomEditorView, EditorRequest, Notification,
+    NotificationLevel, SecondarySidePanelRegistry, SidePanelRegistry,
 };
 
 mod convert;
@@ -88,7 +94,15 @@ pub struct Plugins {
     /// How many editor instances have been opened so far, in all plugins: the next one's
     /// number.
     editors_opened: EditorInstanceId,
+    /// How many requests have been sent to editors so far: the next one's number.
+    requests_sent: u64,
+    /// The requests no plugin has answered yet, each with its number, the plugin asked and
+    /// where the answer goes.
+    waiting: Vec<(u64, String, Answer)>,
 }
+
+/// Where the answer to a request made of an editor goes.
+type Answer = async_channel::Sender<Result<(), String>>;
 
 /// A panel showing a plugin view or editor, and the window it is in.
 struct BuiltPanel {
@@ -101,6 +115,9 @@ struct BuiltPanel {
     /// For an editor of a file's text: the text, and what keeps the plugin told of its
     /// changes for as long as this is remembered.
     document: Option<(Entity<Document>, Subscription)>,
+    /// For an editor that keeps the file's data: where the workspace is told of its unsaved
+    /// changes.
+    data: Option<WeakEntity<CustomEditorData>>,
 }
 
 impl Global for Plugins {}
@@ -159,6 +176,7 @@ impl Plugins {
             window,
             panel: panel.downgrade(),
             document: None,
+            data: None,
         });
         if let Some(runtime) = &self.runtime {
             runtime.render_view(plugin_id, view_id);
@@ -184,6 +202,7 @@ impl Plugins {
         window: AnyWindowHandle,
         panel: &Entity<PluginViewPanel>,
         document: Option<(Entity<Document>, Subscription)>,
+        data: Option<WeakEntity<CustomEditorData>>,
         cx: &App,
     ) {
         let text = document.as_ref().map(|(document, _)| document.clone());
@@ -194,12 +213,57 @@ impl Plugins {
             window,
             panel: panel.downgrade(),
             document,
+            data,
         });
         if let Some(runtime) = &self.runtime {
             runtime.open_editor(plugin_id, editor_id, instance, path.to_path_buf());
         }
         if let Some(document) = text {
             self.send_text(plugin_id, instance, document.read(cx));
+        }
+    }
+
+    /// Asks one of a plugin's editors to save, undo, redo or reload, on the plugin thread.
+    /// The answer arrives through the returned channel; it closes without one if the plugin
+    /// is unloaded first, or if there is no plugin thread.
+    fn ask_editor(
+        &mut self,
+        plugin_id: &str,
+        instance: EditorInstanceId,
+        request: EditorRequest,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        let (answer, answered) = async_channel::bounded(1);
+        let Some(runtime) = &self.runtime else {
+            return answered;
+        };
+        self.requests_sent += 1;
+        let request = match request {
+            EditorRequest::Save => PluginEditorRequest::Save,
+            EditorRequest::Undo => PluginEditorRequest::Undo,
+            EditorRequest::Redo => PluginEditorRequest::Redo,
+            EditorRequest::Reload => PluginEditorRequest::Reload,
+        };
+        runtime.send_editor_request(plugin_id, instance, self.requests_sent, request);
+        self.waiting
+            .push((self.requests_sent, plugin_id.to_owned(), answer));
+        answered
+    }
+
+    /// A plugin's editor says whether it has unsaved changes: the workspace is told, through
+    /// the data of that tab.
+    fn editor_modified(
+        &self,
+        plugin_id: &str,
+        instance: EditorInstanceId,
+        modified: bool,
+        cx: &mut App,
+    ) {
+        let shown = Shown::Editor(instance);
+        let of_editor = |built: &&BuiltPanel| built.plugin_id == plugin_id && built.shown == shown;
+        let built = self.panels.iter().find(of_editor);
+        let data = built.and_then(|built| built.data.as_ref()?.upgrade());
+        if let Some(data) = data {
+            data.update(cx, |data, cx| data.set_modified(modified, cx));
         }
     }
 
@@ -398,6 +462,8 @@ impl Plugins {
                 }
                 // Loaded again, it must not answer to the panels of the one that is gone.
                 self.panels.retain(|built| built.plugin_id != plugin_id);
+                // Whoever waits for an answer from it learns that none will come.
+                self.waiting.retain(|(_, asked, _)| *asked != plugin_id);
             }
             PluginEvent::Log {
                 plugin_id,
@@ -483,8 +549,18 @@ impl Plugins {
                 version,
                 edits,
             } => self.edit_text(&plugin_id, instance, version, edits, cx),
-            // Not told to the workspace yet (TASK-47.12): no editor is asked for anything.
-            PluginEvent::EditorModified { .. } | PluginEvent::EditorRequestAnswered { .. } => {}
+            PluginEvent::EditorModified {
+                plugin_id,
+                instance,
+                modified,
+            } => self.editor_modified(&plugin_id, instance, modified, cx),
+            PluginEvent::EditorRequestAnswered { id, result, .. } => {
+                let asked = |(waiting, ..): &(u64, _, _)| *waiting == id;
+                if let Some(index) = self.waiting.iter().position(asked) {
+                    let (.., answer) = self.waiting.remove(index);
+                    let _ = answer.try_send(result);
+                }
+            }
         }
     }
 }
@@ -598,12 +674,32 @@ fn register_editors(manifest: &Manifest, cx: &mut App) {
                 });
                 (document.clone(), changes)
             });
+            // An editor that keeps the file's data: the workspace's requests go to the plugin.
+            let data = document.is_none().then(|| {
+                let plugin_id = plugin_id.clone();
+                cx.new(|_| {
+                    CustomEditorData::new(move |request, cx| -> Task<Result<(), String>> {
+                        let answered = cx.update_global::<Plugins, _>(|plugins, _| {
+                            plugins.ask_editor(&plugin_id, instance, request)
+                        });
+                        cx.spawn(async move |_| {
+                            let stopped = |_| Err("the plugin is not running".to_owned());
+                            answered.recv().await.unwrap_or_else(stopped)
+                        })
+                    })
+                })
+            });
+            let weak = data.as_ref().map(Entity::downgrade);
             cx.update_global::<Plugins, _>(|plugins, cx| {
                 plugins.editor_built(
-                    &plugin_id, &editor_id, instance, path, window, &panel, document, cx,
+                    &plugin_id, &editor_id, instance, path, window, &panel, document, weak, cx,
                 );
             });
-            CustomEditorView::new(panel, cx)
+            let view = CustomEditorView::new(panel, cx);
+            match data {
+                Some(data) => view.with_data(data),
+                None => view,
+            }
         };
         let matcher = contributed.clone();
         let id = format!("{}.{}", manifest.id, contributed.id);

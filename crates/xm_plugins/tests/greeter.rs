@@ -19,8 +19,8 @@ use xm_plugin_api::MANIFEST_FILE;
 use xm_plugins::{PluginViewPanel, Plugins};
 use xm_ui_tree::NodeKind;
 use xm_workspace::{
-    BuildEditorView, BuildPanelView, CustomEditorRegistry, Notification, NotificationCenter,
-    SidePanelRegistry,
+    BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest, Notification,
+    NotificationCenter, SidePanelRegistry,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -382,4 +382,81 @@ fn a_text_editor_of_a_plugin_shows_the_document_and_edits_it(cx: &mut TestAppCon
     document.update(cx, |document, cx| document.replace(&[(0..0, "!")], cx));
     cx.run_until_parked();
     assert!(notifications(cx).is_empty(), "{:?}", notifications(cx));
+}
+
+#[gpui::test]
+fn a_plugin_editor_reports_unsaved_changes_and_answers_requests(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-editor-data");
+    let folder = plugins_dir.join("hello");
+    fs::create_dir_all(&folder).unwrap();
+    for file in [MANIFEST_FILE, common::WASM] {
+        fs::copy(common::fixture_folder().join(file), folder.join(file)).unwrap();
+    }
+    start(&plugins_dir, cx);
+    let build = card_editor(cx).expect("the plugin's editor is registered");
+    let (host, cx) = cx.add_window_view(|_, _| Host(None));
+    let (panel, data) = host.update_in(cx, |host, window, cx| {
+        let built = build(Path::new("/work/a.greeting"), None, window, cx);
+        host.0 = Some(built.view.clone());
+        cx.notify();
+        let panel = built.view.downcast::<PluginViewPanel>().ok().unwrap();
+        (panel, built.data.expect("an editor that keeps its data"))
+    });
+    // Node 3: how many times the card was signed. With whether the plugin said it has
+    // unsaved changes.
+    let shows = |expected: &'static str, modified: bool| {
+        let (panel, data) = (panel.clone(), data.clone());
+        move |cx: &mut TestAppContext| {
+            let kind = panel.read_with(cx, |panel, cx| {
+                panel
+                    .tree(cx)
+                    .and_then(|tree| Some(tree.node(3)?.kind.clone()))
+            });
+            let is_modified = data.read_with(cx, |data, _| data.is_modified());
+            matches!(kind, Some(NodeKind::Text(text)) if text == expected)
+                && is_modified == modified
+        }
+    };
+    // Asks the editor as the workspace would, and waits for the plugin's answer.
+    let ask = |request: EditorRequest, cx: &mut VisualTestContext| {
+        let answer = Rc::new(RefCell::new(None));
+        let (asked, answered) = (data.clone(), answer.clone());
+        cx.update(|_, cx| {
+            let asking = asked.update(cx, |data, cx| data.ask(request, cx));
+            cx.spawn(async move |_| *answered.borrow_mut() = Some(asking.await))
+                .detach();
+        });
+        wait_for("the answer", cx, |_| answer.borrow().is_some());
+        answer.take().unwrap()
+    };
+    wait_for("the card", cx, |cx| {
+        panel.read_with(cx, |panel, cx| panel.tree(cx).is_some())
+    });
+
+    // A signature is an unsaved change, which Undo takes back.
+    click("ui-node-2", cx);
+    wait_for("the signature", cx, shows("Signed 1 times", true));
+    assert_eq!(ask(EditorRequest::Undo, cx), Ok(()));
+    wait_for("the undo", cx, shows("Signed 0 times", false));
+    assert_eq!(ask(EditorRequest::Redo, cx), Ok(()));
+    wait_for("the redo", cx, shows("Signed 1 times", true));
+    assert_eq!(ask(EditorRequest::Save, cx), Ok(()));
+
+    // The plugin's reason for not saving comes back as it is; reloading drops the changes.
+    click("ui-node-2", cx);
+    click("ui-node-2", cx);
+    wait_for("three signatures", cx, shows("Signed 3 times", true));
+    let refused = Err("a card takes two signatures at most".to_string());
+    assert_eq!(ask(EditorRequest::Save, cx), refused);
+    assert_eq!(ask(EditorRequest::Reload, cx), Ok(()));
+    wait_for("the reload", cx, shows("Signed 0 times", true));
+
+    // The plugin is gone: a request is answered all the same.
+    cx.update(|_, cx| xm_plugins::reload(cx));
+    wait_for("the new plugin", cx, |cx| {
+        card_editor(cx).is_some_and(|new| !Rc::ptr_eq(&new, &build))
+    });
+    let answer = ask(EditorRequest::Save, cx);
+    assert!(answer.is_err(), "{answer:?}");
 }

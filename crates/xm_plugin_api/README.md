@@ -224,7 +224,7 @@ Such an editor keeps the file's data itself (decision-15), and tells the IDE abo
   itself; after `Undo` and `Redo` call `set_modified` if that changed.
 
 Not there yet: the editor is only told the file's path and has no call to read or write the
-file, and the IDE does not use these calls until its side is in place.
+file.
 
 ### Editors of a file's text
 

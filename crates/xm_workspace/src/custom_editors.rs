@@ -86,6 +86,12 @@ impl CustomEditorData {
         self.modified
     }
 
+    /// Asks the editor for something. Through the workspace, which looks after what follows
+    /// (the tab's mark, telling the user), unless there is none.
+    pub fn ask(&self, request: EditorRequest, cx: &mut App) -> Task<Result<(), String>> {
+        (self.answer)(request, cx)
+    }
+
     /// For the editor to say whether it has unsaved changes. The workspace clears it itself
     /// after a [`EditorRequest::Save`] or a [`EditorRequest::Reload`] that worked.
     pub fn set_modified(&mut self, modified: bool, cx: &mut Context<Self>) {
