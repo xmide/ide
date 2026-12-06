@@ -1,0 +1,19 @@
+/// Custom editors: views of a plugin that open files in a tab, in place of the text editor.
+/// The manifest's `contributes.editors` says which files each one is for.
+///
+/// Every tab is an instance of its own. The IDE opens it with the `open-editor` export of the
+/// `plugin` world, which returns the instance's tree, tells the plugin what the user does in
+/// it with `handle-editor-event`, and ends it with `close-editor`. The plugin changes the
+/// tree with `update` here. Trees, patches and events are those of the `view` interface.
+interface editor {
+    use view.{patch};
+
+    /// Identifies one open editor of the plugin: one tab. Chosen by the IDE and never reused
+    /// while the plugin runs.
+    type instance-id = u64;
+
+    /// Changes the tree of an open editor, at any time between the `open-editor` that
+    /// returned it and its `close-editor`. Patches for an instance that is not open are
+    /// dropped.
+    update: func(instance: instance-id, patches: list<patch>);
+}

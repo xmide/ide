@@ -1,10 +1,12 @@
 //! The smallest xmide plugin: one command that greets the user, one view that does the same
-//! for a name typed in it, and two commands that run a process and say what it printed.
+//! for a name typed in it, two commands that run a process and say what it printed, and a
+//! custom editor for `*.greeting` files that counts the signatures put on each open card.
 
 use std::sync::Mutex;
 
 use xm_plugin_api::guest::{
     self, LogLevel, MessageLevel, Plugin,
+    editor::{self, InstanceId},
     process::{self, OutputStream, ProcessId, SpawnOptions},
     view::{Event, Node, NodeId, NodeKind, Patch, TextInput, Tree},
 };
@@ -17,6 +19,14 @@ const GREETING: NodeId = 4;
 
 /// The name typed so far.
 static TYPED: Mutex<String> = Mutex::new(String::new());
+
+// Node ids of an editor: every open card has the same three.
+const CARD: NodeId = 1;
+const SIGN: NodeId = 2;
+const SIGNED: NodeId = 3;
+
+/// The open greeting cards, each with how many times it was signed.
+static CARDS: Mutex<Vec<(InstanceId, u32)>> = Mutex::new(Vec::new());
 
 /// What the processes started so far have printed, both outputs together.
 static PRINTED: Mutex<Vec<(ProcessId, Vec<u8>)>> = Mutex::new(Vec::new());
@@ -135,6 +145,40 @@ impl Plugin for Hello {
             }
             _ => {}
         }
+    }
+
+    fn open_editor(editor_id: String, instance: InstanceId, path: String) -> Tree {
+        CARDS.lock().unwrap().push((instance, 0));
+        Tree {
+            root: CARD,
+            nodes: vec![
+                Node {
+                    id: CARD,
+                    kind: NodeKind::Column,
+                    children: vec![SIGN, SIGNED],
+                },
+                leaf(SIGN, NodeKind::Button("Sign".into())),
+                leaf(SIGNED, NodeKind::Text(format!("{editor_id}: {path}"))),
+            ],
+        }
+    }
+
+    fn handle_editor_event(instance: InstanceId, event: Event) {
+        let mut cards = CARDS.lock().unwrap();
+        let card = cards.iter_mut().find(|(open, _)| *open == instance);
+        if let (Event::Click(SIGN), Some((_, signatures))) = (event, card) {
+            *signatures += 1;
+            let text = format!("Signed {signatures} times");
+            editor::update(
+                instance,
+                &[Patch::SetNode(leaf(SIGNED, NodeKind::Text(text)))],
+            );
+        }
+    }
+
+    fn close_editor(instance: InstanceId) {
+        CARDS.lock().unwrap().retain(|(open, _)| *open != instance);
+        guest::log(LogLevel::Debug, &format!("card {instance} closed"));
     }
 
     fn handle_process_output(process: ProcessId, output: OutputStream, bytes: Vec<u8>) {

@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use xm_plugin_api::guest::{
-    self, LogLevel, MessageLevel, Plugin, process,
+    self, LogLevel, MessageLevel, Plugin, editor, process,
     view::{Event, Node, NodeId, NodeKind, Patch, Tree},
 };
 
@@ -79,6 +79,18 @@ impl Plugin for Counter {
             show_count();
         }
     }
+
+    // This plugin has no custom editor: `open_editor` is never called.
+    fn open_editor(_editor_id: String, _: editor::InstanceId, _path: String) -> Tree {
+        Tree {
+            root: COUNT,
+            nodes: vec![count_node()],
+        }
+    }
+
+    fn handle_editor_event(_: editor::InstanceId, _event: Event) {}
+
+    fn close_editor(_: editor::InstanceId) {}
 
     // This plugin starts no process.
     fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}

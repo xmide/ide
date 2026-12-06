@@ -42,7 +42,7 @@ xm_plugin_api = { path = "<xmide>/ide/crates/xm_plugin_api", features = ["guest"
 `src/lib.rs`: implement `Plugin` on a type and export it once.
 
 ```rust
-use xm_plugin_api::guest::{self, LogLevel, MessageLevel, Plugin, process, view};
+use xm_plugin_api::guest::{self, LogLevel, MessageLevel, Plugin, editor, process, view};
 
 struct Hello;
 
@@ -75,6 +75,19 @@ impl Plugin for Hello {
     // What the user did in a view: a click, or new text in a text input.
     fn handle_event(_view_id: String, _event: view::Event) {}
 
+    // A custom editor from the manifest, opened for a file in a tab (see "Custom editors").
+    fn open_editor(_editor_id: String, _: editor::InstanceId, path: String) -> view::Tree {
+        let text = view::NodeKind::Text(path);
+        view::Tree {
+            root: 1,
+            nodes: vec![view::Node { id: 1, kind: text, children: vec![] }],
+        }
+    }
+
+    fn handle_editor_event(_: editor::InstanceId, _event: view::Event) {}
+
+    fn close_editor(_: editor::InstanceId) {}
+
     // What a process the plugin started printed, and its end (see "Processes").
     fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
 
@@ -85,8 +98,8 @@ xm_plugin_api::export_plugin!(Hello);
 ```
 
 Every plugin implements the whole trait for now, including one without views (return any
-small tree: `render_view` is only called for views the manifest declares) or without processes
-(leave the two handlers empty).
+small tree: `render_view` is only called for views the manifest declares), without custom
+editors (the same for `open_editor`) or without processes (leave the two handlers empty).
 
 `xmide-plugin.toml`, next to `Cargo.toml` (format: decision-6):
 
@@ -175,8 +188,23 @@ A pattern describes a file's name, without its folders: `*` stands for any run o
 | `default` (when left out) | Matching files open in this editor |
 | `option` | Matching files open as text; the user can choose this editor for them |
 
-For now the IDE only reads the declaration: files are not opened with custom editors yet, and
-the calls a plugin draws one with are not part of the API yet.
+Every tab is an editor of its own, an *instance*, drawn like a view (see "Views") but named
+by a number the IDE chooses instead of a view id:
+
+- `open_editor(editor_id, instance, path)` is called when a tab opens. `editor_id` is the id
+  from the manifest and `path` the file. It returns the tab's first tree. The same file can
+  be open in several instances at once (a split), each with its own tree.
+- `handle_editor_event(instance, event)` says what the user did in that tab.
+- `guest::editor::update(instance, &[...])` changes that tab's tree with patches, at any time
+  until it is closed.
+- `close_editor(instance)` is the last call for an instance: forget what you kept for it.
+
+Keep per-instance state by `instance`, as
+[`tests/fixtures/hello-plugin`](tests/fixtures/hello-plugin) does for its greeting cards.
+
+Not there yet: the plugin is only told the path. Reading the file, editing it, saving and
+undo come with later versions of the API, and the IDE does not open files with plugin
+editors until its side of these calls is in place.
 
 ## Processes
 
@@ -214,6 +242,7 @@ plugin when the plugin stops.
 | `log(level, message)` | A line in the IDE's log, tagged with the plugin id |
 | `show_message(level, message)` | A notification shown to the user |
 | `update_view(view_id, patches)` | Changes the tree of one of the plugin's views |
+| `editor::update(instance, patches)` | Changes the tree of one of the plugin's open editors |
 | `process::spawn(options)` | Starts a process; needs the `process` capability |
 | `process::write_stdin(id, bytes)` | Writes to its standard input |
 | `process::close_stdin(id)` | Closes its standard input |

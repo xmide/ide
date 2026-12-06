@@ -4,7 +4,7 @@
 //! and exports it once with [`export_plugin!`](crate::export_plugin):
 //!
 //! ```ignore
-//! use xm_plugin_api::guest::{self, MessageLevel, Plugin, process, view};
+//! use xm_plugin_api::guest::{self, MessageLevel, Plugin, editor, process, view};
 //!
 //! struct Hello;
 //!
@@ -22,6 +22,15 @@
 //!     }
 //!
 //!     fn handle_event(_view_id: String, _event: view::Event) {}
+//!
+//!     fn open_editor(_editor_id: String, _: editor::InstanceId, path: String) -> view::Tree {
+//!         let text = view::NodeKind::Text(path);
+//!         view::Tree { root: 1, nodes: vec![view::Node { id: 1, kind: text, children: vec![] }] }
+//!     }
+//!
+//!     fn handle_editor_event(_: editor::InstanceId, _event: view::Event) {}
+//!
+//!     fn close_editor(_: editor::InstanceId) {}
 //!
 //!     fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
 //!
@@ -54,6 +63,11 @@ pub mod view {
     pub use super::bindings::xmide::plugin::view::{
         Event, InputChange, Node, NodeId, NodeKind, Patch, TextInput, Tree,
     };
+}
+
+/// Custom editors, the plugin's views that open files in tabs: the `editor` interface.
+pub mod editor {
+    pub use super::bindings::xmide::plugin::editor::{InstanceId, update};
 }
 
 /// Sidecars, the processes the IDE runs for a plugin: the `process` interface. Needs the

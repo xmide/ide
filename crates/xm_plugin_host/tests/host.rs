@@ -41,6 +41,11 @@ impl HostHandler for Recorder {
         let line = format!("{plugin_id} update {view_id}: {patches:?}");
         self.0.lock().unwrap().push(line);
     }
+
+    fn update_editor(&mut self, plugin_id: &str, instance: u64, patches: Vec<view::Patch>) {
+        let line = format!("{plugin_id} update editor {instance}: {patches:?}");
+        self.0.lock().unwrap().push(line);
+    }
 }
 
 fn load_fixture() -> (Plugin, Recorder) {
@@ -176,6 +181,56 @@ fn a_view_is_rendered_and_answers_events_with_patches() {
             other => panic!("expected an unknown view, got {other:?}"),
         }
     }
+    assert!(!plugin.is_failed());
+}
+
+#[test]
+fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
+    let (mut plugin, recorder) = load_fixture();
+    let path = Path::new("/work/birthday.greeting");
+    let tree = plugin.open_editor("greeting-card", 7, path).unwrap();
+    assert_eq!((tree.root, tree.nodes.len()), (1, 3));
+    assert!(matches!(
+        &tree.nodes[2].kind,
+        view::NodeKind::Text(text) if text == "greeting-card: /work/birthday.greeting"
+    ));
+    // The same file again is another editor, with its own state.
+    plugin.open_editor("greeting-card", 8, path).unwrap();
+
+    let sign = view::Event::Click(2);
+    plugin.editor_event(7, &sign).unwrap();
+    plugin.editor_event(7, &sign).unwrap();
+    plugin.editor_event(8, &sign).unwrap();
+    let calls = recorder.calls();
+    let updates = [
+        (7, "Signed 1 times"),
+        (7, "Signed 2 times"),
+        (8, "Signed 1 times"),
+    ];
+    assert_eq!(calls.len(), updates.len(), "{calls:?}");
+    for (call, (instance, text)) in calls.iter().zip(updates) {
+        let start = format!("xmide.hello update editor {instance}: [Patch::SetNode(");
+        assert!(call.starts_with(&start) && call.contains(text), "{call}");
+    }
+
+    // Closed: the plugin is told, and has forgotten the instance.
+    plugin.close_editor(7).unwrap();
+    plugin.editor_event(7, &sign).unwrap();
+    assert_eq!(
+        recorder.calls()[3..],
+        ["xmide.hello log LogLevel::Debug: card 7 closed"]
+    );
+
+    // An editor the manifest does not declare: refused without calling the plugin.
+    let refused = plugin.open_editor("nope", 9, path).unwrap_err();
+    assert!(
+        matches!(&refused, PluginError::UnknownEditor { editor_id, .. } if editor_id == "nope"),
+        "{refused}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "plugin xmide.hello declares no editor nope"
+    );
     assert!(!plugin.is_failed());
 }
 

@@ -44,6 +44,9 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "run-command",
             "render-view",
             "handle-event",
+            "open-editor",
+            "handle-editor-event",
+            "close-editor",
             "handle-process-output",
             "handle-process-exit"
         ]
@@ -52,6 +55,11 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     let process = &resolve.interfaces[package.interfaces["process"]];
     let functions: Vec<&str> = process.functions.keys().map(String::as_str).collect();
     assert_eq!(functions, ["spawn", "write-stdin", "close-stdin", "kill"]);
+
+    let editor = &resolve.interfaces[package.interfaces["editor"]];
+    let functions: Vec<&str> = editor.functions.keys().map(String::as_str).collect();
+    assert_eq!(functions, ["update"]);
+    assert!(editor.types.contains_key("instance-id"));
 
     let view = &resolve.interfaces[package.interfaces["view"]];
     let mut types: Vec<&str> = view.types.keys().map(String::as_str).collect();

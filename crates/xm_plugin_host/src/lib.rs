@@ -2,7 +2,7 @@
 //! (`xm_plugin_api/wit`), executed with wasmtime.
 //!
 //! A [`PluginHost`] loads a plugin folder into a [`Plugin`], whose exports the IDE calls. What
-//! the plugin calls back (`log`, `show-message`, `update-view`) goes to the [`HostHandler`]
+//! the plugin calls back (`log`, `show-message`, `update-view`, the editor's `update`) goes to the [`HostHandler`]
 //! given at load time.
 //!
 //! A plugin is isolated. It gets an empty WASI context, so it has no files, environment,
@@ -59,6 +59,10 @@ pub mod view {
     };
 }
 
+/// Identifies one open editor of a plugin: one tab. Chosen by whoever calls
+/// [`Plugin::open_editor`], and not to be reused while the plugin runs.
+pub type EditorInstanceId = u64;
+
 /// Receives what a plugin asks of the IDE. One handler per loaded plugin; every call names the
 /// plugin by its manifest id.
 pub trait HostHandler: Send + 'static {
@@ -70,6 +74,15 @@ pub trait HostHandler: Send + 'static {
 
     /// Changes to the tree of one of the plugin's views.
     fn update_view(&mut self, plugin_id: &str, view_id: &str, patches: Vec<view::Patch>);
+
+    /// Changes to the tree of one of the plugin's open editors. By default they are dropped.
+    fn update_editor(
+        &mut self,
+        _plugin_id: &str,
+        _instance: EditorInstanceId,
+        _patches: Vec<view::Patch>,
+    ) {
+    }
 
     /// Where what the plugin's sidecars do is reported. Asked once, when the plugin is
     /// loaded; the result is called on background threads, so it should only hand the event
@@ -132,6 +145,11 @@ pub enum PluginError {
     /// A view the plugin's manifest does not declare was asked for. The plugin was not
     /// called and stays usable.
     UnknownView { plugin_id: String, view_id: String },
+    /// A call named an editor the plugin's manifest does not declare.
+    UnknownEditor {
+        plugin_id: String,
+        editor_id: String,
+    },
 }
 
 impl fmt::Display for PluginError {
@@ -164,6 +182,12 @@ impl fmt::Display for PluginError {
             Self::Command { plugin_id, message } => write!(f, "{plugin_id}: {message}"),
             Self::UnknownView { plugin_id, view_id } => {
                 write!(f, "plugin {plugin_id} declares no view {view_id}")
+            }
+            Self::UnknownEditor {
+                plugin_id,
+                editor_id,
+            } => {
+                write!(f, "plugin {plugin_id} declares no editor {editor_id}")
             }
         }
     }
@@ -206,6 +230,13 @@ impl bindings::xmide::plugin::host::Host for State {
 
     fn update_view(&mut self, view_id: String, patches: Vec<view::Patch>) {
         self.handler.update_view(&self.plugin_id, &view_id, patches);
+    }
+}
+
+impl bindings::xmide::plugin::editor::Host for State {
+    fn update(&mut self, instance: EditorInstanceId, patches: Vec<view::Patch>) {
+        self.handler
+            .update_editor(&self.plugin_id, instance, patches);
     }
 }
 
@@ -431,6 +462,52 @@ impl Plugin {
     pub fn handle_event(&mut self, view_id: &str, event: &view::Event) -> Result<(), PluginError> {
         self.check_view(view_id)?;
         self.call(|exports, store| exports.call_handle_event(store, view_id, event))
+    }
+
+    /// Opens one of the plugin's editors for the file at `path` and returns its tree;
+    /// `editor_id` is the editor id as written in the manifest, and `instance` names this
+    /// editor in [`Plugin::editor_event`], [`Plugin::close_editor`] and the handler's
+    /// [`HostHandler::update_editor`].
+    ///
+    /// # Errors
+    /// [`PluginError::UnknownEditor`] for an editor the manifest does not declare (the plugin
+    /// is not called); [`PluginError::Trap`], [`PluginError::Timeout`] or
+    /// [`PluginError::Failed`] otherwise.
+    pub fn open_editor(
+        &mut self,
+        editor_id: &str,
+        instance: EditorInstanceId,
+        path: &Path,
+    ) -> Result<view::Tree, PluginError> {
+        if !self.manifest.editors.iter().any(|e| e.id == editor_id) {
+            return Err(PluginError::UnknownEditor {
+                plugin_id: self.manifest.id.clone(),
+                editor_id: editor_id.into(),
+            });
+        }
+        let path = path.to_string_lossy();
+        self.call(|exports, store| exports.call_open_editor(store, editor_id, instance, &path))
+    }
+
+    /// Tells the plugin what the user did in one of its open editors. The host does not keep
+    /// track of which instances are open: the caller sends events only for those it opened.
+    ///
+    /// # Errors
+    /// [`PluginError::Trap`], [`PluginError::Timeout`] or [`PluginError::Failed`].
+    pub fn editor_event(
+        &mut self,
+        instance: EditorInstanceId,
+        event: &view::Event,
+    ) -> Result<(), PluginError> {
+        self.call(|exports, store| exports.call_handle_editor_event(store, instance, event))
+    }
+
+    /// Tells the plugin that one of its editors is closed: the last call for `instance`.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn close_editor(&mut self, instance: EditorInstanceId) -> Result<(), PluginError> {
+        self.call(|exports, store| exports.call_close_editor(store, instance))
     }
 
     /// Gives the plugin what one of its sidecars printed

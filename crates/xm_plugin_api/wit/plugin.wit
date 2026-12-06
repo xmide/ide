@@ -42,9 +42,11 @@ interface host {
 world plugin {
     use view.{tree, event};
     use process.{process-id, output-stream};
+    use editor.{instance-id};
 
     import host;
     import process;
+    import editor;
 
     /// Called once, after the component is loaded and before anything else.
     export activate: func();
@@ -61,6 +63,19 @@ world plugin {
 
     /// Tells the plugin what the user did in one of its views.
     export handle-event: func(view-id: string, event: event);
+
+    /// Opens one of the editors the plugin's manifest declares in `contributes.editors` for
+    /// the file at `path`, in a new tab, and returns that tab's tree. `editor-id` is the
+    /// editor id as written in the manifest; `instance` names this tab in the calls that
+    /// follow. The same file may be open in several instances at once. Later changes go
+    /// through `update` of the `editor` interface.
+    export open-editor: func(editor-id: string, instance: instance-id, path: string) -> tree;
+
+    /// Tells the plugin what the user did in an open editor.
+    export handle-editor-event: func(instance: instance-id, event: event);
+
+    /// Tells the plugin that an editor's tab is gone: the last call for that instance.
+    export close-editor: func(instance: instance-id);
 
     /// Gives the plugin what one of the processes it started printed. The bytes of one output
     /// arrive in order, split wherever they happened to be read: a line or a message may come
