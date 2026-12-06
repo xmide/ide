@@ -7,7 +7,7 @@ use gpui::{
     App, Context, Entity, EntityId, FocusHandle, Focusable, Global, SharedString, Window, div,
     prelude::*,
 };
-use xm_editor::{Document, Editor};
+use xm_editor::{Document, DocumentEvent, Editor};
 use xm_project::{FileStamp, LineEnding, file_stamp, read_text_file};
 use xm_syntax::{Language, LanguageRegistry, SyntaxTree};
 use xm_text::Buffer;
@@ -56,6 +56,16 @@ pub(crate) struct OpenFile {
     /// The custom editor its tabs show instead of a text editor, by id and registration.
     /// See `custom_editors.rs`.
     pub(crate) custom_editor: Option<(SharedString, u64)>,
+    /// The file's text, when a text-backed custom editor shows it. (The document of a text
+    /// editor's tab is the editor's.)
+    pub(crate) document: Option<Entity<Document>>,
+}
+
+/// The text of a file that is already open, for the tab that takes over from its tabs.
+pub(crate) struct LoadedText {
+    pub(crate) document: Entity<Document>,
+    pub(crate) line_ending: LineEnding,
+    pub(crate) disk: Option<FileStamp>,
 }
 
 /// What a tab shows for a file that cannot be opened as text: the reason.
@@ -112,14 +122,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_file_with(path.as_ref(), OpenWith::Default, window, cx);
+        self.open_file_with(path.as_ref(), OpenWith::Default, None, window, cx);
     }
 
-    /// [`Workspace::open_file`], saying what the file opens in if it has no tab yet.
+    /// [`Workspace::open_file`], saying what the file opens in if it has no tab yet, and
+    /// with its text if that is loaded already.
     pub(crate) fn open_file_with(
         &mut self,
         path: &Path,
         with: OpenWith,
+        loaded: Option<LoadedText>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -142,8 +154,6 @@ impl Workspace {
         }
 
         let title = tab_title(path);
-        // Before reading: a change made while reading is then noticed, not missed.
-        let disk = file_stamp(path);
         let registry = cx.try_global::<CustomEditorRegistry>();
         let editor = registry.and_then(|registry| match &with {
             OpenWith::Default => registry.default_for(path),
@@ -151,28 +161,58 @@ impl Workspace {
             // Only if it is for this file: a wrong id opens the file as text.
             OpenWith::Editor(id) => registry.get(id).filter(|editor| (editor.opens)(path)),
         });
-        if let Some(editor) = editor {
-            let editor = editor.clone();
-            let view = self.open_custom_tab(&editor, path, title, window, cx);
-            self.open_files.push(OpenFile {
-                path: path.to_path_buf(),
-                views: vec![view],
-                line_ending: None,
-                disk,
-                language: None,
-                syntax: None,
-                custom_editor: Some((editor.id, editor.registration)),
-            });
+        let editor = editor.cloned();
+        // Before reading: a change made while reading is then noticed, not missed.
+        let disk = file_stamp(path);
+        let mut file = OpenFile {
+            path: path.to_path_buf(),
+            views: Vec::new(),
+            line_ending: None,
+            disk,
+            language: None,
+            syntax: None,
+            custom_editor: None,
+            document: None,
+        };
+        // An editor that shows the file its own way: the file is not read here.
+        if let Some(editor) = editor.as_ref().filter(|editor| !editor.text_backed) {
+            file.views
+                .push(self.open_custom_tab(editor, path, None, title, window, cx));
+            file.custom_editor = Some((editor.id.clone(), editor.registration));
+            self.open_files.push(file);
             self.watch_loaded_directories();
             return;
         }
-        let (view, line_ending) = match read_text_file(path) {
-            Ok(file) => {
-                let buffer = Buffer::from(file.text.as_str());
-                let editor = self.open_editor_tab(title, buffer, window, cx);
-                (editor.entity_id(), Some(file.line_ending))
+        let loaded = loaded.map(Ok).unwrap_or_else(|| {
+            read_text_file(path).map(|read| LoadedText {
+                document: cx.new(|_| Document::new(Buffer::from(read.text.as_str()))),
+                line_ending: read.line_ending,
+                disk,
+            })
+        });
+        match (loaded, editor) {
+            // A text-backed editor: its view works on the document, which is ours to save.
+            (Ok(loaded), Some(editor)) => {
+                let document = &loaded.document;
+                let view = self.open_custom_tab(&editor, path, Some(document), title, window, cx);
+                cx.subscribe(document, |this, document, event: &DocumentEvent, cx| {
+                    if matches!(event, DocumentEvent::ModifiedChanged) {
+                        this.show_document_state(&document, cx);
+                    }
+                })
+                .detach();
+                file.views.push(view);
+                file.custom_editor = Some((editor.id, editor.registration));
+                (file.line_ending, file.disk) = (Some(loaded.line_ending), loaded.disk);
+                file.document = Some(loaded.document);
             }
-            Err(error) => {
+            (Ok(loaded), None) => {
+                let editor = self.open_document_tab(title, loaded.document, window, cx);
+                file.views.push(editor.entity_id());
+                (file.line_ending, file.disk) = (Some(loaded.line_ending), loaded.disk);
+                file.language = language_of(path, cx);
+            }
+            (Err(error), _) => {
                 let message = cx.new(|cx| FileMessage {
                     message: error.to_string().into(),
                     focus_handle: cx.focus_handle(),
@@ -183,18 +223,12 @@ impl Workspace {
                     cx.notify();
                 });
                 self.focus_active_tab(window, cx);
-                (view, None)
+                file.views.push(view);
+                file.language = language_of(path, cx);
             }
-        };
-        self.open_files.push(OpenFile {
-            path: path.to_path_buf(),
-            views: vec![view],
-            line_ending,
-            disk,
-            language: language_of(path, cx),
-            syntax: None,
-            custom_editor: None,
-        });
+        }
+        let view = file.views[0];
+        self.open_files.push(file);
         self.highlight_view(view, cx);
         // Its folder is watched from now on, wherever it is.
         self.watch_loaded_directories();

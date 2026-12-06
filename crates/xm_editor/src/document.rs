@@ -157,12 +157,12 @@ impl Document {
 
     /// Takes back the last undo step. Returns the selections as they were before that step,
     /// or `None` if there was nothing to undo.
-    pub(crate) fn undo(&mut self, cx: &mut Context<Self>) -> Option<Selections> {
+    pub fn undo(&mut self, cx: &mut Context<Self>) -> Option<Selections> {
         self.travel(History::undo, cx)
     }
 
     /// Makes again the step that was last undone. Returns the selections to show.
-    pub(crate) fn redo(&mut self, cx: &mut Context<Self>) -> Option<Selections> {
+    pub fn redo(&mut self, cx: &mut Context<Self>) -> Option<Selections> {
         self.travel(History::redo, cx)
     }
 

@@ -512,7 +512,7 @@ fn register_views(manifest: &Manifest, cx: &mut App) {
 fn register_editors(manifest: &Manifest, cx: &mut App) {
     for contributed in &manifest.editors {
         let (plugin_id, editor_id) = (manifest.id.clone(), contributed.id.clone());
-        let build = move |path: &Path, window: &mut Window, cx: &mut App| {
+        let build = move |path: &Path, _: Option<&_>, window: &mut Window, cx: &mut App| {
             let instance =
                 cx.update_global::<Plugins, _>(|plugins, _| plugins.next_editor_instance());
             let shown = Shown::Editor(instance);

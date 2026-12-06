@@ -1,7 +1,6 @@
 //! Closing tabs, the window and the application, without losing what was typed.
 
 use gpui::{App, Context, EntityId, PromptLevel, Task, Window};
-use xm_editor::Editor;
 
 use crate::Workspace;
 
@@ -32,10 +31,22 @@ impl Workspace {
             return Task::ready(true);
         };
         // With the same text in another tab, closing this one loses nothing.
-        let shown_elsewhere = self.editor_of(view, cx).is_some_and(|editor| {
-            let document = editor.read(cx).document().clone();
-            self.editors_of_document(&document, cx).len() > 1
-        });
+        let shown_elsewhere = match self.editor_of(view, cx) {
+            Some(editor) => {
+                let document = editor.read(cx).document().clone();
+                self.editors_of_document(&document, cx).len() > 1
+            }
+            // The tabs of a text-backed custom editor all show the file's document.
+            None => self.open_files.iter().any(|file| {
+                let views = file.views.iter();
+                file.document.is_some()
+                    && file.views.contains(&view)
+                    && views
+                        .filter(|other| self.pane_of(**other, cx).is_some())
+                        .count()
+                        > 1
+            }),
+        };
         if !pane.is_tab_modified(index) || shown_elsewhere {
             self.close_view(view, window, cx);
             return Task::ready(true);
@@ -44,9 +55,6 @@ impl Workspace {
         self.update_pane(window, cx, |pane| pane.activate_tab(index));
         let pane = self.pane.read(cx);
         let title = pane.title(index).cloned().unwrap_or_default();
-        let editor = pane
-            .active_view()
-            .and_then(|view| view.clone().downcast::<Editor>().ok());
 
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -62,9 +70,9 @@ impl Workspace {
                 Ok(1) => false,
                 _ => return false,
             };
-            if let Some(editor) = editor.filter(|_| save) {
+            if save {
                 let Ok(saving) = workspace.update_in(cx, |workspace, window, cx| {
-                    workspace.save_editor(&editor, window, cx)
+                    workspace.save_view(view, window, cx)
                 }) else {
                     return false;
                 };

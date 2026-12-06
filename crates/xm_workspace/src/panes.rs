@@ -130,7 +130,9 @@ impl Workspace {
             return pane;
         };
         if let Some((custom, path)) = custom {
-            let copy = self.open_custom_tab(&custom, &path, title, window, cx);
+            let file = self.open_files.iter().find(|file| file.path == path);
+            let document = file.and_then(|file| file.document.clone());
+            let copy = self.open_custom_tab(&custom, &path, document.as_ref(), title, window, cx);
             if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
                 file.views.push(copy);
             }

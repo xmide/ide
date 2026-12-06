@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{Context, Entity, PromptLevel, Window};
-use xm_editor::Editor;
+use xm_editor::Document;
 use xm_project::{file_stamp, read_text_file};
 
 use crate::Workspace;
@@ -29,31 +29,30 @@ impl Workspace {
             if file.disk == Some(stamp) {
                 continue;
             }
-            let editor = |view| self.editor_of(view, cx);
-            let Some(editor) = file.views.iter().copied().find_map(editor) else {
+            let document = |view| self.view_document(view, cx);
+            let Some(document) = file.views.iter().copied().find_map(document) else {
                 continue;
             };
             let path = file.path.clone();
             // Whatever is decided about this version of the file, it is decided once.
             self.open_files[index].disk = Some(stamp);
-            if editor.read(cx).is_modified(cx) {
-                self.ask_about_changed_file(path, editor, window, cx);
+            if document.read(cx).is_modified() {
+                self.ask_about_changed_file(path, document, window, cx);
             } else {
-                self.reload_file(&path, &editor, cx);
+                self.reload_file(&path, &document, cx);
             }
         }
     }
 
     /// Replaces the text of an open file with what is on disk now, in all its tabs. If the
     /// file cannot be read any more, the text stays.
-    fn reload_file(&mut self, path: &Path, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+    fn reload_file(&mut self, path: &Path, document: &Entity<Document>, cx: &mut Context<Self>) {
         let Ok(read) = read_text_file(path) else {
             return;
         };
         if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
             file.line_ending = Some(read.line_ending);
         }
-        let document = editor.read(cx).document().clone();
         document.update(cx, |document, cx| document.reload(&read.text, cx));
     }
 
@@ -62,7 +61,7 @@ impl Workspace {
     fn ask_about_changed_file(
         &mut self,
         path: PathBuf,
-        editor: Entity<Editor>,
+        document: Entity<Document>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -81,7 +80,7 @@ impl Workspace {
             if answer.await == Ok(1) {
                 workspace
                     .update(cx, |workspace, cx| {
-                        workspace.reload_file(&path, &editor, cx)
+                        workspace.reload_file(&path, &document, cx)
                     })
                     .ok();
             }

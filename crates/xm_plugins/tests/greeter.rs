@@ -251,7 +251,7 @@ fn a_plugin_editor_is_an_instance_per_tab_closed_with_its_tab(cx: &mut TestAppCo
     let (host, cx) = cx.add_window_view(|_, _| Host(None));
     let open = |build: &BuildEditorView, path: &str, cx: &mut VisualTestContext| {
         host.update_in(cx, |host, window, cx| {
-            let built = build(Path::new(path), window, cx);
+            let built = build(Path::new(path), None, window, cx);
             host.0 = Some(built.view.clone());
             cx.notify();
             built.view.downcast::<PluginViewPanel>().ok().unwrap()

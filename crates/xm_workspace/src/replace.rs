@@ -109,8 +109,7 @@ impl Workspace {
     /// The document of the file at `path`, if it is open in an editor.
     fn document_of(&self, path: &Path, cx: &App) -> Option<Entity<Document>> {
         let file = self.open_files.iter().find(|file| file.path == path)?;
-        let editor = self.editor_of(*file.views.first()?, cx)?;
-        Some(editor.read(cx).document().clone())
+        self.view_document(*file.views.first()?, cx)
     }
 }
 

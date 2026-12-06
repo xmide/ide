@@ -2,22 +2,44 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, Entity, PromptLevel, Task, Window};
-use xm_editor::Editor;
+use gpui::{AnyView, Context, Entity, EntityId, PromptLevel, Task, Window};
+use xm_editor::{Document, Editor};
 use xm_project::{LineEnding, file_stamp, write_text_file};
 
 use crate::Workspace;
 use crate::file_tab::{OpenFile, language_of, tab_title};
 
 impl Workspace {
-    /// Saves the editor of the active tab. A tab that has no file yet (Untitled-1) first
-    /// asks where to save, with the system's dialog. Does nothing if the active tab is not
-    /// an editor.
+    /// Saves the text of the active tab. A tab that has no file yet (Untitled-1) first
+    /// asks where to save, with the system's dialog. Does nothing if the active tab does
+    /// not show a text.
     pub fn save_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self.pane.read(cx).active_view().cloned();
-        if let Some(editor) = active.and_then(|view| view.downcast::<Editor>().ok()) {
-            self.save_editor(&editor, window, cx).detach();
+        if let Some(view) = self.pane.read(cx).active_view().map(AnyView::entity_id) {
+            self.save_view(view, window, cx).detach();
         }
+    }
+
+    /// Saves what the tab showing `view` shows: a text editor as [`Self::save_editor`]
+    /// does, the document of a text-backed custom editor to its file. The answer is whether
+    /// nothing is left unsaved there: also `true` for a tab that has nothing to save.
+    pub(crate) fn save_view(
+        &mut self,
+        view: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        if let Some(editor) = self.editor_of(view, cx) {
+            return self.save_editor(&editor, window, cx);
+        }
+        let of_view = |file: &&OpenFile| file.views.contains(&view);
+        let Some(file) = self.open_files.iter().find(of_view) else {
+            return Task::ready(true);
+        };
+        let Some(document) = file.document.clone() else {
+            return Task::ready(true);
+        };
+        let (path, line_ending) = (file.path.clone(), file.line_ending.unwrap_or_default());
+        Task::ready(self.write_document(&document, &path, line_ending, window, cx))
     }
 
     /// Saves an editor that is in a tab, asking where if it has no file yet. The answer,
@@ -33,7 +55,8 @@ impl Workspace {
         let of_editor = |file: &&OpenFile| file.views.contains(&editor.entity_id());
         if let Some(file) = self.open_files.iter().find(of_editor) {
             let (path, line_ending) = (file.path.clone(), file.line_ending.unwrap_or_default());
-            return Task::ready(self.write_editor(&editor, &path, line_ending, window, cx));
+            let document = editor.read(cx).document().clone();
+            return Task::ready(self.write_document(&document, &path, line_ending, window, cx));
         }
 
         let title = self.pane_of(editor.entity_id(), cx).and_then(|pane| {
@@ -50,13 +73,13 @@ impl Workspace {
             workspace
                 .update_in(cx, |workspace, window, cx| {
                     let line_ending = LineEnding::default();
-                    if !workspace.write_editor(&editor, &path, line_ending, window, cx) {
+                    let document = editor.read(cx).document().clone();
+                    if !workspace.write_document(&document, &path, line_ending, window, cx) {
                         return false;
                     }
                     // The tab now belongs to that file, and so do the other tabs showing
                     // the same text.
                     let view = editor.entity_id();
-                    let document = editor.read(cx).document().clone();
                     let editors = workspace.editors_of_document(&document, cx);
                     let views: Vec<_> = editors.iter().map(|editor| editor.entity_id()).collect();
                     workspace.open_files.retain(|file| file.path != path);
@@ -76,6 +99,7 @@ impl Workspace {
                         views,
                         line_ending: Some(line_ending),
                         custom_editor: None,
+                        document: None,
                     });
                     // The name it was given may be that of a language.
                     workspace.highlight_view(view, cx);
@@ -85,21 +109,21 @@ impl Workspace {
         })
     }
 
-    /// Writes an editor's text to `path` and, if that worked, takes it as the saved text,
-    /// which clears the marker of every tab showing that text. If it did not, tells the user why and leaves the
-    /// editor modified. Returns whether the file was written.
-    fn write_editor(
+    /// Writes a document's text to `path` and, if that worked, takes it as the saved text,
+    /// which clears the marker of every tab showing that text. If it did not, tells the user
+    /// why and leaves the document modified. Returns whether the file was written.
+    fn write_document(
         &mut self,
-        editor: &Entity<Editor>,
+        document: &Entity<Document>,
         path: &Path,
         line_ending: LineEnding,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = editor.read(cx).buffer().text();
+        let text = document.read(cx).buffer().text();
         match write_text_file(path, &text, line_ending) {
             Ok(()) => {
-                editor.update(cx, |editor, cx| editor.mark_saved(cx));
+                document.update(cx, |document, cx| document.mark_saved(cx));
                 // The file on disk is ours again: not a change made by someone else.
                 if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
                     file.disk = file_stamp(path);

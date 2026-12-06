@@ -93,8 +93,8 @@ impl Workspace {
             .collect();
         for (file_path, views) in gone {
             let edited = views.iter().any(|&view| {
-                let editor = self.editor_of(view, cx);
-                editor.is_some_and(|editor| editor.read(cx).is_modified(cx))
+                let document = self.view_document(view, cx);
+                document.is_some_and(|document| document.read(cx).is_modified())
             });
             if edited {
                 // No file on disk to compare with any more.

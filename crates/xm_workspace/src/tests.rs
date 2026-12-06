@@ -36,7 +36,9 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .bind("cmd-k cmd-\\", "workspace.split_down")
             .bind("cmd-k cmd-right", "workspace.focus_next_pane")
             .bind("cmd-k cmd-left", "workspace.focus_previous_pane")
-            .bind("ctrl-cmd-right", "workspace.move_tab_to_next_pane");
+            .bind("ctrl-cmd-right", "workspace.move_tab_to_next_pane")
+            .bind("cmd-z", "editor.undo")
+            .bind("cmd-shift-z", "editor.redo");
         let keymap = xm_editor::bind_default_keys(keymap);
         keymap.install(&registry, cx).unwrap();
         cx.set_global(registry);
@@ -3051,11 +3053,12 @@ fn register_card_editor(
     cx: &mut gpui::VisualTestContext,
 ) {
     let opens = move |path: &std::path::Path| path.extension().is_some_and(|e| e == extension);
-    let build = |path: &std::path::Path, _: &mut Window, cx: &mut App| {
-        let path = path.to_path_buf();
-        let focus_handle = cx.focus_handle();
-        CustomEditorView::new(cx.new(|_| Card { path, focus_handle }), cx)
-    };
+    let build =
+        |path: &std::path::Path, _: Option<&Entity<Document>>, _: &mut Window, cx: &mut App| {
+            let path = path.to_path_buf();
+            let focus_handle = cx.focus_handle();
+            CustomEditorView::new(cx.new(|_| Card { path, focus_handle }), cx)
+        };
     cx.update(|_, cx| {
         let registry = cx.default_global::<CustomEditorRegistry>();
         registry.register(id, id, is_default, opens, build).unwrap();
@@ -3287,4 +3290,189 @@ fn reopen_with_moves_the_active_file_between_the_editors_that_are_for_it(cx: &mu
         warned,
         ["Save b.txt before reopening it with another editor."]
     );
+}
+
+/// What the text-backed custom editors of these tests show: the document they were given.
+struct Sheet {
+    document: Entity<Document>,
+    focus_handle: gpui::FocusHandle,
+}
+
+impl Render for Sheet {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .track_focus(&self.focus_handle)
+            .child(self.document.read(cx).buffer().text())
+    }
+}
+
+impl Focusable for Sheet {
+    fn focus_handle(&self, _cx: &App) -> gpui::FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+/// Registers a text-backed custom editor showing a [`Sheet`] for the `.sheet` files.
+fn register_sheet_editor(cx: &mut gpui::VisualTestContext) {
+    let opens = |path: &std::path::Path| path.extension().is_some_and(|e| e == "sheet");
+    let build =
+        |_: &std::path::Path, document: Option<&Entity<Document>>, _: &mut Window, cx: &mut App| {
+            let document = document
+                .expect("a text-backed editor is given the text")
+                .clone();
+            let focus_handle = cx.focus_handle();
+            let sheet = cx.new(|_| Sheet {
+                document,
+                focus_handle,
+            });
+            CustomEditorView::new(sheet, cx)
+        };
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<CustomEditorRegistry>();
+        registry
+            .register_text_backed("sheets", "Sheets", true, opens, build)
+            .unwrap();
+    });
+    cx.run_until_parked();
+}
+
+/// The text of the active tab, shown by a [`Sheet`] or by a text editor.
+fn active_text(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> String {
+    workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.pane.read(cx).active_view().unwrap().clone();
+        let document = match view.downcast::<Sheet>() {
+            Ok(sheet) => sheet.read(cx).document.clone(),
+            Err(view) => {
+                let editor = view.downcast::<Editor>().expect("a sheet or a text editor");
+                editor.read(cx).document().clone()
+            }
+        };
+        document.read(cx).buffer().text()
+    })
+}
+
+/// Changes the text of the active tab the way a custom editor would: on the document.
+fn edit_active(workspace: &Entity<Workspace>, text: &str, cx: &mut gpui::VisualTestContext) {
+    workspace.update(cx, |workspace, cx| {
+        let view = workspace.pane.read(cx).active_view().unwrap().entity_id();
+        let document = workspace.view_document(view, cx).unwrap();
+        document.update(cx, |document, cx| document.replace(&[(0..0, text)], cx));
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_text_backed_custom_editor_works_on_a_document_like_a_text_tab(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("text-backed", &["a.sheet", "b.sheet"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("a.sheet");
+    std::fs::write(&path, "1,2").unwrap();
+    std::fs::write(folder.0.join("b.sheet"), [0xff, 0xfe, 0x00]).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    register_sheet_editor(cx);
+
+    // The editor is given the text of the file, and a split shows the same document.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx);
+        workspace.split_active_tab(Direction::Right, window, cx);
+    });
+    assert_eq!(
+        panes_state(&workspace, cx),
+        "Untitled-1,a.sheet | [a.sheet]"
+    );
+    assert_eq!(active_text(&workspace, cx), "1,2");
+    assert_eq!(modified_marks(&workspace, cx), [false, false, false]);
+
+    // A change marks both tabs. Undo and Redo travel the document; Save writes it.
+    edit_active(&workspace, "0,", cx);
+    assert_eq!(modified_marks(&workspace, cx), [false, true, true]);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(active_text(&workspace, cx), "1,2");
+    assert_eq!(modified_marks(&workspace, cx), [false, false, false]);
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(active_text(&workspace, cx), "0,1,2");
+    cx.simulate_keystrokes("cmd-s");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "0,1,2");
+    assert_eq!(modified_marks(&workspace, cx), [false, false, false]);
+
+    // Without changes the document follows the file on disk; with changes the user is asked.
+    change_on_disk(&path, Some("9"), cx);
+    assert_eq!(active_text(&workspace, cx), "9");
+    edit_active(&workspace, "8,", cx);
+    change_on_disk(&path, Some("7"), cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Keep My Changes");
+    assert_eq!(active_text(&workspace, cx), "8,9");
+
+    // Closing one of two tabs of a modified file asks nothing; closing the last one does.
+    cx.simulate_keystrokes("cmd-w");
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1,a.sheet]");
+    cx.simulate_keystrokes("cmd-w");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1]");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "7");
+
+    // A file that is not text shows why, as it does for the text editor.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("b.sheet"), window, cx);
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.pane.read(cx).active_view().unwrap().clone();
+        assert!(view.downcast::<Sheet>().is_err());
+        assert_eq!(
+            workspace.custom_editor_showing(folder.0.join("b.sheet")),
+            None
+        );
+    });
+}
+
+#[gpui::test]
+fn unsaved_text_moves_between_a_text_backed_editor_and_the_text_editor(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("text-backed-move", &["a.sheet"]);
+    let path = folder.0.join("a.sheet");
+    std::fs::write(&path, "1,2").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    register_sheet_editor(cx);
+    register_card_editor("cards", false, "sheet", cx);
+    let reopen = |editor: Option<&'static str>, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.reopen_active_file(editor.map(Into::into), window, cx);
+        });
+        cx.run_until_parked();
+        let showing = workspace.read_with(cx, |workspace, _| {
+            let editor = workspace.custom_editor_showing(&path);
+            editor.map(ToString::to_string)
+        });
+        (showing, active_tab(&workspace, cx).1)
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx);
+    });
+    edit_active(&workspace, "0,", cx);
+
+    // To the text editor and back: the changes and what Undo knows go along.
+    assert_eq!(reopen(None, cx), (None, true));
+    assert_eq!(active_text(&workspace, cx), "0,1,2");
+    cx.simulate_input("x");
+    assert_eq!(reopen(Some("sheets"), cx), (Some("sheets".into()), true));
+    assert_eq!(active_text(&workspace, cx), "x0,1,2");
+    cx.simulate_keystrokes("cmd-z cmd-z");
+    assert_eq!(active_text(&workspace, cx), "1,2");
+    assert!(!active_tab(&workspace, cx).1);
+    cx.simulate_keystrokes("cmd-shift-z");
+
+    // An editor that reads the file itself would lose the changes: the file stays.
+    assert_eq!(reopen(Some("cards"), cx), (Some("sheets".into()), true));
+
+    // The editor goes away: its file falls back to the text editor, changes and all.
+    cx.update(|_, cx| {
+        cx.global_mut::<CustomEditorRegistry>().unregister("sheets");
+    });
+    cx.run_until_parked();
+    assert_eq!(tab_kinds(&workspace, cx), ["text", "text"]);
+    assert_eq!(active_text(&workspace, cx), "0,1,2");
+    assert!(active_tab(&workspace, cx).1);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "1,2");
 }

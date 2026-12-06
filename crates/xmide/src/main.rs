@@ -43,7 +43,11 @@ fn default_keymap() -> Keymap {
         .bind("cmd-k cmd-\\", "workspace.split_down")
         .bind("cmd-k cmd-right", "workspace.focus_next_pane")
         .bind("cmd-k cmd-left", "workspace.focus_previous_pane")
-        .bind("ctrl-cmd-right", "workspace.move_tab_to_next_pane");
+        .bind("ctrl-cmd-right", "workspace.move_tab_to_next_pane")
+        // Outside a text editor too: a custom editor working on a file's text has no key
+        // context of its own, and the workspace takes these for it.
+        .bind("cmd-z", "editor.undo")
+        .bind("cmd-shift-z", "editor.redo");
     xm_editor::bind_default_keys(keymap)
 }
 

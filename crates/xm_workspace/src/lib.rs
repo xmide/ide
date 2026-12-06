@@ -563,6 +563,13 @@ impl Render for Workspace {
                 this.pane.update(cx, |pane, cx| pane.request_new_tab(cx))
             }))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active_tab(window, cx)))
+            // A text editor takes these itself; they come this far from other tabs.
+            .on_action(cx.listener(|this, _: &xm_editor::Undo, _window, cx| {
+                this.travel_active_document(true, cx)
+            }))
+            .on_action(cx.listener(|this, _: &xm_editor::Redo, _window, cx| {
+                this.travel_active_document(false, cx)
+            }))
             .on_action(cx.listener(|this, _: &CloseActiveTab, _window, cx| {
                 this.pane
                     .update(cx, |pane, cx| pane.request_close_active_tab(cx))

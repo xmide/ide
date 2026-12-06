@@ -1155,11 +1155,11 @@ impl Workspace {
     /// instead of the disk.
     pub(crate) fn unsaved_texts(&self, cx: &App) -> HashMap<PathBuf, String> {
         let modified = self.open_files.iter().filter_map(|file| {
-            let editor = self.editor_of(*file.views.first()?, cx)?;
-            let editor = editor.read(cx);
-            editor
-                .is_modified(cx)
-                .then(|| (file.path.clone(), editor.buffer().text()))
+            let document = self.view_document(*file.views.first()?, cx)?;
+            let document = document.read(cx);
+            document
+                .is_modified()
+                .then(|| (file.path.clone(), document.buffer().text()))
         });
         modified.collect()
     }
