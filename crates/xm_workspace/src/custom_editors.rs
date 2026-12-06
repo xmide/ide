@@ -14,14 +14,20 @@
 //! for the text editor and gives the view the [`Document`]. The modified mark, saving,
 //! closing, changes on disk and undo are then the workspace's, as for a text tab, and the
 //! document goes along when the file moves to the text editor or back.
+//!
+//! An editor that keeps the file's data itself (a picture, a notebook's cells) can still have
+//! unsaved changes: its view then comes with a [`CustomEditorData`]. Through it the editor
+//! says whether it has any, which marks the tab, and the workspace asks it to save, to undo
+//! and redo, and to read the file again ([`EditorRequest`]). Every tab has its own.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
     AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, Focusable, Global, Render,
-    SharedString, Window,
+    SharedString, Task, Window,
 };
+use xm_project::file_stamp;
 
 use xm_editor::Document;
 
@@ -42,11 +48,62 @@ pub(crate) enum OpenWith {
     Editor(SharedString),
 }
 
+/// What the workspace asks of a custom editor that keeps the file's data itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorRequest {
+    /// Write the data to the file. Answered once it is written, or with why it was not.
+    Save,
+    /// Take back the last change, if there is one.
+    Undo,
+    /// Make again the change last taken back, if there is one.
+    Redo,
+    /// The file was changed by another program: read it again, dropping unsaved changes.
+    Reload,
+}
+
+/// How a custom editor answers an [`EditorRequest`]: later, with the reason if it could not.
+pub type AnswerEditorRequest = Rc<dyn Fn(EditorRequest, &mut App) -> Task<Result<(), String>>>;
+
+/// The link between the workspace and a custom editor view that keeps the file's data
+/// itself: whether it has unsaved changes, and how to ask it for things.
+pub struct CustomEditorData {
+    modified: bool,
+    answer: AnswerEditorRequest,
+}
+
+impl CustomEditorData {
+    pub fn new(
+        answer: impl Fn(EditorRequest, &mut App) -> Task<Result<(), String>> + 'static,
+    ) -> Self {
+        Self {
+            modified: false,
+            answer: Rc::new(answer),
+        }
+    }
+
+    /// Whether the editor has changes that are not in the file.
+    pub fn is_modified(&self) -> bool {
+        self.modified
+    }
+
+    /// For the editor to say whether it has unsaved changes. The workspace clears it itself
+    /// after a [`EditorRequest::Save`] or a [`EditorRequest::Reload`] that worked.
+    pub fn set_modified(&mut self, modified: bool, cx: &mut Context<Self>) {
+        if self.modified != modified {
+            self.modified = modified;
+            cx.notify();
+        }
+    }
+}
+
 /// What a custom editor shows in a tab for one file.
 pub struct CustomEditorView {
     pub view: AnyView,
     /// Focusing it gives the keyboard to the view.
     pub focus_handle: FocusHandle,
+    /// For an editor that keeps the file's data itself and can have unsaved changes. Not
+    /// used for a text-backed editor, whose changes are the document's.
+    pub data: Option<Entity<CustomEditorData>>,
 }
 
 impl CustomEditorView {
@@ -54,7 +111,14 @@ impl CustomEditorView {
         Self {
             focus_handle: view.focus_handle(cx),
             view: view.into(),
+            data: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_data(mut self, data: Entity<CustomEditorData>) -> Self {
+        self.data = Some(data);
+        self
     }
 }
 
@@ -206,7 +270,22 @@ impl Workspace {
         let built = (editor.build_view)(path, document, window, cx);
         let view = built.view.entity_id();
         // The document may have unsaved changes already, made in another tab.
-        let modified = document.is_some_and(|document| document.read(cx).is_modified());
+        let mut modified = document.is_some_and(|document| document.read(cx).is_modified());
+        if let Some(data) = built.data.filter(|_| document.is_none()) {
+            modified = data.read(cx).is_modified();
+            // The editor says when it has unsaved changes: its tab shows it.
+            cx.observe(&data, move |this, data, cx| {
+                let modified = data.read(cx).is_modified();
+                if let Some(pane) = this.pane_of(view, cx) {
+                    pane.update(cx, |pane, cx| {
+                        pane.set_modified(view, modified);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+            self.editor_data.insert(view, data);
+        }
         self.pane.update(cx, |pane, cx| {
             pane.open_view_tab(title, built.view, built.focus_handle);
             pane.set_modified(view, modified);
@@ -258,13 +337,74 @@ impl Workspace {
         }
     }
 
+    /// Asks a custom editor that keeps the file's data for something. The answer is whether
+    /// it did it; after a save or a reload that worked it has no unsaved changes, and after
+    /// a save the file on disk is the one we know.
+    pub(crate) fn request_of_editor(
+        &mut self,
+        view: EntityId,
+        request: EditorRequest,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let Some(data) = self.editor_data.get(&view).cloned() else {
+            return Task::ready(Ok(()));
+        };
+        let answer = data.read(cx).answer.clone();
+        let answer = answer(request, cx);
+        cx.spawn(async move |workspace, cx| {
+            answer.await?;
+            if matches!(request, EditorRequest::Undo | EditorRequest::Redo) {
+                return Ok(());
+            }
+            let _ = workspace.update(cx, |workspace, cx| {
+                data.update(cx, |data, cx| data.set_modified(false, cx));
+                let of_view = |file: &&mut OpenFile| file.views.contains(&view);
+                if let Some(file) = workspace.open_files.iter_mut().find(of_view) {
+                    file.disk = file_stamp(&file.path);
+                }
+            });
+            Ok(())
+        })
+    }
+
+    /// [`Self::request_of_editor`] for when nobody waits for the answer: the user is told
+    /// if the editor could not do it.
+    pub(crate) fn ask_editor(
+        &mut self,
+        view: EntityId,
+        request: EditorRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = self.request_of_editor(view, request, cx);
+        let title = self.pane_of(view, cx).and_then(|pane| {
+            let pane = pane.read(cx);
+            pane.title(pane.index_of(view)?).cloned()
+        });
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = asked.await {
+                let source = title.unwrap_or_default();
+                let text = format!("{request:?} did not work: {error}");
+                let notification = Notification::new(NotificationLevel::Error, source, text);
+                let _ = cx.update(|cx| crate::notify(notification, cx));
+            }
+        })
+        .detach();
+    }
+
     /// Undo or Redo arriving at the workspace: nothing in the active tab took it, as a text
     /// editor would. If that tab is a text-backed custom editor, its document goes one step
-    /// back or forward.
+    /// back or forward; a custom editor that keeps the file's data is asked to.
     pub(crate) fn travel_active_document(&mut self, undo: bool, cx: &mut Context<Self>) {
         let Some(view) = self.pane.read(cx).active_view().map(AnyView::entity_id) else {
             return;
         };
+        if self.editor_data.contains_key(&view) {
+            let request = match undo {
+                true => EditorRequest::Undo,
+                false => EditorRequest::Redo,
+            };
+            return self.ask_editor(view, request, cx);
+        }
         let of_view = |file: &&OpenFile| file.views.contains(&view);
         let file = self.open_files.iter().find(of_view);
         if let Some(document) = file.and_then(|file| file.document.clone()) {
@@ -420,6 +560,7 @@ impl Workspace {
     /// editor without one, in place of all its tabs. Between the text editor and text-backed
     /// editors the text goes along as it is. Any other editor would show what is on disk: a
     /// file with unsaved changes is then left as it is, and the user is told to save first.
+    /// So is a file with unsaved changes its custom editor keeps to itself.
     pub fn reopen_active_file(
         &mut self,
         editor: Option<SharedString>,
@@ -439,7 +580,11 @@ impl Workspace {
             let chosen = registry.and_then(|registry| registry.get(id));
             chosen.is_none_or(|chosen| chosen.text_backed)
         });
-        if is_modified && !keeps_text {
+        let keeps_changes = |view: &EntityId| {
+            let data = self.editor_data.get(view);
+            data.is_some_and(|data| data.read(cx).is_modified())
+        };
+        if (is_modified && !keeps_text) || views.iter().any(keeps_changes) {
             let name = tab_title(&path);
             let text = format!("Save {name} before reopening it with another editor.");
             let notification = Notification::new(NotificationLevel::Warning, "Reopen With", text);

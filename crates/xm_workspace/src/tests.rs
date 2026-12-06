@@ -3476,3 +3476,104 @@ fn unsaved_text_moves_between_a_text_backed_editor_and_the_text_editor(cx: &mut 
     assert!(active_tab(&workspace, cx).1);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "1,2");
 }
+
+#[gpui::test]
+fn a_custom_editor_that_keeps_its_data_is_asked_to_save_undo_and_reload(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let folder = TestFolder::new("editor-data", &["a.pic"]);
+    let path = folder.0.join("a.pic");
+    let (workspace, cx) = open_workspace(cx);
+    // What the editor was asked, whether it refuses to save, and the data of its last tab.
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let refuses = Rc::new(std::cell::Cell::new(false));
+    let last_data = Rc::new(RefCell::new(None));
+    let (log, refusing, built) = (asked.clone(), refuses.clone(), last_data.clone());
+    let build = move |path: &std::path::Path,
+                      _: Option<&Entity<Document>>,
+                      _: &mut Window,
+                      cx: &mut App| {
+        let (log, refusing) = (log.clone(), refusing.clone());
+        let data = cx.new(|_| {
+            CustomEditorData::new(move |request, _| {
+                log.borrow_mut().push(request);
+                let refused = request == EditorRequest::Save && refusing.get();
+                gpui::Task::ready(match refused {
+                    true => Err("the disk is full".to_string()),
+                    false => Ok(()),
+                })
+            })
+        });
+        *built.borrow_mut() = Some(data.clone());
+        let (path, focus_handle) = (path.to_path_buf(), cx.focus_handle());
+        CustomEditorView::new(cx.new(|_| Card { path, focus_handle }), cx).with_data(data)
+    };
+    cx.update(|_, cx| {
+        let opens = |path: &std::path::Path| path.extension().is_some_and(|e| e == "pic");
+        let registry = cx.default_global::<CustomEditorRegistry>();
+        registry
+            .register("pics", "Pics", true, opens, build)
+            .unwrap();
+    });
+    let change = |cx: &mut gpui::VisualTestContext| {
+        let data = last_data.borrow().clone().unwrap();
+        data.update(cx, |data, cx| data.set_modified(true, cx));
+        cx.run_until_parked();
+    };
+    let taken = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        std::mem::take(&mut *asked.borrow_mut())
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx);
+    });
+    assert_eq!(modified_marks(&workspace, cx), [false, false]);
+
+    // The editor says it has unsaved changes: the tab shows it. Undo and Redo are its own.
+    change(cx);
+    assert_eq!(modified_marks(&workspace, cx), [false, true]);
+    cx.simulate_keystrokes("cmd-z cmd-shift-z");
+    assert_eq!(taken(cx), [EditorRequest::Undo, EditorRequest::Redo]);
+    assert_eq!(modified_marks(&workspace, cx), [false, true]);
+
+    // A save that did not work is told, and the changes are still unsaved; one that did
+    // leaves none.
+    refuses.set(true);
+    cx.simulate_keystrokes("cmd-s");
+    assert_eq!(taken(cx), [EditorRequest::Save]);
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(
+        (message.as_str(), detail.as_str()),
+        ("Could not save a.pic", "the disk is full")
+    );
+    cx.simulate_prompt_answer("Ok");
+    assert_eq!(modified_marks(&workspace, cx), [false, true]);
+    refuses.set(false);
+    cx.simulate_keystrokes("cmd-s");
+    assert_eq!(taken(cx), [EditorRequest::Save]);
+    assert_eq!(modified_marks(&workspace, cx), [false, false]);
+
+    // Changed on disk: read again at once without unsaved changes, after asking with them.
+    change_on_disk(&path, Some("one"), cx);
+    assert_eq!(taken(cx), [EditorRequest::Reload]);
+    change(cx);
+    change_on_disk(&path, Some("two"), cx);
+    assert!(taken(cx).is_empty());
+    cx.simulate_prompt_answer("Keep My Changes");
+    assert!(taken(cx).is_empty());
+    change_on_disk(&path, Some("three"), cx);
+    cx.simulate_prompt_answer("Reload from Disk");
+    assert_eq!(taken(cx), [EditorRequest::Reload]);
+    assert_eq!(modified_marks(&workspace, cx), [false, false]);
+
+    // With unsaved changes the file is not moved to another editor, and closing asks first.
+    change(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.reopen_active_file(None, window, cx);
+    });
+    assert_eq!(tab_kinds(&workspace, cx), ["text", "card a.pic"]);
+    cx.simulate_keystrokes("cmd-w");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Save");
+    assert_eq!(taken(cx), [EditorRequest::Save]);
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1]");
+}

@@ -6,15 +6,18 @@
 //! unsaved changes here, nothing is touched and the user is asked which of the two to keep.
 //!
 //! A file that is gone from disk keeps its tab and its text: saving puts it back.
+//!
+//! A custom editor that keeps the file's data is asked to read the file again, on the same
+//! terms: at once without unsaved changes, after asking the user with them.
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, Entity, PromptLevel, Window};
+use gpui::{Context, Entity, EntityId, PromptLevel, Window};
 use xm_editor::Document;
 use xm_project::{file_stamp, read_text_file};
 
-use crate::Workspace;
 use crate::file_tab::tab_title;
+use crate::{EditorRequest, Workspace};
 
 impl Workspace {
     /// Looks at the file of every open tab and deals with those another program changed.
@@ -30,10 +33,18 @@ impl Workspace {
                 continue;
             }
             let document = |view| self.view_document(view, cx);
-            let Some(document) = file.views.iter().copied().find_map(document) else {
+            let document = file.views.iter().copied().find_map(document);
+            let path = file.path.clone();
+            let Some(document) = document else {
+                // No text of ours: the tabs of editors that keep the data, if any.
+                let keeps_data = |view: &&EntityId| self.editor_data.contains_key(view);
+                let views: Vec<_> = file.views.iter().filter(keeps_data).copied().collect();
+                if !views.is_empty() {
+                    self.open_files[index].disk = Some(stamp);
+                    self.reload_editors(path, views, window, cx);
+                }
                 continue;
             };
-            let path = file.path.clone();
             // Whatever is decided about this version of the file, it is decided once.
             self.open_files[index].disk = Some(stamp);
             if document.read(cx).is_modified() {
@@ -56,6 +67,35 @@ impl Workspace {
         document.update(cx, |document, cx| document.reload(&read.text, cx));
     }
 
+    /// The file of custom editors that keep its data changed on disk: they are asked to read
+    /// it again, once the user agreed if any of them has unsaved changes.
+    fn reload_editors(
+        &mut self,
+        path: PathBuf,
+        views: Vec<EntityId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_modified = |view: &EntityId| self.editor_data[view].read(cx).is_modified();
+        let answer = views
+            .iter()
+            .any(is_modified)
+            .then(|| changed_file_prompt(&path, window, cx));
+        cx.spawn(async move |workspace, cx| {
+            if let Some(answer) = answer
+                && answer.await != Some(1)
+            {
+                return;
+            }
+            let _ = workspace.update(cx, |workspace, cx| {
+                for view in views {
+                    workspace.ask_editor(view, EditorRequest::Reload, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The file changed on disk and has unsaved changes here: only the user knows which
     /// version they want.
     fn ask_about_changed_file(
@@ -65,19 +105,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("{} was changed by another program", tab_title(&path)),
-            Some(
-                "It has unsaved changes here, so it was not reloaded. \
-                 Saving will replace the version on disk.",
-            ),
-            &["Keep My Changes", "Reload from Disk"],
-            cx,
-        );
+        let answer = changed_file_prompt(&path, window, cx);
         cx.spawn(async move |workspace, cx| {
             // The index of the button, in the order given above.
-            if answer.await == Ok(1) {
+            if answer.await == Some(1) {
                 workspace
                     .update(cx, |workspace, cx| {
                         workspace.reload_file(&path, &document, cx)
@@ -87,4 +118,23 @@ impl Workspace {
         })
         .detach();
     }
+}
+
+/// Asks the user which version of a file to keep: the answer is the index of the button.
+fn changed_file_prompt(
+    path: &Path,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> impl Future<Output = Option<usize>> + use<> {
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        &format!("{} was changed by another program", tab_title(path)),
+        Some(
+            "It has unsaved changes here, so it was not reloaded. \
+             Saving will replace the version on disk.",
+        ),
+        &["Keep My Changes", "Reload from Disk"],
+        cx,
+    );
+    async move { answer.await.ok() }
 }

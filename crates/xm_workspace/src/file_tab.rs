@@ -296,6 +296,7 @@ impl Workspace {
             file.views.retain(has_tab);
             !file.views.is_empty()
         });
+        self.editor_data.retain(|view, _| has_tab(view));
     }
 
     /// After `from` was renamed to `to`: the open files at `from`, or inside it, take the

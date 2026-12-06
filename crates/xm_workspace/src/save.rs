@@ -6,8 +6,8 @@ use gpui::{AnyView, Context, Entity, EntityId, PromptLevel, Task, Window};
 use xm_editor::{Document, Editor};
 use xm_project::{LineEnding, file_stamp, write_text_file};
 
-use crate::Workspace;
 use crate::file_tab::{OpenFile, language_of, tab_title};
+use crate::{EditorRequest, Workspace};
 
 impl Workspace {
     /// Saves the text of the active tab. A tab that has no file yet (Untitled-1) first
@@ -20,8 +20,9 @@ impl Workspace {
     }
 
     /// Saves what the tab showing `view` shows: a text editor as [`Self::save_editor`]
-    /// does, the document of a text-backed custom editor to its file. The answer is whether
-    /// nothing is left unsaved there: also `true` for a tab that has nothing to save.
+    /// does, the document of a text-backed custom editor to its file; a custom editor that
+    /// keeps the file's data is asked to save it. The answer is whether nothing is left
+    /// unsaved there: also `true` for a tab that has nothing to save.
     pub(crate) fn save_view(
         &mut self,
         view: EntityId,
@@ -30,6 +31,25 @@ impl Workspace {
     ) -> Task<bool> {
         if let Some(editor) = self.editor_of(view, cx) {
             return self.save_editor(&editor, window, cx);
+        }
+        if self.editor_data.contains_key(&view) {
+            let saving = self.request_of_editor(view, EditorRequest::Save, cx);
+            return cx.spawn_in(window, async move |workspace, cx| {
+                let Err(error) = saving.await else {
+                    return true;
+                };
+                let _ = workspace.update_in(cx, |workspace, window, cx| {
+                    let pane = workspace.pane_of(view, cx);
+                    let title = pane.and_then(|pane| {
+                        let pane = pane.read(cx);
+                        pane.title(pane.index_of(view)?).cloned()
+                    });
+                    let message = format!("Could not save {}", title.unwrap_or_default());
+                    // Nothing depends on the answer: the alert only has to be seen.
+                    drop(window.prompt(PromptLevel::Critical, &message, Some(&error), &["OK"], cx));
+                });
+                false
+            });
         }
         let of_view = |file: &&OpenFile| file.views.contains(&view);
         let Some(file) = self.open_files.iter().find(of_view) else {

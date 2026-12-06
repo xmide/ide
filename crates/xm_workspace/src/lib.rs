@@ -60,7 +60,10 @@ pub use contributions::{
     BuildPanelView, DuplicateId, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry,
     StatusAlignment, StatusBarRegistry, StatusItem,
 };
-pub use custom_editors::{BuildEditorView, CustomEditor, CustomEditorRegistry, CustomEditorView};
+pub use custom_editors::{
+    AnswerEditorRequest, BuildEditorView, CustomEditor, CustomEditorData, CustomEditorRegistry,
+    CustomEditorView, EditorRequest,
+};
 pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
@@ -259,6 +262,9 @@ pub struct Workspace {
     editor_area: Bounds<Pixels>,
     /// The files that have a tab. See `file_tab.rs`.
     open_files: Vec<file_tab::OpenFile>,
+    /// What the custom editors that keep their file's data gave for their tabs, by view. See
+    /// `custom_editors.rs`.
+    editor_data: HashMap<EntityId, Entity<CustomEditorData>>,
     /// The files opened in this window, most recent first, for Go to File. Bounded by
     /// `MAX_RECENT_FILES`; see `palette_host.rs`.
     recent_files: Vec<PathBuf>,
@@ -335,6 +341,7 @@ impl Workspace {
             active_secondary_panel: None,
             secondary_panel_views: HashMap::new(),
             open_files: Vec::new(),
+            editor_data: HashMap::new(),
             recent_files: Vec::new(),
             untitled_count: 0,
         };
