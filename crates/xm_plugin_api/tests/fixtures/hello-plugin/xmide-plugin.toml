@@ -46,3 +46,10 @@ location = "side-panel"
 id = "companion"
 title = "Companion"
 location = "secondary-side-panel"
+
+# Declared only: the IDE does not open files with custom editors yet.
+[[contributes.editors]]
+id = "greeting-card"
+title = "Greeting Card"
+patterns = ["*.greeting"]
+priority = "option"

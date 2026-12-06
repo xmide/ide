@@ -155,6 +155,29 @@ patches with `guest::update_view(view_id, &[...])`:
 
 The tree must be well formed once the whole batch is applied: children exist, one parent each.
 
+## Custom editors
+
+A plugin can declare an editor of its own for some files, such as a notebook for `*.ipynb`:
+
+```toml
+[[contributes.editors]]
+id = "notebook"            # unique in the plugin
+title = "Notebook"         # shown where the user chooses an editor
+patterns = ["*.ipynb"]     # at least one
+priority = "default"       # optional
+```
+
+A pattern describes a file's name, without its folders: `*` stands for any run of characters,
+`?` for one, and letters match in either case (`Data.IPYNB` is a `*.ipynb`).
+
+| `priority` | Meaning |
+| --- | --- |
+| `default` (when left out) | Matching files open in this editor |
+| `option` | Matching files open as text; the user can choose this editor for them |
+
+For now the IDE only reads the declaration: files are not opened with custom editors yet, and
+the calls a plugin draws one with are not part of the API yet.
+
 ## Processes
 
 A plugin cannot start a process itself: it asks the IDE to run one (a language server, a build

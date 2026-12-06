@@ -14,6 +14,6 @@ mod manifest;
 #[cfg(feature = "guest")]
 pub use guest::bindings::export_plugin;
 pub use manifest::{
-    API_VERSION, Capability, CommandContribution, MANIFEST_FILE, Manifest, ManifestError,
-    ViewContribution, ViewLocation,
+    API_VERSION, Capability, CommandContribution, EditorContribution, EditorPriority,
+    MANIFEST_FILE, Manifest, ManifestError, ViewContribution, ViewLocation,
 };

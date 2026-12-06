@@ -18,6 +18,13 @@
 //! id = "greetings"             # unique in this plugin
 //! title = "Greetings"
 //! location = "side-panel"      # or "secondary-side-panel", the dock on the right
+//!
+//! [[contributes.editors]]      # optional, any number: custom editors (decision-12)
+//! id = "notebook"              # unique in this plugin
+//! title = "Notebook"           # shown where the user chooses an editor
+//! patterns = ["*.ipynb"]       # the file names it opens: '*' any run, '?' one character
+//! priority = "default"         # optional: "default" opens such files, "option" is only
+//!                              # offered for them
 //! ```
 //!
 //! Unknown keys are refused rather than ignored, so a typo is found when the plugin is
@@ -88,6 +95,77 @@ pub struct ViewContribution {
     pub location: ViewLocation,
 }
 
+/// Whether a custom editor is what opens the files it names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EditorPriority {
+    /// Its files open in it, unless the user chose otherwise.
+    #[default]
+    Default,
+    /// Its files open as text; the user can choose it for them.
+    Option,
+}
+
+/// A custom editor: a view of the plugin that opens files in a tab, in place of the text
+/// editor (decision-12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorContribution {
+    /// Unique within the plugin.
+    pub id: String,
+    pub title: String,
+    /// The file names it opens, at least one: `*` stands for any run of characters, `?` for
+    /// one, and letters match in either case.
+    pub patterns: Vec<String>,
+    pub priority: EditorPriority,
+}
+
+impl EditorContribution {
+    /// Whether this editor is for the file at `path`, going by the file's name.
+    #[must_use]
+    pub fn opens(&self, path: &Path) -> bool {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        self.patterns
+            .iter()
+            .any(|pattern| pattern_matches(pattern, name))
+    }
+}
+
+/// Whether the whole of `name` is what `pattern` describes: `*` is any run of characters,
+/// `?` is one, anything else is itself in either case.
+fn pattern_matches(pattern: &str, name: &str) -> bool {
+    let lower = |text: &str| {
+        text.chars()
+            .flat_map(char::to_lowercase)
+            .collect::<Vec<_>>()
+    };
+    let (pattern, name) = (lower(pattern), lower(name));
+    let (mut p, mut n) = (0, 0);
+    // The last `*` met, and how much of the name it has taken: where to go back to.
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, n));
+                p += 1;
+            }
+            Some(&c) if c == '?' || c == name[n] => {
+                p += 1;
+                n += 1;
+            }
+            _ => match star {
+                Some((at, taken)) => {
+                    star = Some((at, taken + 1));
+                    p = at + 1;
+                    n = taken + 1;
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[p..].iter().all(|&c| c == '*')
+}
+
 /// A plugin's `xmide-plugin.toml`, checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
@@ -100,6 +178,7 @@ pub struct Manifest {
     pub capabilities: Vec<Capability>,
     pub commands: Vec<CommandContribution>,
     pub views: Vec<ViewContribution>,
+    pub editors: Vec<EditorContribution>,
 }
 
 /// Why a manifest cannot be used.
@@ -145,6 +224,8 @@ struct RawContributions {
     commands: Vec<RawCommand>,
     #[serde(default)]
     views: Vec<RawView>,
+    #[serde(default)]
+    editors: Vec<RawEditor>,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +242,15 @@ struct RawView {
     id: String,
     title: String,
     location: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEditor {
+    id: String,
+    title: String,
+    patterns: Vec<String>,
+    priority: Option<String>,
 }
 
 fn invalid(field: impl Into<String>, message: impl Into<String>) -> ManifestError {
@@ -314,6 +404,41 @@ impl Manifest {
             });
         }
 
+        let mut seen = HashSet::new();
+        let mut editors = Vec::new();
+        for (index, editor) in raw.contributes.editors.into_iter().enumerate() {
+            let field = |key: &str| format!("contributes.editors[{index}].{key}");
+            check_local_id(field("id"), &editor.id, &mut seen)?;
+            check_title(field("title"), &editor.title)?;
+            if editor.patterns.is_empty() {
+                return Err(invalid(field("patterns"), "needs at least one pattern"));
+            }
+            for (at, pattern) in editor.patterns.iter().enumerate() {
+                let field = format!("contributes.editors[{index}].patterns[{at}]");
+                if pattern.is_empty() {
+                    return Err(invalid(field, "must not be empty"));
+                }
+                if pattern.contains(['/', '\\']) {
+                    let message = format!("'{pattern}' must describe a file name, without folders");
+                    return Err(invalid(field, message));
+                }
+            }
+            let priority = match editor.priority.as_deref() {
+                None | Some("default") => EditorPriority::Default,
+                Some("option") => EditorPriority::Option,
+                Some(other) => {
+                    let message = format!("'{other}' is not a priority: default, option");
+                    return Err(invalid(field("priority"), message));
+                }
+            };
+            editors.push(EditorContribution {
+                id: editor.id,
+                title: editor.title,
+                patterns: editor.patterns,
+                priority,
+            });
+        }
+
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -323,6 +448,7 @@ impl Manifest {
             capabilities,
             commands,
             views,
+            editors,
         })
     }
 
@@ -367,6 +493,17 @@ location = "side-panel"
 id = "chat"
 title = "Chat"
 location = "secondary-side-panel"
+
+[[contributes.editors]]
+id = "notebook"
+title = "Notebook"
+patterns = ["*.ipynb", "notebook-?.json"]
+
+[[contributes.editors]]
+id = "hex"
+title = "Hex"
+patterns = ["*"]
+priority = "option"
 "#;
 
     /// `FULL` with `from` replaced by `to`, which must be there.
@@ -432,6 +569,58 @@ location = "secondary-side-panel"
                 },
             ]
         );
+        assert_eq!(
+            manifest.editors,
+            [
+                EditorContribution {
+                    id: "notebook".into(),
+                    title: "Notebook".into(),
+                    patterns: vec!["*.ipynb".into(), "notebook-?.json".into()],
+                    priority: EditorPriority::Default,
+                },
+                EditorContribution {
+                    id: "hex".into(),
+                    title: "Hex".into(),
+                    patterns: vec!["*".into()],
+                    priority: EditorPriority::Option,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_editor_opens_the_files_its_patterns_name() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        let notebook = &manifest.editors[0];
+        for path in [
+            "/work/analysis.ipynb",
+            "Analysis.IPYNB",
+            ".ipynb",
+            "a.b.ipynb",
+            "/work/notebook-1.json",
+        ] {
+            assert!(notebook.opens(Path::new(path)), "{path}");
+        }
+        // The whole name, and only the name: not its folders.
+        for path in [
+            "analysis.ipynb.bak",
+            "analysis.py",
+            "/work/x.ipynb/readme.md",
+            "notebook-10.json",
+            "notebook-.json",
+            "/",
+        ] {
+            assert!(!notebook.opens(Path::new(path)), "{path}");
+        }
+        assert!(manifest.editors[1].opens(Path::new("/work/anything")));
+
+        let matches = |pattern: &str, name: &str| pattern_matches(pattern, name);
+        assert!(matches("*", ""));
+        assert!(matches("a*b*c", "aXbXbc"));
+        assert!(!matches("a*b*c", "aXbXb"));
+        assert!(matches("*.tar.*", "x.tar.gz"));
+        assert!(matches("Straße?", "STRAßE1"));
+        assert!(!matches("", "a"));
     }
 
     #[test]
@@ -446,6 +635,7 @@ entry = "tiny.wasm"
         let manifest = Manifest::parse(text).unwrap();
         assert!(manifest.capabilities.is_empty());
         assert!(manifest.commands.is_empty() && manifest.views.is_empty());
+        assert!(manifest.editors.is_empty());
     }
 
     #[test]
@@ -505,6 +695,27 @@ entry = "tiny.wasm"
                 changed("\"side-panel\"", "\"status-bar\""),
                 "contributes.views[0].location",
             ),
+            (
+                changed("id = \"hex\"", "id = \"notebook\""),
+                "contributes.editors[1].id",
+            ),
+            (
+                changed("\"Notebook\"", "\" \""),
+                "contributes.editors[0].title",
+            ),
+            (changed("[\"*\"]", "[]"), "contributes.editors[1].patterns"),
+            (
+                changed("\"notebook-?.json\"", "\"\""),
+                "contributes.editors[0].patterns[1]",
+            ),
+            (
+                changed("\"*.ipynb\"", "\"notebooks/*.ipynb\""),
+                "contributes.editors[0].patterns[0]",
+            ),
+            (
+                changed("\"option\"", "\"always\""),
+                "contributes.editors[1].priority",
+            ),
         ];
         for (text, expected) in cases {
             let (field, message) = refusal(&text);
@@ -520,8 +731,9 @@ entry = "tiny.wasm"
     }
 
     #[test]
-    fn a_command_and_a_view_may_share_an_id() {
+    fn a_command_a_view_and_an_editor_may_share_an_id() {
         let text = changed("id = \"greetings\"", "id = \"say-hello\"");
+        let text = text.replacen("id = \"notebook\"", "id = \"say-hello\"", 1);
         assert!(Manifest::parse(&text).is_ok());
     }
 }
