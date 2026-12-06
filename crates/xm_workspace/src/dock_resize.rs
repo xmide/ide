@@ -16,6 +16,8 @@ use crate::{ACTIVITY_BAR_WIDTH, RESIZE_HANDLE_SIZE, STATUS_BAR_HEIGHT, Workspace
 pub(crate) enum DockPosition {
     Side,
     Bottom,
+    /// The secondary side dock, on the right.
+    Secondary,
 }
 
 impl Workspace {
@@ -56,6 +58,11 @@ impl Workspace {
                 let dock_bottom = window.viewport_size().height - STATUS_BAR_HEIGHT;
                 self.bottom_dock.drag_to(dock_bottom - event.position.y);
             }
+            // The secondary side dock ends at the right edge of the window.
+            DockPosition::Secondary => {
+                let dock_right = window.viewport_size().width;
+                self.secondary_dock.drag_to(dock_right - event.position.x);
+            }
         }
         cx.notify();
     }
@@ -76,12 +83,15 @@ impl Workspace {
                     match position {
                         DockPosition::Side => this.side_dock.start_drag(),
                         DockPosition::Bottom => this.bottom_dock.start_drag(),
+                        DockPosition::Secondary => this.secondary_dock.start_drag(),
                     }
                     cx.notify();
                 }),
             );
         match position {
-            DockPosition::Side => handle.w(RESIZE_HANDLE_SIZE).h_full().cursor_col_resize(),
+            DockPosition::Side | DockPosition::Secondary => {
+                handle.w(RESIZE_HANDLE_SIZE).h_full().cursor_col_resize()
+            }
             DockPosition::Bottom => handle.h(RESIZE_HANDLE_SIZE).w_full().cursor_row_resize(),
         }
     }

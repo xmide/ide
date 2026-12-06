@@ -14,6 +14,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
         xm_editor::register_actions(&mut registry).unwrap();
         let keymap = Keymap::new()
             .bind("cmd-b", "workspace.toggle_side_dock")
+            .bind("cmd-alt-b", "workspace.toggle_secondary_side_dock")
             .bind("cmd-j", "workspace.toggle_bottom_dock")
             .bind("cmd-shift-p", "workspace.toggle_command_palette")
             .bind("cmd-shift-o", "workspace.go_to_file")
@@ -272,6 +273,103 @@ fn dragging_a_dock_past_its_minimum_hides_it_and_dragging_its_edge_shows_it(
     assert_eq!(docks(cx).1, (false, BOTTOM_DOCK_HEIGHT));
     drag(bottom(2.0), &[bottom(150.0)], cx);
     assert_eq!(docks(cx).1, (true, px(150.0)));
+}
+
+#[gpui::test]
+fn the_secondary_side_dock_is_there_only_while_it_has_panels(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    // (whether the dock is on screen, its active panel, the panels with a view built)
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let mut built: Vec<String> = workspace
+                .secondary_panel_views
+                .keys()
+                .map(|id| id.to_string())
+                .collect();
+            built.sort();
+            (
+                workspace.is_secondary_dock_shown(),
+                workspace.active_secondary_panel().map(|id| id.to_string()),
+                built,
+            )
+        })
+    };
+    let change = |id: &'static str, add: bool, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let registry = cx.default_global::<SecondarySidePanelRegistry>();
+            if add {
+                let build = PlaceholderPanel::build(id);
+                registry.register(id, id, "P", build).unwrap();
+            } else {
+                assert!(registry.unregister(id));
+            }
+            cx.refresh_windows();
+        });
+    };
+    let shown = |active: &str, built: &[&str]| {
+        let built = built.iter().map(|id| (*id).to_owned()).collect();
+        (true, Some(active.to_owned()), built)
+    };
+
+    // No panel: no dock, whatever its toggle says.
+    assert_eq!(state(cx), (false, None, Vec::new()));
+    cx.simulate_keystrokes("cmd-alt-b");
+    assert_eq!(state(cx), (false, None, Vec::new()));
+    cx.simulate_keystrokes("cmd-alt-b");
+
+    // Its first panel brings it on screen; its key hides it and shows it again.
+    change("chat", true, cx);
+    assert_eq!(state(cx), shown("chat", &["chat"]));
+    cx.simulate_keystrokes("cmd-alt-b");
+    assert_eq!(state(cx), (false, Some("chat".into()), vec!["chat".into()]));
+    cx.simulate_keystrokes("cmd-alt-b");
+    assert_eq!(state(cx), shown("chat", &["chat"]));
+
+    // Its handle is on its left edge: dragged it resizes the dock, and far enough to the
+    // right hides it, at the size it had.
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let width = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.secondary_dock.size_within(px(2000.0))
+        })
+    };
+    let edge = |width: f32| point(viewport.width - px(width), px(300.0));
+    let none = Modifiers::default();
+    let drag = |from: f32, to: f32, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_mouse_down(edge(from), MouseButton::Left, none);
+        cx.simulate_mouse_move(edge(to), MouseButton::Left, none);
+        cx.simulate_mouse_up(edge(to), MouseButton::Left, none);
+    };
+    assert_eq!(width(cx), SECONDARY_DOCK_WIDTH);
+    drag(302.0, 400.0, cx);
+    assert_eq!(width(cx), px(400.0));
+    drag(402.0, 20.0, cx);
+    assert!(!state(cx).0);
+    drag(2.0, 250.0, cx);
+    assert_eq!((state(cx).0, width(cx)), (true, px(250.0)));
+
+    // A second panel waits to be chosen; both views are kept once built.
+    change("outline", true, cx);
+    assert_eq!(state(cx), shown("chat", &["chat"]));
+    workspace.update(cx, |workspace, cx| {
+        workspace.toggle_secondary_side_dock(cx);
+        workspace.select_secondary_panel(&"outline".into(), cx);
+    });
+    assert_eq!(state(cx), shown("outline", &["chat", "outline"]));
+
+    // The active panel removed: the other takes its place. The last one removed: no dock.
+    change("outline", false, cx);
+    assert_eq!(state(cx), shown("chat", &["chat"]));
+    change("chat", false, cx);
+    assert_eq!(state(cx), (false, None, Vec::new()));
+    // The side dock was never involved.
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(
+            workspace.active_panel().map(|id| id.as_ref()),
+            Some("explorer")
+        );
+    });
 }
 
 fn focused_tab(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Option<usize> {

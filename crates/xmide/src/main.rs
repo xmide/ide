@@ -10,7 +10,7 @@ use gpui::{
 use xm_actions::{ActionRegistry, Keymap};
 use xm_workspace::{
     Explorer, OpenFolder, Save, SearchPanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
-    ToggleBottomDock, ToggleCommandPalette, ToggleSideDock, Workspace,
+    ToggleBottomDock, ToggleCommandPalette, ToggleSecondarySideDock, ToggleSideDock, Workspace,
 };
 
 actions!(xmide, [Quit]);
@@ -20,6 +20,7 @@ fn default_keymap() -> Keymap {
     let keymap = Keymap::new()
         .bind("cmd-q", "app.quit")
         .bind("cmd-b", "workspace.toggle_side_dock")
+        .bind("cmd-alt-b", "workspace.toggle_secondary_side_dock")
         .bind("cmd-j", "workspace.toggle_bottom_dock")
         .bind("cmd-shift-p", "workspace.toggle_command_palette")
         .bind("cmd-shift-o", "workspace.go_to_file")
@@ -136,6 +137,7 @@ fn main() {
                     MenuItem::action("Command Palette...", ToggleCommandPalette),
                     MenuItem::separator(),
                     MenuItem::action("Toggle Side Bar", ToggleSideDock),
+                    MenuItem::action("Toggle Secondary Side Bar", ToggleSecondarySideDock),
                     MenuItem::action("Toggle Panel", ToggleBottomDock),
                     MenuItem::separator(),
                     MenuItem::action("Toggle Light/Dark Theme", xm_theme::ToggleTheme),

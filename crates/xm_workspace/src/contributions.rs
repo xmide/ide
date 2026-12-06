@@ -97,6 +97,36 @@ impl SidePanelRegistry {
     pub fn iter(&self) -> impl Iterator<Item = &SidePanel> {
         self.panels.iter()
     }
+
+    pub fn len(&self) -> usize {
+        self.panels.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.panels.is_empty()
+    }
+}
+
+/// The panels of the secondary side dock, on the right of the editor area: a second registry
+/// of the same kind, used the same way. Nothing built in registers a panel there, and the
+/// dock is only drawn while it has one.
+#[derive(Default)]
+pub struct SecondarySidePanelRegistry(SidePanelRegistry);
+
+impl Global for SecondarySidePanelRegistry {}
+
+impl std::ops::Deref for SecondarySidePanelRegistry {
+    type Target = SidePanelRegistry;
+
+    fn deref(&self) -> &SidePanelRegistry {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SecondarySidePanelRegistry {
+    fn deref_mut(&mut self) -> &mut SidePanelRegistry {
+        &mut self.0
+    }
 }
 
 /// Which end of the status bar an item sits at.

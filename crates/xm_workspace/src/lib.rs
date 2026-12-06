@@ -20,7 +20,8 @@
 //! dragging the thin handle on their inner edge, and hidden or shown again with the
 //! [`ToggleSideDock`] and [`ToggleBottomDock`] actions. [`ToggleCommandPalette`] shows the
 //! command palette on top of everything. Notifications ([`notify`]) are toasts over the
-//! bottom-right corner.
+//! bottom-right corner. A secondary side dock, on the right, appears while something is
+//! registered in [`SecondarySidePanelRegistry`]; [`ToggleSecondarySideDock`] hides it.
 
 mod activity_bar;
 mod close;
@@ -47,6 +48,7 @@ mod project;
 mod replace;
 mod save;
 mod search_panel;
+mod secondary_dock;
 mod status_bar;
 mod title_bar;
 
@@ -54,8 +56,8 @@ pub use close::quit;
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use context_menu::{ContextMenu, ContextMenuItem};
 pub use contributions::{
-    BuildPanelView, DuplicateId, SidePanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
-    StatusItem,
+    BuildPanelView, DuplicateId, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry,
+    StatusAlignment, StatusBarRegistry, StatusItem,
 };
 pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
@@ -90,6 +92,7 @@ actions!(
     workspace,
     [
         ToggleSideDock,
+        ToggleSecondarySideDock,
         ToggleBottomDock,
         ToggleCommandPalette,
         GoToFile,
@@ -122,6 +125,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.toggle_side_dock",
         "Toggle Side Bar",
         ToggleSideDock,
+    )?;
+    registry.register(
+        "workspace.toggle_secondary_side_dock",
+        "Toggle Secondary Side Bar",
+        ToggleSecondarySideDock,
     )?;
     registry.register(
         "workspace.toggle_bottom_dock",
@@ -201,6 +209,7 @@ const SIDE_DOCK_LIMITS: DockLimits = DockLimits {
     min: px(160.0),
     max: px(600.0),
 };
+const SECONDARY_DOCK_WIDTH: Pixels = px(300.0);
 const BOTTOM_DOCK_HEIGHT: Pixels = px(200.0);
 const BOTTOM_DOCK_LIMITS: DockLimits = DockLimits {
     min: px(80.0),
@@ -210,6 +219,8 @@ const BOTTOM_DOCK_LIMITS: DockLimits = DockLimits {
 /// Root view of an xmide window.
 pub struct Workspace {
     side_dock: Dock,
+    /// On the right. Drawn only while it has a panel: see `secondary_dock.rs`.
+    secondary_dock: Dock,
     bottom_dock: Dock,
     /// The dock being resized, from mouse down on its handle until the button is released.
     resizing: Option<DockPosition>,
@@ -255,6 +266,9 @@ pub struct Workspace {
     /// the first time its panel is shown and kept, with whatever state it has.
     /// Each with the number of the registration it was built from.
     panel_views: HashMap<SharedString, (u64, AnyView)>,
+    /// The same two for the secondary side dock.
+    active_secondary_panel: Option<SharedString>,
+    secondary_panel_views: HashMap<SharedString, (u64, AnyView)>,
 }
 
 impl Workspace {
@@ -287,6 +301,7 @@ impl Workspace {
         let mut workspace = Self {
             focus_handle,
             side_dock: Dock::new(SIDE_DOCK_WIDTH, SIDE_DOCK_LIMITS),
+            secondary_dock: Dock::new(SECONDARY_DOCK_WIDTH, SIDE_DOCK_LIMITS),
             bottom_dock: Dock::new(BOTTOM_DOCK_HEIGHT, BOTTOM_DOCK_LIMITS),
             resizing: None,
             command_palette: None,
@@ -306,6 +321,9 @@ impl Workspace {
             editor_area: Bounds::default(),
             pane,
             panel_views: HashMap::new(),
+            // Its first panel becomes active when one is registered.
+            active_secondary_panel: None,
+            secondary_panel_views: HashMap::new(),
             open_files: Vec::new(),
             recent_files: Vec::new(),
             untitled_count: 0,
@@ -435,10 +453,13 @@ impl Render for Workspace {
             .flex_1()
             .min_h_0()
             .child(self.render_activity_bar(cx));
+        // What is left for the docks at the sides, the left one first.
+        let mut available = viewport.width - ACTIVITY_BAR_WIDTH - EDITOR_AREA_MIN_WIDTH;
         if self.side_dock.is_visible() {
-            let available = viewport.width - ACTIVITY_BAR_WIDTH - EDITOR_AREA_MIN_WIDTH;
+            let width = self.side_dock.size_within(available);
+            available -= width;
             let side_dock = div()
-                .w(self.side_dock.size_within(available))
+                .w(width)
                 .flex_none()
                 .overflow_hidden()
                 .bg(colors.side_dock_background);
@@ -452,7 +473,15 @@ impl Render for Workspace {
             });
         }
         let body = body.child(self.resize_handle(DockPosition::Side, cx));
-        let body = body.child(center);
+        let mut body = body.child(center);
+        // The secondary side dock and its handle only exist while it has a panel.
+        if self.active_secondary_panel.is_some() {
+            body = body.child(self.resize_handle(DockPosition::Secondary, cx));
+            if self.secondary_dock.is_visible() {
+                let width = self.secondary_dock.size_within(available);
+                body = body.child(self.render_secondary_dock(width, window, cx));
+            }
+        }
 
         let status_bar = self.render_status_bar(cx);
 
@@ -466,6 +495,11 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &ToggleBottomDock, _window, cx| this.toggle_bottom_dock(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleSecondarySideDock, _window, cx| {
+                    this.toggle_secondary_side_dock(cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_command_palette(window, cx)

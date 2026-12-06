@@ -1,10 +1,22 @@
 //! The activity bar: one entry per registered side panel, and what selecting one does.
 
 use gpui::{
-    AnyView, Context, Div, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*,
+    AnyView, App, Context, Div, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*,
 };
 
-use crate::{ACTIVITY_BAR_WIDTH, SidePanel, SidePanelRegistry, Workspace};
+use crate::{
+    ACTIVITY_BAR_WIDTH, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry, Workspace,
+};
+
+/// The registry of the side dock's panels, or of the secondary side dock's.
+pub(crate) fn panel_registry(secondary: bool, cx: &App) -> Option<&SidePanelRegistry> {
+    if secondary {
+        let registry = cx.try_global::<SecondarySidePanelRegistry>()?;
+        Some(registry)
+    } else {
+        cx.try_global::<SidePanelRegistry>()
+    }
+}
 
 impl Workspace {
     pub fn active_panel(&self) -> Option<&SharedString> {
@@ -23,40 +35,67 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Drops the views built for panels that have been removed from the registry, or
-    /// removed and registered again, since they were built. If the active panel is gone, the
-    /// first one takes its place. Called before drawing.
+    /// For each dock: drops the views built for panels that have been removed from its
+    /// registry, or removed and registered again, since they were built. If its active panel
+    /// is gone, or it has none yet, the first one registered becomes active. Called before
+    /// drawing.
     pub(crate) fn forget_removed_panels(&mut self, cx: &mut Context<Self>) {
-        let registry = cx.try_global::<SidePanelRegistry>();
-        let find = |id: &SharedString| registry.and_then(|registry| registry.get(id));
-        self.panel_views.retain(|id, (registration, _)| {
-            find(id).map(|panel| panel.registration) == Some(*registration)
-        });
-        if self
-            .active_panel
-            .as_ref()
-            .is_some_and(|id| find(id).is_none())
-        {
-            let first = registry.and_then(|registry| registry.iter().next());
-            self.active_panel = first.map(|panel| panel.id.clone());
+        for secondary in [false, true] {
+            let registry = panel_registry(secondary, cx);
+            let find = |id: &SharedString| registry.and_then(|registry| registry.get(id));
+            let (active, views) = if secondary {
+                (
+                    &mut self.active_secondary_panel,
+                    &mut self.secondary_panel_views,
+                )
+            } else {
+                (&mut self.active_panel, &mut self.panel_views)
+            };
+            views.retain(|id, (registration, _)| {
+                find(id).map(|panel| panel.registration) == Some(*registration)
+            });
+            if active.as_ref().is_none_or(|id| find(id).is_none()) {
+                let first = registry.and_then(|registry| registry.iter().next());
+                *active = first.map(|panel| panel.id.clone());
+            }
         }
     }
 
-    /// The view of the active panel, built the first time it is asked for. `None` when no
-    /// panel is active.
+    /// The view of the active panel of the side dock, built the first time it is asked for.
+    /// `None` when no panel is active.
     pub(crate) fn active_panel_view(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyView> {
-        let id = self.active_panel.clone()?;
-        if let Some((_, view)) = self.panel_views.get(&id) {
+        self.dock_panel_view(false, window, cx)
+    }
+
+    /// The view of the active panel of the side dock, or of the secondary one.
+    pub(crate) fn dock_panel_view(
+        &mut self,
+        secondary: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyView> {
+        let (active, views) = if secondary {
+            (&self.active_secondary_panel, &self.secondary_panel_views)
+        } else {
+            (&self.active_panel, &self.panel_views)
+        };
+        let id = active.clone()?;
+        if let Some((_, view)) = views.get(&id) {
             return Some(view.clone());
         }
-        let panel = cx.try_global::<SidePanelRegistry>()?.get(&id)?;
+        let panel = panel_registry(secondary, cx)?.get(&id)?;
         let (build_view, registration) = (panel.build_view.clone(), panel.registration);
         let view = build_view(cx.weak_entity(), window, cx);
-        self.panel_views.insert(id, (registration, view.clone()));
+        let views = if secondary {
+            &mut self.secondary_panel_views
+        } else {
+            &mut self.panel_views
+        };
+        views.insert(id, (registration, view.clone()));
         Some(view)
     }
 
