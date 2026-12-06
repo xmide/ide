@@ -12,8 +12,8 @@ use std::{
 use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
 use crate::{
-    HostHandler, LogLevel, MessageLevel, Plugin, PluginError, PluginHost, SidecarEvent, platform,
-    view,
+    EditorInstanceId, HostHandler, LogLevel, MessageLevel, Plugin, PluginError, PluginHost,
+    SidecarEvent, platform, view,
 };
 
 /// Overrides [`plugins_dir`]: for development and tests.
@@ -89,6 +89,26 @@ pub enum PluginEvent {
         view_id: String,
         error: String,
     },
+    /// The answer to [`PluginRuntime::open_editor`]: the editor's whole tree, or why the
+    /// plugin could not give it.
+    EditorOpened {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        result: Result<view::Tree, String>,
+    },
+    /// A plugin changed the tree of one of its open editors.
+    EditorUpdate {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        patches: Vec<view::Patch>,
+    },
+    /// An event sent with [`PluginRuntime::send_editor_event`] could not be delivered, as
+    /// [`PluginEvent::ViewEventFailed`].
+    EditorEventFailed {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        error: String,
+    },
     /// A plugin could not take what one of its processes printed, or its exit: it crashed on
     /// it or overran. Reported once: nothing more is delivered to a plugin that failed.
     ProcessEventFailed { plugin_id: String, error: String },
@@ -137,6 +157,19 @@ impl HostHandler for Forward {
         });
     }
 
+    fn update_editor(
+        &mut self,
+        plugin_id: &str,
+        instance: EditorInstanceId,
+        patches: Vec<view::Patch>,
+    ) {
+        (self.emit)(PluginEvent::EditorUpdate {
+            plugin_id: plugin_id.into(),
+            instance,
+            patches,
+        });
+    }
+
     fn sidecar_events(&mut self, plugin_id: &str) -> Box<dyn Fn(SidecarEvent) + Send + Sync> {
         let (requests, plugin_id) = (self.requests.clone(), plugin_id.to_owned());
         let instance = self.instance;
@@ -170,6 +203,21 @@ enum Request {
         plugin_id: String,
         view_id: String,
         event: view::Event,
+    },
+    OpenEditor {
+        plugin_id: String,
+        editor_id: String,
+        instance: EditorInstanceId,
+        path: PathBuf,
+    },
+    SendEditorEvent {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        event: view::Event,
+    },
+    CloseEditor {
+        plugin_id: String,
+        instance: EditorInstanceId,
     },
     /// One of the plugin's sidecars printed something or ended. Queued with the other
     /// requests, so a plugin gets everything in the order it happened.
@@ -283,6 +331,49 @@ impl PluginRuntime {
             plugin_id: plugin_id.into(),
             view_id: view_id.into(),
             event,
+        });
+    }
+
+    /// Asks the plugin to open one of its editors for the file at `path`, as `instance`: a
+    /// number the caller has not used before. The answer arrives later as
+    /// [`PluginEvent::EditorOpened`].
+    pub fn open_editor(
+        &self,
+        plugin_id: &str,
+        editor_id: &str,
+        instance: EditorInstanceId,
+        path: PathBuf,
+    ) {
+        let _ = self.requests.send(Request::OpenEditor {
+            plugin_id: plugin_id.into(),
+            editor_id: editor_id.into(),
+            instance,
+            path,
+        });
+    }
+
+    /// Tells the plugin what the user did in one of its open editors. Its changes to the
+    /// editor arrive as [`PluginEvent::EditorUpdate`]; a failure as
+    /// [`PluginEvent::EditorEventFailed`].
+    pub fn send_editor_event(
+        &self,
+        plugin_id: &str,
+        instance: EditorInstanceId,
+        event: view::Event,
+    ) {
+        let _ = self.requests.send(Request::SendEditorEvent {
+            plugin_id: plugin_id.into(),
+            instance,
+            event,
+        });
+    }
+
+    /// Tells the plugin that one of its editors is closed. Nothing is reported, also if the
+    /// plugin is no longer running or fails on it: there is no tab left to say it in.
+    pub fn close_editor(&self, plugin_id: &str, instance: EditorInstanceId) {
+        let _ = self.requests.send(Request::CloseEditor {
+            plugin_id: plugin_id.into(),
+            instance,
         });
     }
 }
@@ -442,6 +533,41 @@ impl Plugins {
                         error,
                     });
                 }
+            }
+            Request::OpenEditor {
+                plugin_id,
+                editor_id,
+                instance,
+                path,
+            } => {
+                let result = self.call(&plugin_id, |plugin| {
+                    plugin.open_editor(&editor_id, instance, &path)
+                });
+                (self.emit)(PluginEvent::EditorOpened {
+                    plugin_id,
+                    instance,
+                    result,
+                });
+            }
+            Request::SendEditorEvent {
+                plugin_id,
+                instance,
+                event,
+            } => {
+                let result = self.call(&plugin_id, |plugin| plugin.editor_event(instance, &event));
+                if let Err(error) = result {
+                    (self.emit)(PluginEvent::EditorEventFailed {
+                        plugin_id,
+                        instance,
+                        error,
+                    });
+                }
+            }
+            Request::CloseEditor {
+                plugin_id,
+                instance,
+            } => {
+                let _ = self.call(&plugin_id, |plugin| plugin.close_editor(instance));
             }
             Request::Sidecar {
                 plugin_id,

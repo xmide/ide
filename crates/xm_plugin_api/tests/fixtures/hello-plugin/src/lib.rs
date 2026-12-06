@@ -20,10 +20,11 @@ const GREETING: NodeId = 4;
 /// The name typed so far.
 static TYPED: Mutex<String> = Mutex::new(String::new());
 
-// Node ids of an editor: every open card has the same three.
+// Node ids of an editor: every open card has the same four.
 const CARD: NodeId = 1;
 const SIGN: NodeId = 2;
 const SIGNED: NodeId = 3;
+const OPEN: NodeId = 4;
 
 /// The open greeting cards, each with how many times it was signed.
 static CARDS: Mutex<Vec<(InstanceId, u32)>> = Mutex::new(Vec::new());
@@ -148,17 +149,21 @@ impl Plugin for Hello {
     }
 
     fn open_editor(editor_id: String, instance: InstanceId, path: String) -> Tree {
-        CARDS.lock().unwrap().push((instance, 0));
+        let mut cards = CARDS.lock().unwrap();
+        cards.push((instance, 0));
+        // How many cards are open, this one included: shows that closed ones were forgotten.
+        let open = format!("{} open", cards.len());
         Tree {
             root: CARD,
             nodes: vec![
                 Node {
                     id: CARD,
                     kind: NodeKind::Column,
-                    children: vec![SIGN, SIGNED],
+                    children: vec![SIGN, SIGNED, OPEN],
                 },
                 leaf(SIGN, NodeKind::Button("Sign".into())),
                 leaf(SIGNED, NodeKind::Text(format!("{editor_id}: {path}"))),
+                leaf(OPEN, NodeKind::Text(open)),
             ],
         }
     }

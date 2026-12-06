@@ -47,9 +47,8 @@ id = "companion"
 title = "Companion"
 location = "secondary-side-panel"
 
-# Offered for these files, not their default: they still open as text.
+# These files open in the plugin's editor instead of as text.
 [[contributes.editors]]
 id = "greeting-card"
 title = "Greeting Card"
 patterns = ["*.greeting"]
-priority = "option"

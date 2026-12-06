@@ -14,21 +14,27 @@
 //! [`PluginViewPanel`]: it asks the plugin for its tree when first shown, sends it what the
 //! user does there, and is changed by the plugin's `update-view`.
 //!
+//! A plugin's editors become custom editors of the workspace, named
+//! `<plugin id>.<editor id>`, for the files their patterns name. Each tab is one more
+//! [`PluginViewPanel`], showing an editor instance the plugin is asked to open and told to
+//! close when the tab is gone.
+//!
 //! Two commands of the IDE itself ([`register_actions`]) install a plugin from a folder and
 //! reload the plugins while it runs.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     Action, AnyView, AnyWindowHandle, App, AppContext, BorrowAppContext, Context, Entity, Global,
     WeakEntity, Window,
 };
 use xm_actions::{ActionRegistry, Keymap};
-use xm_plugin_api::{Manifest, ViewLocation};
-use xm_plugin_host::{MessageLevel, PluginEvent, PluginRuntime, view};
+use xm_plugin_api::{EditorPriority, Manifest, ViewLocation};
+use xm_plugin_host::{EditorInstanceId, MessageLevel, PluginEvent, PluginRuntime, view};
 use xm_ui_tree::TreeError;
 use xm_workspace::{
-    Notification, NotificationLevel, SecondarySidePanelRegistry, SidePanelRegistry,
+    CustomEditorRegistry, CustomEditorView, Notification, NotificationLevel,
+    SecondarySidePanelRegistry, SidePanelRegistry,
 };
 
 mod convert;
@@ -37,6 +43,7 @@ mod view_panel;
 
 pub use manage::{InstallFromFolder, ReloadPlugins, install_from_folder, register_actions, reload};
 pub use view_panel::PluginViewPanel;
+use view_panel::Shown;
 
 /// Runs a command of a plugin. One value per contributed command is registered in the
 /// [`ActionRegistry`] under `<plugin id>.<command id>`.
@@ -73,14 +80,19 @@ pub struct Plugins {
     active: Vec<ActivePlugin>,
     problems: Vec<PluginProblem>,
     ready: bool,
-    /// The view panels built so far, in every window.
+    /// The panels built so far for views and editors, in every window.
     panels: Vec<BuiltPanel>,
+    /// How many editor instances have been opened so far, in all plugins: the next one's
+    /// number.
+    editors_opened: EditorInstanceId,
 }
 
-/// A panel showing a plugin view, and the window it is in.
+/// A panel showing a plugin view or editor, and the window it is in.
 struct BuiltPanel {
     plugin_id: String,
-    view_id: String,
+    shown: Shown,
+    /// What it is called in a message to the user: `view "greeter"`.
+    name: String,
     window: AnyWindowHandle,
     panel: WeakEntity<PluginViewPanel>,
 }
@@ -115,15 +127,19 @@ impl Plugins {
         }
     }
 
-    /// Tells a plugin what the user did in one of its views, on the plugin thread.
-    pub(crate) fn send_event(&self, plugin_id: &str, view_id: &str, event: view::Event) {
-        if let Some(runtime) = &self.runtime {
-            runtime.send_event(plugin_id, view_id, event);
+    /// Tells a plugin what the user did in one of its views or editors, on the plugin thread.
+    pub(crate) fn send_event(&self, plugin_id: &str, shown: &Shown, event: view::Event) {
+        match (&self.runtime, shown) {
+            (Some(runtime), Shown::View(view_id)) => runtime.send_event(plugin_id, view_id, event),
+            (Some(runtime), Shown::Editor(instance)) => {
+                runtime.send_editor_event(plugin_id, *instance, event);
+            }
+            (None, _) => {}
         }
     }
 
     /// A panel for a view was built: remembers it and asks the plugin for the view's tree.
-    fn panel_built(
+    fn view_built(
         &mut self,
         plugin_id: &str,
         view_id: &str,
@@ -132,7 +148,8 @@ impl Plugins {
     ) {
         self.panels.push(BuiltPanel {
             plugin_id: plugin_id.to_owned(),
-            view_id: view_id.to_owned(),
+            shown: Shown::View(view_id.to_owned()),
+            name: format!("view \"{view_id}\""),
             window,
             panel: panel.downgrade(),
         });
@@ -141,12 +158,56 @@ impl Plugins {
         }
     }
 
-    /// Runs `change` on every panel of a view, each in its window, and forgets the panels
-    /// that are gone. Returns a refusal if any panel refused.
+    /// The number of the next editor instance. Never given twice, whatever the plugin.
+    fn next_editor_instance(&mut self) -> EditorInstanceId {
+        self.editors_opened += 1;
+        self.editors_opened
+    }
+
+    /// A panel for an editor's tab was built: remembers it and asks the plugin to open the
+    /// editor for that file.
+    fn editor_built(
+        &mut self,
+        plugin_id: &str,
+        editor_id: &str,
+        instance: EditorInstanceId,
+        path: &Path,
+        window: AnyWindowHandle,
+        panel: &Entity<PluginViewPanel>,
+    ) {
+        self.panels.push(BuiltPanel {
+            plugin_id: plugin_id.to_owned(),
+            shown: Shown::Editor(instance),
+            name: format!("editor \"{editor_id}\""),
+            window,
+            panel: panel.downgrade(),
+        });
+        if let Some(runtime) = &self.runtime {
+            runtime.open_editor(plugin_id, editor_id, instance, path.to_path_buf());
+        }
+    }
+
+    /// The panel of an editor's tab is gone: the plugin is told that the editor is closed,
+    /// unless it is not the plugin that opened it any more (it was unloaded since, and its
+    /// panels forgotten).
+    pub(crate) fn editor_closed(&mut self, plugin_id: &str, instance: EditorInstanceId) {
+        let shown = Shown::Editor(instance);
+        let before = self.panels.len();
+        self.panels
+            .retain(|built| built.plugin_id != plugin_id || built.shown != shown);
+        if self.panels.len() != before
+            && let Some(runtime) = &self.runtime
+        {
+            runtime.close_editor(plugin_id, instance);
+        }
+    }
+
+    /// Runs `change` on every panel of a view or editor, each in its window, and forgets the
+    /// view panels that are gone. Returns a refusal if any panel refused.
     fn update_panels(
         &mut self,
         plugin_id: &str,
-        view_id: &str,
+        shown: &Shown,
         cx: &mut App,
         change: impl Fn(
             &mut PluginViewPanel,
@@ -154,10 +215,13 @@ impl Plugins {
             &mut Context<PluginViewPanel>,
         ) -> Result<(), TreeError>,
     ) -> Result<(), TreeError> {
-        self.panels.retain(|built| built.panel.upgrade().is_some());
+        // An editor's panel is forgotten when it is dropped, by `editor_closed`.
+        let is_editor = |built: &BuiltPanel| matches!(built.shown, Shown::Editor(_));
+        self.panels
+            .retain(|built| is_editor(built) || built.panel.upgrade().is_some());
         let mut outcome = Ok(());
         for built in &self.panels {
-            if built.plugin_id != plugin_id || built.view_id != view_id {
+            if built.plugin_id != plugin_id || built.shown != *shown {
                 continue;
             }
             let Some(panel) = built.panel.upgrade() else {
@@ -173,10 +237,17 @@ impl Plugins {
         outcome
     }
 
-    /// Tells the user, under the plugin's name, why one of its views was not shown or changed.
-    fn report_view(&self, plugin_id: &str, view_id: &str, problem: &str, cx: &mut App) {
-        eprintln!("xmide: [{plugin_id}] view {view_id}: {problem}");
-        let text = format!("The view \"{view_id}\" {problem}.");
+    /// Tells the user, under the plugin's name, why one of its views or editors was not shown
+    /// or changed.
+    fn report_view(&self, plugin_id: &str, shown: &Shown, problem: &str, cx: &mut App) {
+        let of_shown = |built: &&BuiltPanel| built.plugin_id == plugin_id && built.shown == *shown;
+        let name = match (shown, self.panels.iter().find(of_shown)) {
+            (_, Some(built)) => built.name.clone(),
+            (Shown::View(view_id), None) => format!("view \"{view_id}\""),
+            (Shown::Editor(_), None) => "editor".to_owned(),
+        };
+        eprintln!("xmide: [{plugin_id}] {name}: {problem}");
+        let text = format!("The {name} {problem}.");
         let source = self.display_name(plugin_id);
         xm_workspace::notify(
             Notification::new(NotificationLevel::Error, source, text),
@@ -196,12 +267,59 @@ impl Plugins {
         )
     }
 
+    /// The plugin answered `render-view` or `open-editor`: the panels waiting for it show the
+    /// tree, or that there is none.
+    fn tree_arrived(
+        &mut self,
+        plugin_id: &str,
+        shown: &Shown,
+        result: Result<view::Tree, String>,
+        cx: &mut App,
+    ) {
+        let outcome = match result.map(convert::tree) {
+            Ok(tree) => self
+                .update_panels(plugin_id, shown, cx, |panel, window, cx| {
+                    panel.show_tree(tree.clone(), window, cx)
+                })
+                .map_err(|error| format!("was not shown: {error}")),
+            Err(error) => {
+                let _ = self.update_panels(plugin_id, shown, cx, |panel, _, cx| {
+                    panel.show_failure(cx);
+                    Ok(())
+                });
+                Err(format!("was not shown: {error}"))
+            }
+        };
+        if let Err(problem) = outcome {
+            self.report_view(plugin_id, shown, &problem, cx);
+        }
+    }
+
+    /// The plugin changed the tree of a view or an editor.
+    fn patches_arrived(
+        &mut self,
+        plugin_id: &str,
+        shown: &Shown,
+        patches: Vec<view::Patch>,
+        cx: &mut App,
+    ) {
+        let patches: Vec<_> = patches.into_iter().map(convert::patch).collect();
+        let applied = self.update_panels(plugin_id, shown, cx, |panel, window, cx| {
+            panel.apply(patches.clone(), window, cx)
+        });
+        if let Err(error) = applied {
+            let problem = format!("was not changed: {error}");
+            self.report_view(plugin_id, shown, &problem, cx);
+        }
+    }
+
     /// Applies one message from the plugin thread.
     fn apply(&mut self, event: PluginEvent, cx: &mut App) {
         match event {
             PluginEvent::Activated { manifest, folder } => {
                 register_commands(&manifest, cx);
                 register_views(&manifest, cx);
+                register_editors(&manifest, cx);
                 self.active.push(ActivePlugin { manifest, folder });
             }
             PluginEvent::Problem { folder, error } => {
@@ -272,43 +390,36 @@ impl Plugins {
                 let notification = Notification::new(NotificationLevel::Error, source, error);
                 xm_workspace::notify(notification, cx);
             }
+            PluginEvent::EditorEventFailed {
+                plugin_id,
+                instance,
+                error,
+            } => {
+                eprintln!("xmide: [{plugin_id}] editor {instance} failed: {error}");
+                let source = self.display_name(&plugin_id);
+                let notification = Notification::new(NotificationLevel::Error, source, error);
+                xm_workspace::notify(notification, cx);
+            }
             PluginEvent::ViewRendered {
                 plugin_id,
                 view_id,
                 result,
-            } => {
-                let shown = match result.map(convert::tree) {
-                    Ok(tree) => self
-                        .update_panels(&plugin_id, &view_id, cx, |panel, window, cx| {
-                            panel.show_tree(tree.clone(), window, cx)
-                        })
-                        .map_err(|error| format!("was not shown: {error}")),
-                    Err(error) => {
-                        let _ = self.update_panels(&plugin_id, &view_id, cx, |panel, _, cx| {
-                            panel.show_failure(cx);
-                            Ok(())
-                        });
-                        Err(format!("was not shown: {error}"))
-                    }
-                };
-                if let Err(problem) = shown {
-                    self.report_view(&plugin_id, &view_id, &problem, cx);
-                }
-            }
+            } => self.tree_arrived(&plugin_id, &Shown::View(view_id), result, cx),
+            PluginEvent::EditorOpened {
+                plugin_id,
+                instance,
+                result,
+            } => self.tree_arrived(&plugin_id, &Shown::Editor(instance), result, cx),
             PluginEvent::ViewUpdate {
                 plugin_id,
                 view_id,
                 patches,
-            } => {
-                let patches: Vec<_> = patches.into_iter().map(convert::patch).collect();
-                let applied = self.update_panels(&plugin_id, &view_id, cx, |panel, window, cx| {
-                    panel.apply(patches.clone(), window, cx)
-                });
-                if let Err(error) = applied {
-                    let problem = format!("was not changed: {error}");
-                    self.report_view(&plugin_id, &view_id, &problem, cx);
-                }
-            }
+            } => self.patches_arrived(&plugin_id, &Shown::View(view_id), patches, cx),
+            PluginEvent::EditorUpdate {
+                plugin_id,
+                instance,
+                patches,
+            } => self.patches_arrived(&plugin_id, &Shown::Editor(instance), patches, cx),
         }
     }
 }
@@ -371,10 +482,11 @@ fn register_views(manifest: &Manifest, cx: &mut App) {
         let icon = icon.to_uppercase();
         let (plugin_id, view_id) = (manifest.id.clone(), contributed.id.clone());
         let build = move |_, window: &mut Window, cx: &mut App| -> AnyView {
-            let panel = cx.new(|_| PluginViewPanel::new(plugin_id.clone(), view_id.clone()));
+            let shown = Shown::View(view_id.clone());
+            let panel = cx.new(|cx| PluginViewPanel::new(plugin_id.clone(), shown, cx));
             let window = window.window_handle();
             cx.update_global::<Plugins, _>(|plugins, _| {
-                plugins.panel_built(&plugin_id, &view_id, window, &panel);
+                plugins.view_built(&plugin_id, &view_id, window, &panel);
             });
             panel.into()
         };
@@ -393,9 +505,47 @@ fn register_views(manifest: &Manifest, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Makes the editors of a plugin that was just activated into custom editors of the workspace,
+/// named `<plugin id>.<editor id>`: a file one of them is the default for opens in a tab
+/// that shows an instance of it. An editor that cannot be registered is reported to the user;
+/// the plugin stays active.
+fn register_editors(manifest: &Manifest, cx: &mut App) {
+    for contributed in &manifest.editors {
+        let (plugin_id, editor_id) = (manifest.id.clone(), contributed.id.clone());
+        let build = move |path: &Path, window: &mut Window, cx: &mut App| {
+            let instance =
+                cx.update_global::<Plugins, _>(|plugins, _| plugins.next_editor_instance());
+            let shown = Shown::Editor(instance);
+            let panel = cx.new(|cx| PluginViewPanel::new(plugin_id.clone(), shown, cx));
+            let window = window.window_handle();
+            cx.update_global::<Plugins, _>(|plugins, _| {
+                plugins.editor_built(&plugin_id, &editor_id, instance, path, window, &panel);
+            });
+            CustomEditorView::new(panel, cx)
+        };
+        let matcher = contributed.clone();
+        let registered = cx.default_global::<CustomEditorRegistry>().register(
+            format!("{}.{}", manifest.id, contributed.id),
+            contributed.title.clone(),
+            contributed.priority == EditorPriority::Default,
+            move |path| matcher.opens(path),
+            build,
+        );
+        if let Err(error) = registered {
+            let title = &contributed.title;
+            let text = format!("The editor \"{title}\" was not added: {error}.");
+            eprintln!("xmide: [{}] {text}", manifest.id);
+            let notification =
+                Notification::new(NotificationLevel::Warning, manifest.name.clone(), text);
+            xm_workspace::notify(notification, cx);
+        }
+    }
+}
+
 /// Takes what a plugin contributed out of the IDE when it is unloaded: its commands are no
-/// longer actions, their keys are free, and its views are no longer side panels. A window
-/// showing one of them goes back to its first panel.
+/// longer actions, their keys are free, its views are no longer side panels and its editors
+/// no longer open files. A window showing one of its views goes back to its first panel, and
+/// the files open in its editors are opened again as text.
 fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     cx.update_global::<ActionRegistry, _>(|registry, cx| {
         for command in &manifest.commands {
@@ -413,6 +563,10 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     });
     for contributed in &manifest.views {
         let registry = panel_registry(contributed.location, cx);
+        registry.unregister(&format!("{}.{}", manifest.id, contributed.id));
+    }
+    for contributed in &manifest.editors {
+        let registry = cx.default_global::<CustomEditorRegistry>();
         registry.unregister(&format!("{}.{}", manifest.id, contributed.id));
     }
     cx.refresh_windows();

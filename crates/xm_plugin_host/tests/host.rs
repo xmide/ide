@@ -189,7 +189,7 @@ fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
     let (mut plugin, recorder) = load_fixture();
     let path = Path::new("/work/birthday.greeting");
     let tree = plugin.open_editor("greeting-card", 7, path).unwrap();
-    assert_eq!((tree.root, tree.nodes.len()), (1, 3));
+    assert_eq!((tree.root, tree.nodes.len()), (1, 4));
     assert!(matches!(
         &tree.nodes[2].kind,
         view::NodeKind::Text(text) if text == "greeting-card: /work/birthday.greeting"

@@ -1,5 +1,5 @@
-//! The fixture plugin's greeter view, end to end: the real component on the plugin thread,
-//! its side panel in a window.
+//! The fixture plugin's greeter view and its greeting-card editor, end to end: the real
+//! component on the plugin thread, its panels in a window.
 
 use std::{
     fs,
@@ -10,14 +10,17 @@ use std::{
 };
 
 use gpui::{
-    AnyView, Context, Modifiers, Render, TestAppContext, VisualTestContext, WeakEntity, Window,
-    div, prelude::*,
+    AnyView, Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, WeakEntity,
+    Window, div, prelude::*,
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugins::{PluginViewPanel, Plugins};
 use xm_ui_tree::NodeKind;
-use xm_workspace::{BuildPanelView, Notification, NotificationCenter, SidePanelRegistry};
+use xm_workspace::{
+    BuildEditorView, BuildPanelView, CustomEditorRegistry, Notification, NotificationCenter,
+    SidePanelRegistry,
+};
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
 mod common;
@@ -216,4 +219,96 @@ fn the_greeter_panel_shows_the_plugins_tree_and_greets(cx: &mut TestAppContext) 
     click("ui-node-3", cx);
     let greeted = Some(NodeKind::Text("Hello, Ada".into()));
     wait_for("the greeting", cx, |cx| greeting(cx) == greeted);
+}
+
+/// How a tab of the editor that `*.greeting` files open in is built, once a plugin has
+/// contributed one.
+fn card_editor(cx: &mut TestAppContext) -> Option<BuildEditorView> {
+    cx.update(|cx| {
+        let registry = cx.try_global::<CustomEditorRegistry>()?;
+        assert!(registry.default_for(Path::new("/work/a.txt")).is_none());
+        let editor = registry.default_for(Path::new("/work/a.greeting"))?;
+        assert_eq!(
+            (editor.id.as_ref(), editor.title.as_ref()),
+            ("xmide.hello.greeting-card", "Greeting Card")
+        );
+        Some(editor.build_view.clone())
+    })
+}
+
+#[gpui::test]
+fn a_plugin_editor_is_an_instance_per_tab_closed_with_its_tab(cx: &mut TestAppContext) {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-editor");
+    let folder = plugins_dir.join("hello");
+    fs::create_dir_all(&folder).unwrap();
+    for file in [MANIFEST_FILE, common::WASM] {
+        fs::copy(common::fixture_folder().join(file), folder.join(file)).unwrap();
+    }
+    start(&plugins_dir, cx);
+    let build = card_editor(cx).expect("the plugin's editor is registered");
+
+    // What a tab would show, put in a window in place of the one before.
+    let (host, cx) = cx.add_window_view(|_, _| Host(None));
+    let open = |build: &BuildEditorView, path: &str, cx: &mut VisualTestContext| {
+        host.update_in(cx, |host, window, cx| {
+            let built = build(Path::new(path), window, cx);
+            host.0 = Some(built.view.clone());
+            cx.notify();
+            built.view.downcast::<PluginViewPanel>().ok().unwrap()
+        })
+    };
+    // The text of nodes 3 (the path, then the signatures) and 4 (how many cards are open).
+    let texts = |panel: &Entity<PluginViewPanel>, cx: &mut TestAppContext| {
+        panel.read_with(cx, |panel, cx| {
+            let text = |node| match panel.tree(cx)?.node(node)?.kind.clone() {
+                NodeKind::Text(text) => Some(text),
+                _ => None,
+            };
+            text(3).zip(text(4))
+        })
+    };
+    let shows = |panel: &Entity<PluginViewPanel>, line: &str, open: &str| {
+        let (panel, expected) = (panel.clone(), Some((line.to_owned(), open.to_owned())));
+        move |cx: &mut TestAppContext| texts(&panel, cx) == expected
+    };
+
+    // The plugin is asked to open the editor for the file, and its clicks change that tab.
+    let first = open(&build, "/work/a.greeting", cx);
+    let path_line = "greeting-card: /work/a.greeting";
+    wait_for("the first card", cx, shows(&first, path_line, "1 open"));
+    click("ui-node-2", cx);
+    wait_for(
+        "the signature",
+        cx,
+        shows(&first, "Signed 1 times", "1 open"),
+    );
+
+    // The same file in a second tab is another instance, with its own state.
+    let second = open(&build, "/work/a.greeting", cx);
+    wait_for("the second card", cx, shows(&second, path_line, "2 open"));
+    assert!(shows(&first, "Signed 1 times", "1 open")(cx));
+
+    // A tab that is gone closes its instance: the plugin has one card less.
+    // (The window lets go of what it drew one frame late, so it is drawn once more.)
+    drop(first);
+    host.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let third = open(&build, "/work/b.greeting", cx);
+    let other_line = "greeting-card: /work/b.greeting";
+    wait_for("the third card", cx, shows(&third, other_line, "2 open"));
+
+    // Reloaded: the editor is registered anew, by a plugin that has no card open.
+    cx.update(|_, cx| xm_plugins::reload(cx));
+    wait_for("the new plugin", cx, |cx| {
+        card_editor(cx).is_some_and(|new| !Rc::ptr_eq(&new, &build))
+    });
+    let build = card_editor(cx).unwrap();
+    let fresh = open(&build, "/work/b.greeting", cx);
+    wait_for("the new card", cx, shows(&fresh, other_line, "1 open"));
+    assert!(shows(&second, path_line, "2 open")(cx));
+    assert!(
+        notifications(cx)
+            .iter()
+            .all(|note| note.starts_with("Info "))
+    );
 }

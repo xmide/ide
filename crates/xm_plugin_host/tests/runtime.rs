@@ -157,6 +157,42 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         PluginEvent::ViewRendered { result: Err(message), .. } if message.contains("not running")
     ));
 
+    // An editor: opened as an instance, which the tree, the patches and the close are for.
+    let card = PathBuf::from("/work/birthday.greeting");
+    runtime.open_editor("xmide.hello", "greeting-card", 5, card.clone());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorOpened { plugin_id, instance: 5, result: Ok(tree) }
+            if plugin_id == "xmide.hello" && tree.nodes.len() == 4
+    ));
+    runtime.send_editor_event("xmide.hello", 5, view::Event::Click(2));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorUpdate { instance: 5, patches, .. } if matches!(
+            &patches[..],
+            [view::Patch::SetNode(view::Node { kind: view::NodeKind::Text(text), .. })]
+                if text == "Signed 1 times"
+        )
+    ));
+    runtime.close_editor("xmide.hello", 5);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::Log { message, .. } if message == "card 5 closed"
+    ));
+    // What cannot be opened is answered; a close or an event nobody can take is not.
+    runtime.open_editor("xmide.hello", "nope", 6, card.clone());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorOpened { instance: 6, result: Err(message), .. }
+            if message.contains("declares no editor nope")
+    ));
+    runtime.close_editor("xmide.twin", 7);
+    runtime.send_editor_event("xmide.twin", 7, view::Event::Click(2));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::EditorEventFailed { instance: 7, error, .. } if error.contains("not running")
+    ));
+
     runtime.run_command("xmide.twin", "say-hello");
     assert!(matches!(
         next(&events),
