@@ -17,7 +17,9 @@
 //! A plugin's editors become custom editors of the workspace, named
 //! `<plugin id>.<editor id>`, for the files their patterns name. Each tab is one more
 //! [`PluginViewPanel`], showing an editor instance the plugin is asked to open and told to
-//! close when the tab is gone.
+//! close when the tab is gone. An editor declared with `text = true` works on the document
+//! the workspace keeps for the file: the plugin is sent its text when the tab opens and each
+//! time it changes, and the plugin's edits are made in the document, one undo step each.
 //!
 //! Two commands of the IDE itself ([`register_actions`]) install a plugin from a folder and
 //! reload the plugins while it runs.
@@ -26,11 +28,12 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     Action, AnyView, AnyWindowHandle, App, AppContext, BorrowAppContext, Context, Entity, Global,
-    WeakEntity, Window,
+    Subscription, WeakEntity, Window,
 };
 use xm_actions::{ActionRegistry, Keymap};
+use xm_editor::{Document, DocumentEvent};
 use xm_plugin_api::{EditorPriority, Manifest, ViewLocation};
-use xm_plugin_host::{EditorInstanceId, MessageLevel, PluginEvent, PluginRuntime, view};
+use xm_plugin_host::{EditorInstanceId, MessageLevel, PluginEvent, PluginRuntime, TextEdit, view};
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     CustomEditorRegistry, CustomEditorView, Notification, NotificationLevel,
@@ -95,6 +98,9 @@ struct BuiltPanel {
     name: String,
     window: AnyWindowHandle,
     panel: WeakEntity<PluginViewPanel>,
+    /// For an editor of a file's text: the text, and what keeps the plugin told of its
+    /// changes for as long as this is remembered.
+    document: Option<(Entity<Document>, Subscription)>,
 }
 
 impl Global for Plugins {}
@@ -152,6 +158,7 @@ impl Plugins {
             name: format!("view \"{view_id}\""),
             window,
             panel: panel.downgrade(),
+            document: None,
         });
         if let Some(runtime) = &self.runtime {
             runtime.render_view(plugin_id, view_id);
@@ -165,7 +172,9 @@ impl Plugins {
     }
 
     /// A panel for an editor's tab was built: remembers it and asks the plugin to open the
-    /// editor for that file.
+    /// editor for that file. With a `document`, the editor is one of the file's text: the
+    /// plugin is then sent the text, now and (`changes`) each time it changes.
+    #[allow(clippy::too_many_arguments)]
     fn editor_built(
         &mut self,
         plugin_id: &str,
@@ -174,17 +183,65 @@ impl Plugins {
         path: &Path,
         window: AnyWindowHandle,
         panel: &Entity<PluginViewPanel>,
+        document: Option<(Entity<Document>, Subscription)>,
+        cx: &App,
     ) {
+        let text = document.as_ref().map(|(document, _)| document.clone());
         self.panels.push(BuiltPanel {
             plugin_id: plugin_id.to_owned(),
             shown: Shown::Editor(instance),
             name: format!("editor \"{editor_id}\""),
             window,
             panel: panel.downgrade(),
+            document,
         });
         if let Some(runtime) = &self.runtime {
             runtime.open_editor(plugin_id, editor_id, instance, path.to_path_buf());
         }
+        if let Some(document) = text {
+            self.send_text(plugin_id, instance, document.read(cx));
+        }
+    }
+
+    /// Sends a plugin the text of one of its editors as it is now, named by the document's
+    /// version.
+    fn send_text(&self, plugin_id: &str, instance: EditorInstanceId, document: &Document) {
+        if let Some(runtime) = &self.runtime {
+            let text = document.buffer().text();
+            runtime.send_editor_text(plugin_id, instance, document.version(), text);
+        }
+    }
+
+    /// The plugin asks to change the text of one of its editors. Done as one undo step, if
+    /// the edits are for the text as it is now (`version`), do not overlap and fit it;
+    /// dropped otherwise, as the API says. The plugin learns of the new text as of any
+    /// change: through the document.
+    fn edit_text(
+        &self,
+        plugin_id: &str,
+        instance: EditorInstanceId,
+        version: u64,
+        mut edits: Vec<TextEdit>,
+        cx: &mut App,
+    ) {
+        let shown = Shown::Editor(instance);
+        let of_editor = |built: &&BuiltPanel| built.plugin_id == plugin_id && built.shown == shown;
+        let built = self.panels.iter().find(of_editor);
+        let Some((document, _)) = built.and_then(|built| built.document.as_ref()) else {
+            return;
+        };
+        edits.sort_by_key(|edit| edit.start);
+        let overlap = edits.windows(2).any(|pair| pair[0].end > pair[1].start);
+        if overlap || document.read(cx).version() != version {
+            return;
+        }
+        let range = |edit: &TextEdit| edit.start as usize..edit.end as usize;
+        let edits: Vec<_> = edits
+            .iter()
+            .map(|edit| (range(edit), edit.text.as_str()))
+            .collect();
+        // A range that does not fit the text is refused by the document, which stays as it is.
+        document.update(cx, |document, cx| document.replace(&edits, cx));
     }
 
     /// The panel of an editor's tab is gone: the plugin is told that the editor is closed,
@@ -420,9 +477,12 @@ impl Plugins {
                 instance,
                 patches,
             } => self.patches_arrived(&plugin_id, &Shown::Editor(instance), patches, cx),
-            // Editors of a file's text are not offered to the workspace as such yet
-            // (TASK-47.10): no plugin was given a text it could edit.
-            PluginEvent::EditorTextEdit { .. } => {}
+            PluginEvent::EditorTextEdit {
+                plugin_id,
+                instance,
+                version,
+                edits,
+            } => self.edit_text(&plugin_id, instance, version, edits, cx),
         }
     }
 }
@@ -510,30 +570,51 @@ fn register_views(manifest: &Manifest, cx: &mut App) {
 
 /// Makes the editors of a plugin that was just activated into custom editors of the workspace,
 /// named `<plugin id>.<editor id>`: a file one of them is the default for opens in a tab
-/// that shows an instance of it. An editor that cannot be registered is reported to the user;
-/// the plugin stays active.
+/// that shows an instance of it. An editor of the file's text (`text = true`) is registered
+/// as text-backed, so the workspace reads the file and gives each tab the document. An editor
+/// that cannot be registered is reported to the user; the plugin stays active.
 fn register_editors(manifest: &Manifest, cx: &mut App) {
     for contributed in &manifest.editors {
         let (plugin_id, editor_id) = (manifest.id.clone(), contributed.id.clone());
-        let build = move |path: &Path, _: Option<&_>, window: &mut Window, cx: &mut App| {
+        let build = move |path: &Path,
+                          document: Option<&Entity<Document>>,
+                          window: &mut Window,
+                          cx: &mut App| {
             let instance =
                 cx.update_global::<Plugins, _>(|plugins, _| plugins.next_editor_instance());
             let shown = Shown::Editor(instance);
             let panel = cx.new(|cx| PluginViewPanel::new(plugin_id.clone(), shown, cx));
             let window = window.window_handle();
-            cx.update_global::<Plugins, _>(|plugins, _| {
-                plugins.editor_built(&plugin_id, &editor_id, instance, path, window, &panel);
+            // The text changed, whoever changed it: the plugin is sent the new one.
+            let document = document.map(|document| {
+                let plugin_id = plugin_id.clone();
+                let changes = cx.subscribe(document, move |document, event, cx| {
+                    if matches!(event, DocumentEvent::Changed(_)) {
+                        let plugins = cx.global::<Plugins>();
+                        plugins.send_text(&plugin_id, instance, document.read(cx));
+                    }
+                });
+                (document.clone(), changes)
+            });
+            cx.update_global::<Plugins, _>(|plugins, cx| {
+                plugins.editor_built(
+                    &plugin_id, &editor_id, instance, path, window, &panel, document, cx,
+                );
             });
             CustomEditorView::new(panel, cx)
         };
         let matcher = contributed.clone();
-        let registered = cx.default_global::<CustomEditorRegistry>().register(
-            format!("{}.{}", manifest.id, contributed.id),
+        let id = format!("{}.{}", manifest.id, contributed.id);
+        let (title, is_default) = (
             contributed.title.clone(),
             contributed.priority == EditorPriority::Default,
-            move |path| matcher.opens(path),
-            build,
         );
+        let opens = move |path: &Path| matcher.opens(path);
+        let registry = cx.default_global::<CustomEditorRegistry>();
+        let registered = match contributed.text {
+            true => registry.register_text_backed(id, title, is_default, opens, build),
+            false => registry.register(id, title, is_default, opens, build),
+        };
         if let Err(error) = registered {
             let title = &contributed.title;
             let text = format!("The editor \"{title}\" was not added: {error}.");
@@ -970,5 +1051,68 @@ mod tests {
                 "Error Hello: The view \"greeter\" was not shown: plugin acme.hello crashed.",
             ]
         );
+    }
+
+    #[gpui::test]
+    fn the_edits_of_a_text_editor_change_the_document_unless_they_are_stale(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            xm_theme::init(cx);
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+            cx.set_global(Plugins::default());
+        });
+        let manifest = format!(
+            "{MANIFEST}\n[[contributes.editors]]\nid = \"table\"\ntitle = \"Table\"\n\
+             patterns = [\"*.csv\"]\ntext = true\n"
+        );
+        let manifest = Manifest::parse(&manifest).unwrap();
+        let folder = PathBuf::from("/plugins/hello");
+        apply(PluginEvent::Activated { manifest, folder }, cx);
+        let build = cx.update(|cx| {
+            let registry = cx.global::<CustomEditorRegistry>();
+            let editor = registry.get("acme.hello.table").expect("an editor");
+            assert!(editor.text_backed);
+            editor.build_view.clone()
+        });
+        let document = cx.new(|_| Document::new("a,b".into()));
+        let (host, cx) = cx.add_window_view(|_, _| Host(Vec::new()));
+        // The first editor instance: 1.
+        host.update_in(cx, |host, window, cx| {
+            let built = build(Path::new("/work/x.csv"), Some(&document), window, cx);
+            host.0.push(built.view);
+        });
+        let mut ask = |version: u64, edits: &[(u32, u32, &str)]| {
+            let edit = |&(start, end, text): &(u32, u32, &str)| TextEdit {
+                start,
+                end,
+                text: text.into(),
+            };
+            let event = PluginEvent::EditorTextEdit {
+                plugin_id: "acme.hello".into(),
+                instance: 1,
+                version,
+                edits: edits.iter().map(edit).collect(),
+            };
+            cx.update(|_, cx| {
+                cx.update_global::<Plugins, _>(|plugins, cx| plugins.apply(event, cx))
+            });
+            document.read_with(cx, |document, _| {
+                (document.buffer().text(), document.version())
+            })
+        };
+
+        // For the text as it is, in any order: made, as one step.
+        assert_eq!(ask(0, &[(3, 3, ",c"), (0, 1, "A")]), ("A,b,c".into(), 1));
+        // For a text that is gone, overlapping, or past the end: dropped.
+        assert_eq!(ask(0, &[(0, 1, "x")]).0, "A,b,c");
+        assert_eq!(ask(1, &[(0, 2, "x"), (1, 3, "y")]).0, "A,b,c");
+        assert_eq!(ask(1, &[(4, 9, "x")]), ("A,b,c".into(), 1));
+        document.update(cx, |document, cx| {
+            assert!(document.is_modified());
+            document.undo(cx);
+            assert_eq!(document.buffer().text(), "a,b");
+        });
     }
 }

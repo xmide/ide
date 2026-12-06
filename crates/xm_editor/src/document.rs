@@ -69,7 +69,7 @@ impl Document {
         &self.buffer
     }
 
-    pub(crate) fn version(&self) -> u64 {
+    pub fn version(&self) -> u64 {
         self.version
     }
 

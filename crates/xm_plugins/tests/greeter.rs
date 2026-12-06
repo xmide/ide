@@ -14,6 +14,7 @@ use gpui::{
     Window, div, prelude::*,
 };
 use xm_actions::{ActionRegistry, Keymap};
+use xm_editor::Document;
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugins::{PluginViewPanel, Plugins};
 use xm_ui_tree::NodeKind;
@@ -311,4 +312,74 @@ fn a_plugin_editor_is_an_instance_per_tab_closed_with_its_tab(cx: &mut TestAppCo
             .iter()
             .all(|note| note.starts_with("Info "))
     );
+}
+
+#[gpui::test]
+fn a_text_editor_of_a_plugin_shows_the_document_and_edits_it(cx: &mut TestAppContext) {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-text-editor");
+    let folder = plugins_dir.join("hello");
+    fs::create_dir_all(&folder).unwrap();
+    for file in [MANIFEST_FILE, common::WASM] {
+        fs::copy(common::fixture_folder().join(file), folder.join(file)).unwrap();
+    }
+    start(&plugins_dir, cx);
+    let build = cx.update(|cx| {
+        let registry = cx.global::<CustomEditorRegistry>();
+        let editor = registry
+            .get("xmide.hello.greeting-text")
+            .expect("the editor");
+        assert!(editor.text_backed && !editor.is_default);
+        editor.build_view.clone()
+    });
+    let document = cx.new(|_| Document::new("Happy birthday".into()));
+    let (host, cx) = cx.add_window_view(|_, _| Host(None));
+    let panel = host.update_in(cx, |host, window, cx| {
+        let built = build(Path::new("/work/a.greeting"), Some(&document), window, cx);
+        host.0 = Some(built.view.clone());
+        cx.notify();
+        built.view.downcast::<PluginViewPanel>().ok().unwrap()
+    });
+    // Node 3: the text the plugin was last given, after its version.
+    let shows = |expected: &'static str| {
+        let panel = panel.clone();
+        move |cx: &mut TestAppContext| {
+            panel.read_with(cx, |panel, cx| {
+                let kind = panel
+                    .tree(cx)
+                    .and_then(|tree| Some(tree.node(3)?.kind.clone()));
+                matches!(kind, Some(NodeKind::Text(text)) if text == expected)
+            })
+        }
+    };
+    let state = |cx: &mut TestAppContext| {
+        document.read_with(cx, |document, _| {
+            (document.buffer().text(), document.is_modified())
+        })
+    };
+
+    // The plugin is given the text when the tab opens.
+    wait_for("the text", cx, shows("v0: Happy birthday"));
+
+    // Its edit is made in the document, which is then modified, and comes back as a text.
+    click("ui-node-2", cx);
+    wait_for("the signature", cx, shows("v1: Happy birthday -- signed"));
+    assert_eq!(state(cx), ("Happy birthday -- signed".into(), true));
+
+    // Undo takes the plugin's edit back, and a change from elsewhere arrives the same way.
+    document.update(cx, |document, cx| document.undo(cx));
+    wait_for("the undo", cx, shows("v2: Happy birthday"));
+    assert_eq!(state(cx), ("Happy birthday".into(), false));
+    document.update(cx, |document, cx| document.replace(&[(0..5, "Merry")], cx));
+    wait_for("the other change", cx, shows("v3: Merry birthday"));
+
+    // The tab is gone: the plugin is no longer told, and the document is nobody's to edit.
+    drop(panel);
+    host.update(cx, |host, cx| {
+        host.0 = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    document.update(cx, |document, cx| document.replace(&[(0..0, "!")], cx));
+    cx.run_until_parked();
+    assert!(notifications(cx).is_empty(), "{:?}", notifications(cx));
 }

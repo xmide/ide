@@ -229,9 +229,6 @@ An edit for a version that is no longer the current one is dropped: the newer te
 way to `handle_editor_text`, and the plugin decides again from it. So show what
 `handle_editor_text` gave you, not what you asked for.
 
-Not there yet: this is the API only. The IDE opens such editors like any other, without
-giving them the text, until its side of these calls is in place.
-
 ## Processes
 
 A plugin cannot start a process itself: it asks the IDE to run one (a language server, a build
