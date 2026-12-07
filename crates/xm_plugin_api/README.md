@@ -158,11 +158,15 @@ The manifest says where each view is shown, with `location`:
 | --- | --- |
 | `side-panel` | The side dock, with an entry in the activity bar |
 | `secondary-side-panel` | The secondary side dock, on the other side of the editor area |
+| `bottom-panel` | The bottom dock, under the editor area, as one of its tabs |
 
 The secondary side dock is for views that stay beside the code, such as a chat. It has no
 content of its own: it appears when a plugin has a view there, shows a row to switch between
 views when there are several, and the user hides it with "Toggle Secondary Side Bar"
-(`cmd-alt-b`). A view is written the same way wherever it is shown.
+(`cmd-alt-b`). The bottom dock is for wide, short content, such as a log or a table of
+results: each view there is a tab, by its title, beside the IDE's own panels, and the user
+hides the dock with "Toggle Panel" (`cmd-j`). A view is written the same way wherever it is
+shown.
 
 | Node kind | Shows | Reports |
 | --- | --- | --- |

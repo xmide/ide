@@ -224,6 +224,51 @@ fn the_greeter_panel_shows_the_plugins_tree_and_greets(cx: &mut TestAppContext) 
 
 /// How a tab of the editor that `*.greeting` files open in is built, once a plugin has
 /// contributed one.
+#[gpui::test]
+fn a_view_for_the_bottom_panel_is_a_tab_of_the_bottom_dock(cx: &mut TestAppContext) {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-bottom");
+    let folder = plugins_dir.join("hello");
+    fs::create_dir_all(&folder).unwrap();
+    for file in [MANIFEST_FILE, common::WASM] {
+        fs::copy(common::fixture_folder().join(file), folder.join(file)).unwrap();
+    }
+    start(&plugins_dir, cx);
+    let (workspace, cx) = cx.add_window_view(Workspace::new);
+    // Only the bottom dock stays: the plugin's other views have nodes with the same ids.
+    workspace.update(cx, |workspace, cx| {
+        workspace.toggle_secondary_side_dock(cx);
+        workspace.toggle_side_dock(cx);
+    });
+    let active = |cx: &mut TestAppContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.active_bottom_panel().map(ToString::to_string)
+        })
+    };
+
+    // The view the manifest places there is the dock's panel, behind a tab with its title,
+    // and the plugin's tree is drawn under the tab.
+    wait_for("the plugin's panel", cx, |cx| {
+        active(cx).as_deref() == Some("xmide.hello.footnote")
+    });
+    wait_for("the plugin's tree", cx, |cx| {
+        let window = cx.windows()[0];
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.debug_bounds("ui-node-3").is_some()
+    });
+    let tab = cx
+        .debug_bounds("dock-tab-xmide.hello.footnote")
+        .expect("a tab");
+    let greet = cx.debug_bounds("ui-node-3").unwrap();
+    assert!(greet.top() >= tab.bottom(), "{greet:?} under {tab:?}");
+
+    // Without the plugin the dock has no panel.
+    cx.update(|_, cx| {
+        fs::remove_dir_all(&folder).unwrap();
+        xm_plugins::reload(cx);
+    });
+    wait_for("the panel to go", cx, |cx| active(cx).is_none());
+}
+
 fn card_editor(cx: &mut TestAppContext) -> Option<BuildEditorView> {
     cx.update(|cx| {
         let registry = cx.try_global::<CustomEditorRegistry>()?;
@@ -484,8 +529,12 @@ fn a_plugin_opens_retitles_focuses_and_closes_a_view_tab(cx: &mut TestAppContext
     }
     start(&plugins_dir, cx);
     let (workspace, cx) = cx.add_window_view(Workspace::new);
-    // The side dock goes: the plugin's panel there has nodes with the ids of the card's.
-    workspace.update(cx, |workspace, cx| workspace.toggle_secondary_side_dock(cx));
+    // The docks on the right and at the bottom go: the plugin's panels there have nodes
+    // with the ids of the card's.
+    workspace.update(cx, |workspace, cx| {
+        workspace.toggle_secondary_side_dock(cx);
+        workspace.toggle_bottom_dock(cx);
+    });
     let run = |command: &str, cx: &mut VisualTestContext| {
         cx.update(|_, cx| cx.global::<Plugins>().run_command("xmide.hello", command));
     };
@@ -597,11 +646,12 @@ fn a_view_tab_with_a_state_comes_back_when_its_folder_is_opened_again(cx: &mut T
     }
     cx.update(|cx| cx.set_global(SessionStore(sessions.clone())));
     start(&plugins_dir, cx);
-    // A window on the folder, without the side dock that has nodes with the card's ids.
+    // A window on the folder, without the docks that have nodes with the card's ids.
     let open = |cx: &mut TestAppContext| {
         let (workspace, cx) = cx.add_window_view(Workspace::new);
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.toggle_secondary_side_dock(cx);
+            workspace.toggle_bottom_dock(cx);
             workspace.open_folder(&project, window, cx).unwrap();
         });
         (workspace, cx.window_handle())

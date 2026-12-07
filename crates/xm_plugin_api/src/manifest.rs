@@ -17,7 +17,8 @@
 //! [[contributes.views]]        # optional, any number
 //! id = "greetings"             # unique in this plugin
 //! title = "Greetings"
-//! location = "side-panel"      # or "secondary-side-panel", the dock on the right
+//! location = "side-panel"      # or "secondary-side-panel", the dock on the right,
+//!                              # or "bottom-panel", a tab of the dock at the bottom
 //!
 //! [[contributes.editors]]      # optional, any number: custom editors (decision-12)
 //! id = "notebook"              # unique in this plugin
@@ -86,6 +87,9 @@ pub enum ViewLocation {
     /// A panel of the secondary side dock, on the other side of the editor area. That dock
     /// is only there while a plugin has a view in it (decision-11).
     SecondarySidePanel,
+    /// A panel of the bottom dock, under the editor area, with a tab there beside the
+    /// IDE's own panels (decision-24).
+    BottomPanel,
 }
 
 /// A view the plugin draws with the UI tree.
@@ -398,9 +402,11 @@ impl Manifest {
             let location = match view.location.as_str() {
                 "side-panel" => ViewLocation::SidePanel,
                 "secondary-side-panel" => ViewLocation::SecondarySidePanel,
+                "bottom-panel" => ViewLocation::BottomPanel,
                 other => {
                     let message = format!(
-                        "'{other}' is not a view location: side-panel, secondary-side-panel"
+                        "'{other}' is not a view location: side-panel, secondary-side-panel, \
+                         bottom-panel"
                     );
                     return Err(invalid(field("location"), message));
                 }
@@ -503,6 +509,11 @@ id = "chat"
 title = "Chat"
 location = "secondary-side-panel"
 
+[[contributes.views]]
+id = "log"
+title = "Log"
+location = "bottom-panel"
+
 [[contributes.editors]]
 id = "notebook"
 title = "Notebook"
@@ -576,6 +587,11 @@ text = true
                     id: "chat".into(),
                     title: "Chat".into(),
                     location: ViewLocation::SecondarySidePanel,
+                },
+                ViewContribution {
+                    id: "log".into(),
+                    title: "Log".into(),
+                    location: ViewLocation::BottomPanel,
                 },
             ]
         );

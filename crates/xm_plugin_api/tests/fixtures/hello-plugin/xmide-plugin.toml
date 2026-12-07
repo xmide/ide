@@ -65,6 +65,12 @@ id = "companion"
 title = "Companion"
 location = "secondary-side-panel"
 
+# And once more, as a tab of the dock at the bottom.
+[[contributes.views]]
+id = "footnote"
+title = "Footnote"
+location = "bottom-panel"
+
 # These files open in the plugin's editor instead of as text.
 [[contributes.editors]]
 id = "greeting-card"

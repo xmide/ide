@@ -9,8 +9,8 @@
 //! command palette, get their default key if it is free, and run on the plugin thread. What
 //! a plugin has to tell the user (`show-message`, a command that failed) is a notification.
 //!
-//! A plugin's views become panels of the side dock or of the secondary side dock, as their
-//! location says, named `<plugin id>.<view id>`, each a
+//! A plugin's views become panels of the side dock, of the secondary side dock or of the
+//! bottom dock, as their location says, named `<plugin id>.<view id>`, each a
 //! [`PluginViewPanel`]: it asks the plugin for its tree when first shown, sends it what the
 //! user does there, and is changed by the plugin's `update-view`.
 //!
@@ -46,9 +46,9 @@ use xm_plugin_host::{
 };
 use xm_ui_tree::TreeError;
 use xm_workspace::{
-    CustomEditorData, CustomEditorRegistry, CustomEditorView, EditorRequest, Notification,
-    NotificationLevel, SavedView, SecondarySidePanelRegistry, SidePanelRegistry, ViewTabRestorers,
-    Workspace,
+    BottomPanelRegistry, CustomEditorData, CustomEditorRegistry, CustomEditorView, EditorRequest,
+    Notification, NotificationLevel, SavedView, SecondarySidePanelRegistry, SidePanelRegistry,
+    ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -803,13 +803,15 @@ fn panel_registry(location: ViewLocation, cx: &mut App) -> &mut SidePanelRegistr
     match location {
         ViewLocation::SidePanel => cx.default_global::<SidePanelRegistry>(),
         ViewLocation::SecondarySidePanel => cx.default_global::<SecondarySidePanelRegistry>(),
+        ViewLocation::BottomPanel => cx.default_global::<BottomPanelRegistry>(),
     }
 }
 
 /// Makes the views of a plugin that was just activated into panels named
 /// `<plugin id>.<view id>`, in the dock their location says: the side dock, where they are
 /// listed in the activity bar under the first letter of their title until icon themes exist,
-/// or the secondary side dock. A view that cannot be registered is reported to the user; the
+/// the secondary side dock, or the bottom dock, where each is a tab. A view that cannot be
+/// registered is reported to the user; the
 /// plugin stays active.
 fn register_views(manifest: &Manifest, cx: &mut App) {
     for contributed in &manifest.views {
@@ -1193,6 +1195,11 @@ mod tests {
         id = "chat"
         title = "Chat"
         location = "secondary-side-panel"
+
+        [[contributes.views]]
+        id = "log"
+        title = "Log"
+        location = "bottom-panel"
     "#;
 
     /// A window's content: the panels built in the test.
@@ -1250,6 +1257,11 @@ mod tests {
             assert_eq!(titles, ["Chat"]);
             assert!(secondary.get("acme.hello.chat").is_some());
             assert!(registry.get("acme.hello.chat").is_none());
+            // And the third, of the bottom dock.
+            let bottom = cx.global::<BottomPanelRegistry>();
+            let titles: Vec<&str> = bottom.iter().map(|panel| panel.title.as_ref()).collect();
+            assert_eq!(titles, ["Log"]);
+            assert!(bottom.get("acme.hello.log").is_some() && registry.len() == 1);
             panel.build_view.clone()
         });
         let (host, cx) = cx.add_window_view(|_, _| Host(Vec::new()));
@@ -1325,6 +1337,7 @@ mod tests {
         cx.update(|_, cx| {
             assert!(cx.global::<SidePanelRegistry>().is_empty());
             assert!(cx.global::<SecondarySidePanelRegistry>().is_empty());
+            assert!(cx.global::<BottomPanelRegistry>().is_empty());
             assert!(cx.global::<Plugins>().panels.is_empty());
         });
         let manifest = Manifest::parse(VIEW_MANIFEST).unwrap();
@@ -1337,6 +1350,7 @@ mod tests {
             let registry = cx.global::<SidePanelRegistry>();
             let panel = registry.get("acme.hello.greeter").expect("a side panel");
             assert_eq!(cx.global::<SecondarySidePanelRegistry>().len(), 1);
+            assert_eq!(cx.global::<BottomPanelRegistry>().len(), 1);
             panel.build_view.clone()
         });
         let again = host.update_in(cx, |_, window, cx| {
