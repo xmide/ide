@@ -4,7 +4,12 @@
 //! Any code with an [`App`] posts one with [`notify`]. They are kept in one
 //! [`NotificationCenter`] for the whole application, so a message posted before a window
 //! exists, or by code that knows no window, is still shown.
+//!
+//! A toast shows the start of a long message, and all of it after a click on the text; only
+//! the newest few are on screen, the others counted in a line above them until there is room.
+//! A toast goes away with its close button.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::{App, Context, Div, Entity, Global, Hsla, SharedString, div, prelude::*, px};
@@ -16,6 +21,22 @@ use crate::{STATUS_BAR_HEIGHT, Workspace};
 pub const INFO_LIFETIME: Duration = Duration::from_secs(6);
 
 const TOAST_WIDTH: f32 = 380.0;
+/// How many toasts are on screen at most: the newest ones.
+const MAX_TOASTS: usize = 4;
+/// How much of a message a toast shows before it is asked for all of it.
+const MAX_LINES: usize = 4;
+const MAX_CHARS: usize = 240;
+/// How tall the text of a toast showing all of a message gets before it scrolls.
+const MAX_TEXT_HEIGHT: f32 = 320.0;
+
+/// The start of a message that is too long for a toast, ending in an ellipsis: its first
+/// lines, and of those no more than a few lines' worth of characters. `None` if all of the
+/// message fits.
+fn shortened(text: &str) -> Option<String> {
+    let lines = text.split_inclusive('\n').take(MAX_LINES);
+    let fits: String = lines.flat_map(str::chars).take(MAX_CHARS).collect();
+    (fits.len() < text.len()).then(|| format!("{}…", fits.trim_end()))
+}
 
 /// How serious a notification is: decides its colour and whether it goes away by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,10 +69,13 @@ impl Notification {
     }
 }
 
-/// The notifications on screen, oldest first. One for the application: [`Self::global`].
+/// The notifications the user has not dismissed, oldest first. One for the application:
+/// [`Self::global`].
 #[derive(Default)]
 pub struct NotificationCenter {
     shown: Vec<(u64, Notification)>,
+    /// The ones whose toast shows all of a long message.
+    expanded: HashSet<u64>,
     next_id: u64,
 }
 
@@ -70,8 +94,8 @@ impl NotificationCenter {
         center
     }
 
-    /// The notifications on screen, oldest first, each with the id to [`dismiss`](Self::dismiss)
-    /// it.
+    /// The notifications not dismissed yet, oldest first, each with the id to
+    /// [`dismiss`](Self::dismiss) it. Only the newest few have a toast on screen.
     pub fn shown(&self) -> impl Iterator<Item = (u64, &Notification)> {
         self.shown
             .iter()
@@ -98,9 +122,24 @@ impl NotificationCenter {
     pub fn dismiss(&mut self, id: u64, cx: &mut Context<Self>) {
         let before = self.shown.len();
         self.shown.retain(|(shown, _)| *shown != id);
+        self.expanded.remove(&id);
         if self.shown.len() != before {
             cx.notify();
         }
+    }
+
+    /// Whether the toast of a notification shows all of its message.
+    #[must_use]
+    pub fn is_expanded(&self, id: u64) -> bool {
+        self.expanded.contains(&id)
+    }
+
+    /// Shows all of a notification's message in its toast, or only its start again.
+    pub fn toggle_expanded(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&id) {
+            self.expanded.insert(id);
+        }
+        cx.notify();
     }
 }
 
@@ -118,23 +157,64 @@ impl Workspace {
         cx.observe(&center, |_, _, cx| cx.notify()).detach();
     }
 
-    /// The toasts, newest at the bottom, floating over the bottom-right corner above the
-    /// status bar. A click on one dismisses it.
+    /// The toasts of the newest notifications, newest at the bottom, floating over the
+    /// bottom-right corner above the status bar, under a line counting the older ones.
     pub(crate) fn render_notifications(&self, cx: &mut Context<Self>) -> Option<Div> {
         let center = NotificationCenter::global(cx);
         let colors = xm_theme::colors(cx);
-        let toasts: Vec<_> = center
-            .read(cx)
+        let notifications = center.read(cx);
+        let hidden = notifications.shown.len().saturating_sub(MAX_TOASTS);
+        let toasts: Vec<_> = notifications
             .shown()
+            .skip(hidden)
             .map(|(id, notification)| {
                 let stripe: Hsla = match notification.level {
                     NotificationLevel::Info => colors.notification_info,
                     NotificationLevel::Warning => colors.notification_warning,
                     NotificationLevel::Error => colors.notification_error,
                 };
-                let center = center.clone();
+                let element_id =
+                    |name: &'static str| (name, usize::try_from(id).unwrap_or(usize::MAX));
+                let close = div()
+                    .id(element_id("notification-close"))
+                    .debug_selector(|| format!("notification-close-{id}"))
+                    .flex_none()
+                    .px(px(4.0))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(colors.list_selection_background))
+                    .on_click({
+                        let center = center.clone();
+                        move |_, _window, cx| center.update(cx, |center, cx| center.dismiss(id, cx))
+                    })
+                    .child("×");
+                // A message that does not fit shows its start; a click on it shows it
+                // all, scrolling if it is very long, and another click its start again.
+                let short = shortened(&notification.text);
+                let expanded = notifications.is_expanded(id);
+                let text = div()
+                    .id(element_id("notification-text"))
+                    .debug_selector(|| format!("notification-text-{id}"))
+                    .when(expanded, |this| {
+                        this.max_h(px(MAX_TEXT_HEIGHT)).overflow_y_scroll()
+                    })
+                    .when(short.is_some(), |this| {
+                        let center = center.clone();
+                        this.cursor_pointer().on_click(move |_, _window, cx| {
+                            center.update(cx, |center, cx| center.toggle_expanded(id, cx));
+                        })
+                    })
+                    .child(match short {
+                        Some(short) if !expanded => short.into(),
+                        _ => notification.text.clone(),
+                    });
+                let source = div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(colors.text_muted)
+                    .child(notification.source.clone());
                 div()
-                    .id(("notification", usize::try_from(id).unwrap_or(usize::MAX)))
                     .w(px(TOAST_WIDTH))
                     .flex()
                     .flex_row()
@@ -143,12 +223,8 @@ impl Workspace {
                     .border_1()
                     .border_color(colors.elevated_border)
                     .bg(colors.elevated_background)
-                    .cursor_pointer()
                     // Clicks stop here instead of reaching the editor behind.
                     .occlude()
-                    .on_click(move |_, _window, cx| {
-                        center.update(cx, |center, cx| center.dismiss(id, cx));
-                    })
                     .child(div().w(px(4.0)).flex_none().bg(stripe))
                     .child(
                         div()
@@ -158,19 +234,24 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(colors.text_muted)
-                                    .child(notification.source.clone()),
-                            )
-                            .child(notification.text.clone()),
+                            .child(div().flex().flex_row().child(source).child(close))
+                            .child(text),
                     )
             })
             .collect();
         if toasts.is_empty() {
             return None;
         }
+        let more = (hidden > 0).then(|| {
+            div()
+                .debug_selector(|| "notifications-more".into())
+                .w(px(TOAST_WIDTH))
+                .flex()
+                .justify_end()
+                .text_xs()
+                .text_color(colors.text_muted)
+                .child(format!("+{hidden} more"))
+        });
         Some(
             div()
                 .absolute()
@@ -179,7 +260,28 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
+                .children(more)
                 .children(toasts),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shortened;
+
+    #[test]
+    fn a_long_message_is_shortened_to_its_first_lines() {
+        assert_eq!(shortened("short"), None);
+        assert_eq!(shortened("1\n2\n3\n4"), None);
+        assert_eq!(
+            shortened("1\n2\n3\n4\n5\n6").as_deref(),
+            Some("1\n2\n3\n4…")
+        );
+        // One long line, in characters that take several bytes.
+        let long = "é".repeat(300);
+        let short = shortened(&long).unwrap();
+        assert_eq!(short.chars().count(), 241);
+        assert!(short.ends_with('…'));
     }
 }

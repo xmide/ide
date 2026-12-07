@@ -3007,22 +3007,83 @@ fn notifications_stack_and_are_dismissed_by_a_click_or_by_time(cx: &mut TestAppC
     cx.run_until_parked();
     assert_eq!(shown(cx), ["an error", "some news", "a warning"]);
 
-    // A click on a toast dismisses that one: the bottom one sits just above the status bar,
-    // in the right-hand corner.
-    let viewport = cx.update(|window, _| window.viewport_size());
-    let bottom_toast = point(
-        viewport.width - px(60.0),
-        viewport.height - STATUS_BAR_HEIGHT - px(20.0),
-    );
-    cx.simulate_click(bottom_toast, Modifiers::default());
+    // A toast goes with its close button, not with a click on its text.
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).expect("drawn");
+        cx.simulate_click(bounds.center(), Modifiers::default());
+    };
+    click("notification-text-2", cx);
+    assert_eq!(shown(cx), ["an error", "some news", "a warning"]);
+    click("notification-close-2", cx);
     assert_eq!(shown(cx), ["an error", "some news"]);
 
     // Information goes away by itself; an error stays until dismissed.
     cx.executor().advance_clock(INFO_LIFETIME);
     cx.run_until_parked();
     assert_eq!(shown(cx), ["an error"]);
-    cx.simulate_click(bottom_toast, Modifiers::default());
+    click("notification-close-0", cx);
     assert!(shown(cx).is_empty());
+}
+
+#[gpui::test]
+fn toasts_show_the_start_of_long_messages_and_only_the_newest_few(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open_workspace(cx);
+    let center = cx.update(|_, cx| NotificationCenter::global(cx));
+    let post = |text: String, cx: &mut gpui::VisualTestContext| {
+        let error = Notification::new(NotificationLevel::Error, "Test", text);
+        cx.update(|_, cx| notify(error, cx));
+        cx.run_until_parked();
+    };
+    let height = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds(selector).expect("drawn").size.height
+    };
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).expect("drawn");
+        cx.simulate_click(bounds.center(), Modifiers::default());
+    };
+
+    // A message of two hundred lines: its toast is a few lines tall. A click on the text
+    // shows more of it, up to a height where it scrolls; another click, the start again.
+    let lines: Vec<String> = (0..200).map(|line| format!("line {line}")).collect();
+    post(lines.join("\n"), cx);
+    post("short".into(), cx);
+    let (short, long) = (
+        height("notification-text-1", cx),
+        height("notification-text-0", cx),
+    );
+    assert!(
+        (long - short * 4.0).abs() < px(2.0),
+        "{long:?} for 4 lines of {short:?}"
+    );
+    click("notification-text-0", cx);
+    assert!(center.read_with(cx, |center, _| center.is_expanded(0)));
+    assert_eq!(height("notification-text-0", cx), px(320.0));
+    click("notification-text-0", cx);
+    assert_eq!(height("notification-text-0", cx), long);
+    // A message that fits has nothing more to show.
+    click("notification-text-1", cx);
+    assert!(!center.read_with(cx, |center, _| center.is_expanded(1)));
+
+    // Six notifications: the newest four have a toast, the others are counted, and get
+    // theirs when there is room.
+    assert!(cx.debug_bounds("notifications-more").is_none());
+    for number in 2..6 {
+        post(format!("number {number}"), cx);
+    }
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let on_screen = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).expect("drawn");
+        bounds.top() >= px(0.0) && bounds.bottom() <= viewport.height
+    };
+    assert!(on_screen("notifications-more", cx));
+    assert!(on_screen("notification-close-2", cx) && on_screen("notification-close-5", cx));
+    click("notification-close-5", cx);
+    click("notification-close-4", cx);
+    let left = center.read_with(cx, |center, _| center.shown().count());
+    assert_eq!(left, 4);
+    // The oldest is back: its close button answers.
+    click("notification-close-0", cx);
+    assert_eq!(center.read_with(cx, |center, _| center.shown().count()), 3);
 }
 
 /// What the custom editors of these tests show: the path they were built for.
