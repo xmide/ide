@@ -9,6 +9,10 @@ id = "say-hello"
 title = "Hello: Say Hello"
 
 [[contributes.commands]]
+id = "ask"
+title = "Hello: Ask a Question"
+
+[[contributes.commands]]
 id = "run-echo"
 title = "Hello: Run echo"
 

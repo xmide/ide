@@ -34,7 +34,10 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     let host = &resolve.interfaces[package.interfaces["host"]];
     let mut functions: Vec<&str> = host.functions.keys().map(String::as_str).collect();
     functions.sort_unstable();
-    assert_eq!(functions, ["log", "show-message", "update-view"]);
+    assert_eq!(
+        functions,
+        ["log", "show-message", "show-notification", "update-view"]
+    );
 
     let world = &resolve.worlds[package.worlds["plugin"]];
     assert_eq!(
@@ -51,6 +54,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "handle-editor-moved",
             "restore-tab",
             "close-editor",
+            "handle-notification-closed",
             "handle-process-output",
             "handle-process-exit"
         ]

@@ -104,6 +104,9 @@ impl Plugin for Hello {
 
     fn close_editor(_: editor::InstanceId) {}
 
+    // The user answered a notification shown with `show_notification`.
+    fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}
+
     // What a process the plugin started printed, and its end (see "Processes").
     fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
 
@@ -395,6 +398,7 @@ done per project.
 | --- | --- |
 | `log(level, message)` | A line in the IDE's log, tagged with the plugin id |
 | `show_message(level, message)` | A notification shown to the user |
+| `show_notification(level, message, actions)` | A notification with buttons (at most three); returns its id, and the answer comes to `handle_notification_closed(id, action)`: the index of the button clicked, or `None` if the user closed it |
 | `update_view(view_id, patches)` | Changes the tree of one of the plugin's views |
 | `editor::update(instance, patches)` | Changes the tree of one of the plugin's open editors |
 | `editor::edit_text(instance, version, edits)` | Changes the text of an open editor declared with `text = true` |

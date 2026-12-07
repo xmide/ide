@@ -4,6 +4,7 @@
 //! they are its unsaved changes, which it saves to the file, undoes and reads back when asked.
 //! Three commands open such a card in a tab of its own, go to it and close it.
 //! The same editor declared with `text = true` shows the card's text and signs it by editing.
+//! One command asks the user a question in a notification with buttons.
 
 use std::sync::Mutex;
 
@@ -140,6 +141,12 @@ impl Plugin for Hello {
         match id.as_str() {
             "say-hello" => {
                 guest::show_message(MessageLevel::Info, "Hello from a plugin");
+                Ok(())
+            }
+            // A question: the answer comes to handle_notification_closed.
+            "ask" => {
+                let actions = ASK_ACTIONS.map(String::from).to_vec();
+                guest::show_notification(MessageLevel::Info, "Do you like cards?", &actions);
                 Ok(())
             }
             // A process that prints and ends by itself.
@@ -398,7 +405,19 @@ impl Plugin for Hello {
         );
         guest::show_message(MessageLevel::Info, &message);
     }
+
+    /// Says what the user answered to `ask`.
+    fn handle_notification_closed(notification: guest::NotificationId, action: Option<u32>) {
+        let answer = action
+            .and_then(|action| ASK_ACTIONS.get(usize::try_from(action).ok()?))
+            .map_or("no answer".to_owned(), |label| format!("answer {label}"));
+        let message = format!("Notification {notification}: {answer}");
+        guest::show_message(MessageLevel::Info, &message);
+    }
 }
+
+/// The buttons of the question `ask` shows.
+const ASK_ACTIONS: [&str; 2] = ["Yes", "No"];
 
 /// The tree of a card: a button to sign it, a line, and how many cards are open, this one
 /// included (which shows that closed ones were forgotten).

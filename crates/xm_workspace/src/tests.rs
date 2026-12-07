@@ -3343,6 +3343,54 @@ fn toasts_show_the_start_of_long_messages_and_only_the_newest_few(cx: &mut TestA
     assert_eq!(center.read_with(cx, |center, _| center.shown().count()), 3);
 }
 
+#[gpui::test]
+fn a_toast_with_buttons_tells_its_poster_what_the_user_chose(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open_workspace(cx);
+    let center = cx.update(|_, cx| NotificationCenter::global(cx));
+    let answers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let ask = |text: &'static str, cx: &mut gpui::VisualTestContext| {
+        let answers = answers.clone();
+        let question = Notification::new(NotificationLevel::Info, "Test", text)
+            .with_actions(["Yes".into(), "No".into()]);
+        cx.update(|_, cx| {
+            notify_with_actions(
+                question,
+                move |action, _| answers.borrow_mut().push((text, action)),
+                cx,
+            )
+        })
+    };
+    let click = |selector: String, cx: &mut gpui::VisualTestContext| {
+        // Selectors are looked up as static strings.
+        let bounds = cx.debug_bounds(selector.leak()).expect("drawn");
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+    let first = ask("first", cx);
+    let second = ask("second", cx);
+    cx.run_until_parked();
+
+    // Information with buttons waits for an answer, however long it takes.
+    cx.executor().advance_clock(INFO_LIFETIME * 2);
+    cx.run_until_parked();
+    assert_eq!(center.read_with(cx, |center, _| center.shown().count()), 2);
+
+    // A button closes its toast and says which it was; the close button says none was.
+    click(format!("notification-action-{second}-1"), cx);
+    click(format!("notification-close-{first}"), cx);
+    assert_eq!(*answers.borrow(), [("second", Some(1)), ("first", None)]);
+    assert_eq!(center.read_with(cx, |center, _| center.shown().count()), 0);
+
+    // Dismissed by other code, it is told once too.
+    let third = ask("third", cx);
+    center.update(cx, |center, cx| {
+        center.dismiss(third, cx);
+        center.dismiss(third, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(answers.borrow()[2..], [("third", None)]);
+}
+
 /// What the custom editors of these tests show: the path they were built for.
 struct Card {
     path: std::path::PathBuf,

@@ -32,6 +32,16 @@ interface host {
     /// Shows a short message to the user, as a notification.
     show-message: func(level: message-level, message: string);
 
+    /// Names one notification shown with `show-notification`. Unique for as long as the IDE
+    /// runs, across all plugins and their reloads.
+    type notification-id = u64;
+
+    /// Shows a short message to the user, as a notification with a button for each of
+    /// `actions` (their labels, at most three: more are left out). Returns its id. The
+    /// notification stays until the user clicks a button or closes it, whatever its level;
+    /// either way the plugin is told once, with `handle-notification-closed`.
+    show-notification: func(level: message-level, message: string, actions: list<string>) -> notification-id;
+
     /// Changes the tree of one of the plugin's views, at any time after `render-view` returned
     /// it. `view-id` is the view id as written in the manifest's `contributes.views`. Patches
     /// for a view that is not shown are dropped: the IDE asks again with `render-view`.
@@ -43,6 +53,7 @@ world plugin {
     use view.{tree, event};
     use process.{process-id, output-stream};
     use editor.{instance-id, request};
+    use host.{notification-id};
 
     import host;
     import process;
@@ -104,6 +115,12 @@ world plugin {
 
     /// Tells the plugin that an editor's tab is gone: the last call for that instance.
     export close-editor: func(instance: instance-id);
+
+    /// Tells the plugin that a notification it showed with `show-notification` is gone:
+    /// `action` is the index in its `actions` of the button the user clicked, or empty if
+    /// the user closed it without choosing. Called once per notification, and not at all
+    /// for the notifications of a plugin that is unloaded while they are shown.
+    export handle-notification-closed: func(notification: notification-id, action: option<u32>);
 
     /// Gives the plugin what one of the processes it started printed. The bytes of one output
     /// arrive in order, split wherever they happened to be read: a line or a message may come

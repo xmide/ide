@@ -105,6 +105,9 @@ impl Plugin for Counter {
 
     fn close_editor(_: editor::InstanceId) {}
 
+    // This plugin shows no notification with buttons.
+    fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}
+
     // This plugin starts no process.
     fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
 

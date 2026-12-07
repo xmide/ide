@@ -38,6 +38,18 @@ impl HostHandler for Recorder {
         self.0.lock().unwrap().push(line);
     }
 
+    fn show_notification(
+        &mut self,
+        plugin_id: &str,
+        _id: u64,
+        level: MessageLevel,
+        message: &str,
+        actions: Vec<String>,
+    ) {
+        let line = format!("{plugin_id} notification {level:?}: {message} {actions:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
     fn update_view(&mut self, plugin_id: &str, view_id: &str, patches: Vec<view::Patch>) {
         let line = format!("{plugin_id} update {view_id}: {patches:?}");
         self.0.lock().unwrap().push(line);
@@ -161,6 +173,27 @@ fn a_command_runs_and_reaches_the_handler() {
     assert_eq!(
         recorder.calls(),
         ["xmide.hello message MessageLevel::Info: Hello from a plugin"]
+    );
+}
+
+#[test]
+fn a_notification_with_buttons_is_answered_with_the_button_clicked() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.run_command("ask").unwrap();
+    assert_eq!(
+        recorder.calls(),
+        ["xmide.hello notification MessageLevel::Info: Do you like cards? [\"Yes\", \"No\"]"]
+    );
+
+    // The ids come from one counter for the whole run: the fixture says which it got back.
+    plugin.notification_closed(7, Some(1)).unwrap();
+    plugin.notification_closed(8, None).unwrap();
+    assert_eq!(
+        recorder.calls()[1..],
+        [
+            "xmide.hello message MessageLevel::Info: Notification 7: answer No",
+            "xmide.hello message MessageLevel::Info: Notification 8: no answer",
+        ]
     );
 }
 

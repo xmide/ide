@@ -2,7 +2,7 @@
 //! (`xm_plugin_api/wit`), executed with wasmtime.
 //!
 //! A [`PluginHost`] loads a plugin folder into a [`Plugin`], whose exports the IDE calls. What
-//! the plugin calls back (`log`, `show-message`, `update-view`, the editor's `update`) goes to the [`HostHandler`]
+//! the plugin calls back (`log`, `show-message`, `show-notification`, `update-view`, the editor's `update`) goes to the [`HostHandler`]
 //! given at load time.
 //!
 //! A plugin is isolated. It gets an empty WASI context, so it has no files, environment,
@@ -24,6 +24,7 @@ use std::{
     collections::HashMap,
     fmt, fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::Duration,
 };
@@ -51,7 +52,15 @@ mod bindings {
     });
 }
 
-pub use bindings::xmide::plugin::host::{LogLevel, MessageLevel};
+pub use bindings::xmide::plugin::host::{LogLevel, MessageLevel, NotificationId};
+
+/// The most buttons a notification of `show-notification` has: more are left out.
+pub const MAX_NOTIFICATION_ACTIONS: usize = 3;
+
+/// The id of the next notification a plugin shows: unique for as long as the IDE runs, so
+/// that an answer for a notification of an unloaded plugin never names one of the plugin
+/// loaded in its place.
+static NEXT_NOTIFICATION: AtomicU64 = AtomicU64::new(1);
 
 /// The types of a view's UI tree, its patches and its events, as the host sees them.
 pub mod view {
@@ -87,6 +96,19 @@ pub trait HostHandler: Send + 'static {
 
     /// A short message to show to the user.
     fn show_message(&mut self, plugin_id: &str, level: MessageLevel, message: &str);
+
+    /// A short message to show to the user with a button for each of `actions` (at most
+    /// [`MAX_NOTIFICATION_ACTIONS`]), named `id`. Whoever shows it answers with
+    /// [`Plugin::notification_closed`]. By default it is dropped.
+    fn show_notification(
+        &mut self,
+        _plugin_id: &str,
+        _id: NotificationId,
+        _level: MessageLevel,
+        _message: &str,
+        _actions: Vec<String>,
+    ) {
+    }
 
     /// Changes to the tree of one of the plugin's views.
     fn update_view(&mut self, plugin_id: &str, view_id: &str, patches: Vec<view::Patch>);
@@ -302,6 +324,19 @@ impl bindings::xmide::plugin::host::Host for State {
 
     fn show_message(&mut self, level: MessageLevel, message: String) {
         self.handler.show_message(&self.plugin_id, level, &message);
+    }
+
+    fn show_notification(
+        &mut self,
+        level: MessageLevel,
+        message: String,
+        mut actions: Vec<String>,
+    ) -> NotificationId {
+        let id = NEXT_NOTIFICATION.fetch_add(1, Ordering::Relaxed);
+        actions.truncate(MAX_NOTIFICATION_ACTIONS);
+        self.handler
+            .show_notification(&self.plugin_id, id, level, &message, actions);
+        id
     }
 
     fn update_view(&mut self, view_id: String, patches: Vec<view::Patch>) {
@@ -727,6 +762,19 @@ impl Plugin {
         // After the call: the plugin can still write what it kept for the file.
         self.store.data_mut().editor_files.remove(&instance);
         closed
+    }
+
+    /// Tells the plugin that a notification it showed is gone: `action` is the index of the
+    /// button the user clicked, `None` if it was closed without one.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn notification_closed(
+        &mut self,
+        id: NotificationId,
+        action: Option<u32>,
+    ) -> Result<(), PluginError> {
+        self.call(|exports, store| exports.call_handle_notification_closed(store, id, action))
     }
 
     /// Gives the plugin what one of its sidecars printed

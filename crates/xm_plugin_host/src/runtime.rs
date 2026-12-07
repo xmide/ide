@@ -12,8 +12,8 @@ use std::{
 use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
 use crate::{
-    EditorInstanceId, EditorRequest, HostHandler, LogLevel, MessageLevel, Plugin, PluginError,
-    PluginHost, SidecarEvent, TextEdit, platform, view,
+    EditorInstanceId, EditorRequest, HostHandler, LogLevel, MessageLevel, NotificationId, Plugin,
+    PluginError, PluginHost, SidecarEvent, TextEdit, platform, view,
 };
 
 /// Overrides [`plugins_dir`]: for development and tests.
@@ -68,6 +68,18 @@ pub enum PluginEvent {
         level: MessageLevel,
         message: String,
     },
+    /// A plugin has a short message for the user with buttons, named `id`: to be answered
+    /// with [`PluginRuntime::close_notification`] when the user clicks one or closes it.
+    Notification {
+        plugin_id: String,
+        id: NotificationId,
+        level: MessageLevel,
+        message: String,
+        actions: Vec<String>,
+    },
+    /// The answer to a notification sent with [`PluginRuntime::close_notification`] could
+    /// not be delivered: the plugin crashed on it, overran or is stopped.
+    NotificationFailed { plugin_id: String, error: String },
     /// A plugin changed the tree of one of its views.
     ViewUpdate {
         plugin_id: String,
@@ -210,6 +222,23 @@ impl HostHandler for Forward {
             plugin_id: plugin_id.into(),
             level,
             message: message.into(),
+        });
+    }
+
+    fn show_notification(
+        &mut self,
+        plugin_id: &str,
+        id: NotificationId,
+        level: MessageLevel,
+        message: &str,
+        actions: Vec<String>,
+    ) {
+        (self.emit)(PluginEvent::Notification {
+            plugin_id: plugin_id.into(),
+            id,
+            level,
+            message: message.into(),
+            actions,
         });
     }
 
@@ -372,6 +401,11 @@ enum Request {
     CloseEditor {
         plugin_id: String,
         instance: EditorInstanceId,
+    },
+    CloseNotification {
+        plugin_id: String,
+        id: NotificationId,
+        action: Option<u32>,
     },
     /// One of the plugin's sidecars printed something or ended. Queued with the other
     /// requests, so a plugin gets everything in the order it happened.
@@ -578,6 +612,17 @@ impl PluginRuntime {
             plugin_id: plugin_id.into(),
             id,
             state,
+        });
+    }
+
+    /// Tells the plugin that one of its notifications is gone: `action` is the index of the
+    /// button the user clicked, `None` if it was closed without one. A failure arrives as
+    /// [`PluginEvent::NotificationFailed`].
+    pub fn close_notification(&self, plugin_id: &str, id: NotificationId, action: Option<u32>) {
+        let _ = self.requests.send(Request::CloseNotification {
+            plugin_id: plugin_id.into(),
+            id,
+            action,
         });
     }
 
@@ -844,6 +889,16 @@ impl Plugins {
                 instance,
             } => {
                 let _ = self.call(&plugin_id, |plugin| plugin.close_editor(instance));
+            }
+            Request::CloseNotification {
+                plugin_id,
+                id,
+                action,
+            } => {
+                let result = self.call(&plugin_id, |plugin| plugin.notification_closed(id, action));
+                if let Err(error) = result {
+                    (self.emit)(PluginEvent::NotificationFailed { plugin_id, error });
+                }
             }
             Request::Sidecar {
                 plugin_id,

@@ -7,9 +7,10 @@
 //!
 //! A toast shows the start of a long message, and all of it after a click on the text; only
 //! the newest few are on screen, the others counted in a line above them until there is room.
-//! A toast goes away with its close button.
+//! A toast goes away with its close button, or with one of its own buttons
+//! ([`notify_with_actions`]), whose poster is told which was clicked.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::{App, Context, Div, Entity, Global, Hsla, SharedString, div, prelude::*, px};
@@ -38,6 +39,10 @@ fn shortened(text: &str) -> Option<String> {
     (fits.len() < text.len()).then(|| format!("{}…", fits.trim_end()))
 }
 
+/// Told how a notification with buttons went away: the index of the button the user clicked,
+/// or `None` if it was closed without one.
+type OnClose = Box<dyn FnOnce(Option<usize>, &mut App)>;
+
 /// How serious a notification is: decides its colour and whether it goes away by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationLevel {
@@ -53,6 +58,9 @@ pub struct Notification {
     /// Who says it, shown above the text: a feature ("Plugins") or a plugin's name.
     pub source: SharedString,
     pub text: SharedString,
+    /// The labels of the toast's buttons, left to right. A notification with buttons never
+    /// goes away by itself.
+    pub actions: Vec<SharedString>,
 }
 
 impl Notification {
@@ -65,7 +73,15 @@ impl Notification {
             level,
             source: source.into(),
             text: text.into(),
+            actions: Vec::new(),
         }
+    }
+
+    /// The same notification with a button for each of `actions`.
+    #[must_use]
+    pub fn with_actions(mut self, actions: impl IntoIterator<Item = SharedString>) -> Self {
+        self.actions = actions.into_iter().collect();
+        self
     }
 }
 
@@ -76,6 +92,8 @@ pub struct NotificationCenter {
     shown: Vec<(u64, Notification)>,
     /// The ones whose toast shows all of a long message.
     expanded: HashSet<u64>,
+    /// Who is told how each notification posted with [`Self::post_with`] went away.
+    on_close: HashMap<u64, OnClose>,
     next_id: u64,
 }
 
@@ -106,7 +124,7 @@ impl NotificationCenter {
     pub fn post(&mut self, notification: Notification, cx: &mut Context<Self>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        if notification.level == NotificationLevel::Info {
+        if notification.level == NotificationLevel::Info && notification.actions.is_empty() {
             cx.spawn(async move |center, cx| {
                 cx.background_executor().timer(INFO_LIFETIME).await;
                 center.update(cx, |center, cx| center.dismiss(id, cx)).ok();
@@ -118,8 +136,35 @@ impl NotificationCenter {
         id
     }
 
+    /// [`Self::post`], and `on_close` is called once when the notification goes away: with
+    /// the index of the button clicked, or `None` if it was dismissed.
+    pub fn post_with(
+        &mut self,
+        notification: Notification,
+        on_close: impl FnOnce(Option<usize>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.post(notification, cx);
+        self.on_close.insert(id, Box::new(on_close));
+        id
+    }
+
+    /// The user clicked the button at `action` of a notification: it goes away, and whoever
+    /// posted it is told which. Does nothing if it is already gone.
+    pub fn answer(&mut self, id: u64, action: usize, cx: &mut Context<Self>) {
+        self.close(id, Some(action), cx);
+    }
+
     /// Takes a notification off the screen. Does nothing if it is already gone.
     pub fn dismiss(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.close(id, None, cx);
+    }
+
+    fn close(&mut self, id: u64, action: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(on_close) = self.on_close.remove(&id) {
+            // Later: it may post or dismiss notifications itself.
+            cx.defer(move |cx| on_close(action, cx));
+        }
         let before = self.shown.len();
         self.shown.retain(|(shown, _)| *shown != id);
         self.expanded.remove(&id);
@@ -148,6 +193,19 @@ pub fn notify(notification: Notification, cx: &mut App) {
     NotificationCenter::global(cx).update(cx, |center, cx| {
         center.post(notification, cx);
     });
+}
+
+/// Shows a notification with buttons (its [`actions`](Notification::actions)) and returns
+/// its id; `on_close` is told once how it went away, as with
+/// [`NotificationCenter::post_with`].
+pub fn notify_with_actions(
+    notification: Notification,
+    on_close: impl FnOnce(Option<usize>, &mut App) + 'static,
+    cx: &mut App,
+) -> u64 {
+    NotificationCenter::global(cx).update(cx, |center, cx| {
+        center.post_with(notification, on_close, cx)
+    })
 }
 
 impl Workspace {
@@ -208,6 +266,39 @@ impl Workspace {
                         Some(short) if !expanded => short.into(),
                         _ => notification.text.clone(),
                     });
+                let actions = notification
+                    .actions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, label)| {
+                        let center = center.clone();
+                        div()
+                            .id(SharedString::from(format!(
+                                "notification-action-{id}-{index}"
+                            )))
+                            .debug_selector(|| format!("notification-action-{id}-{index}"))
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(colors.button_background)
+                            .text_color(colors.button_foreground)
+                            .hover(|this| this.opacity(0.85))
+                            .on_click(move |_, _window, cx| {
+                                center.update(cx, |center, cx| center.answer(id, index, cx));
+                            })
+                            .child(label.clone())
+                    });
+                let buttons = (!notification.actions.is_empty()).then(|| {
+                    div()
+                        .pt(px(4.0))
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .text_sm()
+                        .children(actions)
+                });
                 let source = div()
                     .flex_1()
                     .min_w_0()
@@ -235,7 +326,8 @@ impl Workspace {
                             .flex_col()
                             .gap(px(2.0))
                             .child(div().flex().flex_row().child(source).child(close))
-                            .child(text),
+                            .child(text)
+                            .children(buttons),
                     )
             })
             .collect();

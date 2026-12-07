@@ -42,13 +42,13 @@ use xm_editor::{Document, DocumentEvent};
 use xm_plugin_api::{EditorPriority, Manifest, ViewLocation};
 use xm_plugin_host::{
     EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, MessageLevel,
-    PluginEvent, PluginRuntime, TextEdit, view,
+    NotificationId, PluginEvent, PluginRuntime, TextEdit, view,
 };
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     BottomPanelRegistry, CustomEditorData, CustomEditorRegistry, CustomEditorView, EditorRequest,
-    Notification, NotificationLevel, SavedView, SecondarySidePanelRegistry, SidePanelRegistry,
-    ViewTabRestorers, Workspace,
+    Notification, NotificationCenter, NotificationLevel, SavedView, SecondarySidePanelRegistry,
+    SidePanelRegistry, ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -107,6 +107,9 @@ pub struct Plugins {
     /// The view tabs of an earlier run that plugins were asked to restore and have not
     /// answered for yet, each with the number of the request and the window it was in.
     restoring: Vec<(u64, SavedView, AnyWindowHandle)>,
+    /// The notifications with buttons on screen, each with its id in the notification
+    /// centre, the plugin that showed it and the plugin's id for it.
+    asking: Vec<(u64, String, NotificationId)>,
 }
 
 /// Where the answer to a request made of an editor goes.
@@ -155,6 +158,39 @@ impl Plugins {
     pub fn run_command(&self, plugin_id: &str, command_id: &str) {
         if let Some(runtime) = &self.runtime {
             runtime.run_command(plugin_id, command_id);
+        }
+    }
+
+    /// Shows a plugin's notification with buttons; the user's answer goes back to the plugin.
+    fn show_notification(
+        &mut self,
+        plugin_id: String,
+        id: NotificationId,
+        notification: Notification,
+        cx: &mut App,
+    ) {
+        let shown = xm_workspace::notify_with_actions(
+            notification,
+            move |action, cx| {
+                cx.update_global::<Plugins, _>(|plugins, _| {
+                    plugins.notification_closed(id, action)
+                });
+            },
+            cx,
+        );
+        self.asking.push((shown, plugin_id, id));
+    }
+
+    /// The user answered a plugin's notification, or closed it: the plugin is told, unless
+    /// it was unloaded since.
+    fn notification_closed(&mut self, id: NotificationId, action: Option<usize>) {
+        let Some(index) = self.asking.iter().position(|(_, _, asked)| *asked == id) else {
+            return;
+        };
+        let (_, plugin_id, _) = self.asking.remove(index);
+        let action = action.and_then(|action| u32::try_from(action).ok());
+        if let Some(runtime) = &self.runtime {
+            runtime.close_notification(&plugin_id, id, action);
         }
     }
 
@@ -617,6 +653,17 @@ impl Plugins {
                 self.waiting.retain(|(_, asked, _)| *asked != plugin_id);
                 self.restoring
                     .retain(|(_, saved, _)| saved.owner != plugin_id);
+                // Its questions are taken off the screen: nobody is left to answer.
+                let (gone, asking) = std::mem::take(&mut self.asking)
+                    .into_iter()
+                    .partition(|(_, asker, _)| *asker == plugin_id);
+                self.asking = asking;
+                let center = NotificationCenter::global(cx);
+                center.update(cx, |center, cx| {
+                    for (shown, _, _) in gone {
+                        center.dismiss(shown, cx);
+                    }
+                });
                 cx.default_global::<ViewTabRestorers>()
                     .unregister(&plugin_id);
             }
@@ -630,13 +677,8 @@ impl Plugins {
                 level,
                 message,
             } => {
-                let level = match level {
-                    MessageLevel::Info => NotificationLevel::Info,
-                    MessageLevel::Warning => NotificationLevel::Warning,
-                    MessageLevel::Error => NotificationLevel::Error,
-                };
                 let source = self.display_name(&plugin_id);
-                xm_workspace::notify(Notification::new(level, source, message), cx);
+                xm_workspace::notify(Notification::new(level_of(level), source, message), cx);
             }
             PluginEvent::CommandFinished {
                 plugin_id,
@@ -658,6 +700,24 @@ impl Plugins {
                 error,
             } => {
                 eprintln!("xmide: [{plugin_id}] view {view_id} failed: {error}");
+                let source = self.display_name(&plugin_id);
+                let notification = Notification::new(NotificationLevel::Error, source, error);
+                xm_workspace::notify(notification, cx);
+            }
+            PluginEvent::Notification {
+                plugin_id,
+                id,
+                level,
+                message,
+                actions,
+            } => {
+                let source = self.display_name(&plugin_id);
+                let notification = Notification::new(level_of(level), source, message)
+                    .with_actions(actions.into_iter().map(Into::into));
+                self.show_notification(plugin_id, id, notification, cx);
+            }
+            PluginEvent::NotificationFailed { plugin_id, error } => {
+                eprintln!("xmide: [{plugin_id}] notification answer not taken: {error}");
                 let source = self.display_name(&plugin_id);
                 let notification = Notification::new(NotificationLevel::Error, source, error);
                 xm_workspace::notify(notification, cx);
@@ -764,6 +824,15 @@ impl Plugins {
 /// `<plugin id>.<command id>` with their title, so the command palette lists them, and bound
 /// to their default key when it is valid and free. A command that cannot be registered or a
 /// key that cannot be bound is reported to the user; the plugin stays active.
+/// How a plugin's message is shown.
+fn level_of(level: MessageLevel) -> NotificationLevel {
+    match level {
+        MessageLevel::Info => NotificationLevel::Info,
+        MessageLevel::Warning => NotificationLevel::Warning,
+        MessageLevel::Error => NotificationLevel::Error,
+    }
+}
+
 fn register_commands(manifest: &Manifest, cx: &mut App) {
     let warn = |text: String, cx: &mut App| {
         eprintln!("xmide: [{}] {text}", manifest.id);
@@ -1065,6 +1134,62 @@ mod tests {
             };
             center.shown().map(line).collect()
         })
+    }
+
+    #[gpui::test]
+    fn a_plugins_question_is_answered_once_and_goes_with_the_plugin(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Plugins::default()));
+        let ask = |id: NotificationId, cx: &mut TestAppContext| {
+            let question = PluginEvent::Notification {
+                plugin_id: "acme.hello".into(),
+                id,
+                level: MessageLevel::Info,
+                message: format!("Question {id}"),
+                actions: vec!["Yes".into(), "No".into()],
+            };
+            apply(question, cx);
+        };
+        let asking = |cx: &mut TestAppContext| {
+            cx.read(|cx| {
+                let asking = &cx.global::<Plugins>().asking;
+                asking.iter().map(|(_, _, id)| *id).collect::<Vec<_>>()
+            })
+        };
+        ask(10, cx);
+        ask(11, cx);
+        assert_eq!(
+            notifications(cx),
+            [
+                "Info acme.hello: Question 10",
+                "Info acme.hello: Question 11"
+            ]
+        );
+        let buttons = cx.update(|cx| {
+            let center = NotificationCenter::global(cx);
+            let center = center.read(cx);
+            center
+                .shown()
+                .map(|(_, shown)| shown.actions.len())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(buttons, [2, 2]);
+
+        // The answer to the first is taken (there is no plugin thread here to send it to).
+        cx.update(|cx| {
+            let center = NotificationCenter::global(cx);
+            center.update(cx, |center, cx| center.answer(0, 1, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(asking(cx), [11]);
+
+        // Unloaded: the other question is taken off the screen, with nobody told.
+        let unloaded = PluginEvent::Unloaded {
+            plugin_id: "acme.hello".into(),
+        };
+        apply(unloaded, cx);
+        cx.run_until_parked();
+        assert!(notifications(cx).is_empty());
+        assert!(asking(cx).is_empty());
     }
 
     #[gpui::test]

@@ -44,6 +44,8 @@
 //!
 //!     fn close_editor(_: editor::InstanceId) {}
 //!
+//!     fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}
+//!
 //!     fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
 //!
 //!     fn handle_process_exit(_: process::ProcessId, _exit_code: Option<i32>) {}
@@ -68,7 +70,9 @@ pub mod bindings {
 /// What a plugin implements: the exports of the `plugin` world.
 pub use bindings::Guest as Plugin;
 /// The functions the IDE gives to every plugin: the `host` interface.
-pub use bindings::xmide::plugin::host::{LogLevel, MessageLevel, log, show_message, update_view};
+pub use bindings::xmide::plugin::host::{
+    LogLevel, MessageLevel, NotificationId, log, show_message, show_notification, update_view,
+};
 
 /// The types of a view's UI tree, its patches and its events: the `view` interface.
 pub mod view {
