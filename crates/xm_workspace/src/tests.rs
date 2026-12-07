@@ -355,6 +355,128 @@ fn the_bottom_dock_shows_its_panels_under_tabs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn each_bottom_panel_has_a_command_and_can_be_hidden(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    // The terminal says how it takes the keyboard; the output does not.
+    let focused_terminal = std::rc::Rc::new(std::cell::Cell::new(0));
+    let focused = focused_terminal.clone();
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<BottomPanelRegistry>();
+        for (id, title) in [("output", "Output"), ("terminal", "Terminal")] {
+            let build = PlaceholderPanel::build(title);
+            registry.register(id, title, "", build).unwrap();
+        }
+        assert!(registry.set_focus("terminal", move |_, _, _| focused.set(focused.get() + 1)));
+        assert!(!registry.set_focus("problems", |_, _, _| {}));
+        cx.refresh_windows();
+    });
+    let commands = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let actions = cx.global::<ActionRegistry>().iter();
+            let shows =
+                actions.filter(|entry| entry.id().starts_with("workspace.show_bottom_panel."));
+            shows
+                .map(|entry| entry.title().to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    // (whether the dock is on screen, its active panel, the hidden panels)
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let hidden = workspace.hidden_bottom_panels.iter();
+            let mut hidden: Vec<String> = hidden.map(|id| id.to_string()).collect();
+            hidden.sort();
+            let active = workspace.active_bottom_panel().map(|id| id.to_string());
+            (workspace.bottom_dock.is_visible(), active, hidden)
+        })
+    };
+    let dock_has_keyboard = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, _| {
+            workspace.bottom_dock_focus.is_focused(window)
+        })
+    };
+    let menu = |cx: &mut gpui::VisualTestContext| {
+        let strip = cx.debug_bounds("bottom-dock-tabs").expect("drawn");
+        right_click(strip.center(), cx);
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| workspace.bottom_dock_menu_labels(cx))
+    };
+    let shown = |on_screen: bool, active: Option<&str>, hidden: &[&str]| {
+        let hidden = hidden.iter().map(|id| (*id).to_owned()).collect();
+        (on_screen, active.map(str::to_owned), hidden)
+    };
+    assert_eq!(commands(cx), ["Show Output Panel", "Show Terminal Panel"]);
+    assert_eq!(state(cx), shown(true, Some("output"), &[]));
+
+    // From the palette, with the dock hidden: the dock is back with that panel, which gets
+    // the keyboard its own way.
+    cx.simulate_keystrokes("cmd-j cmd-shift-p");
+    cx.simulate_input("show terminal");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(state(cx), shown(true, Some("terminal"), &[]));
+    assert_eq!(focused_terminal.get(), 1);
+    assert!(!dock_has_keyboard(cx));
+    // A panel that has no way of its own: the dock takes the keyboard, and the keys of the
+    // window still work from there.
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("show output");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(state(cx), shown(true, Some("output"), &[]));
+    assert!(dock_has_keyboard(cx));
+    cx.simulate_keystrokes("cmd-j cmd-j");
+    assert_eq!(state(cx), shown(true, Some("output"), &[]));
+
+    // Hidden from the menu of the tab strip: the panel shown leaves its place to the next,
+    // whose tab is now the first.
+    assert_eq!(
+        menu(cx),
+        Some(vec!["Hide Output".into(), "Hide Terminal".into()])
+    );
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(state(cx), shown(true, Some("terminal"), &["output"]));
+    let strip = cx.debug_bounds("bottom-dock-tabs").unwrap();
+    assert_eq!(
+        cx.debug_bounds("dock-tab-terminal").unwrap().left(),
+        strip.left()
+    );
+    // The last one hidden: the dock stays, empty, and its menu brings them back.
+    assert_eq!(
+        menu(cx),
+        Some(vec!["Show Output".into(), "Hide Terminal".into()])
+    );
+    cx.simulate_keystrokes("up enter");
+    assert_eq!(state(cx), shown(true, None, &["output", "terminal"]));
+    assert_eq!(
+        menu(cx),
+        Some(vec!["Show Output".into(), "Show Terminal".into()])
+    );
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), shown(true, None, &["output", "terminal"]));
+    assert_eq!(menu(cx).map(|lines| lines.len()), Some(2));
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(state(cx), shown(true, Some("terminal"), &["output"]));
+    assert_eq!(focused_terminal.get(), 2);
+    // A hidden panel's command shows it again too.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.show_bottom_panel(&"output".into(), window, cx);
+        workspace.show_bottom_panel(&"problems".into(), window, cx);
+    });
+    assert_eq!(state(cx), shown(true, Some("output"), &[]));
+
+    // A panel that goes takes its command with it.
+    cx.update(|_, cx| {
+        assert!(
+            cx.default_global::<BottomPanelRegistry>()
+                .unregister("output")
+        );
+        cx.refresh_windows();
+    });
+    assert_eq!(commands(cx), ["Show Terminal Panel"]);
+}
+
+#[gpui::test]
 fn the_secondary_side_dock_is_there_only_while_it_has_panels(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);
     // (whether the dock is on screen, its active panel, the panels with a view built)

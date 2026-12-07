@@ -56,12 +56,13 @@ mod session;
 mod status_bar;
 mod title_bar;
 
+pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
 pub use close::quit;
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use context_menu::{ContextMenu, ContextMenuItem};
 pub use contributions::{
-    BottomPanelRegistry, BuildPanelView, DuplicateId, SecondarySidePanelRegistry, SidePanel,
-    SidePanelRegistry, StatusAlignment, StatusBarRegistry, StatusItem,
+    BottomPanelRegistry, BuildPanelView, DuplicateId, FocusPanelView, SecondarySidePanelRegistry,
+    SidePanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry, StatusItem,
 };
 pub use custom_editors::{
     AnswerEditorRequest, BuildEditorView, CustomEditor, CustomEditorData, CustomEditorRegistry,
@@ -81,7 +82,7 @@ pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use title_bar::title_bar_options;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui::{
@@ -298,6 +299,12 @@ pub struct Workspace {
     /// And for the bottom dock.
     active_bottom_panel: Option<SharedString>,
     bottom_panel_views: HashMap<SharedString, (u64, AnyView)>,
+    /// The bottom panels the user took out of the tab strip, in this window.
+    hidden_bottom_panels: HashSet<SharedString>,
+    /// The keyboard focus of the bottom dock, for a panel that has none of its own.
+    bottom_dock_focus: FocusHandle,
+    /// The menu of the bottom dock's tab strip while it is open. See `bottom_dock.rs`.
+    bottom_dock_menu: Option<(Entity<ContextMenu>, Subscription)>,
 }
 
 impl Workspace {
@@ -326,6 +333,7 @@ impl Workspace {
         .detach();
 
         Self::observe_notifications(cx);
+        bottom_dock::keep_panel_commands(cx);
 
         // An editor that leaves the registry (its plugin was unloaded) leaves its tabs, and
         // one that arrives (its plugin was loaded after the file opened) takes them.
@@ -367,6 +375,9 @@ impl Workspace {
             secondary_panel_views: HashMap::new(),
             active_bottom_panel: None,
             bottom_panel_views: HashMap::new(),
+            hidden_bottom_panels: HashSet::new(),
+            bottom_dock_focus: cx.focus_handle(),
+            bottom_dock_menu: None,
             open_files: Vec::new(),
             editor_data: HashMap::new(),
             editor_moves: HashMap::new(),
@@ -485,12 +496,17 @@ impl Render for Workspace {
             .child(self.render_panes(cx));
         // The handle of a dock is there even when the dock is hidden, to drag it back out.
         center = center.child(self.resize_handle(DockPosition::Bottom, cx));
+        if !self.bottom_dock.is_visible() && self.bottom_dock_focus.contains_focused(window, cx) {
+            // The keyboard does not stay in a dock that is no longer drawn: no key would
+            // find the window's actions from there.
+            self.focus_active_tab(window, cx);
+        }
         if self.bottom_dock.is_visible() {
             let available =
                 viewport.height - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT - EDITOR_AREA_MIN_HEIGHT;
             let height = self.bottom_dock.size_within(available);
             // Its panels under their tabs, or an empty region while it has none.
-            center = center.child(if self.active_bottom_panel.is_some() {
+            center = center.child(if self.has_bottom_panels(cx) {
                 self.render_bottom_dock(height, window, cx)
             } else {
                 region("Bottom dock", colors.bottom_dock_background)
@@ -554,6 +570,12 @@ impl Render for Workspace {
                     this.toggle_secondary_side_dock(cx)
                 }),
             )
+            .on_action(cx.listener(|this, action: &ShowBottomPanel, window, cx| {
+                this.show_bottom_panel(&action.id, window, cx)
+            }))
+            .on_action(cx.listener(|this, action: &HideBottomPanel, window, cx| {
+                this.hide_bottom_panel(&action.id, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_command_palette(window, cx)
             }))
@@ -663,6 +685,7 @@ impl Render for Workspace {
             .child(status_bar)
             .children(self.render_notifications(cx))
             .children(self.render_palette_overlay(cx))
+            .children(self.render_bottom_dock_menu(cx))
     }
 }
 

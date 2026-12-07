@@ -32,6 +32,9 @@ impl std::error::Error for DuplicateId {}
 /// being built.
 pub type BuildPanelView = Rc<dyn Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> AnyView>;
 
+/// Gives the keyboard to the view a panel's [`BuildPanelView`] made.
+pub type FocusPanelView = Rc<dyn Fn(&AnyView, &mut Window, &mut App)>;
+
 /// A panel the side dock can show, with its entry in the activity bar.
 #[derive(Clone)]
 pub struct SidePanel {
@@ -43,6 +46,9 @@ pub struct SidePanel {
     pub icon: SharedString,
     /// Builds what the side dock shows for this panel.
     pub build_view: BuildPanelView,
+    /// How the view takes the keyboard, for a panel that has a place for it: see
+    /// [`SidePanelRegistry::set_focus`].
+    pub focus_view: Option<FocusPanelView>,
     /// Different for every registration, also of the same id again: how a workspace knows
     /// that a view it built belongs to a panel that has since been removed or replaced.
     pub(crate) registration: u64,
@@ -76,6 +82,7 @@ impl SidePanelRegistry {
             title: title.into(),
             icon: icon.into(),
             build_view: Rc::new(build_view),
+            focus_view: None,
             registration: self.registered,
         });
         Ok(())
@@ -88,6 +95,20 @@ impl SidePanelRegistry {
         let before = self.panels.len();
         self.panels.retain(|panel| panel.id.as_ref() != id);
         self.panels.len() != before
+    }
+
+    /// Says how the view of a registered panel takes the keyboard when the user asks for the
+    /// panel with a command. Without it the keyboard goes to the dock around the view.
+    /// Returns whether the panel is registered.
+    pub fn set_focus(
+        &mut self,
+        id: &str,
+        focus_view: impl Fn(&AnyView, &mut Window, &mut App) + 'static,
+    ) -> bool {
+        let panel = self.panels.iter_mut().find(|panel| panel.id.as_ref() == id);
+        panel
+            .map(|panel| panel.focus_view = Some(Rc::new(focus_view)))
+            .is_some()
     }
 
     pub fn get(&self, id: &str) -> Option<&SidePanel> {
@@ -131,7 +152,8 @@ impl std::ops::DerefMut for SecondarySidePanelRegistry {
 
 /// The panels of the bottom dock, under the editor area: a third registry of the same kind.
 /// Each panel is a tab of the dock, by its title, in registration order; its `icon` is not
-/// shown. While there is none the dock is an empty region.
+/// shown. While there is none the dock is an empty region. Each also has a command, "Show
+/// <title> Panel": see `bottom_dock.rs`.
 #[derive(Default)]
 pub struct BottomPanelRegistry(SidePanelRegistry);
 

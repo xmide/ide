@@ -65,9 +65,10 @@ impl Workspace {
 
     /// For each dock: drops the views built for panels that have been removed from its
     /// registry, or removed and registered again, since they were built. If its active panel
-    /// is gone, or it has none yet, the first one registered becomes active. Called before
-    /// drawing.
+    /// is gone, or it has none yet, the first one registered becomes active: in the bottom
+    /// dock, the first one that is not hidden. Called before drawing.
     pub(crate) fn forget_removed_panels(&mut self, cx: &mut Context<Self>) {
+        let hidden = std::mem::take(&mut self.hidden_bottom_panels);
         for dock in [PanelDock::Side, PanelDock::Secondary, PanelDock::Bottom] {
             let registry = panel_registry(dock, cx);
             let find = |id: &SharedString| registry.and_then(|registry| registry.get(id));
@@ -76,10 +77,13 @@ impl Workspace {
                 find(id).map(|panel| panel.registration) == Some(*registration)
             });
             if active.as_ref().is_none_or(|id| find(id).is_none()) {
-                let first = registry.and_then(|registry| registry.iter().next());
+                let shown =
+                    |panel: &&SidePanel| dock != PanelDock::Bottom || !hidden.contains(&panel.id);
+                let first = registry.and_then(|registry| registry.iter().find(shown));
                 *active = first.map(|panel| panel.id.clone());
             }
         }
+        self.hidden_bottom_panels = hidden;
     }
 
     /// The view of the active panel of the side dock, built the first time it is asked for.
@@ -113,7 +117,7 @@ impl Workspace {
     }
 
     /// One tab per panel of a dock, by title, the active one marked. A click shows that
-    /// panel.
+    /// panel. The bottom dock's has no tab for a hidden panel, and a menu on a right-click.
     pub(crate) fn render_dock_tabs(&self, dock: PanelDock, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
         let (active, background) = match dock {
@@ -125,6 +129,7 @@ impl Workspace {
         let panels: Vec<SidePanel> = registry
             .into_iter()
             .flat_map(|all| all.iter().cloned())
+            .filter(|panel| dock != PanelDock::Bottom || !self.is_bottom_panel_hidden(&panel.id))
             .collect();
         let tabs = panels.into_iter().map(|panel| {
             let is_active = active.as_ref() == Some(&panel.id);
@@ -160,6 +165,19 @@ impl Workspace {
             .overflow_hidden()
             .border_b_1()
             .border_color(colors.border)
+            .when(dock == PanelDock::Bottom, |strip| {
+                strip
+                    .debug_selector(|| "bottom-dock-tabs".into())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.open_bottom_dock_menu(event.position, window, cx);
+                            // The menu has the keyboard: the press does not give it to the
+                            // dock.
+                            cx.stop_propagation();
+                        }),
+                    )
+            })
             .children(tabs)
     }
 
