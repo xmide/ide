@@ -4354,3 +4354,99 @@ fn a_view_tab_with_a_state_is_remembered_and_handed_back_to_its_owner(cx: &mut T
         .collect();
     assert_eq!(states, ["select 2", "select 3"]);
 }
+
+/// Waits until the project roots of the workspace are `expected`, as (path, owner/kind).
+/// The file index lists on a thread of its own and hears from the system when it does.
+fn expect_project_roots(
+    workspace: &Entity<Workspace>,
+    expected: &[(&str, &str)],
+    cx: &mut gpui::VisualTestContext,
+) {
+    let start = std::time::Instant::now();
+    let mut roots = Vec::new();
+    while start.elapsed() < std::time::Duration::from_secs(10) {
+        // What the workspace does every `WATCH_INTERVAL`.
+        workspace.update(cx, |workspace, cx| workspace.refresh_project_roots(cx));
+        cx.run_until_parked();
+        roots = workspace.read_with(cx, |workspace, _| {
+            let short = |root: &xm_project::ProjectRoot| {
+                (root.path.clone(), format!("{}/{}", root.owner, root.kind))
+            };
+            workspace.project_roots().iter().map(short).collect()
+        });
+        let short = roots
+            .iter()
+            .map(|(path, kind)| (path.as_str(), kind.as_str()));
+        if short.eq(expected.iter().copied()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the project roots are {roots:?}");
+}
+
+#[gpui::test]
+fn project_roots_follow_the_marker_files_and_the_registered_kinds(cx: &mut TestAppContext) {
+    let files = [
+        ".gitignore",
+        "Cargo.toml",
+        "backend/Cargo.toml",
+        "backend/tools/gen/Cargo.toml",
+        "frontend/package.json",
+        "frontend/node_modules/left-pad/package.json",
+        "docs/readme.md",
+    ];
+    let folder = TestFolder::new("project-roots", &files);
+    std::fs::write(folder.0.join(".gitignore"), "node_modules/\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let register = |owner: &'static str, id: &'static str, marker: &'static str| {
+        move |_: &mut Window, cx: &mut App| {
+            let registry = cx.default_global::<ProjectKindRegistry>();
+            let marks = move |name: &str| name == marker;
+            registry.register(owner, id, marks).unwrap();
+        }
+    };
+    cx.update(register("rust", "cargo", "Cargo.toml"));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    // Nested roots too, and the folder itself.
+    let cargo = [
+        ("", "rust/cargo"),
+        ("backend", "rust/cargo"),
+        ("backend/tools/gen", "rust/cargo"),
+    ];
+    expect_project_roots(&workspace, &cargo, cx);
+
+    // Another owner's kind: what git ignores is not searched.
+    cx.update(register("web", "npm", "package.json"));
+    let both = [cargo[0], cargo[1], cargo[2], ("frontend", "web/npm")];
+    expect_project_roots(&workspace, &both, cx);
+
+    // A marker file appears, in a folder that is a root already, and another goes.
+    std::fs::write(folder.0.join("backend/package.json"), "").unwrap();
+    std::fs::remove_file(folder.0.join("backend/tools/gen/Cargo.toml")).unwrap();
+    let changed = [
+        ("", "rust/cargo"),
+        ("backend", "rust/cargo"),
+        ("backend", "web/npm"),
+        ("frontend", "web/npm"),
+    ];
+    expect_project_roots(&workspace, &changed, cx);
+
+    // An owner goes, with its kinds.
+    cx.update(|_, cx| {
+        let registry = cx.global_mut::<ProjectKindRegistry>();
+        assert!(registry.unregister_owner("rust"));
+    });
+    let npm = [("backend", "web/npm"), ("frontend", "web/npm")];
+    expect_project_roots(&workspace, &npm, cx);
+
+    // Another folder has its own roots, and none of the last one's meanwhile.
+    workspace.update_in(cx, |workspace, window, cx| {
+        let frontend = folder.0.join("frontend");
+        workspace.open_folder(frontend, window, cx).unwrap();
+        assert!(workspace.project_roots().is_empty());
+    });
+    expect_project_roots(&workspace, &[("", "web/npm")], cx);
+}

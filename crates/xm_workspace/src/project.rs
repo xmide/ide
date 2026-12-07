@@ -227,6 +227,7 @@ impl Workspace {
                         workspace.check_open_files(window, cx);
                     }
                     workspace.refresh_file_finder(cx);
+                    workspace.refresh_project_roots(cx);
                 });
                 if alive.is_err() {
                     return;
@@ -262,6 +263,7 @@ impl Workspace {
         // Listing every file starts now, in the background, so Go to File has them.
         self.file_index = Some(FileIndex::new(project.entry(project.root()).path(), false));
         self.project = Some(project);
+        self.forget_project_roots();
         self.start_project_watch(window, cx);
         // The title the system knows the window by: the Window menu, Mission Control.
         window.set_window_title(self.project_name().unwrap_or_default());

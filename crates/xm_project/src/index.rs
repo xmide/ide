@@ -13,6 +13,11 @@
 //! a file or a directory appears, goes or is renamed in a directory it listed. What happens
 //! inside the directories it left out does not concern it, so a build writing thousands of
 //! files there does not make it list anything.
+//!
+//! Besides the files to open, the index keeps the *entries*: every file and folder git does
+//! not ignore, whether the ignored files are listed or not. That is what the folder is made
+//! of as far as source goes, for whoever looks for something by name
+//! ([`find_roots`](crate::find_roots)).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -45,6 +50,8 @@ struct State {
     include_ignored: AtomicBool,
     /// The last list, replaced whole when a new one is ready.
     files: Mutex<Arc<Vec<String>>>,
+    /// The files and folders git does not ignore, replaced with `files`.
+    entries: Mutex<Arc<Vec<String>>>,
     /// The directories that list was read from, as absolute paths.
     directories: Mutex<HashSet<PathBuf>>,
     /// How many lists were made so far.
@@ -66,6 +73,7 @@ impl FileIndex {
             root,
             include_ignored: AtomicBool::new(include_ignored),
             files: Mutex::default(),
+            entries: Mutex::default(),
             directories: Mutex::default(),
             version: AtomicU64::new(0),
             dirty: AtomicBool::new(false),
@@ -90,8 +98,15 @@ impl FileIndex {
         lock(&self.state.files).clone()
     }
 
-    /// A number that grows every time [`Self::files`] has a new list to give. Zero until
-    /// the first one.
+    /// The files and the folders of the project that git does not ignore, whether
+    /// [`Self::files`] has the ignored ones or not: paths like those of the files, sorted.
+    /// A `.git` is among them, file or folder, though nothing inside it is.
+    pub fn entries(&self) -> Arc<Vec<String>> {
+        lock(&self.state.entries).clone()
+    }
+
+    /// A number that grows every time [`Self::files`] and [`Self::entries`] have a new list
+    /// to give. Zero until the first one.
     pub fn version(&self) -> u64 {
         self.state.version.load(Ordering::Acquire)
     }
@@ -131,11 +146,12 @@ impl State {
         let stopped = || self.stopped.load(Ordering::Acquire);
         while !stopped() {
             self.dirty.store(false, Ordering::Release);
-            let Some((files, directories)) = self.list() else {
+            let Some(listing) = self.list() else {
                 return;
             };
-            *lock(&self.directories) = directories;
-            *lock(&self.files) = Arc::new(files);
+            *lock(&self.directories) = listing.directories;
+            *lock(&self.files) = Arc::new(listing.files);
+            *lock(&self.entries) = Arc::new(listing.entries);
             self.version.fetch_add(1, Ordering::Release);
 
             // `park` can return for no reason, so the flags are what counts.
@@ -146,10 +162,21 @@ impl State {
         }
     }
 
-    /// Reads the folder: its files, and the directories they were found in. `None` if the
-    /// index was dropped meanwhile.
-    fn list(&self) -> Option<(Vec<String>, HashSet<PathBuf>)> {
-        let rules = !self.include_ignored.load(Ordering::Relaxed);
+    /// Reads the folder. `None` if the index was dropped meanwhile.
+    fn list(&self) -> Option<Listing> {
+        let mut listing = self.walk(true)?;
+        if self.include_ignored.load(Ordering::Relaxed) {
+            // The entries stay those git does not ignore; the files are all of them.
+            let all = self.walk(false)?;
+            listing.files = all.files;
+            listing.directories = all.directories;
+        }
+        Some(listing)
+    }
+
+    /// Goes through the folder, following git's rules about what to ignore or not. `None`
+    /// if the index was dropped meanwhile.
+    fn walk(&self, rules: bool) -> Option<Listing> {
         let mut walk = WalkBuilder::new(&self.root);
         walk.hidden(false) // files starting with a dot are files like any other
             .parents(rules)
@@ -159,31 +186,44 @@ impl State {
             .git_exclude(rules)
             // A `.gitignore` says what is not source, in a git repository or not.
             .require_git(false)
-            // What git keeps for itself is never something to open.
-            .filter_entry(|entry| entry.file_name() != ".git");
+            // What git keeps for itself is never something to open: a `.git` is seen, so
+            // that it can be known to be there, and not entered.
+            .filter_entry(|entry| !is_git(entry.path().parent()));
 
-        let mut files = Vec::new();
-        let mut directories = HashSet::new();
+        let mut listing = Listing::default();
         // Entries that cannot be read (no permission, gone meanwhile) are left out.
         for entry in walk.build().flatten() {
             if self.stopped.load(Ordering::Acquire) {
                 return None;
             }
             let path = entry.path();
+            if entry.depth() == 0 {
+                listing.directories.insert(path.to_path_buf());
+                continue;
+            }
             let Some(kind) = entry.file_type() else {
                 continue;
             };
-            if kind.is_dir() {
-                directories.insert(path.to_path_buf());
-            } else if kind.is_file() || path.is_file() {
-                // The second case is a link to a file. A name that is not Unicode cannot
-                // be shown or typed, so it is not listed.
-                let relative = path.strip_prefix(&self.root).ok().and_then(Path::to_str);
-                files.extend(relative.map(|path| path.replace(std::path::MAIN_SEPARATOR, "/")));
+            // The second case is a link to a file.
+            let (is_directory, is_file) = (kind.is_dir(), kind.is_file() || path.is_file());
+            if !is_directory && !is_file {
+                continue;
             }
+            // A name that is not Unicode cannot be shown or typed, so it is not listed.
+            let relative = path.strip_prefix(&self.root).ok().and_then(Path::to_str);
+            let relative = relative.map(|path| path.replace(std::path::MAIN_SEPARATOR, "/"));
+            if is_git(Some(path)) {
+                // Not a file to open, nor a directory whose changes matter.
+            } else if is_directory {
+                listing.directories.insert(path.to_path_buf());
+            } else {
+                listing.files.extend(relative.clone());
+            }
+            listing.entries.extend(relative);
         }
-        files.sort_unstable();
-        Some((files, directories))
+        listing.files.sort_unstable();
+        listing.entries.sort_unstable();
+        Some(listing)
     }
 
     /// Asks the system about changes anywhere in the folder; those that matter wake up
@@ -209,6 +249,23 @@ impl State {
         watcher.watch(&root, RecursiveMode::Recursive).ok()?;
         Some(watcher)
     }
+}
+
+/// What one reading of the folder found.
+#[derive(Default)]
+struct Listing {
+    /// The files to open.
+    files: Vec<String>,
+    /// The files and the folders, a `.git` included.
+    entries: Vec<String>,
+    /// The directories that were read, as absolute paths.
+    directories: HashSet<PathBuf>,
+}
+
+/// Whether `path` is where git keeps what is its own.
+fn is_git(path: Option<&Path>) -> bool {
+    path.and_then(Path::file_name)
+        .is_some_and(|name| name == ".git")
 }
 
 /// Whether this kind of change can add a file to the list or take one off. Reading a file
@@ -325,6 +382,44 @@ mod tests {
         expect_files(&index, &all);
         index.set_include_ignored(false);
         expect_files(&index, &listed);
+    }
+
+    #[test]
+    fn the_entries_are_what_git_does_not_ignore_folders_included() {
+        let folder = TestFolder::new("index-entries", PROJECT);
+        let index = FileIndex::new(&folder.0, false);
+        let entries = [
+            ".git",
+            ".github",
+            ".github/workflows",
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            "readme.md",
+            "src",
+            "src/main.rs",
+            "src/ui",
+            "src/ui/.gitignore",
+            "src/ui/panel.rs",
+        ];
+        let files = [
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            "readme.md",
+            "src/main.rs",
+            "src/ui/.gitignore",
+            "src/ui/panel.rs",
+        ];
+        expect_files(&index, &files);
+        assert_eq!(*index.entries(), entries);
+
+        // Listing the ignored files does not make them entries.
+        index.set_include_ignored(true);
+        let start = Instant::now();
+        while !index.files().iter().any(|file| file == "build.log") {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(*index.entries(), entries);
     }
 
     #[test]

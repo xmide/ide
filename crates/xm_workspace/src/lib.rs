@@ -48,6 +48,7 @@ mod pane_group;
 mod panes;
 mod placeholder_panel;
 mod project;
+mod project_roots;
 mod replace;
 mod save;
 mod search_panel;
@@ -79,6 +80,7 @@ pub use notifications::{
 pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
+pub use project_roots::ProjectKindRegistry;
 pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use title_bar::title_bar_options;
@@ -251,6 +253,8 @@ pub struct Workspace {
     project: Option<Worktree>,
     /// Every file of that folder, listed in the background, for Go to File.
     file_index: Option<FileIndex>,
+    /// The projects found in that folder. See `project_roots.rs`.
+    project_roots: project_roots::FoundRoots,
     /// The watch on that folder, for changes made by other programs. See `project.rs`.
     project_watch: Option<project::ProjectWatch>,
     /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
@@ -363,6 +367,7 @@ impl Workspace {
             command_palette: None,
             file_finder: None,
             file_index: None,
+            project_roots: project_roots::FoundRoots::default(),
             // Start on the first registered panel.
             active_panel: cx
                 .try_global::<SidePanelRegistry>()

@@ -6,12 +6,14 @@
 //! - `worktree`: the folder as a tree of files and directories, read one directory at a time.
 //! - `watch`: hearing from the system that directories changed.
 //! - `index`: every file of the folder, listed in the background, to find one by name.
+//! - `roots`: which folders of the folder are the root of a project.
 //! - `search`: the files of the folder that contain some text, found in the background.
 //! - `session`: what was open in the folder, kept between runs of the IDE.
 
 mod file;
 mod index;
 mod platform;
+mod roots;
 mod search;
 mod session;
 mod watch;
@@ -23,6 +25,7 @@ pub use file::{
 };
 pub use index::FileIndex;
 pub use platform::move_to_trash;
+pub use roots::{Marks, ProjectKind, ProjectRoot, find_roots};
 pub use search::{
     FileMatches, LineMatch, Replacer, SearchError, SearchQuery, SearchScope, TextSearch,
     line_starts,
