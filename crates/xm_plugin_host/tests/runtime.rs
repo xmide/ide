@@ -268,6 +268,34 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         next(&events),
         PluginEvent::TabTitled { instance: FIRST_TAB_INSTANCE, title, .. } if title == "Card (1)"
     ));
+    // The state it gave the tab is what restores it, in a new instance; the answer has the
+    // caller's id, also when there is no tab to show.
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TabStateSet { instance: FIRST_TAB_INSTANCE, state: Some(state), .. }
+            if state == "1"
+    ));
+    runtime.restore_tab("xmide.hello", 40, "1".into());
+    let restored = FIRST_TAB_INSTANCE + 1;
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TabRestored { id: 40, result: Ok((instance, tree)), .. }
+            if instance == restored && tree.nodes.len() == 4
+    ));
+    runtime.close_editor("xmide.hello", restored);
+    assert!(matches!(next(&events), PluginEvent::Log { .. }));
+    runtime.restore_tab("xmide.hello", 41, "many".into());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TabRestored { id: 41, result: Err(message), .. }
+            if message.contains("is not the state of a card")
+    ));
+    runtime.restore_tab("xmide.twin", 42, "1".into());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TabRestored { id: 42, result: Err(message), .. }
+            if message.contains("not running")
+    ));
     runtime.run_command("xmide.hello", "focus-card");
     assert!(matches!(
         next(&events),

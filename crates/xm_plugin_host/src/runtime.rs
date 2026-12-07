@@ -136,6 +136,21 @@ pub enum PluginEvent {
         plugin_id: String,
         instance: EditorInstanceId,
     },
+    /// A plugin gave one of its view tabs the state to restore it from, or took it away
+    /// (`None`): what to keep for [`PluginRuntime::restore_tab`] in a later run.
+    TabStateSet {
+        plugin_id: String,
+        instance: EditorInstanceId,
+        state: Option<String>,
+    },
+    /// The answer to [`PluginRuntime::restore_tab`], named by the caller's `id`: the new
+    /// instance of the tab and its tree, or why there is no such tab (the plugin refused,
+    /// failed or is not running).
+    TabRestored {
+        plugin_id: String,
+        id: u64,
+        result: Result<(EditorInstanceId, view::Tree), String>,
+    },
     /// One of a plugin's open editors says whether it has unsaved changes.
     EditorModified {
         plugin_id: String,
@@ -271,6 +286,14 @@ impl HostHandler for Forward {
         });
     }
 
+    fn set_tab_state(&mut self, plugin_id: &str, instance: EditorInstanceId, state: Option<&str>) {
+        (self.emit)(PluginEvent::TabStateSet {
+            plugin_id: plugin_id.into(),
+            instance,
+            state: state.map(Into::into),
+        });
+    }
+
     fn set_editor_modified(&mut self, plugin_id: &str, instance: EditorInstanceId, modified: bool) {
         (self.emit)(PluginEvent::EditorModified {
             plugin_id: plugin_id.into(),
@@ -340,6 +363,11 @@ enum Request {
         plugin_id: String,
         instance: EditorInstanceId,
         path: PathBuf,
+    },
+    RestoreTab {
+        plugin_id: String,
+        id: u64,
+        state: String,
     },
     CloseEditor {
         plugin_id: String,
@@ -539,6 +567,17 @@ impl PluginRuntime {
             plugin_id: plugin_id.into(),
             instance,
             path,
+        });
+    }
+
+    /// Asks the plugin to open again a view tab from the state it gave it in an earlier
+    /// run, as [`PluginEvent::TabStateSet`]. The answer arrives as
+    /// [`PluginEvent::TabRestored`] with this `id`, which is the caller's to choose.
+    pub fn restore_tab(&self, plugin_id: &str, id: u64, state: String) {
+        let _ = self.requests.send(Request::RestoreTab {
+            plugin_id: plugin_id.into(),
+            id,
+            state,
         });
     }
 
@@ -768,6 +807,20 @@ impl Plugins {
                 (self.emit)(PluginEvent::EditorRequestAnswered {
                     plugin_id,
                     instance,
+                    id,
+                    result,
+                });
+            }
+            Request::RestoreTab {
+                plugin_id,
+                id,
+                state,
+            } => {
+                let result = self
+                    .call(&plugin_id, |plugin| plugin.restore_tab(&state))
+                    .and_then(|answer| answer);
+                (self.emit)(PluginEvent::TabRestored {
+                    plugin_id,
                     id,
                     result,
                 });

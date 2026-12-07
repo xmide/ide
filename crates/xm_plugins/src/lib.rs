@@ -669,6 +669,8 @@ impl Plugins {
             } => self.with_tab(&plugin_id, instance, cx, |workspace, view, window, cx| {
                 workspace.close_view(view, window, cx);
             }),
+            // Not kept yet: the IDE does not open view tabs again after a restart.
+            PluginEvent::TabStateSet { .. } | PluginEvent::TabRestored { .. } => {}
         }
     }
 }

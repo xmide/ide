@@ -49,6 +49,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "handle-editor-text",
             "handle-editor-request",
             "handle-editor-moved",
+            "restore-tab",
             "close-editor",
             "handle-process-output",
             "handle-process-exit"
@@ -77,7 +78,10 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
 
     let tab = &resolve.interfaces[package.interfaces["tab"]];
     let functions: Vec<&str> = tab.functions.keys().map(String::as_str).collect();
-    assert_eq!(functions, ["open", "set-title", "focus", "close"]);
+    assert_eq!(
+        functions,
+        ["open", "set-title", "focus", "close", "set-state"]
+    );
 
     let view = &resolve.interfaces[package.interfaces["view"]];
     let mut types: Vec<&str> = view.types.keys().map(String::as_str).collect();

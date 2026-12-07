@@ -78,6 +78,12 @@ impl HostHandler for Recorder {
         self.0.lock().unwrap().push(line);
     }
 
+    fn set_tab_state(&mut self, plugin_id: &str, instance: u64, state: Option<&str>) {
+        let tab = instance - FIRST_TAB_INSTANCE;
+        let line = format!("{plugin_id} tab {tab} state: {state:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
     fn close_tab(&mut self, plugin_id: &str, instance: u64) {
         let line = format!("{plugin_id} close tab {}", instance - FIRST_TAB_INSTANCE);
         self.0.lock().unwrap().push(line);
@@ -507,7 +513,13 @@ fn a_view_tab_is_an_editor_instance_the_plugin_opens_retitles_focuses_and_closes
     let calls = recorder.calls();
     assert!(calls[2].contains("Signed 1 times"), "{}", calls[2]);
     assert!(calls[3].ends_with("modified: true"), "{}", calls[3]);
-    assert_eq!(calls[4..], ["xmide.hello tab 1 title: Card (1)"]);
+    assert_eq!(
+        calls[4..],
+        [
+            "xmide.hello tab 1 title: Card (1)",
+            "xmide.hello tab 1 state: Some(\"1\")"
+        ]
+    );
     assert_eq!(
         plugin.editor_request(second, EditorRequest::Undo).unwrap(),
         Ok(())
@@ -532,4 +544,35 @@ fn a_view_tab_is_an_editor_instance_the_plugin_opens_retitles_focuses_and_closes
             "xmide.hello focus tab 0"
         ]
     );
+
+    // A tab comes back from the state the plugin gave it in an earlier run: a new instance
+    // with the plugin's tree for that state, and one of its view tabs from then on.
+    let (restored, tree) = plugin.restore_tab("2").unwrap().unwrap();
+    assert_eq!(restored, FIRST_TAB_INSTANCE + 2);
+    let texts = |tree: &view::Tree| {
+        let text = |node: &view::Node| match &node.kind {
+            view::NodeKind::Text(text) => Some(text.clone()),
+            _ => None,
+        };
+        tree.nodes.iter().filter_map(text).collect::<Vec<_>>()
+    };
+    assert_eq!(texts(&tree), ["Signed 2 times", "2 open"]);
+    let before = recorder.calls().len();
+    plugin
+        .editor_event(restored, &view::Event::Click(2))
+        .unwrap();
+    assert_eq!(
+        recorder.calls()[before + 2..],
+        [
+            "xmide.hello tab 2 title: Card (3)",
+            "xmide.hello tab 2 state: Some(\"3\")"
+        ]
+    );
+    // A state the plugin cannot read is refused: there is no tab. The instance it was
+    // offered is not given to another tab.
+    let refused = plugin.restore_tab("many").unwrap().unwrap_err();
+    assert_eq!(refused, "\"many\" is not the state of a card");
+    plugin.run_command("open-card").unwrap();
+    let opened = "xmide.hello open tab 4 \"Card\" with 4 nodes";
+    assert_eq!(recorder.calls().last().unwrap(), opened);
 }

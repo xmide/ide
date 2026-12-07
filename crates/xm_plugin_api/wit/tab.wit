@@ -7,6 +7,9 @@
 /// sent what the user does with `handle-editor-event`, asked to save, undo and redo with
 /// `handle-editor-request` (never to reload), and ended with `close-editor` when the tab is
 /// gone, whoever closed it. It has no file: `read-file` and `write-file` refuse it.
+///
+/// A view tab that was given a state with `set-state` can come back after the IDE starts
+/// again: the plugin is then asked for its tree with `restore-tab`.
 interface tab {
     use view.{tree};
     use editor.{instance-id};
@@ -26,4 +29,11 @@ interface tab {
     /// Closes a view tab without asking the user, whatever `set-modified` said: the plugin
     /// is the one closing it. `close-editor` follows.
     close: func(instance: instance-id);
+
+    /// Gives a view tab the state to restore it from, in place of the one it had: text the
+    /// plugin writes and reads itself (JSON, a query, an id), of 64 KiB at most. The IDE
+    /// keeps it with the tab's title and hands it to `restore-tab` when it opens the tab
+    /// again. `none` takes the state away: the tab is then not restored, as one that never
+    /// had a state. Fails, and changes nothing, for a state that is too large.
+    set-state: func(instance: instance-id, state: option<string>) -> result<_, string>;
 }

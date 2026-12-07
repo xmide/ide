@@ -38,6 +38,10 @@
 //!
 //!     fn handle_editor_moved(_: editor::InstanceId, _path: String) {}
 //!
+//!     fn restore_tab(_: editor::InstanceId, _state: String) -> Result<Tree, String> {
+//!         Err("this plugin has no tabs to restore".into())
+//!     }
+//!
 //!     fn close_editor(_: editor::InstanceId) {}
 //!
 //!     fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
@@ -83,7 +87,7 @@ pub mod editor {
 /// View tabs, the tabs a plugin opens itself: the `tab` interface. A view tab is then one of
 /// the plugin's open editors, without a file.
 pub mod tab {
-    pub use super::bindings::xmide::plugin::tab::{close, focus, open, set_title};
+    pub use super::bindings::xmide::plugin::tab::{close, focus, open, set_state, set_title};
 }
 
 /// Sidecars, the processes the IDE runs for a plugin: the `process` interface. Needs the

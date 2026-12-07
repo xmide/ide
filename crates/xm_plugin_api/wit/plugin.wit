@@ -94,6 +94,14 @@ world plugin {
     /// `write-file` of the `editor` interface already act on the file at its new place.
     export handle-editor-moved: func(instance: instance-id, path: string);
 
+    /// Opens again a view tab that had a state when the IDE last showed it: `state` is what
+    /// the plugin last gave it with `set-state` of the `tab` interface, in an earlier run
+    /// of the plugin. Returns the tab's tree; `instance` is the new id of the tab, which is
+    /// from then on an open view tab as if `open` had returned it, with the title and the
+    /// state it had. An error means the plugin cannot restore it: the tab is not shown,
+    /// and `instance` names nothing.
+    export restore-tab: func(instance: instance-id, state: string) -> result<tree, string>;
+
     /// Tells the plugin that an editor's tab is gone: the last call for that instance.
     export close-editor: func(instance: instance-id);
 

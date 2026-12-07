@@ -71,6 +71,9 @@ pub use bindings::xmide::plugin::editor::Request as EditorRequest;
 /// for files with [`Plugin::open_editor`] stays below it.
 pub const FIRST_TAB_INSTANCE: EditorInstanceId = 1 << 63;
 
+/// The largest state, in bytes, a plugin may give a view tab to restore it from.
+pub const MAX_TAB_STATE: usize = 64 * 1024;
+
 /// Identifies one open editor of a plugin: one tab. Chosen by whoever calls
 /// [`Plugin::open_editor`], and not to be reused while the plugin runs.
 pub type EditorInstanceId = u64;
@@ -139,6 +142,17 @@ pub trait HostHandler: Send + 'static {
     /// The plugin closes one of its view tabs. Whoever shows it answers with
     /// [`Plugin::close_editor`] once it is gone.
     fn close_tab(&mut self, _plugin_id: &str, _instance: EditorInstanceId) {}
+
+    /// The plugin gives one of its view tabs the state to restore it from, or takes it
+    /// away: what to hand to [`Plugin::restore_tab`] in a later run. By default it is
+    /// dropped.
+    fn set_tab_state(
+        &mut self,
+        _plugin_id: &str,
+        _instance: EditorInstanceId,
+        _state: Option<&str>,
+    ) {
+    }
 
     /// Where what the plugin's sidecars do is reported. Asked once, when the plugin is
     /// loaded; the result is called on background threads, so it should only hand the event
@@ -341,6 +355,22 @@ impl bindings::xmide::plugin::tab::Host for State {
 
     fn close(&mut self, instance: EditorInstanceId) {
         self.handler.close_tab(&self.plugin_id, instance);
+    }
+
+    fn set_state(
+        &mut self,
+        instance: EditorInstanceId,
+        state: Option<String>,
+    ) -> Result<(), String> {
+        let size = state.as_ref().map_or(0, String::len);
+        if size > MAX_TAB_STATE {
+            return Err(format!(
+                "the state is {size} bytes, over the {MAX_TAB_STATE} a tab's state may be"
+            ));
+        }
+        self.handler
+            .set_tab_state(&self.plugin_id, instance, state.as_deref());
+        Ok(())
     }
 }
 
@@ -650,6 +680,24 @@ impl Plugin {
         request: EditorRequest,
     ) -> Result<Result<(), String>, PluginError> {
         self.call(|exports, store| exports.call_handle_editor_request(store, instance, request))
+    }
+
+    /// Asks the plugin to open again a view tab from the state it gave it in an earlier
+    /// run. The tab gets a new instance id, as one the plugin opens itself; with the
+    /// plugin's tree it is one of its open view tabs. The inner error is the plugin's
+    /// answer that it cannot restore it: there is then no such tab.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn restore_tab(
+        &mut self,
+        state: &str,
+    ) -> Result<Result<(EditorInstanceId, view::Tree), String>, PluginError> {
+        let tabs_opened = &mut self.store.data_mut().tabs_opened;
+        let instance = FIRST_TAB_INSTANCE + *tabs_opened;
+        *tabs_opened += 1;
+        let tree = self.call(|exports, store| exports.call_restore_tab(store, instance, state))?;
+        Ok(tree.map(|tree| (instance, tree)))
     }
 
     /// The file of one of the plugin's open editors is now at `path`: the plugin is told,

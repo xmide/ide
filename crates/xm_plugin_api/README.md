@@ -97,6 +97,11 @@ impl Plugin for Hello {
     // The file of an open editor was renamed or moved.
     fn handle_editor_moved(_: editor::InstanceId, _path: String) {}
 
+    // A view tab comes back from the state it was given (see "View tabs").
+    fn restore_tab(_: editor::InstanceId, _state: String) -> Result<Tree, String> {
+        Err("this plugin has no tabs to restore".into())
+    }
+
     fn close_editor(_: editor::InstanceId) {}
 
     // What a process the plugin started printed, and its end (see "Processes").
@@ -278,8 +283,22 @@ with `editor::update`, take clicks in `handle_editor_event`, mark unsaved change
 `handle_editor_request`. `close_editor(instance)` is called when the tab is gone, whether the
 user or the plugin closed it. It has no file: `read_file` and `write_file` refuse it.
 
-The tab opens in the window the user is in, and stays there. Not there yet: a tab is not
-restored when the IDE starts again.
+The tab opens in the window the user is in, and stays there.
+
+A tab that should come back when the IDE starts again is given a state (decision-19): text
+the plugin writes and reads itself, 64 KiB at most, replaced each time it changes.
+
+```rust
+guest::tab::set_state(instance, Some(r#"{"query":"select 1"}"#))?; // `None` takes it away
+```
+
+In a later run the plugin is asked for the tab with `restore_tab(instance, state)`: return
+its tree for that state, and keep `instance` as the id of the tab, which is an open view tab
+as if `open` had returned it, with the title and the state it had. Return an error for a
+state that cannot be restored: no tab is shown. A tab that has no state is not restored.
+
+Not there yet: this part is the API only. The IDE keeps the states and calls `restore_tab`
+once its side is in place.
 
 ## Processes
 

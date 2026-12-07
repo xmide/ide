@@ -211,6 +211,8 @@ impl Plugin for Hello {
             // A card in a tab of its own says so in its title.
             if TABS.lock().unwrap().contains(&instance) {
                 tab::set_title(instance, &format!("Card ({signatures})"));
+                // Its signatures are what it comes back with after a restart.
+                let _ = tab::set_state(instance, Some(&signatures.to_string()));
             }
         }
     }
@@ -258,6 +260,17 @@ impl Plugin for Hello {
 
     fn handle_editor_moved(instance: InstanceId, path: String) {
         guest::log(LogLevel::Debug, &format!("card {instance} moved to {path}"));
+    }
+
+    /// A card in a tab of its own comes back with the signatures it had.
+    fn restore_tab(instance: InstanceId, state: String) -> Result<Tree, String> {
+        let signatures: u32 = state
+            .parse()
+            .map_err(|_| format!("{state:?} is not the state of a card"))?;
+        let mut cards = CARDS.lock().unwrap();
+        cards.push((instance, signatures));
+        TABS.lock().unwrap().push(instance);
+        Ok(card_tree(format!("Signed {signatures} times"), cards.len()))
     }
 
     fn close_editor(instance: InstanceId) {

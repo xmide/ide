@@ -98,6 +98,11 @@ impl Plugin for Counter {
 
     fn handle_editor_moved(_: editor::InstanceId, _path: String) {}
 
+    // This plugin opens no view tabs.
+    fn restore_tab(_: editor::InstanceId, _state: String) -> Result<Tree, String> {
+        Err("the counter has no tabs to restore".into())
+    }
+
     fn close_editor(_: editor::InstanceId) {}
 
     // This plugin starts no process.
