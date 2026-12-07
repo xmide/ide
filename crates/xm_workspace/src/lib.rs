@@ -21,9 +21,11 @@
 //! [`ToggleSideDock`] and [`ToggleBottomDock`] actions. [`ToggleCommandPalette`] shows the
 //! command palette on top of everything. Notifications ([`notify`]) are toasts over the
 //! bottom-right corner. A secondary side dock, on the right, appears while something is
-//! registered in [`SecondarySidePanelRegistry`]; [`ToggleSecondarySideDock`] hides it.
+//! registered in [`SecondarySidePanelRegistry`]; [`ToggleSecondarySideDock`] hides it. The
+//! bottom dock shows the panels of [`BottomPanelRegistry`], one tab each.
 
 mod activity_bar;
+mod bottom_dock;
 mod close;
 mod command_palette;
 mod context_menu;
@@ -58,8 +60,8 @@ pub use close::quit;
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use context_menu::{ContextMenu, ContextMenuItem};
 pub use contributions::{
-    BuildPanelView, DuplicateId, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry,
-    StatusAlignment, StatusBarRegistry, StatusItem,
+    BottomPanelRegistry, BuildPanelView, DuplicateId, SecondarySidePanelRegistry, SidePanel,
+    SidePanelRegistry, StatusAlignment, StatusBarRegistry, StatusItem,
 };
 pub use custom_editors::{
     AnswerEditorRequest, BuildEditorView, CustomEditor, CustomEditorData, CustomEditorRegistry,
@@ -293,6 +295,9 @@ pub struct Workspace {
     /// The same two for the secondary side dock.
     active_secondary_panel: Option<SharedString>,
     secondary_panel_views: HashMap<SharedString, (u64, AnyView)>,
+    /// And for the bottom dock.
+    active_bottom_panel: Option<SharedString>,
+    bottom_panel_views: HashMap<SharedString, (u64, AnyView)>,
 }
 
 impl Workspace {
@@ -360,6 +365,8 @@ impl Workspace {
             // Its first panel becomes active when one is registered.
             active_secondary_panel: None,
             secondary_panel_views: HashMap::new(),
+            active_bottom_panel: None,
+            bottom_panel_views: HashMap::new(),
             open_files: Vec::new(),
             editor_data: HashMap::new(),
             editor_moves: HashMap::new(),
@@ -481,11 +488,15 @@ impl Render for Workspace {
         if self.bottom_dock.is_visible() {
             let available =
                 viewport.height - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT - EDITOR_AREA_MIN_HEIGHT;
-            center = center.child(
+            let height = self.bottom_dock.size_within(available);
+            // Its panels under their tabs, or an empty region while it has none.
+            center = center.child(if self.active_bottom_panel.is_some() {
+                self.render_bottom_dock(height, window, cx)
+            } else {
                 region("Bottom dock", colors.bottom_dock_background)
-                    .h(self.bottom_dock.size_within(available))
-                    .flex_none(),
-            );
+                    .h(height)
+                    .flex_none()
+            });
         }
 
         // Everything above the status bar, left to right.

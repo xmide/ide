@@ -1,22 +1,38 @@
 //! The activity bar: one entry per registered side panel, and what selecting one does.
 
+use std::collections::HashMap;
+
 use gpui::{
-    AnyView, App, Context, Div, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*,
+    AnyView, App, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Window, div,
+    prelude::*, px,
 };
 
 use crate::{
-    ACTIVITY_BAR_WIDTH, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry, Workspace,
+    ACTIVITY_BAR_WIDTH, BottomPanelRegistry, SecondarySidePanelRegistry, SidePanel,
+    SidePanelRegistry, Workspace,
 };
 
-/// The registry of the side dock's panels, or of the secondary side dock's.
-pub(crate) fn panel_registry(secondary: bool, cx: &App) -> Option<&SidePanelRegistry> {
-    if secondary {
-        let registry = cx.try_global::<SecondarySidePanelRegistry>()?;
-        Some(registry)
-    } else {
-        cx.try_global::<SidePanelRegistry>()
+const DOCK_TABS_HEIGHT: Pixels = px(28.0);
+
+/// The docks that show registered panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelDock {
+    Side,
+    Secondary,
+    Bottom,
+}
+
+/// The registry of a dock's panels.
+pub(crate) fn panel_registry(dock: PanelDock, cx: &App) -> Option<&SidePanelRegistry> {
+    match dock {
+        PanelDock::Side => cx.try_global::<SidePanelRegistry>(),
+        PanelDock::Secondary => Some(cx.try_global::<SecondarySidePanelRegistry>()?),
+        PanelDock::Bottom => Some(cx.try_global::<BottomPanelRegistry>()?),
     }
 }
+
+/// The views built for a dock's panels, by panel id, each with its registration.
+type PanelViews = HashMap<SharedString, (u64, AnyView)>;
 
 impl Workspace {
     pub fn active_panel(&self) -> Option<&SharedString> {
@@ -35,22 +51,27 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The active panel of a dock and the views built for its panels.
+    fn dock_panels(&mut self, dock: PanelDock) -> (&mut Option<SharedString>, &mut PanelViews) {
+        match dock {
+            PanelDock::Side => (&mut self.active_panel, &mut self.panel_views),
+            PanelDock::Secondary => (
+                &mut self.active_secondary_panel,
+                &mut self.secondary_panel_views,
+            ),
+            PanelDock::Bottom => (&mut self.active_bottom_panel, &mut self.bottom_panel_views),
+        }
+    }
+
     /// For each dock: drops the views built for panels that have been removed from its
     /// registry, or removed and registered again, since they were built. If its active panel
     /// is gone, or it has none yet, the first one registered becomes active. Called before
     /// drawing.
     pub(crate) fn forget_removed_panels(&mut self, cx: &mut Context<Self>) {
-        for secondary in [false, true] {
-            let registry = panel_registry(secondary, cx);
+        for dock in [PanelDock::Side, PanelDock::Secondary, PanelDock::Bottom] {
+            let registry = panel_registry(dock, cx);
             let find = |id: &SharedString| registry.and_then(|registry| registry.get(id));
-            let (active, views) = if secondary {
-                (
-                    &mut self.active_secondary_panel,
-                    &mut self.secondary_panel_views,
-                )
-            } else {
-                (&mut self.active_panel, &mut self.panel_views)
-            };
+            let (active, views) = self.dock_panels(dock);
             views.retain(|id, (registration, _)| {
                 find(id).map(|panel| panel.registration) == Some(*registration)
             });
@@ -68,35 +89,78 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyView> {
-        self.dock_panel_view(false, window, cx)
+        self.dock_panel_view(PanelDock::Side, window, cx)
     }
 
-    /// The view of the active panel of the side dock, or of the secondary one.
+    /// The view of the active panel of a dock, built the first time it is asked for.
     pub(crate) fn dock_panel_view(
         &mut self,
-        secondary: bool,
+        dock: PanelDock,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyView> {
-        let (active, views) = if secondary {
-            (&self.active_secondary_panel, &self.secondary_panel_views)
-        } else {
-            (&self.active_panel, &self.panel_views)
-        };
+        let (active, views) = self.dock_panels(dock);
         let id = active.clone()?;
         if let Some((_, view)) = views.get(&id) {
             return Some(view.clone());
         }
-        let panel = panel_registry(secondary, cx)?.get(&id)?;
+        let panel = panel_registry(dock, cx)?.get(&id)?;
         let (build_view, registration) = (panel.build_view.clone(), panel.registration);
         let view = build_view(cx.weak_entity(), window, cx);
-        let views = if secondary {
-            &mut self.secondary_panel_views
-        } else {
-            &mut self.panel_views
-        };
+        let (_, views) = self.dock_panels(dock);
         views.insert(id, (registration, view.clone()));
         Some(view)
+    }
+
+    /// One tab per panel of a dock, by title, the active one marked. A click shows that
+    /// panel.
+    pub(crate) fn render_dock_tabs(&self, dock: PanelDock, cx: &mut Context<Self>) -> Div {
+        let colors = xm_theme::colors(cx);
+        let (active, background) = match dock {
+            PanelDock::Bottom => (&self.active_bottom_panel, colors.bottom_dock_background),
+            PanelDock::Secondary => (&self.active_secondary_panel, colors.side_dock_background),
+            PanelDock::Side => (&self.active_panel, colors.side_dock_background),
+        };
+        let registry = panel_registry(dock, cx);
+        let panels: Vec<SidePanel> = registry
+            .into_iter()
+            .flat_map(|all| all.iter().cloned())
+            .collect();
+        let tabs = panels.into_iter().map(|panel| {
+            let is_active = active.as_ref() == Some(&panel.id);
+            let selector = format!("dock-tab-{}", panel.id);
+            div()
+                .debug_selector(|| selector)
+                .h_full()
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .border_b_2()
+                .border_color(if is_active { colors.accent } else { background })
+                .when(!is_active, |this| {
+                    this.text_color(colors.text_muted)
+                        .hover(|style| style.text_color(colors.text))
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| match dock {
+                        PanelDock::Side => this.select_panel(&panel.id, cx),
+                        PanelDock::Secondary => this.select_secondary_panel(&panel.id, cx),
+                        PanelDock::Bottom => this.select_bottom_panel(&panel.id, cx),
+                    }),
+                )
+                .child(panel.title)
+        });
+        div()
+            .h(DOCK_TABS_HEIGHT)
+            .flex_none()
+            .flex()
+            .flex_row()
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(colors.border)
+            .children(tabs)
     }
 
     /// The view built for a panel in this window, if it has been shown.

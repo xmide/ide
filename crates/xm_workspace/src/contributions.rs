@@ -129,6 +129,28 @@ impl std::ops::DerefMut for SecondarySidePanelRegistry {
     }
 }
 
+/// The panels of the bottom dock, under the editor area: a third registry of the same kind.
+/// Each panel is a tab of the dock, by its title, in registration order; its `icon` is not
+/// shown. While there is none the dock is an empty region.
+#[derive(Default)]
+pub struct BottomPanelRegistry(SidePanelRegistry);
+
+impl Global for BottomPanelRegistry {}
+
+impl std::ops::Deref for BottomPanelRegistry {
+    type Target = SidePanelRegistry;
+
+    fn deref(&self) -> &SidePanelRegistry {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for BottomPanelRegistry {
+    fn deref_mut(&mut self) -> &mut SidePanelRegistry {
+        &mut self.0
+    }
+}
+
 /// Which end of the status bar an item sits at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusAlignment {

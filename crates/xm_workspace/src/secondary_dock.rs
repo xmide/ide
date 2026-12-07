@@ -3,13 +3,12 @@
 //! [`SecondarySidePanelRegistry`](crate::SecondarySidePanelRegistry). Nothing built in adds
 //! one, so the dock is not drawn until something does; then it shows the first panel.
 
-use gpui::{
-    Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Window, div, prelude::*, px,
+use gpui::{Context, Div, Pixels, SharedString, Window, div, prelude::*};
+
+use crate::{
+    Workspace,
+    activity_bar::{PanelDock, panel_registry},
 };
-
-use crate::{SidePanel, Workspace, activity_bar::panel_registry};
-
-const SWITCHER_HEIGHT: Pixels = px(28.0);
 
 impl Workspace {
     /// The panel the secondary side dock shows. `None` while it has no panel.
@@ -45,7 +44,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = xm_theme::colors(cx);
-        let view = self.dock_panel_view(true, window, cx);
+        let view = self.dock_panel_view(PanelDock::Secondary, window, cx);
+        // Tabs to choose a panel only when there is more than one.
+        let several = panel_registry(PanelDock::Secondary, cx).is_some_and(|all| all.len() > 1);
+        let tabs = several.then(|| self.render_dock_tabs(PanelDock::Secondary, cx));
         div()
             .w(width)
             .flex_none()
@@ -53,50 +55,7 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .bg(colors.side_dock_background)
-            .children(self.render_secondary_switcher(cx))
+            .children(tabs)
             .child(div().flex_1().min_h_0().children(view))
-    }
-
-    /// One entry per panel, by title, when there is more than one to choose from.
-    fn render_secondary_switcher(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let colors = xm_theme::colors(cx);
-        let registry = panel_registry(true, cx).filter(|registry| registry.len() > 1)?;
-        let panels: Vec<SidePanel> = registry.iter().cloned().collect();
-        let entries = panels.into_iter().map(|panel| {
-            let is_active = self.active_secondary_panel.as_ref() == Some(&panel.id);
-            div()
-                .h_full()
-                .px(px(10.0))
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .border_b_2()
-                .border_color(if is_active {
-                    colors.accent
-                } else {
-                    colors.side_dock_background
-                })
-                .when(!is_active, |this| {
-                    this.text_color(colors.text_muted)
-                        .hover(|style| style.text_color(colors.text))
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                        this.select_secondary_panel(&panel.id, cx);
-                    }),
-                )
-                .child(panel.title)
-        });
-        let switcher = div()
-            .h(SWITCHER_HEIGHT)
-            .flex_none()
-            .flex()
-            .flex_row()
-            .overflow_hidden()
-            .border_b_1()
-            .border_color(colors.border)
-            .children(entries);
-        Some(switcher)
     }
 }

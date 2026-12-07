@@ -278,6 +278,83 @@ fn dragging_a_dock_past_its_minimum_hides_it_and_dragging_its_edge_shows_it(
 }
 
 #[gpui::test]
+fn the_bottom_dock_shows_its_panels_under_tabs(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    // (whether the dock is on screen, its active panel, the panels with a view built)
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let built = workspace.bottom_panel_views.keys();
+            let mut built: Vec<String> = built.map(|id| id.to_string()).collect();
+            built.sort();
+            (
+                workspace.bottom_dock.is_visible(),
+                workspace.active_bottom_panel().map(|id| id.to_string()),
+                built,
+            )
+        })
+    };
+    let change = |id: &'static str, add: bool, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let registry = cx.default_global::<BottomPanelRegistry>();
+            if add {
+                let build = PlaceholderPanel::build(id);
+                registry.register(id, id, "", build).unwrap();
+            } else {
+                assert!(registry.unregister(id));
+            }
+            cx.refresh_windows();
+        });
+    };
+    let shown = |on_screen: bool, active: &str, built: &[&str]| {
+        let built = built.iter().map(|id| (*id).to_owned()).collect();
+        (on_screen, Some(active.to_owned()), built)
+    };
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let tab = cx.debug_bounds(selector).expect("drawn");
+        cx.simulate_mouse_down(tab.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(tab.center(), MouseButton::Left, Modifiers::default());
+    };
+    workspace.update(cx, |workspace, cx| {
+        if !workspace.bottom_dock.is_visible() {
+            workspace.toggle_bottom_dock(cx);
+        }
+    });
+
+    // No panel: the dock is there, empty.
+    assert_eq!(state(cx), (true, None, Vec::new()));
+    assert!(cx.debug_bounds("dock-tab-output").is_none());
+
+    // The first panel registered is the one shown; a second waits behind its tab.
+    change("output", true, cx);
+    change("terminal", true, cx);
+    assert_eq!(state(cx), shown(true, "output", &["output"]));
+    let (output, terminal) = ("dock-tab-output", "dock-tab-terminal");
+    let tab = |selector, cx: &mut gpui::VisualTestContext| cx.debug_bounds(selector).unwrap();
+    assert!(tab(output, cx).right() <= tab(terminal, cx).left());
+    click(terminal, cx);
+    assert_eq!(state(cx), shown(true, "terminal", &["output", "terminal"]));
+
+    // Hidden and shown again with its key, the dock shows the panel it had.
+    cx.simulate_keystrokes("cmd-j");
+    assert_eq!(state(cx), shown(false, "terminal", &["output", "terminal"]));
+    cx.simulate_keystrokes("cmd-j");
+    assert_eq!(state(cx), shown(true, "terminal", &["output", "terminal"]));
+    // Choosing a panel shows the dock.
+    cx.simulate_keystrokes("cmd-j");
+    workspace.update(cx, |workspace, cx| {
+        workspace.select_bottom_panel(&"output".into(), cx);
+    });
+    assert_eq!(state(cx), shown(true, "output", &["output", "terminal"]));
+
+    // The active panel removed: the other takes its place. The last one removed: empty.
+    change("output", false, cx);
+    assert_eq!(state(cx), shown(true, "terminal", &["terminal"]));
+    change("terminal", false, cx);
+    assert_eq!(state(cx), (true, None, Vec::new()));
+}
+
+#[gpui::test]
 fn the_secondary_side_dock_is_there_only_while_it_has_panels(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);
     // (whether the dock is on screen, its active panel, the panels with a view built)
