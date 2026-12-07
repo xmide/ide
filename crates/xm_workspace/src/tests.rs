@@ -3200,9 +3200,45 @@ fn the_files_of_a_removed_custom_editor_are_opened_again_as_text(cx: &mut TestAp
         assert_eq!(editor.read(cx).buffer().text(), "ace of spades");
     });
 
-    // Registered again, it is a new editor: the text tab stays until the file is reopened.
+    // Registered again, it is the default for the file again and takes its tab back.
     register_card_editor("cards", true, "card", cx);
-    assert_eq!(tab_kinds(&workspace, cx), ["text", "text", "text"]);
+    assert_eq!(tab_kinds(&workspace, cx), ["text", "card a.card", "text"]);
+}
+
+#[gpui::test]
+fn a_text_tab_goes_to_the_editor_that_becomes_the_default_for_its_file(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("late-editor", &["a.card", "b.card", "c.card", "d.txt"]);
+    let (workspace, cx) = open_workspace(cx);
+    // An editor that is not the default changes nothing for the files opened later.
+    register_card_editor("fancy", false, "card", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        for name in ["a.card", "b.card", "c.card", "d.txt"] {
+            workspace.open_file(folder.0.join(name), window, cx);
+        }
+        // One has unsaved changes; one the user wants as text.
+        workspace.open_file(folder.0.join("b.card"), window, cx);
+    });
+    cx.simulate_input("two of hearts");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("c.card"), window, cx);
+        workspace.reopen_active_file(Some("fancy".into()), window, cx);
+        workspace.reopen_active_file(None, window, cx);
+        workspace.open_file(folder.0.join("d.txt"), window, cx);
+    });
+    assert_eq!(tab_kinds(&workspace, cx), ["text"; 5]);
+
+    // The default arrives late, as a plugin's does: the untouched file goes to it, where
+    // its tab was, and the user stays where they are.
+    register_card_editor("cards", true, "card", cx);
+    assert_eq!(
+        tab_kinds(&workspace, cx),
+        ["text", "card a.card", "text", "text", "text"]
+    );
+    assert_eq!(
+        panes_state(&workspace, cx),
+        "[Untitled-1,a.card,b.card,c.card,d.txt]"
+    );
+    assert_eq!(focused_tab(&workspace, cx), Some(4));
 }
 
 #[gpui::test]

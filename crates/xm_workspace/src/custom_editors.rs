@@ -502,7 +502,11 @@ impl Workspace {
     /// or removed and registered again, are opened again the way they open now (as text,
     /// unless another editor is their default), where their first tab was. Their other tabs
     /// close. The pane the user was working in stays the active one.
-    pub(crate) fn reopen_files_of_removed_editors(
+    ///
+    /// So are the files open as text that an editor is now the default for: plugins load
+    /// after the window, when the files of the last time are open already. A file with
+    /// unsaved changes stays as it is, and so does one the user asked for as text.
+    pub(crate) fn reopen_files_of_changed_editors(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -517,29 +521,40 @@ impl Workspace {
                     editor.map(|editor| editor.registration) != Some(*registration)
                 })
         };
+        let is_late = |file: &&OpenFile| {
+            let document = self.view_document(file.views[0], cx);
+            let is_modified = document.is_some_and(|document| document.read(cx).is_modified());
+            let default = registry.and_then(|registry| registry.default_for(&file.path));
+            file.custom_editor.is_none() && !file.as_text && !is_modified && default.is_some()
+        };
         let gone: Vec<(PathBuf, Vec<EntityId>)> = self
             .open_files
             .iter()
-            .filter(is_gone)
+            .filter(|file| is_gone(file) || is_late(file))
             .map(|file| (file.path.clone(), file.views.clone()))
             .collect();
         if gone.is_empty() {
             return;
         }
         let active = self.pane.clone();
+        let tab = active.read(cx).active_view().map(|view| view.entity_id());
         for (path, views) in gone {
             self.replace_file_tabs(&path, views, OpenWith::Default, window, cx);
         }
+        // Back to the pane and the tab the user was in, if they are still there.
         if self.panes.contains(&active) {
             self.activate_pane(&active, cx);
+            if let Some(tab) = tab.filter(|tab| active.read(cx).has_view(*tab)) {
+                self.update_pane(window, cx, |pane| pane.activate_view(tab));
+            }
         }
         self.focus_active_tab(window, cx);
         cx.notify();
     }
 
     /// Opens the file at `path` again, in what `with` says, in the pane of the first of
-    /// `views`, the views of its tabs, and closes those tabs. The user ends up in the new
-    /// tab. If the file's text is loaded, the new tab takes that document rather than read
+    /// `views`, the views of its tabs, and closes those tabs. The new tab is where the first
+    /// of them was, and the user ends up in it. If the file's text is loaded, the new tab takes that document rather than read
     /// the file again, so unsaved changes and the undo history go along (unless the new
     /// editor is not one that works on text).
     fn replace_file_tabs(
@@ -560,7 +575,9 @@ impl Workspace {
             })
         });
         self.open_files.retain(|file| file.path != path);
+        let mut place = None;
         if let Some(pane) = self.pane_of(views[0], cx) {
+            place = pane.read(cx).index_of(views[0]);
             self.activate_pane(&pane, cx);
         }
         // Opened before the old tabs close, so that no pane is left empty in between.
@@ -571,8 +588,13 @@ impl Workspace {
         }
         // Closing a tab goes to its pane: back to the new one.
         self.activate_pane(&pane, cx);
-        if let Some(new) = new {
-            self.update_pane(window, cx, |pane| pane.activate_view(new.entity_id()));
+        if let Some(new) = new.map(|new| new.entity_id()) {
+            self.update_pane(window, cx, |pane| {
+                if let Some((from, to)) = pane.index_of(new).zip(place) {
+                    pane.move_tab(from, to);
+                }
+                pane.activate_view(new);
+            });
         }
     }
 

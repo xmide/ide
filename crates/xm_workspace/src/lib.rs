@@ -322,9 +322,10 @@ impl Workspace {
 
         Self::observe_notifications(cx);
 
-        // An editor that leaves the registry (its plugin was unloaded) leaves its tabs.
+        // An editor that leaves the registry (its plugin was unloaded) leaves its tabs, and
+        // one that arrives (its plugin was loaded after the file opened) takes them.
         cx.observe_global_in::<CustomEditorRegistry>(window, |workspace, window, cx| {
-            workspace.reopen_files_of_removed_editors(window, cx);
+            workspace.reopen_files_of_changed_editors(window, cx);
         })
         .detach();
         // The owner of view tabs that were open the last time may register after them.

@@ -314,6 +314,23 @@ impl Pane {
         self.active = Some(self.tabs.len() - 1);
     }
 
+    /// Moves the tab at `from` to `to`, or to the end if there is no such place. The
+    /// active tab stays the active one, wherever it ends up.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        let to = to.min(self.tabs.len());
+        self.tabs.insert(to, tab);
+        self.active = self.active.map(|active| match active {
+            _ if active == from => to,
+            _ if from < active && active <= to => active - 1,
+            _ if to <= active && active < from => active + 1,
+            _ => active,
+        });
+    }
+
     pub fn close_active_tab(&mut self) {
         if let Some(active) = self.active {
             self.close_tab(active);

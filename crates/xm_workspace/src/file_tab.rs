@@ -56,6 +56,9 @@ pub(crate) struct OpenFile {
     /// The custom editor its tabs show instead of a text editor, by id and registration.
     /// See `custom_editors.rs`.
     pub(crate) custom_editor: Option<(SharedString, u64)>,
+    /// The user asked for the file as text (Reopen With): it stays text, whatever editor
+    /// is or becomes the default for it.
+    pub(crate) as_text: bool,
     /// The file's text, when a text-backed custom editor shows it. (The document of a text
     /// editor's tab is the editor's.)
     pub(crate) document: Option<Entity<Document>>,
@@ -172,6 +175,7 @@ impl Workspace {
             language: None,
             syntax: None,
             custom_editor: None,
+            as_text: matches!(with, OpenWith::Text),
             document: None,
         };
         // An editor that shows the file its own way: the file is not read here.

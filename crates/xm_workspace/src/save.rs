@@ -119,6 +119,8 @@ impl Workspace {
                         views,
                         line_ending: Some(line_ending),
                         custom_editor: None,
+                        // Written as text here: it stays in this editor.
+                        as_text: true,
                         document: None,
                     });
                     // The name it was given may be that of a language.
