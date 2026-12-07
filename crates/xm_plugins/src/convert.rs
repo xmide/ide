@@ -28,6 +28,12 @@ fn node(node: wit::Node) -> ui::Node {
             row_count: table.row_count,
             header: table.header,
             version: table.version,
+            sortable: table.sortable,
+            sorted_by: table.sorted_by.map(|sort| ui::TableSort {
+                column: sort.column,
+                descending: sort.descending,
+            }),
+            filterable: table.filterable,
         }),
     };
     ui::Node {
@@ -65,6 +71,16 @@ pub(crate) fn event(event: ui::Event) -> wit::Event {
         }
         ui::Event::RowsNeeded { node, first, count } => {
             wit::Event::RowsNeeded(wit::RowRange { node, first, count })
+        }
+        ui::Event::SortRequested { node, sort } => {
+            let sort = sort.map(|sort| wit::TableSort {
+                column: sort.column,
+                descending: sort.descending,
+            });
+            wit::Event::SortRequested(wit::SortRequest { node, sort })
+        }
+        ui::Event::FilterRequested { node, column, text } => {
+            wit::Event::FilterRequested(wit::FilterRequest { node, column, text })
         }
     }
 }

@@ -24,6 +24,13 @@ interface view {
         width: option<u32>,
     }
 
+    /// The order the rows of a `table` are in: by the values of one column.
+    record table-sort {
+        /// The column's place in `columns`, from 0.
+        column: u32,
+        descending: bool,
+    }
+
     /// A table whose rows are not in the tree, so that it can have millions: the node says
     /// how many there are, and the IDE asks for the ones it is about to show with
     /// `rows-needed`, a page at a time. The plugin answers with `set-rows`, at once or
@@ -39,6 +46,16 @@ interface view {
         /// columns change (rows past the new count are dropped). Set the node with another
         /// version when the data changed: the IDE drops every row and asks again.
         version: u64,
+        /// Whether a click on a column title asks for the rows in another order, with
+        /// `sort-requested`. Needs the header.
+        sortable: bool,
+        /// The order the rows are in, which the header shows. The IDE never sorts: it
+        /// shows what the node says.
+        sorted-by: option<table-sort>,
+        /// Whether the table has a field per column, under the header, to type a filter
+        /// in. The IDE owns their text, as for a `text-input`, and reports it with
+        /// `filter-requested`.
+        filterable: bool,
     }
 
     /// What a node is. Containers (`column`, `row`, `list`) lay out the node's children; the
@@ -112,6 +129,21 @@ interface view {
         count: u32,
     }
 
+    /// The order the user asks the rows of a `table` in. `none` asks for the order the data
+    /// has unsorted.
+    record sort-request {
+        node: node-id,
+        sort: option<table-sort>,
+    }
+
+    /// The text of the filter field of one column of a `table`, after each edit by the user.
+    record filter-request {
+        node: node-id,
+        /// The column's place in `columns`, from 0.
+        column: u32,
+        text: string,
+    }
+
     /// Something the user did in a view, or something the IDE needs to show it.
     variant event {
         /// A `button` or a `list` item was clicked.
@@ -120,5 +152,12 @@ interface view {
         /// Answer with a `set-rows` patch for these rows, now or when they are known. Rows
         /// that are never given stay shown as not loaded.
         rows-needed(row-range),
+        /// A click on a column title of a sortable `table`. To follow it, set the node
+        /// again with that order in `sorted-by` and another `version`; rows are asked for
+        /// again. A request that is not followed changes nothing on screen.
+        sort-requested(sort-request),
+        /// To follow it, set the node again with the `row-count` left and another
+        /// `version`. Empty text asks for no filter on that column.
+        filter-requested(filter-request),
     }
 }

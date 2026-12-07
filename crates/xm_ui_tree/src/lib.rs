@@ -33,6 +33,14 @@ pub struct TableColumn {
     pub width: Option<u32>,
 }
 
+/// The order the rows of a [`Table`] are in: by the values of one column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableSort {
+    /// The column's place in [`Table::columns`].
+    pub column: u32,
+    pub descending: bool,
+}
+
 /// A table whose rows are asked for in pages ([`Event::RowsNeeded`]) and given with
 /// [`Patch::SetRows`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,6 +51,12 @@ pub struct Table {
     pub header: bool,
     /// Names the data: the rows given are kept while the node has the same version.
     pub version: u64,
+    /// Whether a click on a column title asks for another order ([`Event::SortRequested`]).
+    pub sortable: bool,
+    /// The order the rows are in, shown in the header.
+    pub sorted_by: Option<TableSort>,
+    /// Whether there is a filter field per column ([`Event::FilterRequested`]).
+    pub filterable: bool,
 }
 
 /// What a node is. Containers lay out the node's children; the other kinds are leaves.
@@ -115,5 +129,16 @@ pub enum Event {
         node: NodeId,
         first: u64,
         count: u32,
+    },
+    /// A click on a column title of a sortable table asks for its rows in this order.
+    SortRequested {
+        node: NodeId,
+        sort: Option<TableSort>,
+    },
+    /// New text in the filter field of a column of a table, after an edit by the user.
+    FilterRequested {
+        node: NodeId,
+        column: u32,
+        text: String,
     },
 }

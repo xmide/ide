@@ -527,6 +527,7 @@ mod tests {
             row_count,
             header: true,
             version,
+            ..Default::default()
         };
         Tree {
             root: 1,

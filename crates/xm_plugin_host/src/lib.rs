@@ -56,8 +56,8 @@ pub use bindings::xmide::plugin::host::{LogLevel, MessageLevel};
 /// The types of a view's UI tree, its patches and its events, as the host sees them.
 pub mod view {
     pub use super::bindings::xmide::plugin::view::{
-        Event, InputChange, Node, NodeId, NodeKind, Patch, RowPage, RowRange, Table, TableColumn,
-        TextInput, Tree,
+        Event, FilterRequest, InputChange, Node, NodeId, NodeKind, Patch, RowPage, RowRange,
+        SortRequest, Table, TableColumn, TableSort, TextInput, Tree,
     };
 }
 

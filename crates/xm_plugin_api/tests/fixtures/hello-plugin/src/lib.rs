@@ -13,7 +13,8 @@ use xm_plugin_api::guest::{
     process::{self, OutputStream, ProcessId, SpawnOptions},
     tab,
     view::{
-        Event, Node, NodeId, NodeKind, Patch, RowPage, Table, TableColumn, TextInput, Tree,
+        Event, Node, NodeId, NodeKind, Patch, RowPage, Table, TableColumn, TableSort, TextInput,
+        Tree,
     },
 };
 
@@ -23,9 +24,48 @@ const NAME: NodeId = 2;
 const GREET: NodeId = 3;
 const GREETING: NodeId = 4;
 
-/// The tabs showing the table of squares, and how many rows that table has.
-static SQUARES: Mutex<Vec<InstanceId>> = Mutex::new(Vec::new());
+/// The tabs showing the table of squares, each with what it shows of it, and how many rows
+/// that table has unfiltered.
+static SQUARES: Mutex<Vec<(InstanceId, Squares)>> = Mutex::new(Vec::new());
 const SQUARES_ROWS: u64 = 1_000_000;
+
+/// What a tab shows of the table of squares: the multiples of `step` (the filter of the
+/// first column), in the order asked for.
+struct Squares {
+    step: u64,
+    sort: Option<TableSort>,
+    version: u64,
+}
+
+impl Squares {
+    fn row_count(&self) -> u64 {
+        (SQUARES_ROWS - 1) / self.step + 1
+    }
+
+    fn table(&self) -> Table {
+        let column = |title: &str, width| TableColumn {
+            title: title.into(),
+            width,
+        };
+        Table {
+            columns: vec![column("n", Some(80)), column("n squared", None)],
+            row_count: self.row_count(),
+            header: true,
+            version: self.version,
+            sortable: true,
+            sorted_by: self.sort,
+            filterable: true,
+        }
+    }
+
+    /// The cells of a row. Both columns grow with n, so either sorts the same way.
+    fn row(&self, at: u64) -> Vec<String> {
+        let descending = self.sort.is_some_and(|sort| sort.descending);
+        let place = if descending { self.row_count() - 1 - at } else { at };
+        let n = place * self.step;
+        vec![n.to_string(), (n * n).to_string()]
+    }
+}
 
 /// The name typed so far.
 static TYPED: Mutex<String> = Mutex::new(String::new());
@@ -151,21 +191,17 @@ impl Plugin for Hello {
             }
             // A table too long to send whole: its rows are given as the IDE asks for them.
             "open-squares" => {
-                let column = |title: &str, width| TableColumn {
-                    title: title.into(),
-                    width,
-                };
-                let table = Table {
-                    columns: vec![column("n", Some(80)), column("n squared", None)],
-                    row_count: SQUARES_ROWS,
-                    header: true,
+                let shown = Squares {
+                    step: 1,
+                    sort: None,
                     version: 1,
                 };
                 let tree = Tree {
                     root: ROOT,
-                    nodes: vec![leaf(ROOT, NodeKind::Table(table))],
+                    nodes: vec![leaf(ROOT, NodeKind::Table(shown.table()))],
                 };
-                SQUARES.lock().unwrap().push(tab::open("Squares", &tree));
+                let tab = tab::open("Squares", &tree);
+                SQUARES.lock().unwrap().push((tab, shown));
                 Ok(())
             }
             _ => Err(format!("unknown command: {id}")),
@@ -214,19 +250,38 @@ impl Plugin for Hello {
     }
 
     fn handle_editor_event(instance: InstanceId, event: Event) {
-        if let (Event::RowsNeeded(range), true) =
-            (&event, SQUARES.lock().unwrap().contains(&instance))
-        {
-            let last = (range.first + u64::from(range.count)).min(SQUARES_ROWS);
-            let row = |n: u64| vec![n.to_string(), (n * n).to_string()];
-            let page = RowPage {
-                node: range.node,
-                first: range.first,
-                rows: (range.first..last).map(row).collect(),
+        let mut squares = SQUARES.lock().unwrap();
+        if let Some((_, shown)) = squares.iter_mut().find(|(open, _)| *open == instance) {
+            let node = match &event {
+                Event::RowsNeeded(range) => {
+                    let last = (range.first + u64::from(range.count)).min(shown.row_count());
+                    let page = RowPage {
+                        node: range.node,
+                        first: range.first,
+                        rows: (range.first..last).map(|at| shown.row(at)).collect(),
+                    };
+                    editor::update(instance, &[Patch::SetRows(page)]);
+                    return;
+                }
+                Event::SortRequested(request) => {
+                    shown.sort = request.sort;
+                    request.node
+                }
+                // A number in the filter of the first column leaves its multiples.
+                Event::FilterRequested(request) if request.column == 0 => {
+                    let step = request.text.trim().parse().ok();
+                    shown.step = step.filter(|step| *step > 0).unwrap_or(1);
+                    request.node
+                }
+                _ => return,
             };
-            editor::update(instance, &[Patch::SetRows(page)]);
+            // Other rows, or the same in another order: another version of the data.
+            shown.version += 1;
+            let table = leaf(node, NodeKind::Table(shown.table()));
+            editor::update(instance, &[Patch::SetNode(table)]);
             return;
         }
+        drop(squares);
         let texts = TEXTS.lock().unwrap();
         let text = texts.iter().find(|(open, ..)| *open == instance);
         if let (Event::Click(SIGN), Some(&(_, version, end))) = (&event, text) {
@@ -315,7 +370,7 @@ impl Plugin for Hello {
         TEXTS.lock().unwrap().retain(|(open, ..)| *open != instance);
         CARDS.lock().unwrap().retain(|(open, _)| *open != instance);
         TABS.lock().unwrap().retain(|open| *open != instance);
-        SQUARES.lock().unwrap().retain(|open| *open != instance);
+        SQUARES.lock().unwrap().retain(|(open, _)| *open != instance);
         guest::log(LogLevel::Debug, &format!("card {instance} closed"));
     }
 

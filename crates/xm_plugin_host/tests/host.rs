@@ -624,4 +624,50 @@ fn a_table_says_how_many_rows_it_has_and_gives_them_a_page_at_a_time() {
     assert_eq!(rows[3], ["1003", "1006009"]);
     let (first, rows) = ask(999_990, 50);
     assert_eq!((first, rows.len()), (999_990, 10));
+
+    // Asked for another order or a filter, the plugin sets the table again: the order
+    // asked for, the rows the filter leaves, and another version of the data.
+    let mut request = |event| {
+        plugin.editor_event(FIRST_TAB_INSTANCE, &event).unwrap();
+        let patch = patches.lock().unwrap().pop();
+        match patch.map(|patch| match patch {
+            view::Patch::SetNode(node) => node.kind,
+            other => panic!("{other:?}"),
+        }) {
+            Some(view::NodeKind::Table(table)) => table,
+            other => panic!("{other:?}"),
+        }
+    };
+    let sort = Some(view::TableSort {
+        column: 1,
+        descending: true,
+    });
+    let node = node.id;
+    let sorted = request(view::Event::SortRequested(view::SortRequest { node, sort }));
+    let order = sorted.sorted_by.map(|sort| (sort.column, sort.descending));
+    assert_eq!(
+        (order, sorted.version),
+        (Some((1, true)), table.version + 1)
+    );
+    let filter = view::FilterRequest {
+        node,
+        column: 0,
+        text: "1000".into(),
+    };
+    let filtered = request(view::Event::FilterRequested(filter));
+    assert_eq!(
+        (filtered.row_count, filtered.version),
+        (1000, sorted.version + 1)
+    );
+    let range = view::RowRange {
+        node,
+        first: 0,
+        count: 2,
+    };
+    let rows = view::Event::RowsNeeded(range);
+    plugin.editor_event(FIRST_TAB_INSTANCE, &rows).unwrap();
+    match patches.lock().unwrap().pop() {
+        Some(view::Patch::SetRows(page)) => assert_eq!(page.rows[1][0], "998000"),
+        other => panic!("{other:?}"),
+    }
 }

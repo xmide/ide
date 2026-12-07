@@ -9,6 +9,8 @@ use gpui::{
 use xm_editor::{Editor, EditorEvent};
 use xm_theme::ThemeColors;
 
+#[cfg(test)]
+use crate::TableSort;
 use crate::table::TableState;
 use crate::{Event, Node, NodeId, NodeKind, Patch, TextInput, Tree, TreeError, UiTree};
 
@@ -47,7 +49,7 @@ impl TreeView {
             tables: HashMap::new(),
         };
         view.sync_inputs(window, cx);
-        view.sync_tables();
+        view.sync_tables(window, cx);
         Ok(view)
     }
 
@@ -75,7 +77,7 @@ impl TreeView {
     ) -> Result<(), TreeError> {
         self.tree.apply(patches)?;
         self.sync_inputs(window, cx);
-        self.sync_tables();
+        self.sync_tables(window, cx);
         cx.notify();
         Ok(())
     }
@@ -420,6 +422,7 @@ mod tests {
             row_count,
             header: true,
             version,
+            ..Default::default()
         };
         Tree {
             root: 1,
@@ -497,6 +500,75 @@ mod tests {
         assert_eq!(asked(&events, cx).iter().find(|rows| rows.start == 0), None);
         apply(&view, Patch::SetTree(with_table(1_000_000, 2)), cx);
         assert_eq!(asked(&events, cx).first(), Some(&(0..100)));
+    }
+
+    /// The table of `with_table`, of ten rows, that can be sorted and filtered.
+    fn sorted(version: u64, sorted_by: Option<TableSort>) -> Node {
+        let mut table = with_table(10, version).nodes.remove(2);
+        if let NodeKind::Table(table) = &mut table.kind {
+            (table.sortable, table.filterable, table.sorted_by) = (true, true, sorted_by);
+        }
+        table
+    }
+
+    /// What was asked of the plugin since the last call, the rows aside.
+    fn requests(events: &Events, cx: &mut VisualTestContext) -> Vec<Event> {
+        cx.run_until_parked();
+        let mut events = std::mem::take(&mut *events.borrow_mut());
+        events.retain(|event| !matches!(event, Event::RowsNeeded { .. }));
+        events
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_column_title_asks_for_the_next_order(cx: &mut TestAppContext) {
+        // A table that is not sortable asks nothing.
+        let (view, events, cx) = open_tree(with_table(10, 1), cx);
+        click("ui-table-3-title-0", cx);
+        assert_eq!(requests(&events, cx), []);
+
+        let by = |column, descending| Some(TableSort { column, descending });
+        let asked = |sort| vec![Event::SortRequested { node: 3, sort }];
+        // Unsorted: ascending. Nothing is sorted until the plugin sets the node, so a
+        // request it does not follow is made again by the next click.
+        apply(&view, Patch::SetNode(sorted(1, None)), cx);
+        click("ui-table-3-title-0", cx);
+        click("ui-table-3-title-0", cx);
+        assert_eq!(
+            requests(&events, cx),
+            [asked(by(0, false)), asked(by(0, false))].concat()
+        );
+        // Ascending: descending, and ascending for another column. Descending: unsorted.
+        apply(&view, Patch::SetNode(sorted(2, by(0, false))), cx);
+        click("ui-table-3-title-0", cx);
+        click("ui-table-3-title-1", cx);
+        assert_eq!(
+            requests(&events, cx),
+            [asked(by(0, true)), asked(by(1, false))].concat()
+        );
+        apply(&view, Patch::SetNode(sorted(3, by(0, true))), cx);
+        click("ui-table-3-title-0", cx);
+        assert_eq!(requests(&events, cx), asked(None));
+    }
+
+    #[gpui::test]
+    fn a_filter_field_reports_edits_and_keeps_its_text(cx: &mut TestAppContext) {
+        let (view, events, cx) = open_tree(with_table(10, 1), cx);
+        assert!(cx.debug_bounds("ui-table-3-filter-1").is_none());
+        apply(&view, Patch::SetNode(sorted(1, None)), cx);
+        let asked = |text: &str| Event::FilterRequested {
+            node: 3,
+            column: 1,
+            text: text.into(),
+        };
+
+        click("ui-table-3-filter-1", cx);
+        cx.simulate_input("ro");
+        assert_eq!(requests(&events, cx), [asked("r"), asked("ro")]);
+
+        // The plugin follows with other data: the field keeps its text and the focus.
+        apply(&view, Patch::SetNode(sorted(2, None)), cx);
+        cx.simulate_input("w");
+        assert_eq!(requests(&events, cx), [asked("row")]);
     }
 
     #[gpui::test]

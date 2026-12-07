@@ -5,19 +5,25 @@
 //! While drawing, the pages around what is in view that are not all there are asked for
 //! with [`Event::RowsNeeded`], each once, and the rows far from view are forgotten, so a
 //! table of a million rows costs what is around the screen.
+//!
+//! The table never sorts or filters: a click on a column title and an edit of a filter
+//! field are requests to the plugin ([`Event::SortRequested`], [`Event::FilterRequested`]),
+//! which answers with the node set again (decision-21).
 
 use std::collections::HashSet;
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Context, Div, Pixels, ScrollStrategy, SharedString, UniformListScrollHandle, div,
-    prelude::*, px, uniform_list,
+    AnyElement, Context, Div, Entity, Pixels, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
+use xm_editor::{Editor, EditorEvent};
 use xm_theme::ThemeColors;
 
-use crate::{Event, NodeId, NodeKind, Table, TableColumn, TreeView};
+use crate::{Event, NodeId, NodeKind, Table, TableColumn, TableSort, TreeView};
 
 const ROW_HEIGHT: Pixels = px(22.0);
+const FILTER_HEIGHT: Pixels = px(28.0);
 /// Rows are asked for in pages of this many, at page boundaries.
 const PAGE: u64 = 100;
 /// How many rows before and after those in view are asked for as well.
@@ -32,32 +38,82 @@ pub(crate) struct TableState {
     version: u64,
     /// The pages asked for and not forgotten since: they are not asked for again.
     asked: HashSet<u64>,
+    /// The filter field of each column of a filterable table. They stay, with their text,
+    /// while the node is set again.
+    filters: Vec<FilterField>,
+}
+
+struct FilterField {
+    editor: Entity<Editor>,
+    /// The field's text as last reported, so only real changes are reported.
+    text: String,
+    _subscription: Subscription,
 }
 
 impl TreeView {
     /// Makes `tables` match the tree's table nodes. A table whose data has another version
-    /// is asked for its rows again.
-    pub(crate) fn sync_tables(&mut self) {
-        let version = |id: &NodeId| match self.tree.node(*id).map(|node| &node.kind) {
-            Some(NodeKind::Table(table)) => Some(table.version),
+    /// is asked for its rows again; a filterable one has a filter field per column.
+    pub(crate) fn sync_tables(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tables = self.tree.nodes().filter_map(|node| match &node.kind {
+            NodeKind::Table(table) => {
+                let fields = if table.filterable {
+                    table.columns.len()
+                } else {
+                    0
+                };
+                Some((node.id, table.version, fields))
+            }
             _ => None,
-        };
-        self.tables.retain(|id, _| version(id).is_some());
-        let tables: Vec<(NodeId, u64)> = self
-            .tree
-            .nodes()
-            .filter_map(|node| Some((node.id, version(&node.id)?)))
-            .collect();
-        for (id, version) in tables {
+        });
+        let tables: Vec<(NodeId, u64, usize)> = tables.collect();
+        self.tables
+            .retain(|id, _| tables.iter().any(|(table, ..)| table == id));
+        for (id, version, fields) in tables {
             let state = self.tables.entry(id).or_insert_with(|| TableState {
                 scroll: UniformListScrollHandle::new(),
                 version,
                 asked: HashSet::new(),
+                filters: Vec::new(),
             });
             if state.version != version {
                 state.version = version;
                 state.asked.clear();
             }
+            state.filters.truncate(fields);
+            for column in state.filters.len()..fields {
+                let editor = cx.new(|cx| {
+                    let mut editor = Editor::single_line(window, cx);
+                    editor.set_placeholder("Filter");
+                    editor
+                });
+                let subscription = cx.subscribe(&editor, move |view, editor, event, cx| {
+                    if matches!(event, EditorEvent::Edited) {
+                        view.filter_edited(id, column, editor.read(cx).buffer().text(), cx);
+                    }
+                });
+                state.filters.push(FilterField {
+                    editor,
+                    text: String::new(),
+                    _subscription: subscription,
+                });
+            }
+        }
+    }
+
+    /// The text of a filter field may have changed: asks for that filter if it did.
+    fn filter_edited(&mut self, id: NodeId, column: usize, text: String, cx: &mut Context<Self>) {
+        let state = self.tables.get_mut(&id);
+        let Some(field) = state.and_then(|state| state.filters.get_mut(column)) else {
+            return;
+        };
+        if field.text != text {
+            field.text.clone_from(&text);
+            let column = column as u32;
+            cx.emit(Event::FilterRequested {
+                node: id,
+                column,
+                text,
+            });
         }
     }
 
@@ -77,15 +133,57 @@ impl TreeView {
         colors: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let titles = table.columns.iter().map(|column| {
-            let title = SharedString::from(column.title.clone());
-            cell(column).child(title)
+        let sortable = table.sortable;
+        let titles = table.columns.iter().enumerate().map(|(index, column)| {
+            let index = index as u32;
+            // The order shown is the one the node says; a click asks for the next one:
+            // ascending, descending, then none.
+            let order = table.sorted_by.filter(|sort| sort.column == index);
+            let arrow = order.map_or("", |sort| if sort.descending { " ▼" } else { " ▲" });
+            let next = match order {
+                Some(TableSort {
+                    descending: true, ..
+                }) => None,
+                order => Some(TableSort {
+                    column: index,
+                    descending: order.is_some(),
+                }),
+            };
+            cell(column)
+                .id(("ui-table-title", index as usize))
+                .debug_selector(|| format!("ui-table-{id}-title-{index}"))
+                .when(sortable, |this| {
+                    this.cursor_pointer()
+                        .on_click(cx.listener(move |_, _, _window, cx| {
+                            cx.emit(Event::SortRequested {
+                                node: id,
+                                sort: next,
+                            });
+                        }))
+                })
+                .child(SharedString::from(format!("{}{arrow}", column.title)))
         });
         let header = row()
             .border_b_1()
             .border_color(colors.border)
             .text_color(colors.text_muted)
-            .children(titles);
+            .children(titles.collect::<Vec<_>>());
+        let fields = self.tables.get(&id).map(|state| &state.filters);
+        let filters = fields.filter(|fields| !fields.is_empty()).map(|fields| {
+            let fields = table.columns.iter().zip(fields).enumerate();
+            row()
+                .h(FILTER_HEIGHT)
+                .children(fields.map(|(index, (column, field))| {
+                    let field = div()
+                        .px_1()
+                        .rounded_sm()
+                        .bg(colors.input_background)
+                        .child(field.editor.clone());
+                    cell(column)
+                        .debug_selector(|| format!("ui-table-{id}-filter-{index}"))
+                        .child(field)
+                }))
+        });
         let row_count = usize::try_from(table.row_count).unwrap_or(usize::MAX);
         let rows = uniform_list(
             ("ui-table", id as usize),
@@ -95,12 +193,14 @@ impl TreeView {
         .flex_1();
         let scroll = self.tables.get(&id).map(|state| state.scroll.clone());
         div()
+            .id(("ui-table-node", id as usize))
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .children(table.header.then_some(header))
+            .children(filters)
             .children(scroll.map(|scroll| rows.track_scroll(scroll)))
             .into_any_element()
     }

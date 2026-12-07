@@ -90,6 +90,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
         types,
         [
             "event",
+            "filter-request",
             "input-change",
             "node",
             "node-id",
@@ -97,8 +98,10 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "patch",
             "row-page",
             "row-range",
+            "sort-request",
             "table",
             "table-column",
+            "table-sort",
             "text-input",
             "tree"
         ]
