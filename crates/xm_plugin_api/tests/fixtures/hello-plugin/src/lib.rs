@@ -4,7 +4,8 @@
 //! they are its unsaved changes, which it saves to the file, undoes and reads back when asked.
 //! Three commands open such a card in a tab of its own, go to it and close it.
 //! The same editor declared with `text = true` shows the card's text and signs it by editing.
-//! One command asks the user a question in a notification with buttons.
+//! One command asks the user a question in a notification with buttons; two more show work
+//! in progress, which the user can cancel.
 
 use std::sync::Mutex;
 
@@ -147,6 +148,31 @@ impl Plugin for Hello {
             "ask" => {
                 let actions = ASK_ACTIONS.map(String::from).to_vec();
                 guest::show_notification(MessageLevel::Info, "Do you like cards?", &actions);
+                Ok(())
+            }
+            // Work in four steps, shown as progress; how long it takes is not known at first.
+            "start-work" => {
+                let id = guest::show_progress("Counting cards", None, None, true);
+                *WORK.lock().unwrap() = Some((id, 0));
+                Ok(())
+            }
+            "step-work" => {
+                let mut work = WORK.lock().unwrap();
+                let Some((id, done)) = work.as_mut() else {
+                    return Err("no work in progress".into());
+                };
+                *done += 1;
+                if *done == WORK_STEPS {
+                    guest::close_progress(*id);
+                    guest::show_message(MessageLevel::Info, "Counted the cards");
+                    *work = None;
+                } else {
+                    let message = format!("{done} of {WORK_STEPS}");
+                    // In u16: three steps of 100 do not fit in a u8.
+                    let percentage = u16::from(*done) * 100 / u16::from(WORK_STEPS);
+                    let percentage = u8::try_from(percentage).ok();
+                    guest::update_progress(*id, Some(&message), percentage);
+                }
                 Ok(())
             }
             // A process that prints and ends by itself.
@@ -408,6 +434,12 @@ impl Plugin for Hello {
 
     /// Says what the user answered to `ask`.
     fn handle_notification_closed(notification: guest::NotificationId, action: Option<u32>) {
+        let mut work = WORK.lock().unwrap();
+        if work.is_some_and(|(id, _)| id == notification) {
+            *work = None;
+            guest::show_message(MessageLevel::Info, "Stopped counting the cards");
+            return;
+        }
         let answer = action
             .and_then(|action| ASK_ACTIONS.get(usize::try_from(action).ok()?))
             .map_or("no answer".to_owned(), |label| format!("answer {label}"));
@@ -415,6 +447,10 @@ impl Plugin for Hello {
         guest::show_message(MessageLevel::Info, &message);
     }
 }
+
+/// The work of `start-work` in progress: its notification and how many steps are done.
+static WORK: Mutex<Option<(guest::NotificationId, u8)>> = Mutex::new(None);
+const WORK_STEPS: u8 = 4;
 
 /// The buttons of the question `ask` shows.
 const ASK_ACTIONS: [&str; 2] = ["Yes", "No"];

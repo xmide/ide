@@ -13,7 +13,7 @@ use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
 use crate::{
     EditorInstanceId, EditorRequest, HostHandler, LogLevel, MessageLevel, NotificationId, Plugin,
-    PluginError, PluginHost, SidecarEvent, TextEdit, platform, view,
+    PluginError, PluginHost, ProgressChange, SidecarEvent, TextEdit, platform, view,
 };
 
 /// Overrides [`plugins_dir`]: for development and tests.
@@ -76,6 +76,13 @@ pub enum PluginEvent {
         level: MessageLevel,
         message: String,
         actions: Vec<String>,
+    },
+    /// A plugin shows, changes or takes away a progress notification named `id`; a cancel
+    /// is answered with [`PluginRuntime::close_notification`], with no action.
+    Progress {
+        plugin_id: String,
+        id: NotificationId,
+        change: ProgressChange,
     },
     /// The answer to a notification sent with [`PluginRuntime::close_notification`] could
     /// not be delivered: the plugin crashed on it, overran or is stopped.
@@ -239,6 +246,14 @@ impl HostHandler for Forward {
             level,
             message: message.into(),
             actions,
+        });
+    }
+
+    fn progress(&mut self, plugin_id: &str, id: NotificationId, change: ProgressChange) {
+        (self.emit)(PluginEvent::Progress {
+            plugin_id: plugin_id.into(),
+            id,
+            change,
         });
     }
 

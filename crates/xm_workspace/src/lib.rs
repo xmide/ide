@@ -73,7 +73,8 @@ pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
 pub use notifications::{
-    INFO_LIFETIME, Notification, NotificationCenter, NotificationLevel, notify, notify_with_actions,
+    INFO_LIFETIME, Notification, NotificationCenter, NotificationLevel, Progress, notify,
+    notify_with_actions,
 };
 pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};

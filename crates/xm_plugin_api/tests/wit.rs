@@ -36,7 +36,15 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     functions.sort_unstable();
     assert_eq!(
         functions,
-        ["log", "show-message", "show-notification", "update-view"]
+        [
+            "close-progress",
+            "log",
+            "show-message",
+            "show-notification",
+            "show-progress",
+            "update-progress",
+            "update-view"
+        ]
     );
 
     let world = &resolve.worlds[package.worlds["plugin"]];

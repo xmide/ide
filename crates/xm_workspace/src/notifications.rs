@@ -8,12 +8,17 @@
 //! A toast shows the start of a long message, and all of it after a click on the text; only
 //! the newest few are on screen, the others counted in a line above them until there is room.
 //! A toast goes away with its close button, or with one of its own buttons
-//! ([`notify_with_actions`]), whose poster is told which was clicked.
+//! ([`notify_with_actions`]), whose poster is told which was clicked. A notification with a
+//! [`Progress`] shows a bar instead of a close button and goes away when its poster says so,
+//! or with its Cancel button if it has one.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use gpui::{App, Context, Div, Entity, Global, Hsla, SharedString, div, prelude::*, px};
+use gpui::{
+    Animation, AnimationExt, App, Context, Div, Entity, Global, Hsla, SharedString, div,
+    prelude::*, px, relative,
+};
 
 use crate::{STATUS_BAR_HEIGHT, Workspace};
 
@@ -24,6 +29,8 @@ pub const INFO_LIFETIME: Duration = Duration::from_secs(6);
 const TOAST_WIDTH: f32 = 380.0;
 /// How many toasts are on screen at most: the newest ones.
 const MAX_TOASTS: usize = 4;
+/// How long the bar of a progress whose percentage is not known takes to cross its toast.
+const PROGRESS_SWEEP: Duration = Duration::from_millis(1500);
 /// How much of a message a toast shows before it is asked for all of it.
 const MAX_LINES: usize = 4;
 const MAX_CHARS: usize = 240;
@@ -61,6 +68,21 @@ pub struct Notification {
     /// The labels of the toast's buttons, left to right. A notification with buttons never
     /// goes away by itself.
     pub actions: Vec<SharedString>,
+    /// Work going on: the toast shows how far it got, has no close button and never goes
+    /// away by itself.
+    pub progress: Option<Progress>,
+}
+
+/// How far some work got, shown under a notification's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Progress {
+    /// How far it got, in words.
+    pub message: Option<SharedString>,
+    /// How far it got, from 0 to 100; `None` when that is not known, shown as a bar going
+    /// back and forth.
+    pub percentage: Option<u8>,
+    /// Whether the toast has a Cancel button, which dismisses it.
+    pub cancellable: bool,
 }
 
 impl Notification {
@@ -74,7 +96,15 @@ impl Notification {
             source: source.into(),
             text: text.into(),
             actions: Vec::new(),
+            progress: None,
         }
+    }
+
+    /// The same notification showing how far some work got.
+    #[must_use]
+    pub fn with_progress(mut self, progress: Progress) -> Self {
+        self.progress = Some(progress);
+        self
     }
 
     /// The same notification with a button for each of `actions`.
@@ -124,7 +154,8 @@ impl NotificationCenter {
     pub fn post(&mut self, notification: Notification, cx: &mut Context<Self>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        if notification.level == NotificationLevel::Info && notification.actions.is_empty() {
+        let stays = !notification.actions.is_empty() || notification.progress.is_some();
+        if notification.level == NotificationLevel::Info && !stays {
             cx.spawn(async move |center, cx| {
                 cx.background_executor().timer(INFO_LIFETIME).await;
                 center.update(cx, |center, cx| center.dismiss(id, cx)).ok();
@@ -153,6 +184,23 @@ impl NotificationCenter {
     /// posted it is told which. Does nothing if it is already gone.
     pub fn answer(&mut self, id: u64, action: usize, cx: &mut Context<Self>) {
         self.close(id, Some(action), cx);
+    }
+
+    /// Changes how far the work of a notification with a [`Progress`] got. Does nothing if
+    /// it is gone or has no progress.
+    pub fn update_progress(
+        &mut self,
+        id: u64,
+        message: Option<SharedString>,
+        percentage: Option<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.shown.iter_mut().find(|(shown, _)| *shown == id);
+        if let Some(progress) = shown.and_then(|(_, shown)| shown.progress.as_mut()) {
+            progress.message = message;
+            progress.percentage = percentage.map(|percentage| percentage.min(100));
+            cx.notify();
+        }
     }
 
     /// Takes a notification off the screen. Does nothing if it is already gone.
@@ -233,19 +281,25 @@ impl Workspace {
                 };
                 let element_id =
                     |name: &'static str| (name, usize::try_from(id).unwrap_or(usize::MAX));
-                let close = div()
-                    .id(element_id("notification-close"))
-                    .debug_selector(|| format!("notification-close-{id}"))
-                    .flex_none()
-                    .px(px(4.0))
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|this| this.bg(colors.list_selection_background))
-                    .on_click({
-                        let center = center.clone();
-                        move |_, _window, cx| center.update(cx, |center, cx| center.dismiss(id, cx))
-                    })
-                    .child("×");
+                let progress = notification.progress.as_ref();
+                // Work in progress goes away when it is over, or with Cancel.
+                let close = progress.is_none().then(|| {
+                    div()
+                        .id(element_id("notification-close"))
+                        .debug_selector(|| format!("notification-close-{id}"))
+                        .flex_none()
+                        .px(px(4.0))
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(|this| this.bg(colors.list_selection_background))
+                        .on_click({
+                            let center = center.clone();
+                            move |_, _window, cx| {
+                                center.update(cx, |center, cx| center.dismiss(id, cx))
+                            }
+                        })
+                        .child("×")
+                });
                 // A message that does not fit shows its start; a click on it shows it
                 // all, scrolling if it is very long, and another click its start again.
                 let short = shortened(&notification.text);
@@ -266,30 +320,78 @@ impl Workspace {
                         Some(short) if !expanded => short.into(),
                         _ => notification.text.clone(),
                     });
-                let actions = notification
+                let button = |name: String, label: SharedString| {
+                    div()
+                        .id(SharedString::from(name.clone()))
+                        .debug_selector(move || name)
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(colors.button_background)
+                        .text_color(colors.button_foreground)
+                        .hover(|this| this.opacity(0.85))
+                        .child(label)
+                };
+                let mut actions: Vec<_> = notification
                     .actions
                     .iter()
                     .enumerate()
                     .map(|(index, label)| {
                         let center = center.clone();
-                        div()
-                            .id(SharedString::from(format!(
-                                "notification-action-{id}-{index}"
-                            )))
-                            .debug_selector(|| format!("notification-action-{id}-{index}"))
-                            .px(px(8.0))
-                            .py(px(2.0))
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .bg(colors.button_background)
-                            .text_color(colors.button_foreground)
-                            .hover(|this| this.opacity(0.85))
-                            .on_click(move |_, _window, cx| {
+                        button(format!("notification-action-{id}-{index}"), label.clone()).on_click(
+                            move |_, _window, cx| {
                                 center.update(cx, |center, cx| center.answer(id, index, cx));
-                            })
-                            .child(label.clone())
+                            },
+                        )
+                    })
+                    .collect();
+                if progress.is_some_and(|progress| progress.cancellable) {
+                    let center = center.clone();
+                    let cancel = button(format!("notification-cancel-{id}"), "Cancel".into())
+                        .on_click(move |_, _window, cx| {
+                            center.update(cx, |center, cx| center.dismiss(id, cx));
+                        });
+                    actions.push(cancel);
+                }
+                let progress = progress.map(|progress| {
+                    let fill = div()
+                        .debug_selector(move || format!("notification-progress-fill-{id}"))
+                        .absolute()
+                        .top_0()
+                        .h_full()
+                        .bg(stripe);
+                    let fill = match progress.percentage {
+                        Some(percentage) => fill
+                            .left_0()
+                            .w(relative(f32::from(percentage) / 100.0))
+                            .into_any_element(),
+                        // A third of the bar, sweeping across it from left to right.
+                        None => fill
+                            .w(relative(0.3))
+                            .with_animation(
+                                element_id("notification-sweep"),
+                                Animation::new(PROGRESS_SWEEP).repeat(),
+                                |fill, delta| fill.left(relative(delta * 1.3 - 0.3)),
+                            )
+                            .into_any_element(),
+                    };
+                    let bar = div()
+                        .debug_selector(move || format!("notification-progress-{id}"))
+                        .relative()
+                        .mt(px(4.0))
+                        .h(px(4.0))
+                        .w_full()
+                        .overflow_hidden()
+                        .rounded(px(2.0))
+                        .bg(colors.elevated_border)
+                        .child(fill);
+                    let message = progress.message.clone().map(|message| {
+                        div().text_sm().text_color(colors.text_muted).child(message)
                     });
-                let buttons = (!notification.actions.is_empty()).then(|| {
+                    div().flex().flex_col().children(message).child(bar)
+                });
+                let buttons = (!actions.is_empty()).then(|| {
                     div()
                         .pt(px(4.0))
                         .flex()
@@ -325,8 +427,9 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
-                            .child(div().flex().flex_row().child(source).child(close))
+                            .child(div().flex().flex_row().child(source).children(close))
                             .child(text)
+                            .children(progress)
                             .children(buttons),
                     )
             })

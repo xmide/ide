@@ -399,6 +399,9 @@ done per project.
 | `log(level, message)` | A line in the IDE's log, tagged with the plugin id |
 | `show_message(level, message)` | A notification shown to the user |
 | `show_notification(level, message, actions)` | A notification with buttons (at most three); returns its id, and the answer comes to `handle_notification_closed(id, action)`: the index of the button clicked, or `None` if the user closed it |
+| `show_progress(title, message, percentage, cancellable)` | A notification with a progress bar (`None` percentage: not known); returns its id. With `cancellable`, a Cancel button that calls `handle_notification_closed(id, None)` |
+| `update_progress(id, message, percentage)` | Changes its message and how far it got |
+| `close_progress(id)` | Takes it away when the work is over |
 | `update_view(view_id, patches)` | Changes the tree of one of the plugin's views |
 | `editor::update(instance, patches)` | Changes the tree of one of the plugin's open editors |
 | `editor::edit_text(instance, version, edits)` | Changes the text of an open editor declared with `text = true` |

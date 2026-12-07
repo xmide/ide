@@ -3391,6 +3391,77 @@ fn a_toast_with_buttons_tells_its_poster_what_the_user_chose(cx: &mut TestAppCon
     assert_eq!(answers.borrow()[2..], [("third", None)]);
 }
 
+#[gpui::test]
+fn a_progress_toast_shows_how_far_work_got_until_it_is_over_or_cancelled(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open_workspace(cx);
+    let center = cx.update(|_, cx| NotificationCenter::global(cx));
+    let closed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let start = |title: &'static str, cancellable: bool, cx: &mut gpui::VisualTestContext| {
+        let closed = closed.clone();
+        let progress = Progress {
+            message: None,
+            percentage: None,
+            cancellable,
+        };
+        let work =
+            Notification::new(NotificationLevel::Info, "Test", title).with_progress(progress);
+        let on_close = move |action, _: &mut App| closed.borrow_mut().push((title, action));
+        cx.update(|_, cx| notify_with_actions(work, on_close, cx))
+    };
+    let selector = |name: String| -> &'static str { name.leak() };
+    let counting = start("counting", true, cx);
+    let sorting = start("sorting", false, cx);
+    cx.run_until_parked();
+
+    // Work stays however long it takes, and has no close button; only the cancellable one
+    // has a Cancel button.
+    cx.executor().advance_clock(INFO_LIFETIME * 2);
+    cx.run_until_parked();
+    assert_eq!(center.read_with(cx, |center, _| center.shown().count()), 2);
+    for id in [counting, sorting] {
+        assert!(
+            cx.debug_bounds(selector(format!("notification-close-{id}")))
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds(selector(format!("notification-progress-{id}")))
+                .is_some()
+        );
+    }
+    assert!(
+        cx.debug_bounds(selector(format!("notification-cancel-{sorting}")))
+            .is_none()
+    );
+
+    // How far it got: the bar is filled that far, and the message is shown.
+    center.update(cx, |center, cx| {
+        center.update_progress(sorting, Some("half".into()), Some(50), cx);
+    });
+    cx.run_until_parked();
+    let bar = cx.debug_bounds(selector(format!("notification-progress-{sorting}")));
+    let fill = cx.debug_bounds(selector(format!("notification-progress-fill-{sorting}")));
+    let (bar, fill) = (bar.unwrap(), fill.unwrap());
+    assert!((fill.size.width - bar.size.width / 2.0).abs() < px(1.0));
+    let shown = center.read_with(cx, |center, _| {
+        let (_, sorting) = center.shown().nth(1).unwrap();
+        sorting.progress.clone().unwrap()
+    });
+    assert_eq!(
+        (shown.message.as_ref().map(|m| m.as_ref()), shown.percentage),
+        (Some("half"), Some(50))
+    );
+
+    // Cancel takes it away and says no action was chosen; the other goes when its poster
+    // dismisses it.
+    let cancel = cx.debug_bounds(selector(format!("notification-cancel-{counting}")));
+    cx.simulate_click(cancel.unwrap().center(), Modifiers::default());
+    cx.run_until_parked();
+    center.update(cx, |center, cx| center.dismiss(sorting, cx));
+    cx.run_until_parked();
+    assert_eq!(*closed.borrow(), [("counting", None), ("sorting", None)]);
+    assert_eq!(center.read_with(cx, |center, _| center.shown().count()), 0);
+}
+
 /// What the custom editors of these tests show: the path they were built for.
 struct Card {
     path: std::path::PathBuf,

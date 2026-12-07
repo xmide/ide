@@ -2,7 +2,7 @@
 //! (`xm_plugin_api/wit`), executed with wasmtime.
 //!
 //! A [`PluginHost`] loads a plugin folder into a [`Plugin`], whose exports the IDE calls. What
-//! the plugin calls back (`log`, `show-message`, `show-notification`, `update-view`, the editor's `update`) goes to the [`HostHandler`]
+//! the plugin calls back (`log`, `show-message`, `show-notification`, `show-progress`, `update-view`, the editor's `update`) goes to the [`HostHandler`]
 //! given at load time.
 //!
 //! A plugin is isolated. It gets an empty WASI context, so it has no files, environment,
@@ -57,6 +57,23 @@ pub use bindings::xmide::plugin::host::{LogLevel, MessageLevel, NotificationId};
 /// The most buttons a notification of `show-notification` has: more are left out.
 pub const MAX_NOTIFICATION_ACTIONS: usize = 3;
 
+/// What a plugin does with a progress notification (`show-progress`, `update-progress`,
+/// `close-progress`). A percentage is at most 100.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProgressChange {
+    Show {
+        title: String,
+        message: Option<String>,
+        percentage: Option<u8>,
+        cancellable: bool,
+    },
+    Update {
+        message: Option<String>,
+        percentage: Option<u8>,
+    },
+    Close,
+}
+
 /// The id of the next notification a plugin shows: unique for as long as the IDE runs, so
 /// that an answer for a notification of an unloaded plugin never names one of the plugin
 /// loaded in its place.
@@ -109,6 +126,12 @@ pub trait HostHandler: Send + 'static {
         _actions: Vec<String>,
     ) {
     }
+
+    /// The plugin shows, changes or takes away a progress notification named `id`. Whoever
+    /// shows it tells the plugin of a cancel with [`Plugin::notification_closed`], with no
+    /// action. Changes for an id that is gone, or not one of this plugin's progress
+    /// notifications, are to be ignored. By default it is dropped.
+    fn progress(&mut self, _plugin_id: &str, _id: NotificationId, _change: ProgressChange) {}
 
     /// Changes to the tree of one of the plugin's views.
     fn update_view(&mut self, plugin_id: &str, view_id: &str, patches: Vec<view::Patch>);
@@ -337,6 +360,43 @@ impl bindings::xmide::plugin::host::Host for State {
         self.handler
             .show_notification(&self.plugin_id, id, level, &message, actions);
         id
+    }
+
+    fn show_progress(
+        &mut self,
+        title: String,
+        message: Option<String>,
+        percentage: Option<u8>,
+        cancellable: bool,
+    ) -> NotificationId {
+        let id = NEXT_NOTIFICATION.fetch_add(1, Ordering::Relaxed);
+        let change = ProgressChange::Show {
+            title,
+            message,
+            percentage: percentage.map(|percentage| percentage.min(100)),
+            cancellable,
+        };
+        self.handler.progress(&self.plugin_id, id, change);
+        id
+    }
+
+    fn update_progress(
+        &mut self,
+        id: NotificationId,
+        message: Option<String>,
+        percentage: Option<u8>,
+    ) {
+        let percentage = percentage.map(|percentage| percentage.min(100));
+        let change = ProgressChange::Update {
+            message,
+            percentage,
+        };
+        self.handler.progress(&self.plugin_id, id, change);
+    }
+
+    fn close_progress(&mut self, id: NotificationId) {
+        self.handler
+            .progress(&self.plugin_id, id, ProgressChange::Close);
     }
 
     fn update_view(&mut self, view_id: String, patches: Vec<view::Patch>) {

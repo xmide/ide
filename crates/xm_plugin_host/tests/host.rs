@@ -14,7 +14,7 @@ use common::{WASM, fixture_folder, folder_with_manifest};
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, HostHandler, Limits, LogLevel, MessageLevel, Plugin,
-    PluginError, PluginHost, TextEdit, view,
+    PluginError, PluginHost, ProgressChange, TextEdit, view,
 };
 
 /// Records what the plugin asked of the host, one line per call.
@@ -47,6 +47,11 @@ impl HostHandler for Recorder {
         actions: Vec<String>,
     ) {
         let line = format!("{plugin_id} notification {level:?}: {message} {actions:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn progress(&mut self, plugin_id: &str, id: u64, change: ProgressChange) {
+        let line = format!("{plugin_id} progress {id} {change:?}");
         self.0.lock().unwrap().push(line);
     }
 
@@ -195,6 +200,52 @@ fn a_notification_with_buttons_is_answered_with_the_button_clicked() {
             "xmide.hello message MessageLevel::Info: Notification 8: no answer",
         ]
     );
+}
+
+#[test]
+fn progress_is_shown_changed_closed_and_cancelled() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.run_command("start-work").unwrap();
+    let calls = recorder.calls();
+    // "xmide.hello progress <id> Show { .. }": the id the plugin was given.
+    let id: u64 = calls[0].split(' ').nth(2).unwrap().parse().unwrap();
+    let progress = |change: &str| format!("xmide.hello progress {id} {change}");
+    assert_eq!(
+        calls,
+        [progress(
+            "Show { title: \"Counting cards\", message: None, percentage: None, cancellable: true }"
+        )]
+    );
+
+    for _ in 0..4 {
+        plugin.run_command("step-work").unwrap();
+    }
+    let update = |done: u8, percentage: u8| {
+        progress(&format!(
+            "Update {{ message: Some(\"{done} of 4\"), percentage: Some({percentage}) }}"
+        ))
+    };
+    assert_eq!(
+        recorder.calls()[1..],
+        [
+            update(1, 25),
+            update(2, 50),
+            update(3, 75),
+            progress("Close"),
+            "xmide.hello message MessageLevel::Info: Counted the cards".into(),
+        ]
+    );
+
+    // Started again and cancelled by the user: the plugin is told and stops.
+    plugin.run_command("start-work").unwrap();
+    let calls = recorder.calls();
+    let id: u64 = calls[6].split(' ').nth(2).unwrap().parse().unwrap();
+    plugin.notification_closed(id, None).unwrap();
+    assert_eq!(
+        recorder.calls()[7..],
+        ["xmide.hello message MessageLevel::Info: Stopped counting the cards"]
+    );
+    assert!(plugin.run_command("step-work").is_err());
 }
 
 #[test]

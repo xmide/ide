@@ -32,8 +32,8 @@ interface host {
     /// Shows a short message to the user, as a notification.
     show-message: func(level: message-level, message: string);
 
-    /// Names one notification shown with `show-notification`. Unique for as long as the IDE
-    /// runs, across all plugins and their reloads.
+    /// Names one notification shown with `show-notification` or `show-progress`. Unique for
+    /// as long as the IDE runs, across all plugins and their reloads.
     type notification-id = u64;
 
     /// Shows a short message to the user, as a notification with a button for each of
@@ -41,6 +41,22 @@ interface host {
     /// notification stays until the user clicks a button or closes it, whatever its level;
     /// either way the plugin is told once, with `handle-notification-closed`.
     show-notification: func(level: message-level, message: string, actions: list<string>) -> notification-id;
+
+    /// Shows that the plugin is working on something, as a notification with a progress bar:
+    /// `title` says what, `message` how far it got in words, `percentage` how far it got from
+    /// 0 to 100 (more counts as 100), or empty when that is not known. Returns its id. It
+    /// stays until the plugin closes it with `close-progress`. If `cancellable`, it has a
+    /// Cancel button: a click takes it away and the plugin is told with
+    /// `handle-notification-closed`, with no action; it is then up to the plugin to stop.
+    show-progress: func(title: string, message: option<string>, percentage: option<u8>, cancellable: bool) -> notification-id;
+
+    /// Changes the message and the percentage of a notification shown with `show-progress`.
+    /// Ignored if it is gone or is not one of the plugin's progress notifications.
+    update-progress: func(notification: notification-id, message: option<string>, percentage: option<u8>);
+
+    /// Takes away a notification shown with `show-progress`: the work is over. The plugin is
+    /// not told with `handle-notification-closed`. Ignored as `update-progress` is.
+    close-progress: func(notification: notification-id);
 
     /// Changes the tree of one of the plugin's views, at any time after `render-view` returned
     /// it. `view-id` is the view id as written in the manifest's `contributes.views`. Patches
@@ -119,7 +135,8 @@ world plugin {
     /// Tells the plugin that a notification it showed with `show-notification` is gone:
     /// `action` is the index in its `actions` of the button the user clicked, or empty if
     /// the user closed it without choosing. Called once per notification, and not at all
-    /// for the notifications of a plugin that is unloaded while they are shown.
+    /// for the notifications of a plugin that is unloaded while they are shown. Also called,
+    /// with no action, when the user cancels a progress notification of `show-progress`.
     export handle-notification-closed: func(notification: notification-id, action: option<u32>);
 
     /// Gives the plugin what one of the processes it started printed. The bytes of one output

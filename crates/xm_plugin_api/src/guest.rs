@@ -71,7 +71,8 @@ pub mod bindings {
 pub use bindings::Guest as Plugin;
 /// The functions the IDE gives to every plugin: the `host` interface.
 pub use bindings::xmide::plugin::host::{
-    LogLevel, MessageLevel, NotificationId, log, show_message, show_notification, update_view,
+    LogLevel, MessageLevel, NotificationId, close_progress, log, show_message, show_notification,
+    show_progress, update_progress, update_view,
 };
 
 /// The types of a view's UI tree, its patches and its events: the `view` interface.

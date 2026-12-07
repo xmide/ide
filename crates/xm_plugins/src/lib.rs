@@ -42,13 +42,13 @@ use xm_editor::{Document, DocumentEvent};
 use xm_plugin_api::{EditorPriority, Manifest, ViewLocation};
 use xm_plugin_host::{
     EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, MessageLevel,
-    NotificationId, PluginEvent, PluginRuntime, TextEdit, view,
+    NotificationId, PluginEvent, PluginRuntime, ProgressChange, TextEdit, view,
 };
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     BottomPanelRegistry, CustomEditorData, CustomEditorRegistry, CustomEditorView, EditorRequest,
-    Notification, NotificationCenter, NotificationLevel, SavedView, SecondarySidePanelRegistry,
-    SidePanelRegistry, ViewTabRestorers, Workspace,
+    Notification, NotificationCenter, NotificationLevel, Progress, SavedView,
+    SecondarySidePanelRegistry, SidePanelRegistry, ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -107,9 +107,20 @@ pub struct Plugins {
     /// The view tabs of an earlier run that plugins were asked to restore and have not
     /// answered for yet, each with the number of the request and the window it was in.
     restoring: Vec<(u64, SavedView, AnyWindowHandle)>,
-    /// The notifications with buttons on screen, each with its id in the notification
-    /// centre, the plugin that showed it and the plugin's id for it.
-    asking: Vec<(u64, String, NotificationId)>,
+    /// The notifications with buttons and the progress notifications of plugins on screen.
+    notifications: Vec<PluginNotification>,
+}
+
+/// A notification of a plugin that the plugin is told about when it goes away, or that it
+/// changes later.
+struct PluginNotification {
+    /// Its id in the notification centre.
+    shown: u64,
+    plugin_id: String,
+    /// The plugin's id for it.
+    id: NotificationId,
+    /// Shown with `show-progress`: the plugin may change it and take it away.
+    progress: bool,
 }
 
 /// Where the answer to a request made of an editor goes.
@@ -169,6 +180,7 @@ impl Plugins {
         notification: Notification,
         cx: &mut App,
     ) {
+        let progress = notification.progress.is_some();
         let shown = xm_workspace::notify_with_actions(
             notification,
             move |action, cx| {
@@ -178,16 +190,76 @@ impl Plugins {
             },
             cx,
         );
-        self.asking.push((shown, plugin_id, id));
+        self.notifications.push(PluginNotification {
+            shown,
+            plugin_id,
+            id,
+            progress,
+        });
+    }
+
+    /// A plugin shows, changes or takes away a progress notification. A change for one that
+    /// is gone (cancelled, say) or is not its own progress notification is ignored.
+    fn progress(
+        &mut self,
+        plugin_id: String,
+        id: NotificationId,
+        change: ProgressChange,
+        cx: &mut App,
+    ) {
+        let index = self
+            .notifications
+            .iter()
+            .position(|shown| shown.progress && shown.id == id && shown.plugin_id == plugin_id);
+        let center = NotificationCenter::global(cx);
+        match (change, index) {
+            (
+                ProgressChange::Show {
+                    title,
+                    message,
+                    percentage,
+                    cancellable,
+                },
+                _,
+            ) => {
+                let progress = Progress {
+                    message: message.map(Into::into),
+                    percentage,
+                    cancellable,
+                };
+                let source = self.display_name(&plugin_id);
+                let notification = Notification::new(NotificationLevel::Info, source, title)
+                    .with_progress(progress);
+                self.show_notification(plugin_id, id, notification, cx);
+            }
+            (
+                ProgressChange::Update {
+                    message,
+                    percentage,
+                },
+                Some(index),
+            ) => {
+                let shown = self.notifications[index].shown;
+                center.update(cx, |center, cx| {
+                    center.update_progress(shown, message.map(Into::into), percentage, cx);
+                });
+            }
+            // Over: the plugin is not told, as it took it away itself.
+            (ProgressChange::Close, Some(index)) => {
+                let shown = self.notifications.remove(index).shown;
+                center.update(cx, |center, cx| center.dismiss(shown, cx));
+            }
+            (ProgressChange::Update { .. } | ProgressChange::Close, None) => {}
+        }
     }
 
     /// The user answered a plugin's notification, or closed it: the plugin is told, unless
     /// it was unloaded since.
     fn notification_closed(&mut self, id: NotificationId, action: Option<usize>) {
-        let Some(index) = self.asking.iter().position(|(_, _, asked)| *asked == id) else {
+        let Some(index) = self.notifications.iter().position(|shown| shown.id == id) else {
             return;
         };
-        let (_, plugin_id, _) = self.asking.remove(index);
+        let plugin_id = self.notifications.remove(index).plugin_id;
         let action = action.and_then(|action| u32::try_from(action).ok());
         if let Some(runtime) = &self.runtime {
             runtime.close_notification(&plugin_id, id, action);
@@ -653,15 +725,16 @@ impl Plugins {
                 self.waiting.retain(|(_, asked, _)| *asked != plugin_id);
                 self.restoring
                     .retain(|(_, saved, _)| saved.owner != plugin_id);
-                // Its questions are taken off the screen: nobody is left to answer.
-                let (gone, asking) = std::mem::take(&mut self.asking)
+                // Its questions and its work are taken off the screen: nobody is left to
+                // answer or to finish it.
+                let (gone, kept): (Vec<_>, _) = std::mem::take(&mut self.notifications)
                     .into_iter()
-                    .partition(|(_, asker, _)| *asker == plugin_id);
-                self.asking = asking;
+                    .partition(|shown| shown.plugin_id == plugin_id);
+                self.notifications = kept;
                 let center = NotificationCenter::global(cx);
                 center.update(cx, |center, cx| {
-                    for (shown, _, _) in gone {
-                        center.dismiss(shown, cx);
+                    for gone in gone {
+                        center.dismiss(gone.shown, cx);
                     }
                 });
                 cx.default_global::<ViewTabRestorers>()
@@ -716,6 +789,11 @@ impl Plugins {
                     .with_actions(actions.into_iter().map(Into::into));
                 self.show_notification(plugin_id, id, notification, cx);
             }
+            PluginEvent::Progress {
+                plugin_id,
+                id,
+                change,
+            } => self.progress(plugin_id, id, change, cx),
             PluginEvent::NotificationFailed { plugin_id, error } => {
                 eprintln!("xmide: [{plugin_id}] notification answer not taken: {error}");
                 let source = self.display_name(&plugin_id);
@@ -1151,8 +1229,8 @@ mod tests {
         };
         let asking = |cx: &mut TestAppContext| {
             cx.read(|cx| {
-                let asking = &cx.global::<Plugins>().asking;
-                asking.iter().map(|(_, _, id)| *id).collect::<Vec<_>>()
+                let shown = &cx.global::<Plugins>().notifications;
+                shown.iter().map(|shown| shown.id).collect::<Vec<_>>()
             })
         };
         ask(10, cx);
@@ -1190,6 +1268,70 @@ mod tests {
         cx.run_until_parked();
         assert!(notifications(cx).is_empty());
         assert!(asking(cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_plugins_progress_is_shown_changed_and_closed_only_by_that_plugin(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Plugins::default()));
+        let progress = |plugin_id: &str, id: NotificationId, change, cx: &mut TestAppContext| {
+            let plugin_id = plugin_id.into();
+            apply(
+                PluginEvent::Progress {
+                    plugin_id,
+                    id,
+                    change,
+                },
+                cx,
+            );
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let center = NotificationCenter::global(cx);
+                let center = center.read(cx);
+                let line = |(_, shown): (u64, &Notification)| {
+                    let progress = shown.progress.as_ref().unwrap();
+                    let message = progress.message.as_ref().map(ToString::to_string);
+                    format!("{}: {:?} {:?}", shown.text, message, progress.percentage)
+                };
+                center.shown().map(line).collect::<Vec<_>>()
+            })
+        };
+        let show = |title: &str| ProgressChange::Show {
+            title: title.into(),
+            message: None,
+            percentage: None,
+            cancellable: true,
+        };
+        let update = ProgressChange::Update {
+            message: Some("1 of 2".into()),
+            percentage: Some(50),
+        };
+
+        progress("acme.hello", 20, show("Counting"), cx);
+        assert_eq!(shown(cx), ["Counting: None None"]);
+        // Another plugin cannot change or close it, even naming its id.
+        progress("acme.other", 20, update.clone(), cx);
+        progress("acme.other", 20, ProgressChange::Close, cx);
+        assert_eq!(shown(cx), ["Counting: None None"]);
+        progress("acme.hello", 20, update.clone(), cx);
+        assert_eq!(shown(cx), ["Counting: Some(\"1 of 2\") Some(50)"]);
+        progress("acme.hello", 20, ProgressChange::Close, cx);
+        assert!(shown(cx).is_empty());
+        // Changes after it is gone are ignored.
+        progress("acme.hello", 20, update, cx);
+        assert!(shown(cx).is_empty());
+
+        // Work of a plugin that is unloaded goes with it.
+        progress("acme.hello", 21, show("Sorting"), cx);
+        assert_eq!(shown(cx).len(), 1);
+        let unloaded = PluginEvent::Unloaded {
+            plugin_id: "acme.hello".into(),
+        };
+        apply(unloaded, cx);
+        cx.run_until_parked();
+        assert!(shown(cx).is_empty());
+        assert!(cx.read(|cx| cx.global::<Plugins>().notifications.is_empty()));
     }
 
     #[gpui::test]

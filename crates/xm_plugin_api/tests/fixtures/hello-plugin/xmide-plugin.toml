@@ -13,6 +13,14 @@ id = "ask"
 title = "Hello: Ask a Question"
 
 [[contributes.commands]]
+id = "start-work"
+title = "Hello: Start Counting Cards"
+
+[[contributes.commands]]
+id = "step-work"
+title = "Hello: Count One More Step"
+
+[[contributes.commands]]
 id = "run-echo"
 title = "Hello: Run echo"
 
