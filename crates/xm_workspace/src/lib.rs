@@ -303,6 +303,9 @@ pub struct Workspace {
     hidden_bottom_panels: HashSet<SharedString>,
     /// The keyboard focus of the bottom dock, for a panel that has none of its own.
     bottom_dock_focus: FocusHandle,
+    /// Around the panel of each side dock, to know when the keyboard is inside it.
+    side_dock_focus: FocusHandle,
+    secondary_dock_focus: FocusHandle,
     /// The menu of the bottom dock's tab strip while it is open. See `bottom_dock.rs`.
     bottom_dock_menu: Option<(Entity<ContextMenu>, Subscription)>,
 }
@@ -377,6 +380,8 @@ impl Workspace {
             bottom_panel_views: HashMap::new(),
             hidden_bottom_panels: HashSet::new(),
             bottom_dock_focus: cx.focus_handle(),
+            side_dock_focus: cx.focus_handle(),
+            secondary_dock_focus: cx.focus_handle(),
             bottom_dock_menu: None,
             open_files: Vec::new(),
             editor_data: HashMap::new(),
@@ -479,11 +484,27 @@ impl Workspace {
     pub(crate) fn focus_active_tab(&self, window: &mut Window, cx: &App) {
         self.pane.read(cx).focus_target().focus(window);
     }
+
+    /// Gives the keyboard to the active tab if it is inside a dock that is not going to be
+    /// drawn. It must not stay there: keys reach the window's actions through what has the
+    /// keyboard, and nothing that is not drawn passes them on. Called before drawing.
+    fn leave_hidden_docks(&self, window: &mut Window, cx: &App) {
+        let docks = [
+            (self.side_dock.is_visible(), &self.side_dock_focus),
+            (self.is_secondary_dock_shown(), &self.secondary_dock_focus),
+            (self.bottom_dock.is_visible(), &self.bottom_dock_focus),
+        ];
+        let mut hidden = docks.iter().filter(|(drawn, _)| !drawn);
+        if hidden.any(|(_, focus)| focus.contains_focused(window, cx)) {
+            self.focus_active_tab(window, cx);
+        }
+    }
 }
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.forget_removed_panels(cx);
+        self.leave_hidden_docks(window, cx);
         let viewport = window.viewport_size();
         let colors = xm_theme::colors(cx);
 
@@ -496,11 +517,6 @@ impl Render for Workspace {
             .child(self.render_panes(cx));
         // The handle of a dock is there even when the dock is hidden, to drag it back out.
         center = center.child(self.resize_handle(DockPosition::Bottom, cx));
-        if !self.bottom_dock.is_visible() && self.bottom_dock_focus.contains_focused(window, cx) {
-            // The keyboard does not stay in a dock that is no longer drawn: no key would
-            // find the window's actions from there.
-            self.focus_active_tab(window, cx);
-        }
         if self.bottom_dock.is_visible() {
             let available =
                 viewport.height - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT - EDITOR_AREA_MIN_HEIGHT;
@@ -528,6 +544,7 @@ impl Render for Workspace {
             let width = self.side_dock.size_within(available);
             available -= width;
             let side_dock = div()
+                .track_focus(&self.side_dock_focus)
                 .w(width)
                 .flex_none()
                 .overflow_hidden()

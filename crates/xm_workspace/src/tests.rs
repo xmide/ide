@@ -476,6 +476,64 @@ fn each_bottom_panel_has_a_command_and_can_be_hidden(cx: &mut TestAppContext) {
     assert_eq!(commands(cx), ["Show Terminal Panel"]);
 }
 
+/// A panel that takes the keyboard when it is clicked.
+struct KeyboardPanel(gpui::FocusHandle);
+
+impl Render for KeyboardPanel {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().track_focus(&self.0).size_full()
+    }
+}
+
+#[gpui::test]
+fn a_hidden_side_dock_does_not_keep_the_keyboard(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("hidden-dock-keyboard", &["readme.md"]);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    cx.update(|_, cx| {
+        let build = |_, _: &mut Window, cx: &mut App| -> AnyView {
+            cx.new(|cx| KeyboardPanel(cx.focus_handle())).into()
+        };
+        let registry = cx.default_global::<SecondarySidePanelRegistry>();
+        registry.register("chat", "Chat", "C", build).unwrap();
+        cx.refresh_windows();
+    });
+    // (the side dock is visible, the secondary one is, the active tab has the keyboard)
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            let in_tab = workspace.pane.read(cx).focus_target().is_focused(window);
+            let side = workspace.side_dock.is_visible();
+            (side, workspace.is_secondary_dock_shown(), in_tab)
+        })
+    };
+    assert_eq!(state(cx), (true, true, true));
+
+    // The keyboard in the Explorer: hiding the side dock gives it to the active tab, and
+    // the keys of the window go on working.
+    explorer.update_in(cx, |explorer, window, _| explorer.focus_tree(window));
+    assert_eq!(state(cx), (true, true, false));
+    cx.simulate_keystrokes("cmd-b");
+    assert_eq!(state(cx), (false, true, true));
+    cx.simulate_keystrokes("cmd-b");
+    assert_eq!(state(cx), (true, true, true));
+
+    // The same from a panel of the secondary side dock.
+    let viewport = cx.update(|window, _| window.viewport_size());
+    cx.simulate_click(
+        point(viewport.width - px(40.0), px(300.0)),
+        Modifiers::default(),
+    );
+    assert_eq!(state(cx), (true, true, false));
+    cx.simulate_keystrokes("cmd-alt-b");
+    assert_eq!(state(cx), (true, false, true));
+    cx.simulate_keystrokes("cmd-alt-b");
+    assert_eq!(state(cx), (true, true, true));
+}
+
 #[gpui::test]
 fn the_secondary_side_dock_is_there_only_while_it_has_panels(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);

@@ -49,6 +49,7 @@ impl Workspace {
         let several = panel_registry(PanelDock::Secondary, cx).is_some_and(|all| all.len() > 1);
         let tabs = several.then(|| self.render_dock_tabs(PanelDock::Secondary, cx));
         div()
+            .track_focus(&self.secondary_dock_focus)
             .w(width)
             .flex_none()
             .flex()
