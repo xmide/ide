@@ -571,6 +571,78 @@ mod tests {
         assert_eq!(requests(&events, cx), [asked("row")]);
     }
 
+    /// Presses at `from`, moves to `to` and lets go there.
+    fn drag(
+        from: gpui::Point<gpui::Pixels>,
+        to: gpui::Point<gpui::Pixels>,
+        cx: &mut VisualTestContext,
+    ) {
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(from, left, none);
+        // A drag starts once the pointer has moved some way from where it was pressed.
+        let part_way = gpui::point((from.x + to.x) / 2.0, to.y);
+        cx.simulate_mouse_move(part_way, left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn columns_are_resized_and_moved_by_dragging_in_the_header(cx: &mut TestAppContext) {
+        let (view, events, cx) = open_tree(with_table(10, 1), cx);
+        apply(&view, Patch::SetNode(sorted(1, None)), cx);
+        apply(&view, rows(0, 10), cx);
+        let bounds = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector).expect("drawn")
+        };
+        let width = |selector, cx: &mut VisualTestContext| bounds(selector, cx).size.width;
+        assert_eq!(width("ui-table-3-title-0", cx), px(80.0));
+
+        // The edge of a title dragged 40 px to the right: the column is that much wider,
+        // in the header, the filters and the rows, and nothing was asked of the plugin.
+        let edge = bounds("ui-table-3-edge-0", cx).center();
+        drag(edge, edge + gpui::point(px(40.0), px(0.0)), cx);
+        let left = bounds("ui-table-3-title-0", cx).left();
+        let wide = edge.x + px(40.0) - left;
+        assert_eq!(width("ui-table-3-title-0", cx), wide);
+        assert_eq!(width("ui-table-3-filter-0", cx), wide);
+        assert_eq!(bounds("ui-table-3-title-1", cx).left(), left + wide);
+        // Far to the left: no narrower than the least.
+        let edge = bounds("ui-table-3-edge-0", cx).center();
+        drag(edge, edge - gpui::point(px(500.0), px(0.0)), cx);
+        assert_eq!(width("ui-table-3-title-0", cx), px(30.0));
+        assert_eq!(requests(&events, cx), []);
+
+        // The second title dragged onto the first: its column is shown first, with its
+        // cells, and is still the second for the plugin.
+        let (first, second) = ("ui-table-3-title-0", "ui-table-3-title-1");
+        drag(bounds(second, cx).center(), bounds(first, cx).center(), cx);
+        assert_eq!(bounds(second, cx).left(), left);
+        assert!(bounds(first, cx).left() > left);
+        assert_eq!(requests(&events, cx), []);
+        click(second, cx);
+        let sort = Some(TableSort {
+            column: 1,
+            descending: false,
+        });
+        assert_eq!(
+            requests(&events, cx),
+            [Event::SortRequested { node: 3, sort }]
+        );
+
+        // Set again with the same columns, the table keeps both; with others, neither.
+        apply(&view, Patch::SetNode(sorted(2, None)), cx);
+        assert_eq!(bounds(second, cx).left(), left);
+        assert_eq!(width(first, cx), px(30.0));
+        let mut other = sorted(3, None);
+        if let NodeKind::Table(table) = &mut other.kind {
+            table.columns[1].title = "label".into();
+        }
+        apply(&view, Patch::SetNode(other), cx);
+        assert_eq!(bounds(first, cx).left(), left);
+        assert_eq!(width(first, cx), px(80.0));
+    }
+
     #[gpui::test]
     fn a_short_table_asks_for_the_rows_it_has(cx: &mut TestAppContext) {
         let (view, events, cx) = open_tree(with_table(30, 1), cx);
