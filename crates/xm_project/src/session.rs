@@ -12,6 +12,11 @@
 //!
 //! [[tabs]]
 //! file = "/work/site/style.css"
+//!
+//! [[tabs]]
+//! owner = "xmide.sql"
+//! title = "Results (42)"
+//! state = '{"query":"select 1"}'
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -35,9 +40,27 @@ pub fn sessions_dir() -> Option<PathBuf> {
 
 /// A tab that is opened again with its folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionTab {
-    /// The file it shows.
-    pub file: PathBuf,
+#[serde(untagged)]
+pub enum SessionTab {
+    /// A tab that shows a file.
+    File { file: PathBuf },
+    /// A tab that is not for a file, which only its owner (a plugin, by its id) can make
+    /// again, from the state it gave the tab.
+    View {
+        owner: String,
+        title: String,
+        state: String,
+    },
+}
+
+impl SessionTab {
+    /// The file the tab shows, if it is one for a file.
+    pub fn file(&self) -> Option<&Path> {
+        match self {
+            Self::File { file } => Some(file),
+            Self::View { .. } => None,
+        }
+    }
 }
 
 /// The tabs that were open in a folder, in order.
@@ -98,7 +121,7 @@ mod tests {
     use super::*;
 
     fn tab(file: &str) -> SessionTab {
-        SessionTab { file: file.into() }
+        SessionTab::File { file: file.into() }
     }
 
     #[test]
@@ -113,7 +136,15 @@ mod tests {
 
         let session = Session {
             active: Some(1),
-            tabs: vec![tab("/work/site/index.html"), tab("/work/site/style.css")],
+            tabs: vec![
+                tab("/work/site/index.html"),
+                SessionTab::View {
+                    owner: "xmide.sql".into(),
+                    title: "Results (42)".into(),
+                    state: r#"{"query":"select 1"}"#.into(),
+                },
+                tab("/work/site/style.css"),
+            ],
             ..Session::default()
         };
         session.save(&sessions, &site).unwrap();

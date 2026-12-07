@@ -3676,7 +3676,8 @@ fn the_files_open_in_a_folder_are_opened_again_with_it(cx: &mut TestAppContext) 
     // What is written down for the folder: the names of the files, and the active one.
     let saved = || {
         let session = xm_project::Session::load(&sessions.0, &folder.0)?;
-        let name = |tab: &xm_project::SessionTab| tab.file.file_name()?.to_str().map(String::from);
+        let name =
+            |tab: &xm_project::SessionTab| tab.file()?.file_name()?.to_str().map(String::from);
         let names: Vec<_> = session.tabs.iter().filter_map(name).collect();
         Some((names.join(", "), session.active))
     };
@@ -3715,4 +3716,91 @@ fn the_files_open_in_a_folder_are_opened_again_with_it(cx: &mut TestAppContext) 
     });
     cx.run_until_parked();
     assert_eq!(saved(), Some(("b.txt".into(), Some(0))));
+}
+
+#[gpui::test]
+fn a_view_tab_with_a_state_is_remembered_and_handed_back_to_its_owner(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let folder = TestFolder::new("view-session", &["a.txt"]);
+    let sessions = TestFolder::new("view-session-store", &[]);
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let open_folder = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(&folder.0, window, cx).unwrap()
+        });
+        cx.run_until_parked();
+    };
+    let saved = || xm_project::Session::load(&sessions.0, &folder.0).map(|session| session.tabs);
+    let results = |state: &str| xm_project::SessionTab::View {
+        owner: "sql".into(),
+        title: "Results".into(),
+        state: state.into(),
+    };
+
+    // A view tab is not remembered until it has a state, and no longer once that is taken
+    // away or the tab is closed.
+    open_folder(&workspace, cx);
+    let view = workspace.update_in(cx, |workspace, window, cx| {
+        let (path, focus_handle) = ("results".into(), cx.focus_handle());
+        let card = cx.new(|_| Card { path, focus_handle });
+        let built = CustomEditorView::new(card, cx);
+        workspace.open_view_tab("Results", built, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(saved(), None);
+    let set = |state: Option<&str>, cx: &mut gpui::VisualTestContext| {
+        let state = state.map(|state| ("sql".to_owned(), state.to_owned()));
+        workspace.update(cx, |workspace, cx| {
+            workspace.set_view_tab_state(view, state, cx)
+        });
+    };
+    set(Some("select 1"), cx);
+    assert_eq!(saved(), Some(vec![results("select 1")]));
+    set(None, cx);
+    assert_eq!(saved(), Some(vec![]));
+    set(Some("select 2"), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("a.txt"), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(saved().map(|tabs| tabs.len()), Some(2));
+
+    // The folder is opened again: the tab waits for its owner, which may come later, and
+    // is handed to it once, with whether the user was in it.
+    let (again, cx) = cx.add_window_view(Workspace::new);
+    open_folder(&again, cx);
+    again.update_in(cx, |workspace, window, cx| {
+        workspace.open_untitled_tab(window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(saved().map(|tabs| tabs.len()), Some(2));
+    let handed = Rc::new(RefCell::new(Vec::new()));
+    let taken = handed.clone();
+    cx.update(|_, cx| {
+        let restorers = cx.default_global::<ViewTabRestorers>();
+        restorers.register("other", |_, _, _, _| unreachable!());
+        restorers.register("sql", move |saved, _, _, _| taken.borrow_mut().push(saved));
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| cx.default_global::<ViewTabRestorers>().unregister("other"));
+    cx.run_until_parked();
+    let expected = SavedView {
+        owner: "sql".into(),
+        title: "Results".into(),
+        state: "select 2".into(),
+        active: false,
+    };
+    assert_eq!(*handed.borrow(), [expected]);
+
+    // With the owner already there, it is handed over as the folder opens.
+    set(Some("select 3"), cx);
+    let (third, cx) = cx.add_window_view(Workspace::new);
+    open_folder(&third, cx);
+    let states: Vec<_> = handed
+        .borrow()
+        .iter()
+        .map(|saved| saved.state.clone())
+        .collect();
+    assert_eq!(states, ["select 2", "select 3"]);
 }

@@ -76,7 +76,7 @@ pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
 pub use search_panel::SearchPanel;
-pub use session::SessionStore;
+pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use title_bar::title_bar_options;
 
 use std::collections::HashMap;
@@ -278,6 +278,10 @@ pub struct Workspace {
     /// While the files of the last time are being opened again: not the time to write down
     /// what is open.
     restoring_session: bool,
+    /// What each view tab that has a state is opened again from: its owner and the state.
+    view_states: HashMap<EntityId, (String, String)>,
+    /// The view tabs that were open in the folder the last time and wait for their owner.
+    saved_views: Vec<SavedView>,
     /// Number given to the last untitled tab, so titles are never reused.
     untitled_count: usize,
     /// Id of the panel the side dock shows. `None` when no panel is registered.
@@ -323,6 +327,11 @@ impl Workspace {
             workspace.reopen_files_of_removed_editors(window, cx);
         })
         .detach();
+        // The owner of view tabs that were open the last time may register after them.
+        cx.observe_global_in::<ViewTabRestorers>(window, |workspace, window, cx| {
+            workspace.restore_saved_views(window, cx);
+        })
+        .detach();
 
         let mut workspace = Self {
             focus_handle,
@@ -356,6 +365,8 @@ impl Workspace {
             recent_files: Vec::new(),
             session: Session::default(),
             restoring_session: false,
+            view_states: HashMap::new(),
+            saved_views: Vec::new(),
             untitled_count: 0,
         };
         // Start with one tab so the window is not empty.

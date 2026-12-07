@@ -297,8 +297,9 @@ its tree for that state, and keep `instance` as the id of the tab, which is an o
 as if `open` had returned it, with the title and the state it had. Return an error for a
 state that cannot be restored: no tab is shown. A tab that has no state is not restored.
 
-Not there yet: this part is the API only. The IDE keeps the states and calls `restore_tab`
-once its side is in place.
+The IDE keeps the state with the folder that was open, and restores the tab when that folder
+is opened again and the plugin is loaded, after the file tabs. If the plugin is not there
+that time, the tab waits for a later one.
 
 ## Processes
 

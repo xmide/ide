@@ -47,7 +47,8 @@ use xm_plugin_host::{
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     CustomEditorData, CustomEditorRegistry, CustomEditorView, EditorRequest, Notification,
-    NotificationLevel, SecondarySidePanelRegistry, SidePanelRegistry, Workspace,
+    NotificationLevel, SavedView, SecondarySidePanelRegistry, SidePanelRegistry, ViewTabRestorers,
+    Workspace,
 };
 
 mod convert;
@@ -103,6 +104,9 @@ pub struct Plugins {
     /// The requests no plugin has answered yet, each with its number, the plugin asked and
     /// where the answer goes.
     waiting: Vec<(u64, String, Answer)>,
+    /// The view tabs of an earlier run that plugins were asked to restore and have not
+    /// answered for yet, each with the number of the request and the window it was in.
+    restoring: Vec<(u64, SavedView, AnyWindowHandle)>,
 }
 
 /// Where the answer to a request made of an editor goes.
@@ -280,6 +284,7 @@ impl Plugins {
         instance: EditorInstanceId,
         title: String,
         tree: view::Tree,
+        restored: Option<(AnyWindowHandle, SavedView)>,
         cx: &mut App,
     ) {
         let active = cx.active_window().and_then(|window| window.downcast());
@@ -287,7 +292,13 @@ impl Plugins {
             let mut windows = cx.windows().into_iter();
             windows.find_map(|window| window.downcast::<Workspace>())
         };
-        let Some(workspace) = active.or_else(any) else {
+        // A restored tab goes back to its window, or nowhere.
+        let workspace = match &restored {
+            Some((window, _)) => window.downcast(),
+            None => active.or_else(any),
+        };
+        let saved = restored.map(|(_, saved)| saved);
+        let Some(workspace) = workspace else {
             if let Some(runtime) = &self.runtime {
                 runtime.close_editor(plugin_id, instance);
             }
@@ -299,7 +310,21 @@ impl Plugins {
             let panel = cx.new(|cx| PluginViewPanel::new(plugin_id.to_owned(), shown, cx));
             let data = editor_data(plugin_id, instance, cx);
             let built = CustomEditorView::new(panel.clone(), cx).with_data(data.clone());
+            let before = workspace
+                .pane()
+                .read(cx)
+                .active_view()
+                .map(|view| view.entity_id());
             workspace.open_view_tab(title, built, window, cx);
+            if let Some(saved) = saved {
+                // It has the state it had, and the user stays where they are unless they
+                // were in this tab.
+                let state = Some((plugin_id.to_owned(), saved.state));
+                workspace.set_view_tab_state(panel.entity_id(), state, cx);
+                if let Some(before) = before.filter(|_| !saved.active) {
+                    workspace.show_tab(before, window, cx);
+                }
+            }
             let tree = convert::tree(tree);
             let shown = panel.update(cx, |panel, cx| panel.show_tree(tree, window, cx));
             (panel, data, shown)
@@ -319,6 +344,44 @@ impl Plugins {
         if let Err(error) = shown {
             let problem = format!("was not shown: {error}");
             self.report_view(plugin_id, &Shown::Editor(instance), &problem, cx);
+        }
+    }
+
+    /// Asks a plugin to open again a view tab it had in `window` in an earlier run. The
+    /// answer is [`PluginEvent::TabRestored`].
+    fn restore_tab(&mut self, saved: SavedView, window: AnyWindowHandle) {
+        if let Some(runtime) = &self.runtime {
+            self.requests_sent += 1;
+            runtime.restore_tab(&saved.owner, self.requests_sent, saved.state.clone());
+            self.restoring.push((self.requests_sent, saved, window));
+        }
+    }
+
+    /// The plugin answered: the tab is shown where it was, or the user is told why not.
+    fn tab_restored(
+        &mut self,
+        plugin_id: &str,
+        id: u64,
+        result: Result<(EditorInstanceId, view::Tree), String>,
+        cx: &mut App,
+    ) {
+        let asked = |(waiting, ..): &(u64, _, _)| *waiting == id;
+        let Some(index) = self.restoring.iter().position(asked) else {
+            return;
+        };
+        let (_, saved, window) = self.restoring.remove(index);
+        match result {
+            Ok((instance, tree)) => {
+                let title = saved.title.clone();
+                self.open_tab(plugin_id, instance, title, tree, Some((window, saved)), cx);
+            }
+            Err(error) => {
+                let text = format!("The tab \"{}\" was not opened again: {error}.", saved.title);
+                eprintln!("xmide: [{plugin_id}] {text}");
+                let source = self.display_name(plugin_id);
+                let notification = Notification::new(NotificationLevel::Warning, source, text);
+                xm_workspace::notify(notification, cx);
+            }
         }
     }
 
@@ -523,6 +586,12 @@ impl Plugins {
                 register_commands(&manifest, cx);
                 register_views(&manifest, cx);
                 register_editors(&manifest, cx);
+                // Its view tabs of an earlier run, in the folders that are open or will be.
+                let restorers = cx.default_global::<ViewTabRestorers>();
+                restorers.register(manifest.id.clone(), |saved, _, window, cx| {
+                    let window = window.window_handle();
+                    cx.update_global::<Plugins, _>(|plugins, _| plugins.restore_tab(saved, window));
+                });
                 self.active.push(ActivePlugin { manifest, folder });
             }
             PluginEvent::Problem { folder, error } => {
@@ -546,6 +615,10 @@ impl Plugins {
                 self.panels.retain(|built| built.plugin_id != plugin_id);
                 // Whoever waits for an answer from it learns that none will come.
                 self.waiting.retain(|(_, asked, _)| *asked != plugin_id);
+                self.restoring
+                    .retain(|(_, saved, _)| saved.owner != plugin_id);
+                cx.default_global::<ViewTabRestorers>()
+                    .unregister(&plugin_id);
             }
             PluginEvent::Log {
                 plugin_id,
@@ -648,7 +721,7 @@ impl Plugins {
                 instance,
                 title,
                 tree,
-            } => self.open_tab(&plugin_id, instance, title, tree, cx),
+            } => self.open_tab(&plugin_id, instance, title, tree, None, cx),
             PluginEvent::TabTitled {
                 plugin_id,
                 instance,
@@ -669,8 +742,20 @@ impl Plugins {
             } => self.with_tab(&plugin_id, instance, cx, |workspace, view, window, cx| {
                 workspace.close_view(view, window, cx);
             }),
-            // Not kept yet: the IDE does not open view tabs again after a restart.
-            PluginEvent::TabStateSet { .. } | PluginEvent::TabRestored { .. } => {}
+            // Kept with the tab in its folder's session, to open it again from.
+            PluginEvent::TabStateSet {
+                plugin_id,
+                instance,
+                state,
+            } => self.with_tab(&plugin_id, instance, cx, |workspace, view, _, cx| {
+                let state = state.map(|state| (plugin_id.clone(), state));
+                workspace.set_view_tab_state(view, state, cx);
+            }),
+            PluginEvent::TabRestored {
+                plugin_id,
+                id,
+                result,
+            } => self.tab_restored(&plugin_id, id, result, cx),
         }
     }
 }

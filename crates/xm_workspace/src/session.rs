@@ -1,11 +1,18 @@
-//! The files open in the project's folder are remembered, and opened again with it.
+//! What is open in the project's folder is remembered, and opened again with it.
 //!
 //! What is remembered is the file tabs, in order, and the one the user was in: see
 //! [`xm_project::Session`]. Untitled tabs and how the panes were split are not.
+//!
+//! A tab that is not for a file (a view tab of a plugin) is remembered if whoever made it
+//! gave it a state, with [`Workspace::set_view_tab_state`]. The workspace cannot make such
+//! a tab again itself: its owner registers how in [`ViewTabRestorers`], and is handed the
+//! saved tabs of the folder, at once or when it registers later.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
-use gpui::{App, Context, Global, Window};
+use gpui::{App, Context, EntityId, Global, Window};
 use xm_project::{Session, SessionTab};
 
 use crate::Workspace;
@@ -23,6 +30,42 @@ impl SessionStore {
 
 impl Global for SessionStore {}
 
+/// A view tab that was open in the folder the last time, for its owner to open again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedView {
+    pub owner: String,
+    pub title: String,
+    pub state: String,
+    /// Whether the user was in this tab.
+    pub active: bool,
+}
+
+/// Opens a saved view tab again in the workspace, or drops it.
+pub type RestoreView = Rc<dyn Fn(SavedView, &mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+/// How the view tabs of each owner are opened again. A global, read by every workspace.
+#[derive(Default)]
+pub struct ViewTabRestorers(HashMap<String, RestoreView>);
+
+impl Global for ViewTabRestorers {}
+
+impl ViewTabRestorers {
+    /// From now on the saved view tabs of `owner` are handed to `restore`, those already
+    /// waiting in an open folder included.
+    pub fn register(
+        &mut self,
+        owner: impl Into<String>,
+        restore: impl Fn(SavedView, &mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) {
+        self.0.insert(owner.into(), Rc::new(restore));
+    }
+
+    /// The saved view tabs of `owner` wait again, for as long as their window is open.
+    pub fn unregister(&mut self, owner: &str) {
+        self.0.remove(owner);
+    }
+}
+
 impl Workspace {
     /// The project's folder, if one is open and sessions are kept.
     fn session_place(&self, cx: &App) -> Option<(PathBuf, PathBuf)> {
@@ -31,24 +74,54 @@ impl Workspace {
         Some((cx.try_global::<SessionStore>()?.0.clone(), folder))
     }
 
-    /// What is open now: every file that has a tab, pane after pane, once each.
+    /// Gives the tab showing `view`, one that is not for a file, what it is opened again
+    /// from: its owner, as registered in [`ViewTabRestorers`], and a state that is the
+    /// owner's to read. `None` takes it away: the tab is then not remembered.
+    pub fn set_view_tab_state(
+        &mut self,
+        view: EntityId,
+        state: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        match state {
+            Some(state) => self.view_states.insert(view, state),
+            None => self.view_states.remove(&view),
+        };
+        self.save_session(cx);
+    }
+
+    /// What is open now: every file that has a tab, once, and every view tab that has a
+    /// state, pane after pane. The view tabs still waiting for their owner come last: an
+    /// owner that is late, or missing this once, does not lose them.
     fn session_now(&self, cx: &App) -> Session {
         let mut session = Session::default();
         for pane in &self.panes {
             let pane = pane.read(cx);
             for index in 0..pane.tab_count() {
-                let view = pane.view(index).map(|view| view.entity_id());
-                let of_tab = |file: &&crate::file_tab::OpenFile| {
-                    view.is_some_and(|view| file.views.contains(&view))
-                };
-                let Some(file) = self.open_files.iter().find(of_tab) else {
+                let Some(view) = pane.view(index).map(|view| view.entity_id()) else {
                     continue;
                 };
-                let listed = |tab: &SessionTab| tab.file == file.path;
-                let place = session.tabs.iter().position(listed).unwrap_or_else(|| {
-                    session.tabs.push(SessionTab {
+                let file = self
+                    .open_files
+                    .iter()
+                    .find(|file| file.views.contains(&view));
+                let tab = match (file, self.view_states.get(&view)) {
+                    (Some(file), _) => SessionTab::File {
                         file: file.path.clone(),
-                    });
+                    },
+                    (None, Some((owner, state))) => SessionTab::View {
+                        owner: owner.clone(),
+                        title: pane
+                            .title(index)
+                            .map(ToString::to_string)
+                            .unwrap_or_default(),
+                        state: state.clone(),
+                    },
+                    (None, None) => continue,
+                };
+                let listed = |listed: &SessionTab| tab.file().is_some() && *listed == tab;
+                let place = session.tabs.iter().position(listed).unwrap_or_else(|| {
+                    session.tabs.push(tab.clone());
                     session.tabs.len() - 1
                 });
                 if pane.is_active() && pane.active_index() == Some(index) {
@@ -56,6 +129,13 @@ impl Workspace {
                 }
             }
         }
+        session
+            .tabs
+            .extend(self.saved_views.iter().map(|saved| SessionTab::View {
+                owner: saved.owner.clone(),
+                title: saved.title.clone(),
+                state: saved.state.clone(),
+            }));
         session
     }
 
@@ -79,27 +159,59 @@ impl Workspace {
     }
 
     /// Opens again the files that were open in the project's folder the last time, those
-    /// that are still there. Called when the folder becomes the project.
+    /// that are still there, and hands its view tabs to their owners. Called when the
+    /// folder becomes the project.
     pub(crate) fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.session_place(cx);
         let saved = place.and_then(|(sessions, folder)| Session::load(&sessions, &folder));
         // With nothing saved, what is open now is this folder's session from the next
         // change on.
         self.session = Session::default();
+        self.saved_views.clear();
         let Some(saved) = saved else {
             return;
         };
         self.restoring_session = true;
-        let still_there = |tab: &&SessionTab| tab.file.is_file();
-        for tab in saved.tabs.iter().filter(still_there) {
-            self.open_file(&tab.file, window, cx);
+        let active = saved.active.and_then(|active| saved.tabs.get(active));
+        for tab in &saved.tabs {
+            match tab {
+                SessionTab::File { file } if file.is_file() => self.open_file(file, window, cx),
+                SessionTab::File { .. } => {}
+                SessionTab::View {
+                    owner,
+                    title,
+                    state,
+                } => self.saved_views.push(SavedView {
+                    owner: owner.clone(),
+                    title: title.clone(),
+                    state: state.clone(),
+                    active: active == Some(tab),
+                }),
+            }
         }
         // Opening a file that has a tab goes to that tab.
-        let active = saved.active.and_then(|active| saved.tabs.get(active));
-        if let Some(tab) = active.filter(still_there) {
-            self.open_file(&tab.file, window, cx);
+        let file = active.and_then(SessionTab::file);
+        if let Some(file) = file.filter(|file| file.is_file()) {
+            self.open_file(file, window, cx);
         }
         self.restoring_session = false;
         self.session = saved;
+        self.restore_saved_views(window, cx);
+    }
+
+    /// Hands the view tabs that were open the last time to their owners, those that have
+    /// registered. The others wait: called again when [`ViewTabRestorers`] changes.
+    pub(crate) fn restore_saved_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(restorers) = cx.try_global::<ViewTabRestorers>() else {
+            return;
+        };
+        let restorers = restorers.0.clone();
+        let saved = std::mem::take(&mut self.saved_views);
+        for saved in saved {
+            match restorers.get(&saved.owner) {
+                Some(restore) => restore(saved, self, window, cx),
+                None => self.saved_views.push(saved),
+            }
+        }
     }
 }

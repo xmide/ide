@@ -20,7 +20,7 @@ use xm_plugins::{PluginViewPanel, Plugins};
 use xm_ui_tree::NodeKind;
 use xm_workspace::{
     BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest, Notification,
-    NotificationCenter, SidePanelRegistry, Workspace,
+    NotificationCenter, SessionStore, SidePanelRegistry, Workspace,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -581,5 +581,104 @@ fn a_plugin_opens_retitles_focuses_and_closes_a_view_tab(cx: &mut TestAppContext
         notifications(cx)
             .iter()
             .any(|note| note.contains("no card is open in a tab"))
+    });
+}
+
+#[gpui::test]
+fn a_view_tab_with_a_state_comes_back_when_its_folder_is_opened_again(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-restore-tab");
+    let _ = fs::remove_dir_all(&root);
+    let (plugins_dir, sessions, project) = (root.join("plugins"), root.join("s"), root.join("p"));
+    fs::create_dir_all(plugins_dir.join("hello")).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    for file in [MANIFEST_FILE, common::WASM] {
+        let installed = plugins_dir.join("hello").join(file);
+        fs::copy(common::fixture_folder().join(file), installed).unwrap();
+    }
+    cx.update(|cx| cx.set_global(SessionStore(sessions.clone())));
+    start(&plugins_dir, cx);
+    // A window on the folder, without the side dock that has nodes with the card's ids.
+    let open = |cx: &mut TestAppContext| {
+        let (workspace, cx) = cx.add_window_view(Workspace::new);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_secondary_side_dock(cx);
+            workspace.open_folder(&project, window, cx).unwrap();
+        });
+        (workspace, cx.window_handle())
+    };
+    // The tabs of a window, the active one in brackets, and the line of the active card.
+    let shown = |workspace: &Entity<Workspace>, cx: &mut TestAppContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.pane().read(cx);
+            let title = |index| match pane.active_index() == Some(index) {
+                true => format!("[{}]", pane.title(index).unwrap()),
+                false => pane.title(index).unwrap().to_string(),
+            };
+            let titles: Vec<_> = (0..pane.tab_count()).map(title).collect();
+            let card = pane.active_view().cloned();
+            let card = card.and_then(|view| view.downcast::<PluginViewPanel>().ok());
+            let line = card.and_then(|card| match &card.read(cx).tree(cx)?.node(3)?.kind {
+                NodeKind::Text(line) => Some(line.clone()),
+                _ => None,
+            });
+            (titles.join(", "), line.unwrap_or_default())
+        })
+    };
+    // What is written down for the folder: its one session file.
+    let session = || {
+        let file = fs::read_dir(&sessions).ok()?.next()?.ok()?.path();
+        fs::read_to_string(file).ok()
+    };
+
+    // Signed, the card has a state: it is in the folder's session, with its plugin.
+    let (first, window) = open(cx);
+    cx.update(|cx| {
+        cx.global::<Plugins>()
+            .run_command("xmide.hello", "open-card")
+    });
+    wait_for("the tab", cx, |cx| {
+        shown(&first, cx).0 == "Untitled-1, [Card]"
+    });
+    click("ui-node-2", &mut VisualTestContext::from_window(window, cx));
+    wait_for("the state", cx, |_| {
+        session().is_some_and(|session| session.contains("state = \"1\""))
+    });
+    let written = session().unwrap();
+    assert!(written.contains("owner = \"xmide.hello\""), "{written}");
+    assert!(written.contains("title = \"Card (1)\""), "{written}");
+
+    // The folder is opened again: the plugin makes the card again from that state, and
+    // the user is in it as before.
+    let (again, _) = open(cx);
+    let restored = (
+        "Untitled-1, [Card (1)]".to_owned(),
+        "Signed 1 times".to_owned(),
+    );
+    wait_for("the restored tab", cx, |cx| shown(&again, cx) == restored);
+
+    // A state the plugin cannot read: the user is told, and there is no tab.
+    let unreadable = written.replace("state = \"1\"", "state = \"many\"");
+    let file = fs::read_dir(&sessions)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(file, unreadable).unwrap();
+    let (third, _) = open(cx);
+    wait_for("the refusal", cx, |cx| {
+        let refused = "The tab \"Card (1)\" was not opened again";
+        notifications(cx).iter().any(|note| note.contains(refused))
+    });
+    assert_eq!(shown(&third, cx).0, "[Untitled-1]");
+
+    // Closed, the card leaves the session.
+    cx.update(|cx| {
+        cx.global::<Plugins>()
+            .run_command("xmide.hello", "close-card")
+    });
+    wait_for("the close", cx, |cx| shown(&again, cx).0 == "[Untitled-1]");
+    wait_for("the session", cx, |_| {
+        session().is_some_and(|session| !session.contains("owner"))
     });
 }

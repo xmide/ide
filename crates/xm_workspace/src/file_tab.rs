@@ -298,6 +298,7 @@ impl Workspace {
         });
         self.editor_data.retain(|view, _| has_tab(view));
         self.editor_moves.retain(|view, _| has_tab(view));
+        self.view_states.retain(|view, _| has_tab(view));
     }
 
     /// After `from` was renamed to `to`: the open files at `from`, or inside it, take the
