@@ -20,7 +20,7 @@ use xm_plugins::{PluginViewPanel, Plugins};
 use xm_ui_tree::NodeKind;
 use xm_workspace::{
     BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest, Notification,
-    NotificationCenter, SidePanelRegistry,
+    NotificationCenter, SidePanelRegistry, Workspace,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -472,4 +472,114 @@ fn a_plugin_editor_reports_unsaved_changes_and_answers_requests(cx: &mut TestApp
     });
     let answer = ask(EditorRequest::Save, cx);
     assert!(answer.is_err(), "{answer:?}");
+}
+
+#[gpui::test]
+fn a_plugin_opens_retitles_focuses_and_closes_a_view_tab(cx: &mut TestAppContext) {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-view-tab");
+    let folder = plugins_dir.join("hello");
+    fs::create_dir_all(&folder).unwrap();
+    for file in [MANIFEST_FILE, common::WASM] {
+        fs::copy(common::fixture_folder().join(file), folder.join(file)).unwrap();
+    }
+    start(&plugins_dir, cx);
+    let (workspace, cx) = cx.add_window_view(Workspace::new);
+    // The side dock goes: the plugin's panel there has nodes with the ids of the card's.
+    workspace.update(cx, |workspace, cx| workspace.toggle_secondary_side_dock(cx));
+    let run = |command: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.global::<Plugins>().run_command("xmide.hello", command));
+    };
+    // The tabs of the only pane: the active one's index, and every title with a star if
+    // the tab is marked as modified.
+    let tabs = |cx: &mut TestAppContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.pane().read(cx);
+            let title = |index| {
+                let star = if pane.is_tab_modified(index) { "*" } else { "" };
+                format!("{}{star}", pane.title(index).unwrap())
+            };
+            let titles: Vec<_> = (0..pane.tab_count()).map(title).collect();
+            (pane.active_index(), titles.join(", "))
+        })
+    };
+    let shows = |active: usize, titles: &'static str| {
+        move |cx: &mut TestAppContext| tabs(cx) == (Some(active), titles.to_owned())
+    };
+
+    // The plugin's command opens a tab in the window, with the plugin's tree in it.
+    run("open-card", cx);
+    wait_for("the tab", cx, shows(1, "Untitled-1, Card"));
+    let card = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.pane().read(cx).active_view().unwrap().clone();
+        view.downcast::<PluginViewPanel>().ok().unwrap()
+    });
+    let line = card.read_with(cx, |card, cx| {
+        card.tree(cx).unwrap().node(3).unwrap().kind.clone()
+    });
+    assert_eq!(line, NodeKind::Text("A card of its own".into()));
+
+    // A click there reaches the plugin, which retitles the tab and has unsaved changes.
+    click("ui-node-2", cx);
+    wait_for("the signature", cx, shows(1, "Untitled-1, Card (1)*"));
+
+    // The user goes elsewhere; the plugin brings its tab back to the front.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_untitled_tab(window, cx)
+    });
+    assert!(shows(2, "Untitled-1, Card (1)*, Untitled-2")(cx));
+    run("focus-card", cx);
+    wait_for(
+        "the focus",
+        cx,
+        shows(1, "Untitled-1, Card (1)*, Untitled-2"),
+    );
+
+    // The plugin closes it, unsaved changes or not, and is told that it is closed: the
+    // next card is the only one it has.
+    drop(card);
+    run("close-card", cx);
+    wait_for("the close", cx, shows(1, "Untitled-1, Untitled-2"));
+    run("open-card", cx);
+    wait_for("another tab", cx, shows(2, "Untitled-1, Untitled-2, Card"));
+    let open = |cx: &mut TestAppContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.pane().read(cx).active_view()?.clone();
+            let card = view.downcast::<PluginViewPanel>().ok()?;
+            Some(card.read(cx).tree(cx)?.node(4)?.kind.clone())
+        })
+    };
+    assert_eq!(open(cx), Some(NodeKind::Text("1 open".into())));
+
+    // Signed, it has unsaved changes: closing asks, and Save reaches the plugin, which
+    // has no file to write. The tab stays, with the reason on screen.
+    let close = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let view = workspace.pane().read(cx).active_view().unwrap().entity_id();
+            workspace.request_close(view, window, cx);
+        });
+        assert!(cx.has_pending_prompt());
+    };
+    click("ui-node-2", cx);
+    wait_for(
+        "the change",
+        cx,
+        shows(2, "Untitled-1, Untitled-2, Card (1)*"),
+    );
+    close(cx);
+    cx.simulate_prompt_answer("Save");
+    wait_for("the plugin's answer", cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Ok");
+    cx.run_until_parked();
+    assert!(shows(2, "Untitled-1, Untitled-2, Card (1)*")(cx));
+
+    // Closed by the user, the plugin forgets it too: there is no card left to go to.
+    close(cx);
+    cx.simulate_prompt_answer("Don't Save");
+    wait_for("the user's close", cx, shows(1, "Untitled-1, Untitled-2"));
+    run("focus-card", cx);
+    wait_for("the refusal", cx, |cx| {
+        notifications(cx)
+            .iter()
+            .any(|note| note.contains("no card is open in a tab"))
+    });
 }

@@ -3616,3 +3616,41 @@ fn a_custom_editor_is_told_when_its_file_is_renamed(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn a_view_tab_is_opened_retitled_shown_and_closed_by_what_made_it(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    let (view, data) = workspace.update_in(cx, |workspace, window, cx| {
+        let data = cx.new(|_| CustomEditorData::new(|_, _| gpui::Task::ready(Ok(()))));
+        let (path, focus_handle) = ("results".into(), cx.focus_handle());
+        let card = cx.new(|_| Card { path, focus_handle });
+        let built = CustomEditorView::new(card, cx).with_data(data.clone());
+        (workspace.open_view_tab("Results", built, window, cx), data)
+    });
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1,Results]");
+    assert_eq!(focused_tab(&workspace, cx), Some(1));
+
+    // It is a tab like any other: retitled, left and come back to, in whichever pane.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_tab_title(view, "Results (42)", cx);
+        workspace.split_active_tab(Direction::Right, window, cx);
+    });
+    assert_eq!(panes_state(&workspace, cx), "Untitled-1,Results (42) | []");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.show_tab(view, window, cx)
+    });
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1,Results (42)] | ");
+    assert_eq!(focused_tab(&workspace, cx), Some(1));
+
+    // With unsaved changes the user is asked before it closes; its maker closes it at once.
+    data.update(cx, |data, cx| data.set_modified(true, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-w");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.close_view(view, window, cx)
+    });
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1] | ");
+}

@@ -287,6 +287,59 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> EntityId {
         let built = (editor.build_view)(path, document, window, cx);
+        self.add_view_tab(built, document, title, window, cx)
+    }
+
+    /// Opens a tab that is not for a file, showing `built`, in the active pane, and gives
+    /// it the keyboard focus: for views that are opened by what made them, such as a
+    /// plugin's results. With [`CustomEditorData`] the tab is marked when the view has
+    /// unsaved changes, asks before closing, and Save, Undo and Redo are requests to the
+    /// view. Returns the view's id, which names the tab in [`Self::set_tab_title`],
+    /// [`Self::show_tab`] and [`Self::close_view`].
+    pub fn open_view_tab(
+        &mut self,
+        title: impl Into<SharedString>,
+        built: CustomEditorView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> EntityId {
+        self.add_view_tab(built, None, title, window, cx)
+    }
+
+    /// Changes the title of the tab showing `view`, in whichever pane.
+    pub fn set_tab_title(
+        &mut self,
+        view: EntityId,
+        title: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pane) = self.pane_of(view, cx) {
+            pane.update(cx, |pane, cx| {
+                pane.set_title(view, title);
+                cx.notify();
+            });
+        }
+    }
+
+    /// Goes to the tab showing `view`: its pane becomes the active one, the tab the active
+    /// tab, and it gets the keyboard focus.
+    pub fn show_tab(&mut self, view: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.pane_of(view, cx) {
+            self.activate_pane(&pane, cx);
+            self.update_pane(window, cx, |pane| pane.activate_view(view));
+            self.focus_active_tab(window, cx);
+        }
+    }
+
+    /// The tab of a custom view, with what the view gave for it.
+    fn add_view_tab(
+        &mut self,
+        built: CustomEditorView,
+        document: Option<&Entity<Document>>,
+        title: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> EntityId {
         let view = built.view.entity_id();
         // The document may have unsaved changes already, made in another tab.
         let mut modified = document.is_some_and(|document| document.read(cx).is_modified());

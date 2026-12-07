@@ -139,14 +139,9 @@ impl Workspace {
         false
     }
 
-    /// Closes the tab showing `view`, whatever state it is in. A pane left without tabs goes
-    /// away with it, unless it is the only one.
-    pub(crate) fn close_view(
-        &mut self,
-        view: EntityId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Closes the tab showing `view`, whatever state it is in and without asking. A pane
+    /// left without tabs goes away with it, unless it is the only one.
+    pub fn close_view(&mut self, view: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.pane_of(view, cx) else {
             return;
         };

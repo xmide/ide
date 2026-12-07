@@ -24,6 +24,10 @@
 //! [`CustomEditorData`], which carries the plugin's word on unsaved changes to the workspace
 //! and the workspace's requests (save, undo, redo, reload) to the plugin.
 //!
+//! A view tab a plugin opens itself is such an editor without a file: it opens in the window
+//! the user is in, and the plugin's new title, its wish to have it in front and its closing
+//! of it reach that tab.
+//!
 //! Two commands of the IDE itself ([`register_actions`]) install a plugin from a folder and
 //! reload the plugins while it runs.
 
@@ -37,13 +41,13 @@ use xm_actions::{ActionRegistry, Keymap};
 use xm_editor::{Document, DocumentEvent};
 use xm_plugin_api::{EditorPriority, Manifest, ViewLocation};
 use xm_plugin_host::{
-    EditorInstanceId, EditorRequest as PluginEditorRequest, MessageLevel, PluginEvent,
-    PluginRuntime, TextEdit, view,
+    EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, MessageLevel,
+    PluginEvent, PluginRuntime, TextEdit, view,
 };
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     CustomEditorData, CustomEditorRegistry, CustomEditorView, EditorRequest, Notification,
-    NotificationLevel, SecondarySidePanelRegistry, SidePanelRegistry,
+    NotificationLevel, SecondarySidePanelRegistry, SidePanelRegistry, Workspace,
 };
 
 mod convert;
@@ -264,6 +268,84 @@ impl Plugins {
         let data = built.and_then(|built| built.data.as_ref()?.upgrade());
         if let Some(data) = data {
             data.update(cx, |data, cx| data.set_modified(modified, cx));
+        }
+    }
+
+    /// A plugin opened a view tab: it is shown in a tab of the window the user is in, as an
+    /// editor without a file. With no window to show it in, the plugin is told at once that
+    /// it is closed.
+    fn open_tab(
+        &mut self,
+        plugin_id: &str,
+        instance: EditorInstanceId,
+        title: String,
+        tree: view::Tree,
+        cx: &mut App,
+    ) {
+        let active = cx.active_window().and_then(|window| window.downcast());
+        let any = || {
+            let mut windows = cx.windows().into_iter();
+            windows.find_map(|window| window.downcast::<Workspace>())
+        };
+        let Some(workspace) = active.or_else(any) else {
+            if let Some(runtime) = &self.runtime {
+                runtime.close_editor(plugin_id, instance);
+            }
+            return;
+        };
+        let name = format!("tab \"{title}\"");
+        let opened = workspace.update(cx, |workspace, window, cx| {
+            let shown = Shown::Editor(instance);
+            let panel = cx.new(|cx| PluginViewPanel::new(plugin_id.to_owned(), shown, cx));
+            let data = editor_data(plugin_id, instance, cx);
+            let built = CustomEditorView::new(panel.clone(), cx).with_data(data.clone());
+            workspace.open_view_tab(title, built, window, cx);
+            let tree = convert::tree(tree);
+            let shown = panel.update(cx, |panel, cx| panel.show_tree(tree, window, cx));
+            (panel, data, shown)
+        });
+        let Ok((panel, data, shown)) = opened else {
+            return;
+        };
+        self.panels.push(BuiltPanel {
+            plugin_id: plugin_id.to_owned(),
+            shown: Shown::Editor(instance),
+            name,
+            window: workspace.into(),
+            panel: panel.downgrade(),
+            document: None,
+            data: Some(data.downgrade()),
+        });
+        if let Err(error) = shown {
+            let problem = format!("was not shown: {error}");
+            self.report_view(plugin_id, &Shown::Editor(instance), &problem, cx);
+        }
+    }
+
+    /// Runs `change` on the workspace and the tab of one of a plugin's open view tabs.
+    /// Nothing happens for an instance that is not one.
+    fn with_tab(
+        &self,
+        plugin_id: &str,
+        instance: EditorInstanceId,
+        cx: &mut App,
+        change: impl FnOnce(&mut Workspace, gpui::EntityId, &mut Window, &mut Context<Workspace>),
+    ) {
+        let shown = Shown::Editor(instance);
+        let of_tab = |built: &&BuiltPanel| built.plugin_id == plugin_id && built.shown == shown;
+        let Some(built) = self.panels.iter().find(of_tab) else {
+            return;
+        };
+        let workspace = built.window.downcast::<Workspace>();
+        if let (true, Some(panel), Some(workspace)) = (
+            instance >= FIRST_TAB_INSTANCE,
+            built.panel.upgrade(),
+            workspace,
+        ) {
+            let view = panel.entity_id();
+            let _ = workspace.update(cx, |workspace, window, cx| {
+                change(workspace, view, window, cx);
+            });
         }
     }
 
@@ -561,11 +643,32 @@ impl Plugins {
                     let _ = answer.try_send(result);
                 }
             }
-            // View tabs are not shown yet (TASK-48.2).
-            PluginEvent::TabOpened { .. }
-            | PluginEvent::TabTitled { .. }
-            | PluginEvent::TabFocused { .. }
-            | PluginEvent::TabClosed { .. } => {}
+            PluginEvent::TabOpened {
+                plugin_id,
+                instance,
+                title,
+                tree,
+            } => self.open_tab(&plugin_id, instance, title, tree, cx),
+            PluginEvent::TabTitled {
+                plugin_id,
+                instance,
+                title,
+            } => self.with_tab(&plugin_id, instance, cx, |workspace, view, _, cx| {
+                workspace.set_tab_title(view, title, cx);
+            }),
+            PluginEvent::TabFocused {
+                plugin_id,
+                instance,
+            } => self.with_tab(&plugin_id, instance, cx, |workspace, view, window, cx| {
+                workspace.show_tab(view, window, cx);
+            }),
+            // The tab's panel goes with it, which tells the plugin that it is closed.
+            PluginEvent::TabClosed {
+                plugin_id,
+                instance,
+            } => self.with_tab(&plugin_id, instance, cx, |workspace, view, window, cx| {
+                workspace.close_view(view, window, cx);
+            }),
         }
     }
 }
@@ -651,6 +754,27 @@ fn register_views(manifest: &Manifest, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// What the workspace asks a plugin's editor or view tab through: its requests go to the
+/// plugin thread, and the answer comes back when the plugin has given it.
+fn editor_data(
+    plugin_id: &str,
+    instance: EditorInstanceId,
+    cx: &mut App,
+) -> Entity<CustomEditorData> {
+    let plugin_id = plugin_id.to_owned();
+    cx.new(|_| {
+        CustomEditorData::new(move |request, cx| -> Task<Result<(), String>> {
+            let answered = cx.update_global::<Plugins, _>(|plugins, _| {
+                plugins.ask_editor(&plugin_id, instance, request)
+            });
+            cx.spawn(async move |_| {
+                let stopped = |_| Err("the plugin is not running".to_owned());
+                answered.recv().await.unwrap_or_else(stopped)
+            })
+        })
+    })
+}
+
 /// Makes the editors of a plugin that was just activated into custom editors of the workspace,
 /// named `<plugin id>.<editor id>`: a file one of them is the default for opens in a tab
 /// that shows an instance of it. An editor of the file's text (`text = true`) is registered
@@ -680,20 +804,9 @@ fn register_editors(manifest: &Manifest, cx: &mut App) {
                 (document.clone(), changes)
             });
             // An editor that keeps the file's data: the workspace's requests go to the plugin.
-            let data = document.is_none().then(|| {
-                let plugin_id = plugin_id.clone();
-                cx.new(|_| {
-                    CustomEditorData::new(move |request, cx| -> Task<Result<(), String>> {
-                        let answered = cx.update_global::<Plugins, _>(|plugins, _| {
-                            plugins.ask_editor(&plugin_id, instance, request)
-                        });
-                        cx.spawn(async move |_| {
-                            let stopped = |_| Err("the plugin is not running".to_owned());
-                            answered.recv().await.unwrap_or_else(stopped)
-                        })
-                    })
-                })
-            });
+            let data = document
+                .is_none()
+                .then(|| editor_data(&plugin_id, instance, cx));
             let weak = data.as_ref().map(Entity::downgrade);
             cx.update_global::<Plugins, _>(|plugins, cx| {
                 plugins.editor_built(

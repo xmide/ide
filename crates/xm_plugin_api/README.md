@@ -278,8 +278,8 @@ with `editor::update`, take clicks in `handle_editor_event`, mark unsaved change
 `handle_editor_request`. `close_editor(instance)` is called when the tab is gone, whether the
 user or the plugin closed it. It has no file: `read_file` and `write_file` refuse it.
 
-Not there yet: this is the API only. The IDE shows the tabs once its side is in place, and a
-tab is not restored when the IDE starts again.
+The tab opens in the window the user is in, and stays there. Not there yet: a tab is not
+restored when the IDE starts again.
 
 ## Processes
 
