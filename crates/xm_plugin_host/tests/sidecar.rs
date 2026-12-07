@@ -134,3 +134,89 @@ fn a_sidecar_is_killed_on_request_and_the_rest_when_the_manager_is_dropped() {
     drop(sidecars);
     assert_eq!(run_to_end(second, &events).2, None);
 }
+
+/// Whether a process with this id exists.
+fn alive(pid: &str) -> bool {
+    let probe = std::process::Command::new("kill")
+        .args(["-0", pid])
+        .output();
+    probe.expect("kill runs").status.success()
+}
+
+/// Whether a process that was killed is gone, once the system has had time to forget it.
+fn gone(pid: &str) -> bool {
+    let waited = std::time::Instant::now();
+    while alive(pid) && waited.elapsed() < TIMEOUT {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    !alive(pid)
+}
+
+#[test]
+fn the_processes_a_sidecar_started_end_with_it() {
+    let (mut sidecars, events) = sidecars();
+    // A shell that starts another process, says its id and waits for it. That process has
+    // the shell's outputs, so while it lives the sidecar's output has not ended.
+    let script = "sleep 600 & echo $!; wait";
+    let mut start = || {
+        let id = sidecars.start(&shell(script)).unwrap();
+        match events.recv_timeout(TIMEOUT).expect("the id is printed") {
+            SidecarEvent::Output { bytes, .. } => (id, String::from_utf8(bytes).unwrap()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (first, first_child) = start();
+    let (second, second_child) = start();
+    let (first_child, second_child) = (first_child.trim(), second_child.trim());
+    assert!(alive(first_child) && alive(second_child));
+
+    // Killed: its exit is reported, which needs the other process gone too.
+    sidecars.kill(first);
+    assert_eq!(run_to_end(first, &events).2, None);
+    assert!(gone(first_child));
+    assert!(alive(second_child));
+
+    // The same when the manager goes.
+    drop(sidecars);
+    assert_eq!(run_to_end(second, &events).2, None);
+    assert!(gone(second_child));
+}
+
+#[test]
+fn a_write_to_a_sidecar_that_is_not_reading_returns_and_is_delivered_later() {
+    let (mut sidecars, events) = sidecars();
+    let go = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("sidecar-go");
+    let _ = std::fs::remove_file(&go);
+    // Reads nothing until the file is there, then counts the bytes of its input.
+    let script = format!(
+        "while [ ! -e '{}' ]; do sleep 0.05; done; wc -c",
+        go.display()
+    );
+    let id = sidecars.start(&shell(&script)).unwrap();
+
+    // Far more than a pipe holds: written whole, this would wait for the reader.
+    let chunk = vec![b'x'; 64 * 1024];
+    for _ in 0..32 {
+        sidecars.write(id, &chunk).unwrap();
+    }
+    sidecars.write(id, b"end").unwrap();
+    // Closed after what was written, not instead of it.
+    sidecars.close_stdin(id);
+    assert!(matches!(
+        sidecars.write(id, b"more"),
+        Err(SidecarError::Write { .. })
+    ));
+
+    std::fs::write(&go, "").unwrap();
+    let (counted, _, code) = run_to_end(id, &events);
+    assert_eq!((counted.trim(), code), ("2097155", Some(0)));
+
+    // A sidecar that is killed while bytes wait for it ends all the same.
+    let _ = std::fs::remove_file(&go);
+    let id = sidecars.start(&shell(&script)).unwrap();
+    for _ in 0..32 {
+        sidecars.write(id, &chunk).unwrap();
+    }
+    sidecars.kill(id);
+    assert_eq!(run_to_end(id, &events).2, None);
+}

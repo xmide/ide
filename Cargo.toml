@@ -12,6 +12,9 @@ async-channel = "2"
 # Pinned exactly: GPUI is pre-1.0 and its API changes between patch releases.
 gpui = "=0.2.2"
 ignore = "0.4"
+# Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT. Already built for wasmtime; signals a
+# sidecar's process group without unsafe code (xm_plugin_host, Unix only).
+rustix = { version = "1", features = ["process"] }
 # MIT. Already built for GPUI; used directly to move files to the Trash on macOS.
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",

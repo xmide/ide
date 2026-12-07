@@ -7833,6 +7833,7 @@ dependencies = [
 name = "xm_plugin_host"
 version = "0.1.0"
 dependencies = [
+ "rustix 1.1.6",
  "wasmtime",
  "wasmtime-wasi",
  "xm_plugin_api",

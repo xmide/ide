@@ -29,14 +29,18 @@ interface process {
     /// capability is missing, the program was not found...).
     spawn: func(options: spawn-options) -> result<process-id, string>;
 
-    /// Writes to the standard input of a process. An error if the process ended or its
-    /// standard input is closed.
+    /// Writes to the standard input of a process. Returns at once, also when the process is
+    /// not reading: the IDE keeps the bytes and delivers them, in order, as it reads. An
+    /// error if the process ended or its standard input is closed; when the process closed
+    /// it itself, the first write after that is lost without an error.
     write-stdin: func(process: process-id, bytes: list<u8>) -> result<_, string>;
 
-    /// Closes the standard input of a process: it has no more input to read. Does nothing if
-    /// it is already closed or the process ended.
+    /// Closes the standard input of a process, after what was written so far has reached it:
+    /// it has no more input to read. Does nothing if it is already closed or the process
+    /// ended.
     close-stdin: func(process: process-id);
 
-    /// Stops a process. Its exit is still reported. Does nothing if it already ended.
+    /// Stops a process and the processes it started. Its exit is still reported. Does
+    /// nothing if it already ended.
     kill: func(process: process-id);
 }

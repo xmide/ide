@@ -1,17 +1,23 @@
 //! Sidecars: the processes the host runs for plugins (language servers, debug adapters, build
 //! tools). A plugin never starts a process itself (decision-1); the host starts it, reads what
-//! it prints on background threads and hands that over as [`SidecarEvent`]s.
+//! it prints on background threads and hands that over as [`SidecarEvent`]s. What is written
+//! to it is handed to a thread too, so a sidecar that does not read holds nobody up. A
+//! sidecar is stopped together with the processes it started.
 //!
 //! This module only runs processes. Which plugin may ask for one, and how the events reach
 //! it, is decided by its users.
 
+use crate::platform;
 use std::{
     collections::HashMap,
     fmt,
     io::{Read, Write},
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        mpsc::{self, Sender},
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -83,12 +89,11 @@ impl std::error::Error for SidecarError {}
 
 type Emit = Arc<dyn Fn(SidecarEvent) + Send + Sync>;
 
-/// `None` once closed. Apart from the table so a slow write does not hold the table.
-type Stdin = Arc<Mutex<Option<ChildStdin>>>;
-
 struct Running {
     child: Child,
-    stdin: Stdin,
+    /// Where the bytes for its stdin are handed to the thread that writes them, in order.
+    /// `None` once closed: the thread closes the stdin after writing what it was handed.
+    stdin: Option<Sender<Vec<u8>>>,
 }
 
 type Table = Arc<Mutex<HashMap<SidecarId, Running>>>;
@@ -131,6 +136,7 @@ impl Sidecars {
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
         }
+        platform::own_group(&mut command);
         let mut child = command.spawn().map_err(|error| SidecarError::Start {
             program: spec.program.clone(),
             reason: error.to_string(),
@@ -148,7 +154,7 @@ impl Sidecars {
                 .take()
                 .map(|out| self.read(id, OutputStream::Stderr, out)),
         ];
-        let stdin = Arc::new(Mutex::new(child.stdin.take()));
+        let stdin = child.stdin.take().map(write_from_a_thread);
         lock(&self.running).insert(id, Running { child, stdin });
 
         let (running, emit) = (self.running.clone(), self.emit.clone());
@@ -186,53 +192,71 @@ impl Sidecars {
         })
     }
 
-    /// Writes to a sidecar's stdin. Blocks while the sidecar is not reading and the pipe is
-    /// full.
+    /// Writes to a sidecar's stdin. Returns at once: the bytes are written by another
+    /// thread, after the ones given before, as fast as the sidecar reads them. They are kept
+    /// in memory until then.
     ///
     /// # Errors
     /// [`SidecarError::NotRunning`] if it ended; [`SidecarError::Write`] if its stdin is
-    /// closed, by [`Self::close_stdin`] or by the sidecar.
+    /// closed: by [`Self::close_stdin`], or by the sidecar, which is only known once a write
+    /// has failed, so the bytes of that write were lost without an error.
     pub fn write(&self, id: SidecarId, bytes: &[u8]) -> Result<(), SidecarError> {
-        let stdin = self.stdin(id).ok_or(SidecarError::NotRunning(id))?;
-        let mut stdin = lock(&stdin);
-        let written = match stdin.as_mut() {
-            Some(stdin) => stdin.write_all(bytes).and_then(|()| stdin.flush()),
-            None => Err(std::io::ErrorKind::BrokenPipe.into()),
-        };
-        written.map_err(|error| SidecarError::Write {
-            id,
-            reason: error.to_string(),
-        })
-    }
-
-    /// Closes a sidecar's stdin, which tells it there is no more input. Nothing happens if it
-    /// ended or its stdin is already closed.
-    pub fn close_stdin(&self, id: SidecarId) {
-        if let Some(stdin) = self.stdin(id) {
-            lock(&stdin).take();
+        let running = lock(&self.running);
+        let running = running.get(&id).ok_or(SidecarError::NotRunning(id))?;
+        let handed = running
+            .stdin
+            .as_ref()
+            .map(|stdin| stdin.send(bytes.to_vec()));
+        match handed {
+            Some(Ok(())) => Ok(()),
+            _ => Err(SidecarError::Write {
+                id,
+                reason: "its standard input is closed".into(),
+            }),
         }
     }
 
-    /// Kills a sidecar. Its exit is still reported. Nothing happens if it already ended.
+    /// Closes a sidecar's stdin once what was written so far has reached it, which tells it
+    /// there is no more input. Nothing happens if it ended or its stdin is already closed.
+    pub fn close_stdin(&self, id: SidecarId) {
+        if let Some(running) = lock(&self.running).get_mut(&id) {
+            running.stdin.take();
+        }
+    }
+
+    /// Kills a sidecar and the processes it started. Its exit is still reported. Nothing
+    /// happens if it already ended.
     pub fn kill(&self, id: SidecarId) {
         if let Some(running) = lock(&self.running).get_mut(&id) {
-            // Fails only if it has just ended by itself.
-            let _ = running.child.kill();
+            platform::kill_tree(&mut running.child);
         }
     }
 
-    /// Kills every sidecar still running. Their exits are still reported.
+    /// Kills every sidecar still running, each with the processes it started. Their exits
+    /// are still reported.
     pub fn kill_all(&self) {
         for running in lock(&self.running).values_mut() {
-            let _ = running.child.kill();
+            platform::kill_tree(&mut running.child);
         }
     }
+}
 
-    fn stdin(&self, id: SidecarId) -> Option<Stdin> {
-        lock(&self.running)
-            .get(&id)
-            .map(|running| running.stdin.clone())
-    }
+/// Starts the thread that writes to a sidecar's stdin what it is handed, in order, and
+/// closes it when there is no more to come or the sidecar no longer takes it.
+fn write_from_a_thread(mut stdin: ChildStdin) -> Sender<Vec<u8>> {
+    let (sender, handed) = mpsc::channel::<Vec<u8>>();
+    thread::spawn(move || {
+        for bytes in handed {
+            if stdin
+                .write_all(&bytes)
+                .and_then(|()| stdin.flush())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    sender
 }
 
 impl Drop for Sidecars {
