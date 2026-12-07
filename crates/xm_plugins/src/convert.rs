@@ -5,6 +5,13 @@
 use xm_plugin_host::view as wit;
 use xm_ui_tree as ui;
 
+fn column(column: wit::TableColumn) -> ui::TableColumn {
+    ui::TableColumn {
+        title: column.title,
+        width: column.width,
+    }
+}
+
 fn node(node: wit::Node) -> ui::Node {
     let kind = match node.kind {
         wit::NodeKind::Column => ui::NodeKind::Column,
@@ -16,6 +23,12 @@ fn node(node: wit::Node) -> ui::Node {
             placeholder: input.placeholder,
         }),
         wit::NodeKind::List => ui::NodeKind::List,
+        wit::NodeKind::Table(table) => ui::NodeKind::Table(ui::Table {
+            columns: table.columns.into_iter().map(column).collect(),
+            row_count: table.row_count,
+            header: table.header,
+            version: table.version,
+        }),
     };
     ui::Node {
         id: node.id,
@@ -36,6 +49,11 @@ pub(crate) fn patch(patch: wit::Patch) -> ui::Patch {
         wit::Patch::SetTree(new) => ui::Patch::SetTree(tree(new)),
         wit::Patch::SetNode(new) => ui::Patch::SetNode(node(new)),
         wit::Patch::RemoveNode(id) => ui::Patch::RemoveNode(id),
+        wit::Patch::SetRows(page) => ui::Patch::SetRows {
+            node: page.node,
+            first: page.first,
+            rows: page.rows,
+        },
     }
 }
 
@@ -44,6 +62,9 @@ pub(crate) fn event(event: ui::Event) -> wit::Event {
         ui::Event::Click(id) => wit::Event::Click(id),
         ui::Event::InputChanged { node, value } => {
             wit::Event::InputChanged(wit::InputChange { node, value })
+        }
+        ui::Event::RowsNeeded { node, first, count } => {
+            wit::Event::RowsNeeded(wit::RowRange { node, first, count })
         }
     }
 }

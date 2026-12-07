@@ -184,6 +184,12 @@ impl TreeView {
                 .when(in_row, |this| this.flex_1().min_w(px(40.0)))
                 .children(self.inputs.get(&id).map(|input| input.editor.clone()))
                 .into_any_element(),
+            // Only what the table is, for now: its rows are not drawn yet.
+            NodeKind::Table(table) => {
+                let titles: Vec<_> = table.columns.iter().map(|c| c.title.as_str()).collect();
+                let summary = format!("{} ({} rows)", titles.join(" | "), table.row_count);
+                div().child(SharedString::from(summary)).into_any_element()
+            }
             NodeKind::List => {
                 let hover = colors.list_selection_background;
                 let items = self.tree.children(id).map(|item| {

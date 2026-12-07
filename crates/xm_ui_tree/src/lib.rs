@@ -9,7 +9,7 @@
 mod tree;
 mod view;
 
-pub use tree::{TreeError, UiTree};
+pub use tree::{TableRows, TreeError, UiTree};
 pub use view::TreeView;
 
 /// Identifies a node inside one view. Chosen by the plugin and stable for as long as the node
@@ -22,6 +22,26 @@ pub struct TextInput {
     pub value: String,
     /// Shown, dimmed, while the field is empty.
     pub placeholder: Option<String>,
+}
+
+/// One column of a [`Table`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableColumn {
+    pub title: String,
+    /// How wide the column starts, in pixels.
+    pub width: Option<u32>,
+}
+
+/// A table whose rows are asked for in pages ([`Event::RowsNeeded`]) and given with
+/// [`Patch::SetRows`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Table {
+    pub columns: Vec<TableColumn>,
+    pub row_count: u64,
+    /// Whether the column titles are shown above the rows.
+    pub header: bool,
+    /// Names the data: the rows given are kept while the node has the same version.
+    pub version: u64,
 }
 
 /// What a node is. Containers lay out the node's children; the other kinds are leaves.
@@ -38,6 +58,8 @@ pub enum NodeKind {
     TextInput(TextInput),
     /// A scrollable vertical list; each child is one item.
     List,
+    /// A table with many rows, which are not in the tree: see [`UiTree::row`].
+    Table(Table),
 }
 
 impl NodeKind {
@@ -72,6 +94,12 @@ pub enum Patch {
     SetNode(Node),
     /// Removes a node and everything below it.
     RemoveNode(NodeId),
+    /// Gives rows of a table, from row `first` on, each as its cells.
+    SetRows {
+        node: NodeId,
+        first: u64,
+        rows: Vec<Vec<String>>,
+    },
 }
 
 /// Something the user did in a view.
@@ -81,4 +109,10 @@ pub enum Event {
     Click(NodeId),
     /// New text in a text input, after an edit by the user.
     InputChanged { node: NodeId, value: String },
+    /// A table is about to show `count` rows from row `first` that it does not have.
+    RowsNeeded {
+        node: NodeId,
+        first: u64,
+        count: u32,
+    },
 }

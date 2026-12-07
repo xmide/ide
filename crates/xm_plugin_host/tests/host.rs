@@ -576,3 +576,52 @@ fn a_view_tab_is_an_editor_instance_the_plugin_opens_retitles_focuses_and_closes
     let opened = "xmide.hello open tab 4 \"Card\" with 4 nodes";
     assert_eq!(recorder.calls().last().unwrap(), opened);
 }
+
+#[test]
+fn a_table_says_how_many_rows_it_has_and_gives_them_a_page_at_a_time() {
+    struct Tables(Arc<Mutex<Vec<view::Patch>>>, Arc<Mutex<Option<view::Tree>>>);
+    impl HostHandler for Tables {
+        fn log(&mut self, _: &str, _: LogLevel, _: &str) {}
+        fn show_message(&mut self, _: &str, _: MessageLevel, _: &str) {}
+        fn update_view(&mut self, _: &str, _: &str, _: Vec<view::Patch>) {}
+        fn open_tab(&mut self, _: &str, _: u64, _: &str, tree: view::Tree) {
+            *self.1.lock().unwrap() = Some(tree);
+        }
+        fn update_editor(&mut self, _: &str, _: u64, patches: Vec<view::Patch>) {
+            self.0.lock().unwrap().extend(patches);
+        }
+    }
+    let (patches, tree) = (Arc::default(), Arc::default());
+    let handler = Tables(Arc::clone(&patches), Arc::clone(&tree));
+    let mut plugin = PluginHost::new()
+        .load(fixture_folder(), Box::new(handler))
+        .expect("the fixture plugin loads");
+
+    // The tree has the table, not its million rows.
+    plugin.run_command("open-squares").unwrap();
+    let tree = tree.lock().unwrap().take().unwrap();
+    let [node] = &tree.nodes[..] else {
+        panic!("{tree:?}");
+    };
+    let view::NodeKind::Table(table) = &node.kind else {
+        panic!("{node:?}");
+    };
+    assert_eq!((table.row_count, table.columns.len()), (1_000_000, 2));
+
+    // Asked for rows, the plugin gives those; at the end of the table, the ones there are.
+    let mut ask = |first, count| {
+        let node = node.id;
+        let range = view::RowRange { node, first, count };
+        let event = view::Event::RowsNeeded(range);
+        plugin.editor_event(FIRST_TAB_INSTANCE, &event).unwrap();
+        match patches.lock().unwrap().pop() {
+            Some(view::Patch::SetRows(page)) => (page.first, page.rows),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (first, rows) = ask(1000, 50);
+    assert_eq!((first, rows.len()), (1000, 50));
+    assert_eq!(rows[3], ["1003", "1006009"]);
+    let (first, rows) = ask(999_990, 50);
+    assert_eq!((first, rows.len()), (999_990, 10));
+}

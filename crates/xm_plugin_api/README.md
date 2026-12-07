@@ -171,6 +171,7 @@ views when there are several, and the user hides it with "Toggle Secondary Side 
 | `Button(label)` | A push button | `Event::Click(id)` |
 | `TextInput { value, placeholder }` | A single-line text field | `Event::InputChanged { node, value }` |
 | `List` | Its children as the items of a scrollable list | `Event::Click(item id)` |
+| `Table { columns, row_count, header, version }` | A table whose rows are fetched in pages (see below) | `Event::RowsNeeded { node, first, count }` |
 
 Node ids are chosen by the plugin. Keep the same id for the same thing: the IDE keeps focus,
 scroll position and typed text by id.
@@ -183,6 +184,37 @@ patches with `guest::update_view(view_id, &[...])`:
 - `Patch::SetTree(tree)` replaces everything.
 
 The tree must be well formed once the whole batch is applied: children exist, one parent each.
+
+### Tables with many rows
+
+A `Table` node has no children: it says how many rows there are, and the IDE asks for the
+ones it is about to show (decision-20). A query result of a million rows costs what is on
+screen. A list of many items is a table with one column and `header: false`.
+
+```rust
+// In the tree:
+NodeKind::Table(Table {
+    columns: vec![TableColumn { title: "Name".into(), width: Some(200) }, /* ... */],
+    row_count: 1_000_000,
+    header: true,
+    version: 1,
+})
+
+// In `handle_event` / `handle_editor_event`:
+Event::RowsNeeded(range) => {
+    let rows = fetch(range.first, range.count); // Vec<Vec<String>>, one cell per column
+    let page = RowPage { node: range.node, first: range.first, rows };
+    guest::update_view(view_id, &[Patch::SetRows(page)]); // now, or when they are known
+}
+```
+
+The IDE keeps the rows it was given while the node has the same `version`, whatever else
+changes in the tree. When the data changed, set the node with another `version`: the IDE
+drops its rows and asks again. A `SetRows` for a node that is not a table, or for rows past
+`row_count`, refuses the batch it is in.
+
+Not there yet: the table is not drawn with its rows yet, only named; `RowsNeeded` is sent
+once it is.
 
 ## Custom editors
 

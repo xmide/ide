@@ -95,6 +95,10 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "node-id",
             "node-kind",
             "patch",
+            "row-page",
+            "row-range",
+            "table",
+            "table-column",
             "text-input",
             "tree"
         ]

@@ -16,6 +16,31 @@ interface view {
         placeholder: option<string>,
     }
 
+    /// One column of a `table`.
+    record table-column {
+        /// Shown in the header.
+        title: string,
+        /// How wide the column starts, in pixels. `none` lets the IDE choose.
+        width: option<u32>,
+    }
+
+    /// A table whose rows are not in the tree, so that it can have millions: the node says
+    /// how many there are, and the IDE asks for the ones it is about to show with
+    /// `rows-needed`, a page at a time. The plugin answers with `set-rows`, at once or
+    /// later; until then the IDE shows those rows as not loaded. A list of many items is a
+    /// table with one column and no header.
+    record table {
+        columns: list<table-column>,
+        row-count: u64,
+        /// Whether the column titles are shown above the rows.
+        header: bool,
+        /// Names the data the rows come from. The IDE keeps the rows it was given for as
+        /// long as the node is set with the same version, also when `row-count` or the
+        /// columns change (rows past the new count are dropped). Set the node with another
+        /// version when the data changed: the IDE drops every row and asks again.
+        version: u64,
+    }
+
     /// What a node is. Containers (`column`, `row`, `list`) lay out the node's children; the
     /// other kinds are leaves and must have none.
     variant node-kind {
@@ -32,6 +57,8 @@ interface view {
         /// A scrollable vertical list; each child is one item. Clicking an item reports
         /// `click` with the item's id.
         %list,
+        /// A table with many rows, fetched in pages. Reports `rows-needed`.
+        table(table),
     }
 
     record node {
@@ -48,6 +75,14 @@ interface view {
         nodes: list<node>,
     }
 
+    /// Some rows of a `table`, in order from row `first` (the first row is 0). Each row is its
+    /// cells as text, one per column: missing cells are empty and extra ones are not shown.
+    record row-page {
+        node: node-id,
+        first: u64,
+        rows: list<list<string>>,
+    }
+
     /// One change to a view's tree. Patches are applied in order, and the tree only has to be
     /// well formed (see `node`) once the whole batch is applied.
     variant patch {
@@ -57,6 +92,10 @@ interface view {
         set-node(node),
         /// Removes a node and everything below it.
         remove-node(node-id),
+        /// Gives rows of a `table`, in place of the ones the IDE had at those places. They
+        /// are for the table as the batch leaves it: the batch is refused if the node is
+        /// not a table then, or if a row is past its `row-count`.
+        set-rows(row-page),
     }
 
     /// New text in a `text-input`, after each edit by the user.
@@ -65,10 +104,21 @@ interface view {
         value: string,
     }
 
-    /// Something the user did in a view.
+    /// Rows of a `table` the IDE is about to show and does not have: `count` rows from row
+    /// `first`.
+    record row-range {
+        node: node-id,
+        first: u64,
+        count: u32,
+    }
+
+    /// Something the user did in a view, or something the IDE needs to show it.
     variant event {
         /// A `button` or a `list` item was clicked.
         click(node-id),
         input-changed(input-change),
+        /// Answer with a `set-rows` patch for these rows, now or when they are known. Rows
+        /// that are never given stay shown as not loaded.
+        rows-needed(row-range),
     }
 }

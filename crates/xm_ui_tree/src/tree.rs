@@ -1,8 +1,9 @@
 //! The current tree of a view, and the rules it always satisfies.
 
-use std::{collections::HashMap, fmt};
+use std::collections::{BTreeMap, HashMap};
+use std::{fmt, ops::Range};
 
-use crate::{Node, NodeId, Patch, Tree};
+use crate::{Node, NodeId, NodeKind, Patch, Tree};
 
 /// Why a tree or a batch of patches was refused. Nothing was changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +22,14 @@ pub enum TreeError {
     Cycle(NodeId),
     /// A `remove-node` names a node that does not exist.
     UnknownNode(NodeId),
+    /// A `set-rows` names a node that is not a table.
+    NotATable(NodeId),
+    /// A `set-rows` gives a row the table does not have.
+    RowOutOfRange {
+        node: NodeId,
+        row: u64,
+        row_count: u64,
+    },
 }
 
 impl fmt::Display for TreeError {
@@ -40,6 +49,12 @@ impl fmt::Display for TreeError {
             Self::SeveralParents(id) => write!(f, "node {id} has more than one parent"),
             Self::Cycle(id) => write!(f, "node {id} is below itself"),
             Self::UnknownNode(id) => write!(f, "node {id} cannot be removed: it does not exist"),
+            Self::NotATable(id) => write!(f, "node {id} is given rows but is not a table"),
+            Self::RowOutOfRange {
+                node,
+                row,
+                row_count,
+            } => write!(f, "node {node} is given row {row} but has {row_count} rows"),
         }
     }
 }
@@ -52,6 +67,50 @@ impl std::error::Error for TreeError {}
 pub struct UiTree {
     root: NodeId,
     nodes: HashMap<NodeId, Node>,
+    /// The rows each table node was given so far. Not part of the nodes: there can be many,
+    /// and they stay when the node is set again with the same version.
+    rows: HashMap<NodeId, TableRows>,
+}
+
+/// The rows a table was given, for one version of its data.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableRows {
+    version: u64,
+    rows: BTreeMap<u64, Vec<String>>,
+}
+
+impl TableRows {
+    /// The cells of a row, if it was given.
+    #[must_use]
+    pub fn row(&self, row: u64) -> Option<&[String]> {
+        self.rows.get(&row).map(Vec::as_slice)
+    }
+
+    /// How many rows are held.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The part of `range` from its first row that is not held to its last: what to ask
+    /// for to have the whole range. `None` if every row of it is held.
+    #[must_use]
+    pub fn missing(&self, range: Range<u64>) -> Option<Range<u64>> {
+        let missing = |row: &u64| !self.rows.contains_key(row);
+        let first = range.clone().find(missing)?;
+        let last = range.rev().find(missing)?;
+        Some(first..last + 1)
+    }
+
+    /// Forgets the rows outside `keep`: they are asked for again when they are needed.
+    pub fn forget_outside(&mut self, keep: Range<u64>) {
+        self.rows.retain(|row, _| keep.contains(row));
+    }
 }
 
 impl UiTree {
@@ -60,10 +119,56 @@ impl UiTree {
     pub fn new(tree: Tree) -> Result<Self, TreeError> {
         let mut draft = Draft::from_tree(tree)?;
         draft.finish()?;
-        Ok(Self {
+        let mut tree = Self {
             root: draft.root,
             nodes: draft.nodes,
-        })
+            rows: HashMap::new(),
+        };
+        tree.give_rows(Vec::new());
+        Ok(tree)
+    }
+
+    /// The rows a table node was given so far. `None` for a node that is not a table.
+    #[must_use]
+    pub fn rows(&self, id: NodeId) -> Option<&TableRows> {
+        self.rows.get(&id)
+    }
+
+    /// [`UiTree::rows`], to forget the rows that are far from what is shown.
+    pub fn rows_mut(&mut self, id: NodeId) -> Option<&mut TableRows> {
+        self.rows.get_mut(&id)
+    }
+
+    /// The cells of a row of a table node, if it was given.
+    #[must_use]
+    pub fn row(&self, id: NodeId, row: u64) -> Option<&[String]> {
+        self.rows.get(&id)?.row(row)
+    }
+
+    /// Brings the rows in line with the nodes as they are now, then stores `pages`, which
+    /// were checked against these nodes: every table has its rows, of its version and
+    /// within its count, and nothing else has any.
+    fn give_rows(&mut self, pages: Vec<(NodeId, u64, Vec<Vec<String>>)>) {
+        let nodes = &self.nodes;
+        self.rows.retain(|id, _| {
+            let node = nodes.get(id);
+            node.is_some_and(|node| matches!(node.kind, NodeKind::Table(_)))
+        });
+        for node in self.nodes.values() {
+            let NodeKind::Table(table) = &node.kind else {
+                continue;
+            };
+            let held = self.rows.entry(node.id).or_default();
+            if held.version != table.version {
+                held.rows.clear();
+                held.version = table.version;
+            }
+            let _past_the_end = held.rows.split_off(&table.row_count);
+        }
+        for (node, first, rows) in pages {
+            let held = self.rows.entry(node).or_default();
+            held.rows.extend((first..).zip(rows));
+        }
     }
 
     #[must_use]
@@ -109,6 +214,7 @@ impl UiTree {
             root: self.root,
             nodes: self.nodes.clone(),
         };
+        let mut pages = Vec::new();
         for patch in patches {
             match patch {
                 Patch::SetTree(tree) => draft = Draft::from_tree(tree)?,
@@ -116,11 +222,30 @@ impl UiTree {
                     draft.nodes.insert(node.id, node);
                 }
                 Patch::RemoveNode(id) => draft.remove_subtree(id)?,
+                Patch::SetRows { node, first, rows } => pages.push((node, first, rows)),
             }
         }
         draft.finish()?;
+        // The rows are for the tables as the batch leaves them.
+        for (node, first, rows) in &pages {
+            let kind = draft.nodes.get(node).map(|node| &node.kind);
+            let Some(NodeKind::Table(table)) = kind else {
+                return Err(TreeError::NotATable(*node));
+            };
+            let end = first.saturating_add(rows.len() as u64);
+            if end > table.row_count {
+                let (node, row_count) = (*node, table.row_count);
+                let row = (*first).max(row_count);
+                return Err(TreeError::RowOutOfRange {
+                    node,
+                    row,
+                    row_count,
+                });
+            }
+        }
         self.root = draft.root;
         self.nodes = draft.nodes;
+        self.give_rows(pages);
         Ok(())
     }
 }
@@ -393,5 +518,93 @@ mod tests {
             nodes: vec![text(1, "a"), text(1, "b")],
         };
         refused(vec![Patch::SetTree(duplicate)], TreeError::DuplicateNode(1));
+    }
+
+    /// A column (1) with a text (2) and a table (3) of `row_count` rows of `version`.
+    fn with_table(row_count: u64, version: u64) -> Tree {
+        let table = crate::Table {
+            columns: vec![crate::TableColumn::default(); 2],
+            row_count,
+            header: true,
+            version,
+        };
+        Tree {
+            root: 1,
+            nodes: vec![
+                node(1, NodeKind::Column, &[2, 3]),
+                text(2, "Results"),
+                node(3, NodeKind::Table(table), &[]),
+            ],
+        }
+    }
+
+    fn rows(node: NodeId, first: u64, count: u64) -> Patch {
+        let row = |row: u64| vec![row.to_string(), format!("row {row}")];
+        Patch::SetRows {
+            node,
+            first,
+            rows: (first..first + count).map(row).collect(),
+        }
+    }
+
+    #[test]
+    fn a_table_keeps_the_rows_it_is_given_while_its_version_stays() {
+        let mut tree = UiTree::new(with_table(1_000_000, 1)).unwrap();
+        let held = |tree: &UiTree| tree.rows(3).unwrap().len();
+        assert_eq!((held(&tree), tree.rows(2)), (0, None));
+
+        // Pages arrive in any order, and say what is still missing of a range.
+        tree.apply([rows(3, 100, 50), rows(3, 999_990, 10)])
+            .unwrap();
+        assert_eq!(held(&tree), 60);
+        assert_eq!(tree.row(3, 120).unwrap(), ["120", "row 120"]);
+        assert_eq!(tree.row(3, 150), None);
+        let missing = |tree: &UiTree, range| tree.rows(3).unwrap().missing(range);
+        assert_eq!(missing(&tree, 110..140), None);
+        assert_eq!(missing(&tree, 90..160), Some(90..160));
+        assert_eq!(missing(&tree, 120..160), Some(150..160));
+
+        // The node set again with the same version keeps them, also in a whole new tree;
+        // fewer rows drop those past the end.
+        tree.apply([Patch::SetTree(with_table(999_995, 1))])
+            .unwrap();
+        assert_eq!(held(&tree), 55);
+        // Another version: the data changed, so every row goes, but those of the batch.
+        let table = with_table(999_995, 2).nodes.remove(2);
+        tree.apply([rows(3, 0, 5), Patch::SetNode(table)]).unwrap();
+        assert_eq!(held(&tree), 5);
+
+        // Rows far from what is shown can be forgotten; a table that goes takes its rows.
+        tree.rows_mut(3).unwrap().forget_outside(2..4);
+        assert_eq!(
+            (held(&tree), tree.row(3, 1), tree.row(3, 4)),
+            (2, None, None)
+        );
+        tree.apply([Patch::SetNode(text(3, "No results"))]).unwrap();
+        assert_eq!(tree.rows(3), None);
+    }
+
+    #[test]
+    fn rows_for_what_is_not_a_table_or_past_its_end_are_refused() {
+        let mut tree = UiTree::new(with_table(10, 1)).unwrap();
+        tree.apply([rows(3, 0, 2)]).unwrap();
+        let before = tree.clone();
+
+        assert_eq!(tree.apply([rows(2, 0, 1)]), Err(TreeError::NotATable(2)));
+        assert_eq!(tree.apply([rows(9, 0, 1)]), Err(TreeError::NotATable(9)));
+        // The error names the first row the table does not have.
+        let past_the_end = |row| TreeError::RowOutOfRange {
+            node: 3,
+            row,
+            row_count: 10,
+        };
+        assert_eq!(tree.apply([rows(3, 8, 3)]), Err(past_the_end(10)));
+        assert_eq!(tree.apply([rows(3, 12, 1)]), Err(past_the_end(12)));
+        // Refused with the rest of its batch: nothing changed.
+        let batch = [Patch::SetNode(text(2, "Changed")), rows(3, 9, 2)];
+        assert!(tree.apply(batch).is_err());
+        assert_eq!(tree, before);
+        tree.apply([rows(3, 8, 2)]).unwrap();
+        assert_eq!(tree.rows(3).unwrap().len(), 4);
     }
 }

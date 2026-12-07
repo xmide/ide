@@ -12,7 +12,9 @@ use xm_plugin_api::guest::{
     editor::{self, InstanceId, Request, TextEdit},
     process::{self, OutputStream, ProcessId, SpawnOptions},
     tab,
-    view::{Event, Node, NodeId, NodeKind, Patch, TextInput, Tree},
+    view::{
+        Event, Node, NodeId, NodeKind, Patch, RowPage, Table, TableColumn, TextInput, Tree,
+    },
 };
 
 // Node ids of the view. They never change, so the IDE keeps the typed text across updates.
@@ -20,6 +22,10 @@ const ROOT: NodeId = 1;
 const NAME: NodeId = 2;
 const GREET: NodeId = 3;
 const GREETING: NodeId = 4;
+
+/// The tabs showing the table of squares, and how many rows that table has.
+static SQUARES: Mutex<Vec<InstanceId>> = Mutex::new(Vec::new());
+const SQUARES_ROWS: u64 = 1_000_000;
 
 /// The name typed so far.
 static TYPED: Mutex<String> = Mutex::new(String::new());
@@ -143,6 +149,25 @@ impl Plugin for Hello {
                 tab::close(last.ok_or("no card is open in a tab")?);
                 Ok(())
             }
+            // A table too long to send whole: its rows are given as the IDE asks for them.
+            "open-squares" => {
+                let column = |title: &str, width| TableColumn {
+                    title: title.into(),
+                    width,
+                };
+                let table = Table {
+                    columns: vec![column("n", Some(80)), column("n squared", None)],
+                    row_count: SQUARES_ROWS,
+                    header: true,
+                    version: 1,
+                };
+                let tree = Tree {
+                    root: ROOT,
+                    nodes: vec![leaf(ROOT, NodeKind::Table(table))],
+                };
+                SQUARES.lock().unwrap().push(tab::open("Squares", &tree));
+                Ok(())
+            }
             _ => Err(format!("unknown command: {id}")),
         }
     }
@@ -189,6 +214,19 @@ impl Plugin for Hello {
     }
 
     fn handle_editor_event(instance: InstanceId, event: Event) {
+        if let (Event::RowsNeeded(range), true) =
+            (&event, SQUARES.lock().unwrap().contains(&instance))
+        {
+            let last = (range.first + u64::from(range.count)).min(SQUARES_ROWS);
+            let row = |n: u64| vec![n.to_string(), (n * n).to_string()];
+            let page = RowPage {
+                node: range.node,
+                first: range.first,
+                rows: (range.first..last).map(row).collect(),
+            };
+            editor::update(instance, &[Patch::SetRows(page)]);
+            return;
+        }
         let texts = TEXTS.lock().unwrap();
         let text = texts.iter().find(|(open, ..)| *open == instance);
         if let (Event::Click(SIGN), Some(&(_, version, end))) = (&event, text) {
@@ -277,6 +315,7 @@ impl Plugin for Hello {
         TEXTS.lock().unwrap().retain(|(open, ..)| *open != instance);
         CARDS.lock().unwrap().retain(|(open, _)| *open != instance);
         TABS.lock().unwrap().retain(|open| *open != instance);
+        SQUARES.lock().unwrap().retain(|open| *open != instance);
         guest::log(LogLevel::Debug, &format!("card {instance} closed"));
     }
 
