@@ -16,8 +16,9 @@
 //! by their place in the node's list.
 //!
 //! Cells are selected as a rectangle, with the mouse or, once the table has the keyboard,
-//! with the arrow keys, and copied as tab-separated text. Only rows the tree holds can be
-//! copied.
+//! with the arrow keys, and copied as tab-separated text. Rows of the selection that the
+//! tree does not hold are asked for first, and the copy is made when they have come; a
+//! line under the rows says so meanwhile.
 
 use std::collections::HashSet;
 use std::ops::{Range, RangeInclusive};
@@ -44,6 +45,10 @@ const PAGE: u64 = 100;
 const MARGIN: u64 = 50;
 /// How many rows before and after those in view are kept; the others are forgotten.
 const KEEP: u64 = 2000;
+/// Rows that are missing for a copy are asked for in runs of this many.
+const COPY_PAGE: u64 = 1000;
+/// The most rows copied at once: they are all held, and put on the clipboard as one text.
+const COPY_LIMIT: u64 = 100_000;
 
 /// What a table node keeps while it exists.
 pub(crate) struct TableState {
@@ -69,6 +74,13 @@ pub(crate) struct TableState {
     selection: Option<(Cell, Cell)>,
     /// The rows drawn last.
     in_view: Range<u64>,
+    /// Whether what those rows need is still to be settled, after the frame.
+    settling: bool,
+    /// A copy that waits for rows asked of the plugin: the rows, and the columns by their
+    /// place in the node's list, in the order to copy them.
+    copying: Option<(RangeInclusive<u64>, Vec<usize>)>,
+    /// What the line under the rows says about the last copy, if there is something to say.
+    status: Option<SharedString>,
 }
 
 /// A cell on screen: its row, and its column counted as shown, from the left.
@@ -163,18 +175,23 @@ impl TreeView {
                 focus: cx.focus_handle(),
                 selection: None,
                 in_view: 0..0,
+                settling: false,
+                copying: None,
+                status: None,
             });
             if state.titles != titles || state.order.len() != titles.len() {
                 state.order = (0..titles.len()).collect();
                 state.widths = vec![None; titles.len()];
                 state.titles = titles;
                 state.selection = None;
+                (state.copying, state.status) = (None, None);
             }
             if state.version != version {
                 state.version = version;
                 state.asked.clear();
                 // Other data: the cells that were selected are not there any more.
                 state.selection = None;
+                (state.copying, state.status) = (None, None);
             }
             state.filters.truncate(fields);
             for column in state.filters.len()..fields {
@@ -194,6 +211,14 @@ impl TreeView {
                     _subscription: subscription,
                 });
             }
+        }
+        // Rows may have come that a copy was waiting for.
+        let waiting = self
+            .tables
+            .iter()
+            .filter(|(_, state)| state.copying.is_some());
+        for id in waiting.map(|(id, _)| *id).collect::<Vec<_>>() {
+            self.finish_copy(id, true, cx);
         }
     }
 
@@ -271,6 +296,8 @@ impl TreeView {
         };
         let started = state.selection.filter(|_| extend);
         state.selection = Some((started.map_or(cell, |(from, _)| from), cell));
+        // Another selection: a copy that was waiting is given up.
+        (state.copying, state.status) = (None, None);
         state.focus.focus(window);
         cx.notify();
     }
@@ -314,6 +341,10 @@ impl TreeView {
                 cx.stop_propagation();
                 return self.copy_cells(id, cx);
             }
+            "a" if modifiers.secondary() => {
+                cx.stop_propagation();
+                return self.select_all_cells(id, cx);
+            }
             "up" => (-1, 0),
             "down" => (1, 0),
             "left" => (0, -1),
@@ -341,37 +372,94 @@ impl TreeView {
         self.select_cell(id, cell, modifiers.shift, window, cx);
     }
 
-    /// Puts the selected cells on the clipboard as tab-separated text, a line per row, the
-    /// columns in the order they are shown. Nothing is copied when one of the rows is not
-    /// loaded: the text would not be what is selected.
-    fn copy_cells(&self, id: NodeId, cx: &mut Context<Self>) {
+    /// Selects every cell of the table.
+    fn select_all_cells(&mut self, id: NodeId, cx: &mut Context<Self>) {
         let Some(NodeKind::Table(table)) = self.tree.node(id).map(|node| &node.kind) else {
             return;
         };
-        let state = self.tables.get(&id);
-        let Some((state, (rows, columns))) =
-            state.and_then(|state| Some((state, state.selected()?)))
-        else {
+        let last = (
+            table.row_count.checked_sub(1),
+            table.columns.len().checked_sub(1),
+        );
+        if let (Some(state), (Some(row), Some(column))) = (self.tables.get_mut(&id), last) {
+            state.selection = Some(((0, 0), (row, column)));
+            (state.copying, state.status) = (None, None);
+            cx.notify();
+        }
+    }
+
+    /// Copies the selected cells: at once if the tree holds their rows, else once the
+    /// plugin has given the ones that are missing, which are asked for here. Too many rows
+    /// are not copied. The line under the rows says what is not done yet, or not at all.
+    fn copy_cells(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        let Some(NodeKind::Table(table)) = self.tree.node(id).map(|node| &node.kind) else {
             return;
         };
+        let (Some(held), Some(state)) = (self.tree.rows(id), self.tables.get_mut(&id)) else {
+            return;
+        };
+        let Some((rows, columns)) = state.selected() else {
+            return;
+        };
+        let count = rows.end() - rows.start() + 1;
+        cx.notify();
+        if count > COPY_LIMIT {
+            let said =
+                format!("{count} rows are selected: at most {COPY_LIMIT} are copied at once");
+            (state.copying, state.status) = (None, Some(said.into()));
+            return;
+        }
         let shown = state.columns(table);
-        let shown = shown.get(columns).unwrap_or_default();
-        let lines = rows.map(|row| {
-            let cells = self.tree.row(id, row)?;
+        let places = shown.get(columns).unwrap_or_default().iter();
+        state.copying = Some((rows.clone(), places.map(|&(place, _)| place).collect()));
+        let Some(missing) = held.missing(*rows.start()..rows.end() + 1) else {
+            return self.finish_copy(id, false, cx);
+        };
+        state.status = Some(format!("Loading {count} rows to copy…").into());
+        for first in missing.clone().step_by(COPY_PAGE as usize) {
+            let count = COPY_PAGE.min(missing.end - first) as u32;
+            cx.emit(Event::RowsNeeded {
+                node: id,
+                first,
+                count,
+            });
+        }
+    }
+
+    /// Makes the copy that is waiting, if the tree now holds every row of it: tab-separated
+    /// text, a line per row. `waited` says the user was told to wait, and is now told it
+    /// is done.
+    fn finish_copy(&mut self, id: NodeId, waited: bool, cx: &mut Context<Self>) {
+        let (Some(held), Some(state)) = (self.tree.rows(id), self.tables.get_mut(&id)) else {
+            return;
+        };
+        let Some((rows, places)) = &state.copying else {
+            return;
+        };
+        let lines = rows.clone().map(|row| {
+            let cells = held.row(row)?;
             // A tab or a line break inside a cell would read as another cell or row.
-            let text = |place: usize| {
-                cells
-                    .get(place)
-                    .map(|cell| cell.replace(['\t', '\n', '\r'], " "))
+            let text = |place: &usize| {
+                let cell = cells.get(*place);
+                cell.map(|cell| cell.replace(['\t', '\n', '\r'], " "))
             };
-            let line = shown
-                .iter()
-                .map(|&(place, _)| text(place).unwrap_or_default());
+            let line = places.iter().map(|place| text(place).unwrap_or_default());
             Some(line.collect::<Vec<_>>().join("\t"))
         });
-        if let Some(lines) = lines.collect::<Option<Vec<_>>>() {
-            cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
-        }
+        let Some(lines) = lines.collect::<Option<Vec<_>>>() else {
+            return;
+        };
+        let said = format!("Copied {} rows", lines.len());
+        cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
+        (state.copying, state.status) = (None, waited.then(|| said.into()));
+        cx.notify();
+    }
+
+    /// What the line under the rows of a table says, if it is shown.
+    #[cfg(test)]
+    pub(crate) fn table_status(&self, id: NodeId) -> Option<String> {
+        let status = self.tables.get(&id)?.status.as_ref();
+        status.map(ToString::to_string)
     }
 
     /// Scrolls a table node so that `row` is at the top of what is in view.
@@ -496,6 +584,11 @@ impl TreeView {
             .on_action(cx.listener(move |this, _: &xm_editor::Copy, _window, cx| {
                 this.copy_cells(id, cx);
             }))
+            .on_action(
+                cx.listener(move |this, _: &xm_editor::SelectAll, _window, cx| {
+                    this.select_all_cells(id, cx);
+                }),
+            )
             .flex()
             .flex_col()
             .flex_1()
@@ -504,6 +597,14 @@ impl TreeView {
             .children(table.header.then_some(header))
             .children(filters)
             .child(rows.track_scroll(scroll))
+            .children(state.status.clone().map(|status| {
+                row()
+                    .px_2()
+                    .border_t_1()
+                    .border_color(colors.border)
+                    .text_color(colors.text_muted)
+                    .child(status)
+            }))
             .into_any_element()
     }
 
@@ -519,12 +620,18 @@ impl TreeView {
             return Vec::new();
         };
         let in_view = range.start as u64..(range.end as u64).min(table.row_count);
-        self.ask_for_rows(id, &table, &in_view, cx);
         let colors = xm_theme::colors(cx);
         let Some(state) = self.tables.get_mut(&id) else {
             return Vec::new();
         };
+        // The list also draws its first row alone, to measure it, before it draws the rows
+        // in view: what the view needs is settled once, after the frame, from the range
+        // given last.
         state.in_view = in_view.clone();
+        if !std::mem::replace(&mut state.settling, true) {
+            let view = cx.entity().downgrade();
+            cx.defer(move |cx| drop(view.update(cx, |view, cx| view.ask_for_rows(id, cx))));
+        }
         let (columns, selected) = (state.columns(&table), state.selected());
         // A cell of a row, loaded or not: selected by a press, or by dragging over it.
         let cell_at = |row: u64, column: usize, width| {
@@ -573,27 +680,29 @@ impl TreeView {
         rows.map(IntoElement::into_any_element).collect()
     }
 
-    /// Asks for the pages around the rows in view that are not all there and were not
+    /// Asks for the pages around the rows drawn last that are not all there and were not
     /// asked for yet, and forgets the rows and the requests far from view.
-    fn ask_for_rows(
-        &mut self,
-        id: NodeId,
-        table: &Table,
-        in_view: &Range<u64>,
-        cx: &mut Context<Self>,
-    ) {
+    fn ask_for_rows(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        let row_count = match self.tree.node(id).map(|node| &node.kind) {
+            Some(NodeKind::Table(table)) => table.row_count,
+            _ => return,
+        };
         let (Some(held), Some(state)) = (self.tree.rows_mut(id), self.tables.get_mut(&id)) else {
             return;
         };
-        let rows_of = |page: u64| page * PAGE..((page + 1) * PAGE).min(table.row_count);
-        let keep = in_view.start.saturating_sub(KEEP)..in_view.end.saturating_add(KEEP);
-        held.forget_outside(keep.clone());
-        state.asked.retain(|page| {
-            let rows = rows_of(*page);
-            rows.start < keep.end && keep.start < rows.end
-        });
-        let wanted =
-            in_view.start.saturating_sub(MARGIN)..(in_view.end + MARGIN).min(table.row_count);
+        state.settling = false;
+        let in_view = state.in_view.clone();
+        let rows_of = |page: u64| page * PAGE..((page + 1) * PAGE).min(row_count);
+        // Nothing is forgotten while a copy waits for rows: it may need those.
+        if state.copying.is_none() {
+            let keep = in_view.start.saturating_sub(KEEP)..in_view.end.saturating_add(KEEP);
+            held.forget_outside(keep.clone());
+            state.asked.retain(|page| {
+                let rows = rows_of(*page);
+                rows.start < keep.end && keep.start < rows.end
+            });
+        }
+        let wanted = in_view.start.saturating_sub(MARGIN)..(in_view.end + MARGIN).min(row_count);
         if wanted.is_empty() {
             return;
         }

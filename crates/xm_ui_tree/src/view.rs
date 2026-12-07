@@ -707,6 +707,87 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_copy_waits_for_the_rows_that_are_not_loaded(cx: &mut TestAppContext) {
+        let (view, events, cx) = open_tree(with_table(5000, 1), cx);
+        apply(&view, rows(0, 10), cx);
+        let status =
+            |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.table_status(3));
+
+        // From row 2 to row 4005, which is far from the rows that were given.
+        click("ui-table-3-cell-2-0", cx);
+        view.update(cx, |view, cx| view.scroll_table_to(3, 4000, cx));
+        asked(&events, cx);
+        let far = cx.debug_bounds("ui-table-3-cell-4005-1").expect("drawn");
+        cx.simulate_click(far.center(), Modifiers::shift());
+
+        // Nothing is copied yet: the rows missing are asked for, in runs, and the table
+        // says it is waiting.
+        assert_eq!(copied("before", cx), "before");
+        // (Rows 2 to 9 were forgotten when the table was scrolled away from them.)
+        assert_eq!(
+            asked(&events, cx),
+            [2..1002, 1002..2002, 2002..3002, 3002..4002, 4002..4006]
+        );
+        assert_eq!(status(cx).as_deref(), Some("Loading 4004 rows to copy…"));
+
+        // Rows come, and none is forgotten on the way, though far from view; with the
+        // last ones the copy is made.
+        apply(&view, rows(2, 3008), cx);
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(copied("before", cx), "before");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        apply(&view, rows(3010, 996), cx);
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4004);
+        assert_eq!((lines[0], lines[4003]), ("2\trow 2", "4005\trow 4005"));
+        assert_eq!(status(cx).as_deref(), Some("Copied 4004 rows"));
+
+        // Another selection: the line goes. A copy that is given up is not made later.
+        cx.simulate_click(far.center(), Modifiers::default());
+        assert_eq!(status(cx), None);
+        view.update(cx, |view, cx| view.scroll_table_to(3, 0, cx));
+        cx.run_until_parked();
+        click("ui-table-3-cell-0-0", cx);
+        view.update(cx, |view, cx| view.scroll_table_to(3, 4900, cx));
+        cx.run_until_parked();
+        let far = cx.debug_bounds("ui-table-3-cell-4905-0").expect("drawn");
+        cx.simulate_click(far.center(), Modifiers::shift());
+        assert_eq!(copied("before", cx), "before");
+        cx.simulate_click(far.center(), Modifiers::default());
+        apply(&view, rows(0, 5000), cx);
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(text.as_deref(), Some("before"));
+    }
+
+    #[gpui::test]
+    fn every_cell_is_selected_at_once_and_too_many_rows_are_not_copied(cx: &mut TestAppContext) {
+        let (view, events, cx) = open_tree(with_table(30, 1), cx);
+        apply(&view, rows(0, 30), cx);
+        click("ui-table-3-cell-4-1", cx);
+        cx.simulate_keystrokes("cmd-a");
+        let text = copied("", cx);
+        assert_eq!(text.lines().count(), 30);
+        assert_eq!(text.lines().last(), Some("29\trow 29"));
+        assert_eq!(view.read_with(cx, |view, _| view.table_status(3)), None);
+
+        // A million rows: said, not copied, and not asked of the plugin.
+        apply(&view, Patch::SetTree(with_table(1_000_000, 2)), cx);
+        asked(&events, cx);
+        click("ui-table-3-cell-4-1", cx);
+        cx.simulate_keystrokes("cmd-a");
+        assert_eq!(copied("before", cx), "before");
+        assert_eq!(asked(&events, cx), []);
+        let status = view.read_with(cx, |view, _| view.table_status(3));
+        let said = "1000000 rows are selected: at most 100000 are copied at once";
+        assert_eq!(status.as_deref(), Some(said));
+    }
+
+    #[gpui::test]
     fn the_arrows_bring_the_row_they_reach_into_view(cx: &mut TestAppContext) {
         let (view, _events, cx) = open_tree(with_table(1000, 1), cx);
         apply(&view, rows(0, 200), cx);
@@ -723,6 +804,24 @@ mod tests {
         }
         click("ui-table-3-cell-0-1", cx);
         assert_eq!(copied("", cx), "row 0");
+    }
+
+    #[gpui::test]
+    fn far_from_the_top_rows_are_kept_and_not_asked_for_at_every_frame(cx: &mut TestAppContext) {
+        let (view, events, cx) = open_tree(with_table(1_000_000, 1), cx);
+        view.update(cx, |view, cx| view.scroll_table_to(3, 500_000, cx));
+        let pages = asked(&events, cx);
+        for page in pages.iter().filter(|page| page.start >= 499_900) {
+            apply(&view, rows(page.start, page.end - page.start), cx);
+        }
+        // Drawn again and again: the list measures its first row each time, which must
+        // not be taken for the rows in view.
+        for _ in 0..3 {
+            view.update(cx, |_, cx| cx.notify());
+            assert_eq!(asked(&events, cx), []);
+        }
+        let held = view.read_with(cx, |view, _| view.tree().row(3, 500_000).is_some());
+        assert!(held);
     }
 
     #[gpui::test]

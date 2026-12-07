@@ -121,8 +121,8 @@ interface view {
         value: string,
     }
 
-    /// Rows of a `table` the IDE is about to show and does not have: `count` rows from row
-    /// `first`.
+    /// Rows of a `table` the IDE does not have and is about to show, or was asked to copy:
+    /// `count` rows from row `first`. Rows to copy can be far from the ones shown, and many.
     record row-range {
         node: node-id,
         first: u64,

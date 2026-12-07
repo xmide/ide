@@ -124,7 +124,8 @@ pub enum Event {
     Click(NodeId),
     /// New text in a text input, after an edit by the user.
     InputChanged { node: NodeId, value: String },
-    /// A table is about to show `count` rows from row `first` that it does not have.
+    /// A table is about to show, or was asked to copy, `count` rows from row `first` that
+    /// it does not have.
     RowsNeeded {
         node: NodeId,
         first: u64,
