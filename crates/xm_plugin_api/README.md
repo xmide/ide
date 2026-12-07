@@ -366,6 +366,27 @@ for a process; `exit_code` is `None` if it was killed. `process::close_stdin(id)
 process its input is over and `process::kill(id)` stops it. The IDE stops the processes of a
 plugin when the plugin stops.
 
+## Projects
+
+A folder the user opens can hold several projects, of different languages: `backend/` with
+a `pyproject.toml`, `frontend/` with a `package.json`. A plugin says which kinds of project
+it knows, and what marks the folder of one:
+
+```toml
+[[contributes.projects]]
+id = "cargo"                 # unique in the plugin
+markers = ["Cargo.toml"]     # at least one
+```
+
+A folder that directly holds a file or a folder with such a name is the root of a project of
+that kind. Markers are written like the patterns of a custom editor: a name without folders,
+`*` for any run of characters, `?` for one, letters in either case (`["*.sln", "*.csproj"]`).
+Projects can be nested, and a folder can be a project of several kinds, of one plugin or of
+several.
+
+Not there yet: the IDE reads the kinds but does not look for their roots, and nothing is
+done per project.
+
 ## What a plugin can call
 
 `xm_plugin_api::guest` re-exports the host functions of the WIT package. In API 0.1:

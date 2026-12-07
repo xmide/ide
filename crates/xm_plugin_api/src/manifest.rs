@@ -28,6 +28,11 @@
 //!                              # offered for them
 //! text = false                 # optional: true if it works on the file's text, which the
 //!                              # IDE then reads, saves and undoes (decision-14)
+//!
+//! [[contributes.projects]]     # optional, any number: kinds of project (decision-25)
+//! id = "cargo"                 # unique in this plugin
+//! markers = ["Cargo.toml"]     # a folder that holds a file or folder named so is one;
+//!                              # the same patterns as for editors
 //! ```
 //!
 //! Unknown keys are refused rather than ignored, so a typo is found when the plugin is
@@ -141,6 +146,27 @@ impl EditorContribution {
     }
 }
 
+/// A kind of project the plugin knows, found by what its folder holds (decision-25).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectContribution {
+    /// Unique within the plugin.
+    pub id: String,
+    /// The names that mark a folder as a project of this kind, at least one, written like
+    /// the patterns of an editor: a folder that directly holds a file or a folder with such
+    /// a name is the root of one.
+    pub markers: Vec<String>,
+}
+
+impl ProjectContribution {
+    /// Whether a file or folder called `name` marks the folder it is in as a project of
+    /// this kind.
+    #[must_use]
+    pub fn marks(&self, name: &str) -> bool {
+        let mut markers = self.markers.iter();
+        markers.any(|marker| pattern_matches(marker, name))
+    }
+}
+
 /// Whether the whole of `name` is what `pattern` describes: `*` is any run of characters,
 /// `?` is one, anything else is itself in either case.
 fn pattern_matches(pattern: &str, name: &str) -> bool {
@@ -189,6 +215,7 @@ pub struct Manifest {
     pub commands: Vec<CommandContribution>,
     pub views: Vec<ViewContribution>,
     pub editors: Vec<EditorContribution>,
+    pub projects: Vec<ProjectContribution>,
 }
 
 /// Why a manifest cannot be used.
@@ -236,6 +263,8 @@ struct RawContributions {
     views: Vec<RawView>,
     #[serde(default)]
     editors: Vec<RawEditor>,
+    #[serde(default)]
+    projects: Vec<RawProject>,
 }
 
 #[derive(Deserialize)]
@@ -263,6 +292,13 @@ struct RawEditor {
     priority: Option<String>,
     #[serde(default)]
     text: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProject {
+    id: String,
+    markers: Vec<String>,
 }
 
 fn invalid(field: impl Into<String>, message: impl Into<String>) -> ManifestError {
@@ -309,6 +345,24 @@ fn check_local_id(
     }
     if !seen.insert(id.to_string()) {
         return Err(invalid(field, format!("'{id}' is used twice")));
+    }
+    Ok(())
+}
+
+/// `patterns`, the list at `field`, must have at least one, each describing a file's name.
+fn check_patterns(field: &str, patterns: &[String]) -> Result<(), ManifestError> {
+    if patterns.is_empty() {
+        return Err(invalid(field, "needs at least one pattern"));
+    }
+    for (at, pattern) in patterns.iter().enumerate() {
+        let field = format!("{field}[{at}]");
+        if pattern.is_empty() {
+            return Err(invalid(field, "must not be empty"));
+        }
+        if pattern.contains(['/', '\\']) {
+            let message = format!("'{pattern}' must describe a file name, without folders");
+            return Err(invalid(field, message));
+        }
     }
     Ok(())
 }
@@ -424,19 +478,7 @@ impl Manifest {
             let field = |key: &str| format!("contributes.editors[{index}].{key}");
             check_local_id(field("id"), &editor.id, &mut seen)?;
             check_title(field("title"), &editor.title)?;
-            if editor.patterns.is_empty() {
-                return Err(invalid(field("patterns"), "needs at least one pattern"));
-            }
-            for (at, pattern) in editor.patterns.iter().enumerate() {
-                let field = format!("contributes.editors[{index}].patterns[{at}]");
-                if pattern.is_empty() {
-                    return Err(invalid(field, "must not be empty"));
-                }
-                if pattern.contains(['/', '\\']) {
-                    let message = format!("'{pattern}' must describe a file name, without folders");
-                    return Err(invalid(field, message));
-                }
-            }
+            check_patterns(&field("patterns"), &editor.patterns)?;
             let priority = match editor.priority.as_deref() {
                 None | Some("default") => EditorPriority::Default,
                 Some("option") => EditorPriority::Option,
@@ -454,6 +496,18 @@ impl Manifest {
             });
         }
 
+        let mut seen = HashSet::new();
+        let mut projects = Vec::new();
+        for (index, project) in raw.contributes.projects.into_iter().enumerate() {
+            let field = |key: &str| format!("contributes.projects[{index}].{key}");
+            check_local_id(field("id"), &project.id, &mut seen)?;
+            check_patterns(&field("markers"), &project.markers)?;
+            projects.push(ProjectContribution {
+                id: project.id,
+                markers: project.markers,
+            });
+        }
+
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -464,6 +518,7 @@ impl Manifest {
             commands,
             views,
             editors,
+            projects,
         })
     }
 
@@ -525,6 +580,14 @@ title = "Hex"
 patterns = ["*"]
 priority = "option"
 text = true
+
+[[contributes.projects]]
+id = "cargo"
+markers = ["Cargo.toml"]
+
+[[contributes.projects]]
+id = "dotnet"
+markers = ["*.sln", "*.csproj"]
 "#;
 
     /// `FULL` with `from` replaced by `to`, which must be there.
@@ -744,6 +807,18 @@ entry = "tiny.wasm"
                 changed("\"option\"", "\"always\""),
                 "contributes.editors[1].priority",
             ),
+            (
+                changed("id = \"dotnet\"", "id = \"cargo\""),
+                "contributes.projects[1].id",
+            ),
+            (
+                changed("[\"Cargo.toml\"]", "[]"),
+                "contributes.projects[0].markers",
+            ),
+            (
+                changed("\"*.csproj\"", "\"src/*.csproj\""),
+                "contributes.projects[1].markers[1]",
+            ),
         ];
         for (text, expected) in cases {
             let (field, message) = refusal(&text);
@@ -756,6 +831,20 @@ entry = "tiny.wasm"
             error.to_string(),
             "xmide-plugin.toml: capabilities[1]: 'gpu' is not a capability: fs, process or network"
         );
+    }
+
+    #[test]
+    fn a_project_kind_knows_its_markers_by_name() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        let ids: Vec<_> = manifest.projects.iter().map(|kind| &kind.id).collect();
+        assert_eq!(ids, ["cargo", "dotnet"]);
+        let (cargo, dotnet) = (&manifest.projects[0], &manifest.projects[1]);
+        assert_eq!(dotnet.markers, ["*.sln", "*.csproj"]);
+        // The whole name, in either case.
+        assert!(cargo.marks("Cargo.toml") && cargo.marks("cargo.toml"));
+        assert!(!cargo.marks("Cargo.toml.orig") && !cargo.marks("Cargo.lock"));
+        assert!(dotnet.marks("App.csproj") && dotnet.marks("All.sln"));
+        assert!(!dotnet.marks("App.fsproj"));
     }
 
     #[test]
