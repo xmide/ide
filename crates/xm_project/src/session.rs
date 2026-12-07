@@ -6,6 +6,8 @@
 //! ```toml
 //! folder = "/work/site"
 //! active = 1
+//! bottom_panel = "terminal"
+//! hidden_bottom_panels = ["output"]
 //!
 //! [[tabs]]
 //! file = "/work/site/index.html"
@@ -73,6 +75,12 @@ pub struct Session {
     /// Which of `tabs` the user was in.
     #[serde(default)]
     pub active: Option<usize>,
+    /// The panel the bottom dock showed, by its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom_panel: Option<String>,
+    /// The panels the user took out of the bottom dock's tab strip, by id, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_bottom_panels: Vec<String>,
     #[serde(default)]
     pub tabs: Vec<SessionTab>,
 }
@@ -136,6 +144,8 @@ mod tests {
 
         let session = Session {
             active: Some(1),
+            bottom_panel: Some("terminal".into()),
+            hidden_bottom_panels: vec!["output".into()],
             tabs: vec![
                 tab("/work/site/index.html"),
                 SessionTab::View {
@@ -151,6 +161,8 @@ mod tests {
         // However the folder is spelled, it is the same folder.
         let loaded = Session::load(&sessions, &site.join("../site")).unwrap();
         assert_eq!((loaded.active, &loaded.tabs), (Some(1), &session.tabs));
+        assert_eq!(loaded.bottom_panel.as_deref(), Some("terminal"));
+        assert_eq!(loaded.hidden_bottom_panels, ["output"]);
         assert_eq!(Session::load(&sessions, &blog), None);
 
         // A later save replaces it; a file that is not a session restores nothing.

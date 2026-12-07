@@ -66,9 +66,11 @@ impl Workspace {
     /// For each dock: drops the views built for panels that have been removed from its
     /// registry, or removed and registered again, since they were built. If its active panel
     /// is gone, or it has none yet, the first one registered becomes active: in the bottom
-    /// dock, the first one that is not hidden. Called before drawing.
+    /// dock, the first one that is not hidden, and before that the one it showed the last
+    /// time in this folder, once it is registered. Called before drawing.
     pub(crate) fn forget_removed_panels(&mut self, cx: &mut Context<Self>) {
         let hidden = std::mem::take(&mut self.hidden_bottom_panels);
+        let mut wanted = self.wanted_bottom_panel.take();
         for dock in [PanelDock::Side, PanelDock::Secondary, PanelDock::Bottom] {
             let registry = panel_registry(dock, cx);
             let find = |id: &SharedString| registry.and_then(|registry| registry.get(id));
@@ -76,6 +78,10 @@ impl Workspace {
             views.retain(|id, (registration, _)| {
                 find(id).map(|panel| panel.registration) == Some(*registration)
             });
+            let arrived = |id: &SharedString| find(id).is_some() && !hidden.contains(id);
+            if dock == PanelDock::Bottom && wanted.as_ref().is_some_and(arrived) {
+                *active = wanted.take();
+            }
             if active.as_ref().is_none_or(|id| find(id).is_none()) {
                 let shown =
                     |panel: &&SidePanel| dock != PanelDock::Bottom || !hidden.contains(&panel.id);
@@ -84,6 +90,7 @@ impl Workspace {
             }
         }
         self.hidden_bottom_panels = hidden;
+        self.wanted_bottom_panel = wanted;
     }
 
     /// The view of the active panel of the side dock, built the first time it is asked for.

@@ -4073,6 +4073,83 @@ fn the_files_open_in_a_folder_are_opened_again_with_it(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_bottom_panels_hidden_and_the_one_shown_are_remembered(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("session-panels", &["a.txt"]);
+    let sessions = TestFolder::new("session-panels-store", &[]);
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let register = |ids: &[&'static str], cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let registry = cx.default_global::<BottomPanelRegistry>();
+            for id in ids {
+                let build = PlaceholderPanel::build(*id);
+                registry.register(*id, *id, "", build).unwrap();
+            }
+            cx.refresh_windows();
+        });
+    };
+    let open_folder = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(&folder.0, window, cx).unwrap()
+        });
+    };
+    // (the panel shown, the hidden ones)
+    let state = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let hidden = workspace.hidden_bottom_panels.iter();
+            let mut hidden: Vec<String> = hidden.map(|id| id.to_string()).collect();
+            hidden.sort();
+            let active = workspace.active_bottom_panel().map(|id| id.to_string());
+            (active, hidden)
+        })
+    };
+    let saved = || {
+        let session = xm_project::Session::load(&sessions.0, &folder.0)?;
+        Some((session.bottom_panel, session.hidden_bottom_panels))
+    };
+    let panels = |active: &str, hidden: &[&str]| {
+        let hidden = hidden.iter().map(|id| (*id).to_owned()).collect();
+        (Some(active.to_owned()), hidden)
+    };
+
+    // Choosing a panel and hiding one are written down with the folder.
+    register(&["output", "problems", "terminal"], cx);
+    open_folder(&workspace, cx);
+    assert_eq!(state(&workspace, cx), panels("output", &[]));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.select_bottom_panel(&"terminal".into(), cx);
+        workspace.hide_bottom_panel(&"output".into(), window, cx);
+    });
+    assert_eq!(state(&workspace, cx), panels("terminal", &["output"]));
+    assert_eq!(saved(), Some(panels("terminal", &["output"])));
+
+    // The IDE starts again, and the terminal is a plugin's that is not loaded yet: the
+    // first panel that is not hidden is shown meanwhile, and that is not what is kept.
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<BottomPanelRegistry>();
+        assert!(registry.unregister("terminal") && registry.unregister("output"));
+    });
+    let (again, cx) = cx.add_window_view(Workspace::new);
+    open_folder(&again, cx);
+    assert_eq!(state(&again, cx), panels("problems", &["output"]));
+    again.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("a.txt"), window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(saved(), Some(panels("terminal", &["output"])));
+    // They arrive: the one hidden is still hidden, the one shown is shown again.
+    register(&["output", "terminal"], cx);
+    assert_eq!(state(&again, cx), panels("terminal", &["output"]));
+
+    // Shown again by its command, a panel is no longer written down as hidden.
+    again.update_in(cx, |workspace, window, cx| {
+        workspace.show_bottom_panel(&"output".into(), window, cx);
+    });
+    assert_eq!(saved(), Some(panels("output", &[])));
+}
+
+#[gpui::test]
 fn a_view_tab_with_a_state_is_remembered_and_handed_back_to_its_owner(cx: &mut TestAppContext) {
     use std::{cell::RefCell, rc::Rc};
     let folder = TestFolder::new("view-session", &["a.txt"]);

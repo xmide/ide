@@ -301,6 +301,9 @@ pub struct Workspace {
     bottom_panel_views: HashMap<SharedString, (u64, AnyView)>,
     /// The bottom panels the user took out of the tab strip, in this window.
     hidden_bottom_panels: HashSet<SharedString>,
+    /// The panel the bottom dock showed the last time in this folder, until it is
+    /// registered and shown again, or the user chooses another.
+    wanted_bottom_panel: Option<SharedString>,
     /// The keyboard focus of the bottom dock, for a panel that has none of its own.
     bottom_dock_focus: FocusHandle,
     /// Around the panel of each side dock, to know when the keyboard is inside it.
@@ -379,6 +382,7 @@ impl Workspace {
             active_bottom_panel: None,
             bottom_panel_views: HashMap::new(),
             hidden_bottom_panels: HashSet::new(),
+            wanted_bottom_panel: None,
             bottom_dock_focus: cx.focus_handle(),
             side_dock_focus: cx.focus_handle(),
             secondary_dock_focus: cx.focus_handle(),

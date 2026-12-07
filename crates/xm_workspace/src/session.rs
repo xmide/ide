@@ -1,7 +1,9 @@
 //! What is open in the project's folder is remembered, and opened again with it.
 //!
 //! What is remembered is the file tabs, in order, and the one the user was in: see
-//! [`xm_project::Session`]. Untitled tabs and how the panes were split are not.
+//! [`xm_project::Session`]. Untitled tabs and how the panes were split are not. So are the
+//! panel the bottom dock showed and the ones hidden from its tab strip; a panel that is
+//! registered after the folder opens (a plugin's) is still hidden, or shown, when it comes.
 //!
 //! A tab that is not for a file (a view tab of a plugin) is remembered if whoever made it
 //! gave it a state, with [`Workspace::set_view_tab_state`]. The workspace cannot make such
@@ -95,6 +97,13 @@ impl Workspace {
     /// owner that is late, or missing this once, does not lose them.
     fn session_now(&self, cx: &App) -> Session {
         let mut session = Session::default();
+        // The panel still waited for, before the one shown in its place meanwhile.
+        let panel = self.wanted_bottom_panel.as_ref();
+        let panel = panel.or(self.active_bottom_panel.as_ref());
+        session.bottom_panel = panel.map(ToString::to_string);
+        let hidden = self.hidden_bottom_panels.iter();
+        session.hidden_bottom_panels = hidden.map(ToString::to_string).collect();
+        session.hidden_bottom_panels.sort();
         for pane in &self.panes {
             let pane = pane.read(cx);
             for index in 0..pane.tab_count() {
@@ -172,6 +181,14 @@ impl Workspace {
             return;
         };
         self.restoring_session = true;
+        let hidden = saved.hidden_bottom_panels.iter();
+        self.hidden_bottom_panels = hidden.map(|id| id.clone().into()).collect();
+        // Shown before drawing if it is registered, or when it is: `forget_removed_panels`.
+        self.wanted_bottom_panel = saved.bottom_panel.clone().map(Into::into);
+        let shown = self.active_bottom_panel.as_ref();
+        if shown.is_some_and(|id| self.hidden_bottom_panels.contains(id)) {
+            self.active_bottom_panel = None;
+        }
         let active = saved.active.and_then(|active| saved.tabs.get(active));
         for tab in &saved.tabs {
             match tab {

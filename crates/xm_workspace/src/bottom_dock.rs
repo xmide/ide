@@ -5,8 +5,8 @@
 //!
 //! Each panel has a command in the palette, "Show <title> Panel", that shows the dock with
 //! it and gives it the keyboard. A right-click on the tab strip opens a menu to take a panel
-//! out of the strip or put it back; its command puts it back too. What is hidden is per
-//! window and not remembered.
+//! out of the strip or put it back; its command puts it back too. What is hidden, and the
+//! panel shown, are remembered with the folder: see `session.rs`.
 
 use gpui::{
     Action, AnyElement, App, Context, DismissEvent, Div, Global, Pixels, Point, SharedString,
@@ -89,7 +89,9 @@ impl Workspace {
     /// Shows a panel of the bottom dock, and the dock if it was hidden.
     pub fn select_bottom_panel(&mut self, id: &SharedString, cx: &mut Context<Self>) {
         self.active_bottom_panel = Some(id.clone());
+        self.wanted_bottom_panel = None;
         self.bottom_dock.show();
+        self.save_session(cx);
         cx.notify();
     }
 
@@ -136,6 +138,7 @@ impl Workspace {
                 self.bottom_dock_focus.focus(window);
             }
         }
+        self.save_session(cx);
         cx.notify();
     }
 
