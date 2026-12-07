@@ -14,12 +14,17 @@
 //! the IDE: the edge of a column title is dragged to resize it, a title is dragged onto
 //! another to move its column there. The plugin is not told, and columns keep being named
 //! by their place in the node's list.
+//!
+//! Cells are selected as a rectangle, with the mouse or, once the table has the keyboard,
+//! with the arrow keys, and copied as tab-separated text. Only rows the tree holds can be
+//! copied.
 
 use std::collections::HashSet;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use gpui::{
-    AnyElement, Context, Div, DragMoveEvent, Empty, Entity, EntityId, Pixels, ScrollStrategy,
+    AnyElement, ClipboardItem, Context, Div, DragMoveEvent, Empty, Entity, EntityId, FocusHandle,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollStrategy,
     SharedString, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use xm_editor::{Editor, EditorEvent};
@@ -57,9 +62,26 @@ pub(crate) struct TableState {
     order: Vec<usize>,
     /// The width the user gave each column, by its place in the node's list.
     widths: Vec<Option<Pixels>>,
+    /// Has the keyboard once a cell was pressed.
+    focus: FocusHandle,
+    /// Where the selection was started and where it reaches now: the cells of the
+    /// rectangle between the two are selected.
+    selection: Option<(Cell, Cell)>,
+    /// The rows drawn last.
+    in_view: Range<u64>,
 }
 
+/// A cell on screen: its row, and its column counted as shown, from the left.
+type Cell = (u64, usize);
+
 impl TableState {
+    /// The rows and the shown columns of the selected cells.
+    fn selected(&self) -> Option<(RangeInclusive<u64>, RangeInclusive<usize>)> {
+        let (from, to) = self.selection?;
+        let rows = from.0.min(to.0)..=from.0.max(to.0);
+        Some((rows, from.1.min(to.1)..=from.1.max(to.1)))
+    }
+
     /// The columns in the order they are shown: each one's place in the node's list, and
     /// its width if it has one, the user's before the node's.
     fn columns(&self, table: &Table) -> Vec<(usize, Option<Pixels>)> {
@@ -138,15 +160,21 @@ impl TreeView {
                 titles: Vec::new(),
                 order: Vec::new(),
                 widths: Vec::new(),
+                focus: cx.focus_handle(),
+                selection: None,
+                in_view: 0..0,
             });
             if state.titles != titles || state.order.len() != titles.len() {
                 state.order = (0..titles.len()).collect();
                 state.widths = vec![None; titles.len()];
                 state.titles = titles;
+                state.selection = None;
             }
             if state.version != version {
                 state.version = version;
                 state.asked.clear();
+                // Other data: the cells that were selected are not there any more.
+                state.selection = None;
             }
             state.filters.truncate(fields);
             for column in state.filters.len()..fields {
@@ -225,6 +253,124 @@ impl TreeView {
         if (resized.of, resized.place) == ((cx.entity_id(), id), place) {
             *given = Some(width);
             cx.notify();
+        }
+    }
+
+    /// Selects a cell, or with `extend` everything from where the selection started to
+    /// that cell, and gives the table the keyboard.
+    fn select_cell(
+        &mut self,
+        id: NodeId,
+        cell: Cell,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.tables.get_mut(&id) else {
+            return;
+        };
+        let started = state.selection.filter(|_| extend);
+        state.selection = Some((started.map_or(cell, |(from, _)| from), cell));
+        state.focus.focus(window);
+        cx.notify();
+    }
+
+    /// The pointer is over a cell with the button down: a selection being made in this
+    /// table reaches that cell.
+    fn drag_to_cell(
+        &mut self,
+        id: NodeId,
+        cell: Cell,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.tables.get(&id);
+        let reaches = state.filter(|state| state.focus.is_focused(window));
+        let reaches = reaches.and_then(|state| Some(state.selection?.1));
+        if reaches.is_some_and(|reaches| reaches != cell) && !cx.has_active_drag() {
+            self.select_cell(id, cell, true, window, cx);
+        }
+    }
+
+    /// A key pressed while the table has the keyboard: the arrows move the selection, or
+    /// with shift extend it, and the copy key copies it.
+    fn table_key(
+        &mut self,
+        id: NodeId,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(NodeKind::Table(table)) = self.tree.node(id).map(|node| &node.kind) else {
+            return;
+        };
+        let state = self.tables.get(&id);
+        let Some(state) = state.filter(|state| state.focus.is_focused(window)) else {
+            return;
+        };
+        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let (rows, columns) = match key {
+            "c" if modifiers.secondary() => {
+                cx.stop_propagation();
+                return self.copy_cells(id, cx);
+            }
+            "up" => (-1, 0),
+            "down" => (1, 0),
+            "left" => (0, -1),
+            "right" => (0, 1),
+            _ => return,
+        };
+        let Some((_, (row, column))) = state.selection else {
+            return;
+        };
+        let row = row.saturating_add_signed(rows);
+        let column = column.saturating_add_signed(columns);
+        let last = (
+            table.row_count.saturating_sub(1),
+            table.columns.len().saturating_sub(1),
+        );
+        let cell = (row.min(last.0), column.min(last.1));
+        // The row reached is brought into view.
+        let at = usize::try_from(cell.0).unwrap_or(usize::MAX);
+        if cell.0 < state.in_view.start {
+            state.scroll.scroll_to_item(at, ScrollStrategy::Top);
+        } else if cell.0 + 1 >= state.in_view.end {
+            state.scroll.scroll_to_item(at, ScrollStrategy::Bottom);
+        }
+        cx.stop_propagation();
+        self.select_cell(id, cell, modifiers.shift, window, cx);
+    }
+
+    /// Puts the selected cells on the clipboard as tab-separated text, a line per row, the
+    /// columns in the order they are shown. Nothing is copied when one of the rows is not
+    /// loaded: the text would not be what is selected.
+    fn copy_cells(&self, id: NodeId, cx: &mut Context<Self>) {
+        let Some(NodeKind::Table(table)) = self.tree.node(id).map(|node| &node.kind) else {
+            return;
+        };
+        let state = self.tables.get(&id);
+        let Some((state, (rows, columns))) =
+            state.and_then(|state| Some((state, state.selected()?)))
+        else {
+            return;
+        };
+        let shown = state.columns(table);
+        let shown = shown.get(columns).unwrap_or_default();
+        let lines = rows.map(|row| {
+            let cells = self.tree.row(id, row)?;
+            // A tab or a line break inside a cell would read as another cell or row.
+            let text = |place: usize| {
+                cells
+                    .get(place)
+                    .map(|cell| cell.replace(['\t', '\n', '\r'], " "))
+            };
+            let line = shown
+                .iter()
+                .map(|&(place, _)| text(place).unwrap_or_default());
+            Some(line.collect::<Vec<_>>().join("\t"))
+        });
+        if let Some(lines) = lines.collect::<Option<Vec<_>>>() {
+            cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
         }
     }
 
@@ -342,6 +488,14 @@ impl TreeView {
         let scroll = state.scroll.clone();
         div()
             .id(("ui-table-node", id as usize))
+            .track_focus(&state.focus)
+            .on_key_down(cx.listener(move |this, event, window, cx| {
+                this.table_key(id, event, window, cx);
+            }))
+            // Edit > Copy, which is not a key.
+            .on_action(cx.listener(move |this, _: &xm_editor::Copy, _window, cx| {
+                this.copy_cells(id, cx);
+            }))
             .flex()
             .flex_col()
             .flex_1()
@@ -366,24 +520,53 @@ impl TreeView {
         };
         let in_view = range.start as u64..(range.end as u64).min(table.row_count);
         self.ask_for_rows(id, &table, &in_view, cx);
-        let muted = xm_theme::colors(cx).text_muted;
-        let columns = self.tables.get(&id).map(|state| state.columns(&table));
-        let columns = columns.unwrap_or_default();
+        let colors = xm_theme::colors(cx);
+        let Some(state) = self.tables.get_mut(&id) else {
+            return Vec::new();
+        };
+        state.in_view = in_view.clone();
+        let (columns, selected) = (state.columns(&table), state.selected());
+        // A cell of a row, loaded or not: selected by a press, or by dragging over it.
+        let cell_at = |row: u64, column: usize, width| {
+            let selected = selected.as_ref();
+            let chosen = selected
+                .is_some_and(|(rows, columns)| rows.contains(&row) && columns.contains(&column));
+            let at = (row, column);
+            cell(width)
+                .debug_selector(|| format!("ui-table-{id}-cell-{row}-{column}"))
+                .when(chosen, |cell| cell.bg(colors.list_selection_background))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.select_cell(id, at, event.modifiers.shift, window, cx);
+                    }),
+                )
+                .on_mouse_move(
+                    cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            this.drag_to_cell(id, at, window, cx);
+                        }
+                    }),
+                )
+        };
+        let shown = columns.iter().enumerate();
         let rows = in_view.map(|index| match self.tree.row(id, index) {
             Some(cells) => {
-                let cells = columns.iter().map(|&(place, width)| {
+                let cells = shown.clone().map(|(column, &(place, width))| {
                     let text = cells.get(place).cloned().unwrap_or_default();
-                    cell(width).child(SharedString::from(text))
+                    cell_at(index, column, width).child(SharedString::from(text))
                 });
                 row()
                     .debug_selector(|| format!("ui-table-{id}-row-{index}"))
                     .children(cells)
             }
             None => {
-                let cells = columns.iter().map(|&(_, width)| cell(width).child("…"));
+                let cells = shown
+                    .clone()
+                    .map(|(column, &(_, width))| cell_at(index, column, width).child("…"));
                 row()
                     .debug_selector(|| format!("ui-table-{id}-missing-{index}"))
-                    .text_color(muted)
+                    .text_color(colors.text_muted)
                     .children(cells)
             }
         });
@@ -429,7 +612,7 @@ impl TreeView {
 
 /// A row of the table, or its header: cells side by side.
 fn row() -> Div {
-    div().flex().h(ROW_HEIGHT).items_center().min_w_0()
+    div().flex().w_full().h(ROW_HEIGHT).items_center().min_w_0()
 }
 
 /// A cell of a column: as wide as the column if it has a width, else a share of the rest.

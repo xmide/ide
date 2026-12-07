@@ -643,6 +643,88 @@ mod tests {
         assert_eq!(width(first, cx), px(80.0));
     }
 
+    /// What is on the clipboard, after putting `before` there and pressing the copy key.
+    fn copied(before: &str, cx: &mut VisualTestContext) -> String {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(before.into()));
+        cx.simulate_keystrokes("cmd-c");
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap()
+    }
+
+    #[gpui::test]
+    fn cells_are_selected_with_the_mouse_and_the_keyboard_and_copied(cx: &mut TestAppContext) {
+        let (view, events, cx) = open_tree(with_table(1000, 1), cx);
+        apply(&view, rows(0, 10), cx);
+        let at = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector).expect("drawn").center()
+        };
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+
+        // Nothing selected: nothing copied. A press selects a cell; with shift, the
+        // rectangle from there to the cell pressed.
+        assert_eq!(copied("before", cx), "before");
+        click("ui-table-3-cell-1-0", cx);
+        assert_eq!(copied("", cx), "1");
+        let cell = at("ui-table-3-cell-3-1", cx);
+        cx.simulate_click(cell, Modifiers::shift());
+        assert_eq!(copied("", cx), "1\trow 1\n2\trow 2\n3\trow 3");
+
+        // Dragging from a cell to another selects the rectangle between them.
+        let (from, to) = (at("ui-table-3-cell-5-1", cx), at("ui-table-3-cell-4-0", cx));
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        assert_eq!(copied("", cx), "4\trow 4\n5\trow 5");
+
+        // The arrows move the selection and stop at the edges; with shift they extend it.
+        click("ui-table-3-cell-0-0", cx);
+        cx.simulate_keystrokes("up left down right right");
+        assert_eq!(copied("", cx), "row 1");
+        cx.simulate_keystrokes("shift-left shift-down");
+        assert_eq!(copied("", cx), "1\trow 1\n2\trow 2");
+
+        // Columns are copied as they are shown; a tab in a cell would read as two cells.
+        let tabbed = Patch::SetRows {
+            node: 3,
+            first: 2,
+            rows: vec![vec!["2".into(), "a\tb".into()]],
+        };
+        apply(&view, tabbed, cx);
+        let (first, second) = ("ui-table-3-title-0", "ui-table-3-title-1");
+        drag(at(second, cx), at(first, cx), cx);
+        assert_eq!(copied("", cx), "row 1\t1\na b\t2");
+
+        // A selection that reaches rows that are not loaded is not copied.
+        cx.simulate_keystrokes("shift-down shift-down shift-down shift-down shift-down");
+        cx.simulate_keystrokes("shift-down shift-down shift-down");
+        assert_eq!(copied("before", cx), "before");
+        // Other data: nothing is selected any more.
+        apply(&view, Patch::SetTree(with_table(1000, 2)), cx);
+        apply(&view, rows(0, 100), cx);
+        assert_eq!(copied("before", cx), "before");
+        assert_eq!(requests(&events, cx), []);
+    }
+
+    #[gpui::test]
+    fn the_arrows_bring_the_row_they_reach_into_view(cx: &mut TestAppContext) {
+        let (view, _events, cx) = open_tree(with_table(1000, 1), cx);
+        apply(&view, rows(0, 200), cx);
+        click("ui-table-3-cell-0-0", cx);
+        for _ in 0..150 {
+            cx.simulate_keystrokes("down");
+        }
+        assert_eq!(copied("", cx), "150");
+        // The row is drawn where a press finds it: the row pressed is the one selected.
+        click("ui-table-3-cell-150-1", cx);
+        assert_eq!(copied("", cx), "row 150");
+        for _ in 0..150 {
+            cx.simulate_keystrokes("up");
+        }
+        click("ui-table-3-cell-0-1", cx);
+        assert_eq!(copied("", cx), "row 0");
+    }
+
     #[gpui::test]
     fn a_short_table_asks_for_the_rows_it_has(cx: &mut TestAppContext) {
         let (view, events, cx) = open_tree(with_table(30, 1), cx);
