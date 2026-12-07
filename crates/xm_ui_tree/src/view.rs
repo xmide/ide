@@ -9,6 +9,7 @@ use gpui::{
 use xm_editor::{Editor, EditorEvent};
 use xm_theme::ThemeColors;
 
+use crate::table::TableState;
 use crate::{Event, Node, NodeId, NodeKind, Patch, TextInput, Tree, TreeError, UiTree};
 
 /// What a text-input node keeps while it exists: the field the user types in.
@@ -26,10 +27,12 @@ struct InputState {
 /// or list item and every edit of a text input; its owner sends them to the plugin and gives
 /// the plugin's patches to [`TreeView::apply`].
 pub struct TreeView {
-    tree: UiTree,
+    pub(crate) tree: UiTree,
     /// One per text-input node, by node id, kept for as long as the node exists: this is
     /// what lets the typed text, the cursor and the focus survive changes around it.
     inputs: HashMap<NodeId, InputState>,
+    /// One per table node, by node id: where it is scrolled to and what was asked for.
+    pub(crate) tables: HashMap<NodeId, TableState>,
 }
 
 impl EventEmitter<Event> for TreeView {}
@@ -41,8 +44,10 @@ impl TreeView {
         let mut view = Self {
             tree: UiTree::new(tree)?,
             inputs: HashMap::new(),
+            tables: HashMap::new(),
         };
         view.sync_inputs(window, cx);
+        view.sync_tables();
         Ok(view)
     }
 
@@ -70,6 +75,7 @@ impl TreeView {
     ) -> Result<(), TreeError> {
         self.tree.apply(patches)?;
         self.sync_inputs(window, cx);
+        self.sync_tables();
         cx.notify();
         Ok(())
     }
@@ -149,7 +155,9 @@ impl TreeView {
                 .gap(px(6.0))
                 .min_w_0()
                 .min_h_0()
-                .when(in_row, |this| this.flex_1())
+                // A table has no height of its own: the column takes the room there is,
+                // and the table what the column's other children leave.
+                .when(in_row || self.has_table(node), |this| this.flex_1())
                 .children(self.render_children(node, false, colors, cx))
                 .into_any_element(),
             NodeKind::Row => div()
@@ -184,12 +192,7 @@ impl TreeView {
                 .when(in_row, |this| this.flex_1().min_w(px(40.0)))
                 .children(self.inputs.get(&id).map(|input| input.editor.clone()))
                 .into_any_element(),
-            // Only what the table is, for now: its rows are not drawn yet.
-            NodeKind::Table(table) => {
-                let titles: Vec<_> = table.columns.iter().map(|c| c.title.as_str()).collect();
-                let summary = format!("{} ({} rows)", titles.join(" | "), table.row_count);
-                div().child(SharedString::from(summary)).into_any_element()
-            }
+            NodeKind::Table(table) => self.render_table(id, table, colors, cx),
             NodeKind::List => {
                 let hover = colors.list_selection_background;
                 let items = self.tree.children(id).map(|item| {
@@ -220,6 +223,12 @@ impl TreeView {
                     .into_any_element()
             }
         }
+    }
+
+    /// Whether one of the node's children is a table.
+    fn has_table(&self, node: &Node) -> bool {
+        let mut children = self.tree.children(node.id);
+        children.any(|child| matches!(child.kind, NodeKind::Table(_)))
     }
 
     fn render_children(
@@ -300,6 +309,13 @@ mod tests {
 
     /// A window showing the sample tree, and the events its view emits from now on.
     fn open(cx: &mut TestAppContext) -> (Entity<TreeView>, Events, &mut VisualTestContext) {
+        open_tree(sample(), cx)
+    }
+
+    fn open_tree(
+        tree: Tree,
+        cx: &mut TestAppContext,
+    ) -> (Entity<TreeView>, Events, &mut VisualTestContext) {
         cx.update(|cx| {
             xm_theme::init(cx);
             let mut registry = ActionRegistry::new();
@@ -307,15 +323,16 @@ mod tests {
             let keymap = xm_editor::bind_default_keys(Keymap::new());
             keymap.install(&registry, cx).unwrap();
         });
-        let (view, cx) =
-            cx.add_window_view(|window, cx| TreeView::new(sample(), window, cx).unwrap());
         let events = Events::default();
         let seen = events.clone();
-        cx.update(|_, cx| {
-            cx.subscribe(&view, move |_, event: &Event, _| {
-                seen.borrow_mut().push(event.clone())
+        // Listening from before the first draw, as the view's owner does: a table asks for
+        // its rows while it is drawn.
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            cx.subscribe(&cx.entity(), move |_, _, event: &Event, _| {
+                seen.borrow_mut().push(event.clone());
             })
             .detach();
+            TreeView::new(tree, window, cx).unwrap()
         });
         (view, events, cx)
     }
@@ -390,5 +407,112 @@ mod tests {
         assert_eq!(view.read_with(cx, |view, _| view.tree().clone()), before);
         apply(&view, Patch::SetNode(node(7, NodeKind::Row, &[3])), cx);
         assert_eq!(input_text(&view, cx), None);
+    }
+
+    /// A column (1) with a text (2) and a table (3) of two columns and `row_count` rows.
+    fn with_table(row_count: u64, version: u64) -> Tree {
+        let column = |title: &str, width| crate::TableColumn {
+            title: title.into(),
+            width,
+        };
+        let table = crate::Table {
+            columns: vec![column("n", Some(80)), column("name", None)],
+            row_count,
+            header: true,
+            version,
+        };
+        Tree {
+            root: 1,
+            nodes: vec![
+                node(1, NodeKind::Column, &[2, 3]),
+                text(2, "Results"),
+                node(3, NodeKind::Table(table), &[]),
+            ],
+        }
+    }
+
+    /// The rows `first..first + count` of the table, as its plugin would give them.
+    fn rows(first: u64, count: u64) -> Patch {
+        let row = |row: u64| vec![row.to_string(), format!("row {row}")];
+        Patch::SetRows {
+            node: 3,
+            first,
+            rows: (first..first + count).map(row).collect(),
+        }
+    }
+
+    /// The rows asked for since the last call, as `first..end`.
+    fn asked(events: &Events, cx: &mut VisualTestContext) -> Vec<std::ops::Range<u64>> {
+        cx.run_until_parked();
+        let events = std::mem::take(&mut *events.borrow_mut());
+        let asked = events.into_iter().map(|event| match event {
+            Event::RowsNeeded {
+                node: 3,
+                first,
+                count,
+            } => first..first + u64::from(count),
+            other => panic!("{other:?}"),
+        });
+        asked.collect()
+    }
+
+    #[gpui::test]
+    fn a_table_asks_for_the_rows_around_what_is_in_view_once(cx: &mut TestAppContext) {
+        let (view, events, cx) = open_tree(with_table(1_000_000, 1), cx);
+        let drawn = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector).is_some()
+        };
+
+        // The first rows are in view: their pages are asked for, and they show as not
+        // loaded. Drawing again asks nothing more.
+        let first = asked(&events, cx);
+        assert_eq!(first.first(), Some(&(0..100)));
+        assert!(first.iter().all(|rows| rows.end <= 300), "{first:?}");
+        assert!(drawn("ui-table-3-missing-0", cx) && !drawn("ui-table-3-row-0", cx));
+        view.update(cx, |_, cx| cx.notify());
+        assert_eq!(asked(&events, cx), []);
+
+        // Given, they are drawn; rows that are still to come stay as they were.
+        apply(&view, rows(0, 20), cx);
+        assert!(drawn("ui-table-3-row-0", cx) && drawn("ui-table-3-row-19", cx));
+        assert!(drawn("ui-table-3-missing-20", cx));
+        assert_eq!(asked(&events, cx), []);
+
+        // Far away, other pages are needed, and the rows left behind are forgotten.
+        view.update(cx, |view, cx| view.scroll_table_to(3, 500_000, cx));
+        let far = asked(&events, cx);
+        assert!(far.contains(&(500_000..500_100)), "{far:?}");
+        assert!(far.iter().all(|rows| rows.start >= 499_900), "{far:?}");
+        assert!(drawn("ui-table-3-missing-500000", cx));
+        view.read_with(cx, |view, _| {
+            assert!(view.tree().rows(3).unwrap().is_empty())
+        });
+
+        // Back at the top, what was forgotten is asked for again.
+        view.update(cx, |view, cx| view.scroll_table_to(3, 0, cx));
+        assert_eq!(asked(&events, cx).first(), Some(&(0..100)));
+
+        // Other data in the same table: everything in view is asked for anew.
+        apply(&view, rows(0, 100), cx);
+        assert_eq!(asked(&events, cx).iter().find(|rows| rows.start == 0), None);
+        apply(&view, Patch::SetTree(with_table(1_000_000, 2)), cx);
+        assert_eq!(asked(&events, cx).first(), Some(&(0..100)));
+    }
+
+    #[gpui::test]
+    fn a_short_table_asks_for_the_rows_it_has(cx: &mut TestAppContext) {
+        let (view, events, cx) = open_tree(with_table(30, 1), cx);
+        assert_eq!(
+            asked(&events, cx),
+            vec![std::ops::Range { start: 0, end: 30 }]
+        );
+        apply(&view, rows(0, 30), cx);
+        assert_eq!(asked(&events, cx), []);
+        assert!(cx.debug_bounds("ui-table-3-row-29").is_some());
+        assert!(cx.debug_bounds("ui-table-3-row-30").is_none());
+
+        // No rows: nothing to ask for.
+        apply(&view, Patch::SetTree(with_table(0, 2)), cx);
+        assert_eq!(asked(&events, cx), []);
     }
 }

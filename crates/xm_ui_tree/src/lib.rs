@@ -6,6 +6,7 @@
 //! [`UiTree::apply`] changes them, refusing anything that would leave the tree malformed.
 //! [`TreeView`] draws a tree with GPUI and reports what the user does in it as [`Event`]s.
 
+mod table;
 mod tree;
 mod view;
 

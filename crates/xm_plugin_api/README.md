@@ -213,8 +213,10 @@ changes in the tree. When the data changed, set the node with another `version`:
 drops its rows and asks again. A `SetRows` for a node that is not a table, or for rows past
 `row_count`, refuses the batch it is in.
 
-Not there yet: the table is not drawn with its rows yet, only named; `RowsNeeded` is sent
-once it is.
+The IDE asks in pages of 100 rows around what is in view, each once, and forgets rows far
+from view, which it asks for again when the user comes back. Rows it was not given yet show
+as `…`. A table takes the height its column has left, so put it in a `Column` (or make it the
+root). Not there yet: resizing and sorting columns, and selecting cells.
 
 ## Custom editors
 
