@@ -3654,3 +3654,65 @@ fn a_view_tab_is_opened_retitled_shown_and_closed_by_what_made_it(cx: &mut TestA
     });
     assert_eq!(panes_state(&workspace, cx), "[Untitled-1] | ");
 }
+
+#[gpui::test]
+fn the_files_open_in_a_folder_are_opened_again_with_it(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("session", &["a.txt", "b.txt", "c.txt"]);
+    let sessions = TestFolder::new("session-store", &[]);
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let open_folder = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(&folder.0, window, cx).unwrap()
+        });
+        cx.run_until_parked();
+    };
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(folder.0.join(name), window, cx)
+        });
+        cx.run_until_parked();
+    };
+    // What is written down for the folder: the names of the files, and the active one.
+    let saved = || {
+        let session = xm_project::Session::load(&sessions.0, &folder.0)?;
+        let name = |tab: &xm_project::SessionTab| tab.file.file_name()?.to_str().map(String::from);
+        let names: Vec<_> = session.tabs.iter().filter_map(name).collect();
+        Some((names.join(", "), session.active))
+    };
+    let tabs = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.pane().read(cx);
+            let titles = (0..pane.tab_count()).filter_map(|index| pane.title(index));
+            let titles: Vec<_> = titles.map(ToString::to_string).collect();
+            (titles.join(", "), pane.active_index())
+        })
+    };
+
+    // Nothing was open the last time, and nothing is written until something opens.
+    open_folder(&workspace, cx);
+    assert_eq!(saved(), None);
+    for name in ["a.txt", "b.txt", "c.txt", "b.txt"] {
+        open(name, cx);
+    }
+    // The untitled tab is not a file: it is not remembered.
+    assert_eq!(saved(), Some(("a.txt, b.txt, c.txt".into(), Some(1))));
+
+    // The IDE starts again: another window, the same folder. A file that is gone is not
+    // opened, and the user is where they were.
+    std::fs::remove_file(folder.0.join("a.txt")).unwrap();
+    let (again, cx) = cx.add_window_view(Workspace::new);
+    open_folder(&again, cx);
+    assert_eq!(
+        tabs(&again, cx),
+        ("Untitled-1, b.txt, c.txt".into(), Some(1))
+    );
+
+    // What changes there is written down in turn.
+    again.update_in(cx, |workspace, window, cx| {
+        let view = workspace.pane().read(cx).view(2).unwrap().entity_id();
+        workspace.close_view(view, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(saved(), Some(("b.txt".into(), Some(0))));
+}

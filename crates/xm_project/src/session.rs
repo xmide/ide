@@ -1,0 +1,132 @@
+//! What was open in a folder, kept between runs of the IDE.
+//!
+//! Each folder has a file of its own in the sessions folder, named after a hash of the
+//! folder's path. It is TOML, written whenever what is open changes:
+//!
+//! ```toml
+//! folder = "/work/site"
+//! active = 1
+//!
+//! [[tabs]]
+//! file = "/work/site/index.html"
+//!
+//! [[tabs]]
+//! file = "/work/site/style.css"
+//! ```
+
+use std::path::{Path, PathBuf};
+use std::{env, fs, io};
+
+use serde::{Deserialize, Serialize};
+
+use crate::platform;
+
+/// Environment variable that names the sessions folder, in place of the user's own.
+pub const SESSIONS_DIR_VARIABLE: &str = "XMIDE_SESSIONS_DIR";
+
+/// The folder the sessions are kept in: the one [`SESSIONS_DIR_VARIABLE`] names, or
+/// `xmide/sessions` in the user's data folder. `None` if the system has no such folder.
+pub fn sessions_dir() -> Option<PathBuf> {
+    match env::var_os(SESSIONS_DIR_VARIABLE) {
+        Some(folder) if !folder.is_empty() => Some(PathBuf::from(folder)),
+        _ => Some(platform::user_data_dir()?.join("xmide").join("sessions")),
+    }
+}
+
+/// A tab that is opened again with its folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTab {
+    /// The file it shows.
+    pub file: PathBuf,
+}
+
+/// The tabs that were open in a folder, in order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    /// The folder they were open in. Two folders can have the same hash: a session is only
+    /// given back to its own.
+    #[serde(default)]
+    folder: PathBuf,
+    /// Which of `tabs` the user was in.
+    #[serde(default)]
+    pub active: Option<usize>,
+    #[serde(default)]
+    pub tabs: Vec<SessionTab>,
+}
+
+impl Session {
+    /// The session last saved for `folder` in the sessions folder. `None` if there is none,
+    /// or it cannot be read: the folder then opens with nothing restored.
+    pub fn load(sessions: &Path, folder: &Path) -> Option<Self> {
+        let folder = spelled_once(folder);
+        let text = fs::read_to_string(file_of(sessions, &folder)).ok()?;
+        let session: Self = toml::from_str(&text).ok()?;
+        (session.folder == folder).then_some(session)
+    }
+
+    /// Writes this as the session of `folder`, in place of the one that was there.
+    pub fn save(&self, sessions: &Path, folder: &Path) -> io::Result<()> {
+        let folder = spelled_once(folder);
+        let session = Self {
+            folder: folder.clone(),
+            ..self.clone()
+        };
+        // A path that is not Unicode cannot be written as TOML.
+        let text = toml::to_string(&session).map_err(io::Error::other)?;
+        fs::create_dir_all(sessions)?;
+        fs::write(file_of(sessions, &folder), text)
+    }
+}
+
+/// `folder` as the system spells it, so that it has one session however it was reached.
+fn spelled_once(folder: &Path) -> PathBuf {
+    fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())
+}
+
+/// The file that holds the session of `folder`: named after the FNV-1a hash of its path,
+/// which is the same in every run and every version of the IDE.
+fn file_of(sessions: &Path, folder: &Path) -> PathBuf {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in folder.as_os_str().as_encoded_bytes() {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    sessions.join(format!("{hash:016x}.toml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tab(file: &str) -> SessionTab {
+        SessionTab { file: file.into() }
+    }
+
+    #[test]
+    fn a_session_is_given_back_to_the_folder_it_was_saved_for() {
+        let root = env::temp_dir().join(format!("xmide-session-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (sessions, site, blog) = (root.join("sessions"), root.join("site"), root.join("blog"));
+        fs::create_dir_all(&site).unwrap();
+        fs::create_dir_all(&blog).unwrap();
+        // Nothing was saved yet, and the sessions folder does not exist.
+        assert_eq!(Session::load(&sessions, &site), None);
+
+        let session = Session {
+            active: Some(1),
+            tabs: vec![tab("/work/site/index.html"), tab("/work/site/style.css")],
+            ..Session::default()
+        };
+        session.save(&sessions, &site).unwrap();
+        // However the folder is spelled, it is the same folder.
+        let loaded = Session::load(&sessions, &site.join("../site")).unwrap();
+        assert_eq!((loaded.active, &loaded.tabs), (Some(1), &session.tabs));
+        assert_eq!(Session::load(&sessions, &blog), None);
+
+        // A later save replaces it; a file that is not a session restores nothing.
+        Session::default().save(&sessions, &site).unwrap();
+        assert_eq!(Session::load(&sessions, &site).unwrap().tabs, []);
+        fs::write(file_of(&sessions, &spelled_once(&site)), "tabs = 3").unwrap();
+        assert_eq!(Session::load(&sessions, &site), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

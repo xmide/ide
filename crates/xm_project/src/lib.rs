@@ -7,11 +7,13 @@
 //! - `watch`: hearing from the system that directories changed.
 //! - `index`: every file of the folder, listed in the background, to find one by name.
 //! - `search`: the files of the folder that contain some text, found in the background.
+//! - `session`: what was open in the folder, kept between runs of the IDE.
 
 mod file;
 mod index;
 mod platform;
 mod search;
+mod session;
 mod watch;
 mod worktree;
 
@@ -25,5 +27,6 @@ pub use search::{
     FileMatches, LineMatch, Replacer, SearchError, SearchQuery, SearchScope, TextSearch,
     line_starts,
 };
+pub use session::{SESSIONS_DIR_VARIABLE, Session, SessionTab, sessions_dir};
 pub use watch::FolderWatcher;
 pub use worktree::{Entry, EntryId, EntryKind, Listing, Worktree};

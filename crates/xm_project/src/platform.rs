@@ -1,7 +1,28 @@
 //! The parts of the project crate that depend on the operating system.
 
-use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::{env, io};
+
+/// The folder where this user's applications keep their data, as the system defines it.
+#[cfg(target_os = "macos")]
+pub fn user_data_dir() -> Option<PathBuf> {
+    Some(env::home_dir()?.join("Library").join("Application Support"))
+}
+
+/// The folder where this user's applications keep their data, as the system defines it.
+#[cfg(target_os = "windows")]
+pub fn user_data_dir() -> Option<PathBuf> {
+    env::var_os("APPDATA").map(PathBuf::from)
+}
+
+/// The folder where this user's applications keep their data: the XDG data folder.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn user_data_dir() -> Option<PathBuf> {
+    match env::var_os("XDG_DATA_HOME") {
+        Some(folder) if !folder.is_empty() => Some(PathBuf::from(folder)),
+        _ => Some(env::home_dir()?.join(".local").join("share")),
+    }
+}
 
 /// Moves the file or directory at `path` to the system's Trash, from where the user can put
 /// it back.

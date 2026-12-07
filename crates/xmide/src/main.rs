@@ -107,6 +107,10 @@ fn main() {
         xm_theme::init(cx);
         init_actions(cx);
         init_contributions(cx);
+        // What is open in a folder is remembered here, to open it again with the folder.
+        if let Some(sessions) = xm_workspace::SessionStore::of_user() {
+            cx.set_global(sessions);
+        }
         cx.set_menus(vec![
             Menu {
                 name: "xmide".into(),

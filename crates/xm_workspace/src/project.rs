@@ -246,7 +246,8 @@ impl Workspace {
         Some(project.entry(project.root()).name())
     }
 
-    /// Makes `path` the project. It replaces the one that was open; the tabs stay.
+    /// Makes `path` the project. It replaces the one that was open; the tabs stay, and the
+    /// files that were open in this folder the last time are opened again (`session.rs`).
     ///
     /// Fails, and changes nothing, if the path is not a directory that can be opened.
     pub fn open_folder(
@@ -264,6 +265,7 @@ impl Workspace {
         self.start_project_watch(window, cx);
         // The title the system knows the window by: the Window menu, Mission Control.
         window.set_window_title(self.project_name().unwrap_or_default());
+        self.restore_session(window, cx);
         cx.notify();
         Ok(())
     }

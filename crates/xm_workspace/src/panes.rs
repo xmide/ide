@@ -52,6 +52,9 @@ impl Workspace {
             },
         )
         .detach();
+        // A tab opened, closed, moved or gone to: what is open is written down again.
+        cx.observe(&pane, |this, _, cx| this.save_session(cx))
+            .detach();
         pane
     }
 

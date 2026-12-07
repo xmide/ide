@@ -50,6 +50,7 @@ mod replace;
 mod save;
 mod search_panel;
 mod secondary_dock;
+mod session;
 mod status_bar;
 mod title_bar;
 
@@ -75,6 +76,7 @@ pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
 pub use search_panel::SearchPanel;
+pub use session::SessionStore;
 pub use title_bar::title_bar_options;
 
 use std::collections::HashMap;
@@ -87,7 +89,7 @@ use gpui::{
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_editor::{Document, Editor, EditorEvent};
-use xm_project::{FileIndex, Worktree};
+use xm_project::{FileIndex, Session, Worktree};
 use xm_text::Buffer;
 
 use dock_resize::DockPosition;
@@ -270,6 +272,12 @@ pub struct Workspace {
     /// The files opened in this window, most recent first, for Go to File. Bounded by
     /// `MAX_RECENT_FILES`; see `palette_host.rs`.
     recent_files: Vec<PathBuf>,
+    /// What is open in the project's folder, as last written down or read back: see
+    /// `session.rs`.
+    session: Session,
+    /// While the files of the last time are being opened again: not the time to write down
+    /// what is open.
+    restoring_session: bool,
     /// Number given to the last untitled tab, so titles are never reused.
     untitled_count: usize,
     /// Id of the panel the side dock shows. `None` when no panel is registered.
@@ -346,6 +354,8 @@ impl Workspace {
             editor_data: HashMap::new(),
             editor_moves: HashMap::new(),
             recent_files: Vec::new(),
+            session: Session::default(),
+            restoring_session: false,
             untitled_count: 0,
         };
         // Start with one tab so the window is not empty.
