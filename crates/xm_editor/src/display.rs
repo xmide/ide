@@ -128,20 +128,62 @@ pub(crate) fn line_runs(
     spans: &[HighlightSpan],
     tab_size: usize,
 ) -> Vec<(Range<usize>, SyntaxKind)> {
+    let spans = spans.iter().map(|span| (span.range.clone(), span.kind));
+    line_parts(line, line_start, spans, tab_size)
+}
+
+/// [`line_runs`] for stretches of the buffer that carry anything: `spans` are ranges in
+/// buffer offsets, sorted by where they start, each with what it carries.
+pub(crate) fn line_parts<T>(
+    line: &str,
+    line_start: usize,
+    spans: impl Iterator<Item = (Range<usize>, T)>,
+    tab_size: usize,
+) -> Vec<(Range<usize>, T)> {
     let drawn_offset = |column: usize| drawn_offset(line, column, tab_size);
     let mut runs = Vec::new();
-    // Up to where the line already has a colour, in bytes of `line`.
+    // Up to where the line is already taken, in bytes of `line`.
     let mut covered = 0;
-    for span in spans {
+    for (range, carried) in spans {
         let within = |offset: usize| offset.saturating_sub(line_start).min(line.len());
-        let start = line.floor_char_boundary(within(span.range.start).max(covered));
-        let end = line.floor_char_boundary(within(span.range.end));
+        let start = line.floor_char_boundary(within(range.start).max(covered));
+        let end = line.floor_char_boundary(within(range.end));
         if start < end {
-            runs.push((drawn_offset(start)..drawn_offset(end), span.kind));
+            runs.push((drawn_offset(start)..drawn_offset(end), carried));
             covered = end;
         }
     }
     runs
+}
+
+/// Two sets of runs of one line laid over each other: the line cut wherever either changes,
+/// each piece with what it has of the one and of the other. Pieces with neither are left
+/// out. Both sets are in order and do not overlap themselves, and so is the result.
+pub(crate) fn merged_runs<A: Copy, B: Copy>(
+    first: &[(Range<usize>, A)],
+    second: &[(Range<usize>, B)],
+) -> Vec<(Range<usize>, Option<A>, Option<B>)> {
+    let ends = |range: &Range<usize>| [range.start, range.end];
+    let mut cuts: Vec<usize> = first.iter().flat_map(|(range, _)| ends(range)).collect();
+    cuts.extend(second.iter().flat_map(|(range, _)| ends(range)));
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut merged = Vec::new();
+    for piece in cuts.windows(2).map(|cut| cut[0]..cut[1]) {
+        let holds = |range: &Range<usize>| range.start <= piece.start && piece.end <= range.end;
+        let of_first = first
+            .iter()
+            .find(|(range, _)| holds(range))
+            .map(|run| run.1);
+        let of_second = second
+            .iter()
+            .find(|(range, _)| holds(range))
+            .map(|run| run.1);
+        if of_first.is_some() || of_second.is_some() {
+            merged.push((piece, of_first, of_second));
+        }
+    }
+    merged
 }
 
 #[cfg(test)]
@@ -167,6 +209,29 @@ mod tests {
         );
         assert_eq!(line_runs(line, 10, &[], 4), []);
         assert_eq!(line_runs("", 10, &spans, 4), []);
+    }
+
+    #[test]
+    fn two_sets_of_runs_are_cut_where_either_changes() {
+        let colours = [(0..3, 'k'), (4..9, 's'), (12..14, 'c')];
+        let lines = [(2..6, 1), (6..7, 2), (10..11, 3)];
+        assert_eq!(
+            merged_runs(&colours, &lines),
+            [
+                (0..2, Some('k'), None),
+                (2..3, Some('k'), Some(1)),
+                (3..4, None, Some(1)),
+                (4..6, Some('s'), Some(1)),
+                (6..7, Some('s'), Some(2)),
+                (7..9, Some('s'), None),
+                (10..11, None, Some(3)),
+                (12..14, Some('c'), None),
+            ]
+        );
+        let none: [(Range<usize>, u8); 0] = [];
+        assert_eq!(merged_runs(&colours, &none).len(), 3);
+        assert_eq!(merged_runs(&none, &lines)[0], (2..6, None, Some(1)));
+        assert_eq!(merged_runs(&none, &none), []);
     }
 
     #[test]

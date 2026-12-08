@@ -141,12 +141,23 @@ impl SyncedDocument {
         self.version
     }
 
+    /// The text the server has.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// The text is now `text`: the server is sent what changed, the way it asked for, under
-    /// the next version. Nothing is sent if the text is the same.
-    pub fn change(&mut self, server: &LanguageServer, text: String) {
-        let Some(capabilities) = server.capabilities() else {
-            return;
-        };
+    /// the next version. Nothing is sent if the text is the same. Returns what changed,
+    /// whether or not the server wanted to know: the range of the old text that was
+    /// replaced, and how many bytes are there now.
+    pub fn change(
+        &mut self,
+        server: &LanguageServer,
+        text: String,
+    ) -> Option<(Range<usize>, usize)> {
+        let (range, new) = difference(&self.text, &text)?;
+        let changed = (range, new.len());
+        let capabilities = server.capabilities()?;
         let encoding = PositionEncoding::chosen(capabilities);
         let changes = content_changes(&self.text, &text, change_kind(capabilities), encoding);
         if let Some(changes) = changes {
@@ -156,6 +167,7 @@ impl SyncedDocument {
             server.notify("textDocument/didChange", params);
         }
         self.text = text;
+        Some(changed)
     }
 
     /// The file was saved with the text the server has.

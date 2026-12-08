@@ -267,6 +267,7 @@ impl Workspace {
         self.project = Some(project);
         self.forget_project_roots();
         self.stop_language_servers();
+        self.underline_diagnostics(cx);
         self.start_project_watch(window, cx);
         // The title the system knows the window by: the Window menu, Mission Control.
         window.set_window_title(self.project_name().unwrap_or_default());

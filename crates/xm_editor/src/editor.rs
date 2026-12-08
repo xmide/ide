@@ -2,14 +2,16 @@ use std::ops::Range;
 
 use gpui::{
     App, ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EventEmitter,
-    FocusHandle, Focusable, HighlightStyle, MouseButton, MouseDownEvent, MouseMoveEvent,
+    FocusHandle, Focusable, HighlightStyle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, ScrollWheelEvent, SharedString, Size, StyledText, Subscription, Task,
-    Window, canvas, div, font, point, prelude::*, px, size,
+    UnderlineStyle, Window, canvas, div, font, point, prelude::*, px, size,
 };
 use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection, Selections};
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
-use crate::display::{column_at, display_lines, line_runs, selected_columns, stop_at};
+use crate::display::{
+    column_at, display_lines, line_parts, line_runs, merged_runs, selected_columns, stop_at,
+};
 use crate::document::{Document, DocumentEvent};
 use crate::measure::LineMeasure;
 use crate::scroll::{Scroll, ScrollLimits, revealing, visible_rows};
@@ -21,6 +23,14 @@ const RIGHT_MARGIN_COLUMNS: usize = 2;
 
 /// Width of the bar drawn at the cursor.
 const CURSOR_WIDTH: Pixels = px(2.0);
+
+/// A stretch of an editor's text to draw a wavy line under. `range` is in buffer offsets
+/// (bytes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Underline {
+    pub range: Range<usize>,
+    pub color: Hsla,
+}
 
 /// Where an editor is in its text: what is selected (or where the cursor is) and how far the
 /// text is scrolled. Taken from one editor with [`Editor::view_position`] and given to
@@ -59,6 +69,8 @@ pub struct Editor {
     placeholder: Option<SharedString>,
     /// What to colour, sorted by where each span starts. See [`Editor::set_highlights`].
     highlights: Vec<HighlightSpan>,
+    /// What to underline, sorted by where each starts. See [`Editor::set_underlines`].
+    underlines: Vec<Underline>,
     /// What is selected: usually one selection, several with multiple cursors. A cursor is
     /// drawn at the head of each; one with nothing selected is just a cursor. The view
     /// follows the primary one, which is what [`Self::selection`] gives.
@@ -130,6 +142,7 @@ impl Editor {
             document_version,
             _document_subscription: document_subscription,
             highlights: Vec::new(),
+            underlines: Vec::new(),
             single_line: false,
             placeholder: None,
             buffer,
@@ -257,6 +270,22 @@ impl Editor {
         spans.sort_by_key(|span| span.range.start);
         self.highlights = spans;
         cx.notify();
+    }
+
+    /// Stretches of the text drawn with a wavy line under them, as problems in it are
+    /// shown. Like [`Self::highlights`] they are kept as given and cut to fit when drawn;
+    /// where two overlap, the one that starts first is drawn.
+    pub fn underlines(&self) -> &[Underline] {
+        &self.underlines
+    }
+
+    /// See [`Self::underlines`]: this replaces them.
+    pub fn set_underlines(&mut self, mut underlines: Vec<Underline>, cx: &mut Context<Self>) {
+        underlines.sort_by_key(|underline| underline.range.start);
+        if underlines != self.underlines {
+            self.underlines = underlines;
+            cx.notify();
+        }
     }
 
     /// Takes the current text as the saved one. For whoever writes the buffer to disk.
@@ -723,23 +752,44 @@ impl Render for Editor {
             .filter(|span| span.range.start < visible_end && span.range.end > visible_start)
             .cloned()
             .collect();
-        let styled_lines: Vec<_> =
-            lines
-                .iter()
-                .zip(visible.rows.clone())
-                .map(|(drawn, line)| {
-                    let runs = match highlights.is_empty() {
-                        true => Vec::new(),
-                        false => {
-                            let text = self.buffer.line_text(line).unwrap_or_default();
-                            line_runs(&text, offset_of_line(line), &highlights, TAB_SIZE)
-                        }
+        let touches = |range: &Range<usize>| range.start < visible_end && range.end > visible_start;
+        let underlines: Vec<&Underline> = self
+            .underlines
+            .iter()
+            .filter(|underline| touches(&underline.range))
+            .collect();
+        let styled_lines: Vec<_> = lines
+            .iter()
+            .zip(visible.rows.clone())
+            .map(|(drawn, line)| {
+                let mut styled = StyledText::new(drawn.clone());
+                if highlights.is_empty() && underlines.is_empty() {
+                    return styled;
+                }
+                let text = self.buffer.line_text(line).unwrap_or_default();
+                let start = offset_of_line(line);
+                let coloured = line_runs(&text, start, &highlights, TAB_SIZE);
+                let lined = underlines
+                    .iter()
+                    .map(|line| (line.range.clone(), line.color));
+                let lined = line_parts(&text, start, lined, TAB_SIZE);
+                let style = |(range, kind, line): (Range<usize>, Option<_>, Option<Hsla>)| {
+                    let style = HighlightStyle {
+                        color: kind.map(|kind| colors.syntax.color(kind)),
+                        underline: line.map(|color| UnderlineStyle {
+                            thickness: px(1.0),
+                            color: Some(color),
+                            wavy: true,
+                        }),
+                        ..HighlightStyle::default()
                     };
-                    StyledText::new(drawn.clone()).with_highlights(runs.into_iter().map(
-                        |(range, kind)| (range, HighlightStyle::color(colors.syntax.color(kind))),
-                    ))
-                })
-                .collect();
+                    (range, style)
+                };
+                let runs = merged_runs(&coloured, &lined);
+                styled = styled.with_highlights(runs.into_iter().map(style));
+                styled
+            })
+            .collect();
 
         // How wide each visible line is drawn. Counting cells is enough for a line of only
         // ASCII; any other is measured, because its characters can be of any width.
@@ -1760,6 +1810,46 @@ pub(crate) mod tests {
             f32::from(editor.char_width * cells as f32 - editor.text_area.width)
         });
         assert!((max_x - expected).abs() < 0.5, "{max_x} is not {expected}");
+    }
+
+    #[gpui::test]
+    fn underlines_are_drawn_with_and_without_highlights(cx: &mut TestAppContext) {
+        use xm_text::SyntaxKind::{Keyword, String};
+        let (editor, cx) = open_editor("fn main() {\n\tlet ñ = \"hi\"; // done\n}\n", cx);
+        let line = |range: Range<usize>, hue: f32| Underline {
+            range,
+            color: gpui::hsla(hue, 1.0, 0.5, 1.0),
+        };
+        // As for highlights, drawing must never panic, whatever the underlines are.
+        #[allow(clippy::reversed_empty_ranges)]
+        let lines = vec![
+            line(20..30, 0.1),   // from inside the string into the comment
+            line(1..5, 0.0),     // across the end of `fn`
+            line(17..18, 0.2),   // inside `ñ`
+            line(3..9, 0.3),     // overlaps the first
+            line(9..5, 0.4),     // backwards
+            line(35..5000, 0.5), // past the end
+            line(11..12, 0.6),   // the end of a line
+        ];
+        editor.update(cx, |editor, cx| editor.set_underlines(lines, cx));
+        cx.run_until_parked();
+        let first = editor.read_with(cx, |editor, _| editor.underlines()[0].clone());
+        assert_eq!(first, line(1..5, 0.0), "underlines are kept sorted");
+
+        let span = |range, kind| HighlightSpan::new(range, kind);
+        let spans = vec![span(0..2, Keyword), span(22..26, String)];
+        editor.update(cx, |editor, cx| editor.set_highlights(spans, cx));
+        cx.run_until_parked();
+
+        // The text changes under them.
+        click_in_the_editor(cx);
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.run_until_parked();
+        cx.simulate_input("é");
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| editor.set_underlines(Vec::new(), cx));
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| editor.underlines().is_empty()));
     }
 
     #[gpui::test]

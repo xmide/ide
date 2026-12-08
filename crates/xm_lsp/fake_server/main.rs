@@ -6,6 +6,10 @@
 //! - `--flood`: first prints more on its standard error than a client keeps.
 //! - `--garbage`: once greeted, prints something that is not a message, and stays.
 //! - `--deaf`: answers neither `shutdown` nor `exit`.
+//! - `--diagnose`: publishes diagnostics. For a document that is opened: an error and a
+//!   warning in it, and one of each in a file beside it that nobody opened (`<uri>.other`).
+//!   For a change whose text is `stale`: three errors for the version before, then a warning
+//!   for `<uri>.marker`. For a change whose text is `fixed`: none, for that version.
 //! - `--log=<file>`: writes each `textDocument/` notification it is sent to the end of that
 //!   file, as a line of JSON.
 
@@ -20,6 +24,49 @@ fn send(message: Value) {
     let mut stdout = io::stdout().lock();
     write_frame(&mut stdout, message.to_string().as_bytes()).expect("the client reads");
     stdout.flush().expect("the client reads");
+}
+
+/// A diagnostic on `line`, from `start` to `end`.
+fn diagnostic(line: u32, start: u32, end: u32, severity: u32, message: &str) -> Value {
+    let range = json!({
+        "start": {"line": line, "character": start},
+        "end": {"line": line, "character": end},
+    });
+    json!({"range": range, "severity": severity, "source": "fake", "message": message})
+}
+
+fn publish(uri: &Value, version: Option<i64>, diagnostics: Value) {
+    let mut params = json!({"uri": uri, "diagnostics": diagnostics});
+    if let Some(version) = version {
+        params["version"] = json!(version);
+    }
+    let method = "textDocument/publishDiagnostics";
+    send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+}
+
+/// What `--diagnose` says about a document notification.
+fn diagnose(method: &str, params: &Value) {
+    let document = &params["textDocument"];
+    let (uri, version) = (&document["uri"], document["version"].as_i64());
+    let beside = |suffix: &str| json!(format!("{}{suffix}", uri.as_str().unwrap_or_default()));
+    let error = diagnostic(0, 1, 3, 1, "an error");
+    let warning = diagnostic(1, 0, 2, 2, "a warning");
+    match (method, params["contentChanges"][0]["text"].as_str()) {
+        ("textDocument/didOpen", _) => {
+            publish(uri, version, json!([warning, error]));
+            publish(&beside(".other"), None, json!([error, warning]));
+        }
+        ("textDocument/didChange", Some("stale")) => {
+            publish(
+                uri,
+                version.map(|version| version - 1),
+                json!([error, error, error]),
+            );
+            publish(&beside(".marker"), None, json!([warning]));
+        }
+        ("textDocument/didChange", Some("fixed")) => publish(uri, version, json!([])),
+        _ => {}
+    }
 }
 
 fn main() {
@@ -52,6 +99,9 @@ fn main() {
             let line = format!("{message}\n");
             log.write_all(line.as_bytes())
                 .expect("the log can be written");
+        }
+        if let (true, Some(method)) = (told("--diagnose"), method) {
+            diagnose(method, &message["params"]);
         }
         match method {
             Some("initialize") if told("--refuse") => {

@@ -12,6 +12,7 @@
 //! closes. One that cannot be started, or ends by itself, is reported once and not tried
 //! again while its declaration and root stay.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -111,9 +112,12 @@ pub struct RunningLanguageServer {
 pub(crate) struct Running {
     pub(crate) declared: DeclaredLanguageServer,
     pub(crate) root: String,
+    /// The errors and warnings it reports, for each file that has any, by the file's URI.
+    /// See `diagnostics.rs`.
+    pub(crate) problems: HashMap<String, (usize, usize)>,
     /// Which start of this workspace it was, to tell its events from those of an earlier
     /// server for the same root.
-    serial: u64,
+    pub(crate) serial: u64,
     pub(crate) state: LanguageServerState,
     /// `None` once it failed. Dropping it ends the process.
     pub(crate) server: Option<LanguageServer>,
@@ -200,6 +204,7 @@ impl Workspace {
             changed = true;
         }
         if changed {
+            self.underline_diagnostics(cx);
             cx.notify();
         }
     }
@@ -232,6 +237,7 @@ impl Workspace {
             state: LanguageServerState::Starting,
             server: None,
             documents: Vec::new(),
+            problems: HashMap::new(),
             _events: None,
         };
         match started {
@@ -275,7 +281,12 @@ impl Workspace {
                 }
                 return;
             }
-            ServerEvent::Notification { .. } => return,
+            ServerEvent::Notification { method, params } => {
+                if method == "textDocument/publishDiagnostics" {
+                    self.diagnostics_published(serial, params, cx);
+                }
+                return;
+            }
             ServerEvent::Exited(exit) => {
                 if let Some(server) = running.server.take() {
                     let log = server.stderr();
@@ -289,8 +300,10 @@ impl Workspace {
                 }
                 running.state = LanguageServerState::Failed;
                 running.documents.clear();
+                running.problems.clear();
                 running._events = None;
                 report(running, &exit.to_string(), cx);
+                self.underline_diagnostics(cx);
             }
         }
         cx.notify();

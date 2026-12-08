@@ -14,9 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, Context, Entity};
-use xm_editor::Document;
+use xm_editor::{Change, Document};
 use xm_lsp::SyncedDocument;
 
+use crate::diagnostics::Diagnostic;
 use crate::file_tab::OpenFile;
 use crate::language_servers::LanguageServerState;
 use crate::{Workspace, language_id};
@@ -37,10 +38,12 @@ pub(crate) struct RoutedFile {
 /// A document one server was told is open.
 pub(crate) struct OpenDocument {
     /// The file's path as its tab has it.
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     /// The version of the editor's document the server was last told of.
     seen: u64,
-    synced: SyncedDocument,
+    pub(crate) synced: SyncedDocument,
+    /// What the server last found wrong in it, where it is now. See `diagnostics.rs`.
+    pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
 impl Workspace {
@@ -79,6 +82,8 @@ impl Workspace {
         }
         let files = self.routed_files(cx);
         let roots = self.project_roots();
+        // Whether the diagnostics some editor shows may no longer be the ones to show.
+        let mut moved = false;
         for running in &mut self.language_servers {
             let (LanguageServerState::Ready, Some(server)) = (running.state, &running.server)
             else {
@@ -95,7 +100,10 @@ impl Workspace {
             for open in running.documents.drain(..) {
                 match files.iter().any(|file| file.path == open.path) {
                     true => documents.push(open),
-                    false => open.synced.close(server),
+                    false => {
+                        moved |= !open.diagnostics.is_empty();
+                        open.synced.close(server);
+                    }
                 }
             }
             for file in files {
@@ -104,7 +112,14 @@ impl Workspace {
                 let text = || document.buffer().text();
                 match open {
                     Some(open) if open.seen != document.version() => {
-                        open.synced.change(server, text());
+                        // Its diagnostics stay on the text they were found in.
+                        if let Some((range, new_len)) = open.synced.change(server, text()) {
+                            let change = Change { range, new_len };
+                            let diagnostics = std::mem::take(&mut open.diagnostics);
+                            moved |= !diagnostics.is_empty();
+                            let follow = |diagnostic: Diagnostic| diagnostic.moved(&change);
+                            open.diagnostics = diagnostics.into_iter().filter_map(follow).collect();
+                        }
                         open.seen = document.version();
                     }
                     Some(_) => {}
@@ -115,11 +130,15 @@ impl Workspace {
                             path: file.path.clone(),
                             seen: document.version(),
                             synced,
+                            diagnostics: Vec::new(),
                         }));
                     }
                 }
             }
             running.documents = documents;
+        }
+        if moved {
+            self.underline_diagnostics(cx);
         }
     }
 

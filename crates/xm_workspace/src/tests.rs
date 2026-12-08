@@ -4477,6 +4477,27 @@ fn fake_language_server() -> &'static std::path::Path {
     })
 }
 
+/// Declares the kind of project `cards/deck` (a folder with a `cards.toml`), the language
+/// `card` (`*.card`) and the fake language server for them, started with `args`.
+fn declare_card_server(args: &[String], cx: &mut App) {
+    let kinds = cx.default_global::<ProjectKindRegistry>();
+    let marks = |name: &str| name == "cards.toml";
+    kinds.register("cards", "deck", marks).unwrap();
+    let languages = cx.default_global::<LanguageIdRegistry>();
+    languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+    let server = DeclaredLanguageServer {
+        owner: "cards".into(),
+        owner_name: "Cards".into(),
+        id: "card-ls".into(),
+        languages: vec!["card".into()],
+        projects: vec!["deck".into()],
+        program: fake_language_server().to_string_lossy().into_owned(),
+        args: args.to_vec(),
+    };
+    cx.default_global::<LanguageServerRegistry>()
+        .register(server);
+}
+
 #[gpui::test]
 fn a_language_server_is_told_of_the_documents_routed_to_it(cx: &mut TestAppContext) {
     use serde_json::{Value, json};
@@ -4489,24 +4510,7 @@ fn a_language_server_is_told_of_the_documents_routed_to_it(cx: &mut TestAppConte
     let log = log.0.join("log");
 
     let (workspace, cx) = open_workspace(cx);
-    cx.update(|_, cx| {
-        let kinds = cx.default_global::<ProjectKindRegistry>();
-        let marks = |name: &str| name == "cards.toml";
-        kinds.register("cards", "deck", marks).unwrap();
-        let languages = cx.default_global::<LanguageIdRegistry>();
-        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
-        let server = DeclaredLanguageServer {
-            owner: "cards".into(),
-            owner_name: "Cards".into(),
-            id: "card-ls".into(),
-            languages: vec!["card".into()],
-            projects: vec!["deck".into()],
-            program: fake_language_server().to_string_lossy().into_owned(),
-            args: vec![format!("--log={}", log.display())],
-        };
-        cx.default_global::<LanguageServerRegistry>()
-            .register(server);
-    });
+    cx.update(|_, cx| declare_card_server(&[format!("--log={}", log.display())], cx));
     // The file is open before there is a server for it.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_folder(&folder.0, window, cx).unwrap();
@@ -4595,4 +4599,112 @@ fn a_language_server_is_told_of_the_documents_routed_to_it(cx: &mut TestAppConte
     cx.simulate_keystrokes("cmd-w");
     expected.push(("textDocument/didClose".to_owned(), named(&second)));
     assert_eq!(told(7, cx), expected);
+}
+
+#[gpui::test]
+fn diagnostics_are_underlined_follow_edits_and_are_counted(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("diagnostics", &["app/cards.toml", "app/a.card"]);
+    let file = folder.0.join("app/a.card");
+    std::fs::write(&file, "héllo wörld\nsecond line\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&["--diagnose".to_owned()], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&file, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+
+    // The diagnostics of the file as (range, severity, message, source), the underlines of
+    // its editor as (range, colour), and the count of errors and warnings, once the count
+    // is `counts`.
+    type Found = (std::ops::Range<usize>, Severity, String, Option<String>);
+    let look = |counts: (usize, usize), cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        loop {
+            // What the workspace does every `WATCH_INTERVAL`.
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+            let found = workspace.update(cx, |workspace, cx| {
+                let short = |found: Diagnostic| -> Found {
+                    (found.range, found.severity, found.message, found.source)
+                };
+                let found: Vec<Found> = workspace
+                    .diagnostics_of(&file)
+                    .into_iter()
+                    .map(short)
+                    .collect();
+                let view = workspace.open_files[0].views[0];
+                let editor = workspace.editor_of(view, cx).unwrap();
+                let lines = editor.read(cx).underlines().to_vec();
+                let lines: Vec<_> = lines
+                    .into_iter()
+                    .map(|line| (line.range, line.color))
+                    .collect();
+                (found, lines, workspace.problem_counts())
+            });
+            if found.2 == counts {
+                return (found.0, found.1);
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "the problems are {found:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let (error, warning) = cx.update(|_, cx| {
+        let colors = xm_theme::colors(cx);
+        (colors.notification_error, colors.notification_warning)
+    });
+    let fake = || Some("fake".to_owned());
+    let found = |shift: usize| -> Vec<Found> {
+        vec![
+            // Characters 1 to 3 of the first line: `él`, three bytes.
+            (
+                1 + shift..4 + shift,
+                Severity::Error,
+                "an error".into(),
+                fake(),
+            ),
+            (
+                13 + shift..15 + shift,
+                Severity::Warning,
+                "a warning".into(),
+                fake(),
+            ),
+        ]
+    };
+    let lines = |shift: usize| {
+        vec![
+            (1 + shift..4 + shift, error),
+            (13 + shift..15 + shift, warning),
+        ]
+    };
+
+    // Nothing is said while there is no server; then the file's own, and those of a file
+    // that is not open, which are only counted.
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.problems_status()),
+        None
+    );
+    assert_eq!(look((2, 2), cx), (found(0), lines(0)));
+    let status = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.problems_status().unwrap())
+    };
+    assert_eq!(status(cx), "Errors: 2  Warnings: 2");
+
+    // They stay on their text when it moves, at once.
+    cx.simulate_input("ab");
+    assert_eq!(look((2, 2), cx), (found(2), lines(2)));
+
+    // Diagnostics for a version that is no longer the last are dropped: the server sends
+    // some, and then something else, which is how it is known that they have arrived.
+    cx.simulate_input("stale");
+    assert_eq!(look((2, 3), cx), (found(7), lines(7)));
+
+    // None left in the file: the underlines go, and what is counted is the other files'.
+    cx.simulate_input("fixed");
+    assert_eq!(look((1, 2), cx), (Vec::new(), Vec::new()));
+    assert_eq!(status(cx), "Errors: 1  Warnings: 2");
 }

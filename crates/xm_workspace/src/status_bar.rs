@@ -20,6 +20,8 @@ impl Workspace {
                 .unwrap_or_default();
             div().flex().items_center().gap_4().children(items)
         };
+        // The problems the language servers of this window found, after the items on the left.
+        let problems = self.problems_status();
 
         div()
             .h(STATUS_BAR_HEIGHT)
@@ -32,7 +34,7 @@ impl Workspace {
             .text_xs()
             .bg(colors.status_bar_background)
             .text_color(colors.status_bar_text)
-            .child(side(StatusAlignment::Left))
+            .child(side(StatusAlignment::Left).children(problems))
             .child(side(StatusAlignment::Right))
     }
 }

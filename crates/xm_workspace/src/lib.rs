@@ -32,6 +32,7 @@ mod context_menu;
 mod contributions;
 mod custom_editors;
 mod delete;
+mod diagnostics;
 mod disk_changes;
 mod dock;
 mod dock_resize;
@@ -72,6 +73,7 @@ pub use custom_editors::{
     AnswerEditorRequest, BuildEditorView, CustomEditor, CustomEditorData, CustomEditorRegistry,
     CustomEditorView, EditorMoved, EditorRequest,
 };
+pub use diagnostics::{Diagnostic, Severity};
 pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
