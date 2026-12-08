@@ -12,6 +12,8 @@ async-channel = "2"
 # Pinned exactly: GPUI is pre-1.0 and its API changes between patch releases.
 gpui = "=0.2.2"
 ignore = "0.4"
+# MIT (and its fluent-uri: MIT). The typed messages of the Language Server Protocol (xm_lsp).
+lsp-types = "0.97"
 # Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT. Already built for wasmtime; signals a
 # sidecar's process group without unsafe code (xm_plugin_host, Unix only).
 rustix = { version = "1", features = ["process"] }

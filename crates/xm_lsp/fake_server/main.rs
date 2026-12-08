@@ -1,0 +1,93 @@
+//! A language server for the tests of `xm_lsp`: it does the least a server must, and what
+//! its arguments tell it to do wrong.
+//!
+//! - `--refuse`: answers `initialize` with an error.
+//! - `--crash`: prints a line on its standard error and exits with code 3 once greeted.
+//! - `--flood`: first prints more on its standard error than a client keeps.
+//! - `--garbage`: once greeted, prints something that is not a message, and stays.
+//! - `--deaf`: answers neither `shutdown` nor `exit`.
+
+use std::io::{self, BufReader, Write};
+use std::{env, process, thread};
+
+use serde_json::{Value, json};
+use xm_lsp::{read_frame, write_frame};
+
+fn send(message: Value) {
+    let mut stdout = io::stdout().lock();
+    write_frame(&mut stdout, message.to_string().as_bytes()).expect("the client reads");
+    stdout.flush().expect("the client reads");
+}
+
+fn main() {
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    let told = |argument: &str| arguments.iter().any(|given| given == argument);
+    if told("--flood") {
+        let line = "a line of the log that nobody will read\n";
+        let mut stderr = io::stderr().lock();
+        for _ in 0..(100 * 1024 / line.len()) {
+            stderr.write_all(line.as_bytes()).unwrap();
+        }
+    }
+
+    let mut stdin = BufReader::new(io::stdin().lock());
+    let mut root = Value::Null;
+    let mut shut_down = false;
+    while let Ok(Some(body)) = read_frame(&mut stdin) {
+        let message: Value = serde_json::from_slice(&body).expect("the client sends JSON");
+        let id = message["id"].clone();
+        match message["method"].as_str() {
+            Some("initialize") if told("--refuse") => {
+                send(
+                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": 7, "message": "not today"}}),
+                );
+            }
+            Some("initialize") => {
+                root = message["params"]["rootUri"].clone();
+                let folder = env::current_dir().unwrap();
+                let result = json!({
+                    "capabilities": {"hoverProvider": true},
+                    "serverInfo": {"name": "fake", "version": folder.to_string_lossy()},
+                });
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                if told("--crash") {
+                    eprintln!("the fake server crashes");
+                    process::exit(3);
+                }
+            }
+            Some("initialized") if told("--garbage") => {
+                print!("this is not a message\r\n\r\n");
+                io::stdout().flush().unwrap();
+                loop {
+                    thread::park();
+                }
+            }
+            Some("initialized") => {
+                let client = message["params"].clone();
+                send(
+                    json!({"jsonrpc": "2.0", "method": "test/hello", "params": {"root": root, "initialized": client}}),
+                );
+                send(
+                    json!({"jsonrpc": "2.0", "id": "q1", "method": "test/question", "params": [1, 2]}),
+                );
+            }
+            Some("test/echo") => {
+                send(json!({"jsonrpc": "2.0", "id": id, "result": message["params"]}));
+            }
+            Some("shutdown") if !told("--deaf") => {
+                shut_down = true;
+                send(json!({"jsonrpc": "2.0", "id": id, "result": null}));
+            }
+            Some("exit") if !told("--deaf") => process::exit(if shut_down { 0 } else { 1 }),
+            // The answer to its question.
+            None if id == "q1" => {
+                send(
+                    json!({"jsonrpc": "2.0", "method": "test/answer", "params": message["result"]}),
+                );
+            }
+            _ => {}
+        }
+    }
+    // The client closed its side without a word.
+    process::exit(2);
+}

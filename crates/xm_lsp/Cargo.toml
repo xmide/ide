@@ -5,7 +5,18 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+lsp-types.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+# A language server that does what the tests tell it to: built for them only, never shipped.
+[[bin]]
+name = "xm-lsp-fake-server"
+path = "fake_server/main.rs"
+test = false
+doc = false
 
 [lints]
 workspace = true

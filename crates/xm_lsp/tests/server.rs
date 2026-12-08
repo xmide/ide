@@ -1,0 +1,208 @@
+//! A language server from its start to its end, with the fake server of `../fake_server/`.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use xm_lsp::{
+    Exit, LanguageServer, MAX_STDERR_SIZE, STOP_TIMEOUT, ServerEvent, ServerSpec, file_uri,
+};
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// The folder the servers of these tests run in, as the system names it.
+fn root() -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("a project #1");
+    std::fs::create_dir_all(&root).unwrap();
+    root.canonicalize().unwrap()
+}
+
+/// Starts the fake server, told to misbehave as `arguments` say.
+fn start(arguments: &[&str]) -> (LanguageServer, Receiver<ServerEvent>) {
+    let spec = ServerSpec {
+        program: env!("CARGO_BIN_EXE_xm-lsp-fake-server").into(),
+        args: arguments.iter().map(ToString::to_string).collect(),
+        root: root(),
+        ..ServerSpec::default()
+    };
+    let (sender, events) = channel();
+    let server = LanguageServer::start(spec, move |event| {
+        let _ = sender.send(event);
+    });
+    (server.expect("the fake server starts"), events)
+}
+
+fn next(events: &Receiver<ServerEvent>) -> ServerEvent {
+    events
+        .recv_timeout(WAIT)
+        .expect("the server does something")
+}
+
+/// The server's end, which must be the next event and the last.
+fn exit(events: &Receiver<ServerEvent>) -> Exit {
+    let ServerEvent::Exited(exit) = next(events) else {
+        panic!("the server did something else first");
+    };
+    // The callback is dropped with the connection's thread: nothing more can come.
+    assert!(
+        events.recv_timeout(WAIT).is_err(),
+        "something after the end"
+    );
+    exit
+}
+
+fn ready(events: &Receiver<ServerEvent>) {
+    assert!(matches!(next(events), ServerEvent::Ready));
+}
+
+#[test]
+fn a_server_is_started_in_its_folder_greeted_talked_to_and_stopped() {
+    let (server, events) = start(&[]);
+    assert!(server.capabilities().is_none());
+    ready(&events);
+    let capabilities = server.capabilities().expect("known once ready");
+    assert!(capabilities.hover_provider.is_some());
+    assert!(capabilities.completion_provider.is_none());
+    // The fake server gives the folder it runs in as its version.
+    let info = server.initialized().unwrap().server_info.clone().unwrap();
+    assert_eq!(info.name, "fake");
+    assert_eq!(info.version.as_deref(), root().to_str());
+
+    // It was told the folder, and that the greeting was over.
+    let ServerEvent::Notification { method, params } = next(&events) else {
+        panic!("not a notification");
+    };
+    assert_eq!(method, "test/hello");
+    let uri = file_uri(&root()).unwrap();
+    assert!(uri.as_str().ends_with("/a%20project%20%231"), "{uri:?}");
+    assert_eq!(params, json!({"root": uri.as_str(), "initialized": {}}));
+
+    // Its requests are answered, and it answers ours.
+    let ServerEvent::Request { id, method, params } = next(&events) else {
+        panic!("not a request");
+    };
+    assert_eq!((method.as_str(), params), ("test/question", json!([1, 2])));
+    server.respond(&id, Ok(json!("three")));
+    let ServerEvent::Notification { method, params } = next(&events) else {
+        panic!("not a notification");
+    };
+    assert_eq!((method.as_str(), params), ("test/answer", json!("three")));
+    let (sender, echo) = channel();
+    server.request("test/echo", json!({"say": "hi"}), move |answer| {
+        let _ = sender.send(answer);
+    });
+    assert_eq!(echo.recv_timeout(WAIT).unwrap(), Ok(json!({"say": "hi"})));
+
+    // Told to stop, it is shut down and exits by itself, well before it would be killed.
+    let asked = Instant::now();
+    server.stop();
+    server.stop();
+    let expected = Exit {
+        code: Some(0),
+        requested: true,
+        error: None,
+    };
+    assert_eq!(exit(&events), expected);
+    assert!(asked.elapsed() < STOP_TIMEOUT);
+}
+
+#[test]
+fn a_server_that_does_not_stop_is_killed_when_its_time_is_over() {
+    let (server, events) = start(&["--deaf"]);
+    ready(&events);
+    while !matches!(next(&events), ServerEvent::Request { .. }) {}
+    let asked = Instant::now();
+    server.stop();
+    // Dropped meanwhile, it still gets its time.
+    drop(server);
+    let killed = exit(&events);
+    assert!(asked.elapsed() >= STOP_TIMEOUT);
+    assert!(killed.requested && killed.error.is_none());
+    #[cfg(unix)]
+    assert_eq!(
+        (killed.code, killed.to_string().as_str()),
+        (None, "was killed")
+    );
+}
+
+#[test]
+fn a_server_dropped_without_a_word_is_killed_at_once() {
+    let (server, events) = start(&[]);
+    ready(&events);
+    let dropped = Instant::now();
+    drop(server);
+    let exit = loop {
+        if let ServerEvent::Exited(exit) = next(&events) {
+            break exit;
+        }
+    };
+    assert!(!exit.requested && dropped.elapsed() < STOP_TIMEOUT);
+    #[cfg(unix)]
+    assert_eq!(exit.code, None);
+}
+
+#[test]
+fn a_server_that_dies_is_reported_with_its_code_and_its_last_words() {
+    let (server, events) = start(&["--flood", "--crash"]);
+    // It answered the greeting before dying.
+    ready(&events);
+    let expected = Exit {
+        code: Some(3),
+        requested: false,
+        error: None,
+    };
+    assert_eq!(exit(&events), expected);
+    assert_eq!(expected.to_string(), "exited with code 3");
+    // The end of what it printed is kept, and no more than that.
+    let log = server.stderr();
+    assert_eq!(log.len(), MAX_STDERR_SIZE);
+    assert!(
+        log.ends_with("nobody will read\nthe fake server crashes\n"),
+        "{log:?}"
+    );
+
+    // Asked after its end, a request is answered at once, and stopping does nothing.
+    let (sender, late) = channel::<Result<Value, _>>();
+    server.request("test/echo", Value::Null, move |answer| {
+        let _ = sender.send(answer);
+    });
+    assert!(late.try_recv().unwrap().is_err());
+    server.stop();
+}
+
+#[test]
+fn a_server_that_refuses_the_greeting_or_talks_nonsense_is_ended_with_the_reason() {
+    let (server, events) = start(&["--refuse"]);
+    let refused = exit(&events);
+    let reason = "it refused initialize: not today (code 7)";
+    assert_eq!(refused.error.as_deref(), Some(reason));
+    assert!(!refused.requested && server.capabilities().is_none());
+
+    let (_server, events) = start(&["--garbage"]);
+    ready(&events);
+    let killed = exit(&events);
+    let reason = "malformed message: header without a colon: \"this is not a message\"";
+    assert_eq!(killed.error.as_deref(), Some(reason));
+    #[cfg(unix)]
+    assert_eq!(killed.to_string(), format!("was killed: {reason}"));
+}
+
+#[test]
+fn a_program_that_cannot_be_started_is_an_error_with_the_reason() {
+    let spec = ServerSpec {
+        program: "xm-lsp-no-such-server".into(),
+        root: root(),
+        ..ServerSpec::default()
+    };
+    let Err(error) = LanguageServer::start(spec, |_| {}) else {
+        panic!("it started");
+    };
+    assert_eq!(error.program, "xm-lsp-no-such-server");
+    let message = error.to_string();
+    assert!(
+        message.starts_with("cannot start xm-lsp-no-such-server: "),
+        "{message}"
+    );
+    assert!(message.len() > "cannot start xm-lsp-no-such-server: ".len());
+}

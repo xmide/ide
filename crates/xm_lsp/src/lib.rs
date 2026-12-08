@@ -1,19 +1,28 @@
 //! Talking to language servers (the Language Server Protocol).
 //!
-//! This crate is a pure model: it knows nothing about windows, and so far nothing about
-//! processes or about what the messages mean either.
+//! This crate is a pure model: it knows nothing about windows. The messages themselves are
+//! those of the `lsp-types` crate, given out again as [`lsp_types`].
 //!
 //! - `frame`: one message on the wire, a `Content-Length` header and a body.
 //! - `message`: what a body is in JSON-RPC 2.0: a request, a notification or a response.
 //! - `connection`: both directions of a conversation, over any reader and writer.
+//! - `server`: a language server as a process, greeted, and ended.
+//! - `platform`: what of that depends on the operating system.
 
 mod connection;
 mod frame;
 mod message;
+mod platform;
+mod server;
 
 pub use connection::{Connection, Incoming, RequestError};
 pub use frame::{MAX_BODY_SIZE, MAX_HEADER_SIZE, read_frame, write_frame};
+pub use lsp_types;
 pub use message::{RequestId, ResponseError};
+pub use server::{
+    Exit, LanguageServer, MAX_STDERR_SIZE, STOP_TIMEOUT, ServerEvent, ServerSpec, StartError,
+    file_uri,
+};
 
 use std::{fmt, io};
 
