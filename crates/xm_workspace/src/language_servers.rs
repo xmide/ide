@@ -16,10 +16,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{Context, Global, SharedString, Task};
-use xm_lsp::{LanguageServer, ResponseError, ServerEvent, ServerSpec};
+use xm_lsp::{LanguageServer, ResponseError, ServerEvent, ServerSpec, client_capabilities};
 use xm_project::ProjectRoot;
 
-use crate::{Notification, NotificationLevel, Workspace, language_id, notify};
+use crate::document_sync::OpenDocument;
+use crate::{Notification, NotificationLevel, Workspace, notify};
 
 /// A language server, as someone declared it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,7 +44,7 @@ impl DeclaredLanguageServer {
     /// The root this server runs in for the file at `file`: the nearest folder holding the
     /// file that is a root of one of the server's kinds. Both paths are from the open
     /// folder, with `/` between directories.
-    fn root_for<'a>(&self, file: &str, roots: &'a [ProjectRoot]) -> Option<&'a str> {
+    pub(crate) fn root_for<'a>(&self, file: &str, roots: &'a [ProjectRoot]) -> Option<&'a str> {
         let holds = |root: &str| {
             let inside = file.strip_prefix(root);
             root.is_empty() || inside.is_some_and(|rest| rest.starts_with('/'))
@@ -51,6 +52,11 @@ impl DeclaredLanguageServer {
         let mine = |root: &&ProjectRoot| self.runs_in(root) && holds(&root.path);
         let nearest = roots.iter().filter(mine).max_by_key(|root| root.path.len());
         nearest.map(|root| root.path.as_str())
+    }
+
+    /// Whether this server is for files written in `language`.
+    pub(crate) fn serves(&self, language: &str) -> bool {
+        self.languages.iter().any(|id| id == language)
     }
 
     /// Whether `root` is a root of one of this server's kinds.
@@ -103,14 +109,16 @@ pub struct RunningLanguageServer {
 
 /// A server this workspace started, or tried to.
 pub(crate) struct Running {
-    declared: DeclaredLanguageServer,
-    root: String,
+    pub(crate) declared: DeclaredLanguageServer,
+    pub(crate) root: String,
     /// Which start of this workspace it was, to tell its events from those of an earlier
     /// server for the same root.
     serial: u64,
-    state: LanguageServerState,
+    pub(crate) state: LanguageServerState,
     /// `None` once it failed. Dropping it ends the process.
-    server: Option<LanguageServer>,
+    pub(crate) server: Option<LanguageServer>,
+    /// The documents it was told are open. See `document_sync.rs`.
+    pub(crate) documents: Vec<OpenDocument>,
     /// Brings the server's events to this thread.
     _events: Option<Task<()>>,
 }
@@ -166,20 +174,12 @@ impl Workspace {
 
         self.forget_closed_tabs(cx);
         let mut wanted: Vec<(DeclaredLanguageServer, String)> = Vec::new();
-        for file in &self.open_files {
-            let Ok(inside) = file.path.strip_prefix(&folder) else {
-                continue;
-            };
-            let Some(language) = language_id(&file.path, cx) else {
-                continue;
-            };
-            let names = inside.iter().map(|name| name.to_string_lossy());
-            let inside = names.collect::<Vec<_>>().join("/");
-            for server in declared {
-                if !server.languages.iter().any(|id| **id == *language) {
-                    continue;
-                }
-                let Some(root) = server.root_for(&inside, &roots) else {
+        for file in self.routed_files(cx) {
+            for server in declared
+                .iter()
+                .filter(|server| server.serves(&file.language))
+            {
+                let Some(root) = server.root_for(&file.inside, &roots) else {
                     continue;
                 };
                 let same = |running: &Running| running.declared == *server && running.root == root;
@@ -217,6 +217,7 @@ impl Workspace {
             program: declared.program.clone(),
             args: declared.args.clone(),
             root: folder,
+            capabilities: client_capabilities(),
             ..ServerSpec::default()
         };
         // The server's events come on threads of its own.
@@ -230,6 +231,7 @@ impl Workspace {
             serial,
             state: LanguageServerState::Starting,
             server: None,
+            documents: Vec::new(),
             _events: None,
         };
         match started {
@@ -262,7 +264,10 @@ impl Workspace {
             return;
         };
         match event {
-            ServerEvent::Ready => running.state = LanguageServerState::Ready,
+            ServerEvent::Ready => {
+                running.state = LanguageServerState::Ready;
+                self.sync_documents(cx);
+            }
             // Nothing a server asks for is done yet.
             ServerEvent::Request { id, method, .. } => {
                 if let Some(server) = &running.server {
@@ -283,6 +288,7 @@ impl Workspace {
                     }
                 }
                 running.state = LanguageServerState::Failed;
+                running.documents.clear();
                 running._events = None;
                 report(running, &exit.to_string(), cx);
             }

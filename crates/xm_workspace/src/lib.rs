@@ -35,6 +35,7 @@ mod delete;
 mod disk_changes;
 mod dock;
 mod dock_resize;
+mod document_sync;
 mod explorer;
 mod file_tab;
 mod fuzzy;
@@ -478,7 +479,10 @@ impl Workspace {
                     }
                 }
                 // The colours follow the text.
-                EditorEvent::Edited => this.highlight_view(editor.entity_id(), cx),
+                EditorEvent::Edited => {
+                    this.highlight_view(editor.entity_id(), cx);
+                    this.sync_documents(cx);
+                }
             },
         )
         .detach();

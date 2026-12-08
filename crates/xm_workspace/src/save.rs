@@ -146,6 +146,7 @@ impl Workspace {
         match write_text_file(path, &text, line_ending) {
             Ok(()) => {
                 document.update(cx, |document, cx| document.mark_saved(cx));
+                self.sync_saved_document(path, cx);
                 // The file on disk is ours again: not a change made by someone else.
                 if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
                     file.disk = file_stamp(path);

@@ -4450,3 +4450,149 @@ fn project_roots_follow_the_marker_files_and_the_registered_kinds(cx: &mut TestA
     });
     expect_project_roots(&workspace, &[("", "web/npm")], cx);
 }
+
+/// The fake language server of `xm_lsp`, built once per test run into the target folder
+/// this test was built in, where most of it is built already.
+fn fake_language_server() -> &'static std::path::Path {
+    static PROGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        // This test is `<target>/debug/deps/xm_workspace-<hash>`.
+        let test = std::env::current_exe().unwrap();
+        let debug = test.parent().and_then(|deps| deps.parent()).unwrap();
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let output = std::process::Command::new(cargo)
+            .args(["build", "--locked", "-p", "xm_lsp"])
+            .args(["--bin", "xm-lsp-fake-server", "--target-dir"])
+            .arg(debug.parent().unwrap())
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("cargo runs");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "building the fake server: {errors}"
+        );
+        let program = format!("xm-lsp-fake-server{}", std::env::consts::EXE_SUFFIX);
+        debug.join(program)
+    })
+}
+
+#[gpui::test]
+fn a_language_server_is_told_of_the_documents_routed_to_it(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+
+    let folder = TestFolder::new("document-sync", &["app/cards.toml", "app/a.card"]);
+    let (first, second) = (folder.0.join("app/a.card"), folder.0.join("app/b.card"));
+    std::fs::write(&first, "héllo\n").unwrap();
+    // What the server is sent about documents, a line each. Not in the project.
+    let log = TestFolder::new("document-sync-log", &["log"]);
+    let log = log.0.join("log");
+
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        let marks = |name: &str| name == "cards.toml";
+        kinds.register("cards", "deck", marks).unwrap();
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        let server = DeclaredLanguageServer {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-ls".into(),
+            languages: vec!["card".into()],
+            projects: vec!["deck".into()],
+            program: fake_language_server().to_string_lossy().into_owned(),
+            args: vec![format!("--log={}", log.display())],
+        };
+        cx.default_global::<LanguageServerRegistry>()
+            .register(server);
+    });
+    // The file is open before there is a server for it.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&first, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+
+    // What the server was told so far, once that is `count` things: (method, params).
+    let told = |count: usize, cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        loop {
+            // What the workspace does every `WATCH_INTERVAL`.
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+            let lines = std::fs::read_to_string(&log).unwrap();
+            let message = |line: &str| {
+                let message: Value = serde_json::from_str(line).unwrap();
+                let method = message["method"].as_str().unwrap().to_owned();
+                (method, message["params"].clone())
+            };
+            let told: Vec<(String, Value)> = lines.lines().map(message).collect();
+            if told.len() >= count {
+                assert_eq!(told.len(), count, "{told:?}");
+                return told;
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "the server was told {told:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    // Files are named to the server as they are in its root, however they were opened: the
+    // system's folder for temporary files is not always spelled the way it really is.
+    let real = folder.0.canonicalize().unwrap();
+    let uri = |path: &std::path::Path| {
+        let path = real.join(path.strip_prefix(&folder.0).unwrap());
+        json!(xm_lsp::file_uri(&path).unwrap())
+    };
+    let place = |character: u32| json!({"line": 0, "character": character});
+    let change = |at: u32, text: &str, version: u32| {
+        let document = json!({"uri": uri(&first), "version": version});
+        let range = json!({"start": place(at), "end": place(at)});
+        let changes = json!([{"range": range, "text": text}]);
+        json!({"textDocument": document, "contentChanges": changes})
+    };
+    let opened = |path: &std::path::Path, text: &str| {
+        let document = json!({"uri": uri(path), "languageId": "card", "version": 1, "text": text});
+        json!({"textDocument": document})
+    };
+    let named = |path: &std::path::Path| json!({"textDocument": {"uri": uri(path)}});
+
+    // Opened with its text, once the server is ready.
+    let mut expected = vec![("textDocument/didOpen".to_owned(), opened(&first, "héllo\n"))];
+    assert_eq!(told(1, cx), expected);
+
+    // Each edit is told as it is made, with where it is in the server's units (UTF-16:
+    // é is one, 😀 two) and the next version.
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("😀");
+    cx.simulate_input("x");
+    let changed = "textDocument/didChange".to_owned();
+    expected.push((changed.clone(), change(5, "😀", 2)));
+    expected.push((changed, change(7, "x", 3)));
+    assert_eq!(told(3, cx), expected);
+
+    cx.simulate_keystrokes("cmd-s");
+    expected.push(("textDocument/didSave".to_owned(), named(&first)));
+    assert_eq!(told(4, cx), expected);
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "héllo😀x\n");
+
+    // Renamed: closed under the old name, opened under the new one as it is now.
+    std::fs::rename(&first, &second).unwrap();
+    workspace.update(cx, |workspace, cx| {
+        workspace.move_open_files(&first, &second, cx)
+    });
+    expected.push(("textDocument/didClose".to_owned(), named(&first)));
+    expected.push((
+        "textDocument/didOpen".to_owned(),
+        opened(&second, "héllo😀x\n"),
+    ));
+    assert_eq!(told(6, cx), expected);
+
+    // Its tab closed: closed for the server too.
+    cx.simulate_keystrokes("cmd-w");
+    expected.push(("textDocument/didClose".to_owned(), named(&second)));
+    assert_eq!(told(7, cx), expected);
+}

@@ -13,16 +13,20 @@ mod connection;
 mod frame;
 mod message;
 mod platform;
+mod position;
 mod server;
+mod sync;
 
 pub use connection::{Connection, Incoming, RequestError};
 pub use frame::{MAX_BODY_SIZE, MAX_HEADER_SIZE, read_frame, write_frame};
 pub use lsp_types;
 pub use message::{RequestId, ResponseError};
+pub use position::PositionEncoding;
 pub use server::{
     Exit, LanguageServer, MAX_STDERR_SIZE, STOP_TIMEOUT, ServerEvent, ServerSpec, StartError,
     file_uri,
 };
+pub use sync::{SyncedDocument, client_capabilities};
 
 use std::{fmt, io};
 

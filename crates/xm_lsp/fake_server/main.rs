@@ -6,7 +6,10 @@
 //! - `--flood`: first prints more on its standard error than a client keeps.
 //! - `--garbage`: once greeted, prints something that is not a message, and stays.
 //! - `--deaf`: answers neither `shutdown` nor `exit`.
+//! - `--log=<file>`: writes each `textDocument/` notification it is sent to the end of that
+//!   file, as a line of JSON.
 
+use std::fs::OpenOptions;
 use std::io::{self, BufReader, Write};
 use std::{env, process, thread};
 
@@ -30,13 +33,27 @@ fn main() {
         }
     }
 
+    let log = arguments
+        .iter()
+        .find_map(|given| given.strip_prefix("--log="));
+    let log = log.map(|file| OpenOptions::new().create(true).append(true).open(file));
+    let mut log = log.map(|file| file.expect("the log can be written"));
+
     let mut stdin = BufReader::new(io::stdin().lock());
     let mut root = Value::Null;
     let mut shut_down = false;
     while let Ok(Some(body)) = read_frame(&mut stdin) {
         let message: Value = serde_json::from_slice(&body).expect("the client sends JSON");
         let id = message["id"].clone();
-        match message["method"].as_str() {
+        let method = message["method"].as_str();
+        if let (Some(log), Some(true)) = (&mut log, method.map(|m| m.starts_with("textDocument/")))
+        {
+            // In one piece: whoever reads the log never finds half a line.
+            let line = format!("{message}\n");
+            log.write_all(line.as_bytes())
+                .expect("the log can be written");
+        }
+        match method {
             Some("initialize") if told("--refuse") => {
                 send(
                     json!({"jsonrpc": "2.0", "id": id, "error": {"code": 7, "message": "not today"}}),
@@ -46,7 +63,7 @@ fn main() {
                 root = message["params"]["rootUri"].clone();
                 let folder = env::current_dir().unwrap();
                 let result = json!({
-                    "capabilities": {"hoverProvider": true},
+                    "capabilities": {"hoverProvider": true, "textDocumentSync": 2},
                     "serverInfo": {"name": "fake", "version": folder.to_string_lossy()},
                 });
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));

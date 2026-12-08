@@ -229,6 +229,7 @@ impl Workspace {
                     workspace.refresh_file_finder(cx);
                     workspace.refresh_project_roots(cx);
                     workspace.refresh_language_servers(cx);
+                    workspace.sync_documents(cx);
                 });
                 if alive.is_err() {
                     return;
