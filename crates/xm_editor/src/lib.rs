@@ -11,6 +11,7 @@
 //!   showing it.
 //! - `completion`: asking what could be written at the cursor, and the list to choose from.
 //! - `hover`: asking about the place the pointer rests on, and the popup with the answer.
+//! - `markers`: icons features put next to the line numbers, which follow the text.
 //! - `actions`: the editor's keyboard actions and their default keys.
 //! - `input`: how typed text reaches the editor, including dead keys and input methods.
 //! - `scroll`: the scroll position, its limits and the rows it makes visible, also pure.
@@ -22,6 +23,7 @@ mod document;
 mod editor;
 mod hover;
 mod input;
+mod markers;
 mod measure;
 mod platform;
 mod scroll;
@@ -32,3 +34,4 @@ pub use completion::Completion;
 pub use document::{Change, Document, DocumentEvent};
 pub use editor::{Editor, EditorEvent, Underline, ViewPosition};
 pub use hover::HOVER_DELAY;
+pub use markers::{GutterMarker, GutterPlace, MarkerIcon, MarkerLook, MarkerOwner};

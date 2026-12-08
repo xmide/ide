@@ -10,6 +10,8 @@ use std::ops::Range;
 use gpui::{Context, EventEmitter};
 use xm_text::{Buffer, History, Selection, Selections};
 
+use crate::markers::GutterMarkers;
+
 /// One replacement of text: `range` of the old text became `new_len` bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
@@ -40,6 +42,8 @@ pub enum DocumentEvent {
     Changed(Option<Vec<Change>>),
     /// [`Document::is_modified`] now answers differently.
     ModifiedChanged,
+    /// A feature changed its markers in the gutter. See `markers.rs`.
+    MarkersChanged,
 }
 
 pub struct Document {
@@ -51,6 +55,8 @@ pub struct Document {
     history: History,
     /// Goes up with every change, so an editor can tell whether it has seen the last one.
     version: u64,
+    /// What features have put in the gutter, kept on its lines as the text changes.
+    pub(crate) markers: GutterMarkers,
 }
 
 impl EventEmitter<DocumentEvent> for Document {}
@@ -62,6 +68,7 @@ impl Document {
             buffer,
             history: History::new(),
             version: 0,
+            markers: GutterMarkers::default(),
         }
     }
 
@@ -90,6 +97,7 @@ impl Document {
     /// the end), so a cursor outside that part stays on the same text. There is nothing to
     /// undo afterwards: the steps recorded were about a text that is gone.
     pub fn reload(&mut self, text: &str, cx: &mut Context<Self>) {
+        let before = self.before_change();
         let old = self.buffer.text();
         let difference = difference(&old, text);
         self.change(cx, |document| {
@@ -101,7 +109,9 @@ impl Document {
         if let Some(change) = difference {
             self.history = History::new();
             self.version += 1;
-            cx.emit(DocumentEvent::Changed(Some(vec![change])));
+            let changes = vec![change];
+            self.move_markers(before, Some(&changes));
+            cx.emit(DocumentEvent::Changed(Some(changes)));
         }
     }
 
@@ -117,6 +127,23 @@ impl Document {
         result
     }
 
+    /// The text before a change, kept only if there are markers to move after it.
+    fn before_change(&self) -> Option<Buffer> {
+        (!self.markers.is_empty()).then(|| self.buffer.clone())
+    }
+
+    /// Moves the gutter's markers after the text `before` became the current one through
+    /// `changes`; an undo or a redo does not say which, so there the two texts are compared.
+    fn move_markers(&mut self, before: Option<Buffer>, changes: Option<&[Change]>) {
+        let Some(before) = before else { return };
+        let compared = match changes {
+            Some(_) => None,
+            None => difference(&before.text(), &self.buffer.text()),
+        };
+        let changes = changes.unwrap_or(compared.as_slice());
+        self.markers.follow(&before, changes, &self.buffer);
+    }
+
     /// Makes several replacements at once, as one undo step: see [`History::edit_all`],
     /// which says how `edits` are given. `selections` are those of the editor making the
     /// edit, before it; undo gives them back. Returns a cursor after each replacement, or
@@ -127,6 +154,7 @@ impl Document {
         selections: Selections,
         cx: &mut Context<Self>,
     ) -> Option<Selections> {
+        let before = self.before_change();
         let after = self.change(cx, |document| {
             let buffer = &mut document.buffer;
             document.history.edit_all(buffer, edits, selections).ok()
@@ -137,7 +165,8 @@ impl Document {
             range: range.clone(),
             new_len: text.len(),
         };
-        let changes = edits.iter().rev().map(change).collect();
+        let changes: Vec<Change> = edits.iter().rev().map(change).collect();
+        self.move_markers(before, Some(&changes));
         cx.emit(DocumentEvent::Changed(Some(changes)));
         Some(after)
     }
@@ -172,10 +201,12 @@ impl Document {
         step: fn(&mut History, &mut Buffer) -> Option<Selections>,
         cx: &mut Context<Self>,
     ) -> Option<Selections> {
+        let before = self.before_change();
         let selections = self.change(cx, |document| {
             step(&mut document.history, &mut document.buffer)
         });
         self.version += 1;
+        self.move_markers(before, None);
         cx.emit(DocumentEvent::Changed(None));
         selections
     }

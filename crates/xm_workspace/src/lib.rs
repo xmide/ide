@@ -503,6 +503,8 @@ impl Workspace {
                 EditorEvent::DefinitionRequested(place) => {
                     this.request_definition(editor, *place, window, cx)
                 }
+                // Nothing puts markers in the gutter yet.
+                EditorEvent::GutterClicked(_) | EditorEvent::GutterHovered(_) => {}
             },
         )
         .detach();

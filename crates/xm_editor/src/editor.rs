@@ -13,6 +13,7 @@ use crate::display::{
     column_at, display_lines, line_parts, line_runs, merged_runs, selected_columns, stop_at,
 };
 use crate::document::{Document, DocumentEvent};
+use crate::markers::GutterPlace;
 use crate::measure::LineMeasure;
 use crate::scroll::{Scroll, ScrollLimits, revealing, visible_rows};
 use crate::settings::{CURSOR_BLINK_INTERVAL, FONT_FAMILY, FONT_SIZE, LINE_HEIGHT, TAB_SIZE};
@@ -58,6 +59,11 @@ pub enum EditorEvent {
     /// asked with the cursor there, or it was clicked with cmd (ctrl where that is the
     /// custom).
     DefinitionRequested(usize),
+    /// The left button was pressed on this lane and line of the gutter's marker column,
+    /// with or without a marker there. See `markers.rs`.
+    GutterClicked(GutterPlace),
+    /// The pointer is now on this lane and line of the marker column, or left the column.
+    GutterHovered(Option<GutterPlace>),
 }
 
 /// A view showing the text of a document, with line numbers and a cursor.
@@ -120,6 +126,10 @@ pub struct Editor {
     /// Where the top left corner of that area is in the window, to know which text is under
     /// the mouse.
     pub(crate) text_origin: gpui::Point<Pixels>,
+    /// Width of the gutter in the last render: it is to the left of the text area.
+    pub(crate) gutter_width: Pixels,
+    /// Where the pointer is in the gutter's marker column.
+    pub(crate) gutter_hover: Option<GutterPlace>,
     /// The left button went down on the text and has not been released: moving the mouse
     /// selects.
     dragging: bool,
@@ -177,6 +187,8 @@ impl Editor {
             scroll_limits: ScrollLimits::default(),
             text_area: size(px(0.0), px(0.0)),
             text_origin: point(px(0.0), px(0.0)),
+            gutter_width: px(0.0),
+            gutter_hover: None,
             dragging: false,
             widest_line_seen: px(0.0),
         }
@@ -341,6 +353,7 @@ impl Editor {
     ) {
         match event {
             DocumentEvent::ModifiedChanged => cx.emit(EditorEvent::ModifiedChanged),
+            DocumentEvent::MarkersChanged => {}
             DocumentEvent::Changed(change) => {
                 let document = document.read(cx);
                 if document.version() == self.document_version {
@@ -711,6 +724,8 @@ impl Editor {
         // down, so it is subtracted from our distance-scrolled position.
         self.hide_hover(cx);
         self.hide_completions(cx);
+        // Another line is under the pointer now; the next move of the mouse says which.
+        self.set_gutter_hover(None, cx);
         let delta = event.delta.pixel_delta(LINE_HEIGHT);
         let scrolled =
             self.scroll
@@ -875,17 +890,39 @@ impl Render for Editor {
         let shift_up = px(-visible.offset);
 
         // The gutter fits the largest line number of the whole file, so it does not change
-        // width while scrolling. It is not affected by horizontal scrolling.
+        // width while scrolling. It is not affected by horizontal scrolling. Left of the
+        // numbers it has a column for markers, as wide as the features using it need.
         let digits = line_count.to_string().len();
+        let marker_width = self.marker_column_width(cx);
+        self.gutter_width = char_width * digits as f32 + px(28.0) + marker_width;
+        let (markers, marker_tooltip) = match marker_width > px(0.0) && !self.single_line {
+            true => self.render_markers(visible.rows.clone(), cx),
+            false => (div().id("gutter-markers"), None),
+        };
+        let marker_tooltip = marker_tooltip.map(|(row, text)| {
+            div()
+                .absolute()
+                .left(marker_width)
+                .top(LINE_HEIGHT * row as f32 + shift_up)
+                .px_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(colors.elevated_border)
+                .bg(colors.elevated_background)
+                .child(text)
+        });
         let gutter = div()
             .flex_none()
-            .w(char_width * digits as f32 + px(28.0))
+            .flex()
+            .w(self.gutter_width)
             .overflow_hidden()
             .text_color(colors.editor_line_number)
+            .child(markers.relative().top(shift_up))
             .child(
                 div()
                     .relative()
                     .top(shift_up)
+                    .flex_1()
                     .flex()
                     .flex_col()
                     .items_end()
@@ -1093,6 +1130,7 @@ impl Render for Editor {
             .line_height(LINE_HEIGHT)
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(text)
+            .children(marker_tooltip)
     }
 }
 
