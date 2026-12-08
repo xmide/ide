@@ -51,6 +51,9 @@ pub enum EditorEvent {
     /// The user wants to know about the place at this offset of the text: the pointer
     /// rested there, or a key asked. Answered with [`Editor::show_hover`].
     HoverRequested(usize),
+    /// The user wants to know what could be written at this offset of the text, where
+    /// the cursor is. Answered with [`Editor::show_completions`].
+    CompletionsRequested(usize),
 }
 
 /// A view showing the text of a document, with line numbers and a cursor.
@@ -76,6 +79,8 @@ pub struct Editor {
     underlines: Vec<Underline>,
     /// The popup about the place the pointer rests on. See `hover.rs`.
     pub(crate) hover: crate::hover::Hover,
+    /// The open question of what could be written at the cursor, with its answers.
+    pub(crate) completions: Option<crate::completion::Completions>,
     /// What is selected: usually one selection, several with multiple cursors. A cursor is
     /// drawn at the head of each; one with nothing selected is just a cursor. The view
     /// follows the primary one, which is what [`Self::selection`] gives.
@@ -149,6 +154,7 @@ impl Editor {
             highlights: Vec::new(),
             underlines: Vec::new(),
             hover: crate::hover::Hover::default(),
+            completions: None,
             single_line: false,
             placeholder: None,
             buffer,
@@ -315,7 +321,7 @@ impl Editor {
     }
 
     /// Ends the current undo step: what is typed next is another one.
-    fn close_undo_group(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_undo_group(&mut self, cx: &mut Context<Self>) {
         self.document
             .update(cx, |document, _| document.close_undo_group());
     }
@@ -349,6 +355,7 @@ impl Editor {
                 self.selections = self.selections.map(moved);
                 self.marked = None;
                 self.hide_hover(cx);
+                self.hide_completions(cx);
                 cx.emit(EditorEvent::Edited);
             }
         }
@@ -377,6 +384,7 @@ impl Editor {
         self.marked = None;
         self.reveal_cursor = true;
         self.hide_hover(cx);
+        self.completions_after_cursor(cx);
         self.restart_blink(cx);
     }
 
@@ -499,11 +507,16 @@ impl Editor {
         });
         let edits = ranges.map(|range| (range, text)).collect();
         self.replace_each(edits, cx);
+        self.completions_after_typing(text, cx);
     }
 
     /// Makes these replacements, given in the order of the text, as one undo step, and
     /// leaves a cursor after each. Every change to the text goes through here.
-    fn replace_each(&mut self, edits: Vec<(Range<usize>, &str)>, cx: &mut Context<Self>) {
+    pub(crate) fn replace_each(
+        &mut self,
+        edits: Vec<(Range<usize>, &str)>,
+        cx: &mut Context<Self>,
+    ) {
         // A text field stays one line whatever is pasted into it.
         let single_line = self.single_line;
         let one_line = |(_, text): &(Range<usize>, &str)| -> String {
@@ -664,6 +677,7 @@ impl Editor {
     fn stop_blink(&mut self, cx: &mut Context<Self>) {
         self.blink_task = None;
         self.cursor_hidden = false;
+        self.hide_completions(cx);
         self.close_undo_group(cx);
         cx.notify();
     }
@@ -678,6 +692,7 @@ impl Editor {
         // delta says how the content should move: negative y moves it up, which is scrolling
         // down, so it is subtracted from our distance-scrolled position.
         self.hide_hover(cx);
+        self.hide_completions(cx);
         let delta = event.delta.pixel_delta(LINE_HEIGHT);
         let scrolled =
             self.scroll
@@ -1038,8 +1053,11 @@ impl Render for Editor {
         let single_line = self.single_line;
         let several = self.selections.len() > 1;
         let hover = self.render_hover(window, cx);
-        handle_actions(div(), !single_line, several, self.has_hover(), cx)
+        let completions = self.render_completions(window, cx);
+        let popup = self.has_hover() || self.has_completions();
+        handle_actions(div(), !single_line, several, popup, cx)
             .children(hover)
+            .children(completions)
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .w_full()

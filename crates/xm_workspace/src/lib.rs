@@ -487,6 +487,8 @@ impl Workspace {
                     this.sync_documents(cx);
                 }
                 EditorEvent::HoverRequested(place) => this.request_hover(&editor, *place, cx),
+                // Nobody knows yet what could be written there.
+                EditorEvent::CompletionsRequested(_) => {}
             },
         )
         .detach();

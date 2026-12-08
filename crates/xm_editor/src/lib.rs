@@ -9,12 +9,14 @@
 //! - `display`: turning buffer lines into what is drawn (tab expansion), without any GPUI.
 //! - `document`: the text itself, its saved state and undo history, shared by the editors
 //!   showing it.
+//! - `completion`: asking what could be written at the cursor, and the list to choose from.
 //! - `hover`: asking about the place the pointer rests on, and the popup with the answer.
 //! - `actions`: the editor's keyboard actions and their default keys.
 //! - `input`: how typed text reaches the editor, including dead keys and input methods.
 //! - `scroll`: the scroll position, its limits and the rows it makes visible, also pure.
 
 mod actions;
+mod completion;
 mod display;
 mod document;
 mod editor;
@@ -26,6 +28,7 @@ mod scroll;
 pub mod settings;
 
 pub use actions::*;
+pub use completion::Completion;
 pub use document::{Change, Document, DocumentEvent};
 pub use editor::{Editor, EditorEvent, Underline, ViewPosition};
 pub use hover::HOVER_DELAY;

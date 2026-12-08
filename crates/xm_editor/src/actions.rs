@@ -48,7 +48,8 @@ actions!(
         AddCursorBelow,
         RemoveSecondaryCursors,
         ShowHover,
-        HideHover
+        ShowCompletions,
+        ClosePopup
     ]
 );
 
@@ -140,7 +141,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         RemoveSecondaryCursors,
     )?;
     registry.register("editor.show_hover", "Show Hover", ShowHover)?;
-    registry.register("editor.hide_hover", "Hide Hover", HideHover)
+    registry.register(
+        "editor.show_completions",
+        "Trigger Suggest",
+        ShowCompletions,
+    )?;
+    registry.register(
+        "editor.close_popup",
+        "Close Hover and Suggestions",
+        ClosePopup,
+    )
 }
 
 /// Adds the editor's default keys (the macOS ones) to a keymap. They only apply inside an
@@ -186,7 +196,8 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("escape", "editor.remove_secondary_cursors"),
         ("cmd-k cmd-i", "editor.show_hover"),
         // After the other escape: the key first closes the popup, while there is one.
-        ("escape", "editor.hide_hover"),
+        ("ctrl-space", "editor.show_completions"),
+        ("escape", "editor.close_popup"),
     ]
     .into_iter()
     .fold(keymap, |keymap, (keys, id)| {
@@ -201,14 +212,15 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
 /// enter, tab). An action nobody handles leaves its key to the elements around, so the owner of
 /// the editor can use those keys: a list under a search field moves with up and down.
 ///
-/// For the same reason escape is only handled while there is a `hover` popup to close or
+/// For the same reason escape is only handled while there is a `popup` to close (hover or
+/// completions) or
 /// there are `several_cursors` to go back from: otherwise it is for whoever is around, to
 /// close a popup of their own.
 pub(crate) fn handle_actions(
     element: Div,
     multi_line: bool,
     several_cursors: bool,
-    hover: bool,
+    popup: bool,
     cx: &mut Context<Editor>,
 ) -> Div {
     /// What most actions are: one of the editor's methods, given a movement.
@@ -259,12 +271,20 @@ pub(crate) fn handle_actions(
     }
     let element = element
         .on_action(cx.listener(|editor, _: &ShowHover, _window, cx| editor.ask_hover_at_cursor(cx)))
-        .when(hover, |element| {
-            element
-                .on_action(cx.listener(|editor, _: &HideHover, _window, cx| editor.hide_hover(cx)))
+        .on_action(
+            cx.listener(|editor, _: &ShowCompletions, _window, cx| editor.ask_completions(cx)),
+        )
+        .when(popup, |element| {
+            element.on_action(cx.listener(|editor, _: &ClosePopup, _window, cx| {
+                editor.hide_hover(cx);
+                editor.hide_completions(cx);
+            }))
         });
-    let element = on::<MoveUp>(element, go, Movement::Up, cx);
-    let element = on::<MoveDown>(element, go, Movement::Down, cx);
+    // While the list of completions shows, up and down move in it, and enter and tab
+    // write the chosen one.
+    let go_or_choose: Act = Editor::move_cursor_or_choose;
+    let element = on::<MoveUp>(element, go_or_choose, Movement::Up, cx);
+    let element = on::<MoveDown>(element, go_or_choose, Movement::Down, cx);
     let element = on::<SelectUp>(element, select, Movement::Up, cx);
     let element = on::<SelectDown>(element, select, Movement::Down, cx);
     element
@@ -274,6 +294,10 @@ pub(crate) fn handle_actions(
         .on_action(
             cx.listener(|editor, _: &AddCursorBelow, _window, cx| editor.add_cursors(false, cx)),
         )
-        .on_action(cx.listener(|editor, _: &Newline, _window, cx| editor.insert("\n", cx)))
-        .on_action(cx.listener(|editor, _: &InsertTab, _window, cx| editor.insert("\t", cx)))
+        .on_action(
+            cx.listener(|editor, _: &Newline, _window, cx| editor.insert_or_complete("\n", cx)),
+        )
+        .on_action(
+            cx.listener(|editor, _: &InsertTab, _window, cx| editor.insert_or_complete("\t", cx)),
+        )
 }

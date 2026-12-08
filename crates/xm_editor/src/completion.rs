@@ -1,0 +1,478 @@
+//! Completion: a list of what could be written at the cursor, to choose from.
+//!
+//! The editor does not know what could be written. When a letter of a word is typed, or
+//! the user asks with a key, it says so with [`EditorEvent::CompletionsRequested`] and
+//! keeps the question open while the cursor stays in that word. Whoever knows answers with
+//! [`Editor::show_completions`], and the answer is taken only if the question is still
+//! that one: an answer that comes late is dropped.
+//!
+//! While the question is open the items are filtered by what is typed, so typing on does
+//! not ask again. Up and down move in the list, Enter and Tab write the chosen item, and
+//! Escape closes it. So does anything that takes the cursor out of the word.
+
+use std::ops::Range;
+
+use gpui::{
+    AnyElement, Context, Corner, MouseButton, MouseDownEvent, Window, anchored, deferred, div,
+    point, prelude::*, px,
+};
+use xm_text::{Buffer, Movement, Selection};
+
+use crate::editor::{Editor, EditorEvent};
+use crate::measure::LineMeasure;
+use crate::settings::LINE_HEIGHT;
+
+/// The most items shown at once; the list moves to keep the chosen one in sight.
+const MAX_ROWS: usize = 8;
+
+/// Something that could be written at the cursor. Its ranges are offsets of the text as
+/// it was when completions were asked for; what is typed afterwards is accounted for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Completion {
+    /// What the list shows.
+    pub label: String,
+    /// Shown dimmed after the label: a type, a module.
+    pub detail: Option<String>,
+    /// What the typed text is matched with, usually the label.
+    pub filter: String,
+    /// What choosing it writes, and in place of what: the range starts where the word
+    /// being completed starts and usually ends at the cursor.
+    pub edit: (Range<usize>, String),
+    /// Other replacements that come with it, somewhere else in the text: an import.
+    pub additional: Vec<(Range<usize>, String)>,
+}
+
+/// An open question: what could be written here?
+pub(crate) struct Completions {
+    /// Where the cursor was when it was asked.
+    place: usize,
+    /// Where the word the cursor was in starts. The question stays open while the cursor
+    /// is in the word that starts here.
+    word_start: usize,
+    /// The answers so far.
+    items: Vec<Completion>,
+    /// Which of the items that match is chosen.
+    chosen: usize,
+}
+
+/// Whether a word can have `c` in it.
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The items whose filter text starts with what is written from where their edit starts
+/// up to the cursor at `head`, whatever the case.
+fn matching<'a>(session: &'a Completions, buffer: &Buffer, head: usize) -> Vec<&'a Completion> {
+    let matches = |item: &&Completion| {
+        let start = item.edit.0.start;
+        if start > head {
+            return false;
+        }
+        let typed = buffer.text_in_range(start..head).to_lowercase();
+        item.filter.to_lowercase().starts_with(&typed)
+    };
+    session.items.iter().filter(matches).collect()
+}
+
+impl Editor {
+    /// Asks whoever listens what could be written at the cursor. Only a code editor with
+    /// one cursor and nothing selected asks.
+    pub(crate) fn ask_completions(&mut self, cx: &mut Context<Self>) {
+        self.hide_completions(cx);
+        let selection = self.selection();
+        if self.single_line || self.selections.len() > 1 || !selection.is_empty() {
+            return;
+        }
+        let place = selection.head();
+        let column = self.buffer.offset_to_point(place).map_or(0, |at| at.column);
+        let line = self.buffer.text_in_range(place - column..place);
+        let word: usize = line
+            .chars()
+            .rev()
+            .take_while(|c| in_word(*c))
+            .map(char::len_utf8)
+            .sum();
+        self.completions = Some(Completions {
+            place,
+            word_start: place - word,
+            items: Vec::new(),
+            chosen: 0,
+        });
+        cx.emit(EditorEvent::CompletionsRequested(place));
+    }
+
+    /// `text` was just typed. A letter of a word asks for completions, unless they were
+    /// asked for already.
+    pub(crate) fn completions_after_typing(&mut self, text: &str, cx: &mut Context<Self>) {
+        let mut typed = text.chars();
+        let letter = matches!((typed.next(), typed.next()), (Some(c), None) if in_word(c));
+        if letter && self.completions.is_none() {
+            self.ask_completions(cx);
+        }
+    }
+
+    /// The cursor went somewhere, or the text changed. The question stays open only while
+    /// the one cursor is in the word it was asked in.
+    pub(crate) fn completions_after_cursor(&mut self, cx: &mut Context<Self>) {
+        let selection = self.selection();
+        let head = selection.head();
+        let Some(session) = &mut self.completions else {
+            return;
+        };
+        let start = session.word_start;
+        let in_the_word = self.selections.len() == 1
+            && selection.is_empty()
+            && head >= start
+            && self.buffer.text_in_range(start..head).chars().all(in_word);
+        if in_the_word {
+            // What matches has changed: the first is the best again.
+            session.chosen = 0;
+            cx.notify();
+        } else {
+            self.hide_completions(cx);
+        }
+    }
+
+    /// The place completions were asked for and are still wanted.
+    pub fn completions_place(&self) -> Option<usize> {
+        self.completions.as_ref().map(|session| session.place)
+    }
+
+    /// Gives the editor `items` for `place`, if completions are still wanted for that
+    /// place; returns whether they are. A second answer for the same place is added after
+    /// the first.
+    pub fn show_completions(
+        &mut self,
+        place: usize,
+        items: Vec<Completion>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(session) = self.completions.as_mut().filter(|it| it.place == place) else {
+            return false;
+        };
+        session.items.extend(items);
+        cx.notify();
+        true
+    }
+
+    /// The items the list shows now, those that match what is typed, and which is chosen.
+    pub fn shown_completions(&self) -> (Vec<&Completion>, usize) {
+        let head = self.selection().head();
+        match &self.completions {
+            Some(session) => (matching(session, &self.buffer, head), session.chosen),
+            None => (Vec::new(), 0),
+        }
+    }
+
+    /// Closes the list and forgets the question: an answer still on its way is not shown.
+    pub(crate) fn hide_completions(&mut self, cx: &mut Context<Self>) {
+        if self.completions.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether Escape has a list to close, or a question to take back.
+    pub(crate) fn has_completions(&self) -> bool {
+        self.completions.is_some()
+    }
+
+    /// Up and down move in the list while it shows; otherwise, and for any other
+    /// movement, the cursor moves.
+    pub(crate) fn move_cursor_or_choose(&mut self, movement: Movement, cx: &mut Context<Self>) {
+        let shown = self.shown_completions().0.len();
+        let step = match movement {
+            Movement::Up => shown.saturating_sub(1),
+            Movement::Down => 1,
+            _ => 0,
+        };
+        match &mut self.completions {
+            // Past either end it goes round.
+            Some(session) if shown > 0 && step > 0 => {
+                session.chosen = (session.chosen + step) % shown;
+                cx.notify();
+            }
+            _ => self.move_cursor(movement, cx),
+        }
+    }
+
+    /// Enter and Tab write the chosen item while the list shows; otherwise they are typed.
+    pub(crate) fn insert_or_complete(&mut self, text: &str, cx: &mut Context<Self>) {
+        match self.shown_completions().0.is_empty() {
+            true => self.insert(text, cx),
+            false => self.apply_completion(None, cx),
+        }
+    }
+
+    /// Writes an item, the one at `row` of the list or else the chosen one, as one undo
+    /// step: its edit and those that come with it. The cursor ends after what it wrote.
+    fn apply_completion(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
+        let head = self.selection().head();
+        let Some(session) = self.completions.take() else {
+            return;
+        };
+        let shown = matching(&session, &self.buffer, head);
+        let Some(item) = shown.get(row.unwrap_or(session.chosen)) else {
+            return;
+        };
+        // The ranges are of the text when it was asked. Since then text was typed, or
+        // deleted, between that place and the cursor: what was after it has moved. What
+        // was typed is part of the word being completed, so the item's own edit, when it
+        // reaches that place, takes it too; no other edit does.
+        let now = |offset: usize, with_typed: bool| match offset > session.place
+            || (with_typed && offset == session.place)
+        {
+            true => offset + head - session.place,
+            false => offset.min(head),
+        };
+        let main = now(item.edit.0.start, false)..now(item.edit.0.end, true);
+        let now = |range: &Range<usize>| now(range.start, false)..now(range.end, false);
+        let mut edits = vec![(main.clone(), item.edit.1.as_str())];
+        let others = item.additional.iter();
+        edits.extend(others.map(|(range, text)| (now(range), text.as_str())));
+        edits.sort_by_key(|(range, _)| range.start);
+        // Where the main edit ends once those before it have made the text longer or
+        // shorter.
+        let before = edits.iter().filter(|(range, _)| range.start < main.start);
+        let (added, removed) = before.fold((0, 0), |(added, removed), (range, text)| {
+            (added + text.len(), removed + range.len())
+        });
+        let cursor = main.start + added - removed + item.edit.1.len();
+        self.close_undo_group(cx);
+        self.replace_each(edits, cx);
+        self.selections = Selection::cursor(self.buffer.clip_offset(cursor)).into();
+        self.close_undo_group(cx);
+    }
+
+    /// The list, under the start of the word being completed.
+    pub(crate) fn render_completions(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let session = self.completions.as_ref()?;
+        let (shown, chosen) = self.shown_completions();
+        if shown.is_empty() {
+            return None;
+        }
+        let place = self.buffer.offset_to_point(session.word_start).ok()?;
+        let line_text = self.buffer.line_text(place.line).ok()?;
+        let x = LineMeasure::new(&line_text, self.char_width, window).x(place.column);
+        let top = LINE_HEIGHT * (place.line + 1) as f32 - px(self.scroll.y);
+        let position = self.text_origin + point(x - px(self.scroll.x), top);
+
+        let colors = xm_theme::colors(cx);
+        let first = (chosen + 1).saturating_sub(MAX_ROWS);
+        let rows = shown.iter().enumerate().skip(first).take(MAX_ROWS);
+        let rows = rows.map(|(row, item)| {
+            let detail = item
+                .detail
+                .clone()
+                .map(|detail| div().text_color(colors.text_muted).truncate().child(detail));
+            let choose = cx.listener(move |editor, _: &MouseDownEvent, _window, cx| {
+                editor.apply_completion(Some(row), cx)
+            });
+            div()
+                .flex()
+                .gap_4()
+                .justify_between()
+                .px_2()
+                .cursor_pointer()
+                .when(row == chosen, |row| {
+                    row.bg(colors.list_selection_background)
+                })
+                .on_mouse_down(MouseButton::Left, choose)
+                .child(div().flex_none().child(item.label.clone()))
+                .children(detail)
+        });
+        let popup = div()
+            .occlude()
+            .min_w(px(200.0))
+            .max_w(px(480.0))
+            .py_1()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .rounded_md()
+            .border_1()
+            .border_color(colors.elevated_border)
+            .bg(colors.elevated_background)
+            .text_color(colors.text)
+            .shadow_md()
+            .children(rows);
+        let anchored = anchored()
+            .anchor(Corner::TopLeft)
+            .position(position)
+            .snap_to_window_with_margin(px(4.0))
+            .child(popup);
+        Some(deferred(anchored).with_priority(1).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::editor::tests::{click_in_the_editor, open_editor};
+
+    fn item(label: &str, range: Range<usize>) -> Completion {
+        Completion {
+            label: label.to_owned(),
+            detail: None,
+            filter: label.to_owned(),
+            edit: (range, label.to_owned()),
+            additional: Vec::new(),
+        }
+    }
+
+    /// An editor with the focus and the cursor at `cursor`, and the places it asks about.
+    fn open<'a>(
+        text: &str,
+        cursor: usize,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Editor>,
+        Rc<RefCell<Vec<usize>>>,
+        &'a mut VisualTestContext,
+    ) {
+        let (editor, cx) = open_editor(text, cx);
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&editor, move |_, event: &EditorEvent, _| {
+                if let EditorEvent::CompletionsRequested(place) = event {
+                    asked.borrow_mut().push(*place);
+                }
+            })
+            .detach();
+        });
+        click_in_the_editor(cx);
+        editor.update(cx, |editor, cx| {
+            editor.set_selections(Selection::cursor(cursor).into(), cx)
+        });
+        (editor, asked, cx)
+    }
+
+    /// The labels the list shows and which is chosen.
+    fn shown(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> (Vec<String>, usize) {
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let (items, chosen) = editor.shown_completions();
+            let labels = items.iter().map(|item| item.label.clone());
+            (labels.collect(), chosen)
+        })
+    }
+
+    fn text_and_cursor(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> (String, usize) {
+        editor.read_with(cx, |editor, _| {
+            (editor.buffer().text(), editor.selection().head())
+        })
+    }
+
+    fn labels(labels: &[&str]) -> Vec<String> {
+        labels.iter().map(ToString::to_string).collect()
+    }
+
+    #[gpui::test]
+    fn typing_a_word_asks_once_and_the_list_follows_what_is_typed(cx: &mut TestAppContext) {
+        let (editor, asked, cx) = open("\nend", 0, cx);
+        let answer = |place: usize, items: Vec<Completion>, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| editor.show_completions(place, items, cx))
+        };
+
+        cx.simulate_input("p");
+        assert_eq!(*asked.borrow(), [1]);
+        assert_eq!(shown(&editor, cx), (labels(&[]), 0));
+        // An answer about another place is not for this question.
+        assert!(!answer(0, vec![item("past", 0..0)], cx));
+        let mut pair = item("Pair", 0..1);
+        pair.detail = Some("struct".to_owned());
+        let items = vec![item("print", 0..1), item("println", 0..1), pair];
+        assert!(answer(1, items, cx));
+        // Another answer for the same place goes after; what does not match is not shown.
+        assert!(answer(1, vec![item("zeta", 0..1), item("pry", 0..1)], cx));
+        let all = labels(&["print", "println", "Pair", "pry"]);
+        assert_eq!(shown(&editor, cx), (all.clone(), 0));
+
+        // Typing on filters without asking again, and deleting brings them back.
+        cx.simulate_keystrokes("down");
+        cx.simulate_input("r");
+        assert_eq!(*asked.borrow(), [1]);
+        let fewer = labels(&["print", "println", "pry"]);
+        assert_eq!(shown(&editor, cx), (fewer, 0));
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(shown(&editor, cx), (all.clone(), 0));
+
+        // The arrows move in the list, round its ends, and leave the cursor where it is.
+        cx.simulate_keystrokes("down down");
+        assert_eq!(shown(&editor, cx).1, 2);
+        cx.simulate_keystrokes("down down");
+        assert_eq!(shown(&editor, cx).1, 0);
+        cx.simulate_keystrokes("up up");
+        assert_eq!(shown(&editor, cx).1, 2);
+        assert_eq!(text_and_cursor(&editor, cx), ("p\nend".to_owned(), 1));
+
+        // Enter writes the chosen one in place of what was typed, as one undo step.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text_and_cursor(&editor, cx), ("Pair\nend".to_owned(), 4));
+        assert_eq!(shown(&editor, cx), (labels(&[]), 0));
+        assert!(editor.read_with(cx, |editor, _| editor.completions_place().is_none()));
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text_and_cursor(&editor, cx), ("p\nend".to_owned(), 1));
+    }
+
+    #[gpui::test]
+    fn the_key_asks_and_an_item_is_written_with_what_comes_with_it(cx: &mut TestAppContext) {
+        let (editor, asked, cx) = open("use a;\n\n", 8, cx);
+        let answer = |place: usize, items: Vec<Completion>, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| editor.show_completions(place, items, cx))
+        };
+        let place = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.completions_place())
+        };
+
+        // The key asks where nothing is typed yet. What is typed after it is replaced
+        // too, and the edit before it moves where the cursor ends.
+        cx.simulate_keystrokes("ctrl-space");
+        assert_eq!((asked.borrow().clone(), place(cx)), (vec![8], Some(8)));
+        let mut map = item("HashMap", 8..8);
+        map.additional = vec![(7..7, "use map;\n".to_owned())];
+        assert!(answer(8, vec![item("hash", 8..8), map], cx));
+        cx.simulate_input("h");
+        cx.simulate_input("a");
+        assert_eq!(shown(&editor, cx), (labels(&["hash", "HashMap"]), 0));
+        cx.simulate_keystrokes("down tab");
+        let written = "use a;\nuse map;\n\nHashMap".to_owned();
+        assert_eq!(text_and_cursor(&editor, cx), (written, 24));
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(
+            text_and_cursor(&editor, cx),
+            ("use a;\n\nha".to_owned(), 10)
+        );
+        assert_eq!((asked.borrow().len(), place(cx)), (1, None));
+
+        // Escape takes the question back: its answer comes too late.
+        cx.simulate_input("s");
+        assert_eq!((asked.borrow().clone(), place(cx)), (vec![8, 11], Some(11)));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(place(cx), None);
+        assert!(!answer(11, vec![item("hash", 8..11)], cx));
+        // So does typing what is not of a word, and moving the cursor out of the word.
+        cx.simulate_input("h");
+        assert!(answer(12, vec![item("hash", 8..12)], cx));
+        cx.simulate_input(" ");
+        assert_eq!((shown(&editor, cx).0, place(cx)), (labels(&[]), None));
+        cx.simulate_input("h");
+        assert_eq!(place(cx), Some(14));
+        cx.simulate_keystrokes("left left");
+        assert_eq!(place(cx), None);
+        // With no list, enter and the arrows are what they always were.
+        cx.simulate_keystrokes("enter up");
+        let typed = "use a;\n\nhash\n h".to_owned();
+        assert_eq!(text_and_cursor(&editor, cx), (typed, 8));
+    }
+}
