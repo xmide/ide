@@ -40,6 +40,7 @@ mod file_tab;
 mod fuzzy;
 mod fuzzy_path;
 mod go_to_file;
+mod languages;
 mod notifications;
 mod palette_host;
 mod pane;
@@ -73,6 +74,7 @@ pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
+pub use languages::{LanguageIdRegistry, language_id};
 pub use notifications::{
     INFO_LIFETIME, Notification, NotificationCenter, NotificationLevel, Progress, notify,
     notify_with_actions,

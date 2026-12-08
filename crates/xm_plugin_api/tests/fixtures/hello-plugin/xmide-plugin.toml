@@ -101,3 +101,8 @@ text = true
 [[contributes.projects]]
 id = "cards"
 markers = ["cards.toml"]
+
+# The language greeting cards are written in.
+[[contributes.languages]]
+id = "greeting"
+patterns = ["*.greeting"]

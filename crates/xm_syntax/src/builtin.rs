@@ -11,6 +11,7 @@ impl LanguageRegistry {
     pub fn with_builtin_languages() -> Self {
         let mut registry = Self::new();
         let rust = Language::new(
+            "rust",
             "Rust",
             tree_sitter_rust::LANGUAGE.into(),
             tree_sitter_rust::HIGHLIGHTS_QUERY,

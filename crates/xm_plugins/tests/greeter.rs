@@ -21,6 +21,7 @@ use xm_ui_tree::NodeKind;
 use xm_workspace::{
     BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest, Notification,
     NotificationCenter, ProjectKindRegistry, SessionStore, SidePanelRegistry, Workspace,
+    language_id,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -809,4 +810,52 @@ fn the_project_kinds_of_the_installed_plugins_have_their_roots_found(cx: &mut Te
     });
     wait_for("the roots of one plugin", cx, |cx| roots(cx) == both[..2]);
     assert_eq!(kinds(cx), ["xmide.hello/cards"]);
+}
+
+#[gpui::test]
+fn the_languages_of_the_installed_plugins_have_their_files_known(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-languages");
+    let _ = fs::remove_dir_all(&root);
+    let plugins_dir = root.join("plugins");
+    // The fixture, and the same plugin under another id whose language has other files.
+    let (hello, other) = (plugins_dir.join("hello"), plugins_dir.join("other"));
+    let fixture = common::fixture_folder();
+    for folder in [&hello, &other] {
+        fs::create_dir_all(folder).unwrap();
+        fs::copy(fixture.join(common::WASM), folder.join(common::WASM)).unwrap();
+    }
+    let manifest = fs::read_to_string(fixture.join(MANIFEST_FILE)).unwrap();
+    fs::write(hello.join(MANIFEST_FILE), &manifest).unwrap();
+    let manifest = manifest
+        .replace("id = \"xmide.hello\"", "id = \"xmide.other\"")
+        .replace("id = \"greeting\"", "id = \"postcard\"")
+        .replace(
+            "[\"*.greeting\"]",
+            "[\"*.postcard\", \"*.holiday.greeting\"]",
+        );
+    fs::write(other.join(MANIFEST_FILE), manifest).unwrap();
+
+    let language = |name: &str, cx: &mut TestAppContext| {
+        let path = Path::new("/somewhere").join(name);
+        cx.update(|cx| language_id(&path, cx).map(|id| id.to_string()))
+    };
+    assert_eq!(language("hi.greeting", cx), None);
+    start(&plugins_dir, cx);
+    // Each plugin's language has its files, in either case; the closest pattern decides.
+    assert_eq!(language("hi.greeting", cx).unwrap(), "greeting");
+    assert_eq!(language("HI.GREETING", cx).unwrap(), "greeting");
+    assert_eq!(language("rome.postcard", cx).unwrap(), "postcard");
+    assert_eq!(language("easter.holiday.greeting", cx).unwrap(), "postcard");
+    assert_eq!(language("notes.md", cx), None);
+
+    // A plugin that is gone takes its languages with it; the other one is started again.
+    cx.update(|cx| {
+        fs::remove_dir_all(&other).unwrap();
+        xm_plugins::reload(cx);
+    });
+    wait_for("the languages of one plugin", cx, |cx| {
+        let holiday = language("easter.holiday.greeting", cx);
+        holiday.as_deref() == Some("greeting")
+    });
+    assert_eq!(language("rome.postcard", cx), None);
 }

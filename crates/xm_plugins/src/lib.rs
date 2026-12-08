@@ -47,8 +47,9 @@ use xm_plugin_host::{
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     BottomPanelRegistry, CustomEditorData, CustomEditorRegistry, CustomEditorView, EditorRequest,
-    Notification, NotificationCenter, NotificationLevel, Progress, ProjectKindRegistry, SavedView,
-    SecondarySidePanelRegistry, SidePanelRegistry, ViewTabRestorers, Workspace,
+    LanguageIdRegistry, Notification, NotificationCenter, NotificationLevel, Progress,
+    ProjectKindRegistry, SavedView, SecondarySidePanelRegistry, SidePanelRegistry,
+    ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -695,6 +696,7 @@ impl Plugins {
                 register_views(&manifest, cx);
                 register_editors(&manifest, cx);
                 register_projects(&manifest, cx);
+                register_languages(&manifest, cx);
                 // Its view tabs of an earlier run, in the folders that are open or will be.
                 let restorers = cx.default_global::<ViewTabRestorers>();
                 restorers.register(manifest.id.clone(), |saved, _, window, cx| {
@@ -1099,10 +1101,22 @@ fn register_projects(manifest: &Manifest, cx: &mut App) {
     }
 }
 
+/// Makes the languages of a plugin that was just activated known to the IDE, under the
+/// plugin's id: a file with one of a language's names is then a file of that language.
+fn register_languages(manifest: &Manifest, cx: &mut App) {
+    for contributed in &manifest.languages {
+        let language = contributed.clone();
+        let matches = move |name: &str| language.matches(name);
+        let registry = cx.default_global::<LanguageIdRegistry>();
+        registry.register(&manifest.id, &contributed.id, matches);
+    }
+}
+
 /// Takes what a plugin contributed out of the IDE when it is unloaded: its commands are no
 /// longer actions, their keys are free, its views are no longer side panels, its editors
-/// no longer open files and its project kinds have no roots. A window showing one of its views goes back to its first panel, and
-/// the files open in its editors are opened again as text.
+/// no longer open files, its project kinds have no roots and its languages have no files. A
+/// window showing one of its views goes back to its first panel, and the files open in its
+/// editors are opened again as text.
 fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     cx.update_global::<ActionRegistry, _>(|registry, cx| {
         for command in &manifest.commands {
@@ -1128,6 +1142,10 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     }
     if !manifest.projects.is_empty() {
         cx.default_global::<ProjectKindRegistry>()
+            .unregister_owner(&manifest.id);
+    }
+    if !manifest.languages.is_empty() {
+        cx.default_global::<LanguageIdRegistry>()
             .unregister_owner(&manifest.id);
     }
     cx.refresh_windows();

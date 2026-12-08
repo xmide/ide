@@ -9,6 +9,7 @@ use xm_text::SyntaxKind;
 
 /// What is needed to highlight one language.
 pub struct Language {
+    id: String,
     name: String,
     pub(crate) grammar: tree_sitter::Language,
     /// The highlight query: patterns over the syntax tree, each naming what it matches
@@ -23,6 +24,7 @@ impl Language {
     /// `highlight_query` is the text of a tree-sitter highlight query for `grammar`, usually
     /// the `highlights.scm` that comes with it. Fails if the query does not fit the grammar.
     pub fn new(
+        id: impl Into<String>,
         name: impl Into<String>,
         grammar: tree_sitter::Language,
         highlight_query: &str,
@@ -34,6 +36,7 @@ impl Language {
             .map(|name| kind_of_capture(name))
             .collect();
         Ok(Self {
+            id: id.into(),
             name: name.into(),
             grammar,
             query,
@@ -41,6 +44,13 @@ impl Language {
         })
     }
 
+    /// What the language is called by programs (`rust`), as plugins and language servers
+    /// name it.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// What the language is called for the user (`Rust`).
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -103,7 +113,8 @@ mod tests {
     fn a_file_has_the_language_of_its_extension() {
         let registry = LanguageRegistry::with_builtin_languages();
         for path in ["main.rs", "/a/b/lib.rs", "SHOUT.RS", "archive.tar.rs"] {
-            assert_eq!(registry.for_path(path).unwrap().name(), "Rust", "{path}");
+            let language = registry.for_path(path).unwrap();
+            assert_eq!((language.id(), language.name()), ("rust", "Rust"), "{path}");
         }
         for path in ["notes.txt", "rs", "Makefile", ".rs", "main.rs.bak", ""] {
             assert!(registry.for_path(path).is_none(), "{path}");
@@ -130,7 +141,7 @@ mod tests {
     #[test]
     fn a_query_that_does_not_fit_the_grammar_is_refused() {
         let grammar: tree_sitter::Language = tree_sitter_rust::LANGUAGE.into();
-        assert!(Language::new("Rust", grammar.clone(), "(no_such_node) @keyword").is_err());
-        assert!(Language::new("Rust", grammar, "(line_comment) @comment").is_ok());
+        assert!(Language::new("rust", "Rust", grammar.clone(), "(no_such_node) @keyword").is_err());
+        assert!(Language::new("rust", "Rust", grammar, "(line_comment) @comment").is_ok());
     }
 }

@@ -33,6 +33,10 @@
 //! id = "cargo"                 # unique in this plugin
 //! markers = ["Cargo.toml"]     # a folder that holds a file or folder named so is one;
 //!                              # the same patterns as for editors
+//!
+//! [[contributes.languages]]    # optional, any number: languages (decision-28)
+//! id = "rust"                  # the language's id, the same for every plugin
+//! patterns = ["*.rs"]          # the names of its files; the same patterns as for editors
 //! ```
 //!
 //! Unknown keys are refused rather than ignored, so a typo is found when the plugin is
@@ -167,6 +171,32 @@ impl ProjectContribution {
     }
 }
 
+/// A language, known by the names of its files (decision-28).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanguageContribution {
+    /// The language's id (`rust`, `python`): not the plugin's own, but the one every plugin
+    /// and every language server calls the language by. Unique within the plugin.
+    pub id: String,
+    /// The names of the files written in it, at least one, written like the patterns of an
+    /// editor.
+    pub patterns: Vec<String>,
+}
+
+impl LanguageContribution {
+    /// Whether a file called `name` is written in this language, and how closely the name
+    /// is described: the length of the longest pattern that matches, in characters. When
+    /// the patterns of several languages match a name, the longest one says which it is
+    /// (`CMakeLists.txt` rather than `*.txt`).
+    #[must_use]
+    pub fn matches(&self, name: &str) -> Option<usize> {
+        let matching = self
+            .patterns
+            .iter()
+            .filter(|pattern| pattern_matches(pattern, name));
+        matching.map(|pattern| pattern.chars().count()).max()
+    }
+}
+
 /// Whether the whole of `name` is what `pattern` describes: `*` is any run of characters,
 /// `?` is one, anything else is itself in either case.
 fn pattern_matches(pattern: &str, name: &str) -> bool {
@@ -216,6 +246,7 @@ pub struct Manifest {
     pub views: Vec<ViewContribution>,
     pub editors: Vec<EditorContribution>,
     pub projects: Vec<ProjectContribution>,
+    pub languages: Vec<LanguageContribution>,
 }
 
 /// Why a manifest cannot be used.
@@ -265,6 +296,8 @@ struct RawContributions {
     editors: Vec<RawEditor>,
     #[serde(default)]
     projects: Vec<RawProject>,
+    #[serde(default)]
+    languages: Vec<RawLanguage>,
 }
 
 #[derive(Deserialize)]
@@ -299,6 +332,13 @@ struct RawEditor {
 struct RawProject {
     id: String,
     markers: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLanguage {
+    id: String,
+    patterns: Vec<String>,
 }
 
 fn invalid(field: impl Into<String>, message: impl Into<String>) -> ManifestError {
@@ -508,6 +548,18 @@ impl Manifest {
             });
         }
 
+        let mut seen = HashSet::new();
+        let mut languages = Vec::new();
+        for (index, language) in raw.contributes.languages.into_iter().enumerate() {
+            let field = |key: &str| format!("contributes.languages[{index}].{key}");
+            check_local_id(field("id"), &language.id, &mut seen)?;
+            check_patterns(&field("patterns"), &language.patterns)?;
+            languages.push(LanguageContribution {
+                id: language.id,
+                patterns: language.patterns,
+            });
+        }
+
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -519,6 +571,7 @@ impl Manifest {
             views,
             editors,
             projects,
+            languages,
         })
     }
 
@@ -588,6 +641,14 @@ markers = ["Cargo.toml"]
 [[contributes.projects]]
 id = "dotnet"
 markers = ["*.sln", "*.csproj"]
+
+[[contributes.languages]]
+id = "rust"
+patterns = ["*.rs"]
+
+[[contributes.languages]]
+id = "cmake"
+patterns = ["*.cmake", "CMakeLists.txt"]
 "#;
 
     /// `FULL` with `from` replaced by `to`, which must be there.
@@ -727,6 +788,7 @@ entry = "tiny.wasm"
         assert!(manifest.capabilities.is_empty());
         assert!(manifest.commands.is_empty() && manifest.views.is_empty());
         assert!(manifest.editors.is_empty());
+        assert!(manifest.projects.is_empty() && manifest.languages.is_empty());
     }
 
     #[test]
@@ -819,6 +881,22 @@ entry = "tiny.wasm"
                 changed("\"*.csproj\"", "\"src/*.csproj\""),
                 "contributes.projects[1].markers[1]",
             ),
+            (
+                changed("id = \"cmake\"", "id = \"rust\""),
+                "contributes.languages[1].id",
+            ),
+            (
+                changed("id = \"cmake\"", "id = \"C++\""),
+                "contributes.languages[1].id",
+            ),
+            (
+                changed("[\"*.rs\"]", "[]"),
+                "contributes.languages[0].patterns",
+            ),
+            (
+                changed("\"CMakeLists.txt\"", "\"cmake/*.txt\""),
+                "contributes.languages[1].patterns[1]",
+            ),
         ];
         for (text, expected) in cases {
             let (field, message) = refusal(&text);
@@ -845,6 +923,26 @@ entry = "tiny.wasm"
         assert!(!cargo.marks("Cargo.toml.orig") && !cargo.marks("Cargo.lock"));
         assert!(dotnet.marks("App.csproj") && dotnet.marks("All.sln"));
         assert!(!dotnet.marks("App.fsproj"));
+    }
+
+    #[test]
+    fn a_language_knows_its_files_by_name_and_how_closely() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        let ids: Vec<_> = manifest
+            .languages
+            .iter()
+            .map(|language| &language.id)
+            .collect();
+        assert_eq!(ids, ["rust", "cmake"]);
+        let (rust, cmake) = (&manifest.languages[0], &manifest.languages[1]);
+        assert_eq!(cmake.patterns, ["*.cmake", "CMakeLists.txt"]);
+        // The whole name, in either case; the answer is the length of the pattern.
+        assert_eq!(rust.matches("main.rs"), Some(4));
+        assert_eq!(rust.matches("MAIN.RS"), Some(4));
+        assert_eq!(rust.matches("main.rs.bak"), None);
+        assert_eq!(cmake.matches("FindZlib.cmake"), Some(7));
+        assert_eq!(cmake.matches("cmakelists.txt"), Some(14));
+        assert_eq!(cmake.matches("notes.txt"), None);
     }
 
     #[test]
