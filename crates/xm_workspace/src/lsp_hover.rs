@@ -1,4 +1,5 @@
-//! Hover: an editor asks about a place of its text, and the file's language servers answer.
+//! Hover: an editor asks about a place of its text; it is told the diagnostics there, and
+//! the file's language servers answer.
 
 use gpui::{Context, Entity};
 use serde_json::json;
@@ -11,7 +12,8 @@ impl Workspace {
     /// Asks every language server that has the file of `editor` open, and answers hover,
     /// about the place at `place` (an offset of the text). Each answer is given to the
     /// editor when it comes, which shows it if that place is still the one it wants to
-    /// know about.
+    /// know about. Before them, the editor is given the diagnostics of the file that are
+    /// on that place: the answers are shown under them.
     pub(crate) fn request_hover(
         &mut self,
         editor: &Entity<Editor>,
@@ -25,6 +27,15 @@ impl Workspace {
         let Some(file) = self.open_files.iter().find(of_view) else {
             return;
         };
+        // What is already known about the place is said first: the diagnostics on it.
+        let on_place = |found: &crate::Diagnostic| found.range.contains(&place);
+        let diagnostics = self.diagnostics_of(&file.path);
+        let said = diagnostics.iter().filter(|found| on_place(found));
+        let said: Vec<String> = said.map(diagnostic_text).collect();
+        if !said.is_empty() {
+            let text = said.join("\n\n");
+            editor.update(cx, |editor, cx| editor.show_hover(place, &text, cx));
+        }
         for running in &self.language_servers {
             let open = running.documents.iter().find(|open| open.path == file.path);
             let (Some(server), Some(open)) = (&running.server, open) else {
@@ -50,5 +61,14 @@ impl Workspace {
             })
             .detach();
         }
+    }
+}
+
+/// What the hover popup says of a diagnostic: its message, after what found it if the
+/// server said.
+fn diagnostic_text(diagnostic: &crate::Diagnostic) -> String {
+    match &diagnostic.source {
+        Some(source) => format!("{source}: {}", diagnostic.message),
+        None => diagnostic.message.clone(),
     }
 }

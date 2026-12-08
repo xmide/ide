@@ -5046,3 +5046,72 @@ fn format_document_makes_the_changes_the_language_server_says(cx: &mut TestAppCo
     wait("the changes", cx, &|cx| state(cx).0.starts_with("// "));
     assert_eq!(state(cx), ("// one\ntwo\nthree\nx".to_string(), 18));
 }
+
+#[gpui::test]
+fn hover_on_a_diagnostic_says_it_above_what_the_server_answers(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("diagnostic-hover", &["app/cards.toml", "app/a.card"]);
+    let file = folder.0.join("app/a.card");
+    std::fs::write(&file, "héllo wörld\nsecond line\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&["--diagnose".to_owned()], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&file, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.open_files[0].views[0];
+        workspace.editor_of(view, cx).unwrap()
+    });
+
+    // Waits until `done` says so, doing meanwhile what the workspace does every
+    // `WATCH_INTERVAL`.
+    let wait = |what: &str,
+                cx: &mut gpui::VisualTestContext,
+                done: &dyn Fn(&mut gpui::VisualTestContext) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "timed out waiting for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.hover_text().map(ToString::to_string))
+    };
+    // The server found an error in `él` and a warning in `se`.
+    wait("the diagnostics", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.diagnostics_of(&file).len() == 2
+        })
+    });
+
+    // On the error: it is said, with what found it, and the server's answer comes under it.
+    cx.simulate_keystrokes("cmd-up right");
+    cx.simulate_keystrokes("cmd-k cmd-i");
+    wait("the answer", cx, &|cx| {
+        shown(cx).is_some_and(|it| it.contains("hover"))
+    });
+    let both = "fake: an error\n\nhover at 0:1\n```card\ncode\n```";
+    assert_eq!(shown(cx).as_deref(), Some(both));
+
+    // On the warning, of the line this server is slow on: it is said before the answer.
+    cx.simulate_keystrokes("escape down");
+    cx.simulate_keystrokes("cmd-k cmd-i");
+    assert_eq!(shown(cx).as_deref(), Some("fake: a warning"));
+
+    // Off it, only the server has something to say.
+    cx.simulate_keystrokes("escape up cmd-right");
+    cx.simulate_keystrokes("cmd-k cmd-i");
+    wait("the answer", cx, &|cx| shown(cx).is_some());
+    let alone = "hover at 0:11\n```card\ncode\n```";
+    assert_eq!(shown(cx).as_deref(), Some(alone));
+}
