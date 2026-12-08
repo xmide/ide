@@ -1,0 +1,354 @@
+//! Language servers: which ones are declared, and the ones running for this window.
+//!
+//! Whoever knows a language server (a plugin, from its manifest) declares it in the
+//! [`LanguageServerRegistry`]: the languages it serves, the kinds of project it works on and
+//! the program to run. A workspace runs a declared server once for each project root that
+//! has a file of the server's languages open: the nearest root of the server's kinds that
+//! holds the file, which is the folder the server runs in. A file in no such root has no
+//! server.
+//!
+//! A server stays while its declaration and its root do, also after its files are closed;
+//! it is stopped when either goes, when another folder is opened, and when the window
+//! closes. One that cannot be started, or ends by itself, is reported once and not tried
+//! again while its declaration and root stay.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui::{Context, Global, SharedString, Task};
+use xm_lsp::{LanguageServer, ResponseError, ServerEvent, ServerSpec};
+use xm_project::ProjectRoot;
+
+use crate::{Notification, NotificationLevel, Workspace, language_id, notify};
+
+/// A language server, as someone declared it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredLanguageServer {
+    /// Who declared it: a plugin's id. Its project kinds are this owner's.
+    pub owner: Arc<str>,
+    /// The owner's name for the user, which problems with the server are reported under.
+    pub owner_name: SharedString,
+    /// Unique among the owner's servers.
+    pub id: Arc<str>,
+    /// The ids of the languages it serves.
+    pub languages: Vec<String>,
+    /// The ids of the owner's project kinds in whose roots it runs.
+    pub projects: Vec<String>,
+    /// A path, or a name looked up in `PATH`.
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+impl DeclaredLanguageServer {
+    /// The root this server runs in for the file at `file`: the nearest folder holding the
+    /// file that is a root of one of the server's kinds. Both paths are from the open
+    /// folder, with `/` between directories.
+    fn root_for<'a>(&self, file: &str, roots: &'a [ProjectRoot]) -> Option<&'a str> {
+        let holds = |root: &str| {
+            let inside = file.strip_prefix(root);
+            root.is_empty() || inside.is_some_and(|rest| rest.starts_with('/'))
+        };
+        let mine = |root: &&ProjectRoot| self.runs_in(root) && holds(&root.path);
+        let nearest = roots.iter().filter(mine).max_by_key(|root| root.path.len());
+        nearest.map(|root| root.path.as_str())
+    }
+
+    /// Whether `root` is a root of one of this server's kinds.
+    fn runs_in(&self, root: &ProjectRoot) -> bool {
+        root.owner == self.owner && self.projects.iter().any(|kind| **kind == *root.kind)
+    }
+}
+
+/// The language servers that are declared, in declaration order.
+#[derive(Default)]
+pub struct LanguageServerRegistry {
+    servers: Vec<DeclaredLanguageServer>,
+}
+
+impl Global for LanguageServerRegistry {}
+
+impl LanguageServerRegistry {
+    pub fn register(&mut self, server: DeclaredLanguageServer) {
+        self.servers.push(server);
+    }
+
+    /// Removes every server of `owner`, as when a plugin is unloaded.
+    pub fn unregister_owner(&mut self, owner: &str) {
+        self.servers.retain(|server| &*server.owner != owner);
+    }
+}
+
+/// How far a language server of a workspace has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LanguageServerState {
+    /// Its process runs and is being greeted.
+    Starting,
+    /// It can be asked things.
+    Ready,
+    /// It could not be started, or ended by itself. The user was told.
+    Failed,
+}
+
+/// A language server of a workspace, for whoever wants to show or check them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningLanguageServer {
+    pub owner: Arc<str>,
+    pub id: Arc<str>,
+    /// The project root it runs in, from the open folder; empty for that folder itself.
+    pub root: String,
+    pub state: LanguageServerState,
+    /// The id of its process, while it has one.
+    pub process: Option<u32>,
+}
+
+/// A server this workspace started, or tried to.
+pub(crate) struct Running {
+    declared: DeclaredLanguageServer,
+    root: String,
+    /// Which start of this workspace it was, to tell its events from those of an earlier
+    /// server for the same root.
+    serial: u64,
+    state: LanguageServerState,
+    /// `None` once it failed. Dropping it ends the process.
+    server: Option<LanguageServer>,
+    /// Brings the server's events to this thread.
+    _events: Option<Task<()>>,
+}
+
+impl Workspace {
+    /// The language servers of this window, in the order they were started.
+    pub fn language_servers(&self) -> Vec<RunningLanguageServer> {
+        let shown = |running: &Running| RunningLanguageServer {
+            owner: running.declared.owner.clone(),
+            id: running.declared.id.clone(),
+            root: running.root.clone(),
+            state: running.state,
+            process: running.server.as_ref().map(LanguageServer::process_id),
+        };
+        self.language_servers.iter().map(shown).collect()
+    }
+
+    /// Another folder is opened, or the window closes: the servers are told to stop.
+    pub(crate) fn stop_language_servers(&mut self) {
+        for running in self.language_servers.drain(..) {
+            running.server.iter().for_each(LanguageServer::stop);
+        }
+    }
+
+    /// The application quits, which drops nothing: the servers are ended now, or they would
+    /// outlive it.
+    pub(crate) fn end_language_servers(&mut self) {
+        self.language_servers.clear();
+    }
+
+    /// Stops the servers whose declaration or root is gone, and starts the ones the open
+    /// files need and do not have.
+    pub(crate) fn refresh_language_servers(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = &self.project else {
+            return;
+        };
+        let folder = project.entry(project.root()).path().to_path_buf();
+        let roots = self.project_roots();
+        let registry = cx.try_global::<LanguageServerRegistry>();
+        let declared = registry.map_or(&[][..], |registry| &registry.servers);
+
+        let before = self.language_servers.len();
+        self.language_servers.retain(|running| {
+            let has_root =
+                |root: &ProjectRoot| root.path == running.root && running.declared.runs_in(root);
+            let stays = declared.contains(&running.declared) && roots.iter().any(has_root);
+            if !stays {
+                running.server.iter().for_each(LanguageServer::stop);
+            }
+            stays
+        });
+        let mut changed = self.language_servers.len() != before;
+
+        self.forget_closed_tabs(cx);
+        let mut wanted: Vec<(DeclaredLanguageServer, String)> = Vec::new();
+        for file in &self.open_files {
+            let Ok(inside) = file.path.strip_prefix(&folder) else {
+                continue;
+            };
+            let Some(language) = language_id(&file.path, cx) else {
+                continue;
+            };
+            let names = inside.iter().map(|name| name.to_string_lossy());
+            let inside = names.collect::<Vec<_>>().join("/");
+            for server in declared {
+                if !server.languages.iter().any(|id| **id == *language) {
+                    continue;
+                }
+                let Some(root) = server.root_for(&inside, &roots) else {
+                    continue;
+                };
+                let same = |running: &Running| running.declared == *server && running.root == root;
+                let is_wanted = wanted
+                    .iter()
+                    .any(|(wanted, at)| wanted == server && at == root);
+                if !is_wanted && !self.language_servers.iter().any(same) {
+                    wanted.push((server.clone(), root.to_owned()));
+                }
+            }
+        }
+        for (declared, root) in wanted {
+            let working_folder = match root.is_empty() {
+                true => folder.clone(),
+                false => folder.join(&root),
+            };
+            self.start_language_server(declared, root, working_folder, cx);
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn start_language_server(
+        &mut self,
+        declared: DeclaredLanguageServer,
+        root: String,
+        folder: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.language_servers_started += 1;
+        let serial = self.language_servers_started;
+        let spec = ServerSpec {
+            program: declared.program.clone(),
+            args: declared.args.clone(),
+            root: folder,
+            ..ServerSpec::default()
+        };
+        // The server's events come on threads of its own.
+        let (sender, events) = async_channel::unbounded();
+        let started = LanguageServer::start(spec, move |event| {
+            let _ = sender.send_blocking(event);
+        });
+        let mut running = Running {
+            declared,
+            root,
+            serial,
+            state: LanguageServerState::Starting,
+            server: None,
+            _events: None,
+        };
+        match started {
+            Ok(server) => {
+                running.server = Some(server);
+                running._events = Some(cx.spawn(async move |workspace, cx| {
+                    while let Ok(event) = events.recv().await {
+                        let handled = workspace.update(cx, |workspace, cx| {
+                            workspace.language_server_event(serial, event, cx);
+                        });
+                        if handled.is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+            Err(error) => {
+                running.state = LanguageServerState::Failed;
+                report(&running, &format!("was not started: {}", error.reason), cx);
+            }
+        }
+        self.language_servers.push(running);
+    }
+
+    /// What the server started as number `serial` did. Nothing, if it is no longer one of
+    /// this workspace's: it was stopped.
+    fn language_server_event(&mut self, serial: u64, event: ServerEvent, cx: &mut Context<Self>) {
+        let is_it = |running: &&mut Running| running.serial == serial;
+        let Some(running) = self.language_servers.iter_mut().find(is_it) else {
+            return;
+        };
+        match event {
+            ServerEvent::Ready => running.state = LanguageServerState::Ready,
+            // Nothing a server asks for is done yet.
+            ServerEvent::Request { id, method, .. } => {
+                if let Some(server) = &running.server {
+                    server.respond(&id, Err(ResponseError::method_not_found(&method)));
+                }
+                return;
+            }
+            ServerEvent::Notification { .. } => return,
+            ServerEvent::Exited(exit) => {
+                if let Some(server) = running.server.take() {
+                    let log = server.stderr();
+                    let log = log.trim_end();
+                    if !log.is_empty() {
+                        eprintln!(
+                            "xmide: [{}] {}:\n{log}",
+                            running.declared.owner, running.declared.id
+                        );
+                    }
+                }
+                running.state = LanguageServerState::Failed;
+                running._events = None;
+                report(running, &exit.to_string(), cx);
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// Tells the user, under the name of who declared it, what went wrong with a server.
+fn report(running: &Running, problem: &str, cx: &mut Context<Workspace>) {
+    let (owner, id) = (&running.declared.owner, &running.declared.id);
+    let place = match running.root.is_empty() {
+        true => String::new(),
+        false => format!(" in {}", running.root),
+    };
+    eprintln!("xmide: [{owner}] language server {id}{place} {problem}");
+    let text = format!("The language server {id}{place} {problem}.");
+    let source = running.declared.owner_name.clone();
+    notify(
+        Notification::new(NotificationLevel::Error, source, text),
+        cx,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_has_the_nearest_root_of_its_servers_kinds() {
+        let root = |path: &str, owner: &str, kind: &str| ProjectRoot {
+            path: path.into(),
+            owner: owner.into(),
+            kind: kind.into(),
+        };
+        let roots = [
+            root("", "web", "npm"),
+            root("app", "rust", "cargo"),
+            root("app", "web", "npm"),
+            root("app/crates/core", "rust", "cargo"),
+            root("apple", "rust", "cargo"),
+            root("tools", "rust", "bazel"),
+        ];
+        let server = |owner: &str, projects: &[&str]| DeclaredLanguageServer {
+            owner: owner.into(),
+            owner_name: owner.to_owned().into(),
+            id: "ls".into(),
+            languages: vec!["any".into()],
+            projects: projects.iter().map(ToString::to_string).collect(),
+            program: "ls".into(),
+            args: Vec::new(),
+        };
+        let rust = server("rust", &["cargo"]);
+        assert_eq!(rust.root_for("app/src/main.rs", &roots), Some("app"));
+        let deep = "app/crates/core/src/lib.rs";
+        assert_eq!(rust.root_for(deep, &roots), Some("app/crates/core"));
+        // A folder whose name only starts like a root's is not in it; neither is the root.
+        assert_eq!(rust.root_for("apple/x.rs", &roots), Some("apple"));
+        assert_eq!(rust.root_for("apples/x.rs", &roots), None);
+        assert_eq!(rust.root_for("app", &roots), None);
+        // Roots of other kinds and of other owners are not this server's.
+        assert_eq!(rust.root_for("tools/x.rs", &roots), None);
+        assert_eq!(rust.root_for("readme.rs", &roots), None);
+        let web = server("web", &["npm", "deno"]);
+        assert_eq!(web.root_for("readme.js", &roots), Some(""));
+        assert_eq!(web.root_for("tools/x.js", &roots), Some(""));
+        assert_eq!(web.root_for("app/x.js", &roots), Some("app"));
+    }
+}

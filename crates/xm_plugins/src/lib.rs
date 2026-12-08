@@ -46,10 +46,10 @@ use xm_plugin_host::{
 };
 use xm_ui_tree::TreeError;
 use xm_workspace::{
-    BottomPanelRegistry, CustomEditorData, CustomEditorRegistry, CustomEditorView, EditorRequest,
-    LanguageIdRegistry, Notification, NotificationCenter, NotificationLevel, Progress,
-    ProjectKindRegistry, SavedView, SecondarySidePanelRegistry, SidePanelRegistry,
-    ViewTabRestorers, Workspace,
+    BottomPanelRegistry, CustomEditorData, CustomEditorRegistry, CustomEditorView,
+    DeclaredLanguageServer, EditorRequest, LanguageIdRegistry, LanguageServerRegistry,
+    Notification, NotificationCenter, NotificationLevel, Progress, ProjectKindRegistry, SavedView,
+    SecondarySidePanelRegistry, SidePanelRegistry, ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -697,6 +697,7 @@ impl Plugins {
                 register_editors(&manifest, cx);
                 register_projects(&manifest, cx);
                 register_languages(&manifest, cx);
+                register_language_servers(&manifest, &folder, cx);
                 // Its view tabs of an earlier run, in the folders that are open or will be.
                 let restorers = cx.default_global::<ViewTabRestorers>();
                 restorers.register(manifest.id.clone(), |saved, _, window, cx| {
@@ -1113,9 +1114,29 @@ fn register_languages(manifest: &Manifest, cx: &mut App) {
     }
 }
 
+/// Declares the language servers of a plugin that was just activated, under the plugin's id:
+/// the workspaces run them for the files of their languages (decision-29).
+fn register_language_servers(manifest: &Manifest, folder: &Path, cx: &mut App) {
+    for contributed in &manifest.language_servers {
+        let program = contributed.program_path(folder);
+        let server = DeclaredLanguageServer {
+            owner: manifest.id.as_str().into(),
+            owner_name: manifest.name.clone().into(),
+            id: contributed.id.as_str().into(),
+            languages: contributed.languages.clone(),
+            projects: contributed.projects.clone(),
+            program: program.to_string_lossy().into_owned(),
+            args: contributed.args.clone(),
+        };
+        cx.default_global::<LanguageServerRegistry>()
+            .register(server);
+    }
+}
+
 /// Takes what a plugin contributed out of the IDE when it is unloaded: its commands are no
 /// longer actions, their keys are free, its views are no longer side panels, its editors
-/// no longer open files, its project kinds have no roots and its languages have no files. A
+/// no longer open files, its project kinds have no roots, its languages have no files and
+/// its language servers are no longer declared, which stops them. A
 /// window showing one of its views goes back to its first panel, and the files open in its
 /// editors are opened again as text.
 fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
@@ -1147,6 +1168,10 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     }
     if !manifest.languages.is_empty() {
         cx.default_global::<LanguageIdRegistry>()
+            .unregister_owner(&manifest.id);
+    }
+    if !manifest.language_servers.is_empty() {
+        cx.default_global::<LanguageServerRegistry>()
             .unregister_owner(&manifest.id);
     }
     cx.refresh_windows();

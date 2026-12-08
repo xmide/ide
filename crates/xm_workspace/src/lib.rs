@@ -40,6 +40,7 @@ mod file_tab;
 mod fuzzy;
 mod fuzzy_path;
 mod go_to_file;
+mod language_servers;
 mod languages;
 mod notifications;
 mod palette_host;
@@ -74,6 +75,9 @@ pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
+pub use language_servers::{
+    DeclaredLanguageServer, LanguageServerRegistry, LanguageServerState, RunningLanguageServer,
+};
 pub use languages::{LanguageIdRegistry, language_id};
 pub use notifications::{
     INFO_LIFETIME, Notification, NotificationCenter, NotificationLevel, Progress, notify,
@@ -257,6 +261,10 @@ pub struct Workspace {
     file_index: Option<FileIndex>,
     /// The projects found in that folder. See `project_roots.rs`.
     project_roots: project_roots::FoundRoots,
+    /// The language servers started for that folder. See `language_servers.rs`.
+    language_servers: Vec<language_servers::Running>,
+    /// How many were started so far: the last one's number.
+    language_servers_started: u64,
     /// The watch on that folder, for changes made by other programs. See `project.rs`.
     project_watch: Option<project::ProjectWatch>,
     /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
@@ -348,6 +356,13 @@ impl Workspace {
         Self::observe_notifications(cx);
         bottom_dock::keep_panel_commands(cx);
 
+        // Quitting drops nothing, and a language server left running would stay.
+        cx.on_app_quit(|workspace, _| {
+            workspace.end_language_servers();
+            async {}
+        })
+        .detach();
+
         // An editor that leaves the registry (its plugin was unloaded) leaves its tabs, and
         // one that arrives (its plugin was loaded after the file opened) takes them.
         cx.observe_global_in::<CustomEditorRegistry>(window, |workspace, window, cx| {
@@ -370,6 +385,8 @@ impl Workspace {
             file_finder: None,
             file_index: None,
             project_roots: project_roots::FoundRoots::default(),
+            language_servers: Vec::new(),
+            language_servers_started: 0,
             // Start on the first registered panel.
             active_panel: cx
                 .try_global::<SidePanelRegistry>()

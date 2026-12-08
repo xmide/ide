@@ -125,13 +125,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.modified_views(cx).is_empty() {
+            self.stop_language_servers();
             return true;
         }
         let closing = self.close_modified_tabs(window, cx);
         cx.spawn_in(window, async move |workspace, cx| {
             if closing.await {
                 workspace
-                    .update_in(cx, |_, window, _| window.remove_window())
+                    .update_in(cx, |workspace, window, _| {
+                        workspace.stop_language_servers();
+                        window.remove_window();
+                    })
                     .ok();
             }
         })

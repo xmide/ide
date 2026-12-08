@@ -206,6 +206,11 @@ impl LanguageServer {
         Ok(Self { inner })
     }
 
+    /// The id of the server's process, as the system knows it.
+    pub fn process_id(&self) -> u32 {
+        lock(&self.inner.process).child.id()
+    }
+
     /// What the server can do, once it is ready.
     pub fn capabilities(&self) -> Option<&ServerCapabilities> {
         self.initialized().map(|result| &result.capabilities)

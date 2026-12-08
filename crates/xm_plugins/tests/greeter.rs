@@ -2,9 +2,11 @@
 //! component on the plugin thread, its panels in a window.
 
 use std::{
-    fs,
-    path::Path,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
     rc::Rc,
+    sync::OnceLock,
     thread,
     time::{Duration, Instant},
 };
@@ -19,9 +21,9 @@ use xm_plugin_api::MANIFEST_FILE;
 use xm_plugins::{PluginViewPanel, Plugins};
 use xm_ui_tree::NodeKind;
 use xm_workspace::{
-    BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest, Notification,
-    NotificationCenter, ProjectKindRegistry, SessionStore, SidePanelRegistry, Workspace,
-    language_id,
+    BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest, LanguageServerState,
+    Notification, NotificationCenter, ProjectKindRegistry, SessionStore, SidePanelRegistry,
+    Workspace, language_id,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -858,4 +860,203 @@ fn the_languages_of_the_installed_plugins_have_their_files_known(cx: &mut TestAp
         holiday.as_deref() == Some("greeting")
     });
     assert_eq!(language("rome.postcard", cx), None);
+}
+
+/// The fake language server of `xm_lsp`, built once per test run.
+fn fake_language_server() -> &'static Path {
+    static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        // Into the target folder this test was built in, where most of it is built already.
+        let target_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
+        let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let output = Command::new(cargo)
+            .args([
+                "build",
+                "--locked",
+                "-p",
+                "xm_lsp",
+                "--bin",
+                "xm-lsp-fake-server",
+            ])
+            .arg("--target-dir")
+            .arg(target_dir)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("cargo runs");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "building the fake server: {errors}"
+        );
+        let program = format!("xm-lsp-fake-server{}", env::consts::EXE_SUFFIX);
+        target_dir.join("debug").join(program)
+    })
+}
+
+/// Whether the process `id` is still there.
+#[cfg(unix)]
+fn is_running(id: u32) -> bool {
+    let kill = Command::new("kill").args(["-0", &id.to_string()]).output();
+    kill.expect("kill runs").status.success()
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-language-servers");
+    let _ = fs::remove_dir_all(&root);
+    let (plugins_dir, project) = (root.join("plugins"), root.join("p"));
+    // The fixture with a language server for its cards and one that cannot be started, and
+    // the same plugin under another id, whose projects have another marker.
+    let (hello, other) = (plugins_dir.join("hello"), plugins_dir.join("other"));
+    let fixture = common::fixture_folder();
+    for folder in [&hello, &other] {
+        fs::create_dir_all(folder).unwrap();
+        fs::copy(fixture.join(common::WASM), folder.join(common::WASM)).unwrap();
+    }
+    let server = |id: &str, program: &Path| {
+        format!(
+            "\n[[contributes.language-servers]]\nid = \"{id}\"\nlanguages = [\"greeting\"]\n\
+             projects = [\"cards\"]\nprogram = '{}'\n",
+            program.display()
+        )
+    };
+    let manifest = fs::read_to_string(fixture.join(MANIFEST_FILE)).unwrap();
+    // The language's files are not the ones the fixture's own editor opens.
+    let language = "id = \"greeting\"\npatterns = [\"*.greeting\"]";
+    assert!(manifest.contains(language));
+    let manifest = manifest
+        .replace(language, "id = \"greeting\"\npatterns = [\"*.card\"]")
+        .replace("entry = ", "capabilities = [\"process\"]\nentry = ")
+        + &server("cards-ls", fake_language_server());
+    let broken = server("broken", &root.join("no-such-server"));
+    fs::write(hello.join(MANIFEST_FILE), manifest.clone() + &broken).unwrap();
+    let manifest = manifest
+        .replace("id = \"xmide.hello\"", "id = \"xmide.other\"")
+        .replace("name = \"Hello\"", "name = \"Other\"")
+        .replace("cards.toml", "decks.toml");
+    fs::write(other.join(MANIFEST_FILE), manifest).unwrap();
+    for file in [
+        "one/cards.toml",
+        "one/a.card",
+        "one/notes.md",
+        "two/cards.toml",
+        "two/decks.toml",
+        "two/b.card",
+        "two/deep/c.card",
+        "loose/d.card",
+    ] {
+        fs::create_dir_all(project.join(file).parent().unwrap()).unwrap();
+        fs::write(project.join(file), "").unwrap();
+    }
+
+    start(&plugins_dir, cx);
+    let (workspace, cx) = cx.add_window_view(Workspace::new);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&project, window, cx).unwrap();
+    });
+    let open = |file: &str, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(project.join(file), window, cx);
+        });
+    };
+    // The servers, as `owner/id in root: state`, once the workspace has looked again, and
+    // the processes of those that run.
+    let look = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let servers = workspace.read_with(cx, |workspace, _| workspace.language_servers());
+        let line = |server: &xm_workspace::RunningLanguageServer| {
+            let (owner, id, root) = (&server.owner, &server.id, &server.root);
+            format!("{owner}/{id} in {root}: {:?}", server.state)
+        };
+        let mut lines: Vec<_> = servers.iter().map(line).collect();
+        lines.sort();
+        let ready = |server: &&xm_workspace::RunningLanguageServer| {
+            server.state == LanguageServerState::Ready
+        };
+        let processes: Vec<u32> = servers
+            .iter()
+            .filter(ready)
+            .filter_map(|s| s.process)
+            .collect();
+        (lines, processes)
+    };
+    let reported = |cx: &mut TestAppContext| {
+        let mut reported = notifications(cx);
+        reported.retain(|line| line.contains("language server"));
+        reported.sort();
+        reported
+    };
+
+    // Files of no language, and of the language but in no project: no server.
+    open("one/notes.md", cx);
+    open("loose/d.card", cx);
+    wait_for("the roots", cx, |cx| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| workspace.project_roots().len() == 3)
+    });
+    assert_eq!(look(cx).0, [""; 0]);
+
+    // A file of a project: its plugin's servers, in the project's root. The other plugin
+    // has no project there.
+    open("one/a.card", cx);
+    let one = [
+        "xmide.hello/broken in one: Failed",
+        "xmide.hello/cards-ls in one: Ready",
+    ];
+    wait_for("the server of the first root", cx, |cx| look(cx).0 == one);
+
+    // Two files of another root, which is a project for both plugins: one server each, and
+    // they all run at once.
+    open("two/b.card", cx);
+    open("two/deep/c.card", cx);
+    let all = [
+        one[0],
+        "xmide.hello/broken in two: Failed",
+        one[1],
+        "xmide.hello/cards-ls in two: Ready",
+        "xmide.other/cards-ls in two: Ready",
+    ];
+    wait_for("the servers of both roots", cx, |cx| look(cx).0 == all);
+    let (_, processes) = look(cx);
+    assert_eq!(processes.len(), 3);
+    assert!(processes.iter().all(|id| is_running(*id)));
+    // The server that cannot be started was reported once for each root, and is not tried
+    // again.
+    let problem = |root: &str| {
+        let reason = "was not started: No such file or directory (os error 2)";
+        format!("Error Hello: The language server broken in {root} {reason}.")
+    };
+    assert_eq!(reported(cx), [problem("one"), problem("two")]);
+
+    // A root that is no longer one loses its servers: here, the first plugin's.
+    fs::remove_file(project.join("two/cards.toml")).unwrap();
+    let fewer = [one[0], one[1], all[4]];
+    wait_for("the servers of what is left", cx, |cx| look(cx).0 == fewer);
+    let (_, left) = look(cx);
+    let stopped: Vec<u32> = processes
+        .iter()
+        .copied()
+        .filter(|id| !left.contains(id))
+        .collect();
+    assert_eq!((left.len(), stopped.len()), (2, 1));
+    wait_for("the end of its process", cx, |_| !is_running(stopped[0]));
+
+    // A plugin that is gone takes its servers with it.
+    cx.update(|_, cx| {
+        fs::remove_dir_all(&other).unwrap();
+        xm_plugins::reload(cx);
+    });
+    wait_for("the servers of one plugin", cx, |cx| look(cx).0 == one);
+    wait_for("the end of the other's", cx, |_| {
+        left.iter().filter(|id| is_running(**id)).count() <= 1
+    });
+
+    // And the window takes the rest.
+    let (_, last) = look(cx);
+    assert!(is_running(last[0]));
+    assert!(cx.simulate_close());
+    wait_for("the end of the last one", cx, |_| !is_running(last[0]));
 }
