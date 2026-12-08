@@ -5115,3 +5115,94 @@ fn hover_on_a_diagnostic_says_it_above_what_the_server_answers(cx: &mut TestAppC
     let alone = "hover at 0:11\n```card\ncode\n```";
     assert_eq!(shown(cx).as_deref(), Some(alone));
 }
+
+#[gpui::test]
+fn breakpoints_follow_edits_and_renames_and_come_back_with_the_folder(cx: &mut TestAppContext) {
+    use std::path::Path;
+    use xm_project::Breakpoint;
+    let folder = TestFolder::new("breakpoints", &["a.txt", "b.txt"]);
+    let sessions = TestFolder::new("breakpoints-store", &[]);
+    let (a, b, c) = (
+        folder.0.join("a.txt"),
+        folder.0.join("b.txt"),
+        folder.0.join("c.txt"),
+    );
+    std::fs::write(&a, "one\ntwo\nthree\nfour\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let open_folder = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(&folder.0, window, cx).unwrap()
+        });
+        cx.run_until_parked();
+    };
+    // Where the breakpoints of a file are, and where its gutter shows them.
+    let lines = |workspace: &Entity<Workspace>, file: &Path, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let kept = workspace.breakpoints().in_file(file).iter();
+            let kept: Vec<_> = kept.map(|(_, breakpoint)| breakpoint.line).collect();
+            let shown = workspace.document_of(file, cx).map(|document| {
+                let markers = document.read(cx).gutter_markers(BREAKPOINT_MARKERS);
+                markers.iter().map(|marker| marker.line).collect::<Vec<_>>()
+            });
+            (kept, shown)
+        })
+    };
+    let edit = |workspace: &Entity<Workspace>,
+                file: &Path,
+                range: std::ops::Range<usize>,
+                text: &str,
+                cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let document = workspace.document_of(file, cx).unwrap();
+            document.update(cx, |document, cx| document.replace(&[(range, text)], cx));
+        });
+        cx.run_until_parked();
+    };
+
+    // Set while the file is closed and while it is open; the gutter shows them once open.
+    open_folder(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_breakpoint(&a, Breakpoint::at(1), cx);
+        workspace.set_breakpoint(&b, Breakpoint::at(0), cx);
+        workspace.open_file(&a, window, cx);
+        let conditional = Breakpoint {
+            enabled: false,
+            condition: Some("n > 2".into()),
+            ..Breakpoint::at(2)
+        };
+        workspace.set_breakpoint(&a, conditional, cx);
+    });
+    assert_eq!(lines(&workspace, &a, cx), (vec![1, 2], Some(vec![1, 2])));
+    assert_eq!(lines(&workspace, &b, cx), (vec![0], None));
+
+    // Lines typed above push them down; joining their two lines leaves one.
+    edit(&workspace, &a, 0..0, "zero\n", cx);
+    assert_eq!(lines(&workspace, &a, cx), (vec![2, 3], Some(vec![2, 3])));
+    edit(&workspace, &a, 12..13, "", cx);
+    assert_eq!(lines(&workspace, &a, cx), (vec![2], Some(vec![2])));
+
+    // Renamed, the file keeps them; so does what is written down for the folder.
+    std::fs::rename(&a, &c).unwrap();
+    workspace.update(cx, |workspace, cx| workspace.move_open_files(&a, &c, cx));
+    assert_eq!(lines(&workspace, &c, cx), (vec![2], Some(vec![2])));
+    assert_eq!(lines(&workspace, &a, cx), (vec![], None));
+    let saved = xm_project::Session::load(&sessions.0, &folder.0).unwrap();
+    let saved = saved.breakpoints.into_iter();
+    let saved: Vec<_> = saved
+        .map(|saved| (saved.file, saved.breakpoint.line))
+        .collect();
+    assert_eq!(saved, [(b.clone(), 0), (c.clone(), 2)]);
+
+    // The IDE starts again: they are back, and drawn in the file that opens again.
+    let (again, cx) = cx.add_window_view(Workspace::new);
+    open_folder(&again, cx);
+    assert_eq!(lines(&again, &c, cx), (vec![2], Some(vec![2])));
+    assert_eq!(lines(&again, &b, cx), (vec![0], None));
+    // Removed, it is gone from the gutter too.
+    again.update(cx, |workspace, cx| {
+        let id = workspace.breakpoints().in_file(&c)[0].0;
+        workspace.remove_breakpoint(id, cx);
+    });
+    assert_eq!(lines(&again, &c, cx), (vec![], Some(vec![])));
+}

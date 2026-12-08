@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{App, Context, EntityId, Global, Window};
-use xm_project::{Session, SessionTab};
+use xm_project::{Breakpoints, Session, SessionTab};
 
 use crate::Workspace;
 
@@ -97,6 +97,7 @@ impl Workspace {
     /// owner that is late, or missing this once, does not lose them.
     fn session_now(&self, cx: &App) -> Session {
         let mut session = Session::default();
+        session.breakpoints = self.breakpoints.saved();
         // The panel still waited for, before the one shown in its place meanwhile.
         let panel = self.wanted_bottom_panel.as_ref();
         let panel = panel.or(self.active_bottom_panel.as_ref());
@@ -177,6 +178,9 @@ impl Workspace {
         // change on.
         self.session = Session::default();
         self.saved_views.clear();
+        // Before its files open: they show their breakpoints as they do.
+        let breakpoints = saved.as_ref().map(|saved| saved.breakpoints.as_slice());
+        self.breakpoints = Breakpoints::from_saved(breakpoints.unwrap_or_default());
         let Some(saved) = saved else {
             return;
         };

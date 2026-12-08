@@ -26,6 +26,7 @@
 
 mod activity_bar;
 mod bottom_dock;
+mod breakpoints;
 mod close;
 mod command_palette;
 mod context_menu;
@@ -66,6 +67,7 @@ mod status_bar;
 mod title_bar;
 
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
+pub use breakpoints::BREAKPOINT_MARKERS;
 pub use close::quit;
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use context_menu::{ContextMenu, ContextMenuItem};
@@ -108,7 +110,7 @@ use gpui::{
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_editor::{Document, Editor, EditorEvent};
-use xm_project::{FileIndex, Session, Worktree};
+use xm_project::{Breakpoints, FileIndex, Session, Worktree};
 use xm_text::Buffer;
 
 use dock_resize::DockPosition;
@@ -306,6 +308,8 @@ pub struct Workspace {
     /// What is open in the project's folder, as last written down or read back: see
     /// `session.rs`.
     session: Session,
+    /// The project's breakpoints, saved with the session. See `breakpoints.rs`.
+    breakpoints: Breakpoints,
     /// While the files of the last time are being opened again: not the time to write down
     /// what is open.
     restoring_session: bool,
@@ -430,6 +434,7 @@ impl Workspace {
             editor_moves: HashMap::new(),
             recent_files: Vec::new(),
             session: Session::default(),
+            breakpoints: Breakpoints::default(),
             restoring_session: false,
             view_states: HashMap::new(),
             saved_views: Vec::new(),

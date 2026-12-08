@@ -28,7 +28,7 @@ pub(crate) fn language_of(path: &Path, cx: &App) -> Option<Arc<Language>> {
 /// Whether `a` and `b` name the same file: the same path, or two spellings of it (through a
 /// symbolic link, or with `..`) that lead to the same place. A file that does not exist is
 /// only itself.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     a == b
         || matches!(
             (std::fs::canonicalize(a), std::fs::canonicalize(b)),
@@ -234,6 +234,7 @@ impl Workspace {
         let view = file.views[0];
         self.open_files.push(file);
         self.highlight_view(view, cx);
+        self.track_breakpoints(path, cx);
         // Its folder is watched from now on, wherever it is.
         self.watch_loaded_directories();
     }
@@ -358,6 +359,8 @@ impl Workspace {
         }
         // Their folders are watched, wherever they now are.
         self.watch_loaded_directories();
+        self.breakpoints.rename(from, to);
+        self.save_session(cx);
     }
 
     /// Whether the file at `path` has a tab.

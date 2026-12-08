@@ -10,6 +10,7 @@
 //! - `search`: the files of the folder that contain some text, found in the background.
 //! - `session`: what was open in the folder, kept between runs of the IDE.
 
+mod breakpoints;
 mod file;
 mod index;
 mod platform;
@@ -19,6 +20,9 @@ mod session;
 mod watch;
 mod worktree;
 
+pub use breakpoints::{
+    Breakpoint, BreakpointId, BreakpointState, Breakpoints, DebugSessionId, SavedBreakpoint,
+};
 pub use file::{
     FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile, file_stamp, read_text_file,
     write_text_file,

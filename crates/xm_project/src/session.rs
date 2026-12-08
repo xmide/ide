@@ -19,6 +19,11 @@
 //! owner = "xmide.sql"
 //! title = "Results (42)"
 //! state = '{"query":"select 1"}'
+//!
+//! [[breakpoints]]
+//! file = "/work/site/build.rs"
+//! line = 11
+//! condition = "pages > 3"
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -26,7 +31,7 @@ use std::{env, fs, io};
 
 use serde::{Deserialize, Serialize};
 
-use crate::platform;
+use crate::{SavedBreakpoint, platform};
 
 /// Environment variable that names the sessions folder, in place of the user's own.
 pub const SESSIONS_DIR_VARIABLE: &str = "XMIDE_SESSIONS_DIR";
@@ -83,6 +88,9 @@ pub struct Session {
     pub hidden_bottom_panels: Vec<String>,
     #[serde(default)]
     pub tabs: Vec<SessionTab>,
+    /// The folder's breakpoints; `line` is counted from 0. See `breakpoints.rs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breakpoints: Vec<SavedBreakpoint>,
 }
 
 impl Session {
@@ -155,6 +163,13 @@ mod tests {
                 },
                 tab("/work/site/style.css"),
             ],
+            breakpoints: vec![SavedBreakpoint {
+                file: "/work/site/build.rs".into(),
+                breakpoint: crate::Breakpoint {
+                    condition: Some("pages > 3".into()),
+                    ..crate::Breakpoint::at(11)
+                },
+            }],
             ..Session::default()
         };
         session.save(&sessions, &site).unwrap();
@@ -163,6 +178,7 @@ mod tests {
         assert_eq!((loaded.active, &loaded.tabs), (Some(1), &session.tabs));
         assert_eq!(loaded.bottom_panel.as_deref(), Some("terminal"));
         assert_eq!(loaded.hidden_bottom_panels, ["output"]);
+        assert_eq!(loaded.breakpoints, session.breakpoints);
         assert_eq!(Session::load(&sessions, &blog), None);
 
         // A later save replaces it; a file that is not a session restores nothing.
