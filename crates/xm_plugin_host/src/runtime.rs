@@ -48,7 +48,10 @@ pub fn discover(plugins_dir: &Path) -> Vec<PathBuf> {
 #[derive(Debug)]
 pub enum PluginEvent {
     /// A plugin was loaded and its `activate` returned.
-    Activated { manifest: Manifest, folder: PathBuf },
+    Activated {
+        manifest: Box<Manifest>,
+        folder: PathBuf,
+    },
     /// The plugin in `folder` could not be loaded or activated, and is not running.
     Problem { folder: PathBuf, error: String },
     /// The answer to [`PluginRuntime::unload`]: the plugin is gone, with the processes it
@@ -700,6 +703,7 @@ impl Plugins {
                     instance,
                 };
                 self.running.insert(manifest.id.clone(), running);
+                let manifest = Box::new(manifest);
                 (self.emit)(PluginEvent::Activated { manifest, folder });
             }
             Err(error) => (self.emit)(PluginEvent::Problem { folder, error }),

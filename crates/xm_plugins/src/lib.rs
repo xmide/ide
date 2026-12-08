@@ -703,6 +703,7 @@ impl Plugins {
                     let window = window.window_handle();
                     cx.update_global::<Plugins, _>(|plugins, _| plugins.restore_tab(saved, window));
                 });
+                let manifest = *manifest;
                 self.active.push(ActivePlugin { manifest, folder });
             }
             PluginEvent::Problem { folder, error } => {
@@ -1385,6 +1386,7 @@ mod tests {
 
         let manifest = Manifest::parse(MANIFEST).unwrap();
         let folder = PathBuf::from("/plugins/hello");
+        let manifest = Box::new(manifest);
         apply(PluginEvent::Activated { manifest, folder }, cx);
 
         // Every command is an action with its title; the free key is bound, the others are
@@ -1469,6 +1471,7 @@ mod tests {
         // keys, and none about commands or a key that is already there.
         let manifest = Manifest::parse(MANIFEST).unwrap();
         let folder = PathBuf::from("/plugins/hello");
+        let manifest = Box::new(manifest);
         apply(PluginEvent::Activated { manifest, folder }, cx);
         cx.update(|cx| {
             assert_eq!(cx.global::<ActionRegistry>().len(), 4);
@@ -1546,6 +1549,7 @@ mod tests {
         });
         let manifest = Manifest::parse(VIEW_MANIFEST).unwrap();
         let folder = PathBuf::from("/plugins/hello");
+        let manifest = Box::new(manifest);
         apply(PluginEvent::Activated { manifest, folder }, cx);
 
         let build = cx.update(|cx| {
@@ -1646,6 +1650,7 @@ mod tests {
         });
         let manifest = Manifest::parse(VIEW_MANIFEST).unwrap();
         let folder = PathBuf::from("/plugins/hello");
+        let manifest = Box::new(manifest);
         apply(PluginEvent::Activated { manifest, folder }, cx);
         apply(rendered(Ok(column(&[2], vec![text(2, "New")]))), cx);
         assert_eq!(tree(cx), shown);
@@ -1696,6 +1701,7 @@ mod tests {
         );
         let manifest = Manifest::parse(&manifest).unwrap();
         let folder = PathBuf::from("/plugins/hello");
+        let manifest = Box::new(manifest);
         apply(PluginEvent::Activated { manifest, folder }, cx);
         let build = cx.update(|cx| {
             let registry = cx.global::<CustomEditorRegistry>();

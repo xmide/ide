@@ -37,6 +37,15 @@
 //! [[contributes.languages]]    # optional, any number: languages (decision-28)
 //! id = "rust"                  # the language's id, the same for every plugin
 //! patterns = ["*.rs"]          # the names of its files; the same patterns as for editors
+//!
+//! [[contributes.language-servers]]  # optional, any number: language servers the IDE
+//!                              # starts itself (decision-29); needs the capability "process"
+//! id = "rust-analyzer"         # unique in this plugin
+//! languages = ["rust"]         # the languages it serves, declared above
+//! projects = ["cargo"]         # the project kinds, declared above, in whose roots it runs
+//! program = "rust-analyzer"    # a name looked up in PATH, an absolute path, or a path
+//!                              # with folders, inside the plugin's folder
+//! args = ["--stdio"]           # optional
 //! ```
 //!
 //! Unknown keys are refused rather than ignored, so a typo is found when the plugin is
@@ -197,6 +206,36 @@ impl LanguageContribution {
     }
 }
 
+/// A language server the IDE starts and talks to itself (decision-29): one for each root of
+/// its project kinds that has a file of its languages open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanguageServerContribution {
+    /// Unique within the plugin.
+    pub id: String,
+    /// The ids of the languages it serves, at least one, each a language of this manifest.
+    pub languages: Vec<String>,
+    /// The ids of the project kinds in whose roots it runs, at least one, each a kind of
+    /// this manifest.
+    pub projects: Vec<String>,
+    /// The program to start: a name looked up in `PATH`, an absolute path, or a path with
+    /// folders, which is inside the plugin's folder.
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+impl LanguageServerContribution {
+    /// The program to start, for a plugin installed in `folder`: a path with folders that
+    /// does not start at the root is taken from there, anything else is as written.
+    #[must_use]
+    pub fn program_path(&self, folder: &Path) -> PathBuf {
+        let program = Path::new(&self.program);
+        match program.is_relative() && program.components().count() > 1 {
+            true => folder.join(program),
+            false => program.to_path_buf(),
+        }
+    }
+}
+
 /// Whether the whole of `name` is what `pattern` describes: `*` is any run of characters,
 /// `?` is one, anything else is itself in either case.
 fn pattern_matches(pattern: &str, name: &str) -> bool {
@@ -247,6 +286,7 @@ pub struct Manifest {
     pub editors: Vec<EditorContribution>,
     pub projects: Vec<ProjectContribution>,
     pub languages: Vec<LanguageContribution>,
+    pub language_servers: Vec<LanguageServerContribution>,
 }
 
 /// Why a manifest cannot be used.
@@ -298,6 +338,8 @@ struct RawContributions {
     projects: Vec<RawProject>,
     #[serde(default)]
     languages: Vec<RawLanguage>,
+    #[serde(default, rename = "language-servers")]
+    language_servers: Vec<RawLanguageServer>,
 }
 
 #[derive(Deserialize)]
@@ -339,6 +381,17 @@ struct RawProject {
 struct RawLanguage {
     id: String,
     patterns: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLanguageServer {
+    id: String,
+    languages: Vec<String>,
+    projects: Vec<String>,
+    program: String,
+    #[serde(default)]
+    args: Vec<String>,
 }
 
 fn invalid(field: impl Into<String>, message: impl Into<String>) -> ManifestError {
@@ -403,6 +456,44 @@ fn check_patterns(field: &str, patterns: &[String]) -> Result<(), ManifestError>
             let message = format!("'{pattern}' must describe a file name, without folders");
             return Err(invalid(field, message));
         }
+    }
+    Ok(())
+}
+
+/// `ids`, the list at `field`, must have at least one, each once and each among `declared`,
+/// the ids of the manifest's own list `list` (`contributes.languages`).
+fn check_references<'a>(
+    field: &str,
+    ids: &[String],
+    list: &str,
+    declared: impl Iterator<Item = &'a String> + Clone,
+) -> Result<(), ManifestError> {
+    if ids.is_empty() {
+        return Err(invalid(field, "needs at least one id"));
+    }
+    for (at, id) in ids.iter().enumerate() {
+        let field = format!("{field}[{at}]");
+        if !declared.clone().any(|declared| declared == id) {
+            return Err(invalid(field, format!("'{id}' is not in {list}")));
+        }
+        if ids[..at].contains(id) {
+            return Err(invalid(field, format!("'{id}' is listed twice")));
+        }
+    }
+    Ok(())
+}
+
+/// `program` must name a program: a name, an absolute path, or a path that stays inside
+/// the plugin's folder.
+fn check_program(field: String, program: &str) -> Result<(), ManifestError> {
+    if program.trim().is_empty() {
+        return Err(invalid(field, "must not be empty"));
+    }
+    let path = Path::new(program);
+    let inside = |component| matches!(component, Component::Normal(_));
+    if path.is_relative() && !path.components().all(inside) {
+        let message = format!("'{program}' must be a path inside the plugin's folder");
+        return Err(invalid(field, message));
     }
     Ok(())
 }
@@ -560,6 +651,31 @@ impl Manifest {
             });
         }
 
+        let mut seen = HashSet::new();
+        let mut language_servers = Vec::new();
+        for (index, server) in raw.contributes.language_servers.into_iter().enumerate() {
+            let field = |key: &str| format!("contributes.language-servers[{index}].{key}");
+            if !capabilities.contains(&Capability::Process) {
+                let message = "a language server needs the capability 'process'";
+                return Err(invalid("capabilities", message));
+            }
+            check_local_id(field("id"), &server.id, &mut seen)?;
+            let declared = languages.iter().map(|language| &language.id);
+            let list = "contributes.languages";
+            check_references(&field("languages"), &server.languages, list, declared)?;
+            let declared = projects.iter().map(|kind| &kind.id);
+            let list = "contributes.projects";
+            check_references(&field("projects"), &server.projects, list, declared)?;
+            check_program(field("program"), &server.program)?;
+            language_servers.push(LanguageServerContribution {
+                id: server.id,
+                languages: server.languages,
+                projects: server.projects,
+                program: server.program,
+                args: server.args,
+            });
+        }
+
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -572,6 +688,7 @@ impl Manifest {
             editors,
             projects,
             languages,
+            language_servers,
         })
     }
 
@@ -649,6 +766,19 @@ patterns = ["*.rs"]
 [[contributes.languages]]
 id = "cmake"
 patterns = ["*.cmake", "CMakeLists.txt"]
+
+[[contributes.language-servers]]
+id = "rust-analyzer"
+languages = ["rust"]
+projects = ["cargo"]
+program = "rust-analyzer"
+
+[[contributes.language-servers]]
+id = "build-files"
+languages = ["cmake", "rust"]
+projects = ["dotnet", "cargo"]
+program = "bin/build-ls"
+args = ["--stdio", "--quiet"]
 "#;
 
     /// `FULL` with `from` replaced by `to`, which must be there.
@@ -789,6 +919,7 @@ entry = "tiny.wasm"
         assert!(manifest.commands.is_empty() && manifest.views.is_empty());
         assert!(manifest.editors.is_empty());
         assert!(manifest.projects.is_empty() && manifest.languages.is_empty());
+        assert!(manifest.language_servers.is_empty());
     }
 
     #[test]
@@ -897,6 +1028,40 @@ entry = "tiny.wasm"
                 changed("\"CMakeLists.txt\"", "\"cmake/*.txt\""),
                 "contributes.languages[1].patterns[1]",
             ),
+            (
+                changed("id = \"build-files\"", "id = \"rust-analyzer\""),
+                "contributes.language-servers[1].id",
+            ),
+            (
+                changed("languages = [\"rust\"]", "languages = []"),
+                "contributes.language-servers[0].languages",
+            ),
+            (
+                changed("[\"cmake\", \"rust\"]", "[\"cmake\", \"python\"]"),
+                "contributes.language-servers[1].languages[1]",
+            ),
+            (
+                changed("[\"cmake\", \"rust\"]", "[\"cmake\", \"cmake\"]"),
+                "contributes.language-servers[1].languages[1]",
+            ),
+            (
+                changed("projects = [\"cargo\"]", "projects = []"),
+                "contributes.language-servers[0].projects",
+            ),
+            (
+                changed("projects = [\"cargo\"]", "projects = [\"npm\"]"),
+                "contributes.language-servers[0].projects[0]",
+            ),
+            (
+                changed("program = \"rust-analyzer\"", "program = \" \""),
+                "contributes.language-servers[0].program",
+            ),
+            (
+                changed("\"bin/build-ls\"", "\"../bin/build-ls\""),
+                "contributes.language-servers[1].program",
+            ),
+            // A language server is a program the IDE runs for the plugin.
+            (changed("\"process\", ", ""), "capabilities"),
         ];
         for (text, expected) in cases {
             let (field, message) = refusal(&text);
@@ -943,6 +1108,30 @@ entry = "tiny.wasm"
         assert_eq!(cmake.matches("FindZlib.cmake"), Some(7));
         assert_eq!(cmake.matches("cmakelists.txt"), Some(14));
         assert_eq!(cmake.matches("notes.txt"), None);
+    }
+
+    #[test]
+    fn a_language_server_names_its_languages_its_project_kinds_and_its_program() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        let (analyzer, build) = (&manifest.language_servers[0], &manifest.language_servers[1]);
+        assert_eq!(analyzer.id, "rust-analyzer");
+        assert_eq!(analyzer.languages, ["rust"]);
+        assert_eq!(analyzer.projects, ["cargo"]);
+        assert!(analyzer.args.is_empty());
+        assert_eq!(build.languages, ["cmake", "rust"]);
+        assert_eq!(build.projects, ["dotnet", "cargo"]);
+        assert_eq!(build.args, ["--stdio", "--quiet"]);
+
+        // A name is for PATH, a path with folders is the plugin's own, and a path from the
+        // root is itself.
+        let folder = Path::new("/plugins/hello");
+        assert_eq!(analyzer.program_path(folder), Path::new("rust-analyzer"));
+        let own = Path::new("/plugins/hello/bin/build-ls");
+        assert_eq!(build.program_path(folder), own);
+        let text = changed("\"bin/build-ls\"", "\"/usr/bin/build-ls\"");
+        let manifest = Manifest::parse(&text).unwrap();
+        let program = manifest.language_servers[1].program_path(folder);
+        assert_eq!(program, Path::new("/usr/bin/build-ls"));
     }
 
     #[test]

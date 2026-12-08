@@ -15,6 +15,6 @@ mod manifest;
 pub use guest::bindings::export_plugin;
 pub use manifest::{
     API_VERSION, Capability, CommandContribution, EditorContribution, EditorPriority,
-    LanguageContribution, MANIFEST_FILE, Manifest, ManifestError, ProjectContribution,
-    ViewContribution, ViewLocation,
+    LanguageContribution, LanguageServerContribution, MANIFEST_FILE, Manifest, ManifestError,
+    ProjectContribution, ViewContribution, ViewLocation,
 };
