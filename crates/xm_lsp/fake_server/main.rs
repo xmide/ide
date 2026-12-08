@@ -23,6 +23,10 @@
 //! It answers `textDocument/definition` by the line it is asked on: on the first, a place
 //! in `b.card` beside a document called `a.card`; on the second, a place in the document
 //! and one in `b.card`; on any other, none.
+//!
+//! It answers `textDocument/formatting`, a little late, with two changes, the second
+//! first: `// ` before the first line, and the first two characters of the second line
+//! taken away.
 //! - `--log=<file>`: writes each `textDocument/` notification it is sent to the end of that
 //!   file, as a line of JSON.
 
@@ -131,6 +135,7 @@ fn main() {
                     "capabilities": {
                         "completionProvider": {"triggerCharacters": ["."]},
                         "definitionProvider": true,
+                        "documentFormattingProvider": true,
                         "hoverProvider": true,
                         "textDocumentSync": 2,
                     },
@@ -209,6 +214,16 @@ fn main() {
                     Some(1) => json!([at(here, 2, 1), at(&other, 0, 0)]),
                     _ => Value::Null,
                 };
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/formatting") => {
+                thread::sleep(Duration::from_millis(100));
+                let edit = |line: u32, characters: u32, text: &str| {
+                    let start = json!({"line": line, "character": 0});
+                    let end = json!({"line": line, "character": characters});
+                    json!({"range": {"start": start, "end": end}, "newText": text})
+                };
+                let result = json!([edit(1, 2, ""), edit(0, 0, "// ")]);
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
             Some("test/echo") => {

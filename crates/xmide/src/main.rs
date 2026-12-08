@@ -36,6 +36,7 @@ fn default_keymap() -> Keymap {
         .bind("cmd-o", "workspace.open_folder")
         .bind("cmd-n", "workspace.new_tab")
         .bind("cmd-s", "workspace.save")
+        .bind("shift-alt-f", "workspace.format_document")
         .bind("cmd-w", "workspace.close_active_tab")
         .bind("ctrl-tab", "workspace.activate_next_tab")
         .bind("ctrl-shift-tab", "workspace.activate_previous_tab")

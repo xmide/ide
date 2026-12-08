@@ -29,6 +29,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .bind("shift-f4", "workspace.previous_search_result")
             .bind("cmd-n", "workspace.new_tab")
             .bind("cmd-s", "workspace.save")
+            .bind("shift-alt-f", "workspace.format_document")
             .bind("cmd-w", "workspace.close_active_tab")
             .bind("ctrl-tab", "workspace.activate_next_tab")
             .bind("ctrl-shift-tab", "workspace.activate_previous_tab")
@@ -4975,4 +4976,73 @@ fn go_to_definition_asks_the_language_server_and_goes_there(cx: &mut TestAppCont
     wait("the message", cx, &|cx| !told(cx).is_empty());
     assert_eq!(told(cx), ["No definition found"]);
     assert_eq!(cursor(cx), ("a.card".to_string(), 9));
+}
+
+#[gpui::test]
+fn format_document_makes_the_changes_the_language_server_says(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("lsp-formatting", &["app/cards.toml", "app/a.card"]);
+    let file = folder.0.join("app/a.card");
+    std::fs::write(&file, "one\n  two\nthree\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&[], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&file, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.open_files[0].views[0];
+        workspace.editor_of(view, cx).unwrap()
+    });
+
+    // Waits until `done` says so, doing meanwhile what the workspace does every
+    // `WATCH_INTERVAL`.
+    let wait = |what: &str,
+                cx: &mut gpui::VisualTestContext,
+                done: &dyn Fn(&mut gpui::VisualTestContext) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "timed out waiting for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    // The text, and where the cursor is in it.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            (editor.buffer().text(), editor.selection().head())
+        })
+    };
+    wait("the server", cx, &|cx| {
+        let servers = workspace.read_with(cx, |workspace, _| workspace.language_servers());
+        servers
+            .iter()
+            .any(|server| server.state == LanguageServerState::Ready)
+    });
+
+    // The changes are made, and the cursor, inside `three`, is still where it was in it.
+    cx.simulate_keystrokes("cmd-up down down right right");
+    assert_eq!(state(cx).1, 12);
+    cx.simulate_keystrokes("shift-alt-f");
+    wait("the changes", cx, &|cx| state(cx).0.starts_with("// "));
+    assert_eq!(state(cx), ("// one\ntwo\nthree\n".to_string(), 13));
+    // They are one step to undo.
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx).0, "one\n  two\nthree\n");
+
+    // An answer about a text that changed since is dropped: when the answer to the next
+    // question is there, that one has come too, and was not made.
+    cx.simulate_keystrokes("cmd-down shift-alt-f");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("shift-alt-f");
+    wait("the changes", cx, &|cx| state(cx).0.starts_with("// "));
+    assert_eq!(state(cx), ("// one\ntwo\nthree\nx".to_string(), 18));
 }

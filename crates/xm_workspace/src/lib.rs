@@ -46,6 +46,7 @@ mod language_servers;
 mod languages;
 mod lsp_completion;
 mod lsp_definition;
+mod lsp_formatting;
 mod lsp_hover;
 mod notifications;
 mod palette_host;
@@ -134,6 +135,7 @@ actions!(
         DeleteEntry,
         NewTab,
         Save,
+        FormatDocument,
         CloseActiveTab,
         ActivateNextTab,
         ActivatePreviousTab,
@@ -197,6 +199,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     registry.register("workspace.delete_entry", "Delete", DeleteEntry)?;
     registry.register("workspace.new_tab", "New Tab", NewTab)?;
     registry.register("workspace.save", "Save", Save)?;
+    registry.register(
+        "workspace.format_document",
+        "Format Document",
+        FormatDocument,
+    )?;
     registry.register("workspace.close_active_tab", "Close Tab", CloseActiveTab)?;
     registry.register("workspace.activate_next_tab", "Next Tab", ActivateNextTab)?;
     registry.register(
@@ -691,6 +698,11 @@ impl Render for Workspace {
                 this.pane.update(cx, |pane, cx| pane.request_new_tab(cx))
             }))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active_tab(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &FormatDocument, _window, cx| {
+                    this.format_active_document(cx)
+                }),
+            )
             // A text editor takes these itself; they come this far from other tabs.
             .on_action(cx.listener(|this, _: &xm_editor::Undo, _window, cx| {
                 this.travel_active_document(true, cx)
