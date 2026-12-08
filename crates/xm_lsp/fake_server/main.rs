@@ -14,6 +14,11 @@
 //! It answers `textDocument/hover` with where it was asked (`hover at <line>:<character>`
 //! and a line of code): late on the second line of a document, and with nothing on the
 //! third.
+//!
+//! It answers `textDocument/completion` with `zero()` (written as `zero`) and `zebra` (its
+//! detail says where it was asked), in that order, late on the second line of a document.
+//! Asked after a `.`, it puts `dot` before them, which replaces the `.` with `->dot` and
+//! adds a line `# dot` at the top.
 //! - `--log=<file>`: writes each `textDocument/` notification it is sent to the end of that
 //!   file, as a line of JSON.
 
@@ -98,8 +103,9 @@ fn main() {
         let message: Value = serde_json::from_slice(&body).expect("the client sends JSON");
         let id = message["id"].clone();
         let method = message["method"].as_str();
-        if let (Some(log), Some(true)) = (&mut log, method.map(|m| m.starts_with("textDocument/")))
-        {
+        // What it is told, not what it is asked: a question has an id.
+        let notified = id.is_null() && method.is_some_and(|m| m.starts_with("textDocument/"));
+        if let (Some(log), true) = (&mut log, notified) {
             // In one piece: whoever reads the log never finds half a line.
             let line = format!("{message}\n");
             log.write_all(line.as_bytes())
@@ -118,7 +124,11 @@ fn main() {
                 root = message["params"]["rootUri"].clone();
                 let folder = env::current_dir().unwrap();
                 let result = json!({
-                    "capabilities": {"hoverProvider": true, "textDocumentSync": 2},
+                    "capabilities": {
+                        "completionProvider": {"triggerCharacters": ["."]},
+                        "hoverProvider": true,
+                        "textDocumentSync": 2,
+                    },
                     "serverInfo": {"name": "fake", "version": folder.to_string_lossy()},
                 });
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
@@ -154,6 +164,31 @@ fn main() {
                     true => Value::Null,
                     false => json!({"contents": {"kind": "markdown", "value": text}}),
                 };
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/completion") => {
+                let position = &message["params"]["position"];
+                let (line, character) = (&position["line"], position["character"].as_u64());
+                if line == 1 {
+                    thread::sleep(Duration::from_millis(300));
+                }
+                let character = character.unwrap_or_default();
+                let mut items = vec![
+                    json!({"label": "zebra", "sortText": "2", "detail": format!("at {line}:{character}")}),
+                    json!({"label": "zero()", "sortText": "1", "insertText": "zero", "filterText": "zero"}),
+                ];
+                if message["params"]["context"]["triggerKind"] == 2 {
+                    let dot = json!({"line": line, "character": character.saturating_sub(1)});
+                    items.push(json!({
+                        "label": "dot", "sortText": "0", "filterText": ".dot",
+                        "textEdit": {"range": {"start": dot, "end": position}, "newText": "->dot"},
+                        "additionalTextEdits": [{
+                            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+                            "newText": "# dot\n",
+                        }],
+                    }));
+                }
+                let result = json!({"isIncomplete": false, "items": items});
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
             Some("test/echo") => {

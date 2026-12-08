@@ -4788,3 +4788,91 @@ fn hover_asks_the_language_server_and_shows_its_answer(cx: &mut TestAppContext) 
         Some("hover at 0:6\n```card\ncode\n```")
     );
 }
+
+#[gpui::test]
+fn completions_come_from_the_language_server_and_are_written(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("lsp-completion", &["app/cards.toml", "app/a.card"]);
+    let file = folder.0.join("app/a.card");
+    std::fs::write(&file, "wörld \nslow \n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&[], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&file, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.open_files[0].views[0];
+        workspace.editor_of(view, cx).unwrap()
+    });
+
+    // Waits until `done` says so, doing meanwhile what the workspace does every
+    // `WATCH_INTERVAL`.
+    let wait = |what: &str,
+                cx: &mut gpui::VisualTestContext,
+                done: &dyn Fn(&mut gpui::VisualTestContext) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "timed out waiting for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    // The labels the list shows, each with its detail if it has one.
+    let shown = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        editor.read_with(cx, |editor, _| {
+            let items = editor.shown_completions().0;
+            let line = |item: &&xm_editor::Completion| match &item.detail {
+                Some(detail) => format!("{} ({detail})", item.label),
+                None => item.label.clone(),
+            };
+            items.iter().map(line).collect()
+        })
+    };
+    let text = |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |it, _| it.buffer().text());
+    wait("the server", cx, &|cx| {
+        let servers = workspace.read_with(cx, |workspace, _| workspace.language_servers());
+        servers
+            .iter()
+            .any(|server| server.state == LanguageServerState::Ready)
+    });
+
+    // An answer that comes after its question was taken back is not shown: this server is
+    // slow on the second line. When the answer to the next question is there, that one has
+    // come too. The server is told where in its own units (ö is one).
+    cx.simulate_keystrokes("cmd-up down cmd-right");
+    cx.simulate_input("z");
+    cx.simulate_keystrokes("escape backspace up cmd-right");
+    cx.simulate_input("z");
+    wait("the items", cx, &|cx| !shown(cx).is_empty());
+    assert_eq!(shown(cx), ["zero()", "zebra (at 0:7)"]);
+
+    // Typing on filters what came, and the chosen one is written over the word.
+    cx.simulate_input("e");
+    cx.simulate_input("b");
+    assert_eq!(shown(cx), ["zebra (at 0:7)"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(cx), "wörld zebra\nslow \n");
+
+    // A character the server wants to be asked after asks too, and it is told so: its
+    // item for that replaces the character, and comes with an edit somewhere else.
+    cx.simulate_input(".");
+    wait("the items", cx, &|cx| !shown(cx).is_empty());
+    assert_eq!(shown(cx), ["dot", "zero()", "zebra (at 0:12)"]);
+    cx.simulate_input("d");
+    assert_eq!(shown(cx), ["dot"]);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(cx), "# dot\nwörld zebra->dot\nslow \n");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(cx), "wörld zebra.d\nslow \n");
+
+    workspace.update(cx, |workspace, _| workspace.stop_language_servers());
+}

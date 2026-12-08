@@ -6,9 +6,11 @@
 //! - `frame`: one message on the wire, a `Content-Length` header and a body.
 //! - `message`: what a body is in JSON-RPC 2.0: a request, a notification or a response.
 //! - `connection`: both directions of a conversation, over any reader and writer.
+//! - `hover`, `completion`: reading a server's answers to those questions.
 //! - `server`: a language server as a process, greeted, and ended.
 //! - `platform`: what of that depends on the operating system.
 
+mod completion;
 mod connection;
 mod frame;
 mod hover;
@@ -18,6 +20,7 @@ mod position;
 mod server;
 mod sync;
 
+pub use completion::{Completed, completion_items, completion_triggers, provides_completion};
 pub use connection::{Connection, Incoming, RequestError};
 pub use frame::{MAX_BODY_SIZE, MAX_HEADER_SIZE, read_frame, write_frame};
 pub use hover::{hover_text, provides_hover};

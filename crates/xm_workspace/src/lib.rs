@@ -44,6 +44,7 @@ mod fuzzy_path;
 mod go_to_file;
 mod language_servers;
 mod languages;
+mod lsp_completion;
 mod lsp_hover;
 mod notifications;
 mod palette_host;
@@ -487,8 +488,9 @@ impl Workspace {
                     this.sync_documents(cx);
                 }
                 EditorEvent::HoverRequested(place) => this.request_hover(&editor, *place, cx),
-                // Nobody knows yet what could be written there.
-                EditorEvent::CompletionsRequested(_) => {}
+                EditorEvent::CompletionsRequested(place) => {
+                    this.request_completions(&editor, *place, cx)
+                }
             },
         )
         .detach();

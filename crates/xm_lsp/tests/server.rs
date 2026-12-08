@@ -63,7 +63,8 @@ fn a_server_is_started_in_its_folder_greeted_talked_to_and_stopped() {
     ready(&events);
     let capabilities = server.capabilities().expect("known once ready");
     assert!(capabilities.hover_provider.is_some());
-    assert!(capabilities.completion_provider.is_none());
+    assert!(capabilities.completion_provider.is_some());
+    assert!(capabilities.definition_provider.is_none());
     // The fake server gives the folder it runs in as its version.
     let info = server.initialized().unwrap().server_info.clone().unwrap();
     assert_eq!(info.name, "fake");

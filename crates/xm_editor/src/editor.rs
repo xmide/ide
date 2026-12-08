@@ -81,6 +81,8 @@ pub struct Editor {
     pub(crate) hover: crate::hover::Hover,
     /// The open question of what could be written at the cursor, with its answers.
     pub(crate) completions: Option<crate::completion::Completions>,
+    /// See [`Editor::set_completion_triggers`].
+    pub(crate) completion_triggers: Vec<char>,
     /// What is selected: usually one selection, several with multiple cursors. A cursor is
     /// drawn at the head of each; one with nothing selected is just a cursor. The view
     /// follows the primary one, which is what [`Self::selection`] gives.
@@ -155,6 +157,7 @@ impl Editor {
             underlines: Vec::new(),
             hover: crate::hover::Hover::default(),
             completions: None,
+            completion_triggers: Vec::new(),
             single_line: false,
             placeholder: None,
             buffer,

@@ -101,11 +101,18 @@ impl Editor {
         cx.emit(EditorEvent::CompletionsRequested(place));
     }
 
-    /// `text` was just typed. A letter of a word asks for completions, unless they were
-    /// asked for already.
+    /// Says which characters, besides the letters of a word, ask for completions when
+    /// they are typed: the `.` after a value, in a language that has such a thing.
+    pub fn set_completion_triggers(&mut self, triggers: Vec<char>) {
+        self.completion_triggers = triggers;
+    }
+
+    /// `text` was just typed. A letter of a word, or one of the characters set to do so,
+    /// asks for completions, unless they were asked for already.
     pub(crate) fn completions_after_typing(&mut self, text: &str, cx: &mut Context<Self>) {
+        let asks = |c: char| in_word(c) || self.completion_triggers.contains(&c);
         let mut typed = text.chars();
-        let letter = matches!((typed.next(), typed.next()), (Some(c), None) if in_word(c));
+        let letter = matches!((typed.next(), typed.next()), (Some(c), None) if asks(c));
         if letter && self.completions.is_none() {
             self.ask_completions(cx);
         }
@@ -470,6 +477,15 @@ mod tests {
         assert_eq!(place(cx), Some(14));
         cx.simulate_keystrokes("left left");
         assert_eq!(place(cx), None);
+        // A character set to ask does, and the word after it goes on with that question.
+        cx.simulate_input(".");
+        assert_eq!(asked.borrow().len(), 4);
+        editor.update(cx, |editor, _| editor.set_completion_triggers(vec!['.']));
+        cx.simulate_keystrokes("backspace");
+        cx.simulate_input(".");
+        cx.simulate_input("h");
+        assert_eq!((asked.borrow().len(), place(cx)), (5, Some(13)));
+        cx.simulate_keystrokes("backspace backspace");
         // With no list, enter and the arrows are what they always were.
         cx.simulate_keystrokes("enter up");
         let typed = "use a;\n\nhash\n h".to_owned();

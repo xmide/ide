@@ -140,6 +140,7 @@ impl Workspace {
         if moved {
             self.underline_diagnostics(cx);
         }
+        self.give_completion_triggers(cx);
     }
 
     /// The file at `path` was written: the servers that have it open are told, after any
