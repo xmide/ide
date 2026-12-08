@@ -46,7 +46,9 @@ actions!(
         InsertTab,
         AddCursorAbove,
         AddCursorBelow,
-        RemoveSecondaryCursors
+        RemoveSecondaryCursors,
+        ShowHover,
+        HideHover
     ]
 );
 
@@ -136,7 +138,9 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.remove_secondary_cursors",
         "Remove Secondary Cursors",
         RemoveSecondaryCursors,
-    )
+    )?;
+    registry.register("editor.show_hover", "Show Hover", ShowHover)?;
+    registry.register("editor.hide_hover", "Hide Hover", HideHover)
 }
 
 /// Adds the editor's default keys (the macOS ones) to a keymap. They only apply inside an
@@ -180,6 +184,9 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("cmd-alt-up", "editor.add_cursor_above"),
         ("cmd-alt-down", "editor.add_cursor_below"),
         ("escape", "editor.remove_secondary_cursors"),
+        ("cmd-k cmd-i", "editor.show_hover"),
+        // After the other escape: the key first closes the popup, while there is one.
+        ("escape", "editor.hide_hover"),
     ]
     .into_iter()
     .fold(keymap, |keymap, (keys, id)| {
@@ -194,12 +201,14 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
 /// enter, tab). An action nobody handles leaves its key to the elements around, so the owner of
 /// the editor can use those keys: a list under a search field moves with up and down.
 ///
-/// For the same reason escape is only handled while there are `several_cursors` to go back
-/// from: otherwise it is for whoever is around, to close a popup.
+/// For the same reason escape is only handled while there is a `hover` popup to close or
+/// there are `several_cursors` to go back from: otherwise it is for whoever is around, to
+/// close a popup of their own.
 pub(crate) fn handle_actions(
     element: Div,
     multi_line: bool,
     several_cursors: bool,
+    hover: bool,
     cx: &mut Context<Editor>,
 ) -> Div {
     /// What most actions are: one of the editor's methods, given a movement.
@@ -248,6 +257,12 @@ pub(crate) fn handle_actions(
     if !multi_line {
         return element;
     }
+    let element = element
+        .on_action(cx.listener(|editor, _: &ShowHover, _window, cx| editor.ask_hover_at_cursor(cx)))
+        .when(hover, |element| {
+            element
+                .on_action(cx.listener(|editor, _: &HideHover, _window, cx| editor.hide_hover(cx)))
+        });
     let element = on::<MoveUp>(element, go, Movement::Up, cx);
     let element = on::<MoveDown>(element, go, Movement::Down, cx);
     let element = on::<SelectUp>(element, select, Movement::Up, cx);

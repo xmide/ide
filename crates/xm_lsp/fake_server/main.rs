@@ -10,11 +10,16 @@
 //!   warning in it, and one of each in a file beside it that nobody opened (`<uri>.other`).
 //!   For a change that types `?`: three errors for the version before, then a warning for
 //!   `<uri>.marker`. For a change that types `!`: none, for that version.
+//!
+//! It answers `textDocument/hover` with where it was asked (`hover at <line>:<character>`
+//! and a line of code): late on the second line of a document, and with nothing on the
+//! third.
 //! - `--log=<file>`: writes each `textDocument/` notification it is sent to the end of that
 //!   file, as a line of JSON.
 
 use std::fs::OpenOptions;
 use std::io::{self, BufReader, Write};
+use std::time::Duration;
 use std::{env, process, thread};
 
 use serde_json::{Value, json};
@@ -137,6 +142,19 @@ fn main() {
                 send(
                     json!({"jsonrpc": "2.0", "id": "q1", "method": "test/question", "params": [1, 2]}),
                 );
+            }
+            Some("textDocument/hover") => {
+                let position = &message["params"]["position"];
+                let (line, character) = (&position["line"], &position["character"]);
+                if line == 1 {
+                    thread::sleep(Duration::from_millis(300));
+                }
+                let text = format!("hover at {line}:{character}\n```card\ncode\n```");
+                let result = match line == 2 {
+                    true => Value::Null,
+                    false => json!({"contents": {"kind": "markdown", "value": text}}),
+                };
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
             Some("test/echo") => {
                 send(json!({"jsonrpc": "2.0", "id": id, "result": message["params"]}));

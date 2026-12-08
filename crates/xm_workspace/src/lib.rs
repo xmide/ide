@@ -44,6 +44,7 @@ mod fuzzy_path;
 mod go_to_file;
 mod language_servers;
 mod languages;
+mod lsp_hover;
 mod notifications;
 mod palette_host;
 mod pane;
@@ -485,6 +486,7 @@ impl Workspace {
                     this.highlight_view(editor.entity_id(), cx);
                     this.sync_documents(cx);
                 }
+                EditorEvent::HoverRequested(place) => this.request_hover(&editor, *place, cx),
             },
         )
         .detach();

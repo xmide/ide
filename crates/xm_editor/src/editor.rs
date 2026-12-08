@@ -48,6 +48,9 @@ pub enum EditorEvent {
     ModifiedChanged,
     /// The text may have changed: something was typed, deleted, undone or redone.
     Edited,
+    /// The user wants to know about the place at this offset of the text: the pointer
+    /// rested there, or a key asked. Answered with [`Editor::show_hover`].
+    HoverRequested(usize),
 }
 
 /// A view showing the text of a document, with line numbers and a cursor.
@@ -71,6 +74,8 @@ pub struct Editor {
     highlights: Vec<HighlightSpan>,
     /// What to underline, sorted by where each starts. See [`Editor::set_underlines`].
     underlines: Vec<Underline>,
+    /// The popup about the place the pointer rests on. See `hover.rs`.
+    pub(crate) hover: crate::hover::Hover,
     /// What is selected: usually one selection, several with multiple cursors. A cursor is
     /// drawn at the head of each; one with nothing selected is just a cursor. The view
     /// follows the primary one, which is what [`Self::selection`] gives.
@@ -103,7 +108,7 @@ pub struct Editor {
     text_area: Size<Pixels>,
     /// Where the top left corner of that area is in the window, to know which text is under
     /// the mouse.
-    text_origin: gpui::Point<Pixels>,
+    pub(crate) text_origin: gpui::Point<Pixels>,
     /// The left button went down on the text and has not been released: moving the mouse
     /// selects.
     dragging: bool,
@@ -143,6 +148,7 @@ impl Editor {
             _document_subscription: document_subscription,
             highlights: Vec::new(),
             underlines: Vec::new(),
+            hover: crate::hover::Hover::default(),
             single_line: false,
             placeholder: None,
             buffer,
@@ -342,6 +348,7 @@ impl Editor {
                 };
                 self.selections = self.selections.map(moved);
                 self.marked = None;
+                self.hide_hover(cx);
                 cx.emit(EditorEvent::Edited);
             }
         }
@@ -369,6 +376,7 @@ impl Editor {
         // Moving away ends a composition; what was composed so far stays as typed.
         self.marked = None;
         self.reveal_cursor = true;
+        self.hide_hover(cx);
         self.restart_blink(cx);
     }
 
@@ -376,7 +384,12 @@ impl Editor {
     /// place a cursor can be, which is what a click wants; without it the result is the
     /// start of the character under the point, to know which word was double-clicked.
     /// Points outside the text give the nearest line and end of line.
-    fn offset_at(&self, position: gpui::Point<Pixels>, nearest: bool, window: &Window) -> usize {
+    pub(crate) fn offset_at(
+        &self,
+        position: gpui::Point<Pixels>,
+        nearest: bool,
+        window: &Window,
+    ) -> usize {
         let x = f32::from(position.x - self.text_origin.x) + self.scroll.x;
         let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
         let line = (y / f32::from(LINE_HEIGHT)).max(0.0) as usize;
@@ -664,6 +677,7 @@ impl Editor {
         // A mouse wheel reports lines, a trackpad pixels; this gives pixels for both. The
         // delta says how the content should move: negative y moves it up, which is scrolling
         // down, so it is subtracted from our distance-scrolled position.
+        self.hide_hover(cx);
         let delta = event.delta.pixel_delta(LINE_HEIGHT);
         let scrolled =
             self.scroll
@@ -860,6 +874,8 @@ impl Render for Editor {
         // about the mouse over itself, and a selection must keep growing when the pointer
         // leaves the editor. These listeners last one frame, so they go away with the drag.
         let drag_target = self.dragging.then(|| cx.entity());
+        // The pointer over the text of a code editor: resting on a word asks about it.
+        let hover_target = (!self.single_line).then(|| cx.entity());
         let measure = canvas(
             move |bounds, _window, cx| {
                 editor.update(cx, |editor, cx| {
@@ -877,6 +893,16 @@ impl Render for Editor {
             move |bounds, _, window, cx| {
                 let input_handler = ElementInputHandler::new(bounds, input_target);
                 window.handle_input(&focus_handle, input_handler, cx);
+                if let Some(editor) = hover_target {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            let over = bounds.contains(&event.position);
+                            let at =
+                                (over && event.pressed_button.is_none()).then_some(event.position);
+                            editor.update(cx, |editor, cx| editor.pointer_moved(at, window, cx));
+                        }
+                    });
+                }
                 let Some(editor) = drag_target else { return };
                 let released = editor.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
@@ -1011,7 +1037,9 @@ impl Render for Editor {
         // the focus. The key context is what the editor's key bindings are scoped to.
         let single_line = self.single_line;
         let several = self.selections.len() > 1;
-        handle_actions(div(), !single_line, several, cx)
+        let hover = self.render_hover(window, cx);
+        handle_actions(div(), !single_line, several, self.has_hover(), cx)
+            .children(hover)
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .w_full()

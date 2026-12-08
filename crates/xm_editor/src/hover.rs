@@ -1,0 +1,317 @@
+//! Hover: what is known about the place the pointer rests on, shown in a popup by it.
+//!
+//! The editor does not know what there is to say about a place. It notices that the pointer
+//! has rested on a word for a moment, or that the user asked with a key for the place of
+//! the cursor, and says so with [`EditorEvent::HoverRequested`]. Whoever knows answers with
+//! [`Editor::show_hover`], and the answer is shown only if that place is still the one in
+//! question: an answer that comes late is dropped. The popup goes away when the pointer
+//! moves off the word, when the cursor moves or something is typed, on a scroll, and on
+//! Escape.
+
+use std::ops::Range;
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, Context, Corner, Pixels, SharedString, Task, Window, anchored, deferred, div,
+    point, prelude::*, px,
+};
+use xm_text::Selection;
+
+use crate::editor::{Editor, EditorEvent};
+use crate::measure::LineMeasure;
+use crate::settings::{FONT_FAMILY, LINE_HEIGHT};
+
+/// How long the pointer rests on a word before hover is asked for.
+pub const HOVER_DELAY: Duration = Duration::from_millis(400);
+
+/// The most lines of an answer that are shown.
+const MAX_LINES: usize = 30;
+
+/// Where an editor is with hover.
+#[derive(Default)]
+pub(crate) struct Hover {
+    /// The word the pointer is on, if it is on one.
+    word: Option<Range<usize>>,
+    /// Runs while the pointer rests on that word, until hover is asked for.
+    rest: Option<Task<()>>,
+    /// The place hover was asked for and not yet dismissed.
+    place: Option<usize>,
+    /// What is shown for that place, once it is known.
+    text: Option<SharedString>,
+}
+
+impl Editor {
+    /// The word under a point of the window and the offset of the character there. `None`
+    /// off the text: past the end of a line or of the text, on blank space, in the gutter.
+    fn word_under(
+        &self,
+        position: gpui::Point<Pixels>,
+        window: &Window,
+    ) -> Option<(Range<usize>, usize)> {
+        let x = position.x - self.text_origin.x;
+        let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
+        let line = (y / f32::from(LINE_HEIGHT)).floor();
+        if x < px(0.0) || line < 0.0 || line as usize >= self.buffer.line_count() {
+            return None;
+        }
+        let offset = self.offset_at(position, false, window);
+        let under = self
+            .buffer
+            .text_in_range(offset..self.buffer.next_offset(offset));
+        let under = under
+            .chars()
+            .next()
+            .filter(|under| !under.is_whitespace())?;
+        let word = Selection::word_at(offset, &self.buffer).range();
+        // Past the end of a line the nearest place is the end, with nothing under it.
+        (under != '\n' && word.contains(&offset)).then_some((word, offset))
+    }
+
+    /// The pointer is at `position` of the window, or not over this editor's text. Resting
+    /// on a word asks for hover; leaving the word takes away what was shown for it.
+    pub(crate) fn pointer_moved(
+        &mut self,
+        position: Option<gpui::Point<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let under = position.and_then(|position| self.word_under(position, window));
+        let word = under.as_ref().map(|(word, _)| word.clone());
+        if word == self.hover.word {
+            return;
+        }
+        self.hide_hover(cx);
+        self.hover.word = word;
+        let Some((_, offset)) = under else {
+            return;
+        };
+        self.hover.rest = Some(cx.spawn(async move |editor, cx| {
+            cx.background_executor().timer(HOVER_DELAY).await;
+            let _ = editor.update(cx, |editor, cx| editor.ask_hover(offset, cx));
+        }));
+    }
+
+    /// Asks whoever listens what there is to say about `place`.
+    fn ask_hover(&mut self, place: usize, cx: &mut Context<Self>) {
+        self.hover.rest = None;
+        self.hover.place = Some(place);
+        self.hover.text = None;
+        cx.emit(EditorEvent::HoverRequested(place));
+        cx.notify();
+    }
+
+    /// Asks for hover where the cursor is: what the key does.
+    pub(crate) fn ask_hover_at_cursor(&mut self, cx: &mut Context<Self>) {
+        self.ask_hover(self.selection().head(), cx);
+    }
+
+    /// The place hover is wanted for now: asked for, and not dismissed since.
+    pub fn hover_place(&self) -> Option<usize> {
+        self.hover.place
+    }
+
+    /// What the hover popup says, while there is one.
+    pub fn hover_text(&self) -> Option<&SharedString> {
+        self.hover.text.as_ref()
+    }
+
+    /// Shows `text` by `place`, if hover is still wanted for that place; returns whether it
+    /// is. Lines between lines that start with three backticks are shown as code, and
+    /// those lines themselves are not shown. A second answer for the same place is added
+    /// under the first.
+    pub fn show_hover(&mut self, place: usize, text: &str, cx: &mut Context<Self>) -> bool {
+        if self.hover.place != Some(place) || text.trim().is_empty() {
+            return false;
+        }
+        let text = match &self.hover.text {
+            Some(shown) => format!("{shown}\n\n{}", text.trim()),
+            None => text.trim().to_owned(),
+        };
+        self.hover.text = Some(text.into());
+        cx.notify();
+        true
+    }
+
+    /// Takes the hover popup away, and forgets what was asked: an answer still on its way
+    /// is not shown.
+    pub(crate) fn hide_hover(&mut self, cx: &mut Context<Self>) {
+        let hover = &mut self.hover;
+        hover.rest = None;
+        if hover.place.take().is_some() | hover.text.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether Escape has a popup to close, or a question to take back.
+    pub(crate) fn has_hover(&self) -> bool {
+        self.hover.place.is_some()
+    }
+
+    /// The popup, just above the place it is about (below, if there is no room above).
+    pub(crate) fn render_hover(
+        &self,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let (place, text) = (self.hover.place?, self.hover.text.as_ref()?);
+        let place = self
+            .buffer
+            .offset_to_point(self.buffer.clip_offset(place))
+            .ok()?;
+        let line_text = self.buffer.line_text(place.line).ok()?;
+        let x = LineMeasure::new(&line_text, self.char_width, window).x(place.column);
+        let top = LINE_HEIGHT * place.line as f32 - px(self.scroll.y);
+        let position = self.text_origin + point(x - px(self.scroll.x), top);
+
+        let colors = xm_theme::colors(cx);
+        let mut code = false;
+        let mut lines = Vec::new();
+        for line in text.lines() {
+            if line.trim_start().starts_with("```") {
+                code = !code;
+                continue;
+            }
+            if lines.len() == MAX_LINES {
+                lines.push(div().child("…"));
+                break;
+            }
+            // An empty line still takes its height.
+            let shown: SharedString = if line.is_empty() {
+                " ".into()
+            } else {
+                line.to_owned().into()
+            };
+            let row = div().child(shown);
+            lines.push(match code {
+                true => row.font_family(FONT_FAMILY).whitespace_nowrap(),
+                false => row,
+            });
+        }
+        let popup = div()
+            .occlude()
+            .max_w(px(560.0))
+            .px_2()
+            .py_1()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded_md()
+            .border_1()
+            .border_color(colors.elevated_border)
+            .bg(colors.elevated_background)
+            .text_color(colors.text)
+            .shadow_md()
+            .children(lines);
+        let anchored = anchored()
+            .anchor(Corner::BottomLeft)
+            .position(position)
+            .snap_to_window_with_margin(px(4.0))
+            .child(popup);
+        Some(deferred(anchored).with_priority(1).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::editor::tests::open_editor;
+
+    /// The point of the window `cells` cells into line `line` of the editor.
+    fn at(
+        line: usize,
+        cells: f32,
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> gpui::Point<Pixels> {
+        editor.read_with(cx, |editor, _| {
+            let down = LINE_HEIGHT * (line as f32 + 0.5);
+            editor.text_origin + point(editor.char_width * cells, down)
+        })
+    }
+
+    #[gpui::test]
+    fn resting_on_a_word_asks_about_it_and_leaving_takes_the_answer_away(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("let value = 1;\n\nnext line", cx);
+        let asked = Rc::new(RefCell::new(Vec::<usize>::new()));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&editor, move |_, event: &EditorEvent, _| {
+                if let EditorEvent::HoverRequested(place) = event {
+                    asked.borrow_mut().push(*place);
+                }
+            })
+            .detach();
+        });
+        let rest = |line: usize, cells: f32, time: Duration, cx: &mut VisualTestContext| {
+            let position = at(line, cells, &editor, cx);
+            cx.simulate_mouse_move(position, None, Modifiers::default());
+            cx.executor().advance_clock(time);
+            cx.run_until_parked();
+        };
+        let place =
+            |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.hover_place());
+        let text = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.hover_text().map(ToString::to_string))
+        };
+        let answer = |place: usize, text: &str, cx: &mut VisualTestContext| {
+            let shown = editor.update(cx, |editor, cx| editor.show_hover(place, text, cx));
+            cx.run_until_parked();
+            shown
+        };
+
+        // Not at once, and moving inside the word does not start the wait again.
+        rest(0, 5.5, HOVER_DELAY / 2, cx);
+        assert!(asked.borrow().is_empty());
+        rest(0, 7.5, HOVER_DELAY / 2 + Duration::from_millis(10), cx);
+        assert_eq!((asked.borrow().clone(), place(cx)), (vec![5], Some(5)));
+        // The answer for that place is shown, with its code; one for another place is not.
+        assert!(!answer(9, "about something else", cx));
+        assert!(answer(5, "the value\n```rust\nlet value: i32\n```", cx));
+        assert!(answer(5, "and more", cx));
+        let shown = "the value\n```rust\nlet value: i32\n```\n\nand more";
+        assert_eq!(text(cx).as_deref(), Some(shown));
+        rest(0, 4.5, HOVER_DELAY * 2, cx);
+        assert_eq!((asked.borrow().len(), text(cx).is_some()), (1, true));
+
+        // Off the word it goes, and an answer that comes now is too late.
+        rest(1, 3.0, HOVER_DELAY * 2, cx);
+        assert_eq!((place(cx), text(cx)), (None, None));
+        assert!(!answer(5, "late", cx));
+        // Nothing is asked about no word: an empty line, past the end of one, a space.
+        rest(0, 30.0, HOVER_DELAY * 2, cx);
+        rest(0, 3.5, HOVER_DELAY * 2, cx);
+        rest(9, 1.0, HOVER_DELAY * 2, cx);
+        assert_eq!(asked.borrow().len(), 1);
+        // Another word is another question.
+        rest(2, 6.5, HOVER_DELAY * 2, cx);
+        assert_eq!((asked.borrow().clone(), place(cx)), (vec![5, 22], Some(22)));
+        assert!(answer(22, "a line", cx));
+
+        // A click moves the cursor, which takes it away; the key asks where the cursor is.
+        let position = at(2, 1.0, &editor, cx);
+        cx.simulate_click(position, Modifiers::default());
+        assert_eq!((place(cx), text(cx)), (None, None));
+        cx.simulate_keystrokes("cmd-k cmd-i");
+        assert_eq!(
+            (asked.borrow().clone(), place(cx)),
+            (vec![5, 22, 17], Some(17))
+        );
+        assert!(answer(17, "next", cx));
+        // Escape closes it, and so does typing.
+        cx.simulate_keystrokes("escape");
+        assert_eq!((place(cx), text(cx)), (None, None));
+        cx.simulate_keystrokes("cmd-k cmd-i");
+        assert!(answer(17, "next", cx));
+        cx.simulate_input("x");
+        assert_eq!((place(cx), text(cx)), (None, None));
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.buffer().text()),
+            "let value = 1;\n\nnxext line"
+        );
+    }
+}

@@ -11,6 +11,7 @@
 
 mod connection;
 mod frame;
+mod hover;
 mod message;
 mod platform;
 mod position;
@@ -19,6 +20,7 @@ mod sync;
 
 pub use connection::{Connection, Incoming, RequestError};
 pub use frame::{MAX_BODY_SIZE, MAX_HEADER_SIZE, read_frame, write_frame};
+pub use hover::{hover_text, provides_hover};
 pub use lsp_types;
 pub use message::{RequestId, ResponseError};
 pub use position::PositionEncoding;

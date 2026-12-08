@@ -4708,3 +4708,83 @@ fn diagnostics_are_underlined_follow_edits_and_are_counted(cx: &mut TestAppConte
     assert_eq!(look((1, 2), cx), (Vec::new(), Vec::new()));
     assert_eq!(status(cx), "Errors: 1  Warnings: 2");
 }
+
+#[gpui::test]
+fn hover_asks_the_language_server_and_shows_its_answer(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("lsp-hover", &["app/cards.toml", "app/a.card"]);
+    let file = folder.0.join("app/a.card");
+    std::fs::write(&file, "héllo wörld\nsecond line\nthird\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&[], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&file, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.open_files[0].views[0];
+        workspace.editor_of(view, cx).unwrap()
+    });
+
+    // Waits until `done` says so, doing meanwhile what the workspace does every
+    // `WATCH_INTERVAL`.
+    let wait = |what: &str,
+                cx: &mut gpui::VisualTestContext,
+                done: &dyn Fn(&mut gpui::VisualTestContext) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "timed out waiting for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.hover_text().map(ToString::to_string))
+    };
+    wait("the server", cx, &|cx| {
+        let servers = workspace.read_with(cx, |workspace, _| workspace.language_servers());
+        servers
+            .iter()
+            .any(|server| server.state == LanguageServerState::Ready)
+    });
+
+    // Asked with the key inside `wörld`: the server is told where in its own units (é is
+    // one), and its answer is shown.
+    cx.simulate_keystrokes("cmd-up right right right right right right right");
+    cx.simulate_keystrokes("cmd-k cmd-i");
+    wait("the answer", cx, &|cx| shown(cx).is_some());
+    let first = "hover at 0:7\n```card\ncode\n```";
+    assert_eq!(shown(cx).as_deref(), Some(first));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(shown(cx), None);
+
+    // An answer that comes after its question was taken back is not shown: this server is
+    // slow on the second line. When the answer to the next question is there, that one has
+    // come too.
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("cmd-k cmd-i");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("up");
+    cx.simulate_keystrokes("cmd-k cmd-i");
+    wait("the answer", cx, &|cx| shown(cx).is_some());
+    assert_eq!(shown(cx).as_deref(), Some(first));
+
+    // Nothing to say about a place: nothing is shown. The question after it is answered.
+    cx.simulate_keystrokes("down down");
+    cx.simulate_keystrokes("cmd-k cmd-i");
+    cx.simulate_keystrokes("up up left");
+    cx.simulate_keystrokes("cmd-k cmd-i");
+    wait("the answer", cx, &|cx| shown(cx).is_some());
+    assert_eq!(
+        shown(cx).as_deref(),
+        Some("hover at 0:6\n```card\ncode\n```")
+    );
+}
