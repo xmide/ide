@@ -47,7 +47,7 @@ use xm_plugin_host::{
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     BottomPanelRegistry, CustomEditorData, CustomEditorRegistry, CustomEditorView, EditorRequest,
-    Notification, NotificationCenter, NotificationLevel, Progress, SavedView,
+    Notification, NotificationCenter, NotificationLevel, Progress, ProjectKindRegistry, SavedView,
     SecondarySidePanelRegistry, SidePanelRegistry, ViewTabRestorers, Workspace,
 };
 
@@ -694,6 +694,7 @@ impl Plugins {
                 register_commands(&manifest, cx);
                 register_views(&manifest, cx);
                 register_editors(&manifest, cx);
+                register_projects(&manifest, cx);
                 // Its view tabs of an earlier run, in the folders that are open or will be.
                 let restorers = cx.default_global::<ViewTabRestorers>();
                 restorers.register(manifest.id.clone(), |saved, _, window, cx| {
@@ -1084,9 +1085,23 @@ fn register_editors(manifest: &Manifest, cx: &mut App) {
     }
 }
 
+/// Makes the project kinds of a plugin that was just activated known to the workspaces, under
+/// the plugin's id: the folders of an open folder that hold one of a kind's markers are then
+/// found as roots of that kind.
+fn register_projects(manifest: &Manifest, cx: &mut App) {
+    for contributed in &manifest.projects {
+        let kind = contributed.clone();
+        let marks = move |name: &str| kind.marks(name);
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        if let Err(error) = registry.register(&manifest.id, &contributed.id, marks) {
+            eprintln!("xmide: [{}] project kind not added: {error}", manifest.id);
+        }
+    }
+}
+
 /// Takes what a plugin contributed out of the IDE when it is unloaded: its commands are no
-/// longer actions, their keys are free, its views are no longer side panels and its editors
-/// no longer open files. A window showing one of its views goes back to its first panel, and
+/// longer actions, their keys are free, its views are no longer side panels, its editors
+/// no longer open files and its project kinds have no roots. A window showing one of its views goes back to its first panel, and
 /// the files open in its editors are opened again as text.
 fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     cx.update_global::<ActionRegistry, _>(|registry, cx| {
@@ -1110,6 +1125,10 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     for contributed in &manifest.editors {
         let registry = cx.default_global::<CustomEditorRegistry>();
         registry.unregister(&format!("{}.{}", manifest.id, contributed.id));
+    }
+    if !manifest.projects.is_empty() {
+        cx.default_global::<ProjectKindRegistry>()
+            .unregister_owner(&manifest.id);
     }
     cx.refresh_windows();
 }

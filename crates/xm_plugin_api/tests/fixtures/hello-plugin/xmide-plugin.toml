@@ -96,3 +96,8 @@ title = "Greeting Card (text)"
 patterns = ["*.greeting"]
 priority = "option"
 text = true
+
+# A folder that holds a cards.toml is a project of greeting cards.
+[[contributes.projects]]
+id = "cards"
+markers = ["cards.toml"]

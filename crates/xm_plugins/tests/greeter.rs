@@ -20,7 +20,7 @@ use xm_plugins::{PluginViewPanel, Plugins};
 use xm_ui_tree::NodeKind;
 use xm_workspace::{
     BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest, Notification,
-    NotificationCenter, SessionStore, SidePanelRegistry, Workspace,
+    NotificationCenter, ProjectKindRegistry, SessionStore, SidePanelRegistry, Workspace,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -731,4 +731,82 @@ fn a_view_tab_with_a_state_comes_back_when_its_folder_is_opened_again(cx: &mut T
     wait_for("the session", cx, |_| {
         session().is_some_and(|session| !session.contains("owner"))
     });
+}
+
+#[gpui::test]
+fn the_project_kinds_of_the_installed_plugins_have_their_roots_found(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-project-kinds");
+    let _ = fs::remove_dir_all(&root);
+    let (plugins_dir, project) = (root.join("plugins"), root.join("p"));
+    // The fixture, and the same plugin under another id that knows projects by another file.
+    let (hello, other) = (plugins_dir.join("hello"), plugins_dir.join("other"));
+    let fixture = common::fixture_folder();
+    for folder in [&hello, &other] {
+        fs::create_dir_all(folder).unwrap();
+        fs::copy(fixture.join(common::WASM), folder.join(common::WASM)).unwrap();
+    }
+    let manifest = fs::read_to_string(fixture.join(MANIFEST_FILE)).unwrap();
+    fs::write(hello.join(MANIFEST_FILE), &manifest).unwrap();
+    let manifest = manifest
+        .replace("id = \"xmide.hello\"", "id = \"xmide.other\"")
+        .replace("cards.toml", "decks.toml");
+    fs::write(other.join(MANIFEST_FILE), manifest).unwrap();
+    for file in [
+        "cards.toml",
+        "box/cards.toml",
+        "box/decks.toml",
+        "notes/readme.md",
+    ] {
+        fs::create_dir_all(project.join(file).parent().unwrap()).unwrap();
+        fs::write(project.join(file), "").unwrap();
+    }
+
+    start(&plugins_dir, cx);
+    // Each plugin's kinds are in the registry under its id.
+    let kinds = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let registry = cx.try_global::<ProjectKindRegistry>();
+            let kinds = registry.into_iter().flat_map(ProjectKindRegistry::iter);
+            let mut kinds: Vec<_> = kinds
+                .map(|kind| format!("{}/{}", kind.owner, kind.id))
+                .collect();
+            kinds.sort();
+            kinds
+        })
+    };
+    assert_eq!(kinds(cx), ["xmide.hello/cards", "xmide.other/cards"]);
+
+    let (workspace, cx) = cx.add_window_view(Workspace::new);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&project, window, cx).unwrap();
+    });
+    // The roots, as `path: owner/kind`, once the workspace has looked again.
+    let roots = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let roots = workspace.project_roots();
+            let mut roots: Vec<_> = roots
+                .iter()
+                .map(|root| format!("{}: {}/{}", root.path, root.owner, root.kind))
+                .collect();
+            roots.sort();
+            roots
+        })
+    };
+    // The roots of both plugins, in one folder and in one of its folders.
+    let both = [
+        ": xmide.hello/cards",
+        "box: xmide.hello/cards",
+        "box: xmide.other/cards",
+    ];
+    wait_for("the roots of both plugins", cx, |cx| roots(cx) == both);
+
+    // A plugin that is gone takes its kinds with it, and their roots.
+    cx.update(|_, cx| {
+        fs::remove_dir_all(&other).unwrap();
+        xm_plugins::reload(cx);
+    });
+    wait_for("the roots of one plugin", cx, |cx| roots(cx) == both[..2]);
+    assert_eq!(kinds(cx), ["xmide.hello/cards"]);
 }
