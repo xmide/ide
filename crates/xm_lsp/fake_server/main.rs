@@ -8,8 +8,8 @@
 //! - `--deaf`: answers neither `shutdown` nor `exit`.
 //! - `--diagnose`: publishes diagnostics. For a document that is opened: an error and a
 //!   warning in it, and one of each in a file beside it that nobody opened (`<uri>.other`).
-//!   For a change whose text is `stale`: three errors for the version before, then a warning
-//!   for `<uri>.marker`. For a change whose text is `fixed`: none, for that version.
+//!   For a change that types `?`: three errors for the version before, then a warning for
+//!   `<uri>.marker`. For a change that types `!`: none, for that version.
 //! - `--log=<file>`: writes each `textDocument/` notification it is sent to the end of that
 //!   file, as a line of JSON.
 
@@ -56,7 +56,7 @@ fn diagnose(method: &str, params: &Value) {
             publish(uri, version, json!([warning, error]));
             publish(&beside(".other"), None, json!([error, warning]));
         }
-        ("textDocument/didChange", Some("stale")) => {
+        ("textDocument/didChange", Some("?")) => {
             publish(
                 uri,
                 version.map(|version| version - 1),
@@ -64,7 +64,7 @@ fn diagnose(method: &str, params: &Value) {
             );
             publish(&beside(".marker"), None, json!([warning]));
         }
-        ("textDocument/didChange", Some("fixed")) => publish(uri, version, json!([])),
+        ("textDocument/didChange", Some("!")) => publish(uri, version, json!([])),
         _ => {}
     }
 }

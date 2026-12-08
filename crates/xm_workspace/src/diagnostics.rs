@@ -38,8 +38,8 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    /// The diagnostic after `change` was made to the text. `None` if all of its text was
-    /// replaced.
+    /// The diagnostic after `change` was made to the text. `None` if nothing is left of
+    /// its text.
     pub(crate) fn moved(mut self, change: &Change) -> Option<Self> {
         self.range = change.moved(self.range.start)..change.moved(self.range.end);
         (!self.range.is_empty()).then_some(self)
@@ -218,7 +218,9 @@ mod tests {
         // Deleting part of it shortens it; all of it, and it is gone.
         assert_eq!(moved(10..14, change(8..12, 0)), Some(8..10));
         assert_eq!(moved(10..14, change(9..15, 0)), None);
-        assert_eq!(moved(10..14, change(10..14, 2)), None);
+        assert_eq!(moved(10..14, change(10..14, 0)), None);
+        // What is typed over exactly its text takes its place.
+        assert_eq!(moved(10..14, change(10..14, 2)), Some(10..12));
     }
 
     #[test]

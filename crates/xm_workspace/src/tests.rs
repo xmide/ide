@@ -4668,7 +4668,7 @@ fn diagnostics_are_underlined_follow_edits_and_are_counted(cx: &mut TestAppConte
                 fake(),
             ),
             (
-                13 + shift..15 + shift,
+                14 + shift..16 + shift,
                 Severity::Warning,
                 "a warning".into(),
                 fake(),
@@ -4678,7 +4678,7 @@ fn diagnostics_are_underlined_follow_edits_and_are_counted(cx: &mut TestAppConte
     let lines = |shift: usize| {
         vec![
             (1 + shift..4 + shift, error),
-            (13 + shift..15 + shift, warning),
+            (14 + shift..16 + shift, warning),
         ]
     };
 
@@ -4700,11 +4700,11 @@ fn diagnostics_are_underlined_follow_edits_and_are_counted(cx: &mut TestAppConte
 
     // Diagnostics for a version that is no longer the last are dropped: the server sends
     // some, and then something else, which is how it is known that they have arrived.
-    cx.simulate_input("stale");
-    assert_eq!(look((2, 3), cx), (found(7), lines(7)));
+    cx.simulate_input("?");
+    assert_eq!(look((2, 3), cx), (found(3), lines(3)));
 
     // None left in the file: the underlines go, and what is counted is the other files'.
-    cx.simulate_input("fixed");
+    cx.simulate_input("!");
     assert_eq!(look((1, 2), cx), (Vec::new(), Vec::new()));
     assert_eq!(status(cx), "Errors: 1  Warnings: 2");
 }
