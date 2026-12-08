@@ -4876,3 +4876,103 @@ fn completions_come_from_the_language_server_and_are_written(cx: &mut TestAppCon
 
     workspace.update(cx, |workspace, _| workspace.stop_language_servers());
 }
+
+#[gpui::test]
+fn go_to_definition_asks_the_language_server_and_goes_there(cx: &mut TestAppContext) {
+    let files = ["app/cards.toml", "app/a.card", "app/b.card"];
+    let folder = TestFolder::new("lsp-definition", &files);
+    let file = folder.0.join("app/a.card");
+    std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+    std::fs::write(folder.0.join("app/b.card"), "one\nh\u{e9}llo\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&[], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&file, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+
+    // Waits until `done` says so, doing meanwhile what the workspace does every
+    // `WATCH_INTERVAL`.
+    let wait = |what: &str,
+                cx: &mut gpui::VisualTestContext,
+                done: &dyn Fn(&mut gpui::VisualTestContext) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "timed out waiting for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    // The file of the active tab and where the cursor is in it.
+    let cursor = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let id = view.entity_id();
+            let editor = view.downcast::<Editor>().unwrap().read(cx);
+            let of_view = |file: &&file_tab::OpenFile| file.views.contains(&id);
+            let path = &workspace.open_files.iter().find(of_view).unwrap().path;
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, editor.selection().head())
+        })
+    };
+    wait("the server", cx, &|cx| {
+        let servers = workspace.read_with(cx, |workspace, _| workspace.language_servers());
+        servers
+            .iter()
+            .any(|server| server.state == LanguageServerState::Ready)
+    });
+
+    // One definition, in a file that is not open: it opens with the cursor where the
+    // server said, in the server's units (`é` is one), and the keyboard.
+    cx.simulate_keystrokes("cmd-up f12");
+    wait("the other file", cx, &|cx| cursor(cx).0 == "b.card");
+    assert_eq!(cursor(cx), ("b.card".to_string(), 8));
+    cx.simulate_input("!");
+    assert_eq!(cursor(cx), ("b.card".to_string(), 9));
+
+    // Several: the user picks from a list, here the one in the file asked from.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&file, window, cx)
+    });
+    cx.simulate_keystrokes("cmd-up down f12");
+    let picker = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+    wait("the list", cx, &|cx| picker(cx).is_some());
+    let separator = std::path::MAIN_SEPARATOR;
+    let offered = [
+        format!("app{separator}a.card:3:2"),
+        format!("app{separator}b.card:1:1"),
+    ];
+    assert_eq!(picker(cx).unwrap(), offered);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(picker(cx), None);
+    assert_eq!(cursor(cx), ("a.card".to_string(), 9));
+
+    // None: the user is told.
+    let center = cx.update(|_, cx| NotificationCenter::global(cx));
+    let told = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        center.read_with(cx, |center, _| {
+            let texts = center.shown().map(|(_, shown)| shown.text.to_string());
+            texts.collect()
+        })
+    };
+    assert_eq!(told(cx), [""; 0]);
+    cx.simulate_keystrokes("f12");
+    wait("the message", cx, &|cx| !told(cx).is_empty());
+    assert_eq!(told(cx), ["No definition found"]);
+    assert_eq!(cursor(cx), ("a.card".to_string(), 9));
+}

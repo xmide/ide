@@ -54,6 +54,10 @@ pub enum EditorEvent {
     /// The user wants to know what could be written at this offset of the text, where
     /// the cursor is. Answered with [`Editor::show_completions`].
     CompletionsRequested(usize),
+    /// The user wants to go where the name at this offset of the text is defined: a key
+    /// asked with the cursor there, or it was clicked with cmd (ctrl where that is the
+    /// custom).
+    DefinitionRequested(usize),
 }
 
 /// A view showing the text of a document, with line numbers and a cursor.
@@ -433,7 +437,8 @@ impl Editor {
 
     /// A press of the left button on the text: one click places the cursor (with shift, it
     /// extends the selection up to there), two select a word, three a line. With alt, in a
-    /// code editor, one click adds a cursor and leaves the others.
+    /// code editor, one click adds a cursor and leaves the others; with cmd (ctrl where
+    /// that is the custom) it asks for the definition of what is there.
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -461,6 +466,16 @@ impl Editor {
         } else {
             self.set_selection(selection, cx);
         }
+        if event.click_count == 1 && event.modifiers.secondary() && !self.single_line {
+            // Taken somewhere else, the release of the button may never be seen.
+            self.dragging = false;
+            self.ask_definition(cx);
+        }
+    }
+
+    /// Asks where the name at the cursor is defined.
+    pub(crate) fn ask_definition(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::DefinitionRequested(self.selection().head()));
     }
 
     /// The mouse moved, anywhere in the window, while a drag was going on.
@@ -1240,6 +1255,29 @@ pub(crate) mod tests {
         assert_eq!(after(60.0, 1), (9, 9));
         // A double click anywhere on the flag selects the flag.
         assert_eq!(after(3.0, 2), (0, 8));
+    }
+
+    #[gpui::test]
+    fn a_click_with_cmd_or_the_key_asks_for_the_definition(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(MOUSE_TEXT, cx);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&editor, move |_, event: &EditorEvent, _| {
+                if let EditorEvent::DefinitionRequested(place) = event {
+                    asked.borrow_mut().push(*place);
+                }
+            })
+            .detach();
+        });
+        // The click puts the cursor there too; a plain one asks nothing.
+        click(at(1, 6.1, &editor, cx), 1, Modifiers::default(), cx);
+        click(at(0, 4.8, &editor, cx), 1, Modifiers::secondary_key(), cx);
+        assert_eq!(selected(&editor, cx), (5, 5));
+        assert_eq!(*asked.borrow(), [5]);
+        // The key asks where the cursor is.
+        cx.simulate_keystrokes("right f12");
+        assert_eq!(*asked.borrow(), [5, 6]);
     }
 
     #[gpui::test]

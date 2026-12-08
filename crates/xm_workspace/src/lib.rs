@@ -45,6 +45,7 @@ mod go_to_file;
 mod language_servers;
 mod languages;
 mod lsp_completion;
+mod lsp_definition;
 mod lsp_hover;
 mod notifications;
 mod palette_host;
@@ -470,9 +471,10 @@ impl Workspace {
         // The pane draws the tab but cannot ask its view anything, so the editor's state
         // is passed on. The subscription ends by itself when the tab closes and the editor
         // is dropped.
-        cx.subscribe(
+        cx.subscribe_in(
             &editor,
-            |this, editor, event: &EditorEvent, cx| match event {
+            window,
+            |this, editor, event: &EditorEvent, window, cx| match event {
                 EditorEvent::ModifiedChanged => {
                     let modified = editor.read(cx).is_modified(cx);
                     if let Some(pane) = this.pane_of(editor.entity_id(), cx) {
@@ -487,9 +489,12 @@ impl Workspace {
                     this.highlight_view(editor.entity_id(), cx);
                     this.sync_documents(cx);
                 }
-                EditorEvent::HoverRequested(place) => this.request_hover(&editor, *place, cx),
+                EditorEvent::HoverRequested(place) => this.request_hover(editor, *place, cx),
                 EditorEvent::CompletionsRequested(place) => {
-                    this.request_completions(&editor, *place, cx)
+                    this.request_completions(editor, *place, cx)
+                }
+                EditorEvent::DefinitionRequested(place) => {
+                    this.request_definition(editor, *place, window, cx)
                 }
             },
         )

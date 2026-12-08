@@ -49,6 +49,7 @@ actions!(
         RemoveSecondaryCursors,
         ShowHover,
         ShowCompletions,
+        GoToDefinition,
         ClosePopup
     ]
 );
@@ -147,6 +148,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         ShowCompletions,
     )?;
     registry.register(
+        "editor.go_to_definition",
+        "Go to Definition",
+        GoToDefinition,
+    )?;
+    registry.register(
         "editor.close_popup",
         "Close Hover and Suggestions",
         ClosePopup,
@@ -195,8 +201,9 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("cmd-alt-down", "editor.add_cursor_below"),
         ("escape", "editor.remove_secondary_cursors"),
         ("cmd-k cmd-i", "editor.show_hover"),
-        // After the other escape: the key first closes the popup, while there is one.
         ("ctrl-space", "editor.show_completions"),
+        ("f12", "editor.go_to_definition"),
+        // After the other escape: the key first closes the popup, while there is one.
         ("escape", "editor.close_popup"),
     ]
     .into_iter()
@@ -274,6 +281,7 @@ pub(crate) fn handle_actions(
         .on_action(
             cx.listener(|editor, _: &ShowCompletions, _window, cx| editor.ask_completions(cx)),
         )
+        .on_action(cx.listener(|editor, _: &GoToDefinition, _window, cx| editor.ask_definition(cx)))
         .when(popup, |element| {
             element.on_action(cx.listener(|editor, _: &ClosePopup, _window, cx| {
                 editor.hide_hover(cx);

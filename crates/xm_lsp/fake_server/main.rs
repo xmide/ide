@@ -19,6 +19,10 @@
 //! detail says where it was asked), in that order, late on the second line of a document.
 //! Asked after a `.`, it puts `dot` before them, which replaces the `.` with `->dot` and
 //! adds a line `# dot` at the top.
+//!
+//! It answers `textDocument/definition` by the line it is asked on: on the first, a place
+//! in `b.card` beside a document called `a.card`; on the second, a place in the document
+//! and one in `b.card`; on any other, none.
 //! - `--log=<file>`: writes each `textDocument/` notification it is sent to the end of that
 //!   file, as a line of JSON.
 
@@ -126,6 +130,7 @@ fn main() {
                 let result = json!({
                     "capabilities": {
                         "completionProvider": {"triggerCharacters": ["."]},
+                        "definitionProvider": true,
                         "hoverProvider": true,
                         "textDocumentSync": 2,
                     },
@@ -189,6 +194,21 @@ fn main() {
                     }));
                 }
                 let result = json!({"isIncomplete": false, "items": items});
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/definition") => {
+                let params = &message["params"];
+                let here = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                let other = here.replace("a.card", "b.card");
+                let at = |uri: &str, line: u32, character: u32| {
+                    let position = json!({"line": line, "character": character});
+                    json!({"uri": uri, "range": {"start": position, "end": position}})
+                };
+                let result = match params["position"]["line"].as_u64() {
+                    Some(0) => at(&other, 1, 3),
+                    Some(1) => json!([at(here, 2, 1), at(&other, 0, 0)]),
+                    _ => Value::Null,
+                };
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
             Some("test/echo") => {
