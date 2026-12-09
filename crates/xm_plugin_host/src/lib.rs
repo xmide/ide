@@ -200,6 +200,11 @@ pub trait HostHandler: Send + 'static {
     ) {
     }
 
+    /// The plugin started the process `process` of its own, as `spec` says. Called on the
+    /// plugin's thread, before anything the process does is handed to what
+    /// [`Self::sidecar_events`] gave. By default nothing is done.
+    fn process_started(&mut self, _plugin_id: &str, _process: SidecarId, _spec: &SidecarSpec) {}
+
     /// Where what the plugin's sidecars do is reported. Asked once, when the plugin is
     /// loaded; the result is called on background threads, so it should only hand the event
     /// over. By default the events are dropped.
@@ -494,9 +499,11 @@ impl bindings::xmide::plugin::process::Host for State {
             cwd: options.cwd.map(Into::into),
             env: options.env,
         };
-        self.sidecars
-            .start(&spec)
-            .map_err(|error| error.to_string())
+        let started = self.sidecars.start(&spec);
+        let process = started.map_err(|error| error.to_string())?;
+        self.handler
+            .process_started(&self.plugin_id, process, &spec);
+        Ok(process)
     }
 
     fn write_stdin(&mut self, process: u64, bytes: Vec<u8>) -> Result<(), String> {

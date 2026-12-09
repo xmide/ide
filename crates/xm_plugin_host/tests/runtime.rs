@@ -404,12 +404,32 @@ fn sidecar_output_reaches_the_plugin_and_sidecars_stop_with_their_plugin() {
     let (runtime, events, pid) = start_with_a_sleep(&plugins_dir);
     runtime.run_command("xmide.hello", "run-echo");
     let mut logged = false;
+    // What is reported of the process for whoever shows it, as a line each.
+    let mut reported = Vec::new();
     loop {
         match next(&events) {
             PluginEvent::Log { message, .. } => {
                 logged |=
                     message == "process 2 printed \"hello from a sidecar\" on OutputStream::Stdout";
             }
+            PluginEvent::ProcessStarted {
+                plugin_id,
+                process: 2,
+                program,
+                ..
+            } => reported.push(format!("{plugin_id} started {program}")),
+            PluginEvent::ProcessOutput {
+                process: 2,
+                stream,
+                bytes,
+                ..
+            } => {
+                let text = String::from_utf8_lossy(&bytes);
+                reported.push(format!("{stream:?}: {}", text.trim_end()));
+            }
+            PluginEvent::ProcessExited {
+                process: 2, code, ..
+            } => reported.push(format!("exited with {code:?}")),
             PluginEvent::Message { message, .. } => {
                 assert_eq!(
                     message,
@@ -421,6 +441,13 @@ fn sidecar_output_reaches_the_plugin_and_sidecars_stop_with_their_plugin() {
         }
     }
     assert!(logged, "the output is delivered before the exit");
+    // The same is reported to the IDE, from its start to its end, before the plugin is told.
+    let expected = [
+        "xmide.hello started echo",
+        "Stdout: hello from a sidecar",
+        "exited with Some(0)",
+    ];
+    assert_eq!(reported, expected);
 
     // A plugin that fails loses its processes, and is told nothing more about them.
     runtime.run_command("xmide.hello", "crash");

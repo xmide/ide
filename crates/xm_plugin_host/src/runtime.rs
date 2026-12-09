@@ -12,8 +12,9 @@ use std::{
 use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
 use crate::{
-    EditorInstanceId, EditorRequest, HostHandler, LogLevel, MessageLevel, NotificationId, Plugin,
-    PluginError, PluginHost, ProgressChange, SidecarEvent, TextEdit, platform, view,
+    EditorInstanceId, EditorRequest, HostHandler, LogLevel, MessageLevel, NotificationId,
+    OutputStream, Plugin, PluginError, PluginHost, ProgressChange, SidecarEvent, SidecarId,
+    SidecarSpec, TextEdit, platform, view,
 };
 
 /// Overrides [`plugins_dir`]: for development and tests.
@@ -195,6 +196,29 @@ pub enum PluginEvent {
         instance: EditorInstanceId,
         error: String,
     },
+    /// A plugin started a process, which is `process` among its own. What it prints and its
+    /// end follow, unless the plugin is unloaded first.
+    ProcessStarted {
+        plugin_id: String,
+        process: SidecarId,
+        program: String,
+        args: Vec<String>,
+    },
+    /// A process of a plugin printed something: what the plugin is given too, in order for
+    /// each stream.
+    ProcessOutput {
+        plugin_id: String,
+        process: SidecarId,
+        stream: OutputStream,
+        bytes: Vec<u8>,
+    },
+    /// A process of a plugin ended, after all it printed. `code` is its exit code, or `None`
+    /// if it was killed.
+    ProcessExited {
+        plugin_id: String,
+        process: SidecarId,
+        code: Option<i32>,
+    },
     /// A plugin could not take what one of its processes printed, or its exit: it crashed on
     /// it or overran. Reported once: nothing more is delivered to a plugin that failed.
     ProcessEventFailed { plugin_id: String, error: String },
@@ -346,6 +370,15 @@ impl HostHandler for Forward {
             plugin_id: plugin_id.into(),
             instance,
             modified,
+        });
+    }
+
+    fn process_started(&mut self, plugin_id: &str, process: SidecarId, spec: &SidecarSpec) {
+        (self.emit)(PluginEvent::ProcessStarted {
+            plugin_id: plugin_id.into(),
+            process,
+            program: spec.program.clone(),
+            args: spec.args.clone(),
         });
     }
 
@@ -924,18 +957,33 @@ impl Plugins {
                 instance,
                 event,
             } => {
-                // A plugin that failed has had its sidecars killed; what they still report is
-                // of no use to it. Nor is what the sidecars of an unloaded plugin report to
-                // the one loaded in its place.
-                let Some(plugin) = self
-                    .running
-                    .get_mut(&plugin_id)
-                    .filter(|running| running.instance == instance)
-                    .map(|running| &mut running.plugin)
-                    .filter(|plugin| !plugin.is_failed())
-                else {
+                // What the sidecars of an unloaded plugin report is of no use to the one
+                // loaded in its place.
+                let running = self.running.get_mut(&plugin_id);
+                let Some(running) = running.filter(|running| running.instance == instance) else {
                     return;
                 };
+                // For whoever shows it, also when the plugin itself can no longer take it.
+                let of = plugin_id.clone();
+                (self.emit)(match &event {
+                    SidecarEvent::Output { id, stream, bytes } => PluginEvent::ProcessOutput {
+                        plugin_id: of,
+                        process: *id,
+                        stream: *stream,
+                        bytes: bytes.clone(),
+                    },
+                    SidecarEvent::Exited { id, code } => PluginEvent::ProcessExited {
+                        plugin_id: of,
+                        process: *id,
+                        code: *code,
+                    },
+                });
+                // A plugin that failed has had its sidecars killed; what they still report is
+                // of no use to it.
+                let plugin = &mut running.plugin;
+                if plugin.is_failed() {
+                    return;
+                }
                 let delivered = match event {
                     SidecarEvent::Output { id, stream, bytes } => {
                         plugin.process_output(id, stream, &bytes)

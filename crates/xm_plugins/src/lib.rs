@@ -35,21 +35,22 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     Action, AnyView, AnyWindowHandle, App, AppContext, BorrowAppContext, Context, Entity, Global,
-    Subscription, Task, WeakEntity, Window,
+    SharedString, Subscription, Task, WeakEntity, Window,
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_editor::{Document, DocumentEvent};
 use xm_plugin_api::{EditorPriority, Manifest, ViewLocation};
 use xm_plugin_host::{
     EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, MessageLevel,
-    NotificationId, PluginEvent, PluginRuntime, ProgressChange, TextEdit, view,
+    NotificationId, OutputStream, PluginEvent, PluginRuntime, ProgressChange, SidecarId, TextEdit,
+    view,
 };
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     BottomPanelRegistry, BreakpointLanguages, CustomEditorData, CustomEditorRegistry,
     CustomEditorView, DeclaredLanguageServer, EditorRequest, LanguageIdRegistry,
-    LanguageServerRegistry, Notification, NotificationCenter, NotificationLevel, Progress,
-    ProjectKindRegistry, SavedView, SecondarySidePanelRegistry, SidePanelRegistry,
+    LanguageServerRegistry, Notification, NotificationCenter, NotificationLevel, OutputChannels,
+    Progress, ProjectKindRegistry, SavedView, SecondarySidePanelRegistry, SidePanelRegistry,
     ViewTabRestorers, Workspace,
 };
 
@@ -111,6 +112,28 @@ pub struct Plugins {
     restoring: Vec<(u64, SavedView, AnyWindowHandle)>,
     /// The notifications with buttons and the progress notifications of plugins on screen.
     notifications: Vec<PluginNotification>,
+    /// The processes of plugins that have an output channel, in the order they started.
+    processes: Vec<PluginProcess>,
+}
+
+/// How many processes that ended a plugin keeps the output channels of: the last ones. A
+/// plugin may run a short one every few seconds.
+pub const MAX_ENDED_PROCESSES: usize = 10;
+
+/// How much of a process's command line the title of its output channel shows.
+const MAX_COMMAND_LENGTH: usize = 60;
+
+/// A process a plugin started, and where what it prints is shown.
+struct PluginProcess {
+    plugin_id: String,
+    /// The plugin's number for it.
+    id: SidecarId,
+    /// The id of its output channel.
+    channel: SharedString,
+    /// For its standard output and its standard error: what was read and not shown yet, the
+    /// start of a character at most.
+    pending: [Vec<u8>; 2],
+    ended: bool,
 }
 
 /// A notification of a plugin that the plugin is told about when it goes away, or that it
@@ -631,6 +654,100 @@ impl Plugins {
         );
     }
 
+    /// A plugin started a process: it gets an output channel, named after both.
+    fn process_started(
+        &mut self,
+        plugin_id: String,
+        id: SidecarId,
+        program: &str,
+        args: &[String],
+        cx: &mut App,
+    ) {
+        // The program by its name, not by where it is.
+        let name = Path::new(program).file_name();
+        let name = name.map_or(program.into(), |name| name.to_string_lossy());
+        let mut command = std::iter::once(&*name)
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if command.chars().count() > MAX_COMMAND_LENGTH {
+            command = command.chars().take(MAX_COMMAND_LENGTH - 1).collect();
+            command.push('\u{2026}');
+        }
+        let title = format!("{}: {command}", self.display_name(&plugin_id));
+        let channel = SharedString::from(format!("plugin-process:{plugin_id}/{id}"));
+        let channels = cx.default_global::<OutputChannels>();
+        // Not what a process of the same number printed, for the plugin as it was loaded
+        // before.
+        channels.remove(&channel);
+        channels.open(channel.clone(), title);
+        self.processes.push(PluginProcess {
+            plugin_id,
+            id,
+            channel,
+            pending: Default::default(),
+            ended: false,
+        });
+    }
+
+    /// A process of a plugin printed something: its channel shows it. The two streams go to
+    /// the same channel, as they arrive.
+    fn process_output(
+        &mut self,
+        plugin_id: &str,
+        id: SidecarId,
+        stream: OutputStream,
+        bytes: &[u8],
+        cx: &mut App,
+    ) {
+        let is_it =
+            |process: &&mut PluginProcess| process.plugin_id == plugin_id && process.id == id;
+        let Some(process) = self.processes.iter_mut().find(is_it) else {
+            return;
+        };
+        let pending = &mut process.pending[usize::from(stream == OutputStream::Stderr)];
+        pending.extend(bytes);
+        // Not the start of a character the next bytes may complete.
+        let whole = match std::str::from_utf8(pending) {
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            _ => pending.len(),
+        };
+        let text = String::from_utf8_lossy(&pending[..whole]).into_owned();
+        pending.drain(..whole);
+        cx.default_global::<OutputChannels>()
+            .append(&process.channel, &text);
+    }
+
+    /// A process of a plugin ended: its channel says so and stays, until the plugin has had
+    /// [`MAX_ENDED_PROCESSES`] more that ended.
+    fn process_exited(&mut self, plugin_id: &str, id: SidecarId, code: Option<i32>, cx: &mut App) {
+        let is_it =
+            |process: &&mut PluginProcess| process.plugin_id == plugin_id && process.id == id;
+        let Some(process) = self.processes.iter_mut().find(is_it) else {
+            return;
+        };
+        process.ended = true;
+        let rest = process.pending.concat();
+        let end = match code {
+            Some(code) => format!("exited with code {code}"),
+            None => "was killed".into(),
+        };
+        let line = format!("{}\n[The process {end}.]\n", String::from_utf8_lossy(&rest));
+        let channels = cx.default_global::<OutputChannels>();
+        channels.append(&process.channel, &line);
+
+        let ended = |process: &&PluginProcess| process.plugin_id == plugin_id && process.ended;
+        let mut excess = self.processes.iter().filter(ended).count();
+        self.processes.retain(|process| {
+            let goes = excess > MAX_ENDED_PROCESSES && ended(&process);
+            if goes {
+                excess -= 1;
+                channels.remove(&process.channel);
+            }
+            !goes
+        });
+    }
+
     /// The name a plugin shows to the user: its manifest name, or its id if it is not running.
     fn display_name(&self, plugin_id: &str) -> String {
         let plugin = self
@@ -746,6 +863,15 @@ impl Plugins {
                 });
                 cx.default_global::<ViewTabRestorers>()
                     .unregister(&plugin_id);
+                // Its processes were ended with it, and their ends are not reported.
+                let channels = cx.default_global::<OutputChannels>();
+                self.processes.retain(|process| {
+                    let gone = process.plugin_id == plugin_id;
+                    if gone {
+                        channels.remove(&process.channel);
+                    }
+                    !gone
+                });
             }
             PluginEvent::Log {
                 plugin_id,
@@ -807,6 +933,23 @@ impl Plugins {
                 let notification = Notification::new(NotificationLevel::Error, source, error);
                 xm_workspace::notify(notification, cx);
             }
+            PluginEvent::ProcessStarted {
+                plugin_id,
+                process,
+                program,
+                args,
+            } => self.process_started(plugin_id, process, &program, &args, cx),
+            PluginEvent::ProcessOutput {
+                plugin_id,
+                process,
+                stream,
+                bytes,
+            } => self.process_output(&plugin_id, process, stream, &bytes, cx),
+            PluginEvent::ProcessExited {
+                plugin_id,
+                process,
+                code,
+            } => self.process_exited(&plugin_id, process, code, cx),
             PluginEvent::ProcessEventFailed { plugin_id, error } => {
                 eprintln!("xmide: [{plugin_id}] process output not taken: {error}");
                 let source = self.display_name(&plugin_id);
@@ -1415,6 +1558,102 @@ mod tests {
         cx.run_until_parked();
         assert!(shown(cx).is_empty());
         assert!(cx.read(|cx| cx.global::<Plugins>().notifications.is_empty()));
+    }
+
+    #[gpui::test]
+    fn each_process_of_a_plugin_has_an_output_channel(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Plugins::default()));
+        let started = |plugin: &str, process, program: &str, cx: &mut TestAppContext| {
+            let event = PluginEvent::ProcessStarted {
+                plugin_id: plugin.into(),
+                process,
+                program: program.into(),
+                args: vec!["build".into(), "--release".into()],
+            };
+            apply(event, cx);
+        };
+        let printed = |process, stream, bytes: &[u8], cx: &mut TestAppContext| {
+            let event = PluginEvent::ProcessOutput {
+                plugin_id: "acme.hello".into(),
+                process,
+                stream,
+                bytes: bytes.to_vec(),
+            };
+            apply(event, cx);
+        };
+        let exited = |process, code, cx: &mut TestAppContext| {
+            let event = PluginEvent::ProcessExited {
+                plugin_id: "acme.hello".into(),
+                process,
+                code,
+            };
+            apply(event, cx);
+        };
+        // (title, text) of each channel.
+        let channels = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let channels = cx.default_global::<OutputChannels>();
+                let shown = |(id, title): (&SharedString, &SharedString)| {
+                    (title.to_string(), channels.text(id).unwrap())
+                };
+                channels.iter().map(shown).collect::<Vec<_>>()
+            })
+        };
+        let channel = |title: &str, text: &str| (title.to_owned(), text.to_owned());
+
+        // Named after the plugin and the program, without the program's folder. Both
+        // streams go to it as they arrive, and a character cut in two is shown once it is whole.
+        started("acme.hello", 1, "/usr/local/bin/cargo", cx);
+        started("acme.hello", 2, "make", cx);
+        started("acme.other", 1, "make", cx);
+        printed(1, OutputStream::Stdout, b"caf\xc3", cx);
+        printed(1, OutputStream::Stderr, b"warning\n", cx);
+        printed(1, OutputStream::Stdout, b"\xa9\n", cx);
+        printed(7, OutputStream::Stdout, b"of no process", cx);
+        let first = "acme.hello: cargo build --release";
+        let all = [
+            channel(first, "cafwarning\n\u{e9}\n"),
+            channel("acme.hello: make build --release", ""),
+            channel("acme.other: make build --release", ""),
+        ];
+        assert_eq!(channels(cx), all);
+
+        // Its end is said, after what it had not finished printing; the channel stays.
+        printed(1, OutputStream::Stdout, b"half a line", cx);
+        exited(1, Some(2), cx);
+        exited(2, None, cx);
+        let ended = "cafwarning\n\u{e9}\nhalf a line\n[The process exited with code 2.]\n";
+        assert_eq!(channels(cx)[0], channel(first, ended));
+        assert_eq!(channels(cx)[1].1, "\n[The process was killed.]\n");
+
+        // Only the last ones that ended keep theirs; one that runs does, however old.
+        started("acme.hello", 3, "sleep", cx);
+        for process in 4..4 + MAX_ENDED_PROCESSES as u64 {
+            started("acme.hello", process, "true", cx);
+            exited(process, Some(0), cx);
+        }
+        let titles = |cx: &mut TestAppContext| {
+            let titles = channels(cx).into_iter().map(|(title, _)| title);
+            titles.collect::<Vec<_>>()
+        };
+        let mut left = vec!["acme.other: make build --release".to_owned()];
+        left.push("acme.hello: sleep build --release".into());
+        left.extend(vec![
+            "acme.hello: true build --release".to_owned();
+            MAX_ENDED_PROCESSES
+        ]);
+        assert_eq!(titles(cx), left);
+
+        // A long command line is cut. Unloaded, a plugin's channels go with it.
+        let long = "x".repeat(MAX_COMMAND_LENGTH);
+        started("acme.other", 2, &long, cx);
+        let cut = format!("acme.other: {}\u{2026}", &long[1..]);
+        assert_eq!(titles(cx).last(), Some(&cut));
+        let unloaded = PluginEvent::Unloaded {
+            plugin_id: "acme.hello".into(),
+        };
+        apply(unloaded, cx);
+        assert_eq!(titles(cx), [left[0].clone(), cut]);
     }
 
     #[gpui::test]
