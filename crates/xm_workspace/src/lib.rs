@@ -51,6 +51,7 @@ mod lsp_definition;
 mod lsp_formatting;
 mod lsp_hover;
 mod notifications;
+mod output;
 mod palette_host;
 mod pane;
 mod pane_drop;
@@ -94,6 +95,7 @@ pub use notifications::{
     INFO_LIFETIME, Notification, NotificationCenter, NotificationLevel, Progress, notify,
     notify_with_actions,
 };
+pub use output::{MAX_CHANNEL_SIZE, OutputChannels, OutputPanel};
 pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;

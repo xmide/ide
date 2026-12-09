@@ -9,8 +9,9 @@ use gpui::{
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_workspace::{
-    Explorer, OpenFolder, Save, SearchPanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
-    ToggleBottomDock, ToggleCommandPalette, ToggleSecondarySideDock, ToggleSideDock, Workspace,
+    BottomPanelRegistry, Explorer, OpenFolder, OutputPanel, Save, SearchPanel, SidePanelRegistry,
+    StatusAlignment, StatusBarRegistry, ToggleBottomDock, ToggleCommandPalette,
+    ToggleSecondarySideDock, ToggleSideDock, Workspace,
 };
 
 actions!(xmide, [Quit]);
@@ -87,6 +88,11 @@ fn init_contributions(cx: &mut App) {
         .and_then(|()| panels.register(SearchPanel::ID, "Search", "S", SearchPanel::build()))
         .expect("built-in panel ids are unique");
     cx.set_global(panels);
+
+    // Not set: plugins that loaded first may have put theirs there.
+    cx.default_global::<BottomPanelRegistry>()
+        .register(OutputPanel::ID, "Output", "", OutputPanel::build())
+        .expect("built-in panel ids are unique");
 
     let mut status_bar = StatusBarRegistry::default();
     let version = format!("xmide {}", env!("CARGO_PKG_VERSION"));
