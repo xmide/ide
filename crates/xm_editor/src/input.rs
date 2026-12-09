@@ -125,6 +125,10 @@ impl EntityInputHandler for Editor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Nothing is composed where nothing is written.
+        if self.read_only {
+            return;
+        }
         let range = self.replacement_range(range_utf16);
         self.replace(range, new_text, cx);
         // Every cursor is now right after its copy of the text. The one remembered as

@@ -6,18 +6,17 @@
 //! channel stays, with its text, until it is removed, so it can still be read after its
 //! source ended. Only the end of a long output is kept.
 //!
-//! [`OutputPanel`] lists the channels and shows the text of one as plain lines, following
-//! its end while the view is at the end.
+//! [`OutputPanel`] lists the channels and shows the text of one in a read-only editor, so it
+//! can be selected and copied, following its end while the view is at the end.
 
 use std::collections::VecDeque;
-use std::ops::Range;
 
 use gpui::{
-    AnyElement, AnyView, App, Context, FocusHandle, Global, MouseButton, ScrollStrategy,
-    SharedString, Subscription, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px,
-    uniform_list,
+    AnyElement, AnyView, App, Context, Entity, Global, MouseButton, SharedString, Subscription,
+    WeakEntity, Window, div, prelude::*, px,
 };
-use xm_editor::settings::{FONT_FAMILY, FONT_SIZE, LINE_HEIGHT, TAB_SIZE};
+use xm_editor::Editor;
+use xm_text::{Buffer, Selections};
 
 use crate::Workspace;
 
@@ -34,6 +33,8 @@ struct Channel {
     /// The bytes of `lines`, a line end counted with each but the last.
     size: usize,
     limit: usize,
+    /// Goes up whenever the text changes.
+    revision: u64,
 }
 
 impl Channel {
@@ -44,6 +45,7 @@ impl Channel {
             lines: VecDeque::from([SharedString::default()]),
             size: 0,
             limit: MAX_CHANNEL_SIZE,
+            revision: 0,
         }
     }
 
@@ -64,6 +66,7 @@ impl Channel {
             self.lines.push_back(piece.to_owned().into());
         }
         self.size += text.len();
+        self.revision += 1;
         while self.size > self.limit && self.lines.len() > 1 {
             let dropped = self.lines.pop_front().map_or(0, |line| line.len() + 1);
             self.size -= dropped;
@@ -73,12 +76,12 @@ impl Channel {
     fn clear(&mut self) {
         self.lines = VecDeque::from([SharedString::default()]);
         self.size = 0;
+        self.revision += 1;
     }
 
-    /// The lines to show: all but the last one while it is empty.
-    fn shown_lines(&self) -> usize {
-        let open = self.lines.back().is_some_and(|line| !line.is_empty());
-        self.lines.len() - usize::from(!open)
+    fn text(&self) -> String {
+        let lines: Vec<&str> = self.lines.iter().map(AsRef::as_ref).collect();
+        lines.join("\n")
     }
 }
 
@@ -127,8 +130,7 @@ impl OutputChannels {
 
     /// What a channel keeps of its text, its lines ended by `\n`.
     pub fn text(&self, id: &str) -> Option<String> {
-        let lines: Vec<&str> = self.get(id)?.lines.iter().map(AsRef::as_ref).collect();
-        Some(lines.join("\n"))
+        self.get(id).map(Channel::text)
     }
 
     fn get(&self, id: &str) -> Option<&Channel> {
@@ -148,10 +150,10 @@ impl OutputChannels {
 pub struct OutputPanel {
     /// The channel the user chose. While there is none, or it is gone, the first one shows.
     chosen: Option<SharedString>,
-    scroll: UniformListScrollHandle,
-    /// The channel the text on screen was drawn for: another one starts at its end.
-    drawn: Option<SharedString>,
-    focus_handle: FocusHandle,
+    /// Shows the text. Read-only: the panel writes it through its document.
+    editor: Entity<Editor>,
+    /// The channel the editor has the text of, and at which revision.
+    written: Option<(SharedString, u64)>,
     _channels: Subscription,
 }
 
@@ -161,17 +163,28 @@ impl OutputPanel {
 
     /// What to give [`SidePanelRegistry::register`](crate::SidePanelRegistry::register).
     pub fn build() -> impl Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> AnyView + 'static {
-        |_workspace, _window, cx| cx.new(Self::new).into()
+        |_workspace, window, cx| cx.new(|cx| Self::new(window, cx)).into()
     }
 
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(Buffer::new(), window, cx);
+            editor.set_read_only(true);
+            editor
+        });
+        let mut panel = Self {
             chosen: None,
-            scroll: UniformListScrollHandle::new(),
-            drawn: None,
-            focus_handle: cx.focus_handle(),
-            _channels: cx.observe_global::<OutputChannels>(|_, cx| cx.notify()),
-        }
+            editor,
+            written: None,
+            _channels: cx.observe_global::<OutputChannels>(|panel, cx| panel.write_text(cx)),
+        };
+        panel.write_text(cx);
+        panel
+    }
+
+    /// The editor the text shows in.
+    pub fn editor(&self) -> &Entity<Editor> {
+        &self.editor
     }
 
     /// The channel whose text shows: the chosen one, or the first while that is not there.
@@ -186,7 +199,7 @@ impl OutputPanel {
     /// Shows a channel's text.
     pub fn choose(&mut self, id: SharedString, cx: &mut Context<Self>) {
         self.chosen = Some(id);
-        cx.notify();
+        self.write_text(cx);
     }
 
     /// Empties the channel whose text shows.
@@ -196,31 +209,34 @@ impl OutputPanel {
         }
     }
 
-    /// Whether the view is at the end of the text it last drew, or has nothing to scroll.
-    fn is_at_end(&self) -> bool {
-        let scroll = &self.scroll.0.borrow().base_handle;
-        scroll.offset().y <= -scroll.max_offset().height + px(1.0)
-    }
-
-    fn render_lines(&self, id: &str, range: Range<usize>, cx: &App) -> Vec<AnyElement> {
-        let channel = cx.try_global::<OutputChannels>();
-        let Some(channel) = channel.and_then(|channels| channels.get(id)) else {
-            return Vec::new();
-        };
-        let lines = channel
-            .lines
-            .range(range.start..range.end.min(channel.lines.len()));
-        lines
-            .map(|line| {
-                // A tab is not drawn as a gap; no columns are kept.
-                let text = match line.contains('\t') {
-                    true => line.replace('\t', &" ".repeat(TAB_SIZE)).into(),
-                    false => line.clone(),
-                };
-                let line = div().h(LINE_HEIGHT).px_2().whitespace_nowrap().child(text);
-                line.into_any_element()
-            })
-            .collect()
+    /// Gives the editor the text of the channel to show, if it does not have it. The end is
+    /// followed while the view is there, and another channel starts at its end, with
+    /// nothing selected.
+    fn write_text(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown(cx);
+        let channels = cx.try_global::<OutputChannels>();
+        let channel = shown.as_ref().and_then(|id| channels?.get(id));
+        let state = channel.map(|channel| (channel.id.clone(), channel.revision));
+        if state == self.written {
+            return;
+        }
+        let text = channel.map(Channel::text).unwrap_or_default();
+        let written = self.written.as_ref().map(|(id, _)| id);
+        let another = written != shown.as_ref();
+        self.written = state;
+        self.editor.update(cx, |editor, cx| {
+            let follows = another || editor.shows_end();
+            let document = editor.document().clone();
+            // What it has in common with the text before stays selected, if it was.
+            document.update(cx, |document, cx| document.reload(&text, cx));
+            if another {
+                editor.set_selections(Selections::default(), cx);
+            }
+            if follows {
+                editor.scroll_to_end(cx);
+            }
+        });
+        cx.notify();
     }
 
     fn render_channels(&self, shown: Option<&SharedString>, cx: &mut Context<Self>) -> AnyElement {
@@ -265,15 +281,8 @@ impl Render for OutputPanel {
         let shown = self.shown(cx);
         let channels = cx.try_global::<OutputChannels>();
         let channel = shown.as_ref().and_then(|id| channels?.get(id));
-        let (lines, title) = channel.map_or((0, SharedString::default()), |channel| {
-            (channel.shown_lines(), channel.title.clone())
-        });
-        // The end is followed while the view is there, and a channel starts at its end.
-        if lines > 0 && (self.drawn != shown || self.is_at_end()) {
-            self.scroll
-                .scroll_to_item(lines - 1, ScrollStrategy::Bottom);
-        }
-        self.drawn = shown.clone();
+        let title = channel.map(|channel| channel.title.clone());
+        let title = title.unwrap_or_default();
 
         let clear = div()
             .id("output-clear")
@@ -296,17 +305,9 @@ impl Render for OutputPanel {
             .whitespace_nowrap()
             .child(div().flex_1().overflow_hidden().child(title))
             .when(shown.is_some(), |header| header.child(clear));
-        let text = shown.clone().map(|id| {
-            uniform_list(
-                "output-lines",
-                lines,
-                cx.processor(move |this, range, _window, cx| this.render_lines(&id, range, cx)),
-            )
-            .track_scroll(self.scroll.clone())
-            .flex_1()
-            .font_family(FONT_FAMILY)
-            .text_size(FONT_SIZE)
-            .text_color(colors.editor_foreground)
+        let text = shown.is_some().then(|| {
+            let text = div().flex_1().min_h_0().flex();
+            text.child(self.editor.clone())
         });
         let empty = shown.is_none().then(|| {
             let message = div().p_2().text_xs().text_color(colors.text_muted);
@@ -316,7 +317,6 @@ impl Render for OutputPanel {
         div()
             .size_full()
             .flex()
-            .track_focus(&self.focus_handle)
             .children(
                 shown
                     .is_some()
@@ -356,7 +356,6 @@ mod tests {
         let text = "Compiling\nfinished\nwarning: \r kept\n";
         assert_eq!(channels.text("build").as_deref(), Some(text));
         assert_eq!(channels.get("build").unwrap().size, text.len());
-        assert_eq!(channels.get("build").unwrap().shown_lines(), 3);
         assert_eq!(channels.text("server").as_deref(), Some(""));
 
         // Opened again: the same channel, with its text, under another title.
@@ -400,7 +399,7 @@ mod tests {
     #[gpui::test]
     fn the_panel_lists_the_channels_and_shows_and_clears_one(cx: &mut TestAppContext) {
         cx.update(xm_theme::init);
-        let (panel, cx) = cx.add_window_view(|_, cx| OutputPanel::new(cx));
+        let (panel, cx) = cx.add_window_view(OutputPanel::new);
         let shown = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
             panel.read_with(cx, |panel, cx| panel.shown(cx).map(|id| id.to_string()))
@@ -447,46 +446,61 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_text_follows_its_end_while_the_view_is_there(cx: &mut TestAppContext) {
+    fn the_text_is_in_a_read_only_editor_that_follows_its_end(cx: &mut TestAppContext) {
         cx.update(xm_theme::init);
-        let (panel, cx) = cx.add_window_view(|_, cx| OutputPanel::new(cx));
+        let (panel, cx) = cx.add_window_view(OutputPanel::new);
+        let editor = panel.read_with(cx, |panel, _| panel.editor().clone());
         let lines = |from: usize, to: usize| {
             let lines = (from..to).map(|line| format!("line {line}\n"));
             lines.collect::<String>()
         };
-        let append = |text: String, cx: &mut gpui::VisualTestContext| {
+        let append = |id: &'static str, text: String, cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| {
                 let channels = cx.default_global::<OutputChannels>();
-                channels.open("log", "Log");
-                channels.append("log", &text);
+                channels.open(id, id);
+                channels.append(id, &text);
             });
-            // Drawn once to ask for the end and once more to be there.
-            cx.run_until_parked();
-            cx.update(|window, _| window.refresh());
             cx.run_until_parked();
         };
-        let at_end = |cx: &mut gpui::VisualTestContext| {
-            panel.read_with(cx, |panel, _| {
-                let scroll = &panel.scroll.0.borrow().base_handle;
-                (panel.is_at_end(), scroll.max_offset().height > px(0.0))
+        // (whether the end is in view, whether the text is as long as `lines(0, count)`)
+        let state = |count: usize, cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                let whole = editor.buffer().text() == lines(0, count);
+                (editor.shows_end(), whole)
             })
+        };
+        let scroll_up = |cx: &mut gpui::VisualTestContext| {
+            let at = cx.debug_bounds("output-clear").unwrap().center();
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: at + gpui::point(px(-100.0), px(100.0)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(2000.0))),
+                ..Default::default()
+            });
         };
 
         // More than fits: the view is at the end, and stays there as more arrives.
-        append(lines(0, 500), cx);
-        assert_eq!(at_end(cx), (true, true));
-        append(lines(500, 600), cx);
-        assert_eq!(at_end(cx), (true, true));
+        append("log", lines(0, 500), cx);
+        assert_eq!(state(500, cx), (true, true));
+        assert!(editor.read_with(cx, |editor, _| editor.is_read_only()));
+        append("log", lines(500, 600), cx);
+        assert_eq!(state(600, cx), (true, true));
 
         // Scrolled back by the user, it stays where it was put.
-        panel.update(cx, |panel, cx| {
-            let scroll = &panel.scroll.0.borrow().base_handle;
-            scroll.set_offset(gpui::point(px(0.0), px(0.0)));
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert_eq!(at_end(cx), (false, true));
-        append(lines(600, 700), cx);
-        assert_eq!(at_end(cx), (false, true));
+        scroll_up(cx);
+        assert_eq!(state(600, cx), (false, true));
+        append("log", lines(600, 700), cx);
+        assert_eq!(state(700, cx), (false, true));
+
+        // Another channel starts at its end, and the first one too when it is shown again.
+        append("other", lines(0, 300), cx);
+        panel.update(cx, |panel, cx| panel.choose("other".into(), cx));
+        assert_eq!(state(300, cx), (true, true));
+        panel.update(cx, |panel, cx| panel.choose("log".into(), cx));
+        assert_eq!(state(700, cx), (true, true));
+
+        // Cleared, the editor is empty.
+        panel.update(cx, |panel, cx| panel.clear_shown(cx));
+        assert_eq!(state(0, cx), (true, true));
     }
 }

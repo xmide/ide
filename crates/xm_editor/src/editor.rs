@@ -83,6 +83,8 @@ pub struct Editor {
     /// A text field instead of a code editor: one line, no line numbers. See
     /// [`Editor::single_line`].
     pub(crate) single_line: bool,
+    /// The user cannot change the text. See [`Editor::set_read_only`].
+    pub(crate) read_only: bool,
     /// Shown, dimmed, while there is no text.
     placeholder: Option<SharedString>,
     /// What to colour, sorted by where each span starts. See [`Editor::set_highlights`].
@@ -119,6 +121,8 @@ pub struct Editor {
     /// Set when the cursor moved: the next render scrolls just enough to show it. Done
     /// there because that is where the size of a character and of the view are known.
     reveal_cursor: bool,
+    /// Set by [`Editor::scroll_to_end`]: the next render puts the last line at the bottom.
+    reveal_end: bool,
     /// Width of one character, measured by the last render.
     pub(crate) char_width: Pixels,
     pub(crate) scroll: Scroll,
@@ -178,6 +182,7 @@ impl Editor {
             completions: None,
             completion_triggers: Vec::new(),
             single_line: false,
+            read_only: false,
             placeholder: None,
             buffer,
             selections: Selections::default(),
@@ -188,6 +193,7 @@ impl Editor {
             blink_task: None,
             _focus_subscriptions: [on_focus, on_blur],
             reveal_cursor: false,
+            reveal_end: false,
             scroll: Scroll::default(),
             scroll_limits: ScrollLimits::default(),
             text_area: size(px(0.0), px(0.0)),
@@ -211,6 +217,34 @@ impl Editor {
             single_line: true,
             ..Self::new(Buffer::new(), window, cx)
         }
+    }
+
+    /// Makes this an editor the user reads and cannot write in, or back. Read-only, nothing
+    /// done in it changes the text: typing, deleting, pasting, cutting (which only copies),
+    /// undo, redo, a completion. Moving, selecting, copying and scrolling work as ever. The
+    /// text still changes when its document does: that is how its owner writes it.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Whether the last line of the text was in view when the editor was last drawn, or it
+    /// has not been drawn yet.
+    pub fn shows_end(&self) -> bool {
+        let height = f32::from(self.text_area.height);
+        let end = self.buffer.line_count() as f32 * f32::from(LINE_HEIGHT);
+        height <= 0.0 || self.scroll.y + height >= end - 1.0
+    }
+
+    /// Scrolls until the last line of the text is at the bottom of the view, or as near as
+    /// a short text gets. The cursor stays where it is.
+    pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
+        self.reveal_end = true;
+        self.reveal_cursor = false;
+        cx.notify();
     }
 
     /// Sets the hint shown while there is no text.
@@ -532,6 +566,9 @@ impl Editor {
     /// what the system asks while composing (the range is the few characters before the
     /// cursor that the next key replaces).
     pub(crate) fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let primary = self.selection();
         let ranges = self.selections.iter().map(|selection| {
             if range == primary.range() {
@@ -547,12 +584,16 @@ impl Editor {
     }
 
     /// Makes these replacements, given in the order of the text, as one undo step, and
-    /// leaves a cursor after each. Every change to the text goes through here.
+    /// leaves a cursor after each. Every change to the text goes through here, and none is
+    /// made in a read-only editor.
     pub(crate) fn replace_each(
         &mut self,
         edits: Vec<(Range<usize>, &str)>,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         // A text field stays one line whatever is pasted into it.
         let single_line = self.single_line;
         let one_line = |(_, text): &(Range<usize>, &str)| -> String {
@@ -600,6 +641,9 @@ impl Editor {
         step: fn(&mut Document, &mut Context<Document>) -> Option<Selections>,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         if let Some(selections) = self.update_document(cx, step) {
             self.selections = self.clipped(&selections);
         }
@@ -792,6 +836,13 @@ impl Render for Editor {
             );
         }
 
+        // As for the cursor: only once the real height is known.
+        if self.reveal_end && self.text_area.height > px(0.0) {
+            self.reveal_end = false;
+            let end = line_count as f32 * line_height;
+            self.scroll.y = (end - f32::from(viewport_height)).max(0.0);
+        }
+
         let visible = visible_rows(
             self.scroll.y,
             line_height,
@@ -959,7 +1010,7 @@ impl Render for Editor {
                     editor.text_origin = bounds.origin;
                     // A reveal waits for this measure: render again to do it, once this
                     // frame is drawn (a notify while drawing is not heard).
-                    if first_measure && editor.reveal_cursor {
+                    if first_measure && (editor.reveal_cursor || editor.reveal_end) {
                         let id = cx.entity_id();
                         cx.defer(move |cx| cx.notify(id));
                     }
@@ -1794,6 +1845,85 @@ pub(crate) mod tests {
             ("oneone\noneone\nthree\n".into(), 20, 20)
         );
         assert_eq!(clipboard(cx), Some("oneone\n".into()));
+    }
+
+    #[gpui::test]
+    fn a_read_only_editor_is_read_selected_and_copied_but_not_written(cx: &mut TestAppContext) {
+        let text = "one two\nthree\n";
+        let (editor, cx) = open_editor(text, cx);
+        editor.update(cx, |editor, _| editor.set_read_only(true));
+        click_in_the_editor(cx);
+        let clipboard =
+            |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
+        let after = |keys: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(keys);
+            text_and_selection(&editor, cx)
+        };
+
+        // The cursor moves and selects, and what is selected can be copied.
+        assert_eq!(after("cmd-up alt-shift-right", cx), (text.into(), 0, 3));
+        assert_eq!(after("cmd-c", cx), (text.into(), 0, 3));
+        assert_eq!(clipboard(cx), Some("one".into()));
+        // Nothing writes: keys that type or delete, paste, undo. Cut copies.
+        assert_eq!(
+            after("x enter backspace delete tab", cx),
+            (text.into(), 0, 3)
+        );
+        assert_eq!(after("cmd-v cmd-z cmd-shift-z", cx), (text.into(), 0, 3));
+        cx.simulate_input("typed");
+        assert_eq!(
+            after("right alt-shift-right cmd-x", cx),
+            (text.into(), 3, 7)
+        );
+        assert_eq!(clipboard(cx), Some(" two".into()));
+        assert_eq!(after("cmd-a", cx), (text.into(), 0, text.len()));
+        editor.read_with(cx, |editor, cx| assert!(!editor.is_modified(cx)));
+
+        // Its owner writes through the document, and it shows that.
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        document.update(cx, |document, cx| {
+            document.reload("one two\nthree\nfour\n", cx)
+        });
+        assert_eq!(after("cmd-down", cx).0, "one two\nthree\nfour\n");
+
+        // Written in again once it is no longer read-only.
+        editor.update(cx, |editor, _| editor.set_read_only(false));
+        assert_eq!(after("x", cx).0, "one two\nthree\nfour\nx");
+    }
+
+    #[gpui::test]
+    fn the_view_can_be_kept_at_the_end_of_a_growing_text(cx: &mut TestAppContext) {
+        let lines = |count: usize| "line\n".repeat(count);
+        init(cx);
+        let (boxed, cx) = cx.add_window_view(|window, cx| {
+            let buffer = Buffer::from(lines(3).as_str());
+            ShortBox(cx.new(|cx| Editor::new(buffer, window, cx)))
+        });
+        let editor = boxed.read_with(cx, |boxed, _| boxed.0.clone());
+        let grow = |count: usize, cx: &mut VisualTestContext| {
+            let document = editor.read_with(cx, |editor, _| editor.document().clone());
+            document.update(cx, |document, cx| document.reload(&lines(count), cx));
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| (editor.shows_end(), editor.scroll.y))
+        };
+        // The box is 200 high: ten lines. A short text shows its end without scrolling.
+        let line = f32::from(LINE_HEIGHT);
+        assert_eq!(state(cx), (true, 0.0));
+        editor.update(cx, |editor, cx| editor.scroll_to_end(cx));
+        assert_eq!(state(cx), (true, 0.0));
+
+        // Grown past the box, its end is out of view until it is asked for: then the last
+        // line, the empty one after the last line end, is the bottom one.
+        grow(50, cx);
+        assert_eq!(state(cx), (false, 0.0));
+        editor.update(cx, |editor, cx| editor.scroll_to_end(cx));
+        assert_eq!(state(cx), (true, 51.0 * line - 200.0));
+        // Scrolled back by the user, it no longer shows the end.
+        scroll_by(0.0, -3.0 * line, cx);
+        assert_eq!(state(cx), (false, 48.0 * line - 200.0));
     }
 
     #[gpui::test]

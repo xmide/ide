@@ -75,12 +75,13 @@ fn matching<'a>(session: &'a Completions, buffer: &Buffer, head: usize) -> Vec<&
 }
 
 impl Editor {
-    /// Asks whoever listens what could be written at the cursor. Only a code editor with
-    /// one cursor and nothing selected asks.
+    /// Asks whoever listens what could be written at the cursor. Only a code editor that
+    /// can be written in, with one cursor and nothing selected, asks.
     pub(crate) fn ask_completions(&mut self, cx: &mut Context<Self>) {
         self.hide_completions(cx);
         let selection = self.selection();
-        if self.single_line || self.selections.len() > 1 || !selection.is_empty() {
+        let writes = !self.single_line && !self.read_only;
+        if !writes || self.selections.len() > 1 || !selection.is_empty() {
             return;
         }
         let place = selection.head();
