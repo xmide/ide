@@ -17,8 +17,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{AnyView, App, Context, Entity, EntityId, Global};
-use xm_editor::{Document, DocumentEvent, GutterMarker, MarkerIcon, MarkerLook, MarkerOwner};
+use gpui::{AnyView, App, Context, Entity, EntityId, Global, SharedString};
+use xm_editor::{
+    Document, DocumentEvent, Editor, GutterMarker, MarkerIcon, MarkerLook, MarkerOwner,
+};
 use xm_project::{Breakpoint, BreakpointId, BreakpointShown, Breakpoints};
 
 use crate::{Notification, NotificationLevel, Workspace, language_id, notify};
@@ -112,10 +114,20 @@ impl Workspace {
     /// Toggle Breakpoint: on the line of the cursor, in the editor of the active tab. Where
     /// there can be none, the user is told why.
     pub fn toggle_breakpoint_at_cursor(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, file, line)) = self.breakpoint_place(cx) {
+            self.toggle_breakpoint(&file, line, cx);
+        }
+    }
+
+    /// Where a breakpoint command applies: the editor of the active tab, its file and the
+    /// line of the cursor. `None` in a tab that is not a text editor, and in a file that
+    /// cannot have breakpoints, of which the user is told why.
+    pub(crate) fn breakpoint_place(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<Editor>, PathBuf, usize)> {
         let view = self.pane.read(cx).active_view().map(AnyView::entity_id);
-        let Some(editor) = view.and_then(|view| self.editor_of(view, cx)) else {
-            return;
-        };
+        let editor = view.and_then(|view| self.editor_of(view, cx))?;
         let view = editor.entity_id();
         let mut files = self.open_files.iter();
         let file = files.find(|file| file.views.contains(&view));
@@ -130,13 +142,12 @@ impl Workspace {
         };
         if let Some(refusal) = refusal {
             let level = NotificationLevel::Info;
-            return notify(Notification::new(level, "Breakpoints", refusal), cx);
+            notify(Notification::new(level, "Breakpoints", refusal), cx);
+            return None;
         }
-        let editor = editor.read(cx);
-        let cursor = editor.buffer().offset_to_point(editor.selection().head());
-        if let (Some(file), Ok(cursor)) = (file, cursor) {
-            self.toggle_breakpoint(&file, cursor.line, cx);
-        }
+        let shown = editor.read(cx);
+        let cursor = shown.buffer().offset_to_point(shown.selection().head());
+        Some((editor, file?, cursor.ok()?.line))
     }
 
     /// `file` as the breakpoints know it: spelled like its tab, if it has one.
@@ -169,37 +180,60 @@ impl Workspace {
 
     /// Draws the breakpoints of `file` in the gutter of its editors, if it is open as text:
     /// solid, hollow while what is being debugged has not confirmed them, grey when not
-    /// enabled. A file that cannot have breakpoints shows none, and has no lane for them.
+    /// enabled; a dot, a dot in a ring for one with a condition or a hit count, a diamond
+    /// for a logpoint, with what they say when the pointer is on them. A file that cannot
+    /// have breakpoints shows none, and has no lane for them.
     pub(crate) fn show_breakpoints(&mut self, file: &Path, cx: &mut Context<Self>) {
         let Some(document) = self.document_of(file, cx) else {
             return;
         };
         let colors = xm_theme::colors(cx);
-        let look = |shown: BreakpointShown, tooltip: Option<&'static str>| MarkerLook {
-            icon: match shown {
-                BreakpointShown::Unverified => MarkerIcon::Ring,
-                _ => MarkerIcon::Dot,
-            },
-            color: match shown {
+        let look = |shown: BreakpointShown, breakpoint: &Breakpoint| {
+            let hollow = shown == BreakpointShown::Unverified;
+            let conditional = breakpoint.condition.is_some() || breakpoint.hit_count.is_some();
+            let icon = match (breakpoint.log_message.is_some(), conditional, hollow) {
+                (true, _, false) => MarkerIcon::Glyph("◆"),
+                (true, _, true) => MarkerIcon::Glyph("◇"),
+                (false, true, false) => MarkerIcon::Glyph("◉"),
+                (false, true, true) => MarkerIcon::Glyph("◎"),
+                (false, false, false) => MarkerIcon::Dot,
+                (false, false, true) => MarkerIcon::Ring,
+            };
+            let color = match shown {
                 BreakpointShown::Disabled => colors.breakpoint_disabled,
                 _ => colors.breakpoint,
-            },
-            tooltip: tooltip.map(Into::into),
+            };
+            let says = [
+                ("Condition", &breakpoint.condition),
+                ("Hit count", &breakpoint.hit_count),
+                ("Log message", &breakpoint.log_message),
+            ];
+            let says = says
+                .iter()
+                .filter_map(|(name, text)| Some(format!("{name}: {}", text.as_ref()?)));
+            let says = says.collect::<Vec<_>>().join(" · ");
+            let tooltip = (!says.is_empty()).then(|| SharedString::from(says));
+            MarkerLook {
+                icon,
+                color,
+                tooltip,
+            }
         };
-        let marker = |(id, breakpoint): &(BreakpointId, Breakpoint)| GutterMarker {
-            line: breakpoint.line,
-            look: look(
-                self.breakpoints
-                    .shown(*id)
-                    .unwrap_or(BreakpointShown::Verified),
-                None,
-            ),
+        let marker = |(id, breakpoint): &(BreakpointId, Breakpoint)| {
+            let shown = self.breakpoints.shown(*id);
+            GutterMarker {
+                line: breakpoint.line,
+                look: look(shown.unwrap_or(BreakpointShown::Verified), breakpoint),
+            }
         };
         let allowed = breakpoints_allowed(file, cx);
         // In the order the breakpoints are kept, to know which is which afterwards.
         let kept = self.breakpoints.in_file(file).iter().filter(|_| allowed);
         let markers: Vec<_> = kept.map(marker).collect();
-        let ghost = look(BreakpointShown::Verified, Some("Click to add a breakpoint"));
+        let ghost = MarkerLook {
+            tooltip: Some("Click to add a breakpoint".into()),
+            ..look(BreakpointShown::Verified, &Breakpoint::at(0))
+        };
         document.update(cx, |document, cx| {
             document.set_gutter_ghost(BREAKPOINT_MARKERS, allowed.then_some(ghost), cx);
             if document.gutter_markers(BREAKPOINT_MARKERS) != markers {

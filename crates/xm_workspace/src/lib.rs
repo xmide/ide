@@ -26,6 +26,7 @@
 
 mod activity_bar;
 mod bottom_dock;
+mod breakpoint_edit;
 mod breakpoints;
 mod close;
 mod command_palette;
@@ -67,6 +68,7 @@ mod status_bar;
 mod title_bar;
 
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
+pub use breakpoint_edit::BreakpointOption;
 pub use breakpoints::{BREAKPOINT_MARKERS, BreakpointLanguages, breakpoints_allowed};
 pub use close::quit;
 pub use command_palette::{CommandPalette, PaletteEvent};
@@ -139,6 +141,9 @@ actions!(
         Save,
         FormatDocument,
         ToggleBreakpoint,
+        EditBreakpointCondition,
+        EditBreakpointHitCount,
+        EditBreakpointLogMessage,
         CloseActiveTab,
         ActivateNextTab,
         ActivatePreviousTab,
@@ -211,6 +216,21 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.toggle_breakpoint",
         "Toggle Breakpoint",
         ToggleBreakpoint,
+    )?;
+    registry.register(
+        "workspace.edit_breakpoint_condition",
+        "Breakpoint: Edit Condition...",
+        EditBreakpointCondition,
+    )?;
+    registry.register(
+        "workspace.edit_breakpoint_hit_count",
+        "Breakpoint: Edit Hit Count...",
+        EditBreakpointHitCount,
+    )?;
+    registry.register(
+        "workspace.edit_breakpoint_log_message",
+        "Breakpoint: Edit Log Message...",
+        EditBreakpointLogMessage,
     )?;
     registry.register("workspace.close_active_tab", "Close Tab", CloseActiveTab)?;
     registry.register("workspace.activate_next_tab", "Next Tab", ActivateNextTab)?;
@@ -316,6 +336,10 @@ pub struct Workspace {
     session: Session,
     /// The project's breakpoints, saved with the session. See `breakpoints.rs`.
     breakpoints: Breakpoints,
+    /// The menu a right-click in the breakpoints' lane opened, and the field one of a
+    /// breakpoint's options is being typed in. See `breakpoint_edit.rs`.
+    breakpoint_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    breakpoint_edit: Option<breakpoint_edit::BreakpointEdit>,
     /// While the files of the last time are being opened again: not the time to write down
     /// what is open.
     restoring_session: bool,
@@ -446,6 +470,8 @@ impl Workspace {
             recent_files: Vec::new(),
             session: Session::default(),
             breakpoints: Breakpoints::default(),
+            breakpoint_menu: None,
+            breakpoint_edit: None,
             restoring_session: false,
             view_states: HashMap::new(),
             saved_views: Vec::new(),
@@ -521,6 +547,9 @@ impl Workspace {
                 }
                 EditorEvent::GutterClicked(place) if place.owner == BREAKPOINT_MARKERS => {
                     this.toggle_breakpoint_in(editor.entity_id(), place.line, cx)
+                }
+                EditorEvent::GutterMenuRequested(place) if place.owner == BREAKPOINT_MARKERS => {
+                    this.open_breakpoint_menu(editor, place.line, window, cx)
                 }
                 EditorEvent::GutterClicked(_)
                 | EditorEvent::GutterMenuRequested(_)
@@ -728,6 +757,19 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleBreakpoint, _window, cx| {
                 this.toggle_breakpoint_at_cursor(cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &EditBreakpointCondition, window, cx| {
+                    this.edit_breakpoint_option(BreakpointOption::Condition, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &EditBreakpointHitCount, window, cx| {
+                this.edit_breakpoint_option(BreakpointOption::HitCount, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &EditBreakpointLogMessage, window, cx| {
+                    this.edit_breakpoint_option(BreakpointOption::LogMessage, window, cx)
+                }),
+            )
             // A text editor takes these itself; they come this far from other tabs.
             .on_action(cx.listener(|this, _: &xm_editor::Undo, _window, cx| {
                 this.travel_active_document(true, cx)
@@ -786,6 +828,11 @@ impl Render for Workspace {
             .children(self.render_notifications(cx))
             .children(self.render_palette_overlay(cx))
             .children(self.render_bottom_dock_menu(cx))
+            .children(
+                self.breakpoint_menu
+                    .as_ref()
+                    .map(|(menu, _)| ContextMenu::overlay(menu, cx)),
+            )
     }
 }
 

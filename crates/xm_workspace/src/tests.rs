@@ -5336,3 +5336,112 @@ fn breakpoints_are_toggled_in_the_gutter_and_with_a_key_where_a_debugger_allows(
     cx.run_until_parked();
     assert_eq!(shown(&a, cx), [(0, dot, false)]);
 }
+
+#[gpui::test]
+fn a_breakpoints_condition_hit_count_and_log_message_are_typed_under_its_line(
+    cx: &mut TestAppContext,
+) {
+    use xm_editor::{GutterPlace, MarkerIcon};
+    let folder = TestFolder::new("breakpoint-options", &["a.txt"]);
+    let a = folder.0.join("a.txt");
+    std::fs::write(&a, "one\ntwo\nthree\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| allow_breakpoints_in(".txt", cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+    });
+    cx.run_until_parked();
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.pane().read(cx).active_view().unwrap().entity_id();
+        workspace.editor_of(view, cx).unwrap()
+    });
+    // The breakpoints of the file, and how the gutter draws them.
+    let kept = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let kept = workspace.breakpoints().in_file(&a).iter();
+            kept.map(|(_, breakpoint)| breakpoint.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let drawn = |cx: &mut gpui::VisualTestContext| {
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        document.read_with(cx, |document, _| {
+            let markers = document.gutter_markers(BREAKPOINT_MARKERS).iter();
+            let look = |marker: &xm_editor::GutterMarker| {
+                let says = marker.look.tooltip.as_ref().map(ToString::to_string);
+                (marker.look.icon, says.unwrap_or_default())
+            };
+            markers.map(look).collect::<Vec<_>>()
+        })
+    };
+    let field_line = |cx: &mut gpui::VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.line_with_view())
+    };
+
+    // A right-click in the lane of the second line: the menu is about that line.
+    let place = GutterPlace {
+        owner: BREAKPOINT_MARKERS,
+        line: 1,
+    };
+    editor.update(cx, |_, cx| cx.emit(EditorEvent::GutterMenuRequested(place)));
+    cx.run_until_parked();
+    let labels = workspace.read_with(cx, |workspace, cx| workspace.breakpoint_menu_labels(cx));
+    let expected = [
+        "Add Breakpoint",
+        "Edit Condition...",
+        "Edit Hit Count...",
+        "Edit Log Message...",
+    ];
+    assert_eq!(labels.unwrap(), expected);
+    // Edit Condition: a field under the line; what is entered makes the breakpoint.
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(field_line(cx), Some(1));
+    cx.simulate_input("n > 2");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(field_line(cx), None);
+    let conditional = xm_project::Breakpoint {
+        condition: Some("n > 2".into()),
+        ..xm_project::Breakpoint::at(1)
+    };
+    assert_eq!(kept(cx), std::slice::from_ref(&conditional));
+    assert_eq!(
+        drawn(cx),
+        [(MarkerIcon::Glyph("◉"), "Condition: n > 2".into())]
+    );
+
+    // The keyboard is back in the editor, on that line: the command finds it. Escape
+    // leaves things as they were.
+    cx.dispatch_action(EditBreakpointHitCount);
+    cx.simulate_input("3");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        (field_line(cx), kept(cx)),
+        (None, vec![conditional.clone()])
+    );
+    // A log message makes it a logpoint; the field starts with what is set.
+    cx.dispatch_action(EditBreakpointLogMessage);
+    cx.simulate_input("n is {n}");
+    cx.simulate_keystrokes("enter");
+    let says = "Condition: n > 2 · Log message: n is {n}";
+    assert_eq!(drawn(cx), [(MarkerIcon::Glyph("◆"), says.into())]);
+    cx.dispatch_action(EditBreakpointLogMessage);
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(kept(cx)[0].log_message.as_deref(), Some("n is {n}!"));
+    // Emptied, the option is gone; the breakpoint stays.
+    cx.dispatch_action(EditBreakpointLogMessage);
+    cx.simulate_keystrokes("cmd-a backspace enter");
+    assert_eq!(kept(cx), [conditional]);
+
+    // Now the menu offers to remove it.
+    editor.update(cx, |_, cx| cx.emit(EditorEvent::GutterMenuRequested(place)));
+    cx.run_until_parked();
+    let labels = workspace.read_with(cx, |workspace, cx| workspace.breakpoint_menu_labels(cx));
+    assert_eq!(labels.unwrap()[0], "Remove Breakpoint");
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(kept(cx), []);
+    // Nothing typed in the fields, nor their enter, went into the file's text.
+    let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+    assert_eq!(text, "one\ntwo\nthree\n");
+}

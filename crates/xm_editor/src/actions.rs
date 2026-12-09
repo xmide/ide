@@ -219,6 +219,35 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
 /// enter, tab). An action nobody handles leaves its key to the elements around, so the owner of
 /// the editor can use those keys: a list under a search field moves with up and down.
 ///
+/// See [`keep_from_host`].
+macro_rules! swallow {
+    ($element:expr, $($action:ty),+) => {
+        $element$(.on_action(|_: &$action, _, _| {}))+
+    };
+}
+
+/// Around a view shown inside a code editor (`line_view.rs`): the keys of a code editor
+/// that a text field leaves to whoever is around it (up, down, enter, tab and the like) end
+/// here instead of reaching the editor the view is in, which would move its cursor or type
+/// in its text. A view that wants one of them handles its action itself. Escape is not
+/// kept: the editor only takes it while it has a popup or several cursors.
+pub(crate) fn keep_from_host(element: Div) -> Div {
+    swallow!(
+        element,
+        MoveUp,
+        MoveDown,
+        SelectUp,
+        SelectDown,
+        AddCursorAbove,
+        AddCursorBelow,
+        Newline,
+        InsertTab,
+        ShowHover,
+        ShowCompletions,
+        GoToDefinition
+    )
+}
+
 /// For the same reason escape is only handled while there is a `popup` to close (hover or
 /// completions) or
 /// there are `several_cursors` to go back from: otherwise it is for whoever is around, to

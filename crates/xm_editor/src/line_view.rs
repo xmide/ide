@@ -7,6 +7,11 @@
 //! moves with the line as the text scrolls; while the line is out of view it is not drawn.
 //! It stays under the line of that number: if the text is edited, its owner says where it
 //! goes now.
+//!
+//! The view is inside the editor, so keys pressed in it would go on to the editor when the
+//! view does not use them: enter in a text field would break the editor's line. Those keys
+//! are stopped around the view (`actions::keep_from_host`); a view that wants enter handles
+//! [`Newline`](crate::Newline) itself.
 
 use std::ops::Range;
 
@@ -57,7 +62,7 @@ impl Editor {
             return None;
         }
         // It takes the clicks on it: the text under it is not what was meant.
-        let view = div()
+        let view = crate::actions::keep_from_host(div())
             .occlude()
             .w(self.text_area.width)
             .child(shown.view.clone());
