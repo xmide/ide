@@ -22,7 +22,6 @@ use gpui::{
 use xm_text::Selection;
 
 use crate::Editor;
-use crate::measure::LineMeasure;
 use crate::settings::LINE_HEIGHT;
 
 impl Editor {
@@ -155,12 +154,13 @@ impl EntityInputHandler for Editor {
         range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
         window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let offset = self.buffer.utf16_to_offset(range_utf16.start);
         let position = self.buffer.offset_to_point(offset).ok()?;
         let line = self.buffer.line_text(position.line).ok()?;
-        let across = LineMeasure::new(&line, self.char_width, window).x(position.column);
+        let measure = self.measure_line(position.line, &line, self.char_width, window, cx);
+        let across = measure.x(position.column);
         // `element_bounds` is the text area: the same origin the rows are drawn from.
         let x = across - px(self.scroll.x);
         let y = LINE_HEIGHT * position.line as f32 - px(self.scroll.y);

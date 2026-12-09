@@ -5,6 +5,9 @@
 //! cells, a flag is two code points drawn as one picture, a combining accent takes no room
 //! at all, and a character the font lacks comes from another font with its own widths. For
 //! such a line the only one who knows is the text system that lays it out, so it is asked.
+//!
+//! A line can also be drawn with texts in it that are not part of it (see `decorations`):
+//! its *insets*. Everything after one is drawn further right by its width.
 
 use gpui::{Hsla, Pixels, ShapedLine, TextRun, Window, font};
 
@@ -18,6 +21,9 @@ pub(crate) struct LineMeasure<'a> {
     /// The line as the text system lays it out. `None` for a line of only ASCII, which is
     /// nearly all of them: there counting cells is exact, and much cheaper.
     shaped: Option<ShapedLine>,
+    /// The texts drawn inside the line that are not part of it: the byte column each is
+    /// drawn at and how wide it is, sorted by column.
+    insets: Vec<(usize, Pixels)>,
 }
 
 impl<'a> LineMeasure<'a> {
@@ -42,17 +48,48 @@ impl<'a> LineMeasure<'a> {
             line,
             char_width,
             shaped,
+            insets: Vec::new(),
         }
     }
 
-    /// How wide the whole line is drawn.
+    /// The same line drawn with `insets` in it: the byte column and the width of each,
+    /// sorted by column.
+    pub(crate) fn with_insets(mut self, insets: Vec<(usize, Pixels)>) -> Self {
+        self.insets = insets;
+        self
+    }
+
+    /// How wide the whole line is drawn, its insets included.
     pub(crate) fn width(&self) -> Pixels {
-        self.x(self.line.len())
+        let insets = self.insets.iter().map(|(_, width)| *width);
+        insets.fold(self.text_x(self.line.len()), |width, inset| width + inset)
     }
 
     /// How far from the start of the line the position at byte `column` is drawn. A column
-    /// past the end counts as the end.
+    /// past the end counts as the end. An inset at the column itself is drawn after the
+    /// position: a cursor there is on its left.
     pub(crate) fn x(&self, column: usize) -> Pixels {
+        let before = self.insets.iter().take_while(|(at, _)| *at < column);
+        before.fold(self.text_x(column), |x, (_, width)| x + *width)
+    }
+
+    /// Where a place `x` across the line as it is drawn would be if the line had no
+    /// insets: the room they take is removed, and a place on one is where it starts.
+    pub(crate) fn without_insets(&self, x: Pixels) -> Pixels {
+        let (mut removed, mut before) = (Pixels::ZERO, Pixels::ZERO);
+        for (column, width) in &self.insets {
+            let start = self.text_x(*column) + before;
+            if x <= start {
+                break;
+            }
+            removed += (x - start).min(*width);
+            before += *width;
+        }
+        x - removed
+    }
+
+    /// [`Self::x`] for the line's own text, as if it had no insets.
+    pub(crate) fn text_x(&self, column: usize) -> Pixels {
         match &self.shaped {
             None => self.char_width * display_column(self.line, column, TAB_SIZE) as f32,
             Some(shaped) => shaped.x_for_index(drawn_offset(self.line, column, TAB_SIZE)),

@@ -12,13 +12,12 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Corner, Pixels, SharedString, Task, Window, anchored, deferred, div,
+    AnyElement, App, Context, Corner, Pixels, SharedString, Task, Window, anchored, deferred, div,
     point, prelude::*, px,
 };
 use xm_text::Selection;
 
 use crate::editor::{Editor, EditorEvent};
-use crate::measure::LineMeasure;
 use crate::settings::{FONT_FAMILY, LINE_HEIGHT};
 
 /// How long the pointer rests on a word before hover is asked for.
@@ -47,6 +46,7 @@ impl Editor {
         &self,
         position: gpui::Point<Pixels>,
         window: &Window,
+        cx: &App,
     ) -> Option<(Range<usize>, usize)> {
         let x = position.x - self.text_origin.x;
         let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
@@ -54,7 +54,7 @@ impl Editor {
         if x < px(0.0) || line < 0.0 || line as usize >= self.buffer.line_count() {
             return None;
         }
-        let offset = self.offset_at(position, false, window);
+        let offset = self.offset_at(position, false, window, cx);
         let under = self
             .buffer
             .text_in_range(offset..self.buffer.next_offset(offset));
@@ -75,7 +75,7 @@ impl Editor {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let under = position.and_then(|position| self.word_under(position, window));
+        let under = position.and_then(|position| self.word_under(position, window, cx));
         let word = under.as_ref().map(|(word, _)| word.clone());
         if word == self.hover.word {
             return;
@@ -159,7 +159,8 @@ impl Editor {
             .offset_to_point(self.buffer.clip_offset(place))
             .ok()?;
         let line_text = self.buffer.line_text(place.line).ok()?;
-        let x = LineMeasure::new(&line_text, self.char_width, window).x(place.column);
+        let measure = self.measure_line(place.line, &line_text, self.char_width, window, cx);
+        let x = measure.x(place.column);
         let top = LINE_HEIGHT * place.line as f32 - px(self.scroll.y);
         let position = self.text_origin + point(x - px(self.scroll.x), top);
 

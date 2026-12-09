@@ -186,9 +186,76 @@ pub(crate) fn merged_runs<A: Copy, B: Copy>(
     merged
 }
 
+/// A drawn line with texts put into it that are not part of it. `runs` are the styled runs
+/// of the line as drawn, in order and not overlapping; `insertions` are the texts, each
+/// with the offset in the drawn line it goes at and its style, sorted by offset. Returns the
+/// line with the texts in it and its runs: those of the line moved right and cut around
+/// the texts, and one for each text.
+pub(crate) fn with_insertions<S: Clone>(
+    drawn: &str,
+    runs: &[(Range<usize>, S)],
+    insertions: &[(usize, &str, S)],
+) -> (String, Vec<(Range<usize>, S)>) {
+    let mut line = String::with_capacity(drawn.len());
+    let mut styled = Vec::with_capacity(runs.len() + insertions.len());
+    let mut taken = 0;
+    for (offset, text, style) in insertions {
+        let offset = drawn.floor_char_boundary((*offset).clamp(taken, drawn.len()));
+        line.push_str(&drawn[taken..offset]);
+        styled.push((line.len()..line.len() + text.len(), style.clone()));
+        line.push_str(text);
+        taken = offset;
+    }
+    line.push_str(&drawn[taken..]);
+    // How far a place of the drawn line has moved: by the texts before it, and by those
+    // at it too when it is where a piece of a run starts.
+    let moved = |place: usize, starts: bool| {
+        let before = |at: usize| at < place || (starts && at == place);
+        let texts = insertions.iter().filter(|(at, ..)| before(*at));
+        place + texts.map(|(_, text, _)| text.len()).sum::<usize>()
+    };
+    for (range, style) in runs {
+        let inside = |at: &usize| range.start < *at && *at < range.end;
+        let cuts = insertions.iter().map(|(at, ..)| *at).filter(inside);
+        let mut start = range.start;
+        for end in cuts.chain([range.end]) {
+            if start < end {
+                styled.push((moved(start, true)..moved(end, false), style.clone()));
+            }
+            start = end;
+        }
+    }
+    styled.sort_by_key(|(range, _)| range.start);
+    (line, styled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texts_are_put_into_a_drawn_line_and_its_runs_make_room() {
+        let runs = [(0..3, 'a'), (4..9, 'b')];
+        // One before everything, two at one place inside a run, one at the very end.
+        let insertions = [(0, "<", 'i'), (6, "[x]", 'j'), (6, "!", 'k'), (9, ">", 'l')];
+        let (line, styled) = with_insertions("abc defgh", &runs, &insertions);
+        assert_eq!(line, "<abc de[x]!fgh>");
+        assert_eq!(
+            styled,
+            [
+                (0..1, 'i'),
+                (1..4, 'a'),
+                (5..7, 'b'),
+                (7..10, 'j'),
+                (10..11, 'k'),
+                (11..14, 'b'),
+                (14..15, 'l')
+            ]
+        );
+        // Nothing to put in: the line and its runs as they were.
+        let (line, styled) = with_insertions::<char>("abc", &runs[..1], &[]);
+        assert_eq!((line.as_str(), styled), ("abc", vec![(0..3, 'a')]));
+    }
 
     #[test]
     fn runs_are_the_parts_of_spans_on_the_line() {

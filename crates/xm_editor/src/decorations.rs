@@ -11,6 +11,9 @@
 //! a line's author was, what a variable holds. That text is drawn, not written: it is not
 //! in the buffer, so the cursor cannot go into it and nothing that reads the text (a
 //! selection, a copy, a search, the line numbers) knows of it. It follows its line.
+//! The same goes for text put inside a line ([`Document::set_inline_texts`]), such as the
+//! type of a variable after its name: what comes after it on the line is drawn further
+//! right, and it stays in front of the character it was put before.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -87,17 +90,47 @@ pub struct LineText {
     pub color: Option<DecorationColor>,
 }
 
+/// A text drawn inside a line, before the character at `offset` (in bytes of the buffer),
+/// which is not part of the document's text. A cursor at `offset` is on its left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineText {
+    pub offset: usize,
+    pub text: SharedString,
+    /// Its colour; without one it is drawn muted.
+    pub color: Option<DecorationColor>,
+}
+
 /// The decorations of a document, by owner, each owner's sorted by where they start.
 #[derive(Default)]
 pub(crate) struct Decorations {
     sets: BTreeMap<DecorationOwner, Vec<RangeDecoration>>,
     /// The texts after the end of lines, each owner's sorted by line, one per line.
     line_texts: BTreeMap<DecorationOwner, Vec<LineText>>,
+    /// The texts inside lines, each owner's sorted by where they are.
+    inline_texts: BTreeMap<DecorationOwner, Vec<InlineText>>,
 }
 
 impl Decorations {
     pub(crate) fn is_empty(&self) -> bool {
-        self.sets.is_empty() && self.line_texts.is_empty()
+        self.sets.is_empty() && self.line_texts.is_empty() && self.inline_texts.is_empty()
+    }
+
+    /// Whether some line has text put inside it.
+    pub(crate) fn has_inline(&self) -> bool {
+        !self.inline_texts.is_empty()
+    }
+
+    /// The texts inside the line that starts at `line_start` and is `len` bytes long, its
+    /// end included, in the order they are drawn: by place, then by owner.
+    pub(crate) fn inline_in(&self, line_start: usize, len: usize) -> Vec<&InlineText> {
+        let mut texts = Vec::new();
+        for of_owner in self.inline_texts.values() {
+            let from = of_owner.partition_point(|text| text.offset < line_start);
+            let on_line = of_owner[from..].iter();
+            texts.extend(on_line.take_while(|text| text.offset <= line_start + len));
+        }
+        texts.sort_by_key(|text| text.offset);
+        texts
     }
 
     /// Whether some text is styled: an editor has nothing to work out for its lines if not.
@@ -120,7 +153,21 @@ impl Decorations {
     ///
     /// A text after a line goes with the start of its line, as a marker in the gutter
     /// does; where the lines of two texts of one owner became one, the first is kept.
+    ///
+    /// A text inside a line stays in front of the character it was put before: what is
+    /// typed at its place goes before it. It is dropped when the text around its place is
+    /// deleted or replaced.
     pub(crate) fn follow(&mut self, old: &Buffer, changes: &[Change], new: &Buffer) {
+        for texts in self.inline_texts.values_mut() {
+            texts.retain_mut(|text| {
+                let moved = changes.iter().try_fold(text.offset, |offset, change| {
+                    let around = change.range.start < offset && offset < change.range.end;
+                    (!around).then(|| line_start_after(offset, change))
+                });
+                moved.map(|offset| text.offset = offset).is_some()
+            });
+        }
+        self.inline_texts.retain(|_, texts| !texts.is_empty());
         for texts in self.line_texts.values_mut() {
             for text in texts.iter_mut() {
                 text.line = line_after(text.line, old, changes, new);
@@ -194,6 +241,37 @@ impl Document {
         match decorations.is_empty() {
             true => drop(self.decorations.sets.remove(&owner)),
             false => drop(self.decorations.sets.insert(owner, decorations)),
+        }
+        cx.emit(DocumentEvent::DecorationsChanged);
+    }
+
+    /// The texts `owner` has put inside lines, sorted by place, where they are now.
+    pub fn inline_texts(&self, owner: &DecorationOwner) -> &[InlineText] {
+        let texts = self.decorations.inline_texts.get(owner);
+        texts.map_or(&[], Vec::as_slice)
+    }
+
+    /// Replaces the texts `owner` has put inside lines; none takes them away. Several can
+    /// be at one place: they are drawn in the order given. A place past the end of the
+    /// text is its end, and one inside a character the start of that character.
+    pub fn set_inline_texts(
+        &mut self,
+        owner: DecorationOwner,
+        mut texts: Vec<InlineText>,
+        cx: &mut Context<Self>,
+    ) {
+        let buffer = self.buffer();
+        texts
+            .iter_mut()
+            .for_each(|text| text.offset = buffer.clip_offset(text.offset));
+        texts.retain(|text| !text.text.is_empty());
+        texts.sort_by_key(|text| text.offset);
+        if self.inline_texts(&owner) == texts {
+            return;
+        }
+        match texts.is_empty() {
+            true => drop(self.decorations.inline_texts.remove(&owner)),
+            false => drop(self.decorations.inline_texts.insert(owner, texts)),
         }
         cx.emit(DocumentEvent::DecorationsChanged);
     }
@@ -542,5 +620,126 @@ mod tests {
             assert!(document.decorations.is_empty());
         });
         assert_eq!(drawn(cx), []);
+    }
+
+    fn inline(offset: usize, text: &'static str) -> InlineText {
+        InlineText {
+            offset,
+            text: text.into(),
+            color: None,
+        }
+    }
+
+    #[test]
+    fn texts_inside_lines_stay_before_their_character_and_go_with_it() {
+        let hints = owner(0, "hints");
+        let mut decorations = Decorations::default();
+        // "let x = 1;": one after `x`, one before `1`.
+        let texts = vec![inline(5, ": i32"), inline(8, "n: ")];
+        decorations.inline_texts.insert(hints.clone(), texts);
+        let change = |range, new_len| Change { range, new_len };
+        let text = Buffer::from("");
+        let mut follow = |changes: &[Change]| {
+            decorations.follow(&text, changes, &text);
+            let texts = decorations.inline_texts.get(&hints).into_iter().flatten();
+            texts.map(|text| text.offset).collect::<Vec<_>>()
+        };
+        // Typed before, and at the very place: what is typed there goes before the text.
+        assert_eq!(follow(&[change(0..0, 2)]), [7, 10]);
+        assert_eq!(follow(&[change(7..7, 1)]), [8, 11]);
+        // The character before or after it deleted: it stays with what is left.
+        assert_eq!(follow(&[change(7..8, 0), change(7..8, 0)]), [7, 9]);
+        // The text around it replaced: gone, and so is an owner with nothing left.
+        assert_eq!(follow(&[change(6..8, 3)]), [10]);
+        assert!(follow(&[change(0..20, 0)]).is_empty());
+        assert!(decorations.is_empty());
+    }
+
+    #[gpui::test]
+    fn texts_inside_a_line_are_drawn_in_it_and_everything_else_works_on_the_text(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, cx) = open_editor("let x = 1;\n\tab\n", cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        let (hints, more) = (owner(0, "hints"), owner(1, "more"));
+        document.update(cx, |document, cx| {
+            // Sorted; one without text is left out, one past the end is at the end.
+            let texts = vec![inline(12, "\u{ab}"), inline(5, ": i32"), inline(3, "")];
+            document.set_inline_texts(hints.clone(), texts, cx);
+            document.set_inline_texts(more.clone(), vec![inline(5, "!"), inline(99, "end")], cx);
+            let offsets = |owner| {
+                let texts = document.inline_texts(owner).iter();
+                texts.map(|text| text.offset).collect::<Vec<_>>()
+            };
+            assert_eq!(
+                (offsets(&hints), offsets(&more)),
+                (vec![5, 12], vec![5, 15])
+            );
+        });
+        let drawn = |line: usize, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                editor.drawn_inlaid.borrow().get(&line).cloned()
+            })
+        };
+        // At one place, every owner's in their order; a tab is as wide as without them.
+        assert_eq!(drawn(0, cx).as_deref(), Some("let x: i32! = 1;"));
+        assert_eq!(drawn(1, cx).as_deref(), Some("    \u{ab}ab"));
+        assert_eq!(drawn(2, cx).as_deref(), Some("end"));
+
+        // Where a position of the first line is drawn, in cells: one at the texts' place is
+        // on their left, those after it are further right by their width.
+        let cells = |column: usize, cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                let width = editor.char_width;
+                let measure = editor.measure_line(0, "let x = 1;", width, window, cx);
+                (
+                    (measure.x(column) / width).round(),
+                    (measure.width() / width).round(),
+                )
+            })
+        };
+        assert_eq!(cells(4, cx), (4.0, 16.0));
+        assert_eq!(cells(5, cx), (5.0, 16.0));
+        assert_eq!(cells(6, cx), (12.0, 16.0));
+
+        // A click before them, on them, and after them: on them is the place they are at.
+        let click = |cell: f32, cx: &mut VisualTestContext| {
+            let position = editor.read_with(cx, |editor, _| {
+                editor.text_origin + gpui::point(editor.char_width * cell, px(4.0))
+            });
+            cx.simulate_click(position, gpui::Modifiers::default());
+            editor.read_with(cx, |editor, _| editor.selection().head())
+        };
+        assert_eq!(click(3.2, cx), 3);
+        assert_eq!(click(5.4, cx), 5);
+        assert_eq!(click(8.0, cx), 5);
+        assert_eq!(click(10.8, cx), 5);
+        assert_eq!(click(11.8, cx), 6);
+        assert_eq!(click(13.2, cx), 7);
+        assert_eq!(click(40.0, cx), 10);
+
+        // The cursor steps over them, and what is selected and copied is the text alone.
+        click(5.4, cx);
+        cx.simulate_keystrokes("right");
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.selection().head()),
+            6
+        );
+        cx.simulate_keystrokes("cmd-a cmd-c");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("let x = 1;\n\tab\n"));
+
+        // Typing at their place puts the text before them.
+        click(5.4, cx);
+        cx.simulate_input("y");
+        assert_eq!(drawn(0, cx).as_deref(), Some("let xy: i32! = 1;"));
+
+        document.update(cx, |document, cx| {
+            document.set_inline_texts(hints.clone(), Vec::new(), cx);
+            document.set_inline_texts(more.clone(), Vec::new(), cx);
+            assert!(document.decorations.is_empty());
+        });
+        assert_eq!(drawn(0, cx), None);
     }
 }

@@ -11,7 +11,8 @@ use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection, Selections};
 use crate::actions::{KEY_CONTEXT, handle_actions};
 use crate::decorations::{DecorationColor, RangeStyle};
 use crate::display::{
-    column_at, display_lines, line_parts, line_runs, merged_runs, selected_columns, stop_at,
+    column_at, display_lines, drawn_offset, line_parts, line_runs, merged_runs, selected_columns,
+    stop_at, with_insertions,
 };
 use crate::document::{Document, DocumentEvent};
 use crate::markers::GutterPlace;
@@ -104,6 +105,9 @@ pub struct Editor {
     /// How each line was styled when last drawn, for tests to look at.
     #[cfg(test)]
     pub(crate) drawn_styles: DrawnStyles,
+    /// The lines last drawn with texts put inside them, as drawn, for tests to look at.
+    #[cfg(test)]
+    pub(crate) drawn_inlaid: std::cell::RefCell<std::collections::HashMap<usize, String>>,
     /// The texts drawn after each visible line when last drawn, for tests to look at.
     #[cfg(test)]
     pub(crate) drawn_line_texts: std::cell::RefCell<std::collections::HashMap<usize, Vec<String>>>,
@@ -195,6 +199,8 @@ impl Editor {
             underlines: Vec::new(),
             #[cfg(test)]
             drawn_styles: Default::default(),
+            #[cfg(test)]
+            drawn_inlaid: Default::default(),
             #[cfg(test)]
             drawn_line_texts: Default::default(),
             hover: crate::hover::Hover::default(),
@@ -468,6 +474,20 @@ impl Editor {
         self.restart_blink(cx);
     }
 
+    /// Where the positions of `line`, whose text is `text`, are drawn across: its own
+    /// characters and the texts features put inside it (see `decorations`).
+    pub(crate) fn measure_line<'a>(
+        &self,
+        line: usize,
+        text: &'a str,
+        char_width: Pixels,
+        window: &Window,
+        cx: &App,
+    ) -> LineMeasure<'a> {
+        let document = self.document.read(cx);
+        measure_line(&self.buffer, document, line, text, char_width, window)
+    }
+
     /// The position in the text at a point of the window. `nearest` picks the closest
     /// place a cursor can be, which is what a click wants; without it the result is the
     /// start of the character under the point, to know which word was double-clicked.
@@ -477,6 +497,7 @@ impl Editor {
         position: gpui::Point<Pixels>,
         nearest: bool,
         window: &Window,
+        cx: &App,
     ) -> usize {
         let x = f32::from(position.x - self.text_origin.x) + self.scroll.x;
         let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
@@ -485,6 +506,10 @@ impl Editor {
         let line_text = self.buffer.line_text(line).unwrap_or_default();
         let line_start = self.buffer.point_to_offset(Point::new(line, 0));
         let line_start = line_start.unwrap_or(0);
+        // Texts put inside the line take room that is not the text's: a point on one is
+        // where it starts.
+        let measure = self.measure_line(line, &line_text, self.char_width, window, cx);
+        let x = f32::from(measure.without_insets(px(x)));
         let column = if line_text.is_ascii() {
             // Every character is one cell (a tab, a few): the place is a matter of counting.
             let cells = x / f32::from(self.char_width).max(1.0);
@@ -492,11 +517,10 @@ impl Editor {
             column_at(&line_text, cells, TAB_SIZE)
         } else {
             // Characters of any width: look at where each place a cursor can be is drawn.
-            let measure = LineMeasure::new(&line_text, self.char_width, window);
             let mut stops = Vec::new();
             let mut column = 0;
             loop {
-                stops.push((column, f32::from(measure.x(column))));
+                stops.push((column, f32::from(measure.text_x(column))));
                 if column >= line_text.len() {
                     break;
                 }
@@ -520,15 +544,21 @@ impl Editor {
     ) {
         let selection = match event.click_count {
             1 => {
-                let offset = self.offset_at(event.position, true, window);
+                let offset = self.offset_at(event.position, true, window, cx);
                 if event.modifiers.shift {
                     Selection::new(self.selection().anchor(), offset)
                 } else {
                     Selection::cursor(offset)
                 }
             }
-            2 => Selection::word_at(self.offset_at(event.position, false, window), &self.buffer),
-            _ => Selection::line_at(self.offset_at(event.position, false, window), &self.buffer),
+            2 => Selection::word_at(
+                self.offset_at(event.position, false, window, cx),
+                &self.buffer,
+            ),
+            _ => Selection::line_at(
+                self.offset_at(event.position, false, window, cx),
+                &self.buffer,
+            ),
         };
         // Only a single click starts a drag, so a shaky double click keeps its word.
         self.dragging = event.click_count == 1;
@@ -558,7 +588,7 @@ impl Editor {
             self.dragging = false;
             return;
         }
-        let head = self.offset_at(event.position, true, window);
+        let head = self.offset_at(event.position, true, window, cx);
         if head != self.selection().head() {
             // The selection being dragged is the primary; any other stays.
             let dragged = Selection::new(self.selection().anchor(), head);
@@ -833,15 +863,17 @@ impl Render for Editor {
         let viewport_height = viewport.height;
 
         // Where a cursor is: its line, and how far across that line it is drawn.
-        let cursor_at = |selection: Selection, window: &mut Window| {
+        let cursor_at = |selection: Selection, window: &mut Window, cx: &App| {
             let head = self.buffer.clip_offset(selection.head());
             let cursor = self.buffer.offset_to_point(head).unwrap_or_default();
             let line_text = self.buffer.line_text(cursor.line).unwrap_or_default();
-            let x = LineMeasure::new(&line_text, char_width, window).x(cursor.column);
-            (cursor.line, x)
+            let document = self.document.read(cx);
+            let (buffer, line) = (&self.buffer, cursor.line);
+            let measure = measure_line(buffer, document, line, &line_text, char_width, window);
+            (cursor.line, measure.x(cursor.column))
         };
         // The view follows the primary one.
-        let (cursor_line, cursor_x) = cursor_at(self.selection(), window);
+        let (cursor_line, cursor_x) = cursor_at(self.selection(), window, cx);
         let reveal_cursor = std::mem::take(&mut self.reveal_cursor);
         // Not measured yet: the window's height is a guess, which may be taller than the
         // editor. Reveal again on the render after the measure, with the real height.
@@ -899,6 +931,9 @@ impl Render for Editor {
             .collect();
         let document = self.document.read(cx);
         let decorated = document.decorations.has_ranges();
+        let inlaid = document.decorations.has_inline();
+        #[cfg(test)]
+        self.drawn_inlaid.borrow_mut().clear();
         // Selected text shows the selection, not what a decoration puts behind it.
         let mut selected: Vec<Range<usize>> = self.selections.iter().map(|s| s.range()).collect();
         selected.retain(|range| decorated && touches(range));
@@ -909,9 +944,8 @@ impl Render for Editor {
             .iter()
             .zip(visible.rows.clone())
             .map(|(drawn, line)| {
-                let mut styled = StyledText::new(drawn.clone());
-                if highlights.is_empty() && underlines.is_empty() && !decorated {
-                    return styled;
+                if highlights.is_empty() && underlines.is_empty() && !decorated && !inlaid {
+                    return StyledText::new(drawn.clone());
                 }
                 let text = self.buffer.line_text(line).unwrap_or_default();
                 let start = offset_of_line(line);
@@ -964,8 +998,25 @@ impl Render for Editor {
                 let runs: Vec<_> = runs.collect();
                 #[cfg(test)]
                 self.drawn_styles.borrow_mut().insert(line, runs.clone());
-                styled = styled.with_highlights(runs);
-                styled
+                // The texts features put inside the line: drawn with it, in its row.
+                let inline = document.decorations.inline_in(start, text.len());
+                if inline.is_empty() {
+                    return StyledText::new(drawn.clone()).with_highlights(runs);
+                }
+                let insertions = inline.iter().map(|inline| {
+                    let color = inline.color.map(|color| color.resolve(&colors));
+                    let style = HighlightStyle {
+                        color: Some(color.unwrap_or(colors.text_muted)),
+                        ..HighlightStyle::default()
+                    };
+                    let at = drawn_offset(&text, inline.offset.saturating_sub(start), TAB_SIZE);
+                    (at, inline.text.as_ref(), style)
+                });
+                let insertions: Vec<_> = insertions.collect();
+                let (drawn, runs) = with_insertions(drawn, &runs, &insertions);
+                #[cfg(test)]
+                self.drawn_inlaid.borrow_mut().insert(line, drawn.clone());
+                StyledText::new(drawn).with_highlights(runs)
             })
             .collect();
 
@@ -1003,11 +1054,12 @@ impl Render for Editor {
             let after = document.decorations.texts_after(line);
             let after = after.map(|after| LINE_TEXT_GAP + after.text.chars().count());
             let after = char_width * after.sum::<usize>() as f32;
-            if drawn.is_ascii() {
+            if drawn.is_ascii() && !inlaid {
                 return char_width * drawn.len() as f32 + after;
             }
             let text = self.buffer.line_text(line).unwrap_or_default();
-            LineMeasure::new(&text, char_width, window).width() + after
+            let measure = self.measure_line(line, &text, char_width, window, cx);
+            measure.width() + after
         });
         let widest_visible = widths.fold(px(0.0), |widest, width| widest.max(width));
         self.widest_line_seen = self.widest_line_seen.max(widest_visible);
@@ -1153,7 +1205,7 @@ impl Render for Editor {
         let cursors_shown = self.focus_handle.is_focused(window) && !self.cursor_hidden;
         let cursors = in_view.iter().filter(|_| cursors_shown);
         let cursor_bars: Vec<_> = cursors
-            .map(|selection| cursor_at(*selection, window))
+            .map(|selection| cursor_at(*selection, window, cx))
             .filter(|(line, _)| visible.rows.contains(line))
             .map(|(line, x)| {
                 div()
@@ -1181,8 +1233,9 @@ impl Render for Editor {
                     continue;
                 };
                 // Measured once per line, and only for a line with something selected.
-                let measure =
-                    measure.get_or_insert_with(|| LineMeasure::new(&line_text, char_width, window));
+                let measure = measure.get_or_insert_with(|| {
+                    self.measure_line(line, &line_text, char_width, window, cx)
+                });
                 let (left, right) = (measure.x(columns.start), measure.x(columns.end));
                 // A selected line ending shows as one more cell.
                 let line_ending = if line_ending { char_width } else { px(0.0) };
@@ -1203,7 +1256,7 @@ impl Render for Editor {
             let start = self.buffer.offset_to_point(marked.start).ok()?;
             let row = visible.rows.clone().position(|line| line == start.line)?;
             let line = self.buffer.line_text(start.line).ok()?;
-            let measure = LineMeasure::new(&line, char_width, window);
+            let measure = self.measure_line(start.line, &line, char_width, window, cx);
             let from = measure.x(start.column);
             let to = measure.x(start.column + marked.len());
             Some(
@@ -1286,6 +1339,31 @@ impl Render for Editor {
             .child(text)
             .children(marker_tooltip)
     }
+}
+
+/// [`Editor::measure_line`], for an editor showing `buffer`, the text of `document`.
+fn measure_line<'a>(
+    buffer: &Buffer,
+    document: &Document,
+    line: usize,
+    text: &'a str,
+    char_width: Pixels,
+    window: &Window,
+) -> LineMeasure<'a> {
+    let measure = LineMeasure::new(text, char_width, window);
+    let decorations = &document.decorations;
+    if !decorations.has_inline() {
+        return measure;
+    }
+    let start = buffer.point_to_offset(Point::new(line, 0)).unwrap_or(0);
+    let inline = decorations.inline_in(start, text.len()).into_iter();
+    let insets = inline.map(|inline| {
+        let column = text.floor_char_boundary(inline.offset.saturating_sub(start));
+        // Measured like a line of its own: in the same font, at the same size.
+        let width = LineMeasure::new(&inline.text, char_width, window).width();
+        (column.min(text.len()), width)
+    });
+    measure.with_insets(insets.collect())
 }
 
 impl EventEmitter<EditorEvent> for Editor {}

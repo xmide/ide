@@ -19,7 +19,6 @@ use gpui::{
 use xm_text::{Buffer, Movement, Selection};
 
 use crate::editor::{Editor, EditorEvent};
-use crate::measure::LineMeasure;
 use crate::settings::LINE_HEIGHT;
 
 /// The most items shown at once; the list moves to keep the chosen one in sight.
@@ -264,7 +263,8 @@ impl Editor {
         }
         let place = self.buffer.offset_to_point(session.word_start).ok()?;
         let line_text = self.buffer.line_text(place.line).ok()?;
-        let x = LineMeasure::new(&line_text, self.char_width, window).x(place.column);
+        let measure = self.measure_line(place.line, &line_text, self.char_width, window, cx);
+        let x = measure.x(place.column);
         let top = LINE_HEIGHT * (place.line + 1) as f32 - px(self.scroll.y);
         let position = self.text_origin + point(x - px(self.scroll.x), top);
 
