@@ -23,6 +23,10 @@ use crate::settings::{CURSOR_BLINK_INTERVAL, FONT_FAMILY, FONT_SIZE, LINE_HEIGHT
 /// to the edge when scrolled all the way right.
 const RIGHT_MARGIN_COLUMNS: usize = 2;
 
+/// Room between the end of a line and a text a feature put after it, and between two such
+/// texts, in characters.
+const LINE_TEXT_GAP: usize = 3;
+
 /// Width of the bar drawn at the cursor.
 const CURSOR_WIDTH: Pixels = px(2.0);
 
@@ -100,6 +104,9 @@ pub struct Editor {
     /// How each line was styled when last drawn, for tests to look at.
     #[cfg(test)]
     pub(crate) drawn_styles: DrawnStyles,
+    /// The texts drawn after each visible line when last drawn, for tests to look at.
+    #[cfg(test)]
+    pub(crate) drawn_line_texts: std::cell::RefCell<std::collections::HashMap<usize, Vec<String>>>,
     /// The popup about the place the pointer rests on. See `hover.rs`.
     pub(crate) hover: crate::hover::Hover,
     /// The view a feature shows under a line. See `line_view.rs`.
@@ -188,6 +195,8 @@ impl Editor {
             underlines: Vec::new(),
             #[cfg(test)]
             drawn_styles: Default::default(),
+            #[cfg(test)]
+            drawn_line_texts: Default::default(),
             hover: crate::hover::Hover::default(),
             line_view: None,
             completions: None,
@@ -889,7 +898,7 @@ impl Render for Editor {
             .filter(|underline| touches(&underline.range))
             .collect();
         let document = self.document.read(cx);
-        let decorated = !document.decorations.is_empty();
+        let decorated = document.decorations.has_ranges();
         // Selected text shows the selection, not what a decoration puts behind it.
         let mut selected: Vec<Range<usize>> = self.selections.iter().map(|s| s.range()).collect();
         selected.retain(|range| decorated && touches(range));
@@ -960,14 +969,45 @@ impl Render for Editor {
             })
             .collect();
 
+        // The texts features put after the end of lines: elements of their own next to the
+        // line's text, which nothing that works on the text ever sees.
+        let line_texts: Vec<Vec<gpui::Div>> = visible
+            .rows
+            .clone()
+            .map(|line| {
+                let after = document.decorations.texts_after(line);
+                let after = after.map(|after| {
+                    let color = after.color.map(|color| color.resolve(&colors));
+                    div()
+                        .flex_none()
+                        .ml(char_width * LINE_TEXT_GAP as f32)
+                        .text_color(color.unwrap_or(colors.text_muted))
+                        .child(after.text.clone())
+                });
+                after.collect()
+            })
+            .collect();
+        #[cfg(test)]
+        {
+            let drawn = visible.rows.clone().map(|line| {
+                let after = document.decorations.texts_after(line);
+                (line, after.map(|after| after.text.to_string()).collect())
+            });
+            *self.drawn_line_texts.borrow_mut() = drawn.collect();
+        }
+
         // How wide each visible line is drawn. Counting cells is enough for a line of only
         // ASCII; any other is measured, because its characters can be of any width.
         let widths = lines.iter().zip(visible.rows.clone()).map(|(drawn, line)| {
+            // What features put after the line is drawn too, and can be scrolled to.
+            let after = document.decorations.texts_after(line);
+            let after = after.map(|after| LINE_TEXT_GAP + after.text.chars().count());
+            let after = char_width * after.sum::<usize>() as f32;
             if drawn.is_ascii() {
-                return char_width * drawn.len() as f32;
+                return char_width * drawn.len() as f32 + after;
             }
             let text = self.buffer.line_text(line).unwrap_or_default();
-            LineMeasure::new(&text, char_width, window).width()
+            LineMeasure::new(&text, char_width, window).width() + after
         });
         let widest_visible = widths.fold(px(0.0), |widest, width| widest.max(width));
         self.widest_line_seen = self.widest_line_seen.max(widest_visible);
@@ -1205,7 +1245,12 @@ impl Render for Editor {
                     // is drawn over it.
                     .children(selection_rows)
                     .children(placeholder)
-                    .children(styled_lines.into_iter().map(|line| row().child(line)))
+                    .children(
+                        styled_lines
+                            .into_iter()
+                            .zip(line_texts)
+                            .map(|(line, after)| row().flex().child(line).children(after)),
+                    )
                     .children(marked_underline)
                     .children(cursor_bars),
             );

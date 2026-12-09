@@ -151,7 +151,7 @@ impl Document {
         };
         let changes = changes.unwrap_or(compared.as_slice());
         self.markers.follow(&before, changes, &self.buffer);
-        self.decorations.follow(changes);
+        self.decorations.follow(&before, changes, &self.buffer);
     }
 
     /// Makes several replacements at once, as one undo step: see [`History::edit_all`],

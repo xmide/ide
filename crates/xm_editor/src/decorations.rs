@@ -6,17 +6,22 @@
 //! document and follow its text as it is edited, so they stay right between the moment the
 //! text changes and the moment their owner has worked them out again. The editors showing
 //! the document draw them over the syntax colours, for the lines on screen only.
+//!
+//! An owner can also put text after the end of lines ([`Document::set_line_texts`]): what
+//! a line's author was, what a variable holds. That text is drawn, not written: it is not
+//! in the buffer, so the cursor cannot go into it and nothing that reads the text (a
+//! selection, a copy, a search, the line numbers) knows of it. It follows its line.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use gpui::{Context, Hsla, SharedString};
-use xm_text::SyntaxKind;
+use xm_text::{Buffer, SyntaxKind};
 use xm_theme::ThemeColors;
 
 use crate::display::{line_parts, merged_runs};
 use crate::document::{Change, Document, DocumentEvent};
-use crate::markers::line_start_after;
+use crate::markers::{line_after, line_start_after};
 
 /// A feature that decorates text. Where two owners style the same text, the one that is
 /// later by `order`, then by `name`, is drawn over the other.
@@ -72,22 +77,56 @@ pub struct RangeDecoration {
     pub style: RangeStyle,
 }
 
+/// A text drawn after the end of a line (the first line is 0), which is not part of the
+/// document's text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineText {
+    pub line: usize,
+    pub text: SharedString,
+    /// Its colour; without one it is drawn muted.
+    pub color: Option<DecorationColor>,
+}
+
 /// The decorations of a document, by owner, each owner's sorted by where they start.
 #[derive(Default)]
 pub(crate) struct Decorations {
     sets: BTreeMap<DecorationOwner, Vec<RangeDecoration>>,
+    /// The texts after the end of lines, each owner's sorted by line, one per line.
+    line_texts: BTreeMap<DecorationOwner, Vec<LineText>>,
 }
 
 impl Decorations {
     pub(crate) fn is_empty(&self) -> bool {
-        self.sets.is_empty()
+        self.sets.is_empty() && self.line_texts.is_empty()
+    }
+
+    /// Whether some text is styled: an editor has nothing to work out for its lines if not.
+    pub(crate) fn has_ranges(&self) -> bool {
+        !self.sets.is_empty()
+    }
+
+    /// The texts to draw after the end of `line`, one per owner, in the owners' order.
+    pub(crate) fn texts_after(&self, line: usize) -> impl Iterator<Item = &LineText> {
+        self.line_texts.values().filter_map(move |texts| {
+            let at = texts.partition_point(|text| text.line < line);
+            texts.get(at).filter(|text| text.line == line)
+        })
     }
 
     /// Moves every decoration to where its text went: `changes` were made one after
     /// another. Text typed at the start of a decoration stays outside it, as does text
     /// typed at its end; text put inside it is part of it. One whose text is all gone is
     /// dropped.
-    pub(crate) fn follow(&mut self, changes: &[Change]) {
+    ///
+    /// A text after a line goes with the start of its line, as a marker in the gutter
+    /// does; where the lines of two texts of one owner became one, the first is kept.
+    pub(crate) fn follow(&mut self, old: &Buffer, changes: &[Change], new: &Buffer) {
+        for texts in self.line_texts.values_mut() {
+            for text in texts.iter_mut() {
+                text.line = line_after(text.line, old, changes, new);
+            }
+            texts.dedup_by_key(|text| text.line);
+        }
         for decorations in self.sets.values_mut() {
             for decoration in decorations.iter_mut() {
                 let Range { start, end } = decoration.range;
@@ -158,11 +197,42 @@ impl Document {
         }
         cx.emit(DocumentEvent::DecorationsChanged);
     }
+
+    /// The texts `owner` has put after the end of lines, sorted by line, on the lines they
+    /// are on now.
+    pub fn line_texts(&self, owner: &DecorationOwner) -> &[LineText] {
+        let texts = self.decorations.line_texts.get(owner);
+        texts.map_or(&[], Vec::as_slice)
+    }
+
+    /// Replaces the texts `owner` has put after the end of lines; none takes them away.
+    /// Of two on one line the first is kept; one past the last line goes to the last.
+    pub fn set_line_texts(
+        &mut self,
+        owner: DecorationOwner,
+        mut texts: Vec<LineText>,
+        cx: &mut Context<Self>,
+    ) {
+        let last = self.buffer().line_count() - 1;
+        texts
+            .iter_mut()
+            .for_each(|text| text.line = text.line.min(last));
+        texts.sort_by_key(|text| text.line);
+        texts.dedup_by_key(|text| text.line);
+        if self.line_texts(&owner) == texts {
+            return;
+        }
+        match texts.is_empty() {
+            true => drop(self.decorations.line_texts.remove(&owner)),
+            false => drop(self.decorations.line_texts.insert(owner, texts)),
+        }
+        cx.emit(DocumentEvent::DecorationsChanged);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, UnderlineStyle, VisualTestContext, px, rgb};
+    use gpui::{Focusable, TestAppContext, UnderlineStyle, VisualTestContext, px, rgb};
     use xm_text::Selection;
 
     use super::*;
@@ -203,23 +273,28 @@ mod tests {
             .sets
             .insert(others.clone(), vec![decoration(4..7, style)]);
         let change = |range, new_len| Change { range, new_len };
+        // The texts themselves do not matter to where ranges go.
+        let follow = |decorations: &mut Decorations, changes: &[Change]| {
+            let text = Buffer::from("");
+            decorations.follow(&text, changes, &text)
+        };
 
         // Typed before: both move. Typed at the start or the end of `two`: outside it.
-        decorations.follow(&[change(0..0, 2)]);
+        follow(&mut decorations, &[change(0..0, 2)]);
         assert_eq!(ranges(&decorations, &marks), [6..9, 10..15]);
-        decorations.follow(&[change(6..6, 1), change(10..10, 1)]);
+        follow(&mut decorations, &[change(6..6, 1), change(10..10, 1)]);
         assert_eq!(ranges(&decorations, &marks), [7..10, 12..17]);
         // Typed inside: part of it. Several changes are followed one after another.
-        decorations.follow(&[change(8..8, 3), change(0..3, 0)]);
+        follow(&mut decorations, &[change(8..8, 3), change(0..3, 0)]);
         assert_eq!(ranges(&decorations, &marks), [4..10, 12..17]);
         // Part of it deleted: what is left. All of it deleted: gone, with an owner that
         // has nothing left.
-        decorations.follow(&[change(8..14, 0)]);
+        follow(&mut decorations, &[change(8..14, 0)]);
         assert_eq!(ranges(&decorations, &marks), [4..8, 8..11]);
-        decorations.follow(&[change(2..8, 1)]);
+        follow(&mut decorations, &[change(2..8, 1)]);
         assert_eq!(ranges(&decorations, &marks), [Range { start: 3, end: 6 }]);
         assert!(!decorations.sets.contains_key(&others));
-        decorations.follow(&[change(0..9, 0)]);
+        follow(&mut decorations, &[change(0..9, 0)]);
         assert!(decorations.is_empty());
     }
 
@@ -364,5 +439,108 @@ mod tests {
             assert!(document.decorations.is_empty());
         });
         assert_eq!(drawn(&editor, 0, cx), []);
+    }
+
+    #[gpui::test]
+    fn texts_after_lines_follow_their_lines_and_are_not_part_of_the_text(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("one\ntwo\nthree\n", cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        let (blame, values) = (owner(0, "blame"), owner(1, "values"));
+        let text = |line, text: &'static str| LineText {
+            line,
+            text: text.into(),
+            color: None,
+        };
+        document.update(cx, |document, cx| {
+            // Sorted, one per line, and none past the last line.
+            let set = vec![text(2, "Bea"), text(0, "Ana"), text(0, "again")];
+            document.set_line_texts(blame.clone(), set, cx);
+            document.set_line_texts(values.clone(), vec![text(0, "x = 1"), text(99, "end")], cx);
+            assert_eq!(
+                document.line_texts(&blame),
+                [text(0, "Ana"), text(2, "Bea")]
+            );
+            assert_eq!(
+                document.line_texts(&values),
+                [text(0, "x = 1"), text(3, "end")]
+            );
+        });
+        // What is drawn after each line: every owner's, in their order.
+        let drawn = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                let drawn = editor.drawn_line_texts.borrow();
+                let mut drawn: Vec<_> = drawn
+                    .iter()
+                    .filter(|(_, texts)| !texts.is_empty())
+                    .collect();
+                drawn.sort();
+                let texts = drawn
+                    .into_iter()
+                    .map(|(line, texts)| (*line, texts.join(" | ")));
+                texts.collect::<Vec<_>>()
+            })
+        };
+        let at = |line, texts: &str| (line, texts.to_owned());
+        assert_eq!(
+            drawn(cx),
+            [at(0, "Ana | x = 1"), at(2, "Bea"), at(3, "end")]
+        );
+
+        // They are not in the text: the cursor goes from the end of a line to the next
+        // line, and what is selected and copied is the text alone.
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus_handle(cx)));
+        cx.simulate_keystrokes("end");
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.selection().head()),
+            3
+        );
+        cx.simulate_keystrokes("right");
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.selection().head()),
+            4
+        );
+        cx.simulate_keystrokes("cmd-a cmd-c");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("one\ntwo\nthree\n"));
+        // A click on one puts the cursor at the end of its line.
+        let on_text = editor.read_with(cx, |editor, _| {
+            editor.text_origin + gpui::point(editor.char_width * 8.0, px(4.0))
+        });
+        cx.simulate_click(on_text, gpui::Modifiers::default());
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.selection().head()),
+            3
+        );
+        assert_eq!(
+            document.read_with(cx, |document, _| document.buffer().text()),
+            "one\ntwo\nthree\n"
+        );
+
+        // A line typed above moves them down with their lines; typing in a line leaves
+        // its text after it.
+        document.update(cx, |document, cx| {
+            document.replace(&[(0..0, "zero\n"), (3..3, "!")], cx)
+        });
+        assert_eq!(
+            drawn(cx),
+            [at(1, "Ana | x = 1"), at(3, "Bea"), at(4, "end")]
+        );
+        // Lines joined into one: the first text of an owner stays. Undo brings the lines
+        // back, not the text that was dropped.
+        document.update(cx, |document, cx| document.replace(&[(5..15, "")], cx));
+        assert_eq!(drawn(cx), [at(1, "Ana | x = 1"), at(2, "end")]);
+        document.update(cx, |document, cx| document.undo(cx));
+        assert_eq!(
+            document.read_with(cx, |document, _| document.line_texts(&blame).len()),
+            1
+        );
+
+        document.update(cx, |document, cx| {
+            document.set_line_texts(blame.clone(), Vec::new(), cx);
+            document.set_line_texts(values.clone(), Vec::new(), cx);
+            assert!(document.decorations.is_empty());
+        });
+        assert_eq!(drawn(cx), []);
     }
 }

@@ -108,15 +108,22 @@ impl GutterMarkers {
     /// the line when a line break is typed at its start, and ends up on the line its own
     /// was joined to when it is deleted.
     pub(crate) fn follow(&mut self, old: &Buffer, changes: &[Change], new: &Buffer) {
-        let last = new.line_count() - 1;
         let lanes = self.lanes.values_mut();
         for marker in lanes.flat_map(|lane| &mut lane.markers) {
-            let moved = old.point_to_offset(Point::new(marker.line, 0)).ok();
-            let moved = moved.map(|start| changes.iter().fold(start, line_start_after));
-            let moved = moved.and_then(|start| new.offset_to_point(new.clip_offset(start)).ok());
-            marker.line = moved.map_or(marker.line, |point| point.line).min(last);
+            marker.line = line_after(marker.line, old, changes, new);
         }
     }
+}
+
+/// The line that `line` of the text `old` is in `new`, which `changes` made of it one
+/// after another: the line its start went to.
+pub(crate) fn line_after(line: usize, old: &Buffer, changes: &[Change], new: &Buffer) -> usize {
+    let moved = old.point_to_offset(Point::new(line, 0)).ok();
+    let moved = moved.map(|start| changes.iter().fold(start, line_start_after));
+    let moved = moved.and_then(|start| new.offset_to_point(new.clip_offset(start)).ok());
+    moved
+        .map_or(line, |point| point.line)
+        .min(new.line_count() - 1)
 }
 
 /// Where the start of a line, at `offset`, is after `change`. Unlike [`Change::moved`],

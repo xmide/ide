@@ -35,7 +35,7 @@ pub mod settings;
 
 pub use actions::*;
 pub use completion::Completion;
-pub use decorations::{DecorationColor, DecorationOwner, RangeDecoration, RangeStyle};
+pub use decorations::{DecorationColor, DecorationOwner, LineText, RangeDecoration, RangeStyle};
 pub use document::{Change, Document, DocumentEvent};
 pub use editor::{Editor, EditorEvent, Underline, ViewPosition};
 pub use hover::HOVER_DELAY;
