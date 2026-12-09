@@ -138,6 +138,7 @@ actions!(
         NewTab,
         Save,
         FormatDocument,
+        ToggleBreakpoint,
         CloseActiveTab,
         ActivateNextTab,
         ActivatePreviousTab,
@@ -205,6 +206,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.format_document",
         "Format Document",
         FormatDocument,
+    )?;
+    registry.register(
+        "workspace.toggle_breakpoint",
+        "Toggle Breakpoint",
+        ToggleBreakpoint,
     )?;
     registry.register("workspace.close_active_tab", "Close Tab", CloseActiveTab)?;
     registry.register("workspace.activate_next_tab", "Next Tab", ActivateNextTab)?;
@@ -386,6 +392,11 @@ impl Workspace {
             workspace.reopen_files_of_changed_editors(window, cx);
         })
         .detach();
+        // Which files can have breakpoints follows the debuggers and languages plugins bring.
+        cx.observe_global::<BreakpointLanguages>(Self::refresh_breakpoints)
+            .detach();
+        cx.observe_global::<LanguageIdRegistry>(Self::refresh_breakpoints)
+            .detach();
         // The owner of view tabs that were open the last time may register after them.
         cx.observe_global_in::<ViewTabRestorers>(window, |workspace, window, cx| {
             workspace.restore_saved_views(window, cx);
@@ -508,7 +519,9 @@ impl Workspace {
                 EditorEvent::DefinitionRequested(place) => {
                     this.request_definition(editor, *place, window, cx)
                 }
-                // Nothing puts markers in the gutter yet.
+                EditorEvent::GutterClicked(place) if place.owner == BREAKPOINT_MARKERS => {
+                    this.toggle_breakpoint_in(editor.entity_id(), place.line, cx)
+                }
                 EditorEvent::GutterClicked(_) | EditorEvent::GutterHovered(_) => {}
             },
         )
@@ -710,6 +723,9 @@ impl Render for Workspace {
                     this.format_active_document(cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &ToggleBreakpoint, _window, cx| {
+                this.toggle_breakpoint_at_cursor(cx)
+            }))
             // A text editor takes these itself; they come this far from other tabs.
             .on_action(cx.listener(|this, _: &xm_editor::Undo, _window, cx| {
                 this.travel_active_document(true, cx)

@@ -360,6 +360,8 @@ impl Workspace {
         // Their folders are watched, wherever they now are.
         self.watch_loaded_directories();
         self.breakpoints.rename(from, to);
+        // Under another name a file may be of another language.
+        self.refresh_breakpoints(cx);
         self.save_session(cx);
     }
 

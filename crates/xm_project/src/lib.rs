@@ -21,7 +21,8 @@ mod watch;
 mod worktree;
 
 pub use breakpoints::{
-    Breakpoint, BreakpointId, BreakpointState, Breakpoints, DebugSessionId, SavedBreakpoint,
+    Breakpoint, BreakpointId, BreakpointShown, BreakpointState, Breakpoints, DebugSessionId,
+    SavedBreakpoint,
 };
 pub use file::{
     FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile, file_stamp, read_text_file,

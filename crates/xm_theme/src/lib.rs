@@ -70,6 +70,9 @@ pub struct ThemeColors {
     pub notification_info: Hsla,
     pub notification_warning: Hsla,
     pub notification_error: Hsla,
+    /// A breakpoint in the editor's gutter, and one that is not enabled.
+    pub breakpoint: Hsla,
+    pub breakpoint_disabled: Hsla,
 
     /// Code in the editor, by what it is.
     pub syntax: SyntaxColors,

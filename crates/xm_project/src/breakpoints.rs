@@ -75,11 +75,24 @@ pub enum BreakpointState {
     Verified { line: usize },
 }
 
+/// How a breakpoint is to be drawn, going by every debug session that is running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BreakpointShown {
+    /// Not enabled.
+    Disabled,
+    /// Something is being debugged, and no session has confirmed it.
+    Unverified,
+    /// A session confirmed it, or nothing is being debugged: nothing says it will not hold.
+    Verified,
+}
+
 /// Every breakpoint of a project, by file.
 #[derive(Debug, Default)]
 pub struct Breakpoints {
     files: BTreeMap<PathBuf, Vec<(BreakpointId, Breakpoint)>>,
     last_id: u64,
+    /// The debug sessions that are running.
+    sessions: Vec<DebugSessionId>,
     verified: HashMap<(DebugSessionId, BreakpointId), usize>,
 }
 
@@ -195,6 +208,32 @@ impl Breakpoints {
         }
     }
 
+    /// The breakpoint of `file` on `line`, if there is one.
+    pub fn at_line(&self, file: &Path, line: usize) -> Option<BreakpointId> {
+        let on_line = |(_, breakpoint): &&(BreakpointId, Breakpoint)| breakpoint.line == line;
+        self.in_file(file).iter().find(on_line).map(|(id, _)| *id)
+    }
+
+    /// `session` started: until it ends, a breakpoint it has not confirmed is unverified.
+    pub fn begin_session(&mut self, session: DebugSessionId) {
+        if !self.sessions.contains(&session) {
+            self.sessions.push(session);
+        }
+    }
+
+    /// How to draw the breakpoint `id`. `None` once it was removed.
+    pub fn shown(&self, id: BreakpointId) -> Option<BreakpointShown> {
+        let (_, breakpoint) = self.get(id)?;
+        let confirmed = |session: &DebugSessionId| self.verified.contains_key(&(*session, id));
+        Some(match breakpoint.enabled {
+            false => BreakpointShown::Disabled,
+            true if self.sessions.is_empty() || self.sessions.iter().any(confirmed) => {
+                BreakpointShown::Verified
+            }
+            true => BreakpointShown::Unverified,
+        })
+    }
+
     /// What `session` knows about the breakpoint `id`.
     pub fn state(&self, session: DebugSessionId, id: BreakpointId) -> BreakpointState {
         match self.verified.get(&(session, id)) {
@@ -218,6 +257,7 @@ impl Breakpoints {
     /// `session` is over: what it knew is forgotten.
     pub fn end_session(&mut self, session: DebugSessionId) {
         self.verified.retain(|(of, _), _| *of != session);
+        self.sessions.retain(|running| *running != session);
     }
 }
 
@@ -294,6 +334,38 @@ mod tests {
         // Changed by the user: to be confirmed again.
         breakpoints.set(file, Breakpoint::at(3));
         assert_eq!(breakpoints.state(two, id), Unverified);
+    }
+
+    #[test]
+    fn a_breakpoint_is_shown_by_what_the_running_sessions_say() {
+        use BreakpointShown::{Disabled, Unverified, Verified};
+        let mut breakpoints = Breakpoints::default();
+        let file = Path::new("/p/main.rs");
+        let id = breakpoints.set(file, Breakpoint::at(3));
+        assert_eq!(breakpoints.at_line(file, 3), Some(id));
+        assert_eq!(breakpoints.at_line(file, 4), None);
+        // Nothing is being debugged: nothing says it will not hold.
+        assert_eq!(breakpoints.shown(id), Some(Verified));
+        let (one, two) = (DebugSessionId(1), DebugSessionId(2));
+        breakpoints.begin_session(one);
+        breakpoints.begin_session(two);
+        assert_eq!(breakpoints.shown(id), Some(Unverified));
+        // One session that took it is enough.
+        breakpoints.set_state(two, id, BreakpointState::Verified { line: 3 });
+        assert_eq!(breakpoints.shown(id), Some(Verified));
+        breakpoints.end_session(two);
+        assert_eq!(breakpoints.shown(id), Some(Unverified));
+        breakpoints.end_session(one);
+        assert_eq!(breakpoints.shown(id), Some(Verified));
+
+        let disabled = Breakpoint {
+            enabled: false,
+            ..Breakpoint::at(3)
+        };
+        breakpoints.set(file, disabled);
+        assert_eq!(breakpoints.shown(id), Some(Disabled));
+        breakpoints.remove(id);
+        assert_eq!(breakpoints.shown(id), None);
     }
 
     #[test]

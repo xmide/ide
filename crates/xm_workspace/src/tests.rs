@@ -30,6 +30,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .bind("cmd-n", "workspace.new_tab")
             .bind("cmd-s", "workspace.save")
             .bind("shift-alt-f", "workspace.format_document")
+            .bind("f9", "workspace.toggle_breakpoint")
             .bind("cmd-w", "workspace.close_active_tab")
             .bind("ctrl-tab", "workspace.activate_next_tab")
             .bind("ctrl-shift-tab", "workspace.activate_previous_tab")
@@ -5130,6 +5131,7 @@ fn breakpoints_follow_edits_and_renames_and_come_back_with_the_folder(cx: &mut T
     std::fs::write(&a, "one\ntwo\nthree\nfour\n").unwrap();
     let (workspace, cx) = open_workspace(cx);
     cx.update(|_, cx| cx.set_global(SessionStore(sessions.0.clone())));
+    cx.update(|_, cx| allow_breakpoints_in(".txt", cx));
     let open_folder = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.open_folder(&folder.0, window, cx).unwrap()
@@ -5205,4 +5207,132 @@ fn breakpoints_follow_edits_and_renames_and_come_back_with_the_folder(cx: &mut T
         workspace.remove_breakpoint(id, cx);
     });
     assert_eq!(lines(&again, &c, cx), (vec![], Some(vec![])));
+}
+
+/// Makes files whose names end in `ending` files of a language a debugger can stop in, as
+/// a plugin called `test` would.
+fn allow_breakpoints_in(ending: &'static str, cx: &mut App) {
+    let matches = move |name: &str| name.ends_with(ending).then_some(ending.len());
+    cx.default_global::<LanguageIdRegistry>()
+        .register("test", "plain", matches);
+    cx.default_global::<BreakpointLanguages>()
+        .register("test", "plain");
+}
+
+#[gpui::test]
+fn breakpoints_are_toggled_in_the_gutter_and_with_a_key_where_a_debugger_allows(
+    cx: &mut TestAppContext,
+) {
+    use std::path::Path;
+    use xm_editor::{GutterPlace, MarkerIcon};
+    use xm_project::{BreakpointState, DebugSessionId};
+    let folder = TestFolder::new("breakpoint-toggle", &["a.txt", "b.md"]);
+    let (a, b) = (folder.0.join("a.txt"), folder.0.join("b.md"));
+    std::fs::write(&a, "one\ntwo\nthree\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| allow_breakpoints_in(".txt", cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&b, window, cx);
+        workspace.open_file(&a, window, cx);
+    });
+    cx.run_until_parked();
+    // The markers of a file's gutter: line, shape and whether in the breakpoint colour.
+    let shown = |file: &Path, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let document = workspace.document_of(file, cx).unwrap();
+            let color = xm_theme::colors(cx).breakpoint;
+            let markers = document.read(cx).gutter_markers(BREAKPOINT_MARKERS);
+            let marker = |marker: &xm_editor::GutterMarker| {
+                (marker.line, marker.look.icon, marker.look.color == color)
+            };
+            markers.iter().map(marker).collect::<Vec<_>>()
+        })
+    };
+    let said = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let center = NotificationCenter::global(cx).read(cx);
+            let texts = center.shown().map(|(_, shown)| shown.text.to_string());
+            texts.collect::<Vec<_>>()
+        })
+    };
+    let click = |line: usize, cx: &mut gpui::VisualTestContext| {
+        let place = GutterPlace {
+            owner: BREAKPOINT_MARKERS,
+            line,
+        };
+        workspace.update(cx, |workspace, cx| {
+            let view = workspace.pane().read(cx).active_view().unwrap().entity_id();
+            let editor = workspace.editor_of(view, cx).unwrap();
+            editor.update(cx, |_, cx| cx.emit(EditorEvent::GutterClicked(place)));
+        });
+        cx.run_until_parked();
+    };
+    let (dot, ring) = (MarkerIcon::Dot, MarkerIcon::Ring);
+
+    // A click in the lane puts one on the line, the key one on the cursor's line (the
+    // first); another click or press takes it away.
+    click(2, cx);
+    cx.simulate_keystrokes("f9");
+    assert_eq!(shown(&a, cx), [(2, dot, true), (0, dot, true)]);
+    click(2, cx);
+    assert_eq!(shown(&a, cx), [(0, dot, true)]);
+    assert!(said(cx).is_empty());
+
+    // While something is debugged it is hollow until confirmed; not enabled, it is grey.
+    let session = DebugSessionId(1);
+    let id = workspace.update(cx, |workspace, cx| {
+        let id = workspace.breakpoints().in_file(&a)[0].0;
+        workspace.breakpoints_mut().begin_session(session);
+        workspace.refresh_breakpoints(cx);
+        id
+    });
+    assert_eq!(shown(&a, cx), [(0, ring, true)]);
+    workspace.update(cx, |workspace, cx| {
+        let verified = BreakpointState::Verified { line: 0 };
+        workspace.breakpoints_mut().set_state(session, id, verified);
+        workspace.refresh_breakpoints(cx);
+    });
+    assert_eq!(shown(&a, cx), [(0, dot, true)]);
+    workspace.update(cx, |workspace, cx| {
+        let disabled = xm_project::Breakpoint {
+            enabled: false,
+            ..xm_project::Breakpoint::at(0)
+        };
+        workspace.set_breakpoint(&a, disabled, cx);
+    });
+    assert_eq!(shown(&a, cx), [(0, dot, false)]);
+
+    // A file no debugger can stop in has none, and the key says why.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&b, window, cx)
+    });
+    cx.simulate_keystrokes("f9");
+    assert_eq!(shown(&b, cx), []);
+    assert_eq!(
+        said(cx),
+        ["No installed debugger can stop in this kind of file."]
+    );
+
+    // The plugin goes: its files show none, and keep them for when it is back.
+    cx.update(|_, cx| {
+        cx.global_mut::<BreakpointLanguages>()
+            .unregister_owner("test")
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(&a, cx), []);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&a, window, cx)
+    });
+    cx.simulate_keystrokes("f9");
+    assert_eq!(
+        said(cx)[1],
+        "No installed debugger can stop in plain files."
+    );
+    cx.update(|_, cx| {
+        cx.default_global::<BreakpointLanguages>()
+            .register("test", "plain")
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(&a, cx), [(0, dot, false)]);
 }

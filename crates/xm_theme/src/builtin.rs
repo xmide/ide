@@ -41,6 +41,8 @@ impl Theme {
                 notification_info: hex(0x3794ff),
                 notification_warning: hex(0xcca700),
                 notification_error: hex(0xf14c4c),
+                breakpoint: hex(0xe51400),
+                breakpoint_disabled: hex(0x848484),
                 syntax: SyntaxColors {
                     comment: hex(0x6a9955),
                     keyword: hex(0x569cd6),
@@ -90,6 +92,8 @@ impl Theme {
                 notification_info: hex(0x1a85ff),
                 notification_warning: hex(0xbf8803),
                 notification_error: hex(0xe51400),
+                breakpoint: hex(0xe51400),
+                breakpoint_disabled: hex(0x848484),
                 syntax: SyntaxColors {
                     comment: hex(0x008000),
                     keyword: hex(0x0000ff),

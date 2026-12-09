@@ -9,16 +9,19 @@
 //! keeps the breakpoints where its unsaved text had them.
 //!
 //! Which files can have breakpoints at all is for debuggers to say, by language
-//! (decision-30): see [`BreakpointLanguages`] and [`breakpoints_allowed`].
+//! (decision-30): see [`BreakpointLanguages`] and [`breakpoints_allowed`]. Only those files
+//! have the breakpoints' lane in the gutter: a faded dot under the pointer, and a click
+//! that puts a breakpoint on the line or takes it away, as Toggle Breakpoint does for the
+//! line of the cursor.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{App, Context, Entity, Global};
+use gpui::{AnyView, App, Context, Entity, EntityId, Global};
 use xm_editor::{Document, DocumentEvent, GutterMarker, MarkerIcon, MarkerLook, MarkerOwner};
-use xm_project::{Breakpoint, BreakpointId, Breakpoints};
+use xm_project::{Breakpoint, BreakpointId, BreakpointShown, Breakpoints};
 
-use crate::{Workspace, language_id};
+use crate::{Notification, NotificationLevel, Workspace, language_id, notify};
 
 /// The gutter lane of the breakpoints: the first one.
 pub const BREAKPOINT_MARKERS: MarkerOwner = MarkerOwner {
@@ -66,10 +69,74 @@ impl Workspace {
         &self.breakpoints
     }
 
-    /// For what debug sessions learn about the breakpoints; set and remove them with
-    /// [`Self::set_breakpoint`] and [`Self::remove_breakpoint`], which also show and save.
+    /// For what debug sessions learn about the breakpoints, to be followed by
+    /// [`Self::refresh_breakpoints`]; set and remove them with [`Self::set_breakpoint`] and
+    /// [`Self::remove_breakpoint`], which also show and save.
     pub fn breakpoints_mut(&mut self) -> &mut Breakpoints {
         &mut self.breakpoints
+    }
+
+    /// Draws the breakpoints of every open file again: after a debug session changed what
+    /// is known about them, or the files that can have them changed (a plugin came or
+    /// went, a file has another name).
+    pub fn refresh_breakpoints(&mut self, cx: &mut Context<Self>) {
+        let files: Vec<PathBuf> = self.open_files.iter().map(|f| f.path.clone()).collect();
+        for file in files {
+            self.show_breakpoints(&file, cx);
+        }
+    }
+
+    /// Puts a breakpoint on `line` of `file`, or takes away the one that is there.
+    pub fn toggle_breakpoint(&mut self, file: &Path, line: usize, cx: &mut Context<Self>) {
+        let file = self.breakpoint_file(file);
+        match self.breakpoints.at_line(&file, line) {
+            Some(id) => self.remove_breakpoint(id, cx),
+            None => drop(self.set_breakpoint(&file, Breakpoint::at(line), cx)),
+        }
+    }
+
+    /// A click in the breakpoints' lane of the editor in the tab showing `view`.
+    pub(crate) fn toggle_breakpoint_in(
+        &mut self,
+        view: EntityId,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let mut files = self.open_files.iter();
+        let file = files.find(|file| file.views.contains(&view));
+        if let Some(file) = file.map(|file| file.path.clone()) {
+            self.toggle_breakpoint(&file, line, cx);
+        }
+    }
+
+    /// Toggle Breakpoint: on the line of the cursor, in the editor of the active tab. Where
+    /// there can be none, the user is told why.
+    pub fn toggle_breakpoint_at_cursor(&mut self, cx: &mut Context<Self>) {
+        let view = self.pane.read(cx).active_view().map(AnyView::entity_id);
+        let Some(editor) = view.and_then(|view| self.editor_of(view, cx)) else {
+            return;
+        };
+        let view = editor.entity_id();
+        let mut files = self.open_files.iter();
+        let file = files.find(|file| file.views.contains(&view));
+        let file = file.map(|file| file.path.clone());
+        let refusal = match &file {
+            None => Some("Save the file first: breakpoints are set in files.".to_string()),
+            Some(file) if breakpoints_allowed(file, cx) => None,
+            Some(file) => Some(match language_id(file, cx) {
+                Some(language) => format!("No installed debugger can stop in {language} files."),
+                None => "No installed debugger can stop in this kind of file.".to_string(),
+            }),
+        };
+        if let Some(refusal) = refusal {
+            let level = NotificationLevel::Info;
+            return notify(Notification::new(level, "Breakpoints", refusal), cx);
+        }
+        let editor = editor.read(cx);
+        let cursor = editor.buffer().offset_to_point(editor.selection().head());
+        if let (Some(file), Ok(cursor)) = (file, cursor) {
+            self.toggle_breakpoint(&file, cursor.line, cx);
+        }
     }
 
     /// `file` as the breakpoints know it: spelled like its tab, if it has one.
@@ -100,26 +167,41 @@ impl Workspace {
         }
     }
 
-    /// Draws the breakpoints of `file` in the gutter of its editors, if it is open as text.
+    /// Draws the breakpoints of `file` in the gutter of its editors, if it is open as text:
+    /// solid, hollow while what is being debugged has not confirmed them, grey when not
+    /// enabled. A file that cannot have breakpoints shows none, and has no lane for them.
     pub(crate) fn show_breakpoints(&mut self, file: &Path, cx: &mut Context<Self>) {
         let Some(document) = self.document_of(file, cx) else {
             return;
         };
-        let color = xm_theme::colors(cx).notification_error;
-        let marker = |(_, breakpoint): &(BreakpointId, Breakpoint)| GutterMarker {
-            line: breakpoint.line,
-            look: MarkerLook {
-                icon: match breakpoint.enabled {
-                    true => MarkerIcon::Dot,
-                    false => MarkerIcon::Ring,
-                },
-                color,
-                tooltip: None,
+        let colors = xm_theme::colors(cx);
+        let look = |shown: BreakpointShown, tooltip: Option<&'static str>| MarkerLook {
+            icon: match shown {
+                BreakpointShown::Unverified => MarkerIcon::Ring,
+                _ => MarkerIcon::Dot,
             },
+            color: match shown {
+                BreakpointShown::Disabled => colors.breakpoint_disabled,
+                _ => colors.breakpoint,
+            },
+            tooltip: tooltip.map(Into::into),
         };
+        let marker = |(id, breakpoint): &(BreakpointId, Breakpoint)| GutterMarker {
+            line: breakpoint.line,
+            look: look(
+                self.breakpoints
+                    .shown(*id)
+                    .unwrap_or(BreakpointShown::Verified),
+                None,
+            ),
+        };
+        let allowed = breakpoints_allowed(file, cx);
         // In the order the breakpoints are kept, to know which is which afterwards.
-        let markers: Vec<_> = self.breakpoints.in_file(file).iter().map(marker).collect();
+        let kept = self.breakpoints.in_file(file).iter().filter(|_| allowed);
+        let markers: Vec<_> = kept.map(marker).collect();
+        let ghost = look(BreakpointShown::Verified, Some("Click to add a breakpoint"));
         document.update(cx, |document, cx| {
+            document.set_gutter_ghost(BREAKPOINT_MARKERS, allowed.then_some(ghost), cx);
             if document.gutter_markers(BREAKPOINT_MARKERS) != markers {
                 document.set_gutter_markers(BREAKPOINT_MARKERS, markers, cx);
             }
