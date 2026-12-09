@@ -78,6 +78,36 @@ pub enum SelectionKind {
     Lines,
 }
 
+/// A button of the mouse that a program can be told about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+}
+
+/// What the mouse did over the screen, for a program that asked to be told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseAction {
+    Press(MouseButton),
+    Release(MouseButton),
+    /// The pointer came to another cell, with a button held down or none.
+    Move(Option<MouseButton>),
+    /// The wheel turned one step towards older lines.
+    WheelUp,
+    WheelDown,
+}
+
+/// Where the mouse did something: a cell counted from the top left of the screen, and the
+/// keys held meanwhile. Shift is not among them: with it the mouse stays the user's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MousePlace {
+    pub line: usize,
+    pub column: usize,
+    pub alt: bool,
+    pub control: bool,
+}
+
 /// What to run on the terminal.
 #[derive(Clone, Debug)]
 pub struct TerminalOptions {
@@ -253,6 +283,60 @@ impl Terminal {
             .filter(|text| !text.is_empty())
     }
 
+    /// Whether the program asked to be told what the mouse does, as editors and monitors do.
+    pub fn wants_mouse(&self) -> bool {
+        self.term.lock().mode().intersects(TermMode::MOUSE_MODE)
+    }
+
+    /// Tells the program what the mouse did, if it asked for that kind of news, in the form
+    /// it asked for. Says whether it was told.
+    pub fn mouse(&self, action: MouseAction, place: MousePlace) -> bool {
+        let mode = *self.term.lock().mode();
+        let wanted = match action {
+            MouseAction::Move(Some(_)) => TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
+            MouseAction::Move(None) => TermMode::MOUSE_MOTION,
+            _ => TermMode::MOUSE_MODE,
+        };
+        let size = self.size();
+        let place = MousePlace {
+            line: place.line.min(size.lines as usize - 1),
+            column: place.column.min(size.columns as usize - 1),
+            ..place
+        };
+        let report = (mode.intersects(wanted))
+            .then(|| mouse_report(mode, action, place))
+            .flatten();
+        let told = report.is_some();
+        self.write(report.unwrap_or_default());
+        told
+    }
+
+    /// The wheel turned by `lines`, towards older lines with a positive number. A program
+    /// that asked for the mouse is told; a full-screen one that did not (a pager) gets arrow
+    /// keys, as it has no scrollback to show; otherwise the view moves over the scrollback.
+    pub fn wheel(&self, lines: i32, place: MousePlace) {
+        let mode = *self.term.lock().mode();
+        let count = lines.unsigned_abs() as usize;
+        if mode.intersects(TermMode::MOUSE_MODE) {
+            let action = if lines > 0 {
+                MouseAction::WheelUp
+            } else {
+                MouseAction::WheelDown
+            };
+            (0..count).for_each(|_| _ = self.mouse(action, place));
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            let key = match (mode.contains(TermMode::APP_CURSOR), lines > 0) {
+                (false, true) => "\x1b[A",
+                (false, false) => "\x1b[B",
+                (true, true) => "\x1bOA",
+                (true, false) => "\x1bOB",
+            };
+            self.write(key.repeat(count).into_bytes());
+        } else {
+            self.scroll(lines);
+        }
+    }
+
     /// Moves the view over the scrollback: up, to older lines, with a positive number.
     pub fn scroll(&self, lines: i32) {
         self.term.lock().scroll_display(Scroll::Delta(lines));
@@ -279,6 +363,43 @@ fn grid_place<T>(term: &Term<T>, at: Position) -> (Point, Side) {
         viewport_to_point(grid.display_offset(), Point::new(line, column)),
         side,
     )
+}
+
+/// What tells a program of the mouse: in the form with numbers (SGR) if it asked for it,
+/// else in the old one of single bytes, which cannot name a cell past the 223rd unless the
+/// program asked for them as UTF-8.
+fn mouse_report(mode: TermMode, action: MouseAction, place: MousePlace) -> Option<Vec<u8>> {
+    let button = |button| match button {
+        MouseButton::Left => 0,
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+    };
+    let (code, release) = match action {
+        MouseAction::Press(pressed) => (button(pressed), false),
+        MouseAction::Release(released) => (button(released), true),
+        MouseAction::Move(held) => (32 + held.map_or(3, button), false),
+        MouseAction::WheelUp => (64, false),
+        MouseAction::WheelDown => (65, false),
+    };
+    let code: u8 = code + 8 * place.alt as u8 + 16 * place.control as u8;
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let (column, line) = (place.column + 1, place.line + 1);
+        let end = if release { 'm' } else { 'M' };
+        return Some(format!("\x1b[<{code};{column};{line}{end}").into_bytes());
+    }
+    // The old form does not say which button was released.
+    let code = if release { code | 3 } else { code };
+    let mut report = vec![0x1b, b'[', b'M', 32 + code];
+    for place in [place.column, place.line] {
+        let value = 33 + place as u32;
+        if mode.contains(TermMode::UTF8_MOUSE) && value >= 128 {
+            let mut bytes = [0; 4];
+            report.extend(char::from_u32(value)?.encode_utf8(&mut bytes).bytes());
+        } else {
+            report.push(u8::try_from(value).ok()?);
+        }
+    }
+    Some(report)
 }
 
 impl Drop for Terminal {
@@ -533,6 +654,74 @@ mod tests {
                 .flatten()
                 .all(|cell| !cell.selected)
         );
+    }
+
+    #[test]
+    fn a_program_is_told_of_the_mouse_only_what_it_asked_for() {
+        let place = |line, column| MousePlace {
+            line,
+            column,
+            ..MousePlace::default()
+        };
+        let left = MouseButton::Left;
+        // `cat -v` shows the escape character as `^[`.
+        let (terminal, events) = start("echo ready; cat -v", size(40, 8));
+        wait_for(&terminal, &events, |screen| screen.line_text(0) == "ready");
+        assert!(!terminal.wants_mouse());
+        assert!(!terminal.mouse(MouseAction::Press(left), place(0, 0)));
+
+        // Presses and what is dragged, as numbers.
+        let script = r"printf '\033[?1002h\033[?1006hready\n'; cat -v";
+        let (terminal, events) = start(script, size(40, 8));
+        wait_for(&terminal, &events, |screen| screen.line_text(0) == "ready");
+        assert!(terminal.wants_mouse());
+        assert!(terminal.mouse(MouseAction::Press(left), place(2, 4)));
+        assert!(terminal.mouse(MouseAction::Move(Some(left)), place(3, 99)));
+        assert!(!terminal.mouse(MouseAction::Move(None), place(3, 5)));
+        assert!(terminal.mouse(MouseAction::Release(left), place(3, 5)));
+        let held = MousePlace {
+            control: true,
+            ..place(0, 0)
+        };
+        assert!(terminal.mouse(MouseAction::Press(MouseButton::Right), held));
+        terminal.wheel(-2, place(1, 1));
+        terminal.write(&b"\r"[..]);
+        let reports = "^[[<0;5;3M^[[<32;40;4M^[[<0;6;4m^[[<18;1;1M^[[<65;2;2M^[[<65;2;2M";
+        wait_for(&terminal, &events, |screen| {
+            screen.text().replace('\n', "").matches(reports).count() == 2
+        });
+
+        // Every move, in the old form: a byte each for what happened, the column and the line.
+        let script = r"printf '\033[?1003hready\n'; cat -v";
+        let (terminal, events) = start(script, size(40, 8));
+        wait_for(&terminal, &events, |screen| screen.line_text(0) == "ready");
+        assert!(terminal.mouse(MouseAction::Move(None), place(1, 2)));
+        assert!(terminal.mouse(MouseAction::Release(left), place(1, 2)));
+        terminal.write(&b"\r"[..]);
+        wait_for(&terminal, &events, |screen| {
+            screen.text().matches("^[[MC#\"^[[M##\"").count() == 2
+        });
+    }
+
+    #[test]
+    fn the_wheel_sends_arrow_keys_to_a_full_screen_program_and_else_scrolls() {
+        let script = "i=1; while [ $i -le 20 ]; do echo line $i; i=$((i+1)); done; read go; \
+            printf '\\033[?1049hfull\\n'; cat -v";
+        let (terminal, events) = start(script, size(40, 5));
+        wait_for(&terminal, &events, |screen| {
+            screen.line_text(3) == "line 20"
+        });
+        terminal.wheel(3, MousePlace::default());
+        assert_eq!(terminal.screen().offset, 3);
+
+        terminal.write(&b"\r"[..]);
+        wait_for(&terminal, &events, |screen| screen.text().contains("full"));
+        terminal.wheel(2, MousePlace::default());
+        terminal.wheel(-1, MousePlace::default());
+        terminal.write(&b"\r"[..]);
+        wait_for(&terminal, &events, |screen| {
+            screen.text().matches("^[[A^[[A^[[B").count() == 2
+        });
     }
 
     #[test]
