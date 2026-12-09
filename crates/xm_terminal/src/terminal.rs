@@ -13,8 +13,10 @@ use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
     event_loop::{EventLoop, EventLoopSender, Msg},
     grid::{Dimensions, Scroll},
+    index::{Column, Point, Side},
+    selection::{Selection, SelectionType},
     sync::FairMutex,
-    term::{Config, TermMode},
+    term::{Config, TermMode, viewport_to_point},
     tty,
 };
 
@@ -55,6 +57,25 @@ impl Dimensions for Size {
     fn columns(&self) -> usize {
         self.columns as usize
     }
+}
+
+/// A place on the screen, for a selection: a cell, and which half of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Position {
+    /// Counted from the top of the screen as it shows now, scrolled back or not.
+    pub line: usize,
+    pub column: usize,
+    /// Whether the place is in the right half of the cell: a selection takes a cell at its
+    /// edge only when more than half of it was passed over.
+    pub right_half: bool,
+}
+
+/// What a selection is made of as it grows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionKind {
+    Cells,
+    Words,
+    Lines,
 }
 
 /// What to run on the terminal.
@@ -196,6 +217,42 @@ impl Terminal {
         Screen::of(&self.term.lock())
     }
 
+    /// Starts a selection at a place on the screen, replacing the one there was. Of cells
+    /// it is empty until extended; of words or lines it has the one at the place already.
+    pub fn select(&self, kind: SelectionKind, at: Position) {
+        let kind = match kind {
+            SelectionKind::Cells => SelectionType::Simple,
+            SelectionKind::Words => SelectionType::Semantic,
+            SelectionKind::Lines => SelectionType::Lines,
+        };
+        let mut term = self.term.lock();
+        let (point, side) = grid_place(&term, at);
+        term.selection = Some(Selection::new(kind, point, side));
+    }
+
+    /// Moves the end of the selection to a place on the screen. The selection stays on its
+    /// text when the view scrolls, so it can be extended over the scrollback.
+    pub fn extend_selection(&self, to: Position) {
+        let mut term = self.term.lock();
+        let (point, side) = grid_place(&term, to);
+        if let Some(selection) = term.selection.as_mut() {
+            selection.update(point, side);
+        }
+    }
+
+    pub fn clear_selection(&self) {
+        self.term.lock().selection = None;
+    }
+
+    /// The selected text, lines that were wrapped by the terminal joined again. `None` when
+    /// nothing is selected.
+    pub fn selected_text(&self) -> Option<String> {
+        self.term
+            .lock()
+            .selection_to_string()
+            .filter(|text| !text.is_empty())
+    }
+
     /// Moves the view over the scrollback: up, to older lines, with a positive number.
     pub fn scroll(&self, lines: i32) {
         self.term.lock().scroll_display(Scroll::Delta(lines));
@@ -205,6 +262,23 @@ impl Terminal {
     pub fn scroll_to_end(&self) {
         self.term.lock().scroll_display(Scroll::Bottom);
     }
+}
+
+/// A place on the screen as the emulation counts it: lines from the top of the newest
+/// screen, negative in the scrollback. A place off the screen is brought to its edge.
+fn grid_place<T>(term: &Term<T>, at: Position) -> (Point, Side) {
+    let grid = term.grid();
+    let line = at.line.min(grid.screen_lines() - 1);
+    let column = Column(at.column.min(grid.columns() - 1));
+    let side = if at.right_half {
+        Side::Right
+    } else {
+        Side::Left
+    };
+    (
+        viewport_to_point(grid.display_offset(), Point::new(line, column)),
+        side,
+    )
 }
 
 impl Drop for Terminal {
@@ -392,6 +466,73 @@ mod tests {
         wait_for(&terminal, &events, |screen| {
             screen.text().contains("^[[200~ab")
         });
+    }
+
+    #[test]
+    fn text_is_selected_by_cells_words_and_lines_also_over_the_scrollback() {
+        let script = "i=1; while [ $i -le 20 ]; do echo line $i of twenty; i=$((i+1)); done; cat";
+        let (terminal, events) = start(script, size(40, 5));
+        wait_for(&terminal, &events, |screen| {
+            screen.line_text(3) == "line 20 of twenty"
+        });
+        let at = |line, column, right_half| Position {
+            line,
+            column,
+            right_half,
+        };
+        let selected = |screen: &Screen, line: usize| -> String {
+            let cells = screen.lines[line].iter().filter(|cell| cell.selected);
+            cells.map(|cell| cell.character).collect()
+        };
+        assert_eq!(terminal.selected_text(), None);
+
+        // A click selects nothing; dragging takes the cells passed over by more than half.
+        terminal.select(SelectionKind::Cells, at(2, 5, false));
+        assert_eq!(terminal.selected_text(), None);
+        terminal.extend_selection(at(3, 6, true));
+        assert_eq!(
+            terminal.selected_text().as_deref(),
+            Some("19 of twenty\nline 20")
+        );
+        let screen = terminal.screen();
+        assert_eq!(selected(&screen, 2).trim_end(), "19 of twenty");
+        assert_eq!(selected(&screen, 3), "line 20");
+        assert_eq!(selected(&screen, 1), "");
+
+        // The selection stays on its text while the view scrolls, and grows over it.
+        terminal.scroll(10);
+        assert_eq!(selected(&terminal.screen(), 2), "");
+        terminal.extend_selection(at(0, 0, false));
+        let text = terminal.selected_text().unwrap();
+        assert!(
+            text.starts_with("line 7 of twenty\nline 8 of twenty\n"),
+            "{text}"
+        );
+        assert!(text.ends_with("line 18 of twenty\nline "), "{text}");
+
+        terminal.select(SelectionKind::Words, at(1, 5, false));
+        assert_eq!(terminal.selected_text().as_deref(), Some("8"));
+        terminal.extend_selection(at(1, 8, false));
+        assert_eq!(terminal.selected_text().as_deref(), Some("8 of"));
+        terminal.select(SelectionKind::Lines, at(1, 6, false));
+        assert_eq!(
+            terminal.selected_text().as_deref(),
+            Some("line 8 of twenty\n")
+        );
+        // A place off the screen counts as its edge.
+        terminal.extend_selection(at(99, 99, true));
+        assert_eq!(terminal.selected_text().unwrap().lines().count(), 4);
+
+        terminal.clear_selection();
+        assert_eq!(terminal.selected_text(), None);
+        assert!(
+            terminal
+                .screen()
+                .lines
+                .iter()
+                .flatten()
+                .all(|cell| !cell.selected)
+        );
     }
 
     #[test]

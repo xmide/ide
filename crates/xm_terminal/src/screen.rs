@@ -3,7 +3,7 @@
 use alacritty_terminal::{
     Term,
     grid::Dimensions,
-    index::{Column, Line},
+    index::{Column, Line, Point},
     term::{
         TermMode,
         cell::{Cell as GridCell, Flags},
@@ -42,6 +42,8 @@ pub struct Cell {
     pub inverse: bool,
     /// The text is not painted.
     pub hidden: bool,
+    /// The cell is part of what the user selected.
+    pub selected: bool,
 }
 
 /// Where the cursor is on the screen: both count from 0.
@@ -90,12 +92,19 @@ impl Screen {
     pub(crate) fn of<T>(term: &Term<T>) -> Self {
         let grid = term.grid();
         let offset = grid.display_offset();
+        let selection = term
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(term));
         let lines = (0..grid.screen_lines())
             .map(|row| {
-                let line = &grid[Line(row as i32 - offset as i32)];
-                (0..grid.columns())
-                    .map(|column| cell(&line[Column(column)]))
-                    .collect()
+                let line = Line(row as i32 - offset as i32);
+                let cells = (0..grid.columns()).map(|column| {
+                    let at = Point::new(line, Column(column));
+                    let selected = selection.is_some_and(|selection| selection.contains(at));
+                    cell(&grid[at], selected)
+                });
+                cells.collect()
             })
             .collect();
         let at = grid.cursor.point;
@@ -114,7 +123,7 @@ impl Screen {
     }
 }
 
-fn cell(cell: &GridCell) -> Cell {
+fn cell(cell: &GridCell, selected: bool) -> Cell {
     let flags = cell.flags;
     let width = if flags.contains(Flags::WIDE_CHAR) {
         2
@@ -136,6 +145,7 @@ fn cell(cell: &GridCell) -> Cell {
         strikethrough: flags.contains(Flags::STRIKEOUT),
         inverse: flags.contains(Flags::INVERSE),
         hidden: flags.contains(Flags::HIDDEN),
+        selected,
     }
 }
 

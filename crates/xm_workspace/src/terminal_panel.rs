@@ -8,14 +8,16 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Context, ElementInputHandler, EntityInputHandler,
-    FocusHandle, Font, FontStyle, FontWeight, Hsla, KeyDownEvent, MouseButton, Pixels, Point,
-    Render, ScrollWheelEvent, SharedString, StrikethroughStyle, Task, TextRun, UTF16Selection,
-    UnderlineStyle, WeakEntity, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
+    AnyElement, AnyView, App, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler,
+    EntityInputHandler, FocusHandle, Font, FontStyle, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollWheelEvent,
+    SharedString, StrikethroughStyle, Task, TextRun, UTF16Selection, UnderlineStyle, WeakEntity,
+    Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
 use xm_editor::settings::{FONT_FAMILY, FONT_SIZE, LINE_HEIGHT};
 use xm_terminal::{
-    Cell, Color, DEFAULT_SCROLLBACK, Screen, Terminal, TerminalEvent, TerminalOptions,
+    Cell, Color, DEFAULT_SCROLLBACK, Position, Screen, SelectionKind, Terminal, TerminalEvent,
+    TerminalOptions,
 };
 use xm_theme::ThemeColors;
 
@@ -56,6 +58,12 @@ pub struct TerminalPanel {
     next_id: u64,
     /// How far the wheel has turned short of a whole line.
     wheel: Pixels,
+    /// Where the screen is drawn and how big a cell is, as last measured: what turns a
+    /// place under the pointer into a cell.
+    origin: Point<Pixels>,
+    cell: gpui::Size<Pixels>,
+    /// Whether the mouse is held down after starting a selection.
+    dragging: bool,
 }
 
 impl TerminalPanel {
@@ -94,6 +102,9 @@ impl TerminalPanel {
             active: 0,
             next_id: 0,
             wheel: px(0.0),
+            origin: Point::default(),
+            cell: size(px(1.0), px(1.0)),
+            dragging: false,
         };
         panel.new_terminal(cx);
         panel
@@ -259,7 +270,13 @@ impl TerminalPanel {
         let Some(terminal) = &session.terminal else {
             return;
         };
-        if session.ended.is_some() {
+        if keystroke.modifiers.platform && keystroke.key == "c" {
+            // Also of a shell that has ended: what it printed is still there to copy.
+            if let Some(text) = terminal.selected_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            cx.stop_propagation();
+        } else if session.ended.is_some() {
             // Enter starts another shell, at the next frame.
             if keystroke.key == "enter" {
                 (session.terminal, session.ended, session.title) = (None, None, None);
@@ -277,6 +294,50 @@ impl TerminalPanel {
             self.send(bytes, cx);
             cx.stop_propagation();
         }
+    }
+
+    /// A press starts a selection where the pointer is: of cells, of words with a double
+    /// click, of lines with a triple one. It also takes away the selection there was.
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle);
+        let at = position_at(event.position - self.origin, self.cell);
+        if let Some(terminal) = &self.session().terminal {
+            let kind = match event.click_count {
+                0 | 1 => SelectionKind::Cells,
+                2 => SelectionKind::Words,
+                _ => SelectionKind::Lines,
+            };
+            terminal.select(kind, at);
+            self.dragging = true;
+            cx.notify();
+        }
+    }
+
+    /// The mouse moved, anywhere in the window, while it was held down after a press here:
+    /// the selection ends where the pointer is. Above or below the screen the view moves
+    /// a line that way, so that a selection can grow over the scrollback.
+    fn on_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(terminal) = &self.sessions[self.active].terminal else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The button was released where we could not see it, outside the window.
+            self.dragging = false;
+            return;
+        }
+        let at = event.position - self.origin;
+        if at.y < px(0.0) {
+            terminal.scroll(1);
+        } else if at.y >= self.cell.height * terminal.size().lines as f32 {
+            terminal.scroll(-1);
+        }
+        terminal.extend_selection(position_at(at, self.cell));
+        cx.notify();
     }
 
     fn on_scroll_wheel(
@@ -379,6 +440,17 @@ impl Workspace {
     }
 }
 
+/// The cell at a place, given from the corner of the screen. A place before the screen is
+/// on its first line or column; one after it is brought back by the terminal.
+fn position_at(at: Point<Pixels>, cell: gpui::Size<Pixels>) -> Position {
+    let column = (at.x / cell.width).max(0.0);
+    Position {
+        line: (at.y / cell.height).max(0.0) as usize,
+        column: column as usize,
+        right_half: column.fract() >= 0.5,
+    }
+}
+
 /// How many cells of `cell` fit in `area`: at least a few, so that a dock dragged nearly
 /// shut does not ask the shell for a terminal of no size.
 fn grid_size(area: gpui::Size<Pixels>, cell: gpui::Size<Pixels>) -> xm_terminal::Size {
@@ -433,6 +505,9 @@ fn cell_style(cell: &Cell, cursor: Option<bool>, colors: &ThemeColors) -> CellSt
     }
     if cell.dim {
         foreground = foreground.opacity(0.6);
+    }
+    if cell.selected {
+        background = Some(colors.editor_selection);
     }
     match cursor {
         Some(true) => {
@@ -564,9 +639,15 @@ impl Render for TerminalPanel {
         let focus_handle = self.focus_handle.clone();
         let focused = focus_handle.is_focused(window);
         let (measured, painted) = (cx.entity(), cx.entity());
+        // While dragging, the mouse is followed over the whole window: an element only hears
+        // of it while the pointer is over it.
+        let dragged = self.dragging.then(|| cx.entity());
         let screen = canvas(
             move |bounds, _, cx| {
-                measured.update(cx, |this, cx| this.fit(grid_size(bounds.size, cell), cx));
+                measured.update(cx, |this, cx| {
+                    (this.origin, this.cell) = (bounds.origin, cell);
+                    this.fit(grid_size(bounds.size, cell), cx);
+                });
             },
             move |bounds, _, window, cx| {
                 let input = ElementInputHandler::new(bounds, painted.clone());
@@ -581,6 +662,21 @@ impl Render for TerminalPanel {
                 if let Some(screen) = screen {
                     paint_screen(&screen, bounds.origin, cell, focused, &colors, window, cx);
                 }
+                let Some(dragged) = dragged else { return };
+                let released = dragged.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        dragged.update(cx, |this, cx| this.on_drag(event, cx));
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                        released.update(cx, |this, cx| {
+                            this.dragging = false;
+                            cx.notify();
+                        });
+                    }
+                });
             },
         );
 
@@ -611,10 +707,7 @@ impl Render for TerminalPanel {
             .flex()
             .flex_col()
             .p(PADDING)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, _| window.focus(&this.focus_handle)),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(div().flex_1().min_h_0().child(screen.size_full()))
@@ -854,6 +947,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn dragging_selects_text_and_it_is_copied(cx: &mut TestAppContext) {
+        let (panel, cx) = panel("/bin/sh", "echo hello world; echo second line; cat", cx);
+        wait_for(&panel, cx, |panel| panel.text().contains("second line"));
+        // The middle of the left or right half of a cell.
+        let place = |line: usize, column: usize, right: bool, cx: &mut VisualTestContext| {
+            let (origin, cell) = panel.read_with(cx, |panel, _| (panel.origin, panel.cell));
+            let across = column as f32 + if right { 0.75 } else { 0.25 };
+            origin + point(cell.width * across, cell.height * (line as f32 + 0.5))
+        };
+        let copied = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("cmd-c");
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+        let none = gpui::Modifiers::default();
+        cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+
+        // From the w of world to the d of second, also while the pointer is off the panel.
+        let (from, to) = (place(0, 6, false, cx), place(1, 5, true, cx));
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        cx.simulate_mouse_move(point(px(2.0), px(2.0)), MouseButton::Left, none);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        assert_eq!(copied(cx).as_deref(), Some("world\nsecond"));
+        // Once released, the mouse no longer changes it.
+        cx.simulate_mouse_move(from, None, none);
+        assert_eq!(copied(cx).as_deref(), Some("world\nsecond"));
+
+        // A double click takes the word, a triple one the line.
+        let press = |position, click_count, cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: none,
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_mouse_up(position, MouseButton::Left, none);
+        };
+        press(place(1, 8, false, cx), 2, cx);
+        assert_eq!(copied(cx).as_deref(), Some("line"));
+        press(place(0, 2, false, cx), 3, cx);
+        assert_eq!(copied(cx).as_deref(), Some("hello world\n"));
+
+        // A plain click selects nothing: there is nothing to copy, and the clipboard stays.
+        press(place(0, 2, false, cx), 1, cx);
+        assert_eq!(copied(cx).as_deref(), Some("hello world\n"));
+        assert!(!panel.read_with(cx, |panel, _| panel.dragging));
+    }
+
+    #[gpui::test]
     fn a_shell_that_cannot_start_is_told(cx: &mut TestAppContext) {
         let (panel, cx) = panel("/no/such/shell", "", cx);
         cx.run_until_parked();
@@ -912,6 +1055,7 @@ mod tests {
             strikethrough: false,
             inverse: false,
             hidden: false,
+            selected: false,
         };
         let mut cells = vec![
             cell('a', 1),
