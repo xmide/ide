@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use xm_plugin_api::guest::{
-    self, LogLevel, MessageLevel, Plugin, editor, process,
+    self, LogLevel, MessageLevel, Plugin, decorations, editor, process,
     view::{Event, Node, NodeId, NodeKind, Patch, Tree},
 };
 
@@ -104,6 +104,17 @@ impl Plugin for Counter {
     }
 
     fn close_editor(_: editor::InstanceId) {}
+
+    // This plugin decorates no files.
+    fn handle_document_opened(_: decorations::DocumentId, _path: String, _: Option<String>) {}
+
+    fn handle_document_text(_: decorations::DocumentId, _version: u64, _text: String) {}
+
+    fn handle_document_visible(_: decorations::DocumentId, _first: u32, _last: u32) {}
+
+    fn handle_document_action(_: decorations::DocumentId, _action: String) {}
+
+    fn handle_document_closed(_: decorations::DocumentId) {}
 
     // This plugin shows no notification with buttons.
     fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}

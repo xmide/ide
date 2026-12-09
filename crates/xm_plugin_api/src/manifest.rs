@@ -51,6 +51,11 @@
 //! id = "lldb"                  # unique in this plugin
 //! languages = ["rust"]         # the languages, declared above, in whose files
 //!                              # breakpoints can be set
+//!
+//! [contributes.decorations]    # optional, once: the files whose text the plugin decorates
+//!                              # in the text editor (decision-33), by language, by name or both
+//! languages = ["rust"]         # ids of languages, of this plugin or of any other
+//! patterns = ["*.lock"]        # file names, as for an editor
 //! ```
 //!
 //! Unknown keys are refused rather than ignored, so a typo is found when the plugin is
@@ -252,6 +257,31 @@ pub struct DebuggerContribution {
     pub languages: Vec<String>,
 }
 
+/// The files whose text the plugin decorates in the text editor (decision-33): those of
+/// some languages, those with some names, or both. At least one of the two lists has
+/// something.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DecorationsContribution {
+    /// The ids of languages, whichever plugin declares them.
+    pub languages: Vec<String>,
+    /// File names, written like the patterns of an editor.
+    pub patterns: Vec<String>,
+}
+
+impl DecorationsContribution {
+    /// Whether the plugin decorates the file at `path`, written in `language` if the IDE
+    /// knows a language for it.
+    #[must_use]
+    pub fn decorates(&self, path: &Path, language: Option<&str>) -> bool {
+        let name = path.file_name().and_then(|name| name.to_str());
+        language.is_some_and(|language| self.languages.iter().any(|id| id == language))
+            || name.is_some_and(|name| {
+                let mut patterns = self.patterns.iter();
+                patterns.any(|pattern| pattern_matches(pattern, name))
+            })
+    }
+}
+
 /// Whether the whole of `name` is what `pattern` describes: `*` is any run of characters,
 /// `?` is one, anything else is itself in either case.
 fn pattern_matches(pattern: &str, name: &str) -> bool {
@@ -304,6 +334,7 @@ pub struct Manifest {
     pub languages: Vec<LanguageContribution>,
     pub language_servers: Vec<LanguageServerContribution>,
     pub debuggers: Vec<DebuggerContribution>,
+    pub decorations: Option<DecorationsContribution>,
 }
 
 /// Why a manifest cannot be used.
@@ -359,6 +390,7 @@ struct RawContributions {
     language_servers: Vec<RawLanguageServer>,
     #[serde(default)]
     debuggers: Vec<RawDebugger>,
+    decorations: Option<RawDecorations>,
 }
 
 #[derive(Deserialize)]
@@ -466,6 +498,15 @@ fn check_local_id(
         return Err(invalid(field, format!("'{id}' is used twice")));
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDecorations {
+    #[serde(default)]
+    languages: Vec<String>,
+    #[serde(default)]
+    patterns: Vec<String>,
 }
 
 /// `patterns`, the list at `field`, must have at least one, each describing a file's name.
@@ -716,6 +757,28 @@ impl Manifest {
             });
         }
 
+        let decorations = match raw.contributes.decorations {
+            Some(raw) => {
+                let field = |key: &str| format!("contributes.decorations.{key}");
+                if raw.languages.is_empty() && raw.patterns.is_empty() {
+                    let message = "needs languages, patterns or both";
+                    return Err(invalid("contributes.decorations", message));
+                }
+                let mut seen = HashSet::new();
+                for (at, id) in raw.languages.iter().enumerate() {
+                    check_local_id(format!("{}[{at}]", field("languages")), id, &mut seen)?;
+                }
+                if !raw.patterns.is_empty() {
+                    check_patterns(&field("patterns"), &raw.patterns)?;
+                }
+                Some(DecorationsContribution {
+                    languages: raw.languages,
+                    patterns: raw.patterns,
+                })
+            }
+            None => None,
+        };
+
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -730,6 +793,7 @@ impl Manifest {
             languages,
             language_servers,
             debuggers,
+            decorations,
         })
     }
 
@@ -828,6 +892,10 @@ languages = ["rust", "cmake"]
 [[contributes.debuggers]]
 id = "scripts"
 languages = ["cmake"]
+
+[contributes.decorations]
+languages = ["rust", "toml"]
+patterns = ["*.lock", "Makefile"]
 "#;
 
     /// `FULL` with `from` replaced by `to`, which must be there.
@@ -1121,6 +1189,18 @@ entry = "tiny.wasm"
                 changed("\"bin/build-ls\"", "\"../bin/build-ls\""),
                 "contributes.language-servers[1].program",
             ),
+            (
+                changed("[\"rust\", \"toml\"]", "[\"rust\", \"Toml\"]"),
+                "contributes.decorations.languages[1]",
+            ),
+            (
+                changed("[\"rust\", \"toml\"]", "[\"toml\", \"toml\"]"),
+                "contributes.decorations.languages[1]",
+            ),
+            (
+                changed("\"*.lock\", \"Makefile\"", "\"*.lock\", \"src/Makefile\""),
+                "contributes.decorations.patterns[1]",
+            ),
             // A language server is a program the IDE runs for the plugin.
             (changed("\"process\", ", ""), "capabilities"),
         ];
@@ -1205,6 +1285,39 @@ entry = "tiny.wasm"
             vec!["cmake".to_string()],
         );
         assert_eq!(debuggers, [("lldb", &both), ("scripts", &one)]);
+    }
+
+    #[test]
+    fn decorations_name_their_files_by_language_by_name_or_both() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        let decorations = manifest.decorations.as_ref().unwrap();
+        // Languages need not be the plugin's own: `toml` is another plugin's.
+        assert_eq!(decorations.languages, ["rust", "toml"]);
+        assert_eq!(decorations.patterns, ["*.lock", "Makefile"]);
+        assert!(decorations.decorates(Path::new("/p/src/main.rs"), Some("rust")));
+        assert!(decorations.decorates(Path::new("/p/Cargo.LOCK"), None));
+        assert!(decorations.decorates(Path::new("/p/makefile"), Some("make")));
+        assert!(!decorations.decorates(Path::new("/p/notes.md"), Some("markdown")));
+        assert!(!decorations.decorates(Path::new("/p/main.rs"), None));
+
+        // One of the two is enough; neither is refused, and so is the table twice.
+        let only = changed("languages = [\"rust\", \"toml\"]\n", "");
+        let manifest = Manifest::parse(&only).unwrap();
+        assert!(manifest.decorations.unwrap().languages.is_empty());
+        let only = changed("patterns = [\"*.lock\", \"Makefile\"]\n", "");
+        assert!(Manifest::parse(&only).unwrap().decorations.is_some());
+        let neither = changed("patterns = [\"*.lock\", \"Makefile\"]\n", "");
+        let neither = neither.replace("languages = [\"rust\", \"toml\"]\n", "");
+        assert_eq!(refusal(&neither).0, "contributes.decorations");
+        let twice = format!("{FULL}\n[contributes.decorations]\npatterns = [\"*\"]\n");
+        assert!(matches!(
+            Manifest::parse(&twice),
+            Err(ManifestError::Syntax(_))
+        ));
+
+        // A plugin that decorates nothing says nothing.
+        let at = FULL.find("[contributes.decorations]").unwrap();
+        assert_eq!(Manifest::parse(&FULL[..at]).unwrap().decorations, None);
     }
 
     #[test]

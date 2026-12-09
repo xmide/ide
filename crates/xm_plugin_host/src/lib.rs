@@ -436,6 +436,22 @@ impl bindings::xmide::plugin::editor::Host for State {
     }
 }
 
+/// The `decorations` interface is part of the API (decision-33) but the IDE does not apply
+/// decorations yet (TASK-58.5): until then the calls are dropped, as for a document that
+/// is not open.
+impl bindings::xmide::plugin::decorations::Host for State {
+    fn set(
+        &mut self,
+        _document: u64,
+        _version: u64,
+        _name: String,
+        _decorations: bindings::xmide::plugin::decorations::DecorationSet,
+    ) {
+    }
+
+    fn clear(&mut self, _document: u64, _name: String) {}
+}
+
 impl bindings::xmide::plugin::tab::Host for State {
     fn open(&mut self, title: String, tree: view::Tree) -> EditorInstanceId {
         let instance = FIRST_TAB_INSTANCE + self.tabs_opened;

@@ -62,6 +62,11 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "handle-editor-moved",
             "restore-tab",
             "close-editor",
+            "handle-document-opened",
+            "handle-document-text",
+            "handle-document-visible",
+            "handle-document-action",
+            "handle-document-closed",
             "handle-notification-closed",
             "handle-process-output",
             "handle-process-exit"
@@ -93,6 +98,33 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     assert_eq!(
         functions,
         ["open", "set-title", "focus", "close", "set-state"]
+    );
+
+    let decorations = &resolve.interfaces[package.interfaces["decorations"]];
+    let functions: Vec<&str> = decorations.functions.keys().map(String::as_str).collect();
+    assert_eq!(functions, ["set", "clear"]);
+    let types: Vec<&str> = decorations.types.keys().map(String::as_str).collect();
+    assert_eq!(
+        types,
+        [
+            "document-id",
+            "theme-color",
+            "color",
+            "range-style",
+            "range-decoration",
+            "line-text",
+            "inline-text",
+            "marker-icon",
+            "gutter-marker",
+            "decoration-set"
+        ]
+    );
+    assert!(
+        world
+            .imports
+            .keys()
+            .any(|key| *key == WorldKey::Interface(package.interfaces["decorations"])),
+        "the plugin world imports the decorations interface"
     );
 
     let view = &resolve.interfaces[package.interfaces["view"]];

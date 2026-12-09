@@ -1,0 +1,134 @@
+/// Decorations: what a plugin draws on the text of files open in the text editor, without
+/// changing it. Styled ranges, text after the end of a line, text between two characters,
+/// and markers in the gutter.
+///
+/// The manifest's `contributes.decorations` says which files the plugin decorates. For each
+/// such file that is open the IDE keeps the plugin told: `handle-document-opened` of the
+/// `plugin` world, then `handle-document-text` with the text and its version, once and again
+/// each time the text changes, `handle-document-visible` with the lines on screen, and
+/// `handle-document-closed` at the end. The plugin answers when it likes, with `set` here.
+///
+/// The plugin runs beside the editor, so what it computed may be for a text the user has
+/// already changed. Every `set` names the version it was computed for, and one for a version
+/// that is not the document's current one is dropped: the newer text is on its way to the
+/// plugin, or already there. Between two `set`s the IDE moves the decorations with the edits.
+interface decorations {
+    /// Identifies one open document of a file the plugin decorates: the text, however many
+    /// tabs show it. Chosen by the IDE and never reused while the plugin runs.
+    type document-id = u64;
+
+    /// A colour of the user's theme, which changes with it.
+    enum theme-color {
+        /// Ordinary text.
+        text,
+        /// Text that should not draw attention: what virtual text uses when it names none.
+        muted,
+        accent,
+        info,
+        warning,
+        error,
+        /// The colours of syntax highlighting.
+        comment,
+        keyword,
+        %string,
+        number,
+        constant,
+        %type,
+        function,
+        variable,
+        property,
+        operator,
+        punctuation,
+        attribute,
+    }
+
+    /// A colour: one of the theme, or a fixed one as `0xRRGGBBAA`.
+    variant color {
+        theme(theme-color),
+        rgba(u32),
+    }
+
+    /// How decorated text looks. What is empty is left as it is.
+    record range-style {
+        foreground: option<color>,
+        /// Behind the text. Selected text shows the selection instead.
+        background: option<color>,
+        /// A straight line under the text.
+        underline: option<color>,
+    }
+
+    /// A style for the text from `start` up to `end`. Offsets count bytes of the text as
+    /// UTF-8 and fall between characters, as in the `editor` interface.
+    record range-decoration {
+        start: u32,
+        end: u32,
+        style: range-style,
+        /// Shown while the pointer rests on the text.
+        hover: option<string>,
+    }
+
+    /// Text drawn after the end of a line (the first line is 0). It is not part of the
+    /// file: the cursor never enters it and it is not copied or searched.
+    record line-text {
+        line: u32,
+        text: string,
+        /// `muted` of the theme when empty.
+        color: option<color>,
+        /// Shown while the pointer rests on it.
+        hover: option<string>,
+        /// Makes it something to click: the plugin is told with `handle-document-action`,
+        /// which is given this text back.
+        action: option<string>,
+    }
+
+    /// Text drawn inside a line, in front of the character at `offset`. Not part of the
+    /// file, as a `line-text`; the fields are the same.
+    record inline-text {
+        offset: u32,
+        text: string,
+        color: option<color>,
+        hover: option<string>,
+        action: option<string>,
+    }
+
+    /// The shape of a gutter marker.
+    variant marker-icon {
+        dot,
+        ring,
+        /// One character, drawn in the editor's font.
+        glyph(string),
+    }
+
+    /// A marker in the gutter of a line (the first line is 0). The markers of a plugin
+    /// share one lane of the gutter: of several on one line, one is drawn.
+    record gutter-marker {
+        line: u32,
+        icon: marker-icon,
+        color: color,
+        hover: option<string>,
+        action: option<string>,
+    }
+
+    /// Everything one set draws on a document.
+    record decoration-set {
+        ranges: list<range-decoration>,
+        line-texts: list<line-text>,
+        inline-texts: list<inline-text>,
+        gutter-markers: list<gutter-marker>,
+    }
+
+    /// Replaces the plugin's set called `name` on a document, whole: what the set drew
+    /// before is gone, the other sets of the plugin stay. A plugin names its sets as it
+    /// likes (`blame`, `colours`) and replaces each when it has something newer for it.
+    ///
+    /// `version` is the version of the text the offsets and lines are for, as given by
+    /// `handle-document-text`. The call is dropped if the text has another version by now,
+    /// or if the document is not open. A decoration that does not fit the text (past its
+    /// end, inside a character, a range that ends before it starts) is left out, and the
+    /// rest of the set is taken.
+    set: func(document: document-id, version: u64, name: string, decorations: decoration-set);
+
+    /// Takes away the plugin's set called `name` from a document, whatever the text's
+    /// version. Closing the document, and unloading the plugin, take all of them away.
+    clear: func(document: document-id, name: string);
+}

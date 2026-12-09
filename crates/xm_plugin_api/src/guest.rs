@@ -4,7 +4,7 @@
 //! and exports it once with [`export_plugin!`](crate::export_plugin):
 //!
 //! ```ignore
-//! use xm_plugin_api::guest::{self, MessageLevel, Plugin, editor, process, view};
+//! use xm_plugin_api::guest::{self, MessageLevel, Plugin, decorations, editor, process, view};
 //!
 //! struct Hello;
 //!
@@ -43,6 +43,16 @@
 //!     }
 //!
 //!     fn close_editor(_: editor::InstanceId) {}
+//!
+//!     fn handle_document_opened(_: decorations::DocumentId, _path: String, _: Option<String>) {}
+//!
+//!     fn handle_document_text(_: decorations::DocumentId, _version: u64, _text: String) {}
+//!
+//!     fn handle_document_visible(_: decorations::DocumentId, _first: u32, _last: u32) {}
+//!
+//!     fn handle_document_action(_: decorations::DocumentId, _action: String) {}
+//!
+//!     fn handle_document_closed(_: decorations::DocumentId) {}
 //!
 //!     fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}
 //!
@@ -94,6 +104,14 @@ pub mod editor {
 /// the plugin's open editors, without a file.
 pub mod tab {
     pub use super::bindings::xmide::plugin::tab::{close, focus, open, set_state, set_title};
+}
+
+/// Decorations on the text of the files the plugin decorates: the `decorations` interface.
+pub mod decorations {
+    pub use super::bindings::xmide::plugin::decorations::{
+        Color, DecorationSet, DocumentId, GutterMarker, InlineText, LineText, MarkerIcon,
+        RangeDecoration, RangeStyle, ThemeColor, clear, set,
+    };
 }
 
 /// Sidecars, the processes the IDE runs for a plugin: the `process` interface. Needs the

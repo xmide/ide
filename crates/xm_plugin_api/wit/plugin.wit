@@ -70,11 +70,13 @@ world plugin {
     use process.{process-id, output-stream};
     use editor.{instance-id, request};
     use host.{notification-id};
+    use decorations.{document-id};
 
     import host;
     import process;
     import editor;
     import tab;
+    import decorations;
 
     /// Called once, after the component is loaded and before anything else.
     export activate: func();
@@ -131,6 +133,33 @@ world plugin {
 
     /// Tells the plugin that an editor's tab is gone: the last call for that instance.
     export close-editor: func(instance: instance-id);
+
+    /// Tells the plugin that a file it decorates (the manifest's `contributes.decorations`)
+    /// is open in the text editor: `document` names its text in the calls that follow and
+    /// in the `decorations` interface. `path` is the file; `language` is the id of its
+    /// language, if a plugin declares one for it. A file that is renamed is closed and, if
+    /// the plugin still decorates it, opened again as another document.
+    export handle-document-opened: func(document: document-id, path: string, language: option<string>);
+
+    /// Gives the plugin the text of a document it decorates: once after
+    /// `handle-document-opened`, and each time the text changes. `version` names this text
+    /// in `set` of the `decorations` interface; a later text has a greater version. While
+    /// the user types the IDE may leave texts out: the plugin is always given the last one.
+    export handle-document-text: func(document: document-id, version: u64, text: string);
+
+    /// Tells the plugin which lines of a document are on screen, from `first-line` to
+    /// `last-line` (the first line is 0), across all the tabs that show it: after the first
+    /// `handle-document-text` and when it changes. A hint for plugins that decorate only
+    /// what the user sees; lines of the text of the last `handle-document-text`.
+    export handle-document-visible: func(document: document-id, first-line: u32, last-line: u32);
+
+    /// Tells the plugin that the user clicked one of its decorations that has an `action`:
+    /// `action` is that text.
+    export handle-document-action: func(document: document-id, action: string);
+
+    /// Tells the plugin that a document it decorates is closed: the last call for it. Its
+    /// decorations are gone.
+    export handle-document-closed: func(document: document-id);
 
     /// Tells the plugin that a notification it showed with `show-notification` is gone:
     /// `action` is the index in its `actions` of the button the user clicked, or empty if
