@@ -32,8 +32,7 @@ pub use lsp_types;
 pub use message::{RequestId, ResponseError};
 pub use position::PositionEncoding;
 pub use server::{
-    Exit, LanguageServer, MAX_STDERR_SIZE, STOP_TIMEOUT, ServerEvent, ServerSpec, StartError,
-    file_uri,
+    Exit, LanguageServer, STOP_TIMEOUT, ServerEvent, ServerSpec, StartError, file_uri,
 };
 pub use sync::{SyncedDocument, client_capabilities};
 

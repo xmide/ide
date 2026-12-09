@@ -4876,7 +4876,7 @@ fn completions_come_from_the_language_server_and_are_written(cx: &mut TestAppCon
     cx.simulate_keystrokes("cmd-z");
     assert_eq!(text(cx), "wörld zebra.d\nslow \n");
 
-    workspace.update(cx, |workspace, _| workspace.stop_language_servers());
+    workspace.update(cx, |workspace, cx| workspace.stop_language_servers(cx));
 }
 
 #[gpui::test]
@@ -5444,4 +5444,63 @@ fn a_breakpoints_condition_hit_count_and_log_message_are_typed_under_its_line(
     // Nothing typed in the fields, nor their enter, went into the file's text.
     let text = editor.read_with(cx, |editor, _| editor.buffer().text());
     assert_eq!(text, "one\ntwo\nthree\n");
+}
+
+#[gpui::test]
+fn a_language_server_has_an_output_channel_with_what_it_prints(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("lsp-output", &["app/cards.toml", "app/a.card"]);
+    let file = folder.0.join("app/a.card");
+    let (workspace, cx) = open_workspace(cx);
+    // This one logs a lot, answers the greeting and dies.
+    let args = ["--flood".to_owned(), "--crash".to_owned()];
+    cx.update(|_, cx| declare_card_server(&args, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&file, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    // (title, text) of each channel.
+    let channels = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let channels = cx.default_global::<OutputChannels>();
+            let shown = |(id, title): (&SharedString, &SharedString)| {
+                (title.to_string(), channels.text(id).unwrap())
+            };
+            channels.iter().map(shown).collect::<Vec<_>>()
+        })
+    };
+
+    let start = std::time::Instant::now();
+    loop {
+        workspace.update(cx, |workspace, cx| workspace.refresh_language_servers(cx));
+        cx.run_until_parked();
+        let servers = workspace.read_with(cx, |workspace, _| workspace.language_servers());
+        if matches!(&servers[..], [server] if server.state == LanguageServerState::Failed) {
+            break;
+        }
+        // Its channel is there from its start.
+        assert_eq!(channels(cx).len(), servers.len());
+        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        assert!(waited, "timed out waiting for the server to die");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    // Everything it printed, then how it ended; still there though the server is not.
+    let line = "a line of the log that nobody will read\n";
+    let mut text = line.repeat(100 * 1024 / line.len());
+    text.push_str("the fake server crashes\n\n[The language server exited with code 3.]\n");
+    let all = channels(cx);
+    let [(title, shown)] = &all[..] else {
+        panic!("not one channel: {} of them", all.len());
+    };
+    assert_eq!(title, "Cards: card-ls in app");
+    assert!(
+        *shown == text,
+        "the end of it: {:?}",
+        &shown[shown.len() - 200..]
+    );
+
+    // It goes with the server, when the workspace lets go of it.
+    workspace.update(cx, |workspace, cx| workspace.stop_language_servers(cx));
+    assert!(channels(cx).is_empty());
 }

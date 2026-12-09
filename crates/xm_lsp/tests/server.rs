@@ -5,9 +5,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use xm_lsp::{
-    Exit, LanguageServer, MAX_STDERR_SIZE, STOP_TIMEOUT, ServerEvent, ServerSpec, file_uri,
-};
+use xm_lsp::{Exit, LanguageServer, STOP_TIMEOUT, ServerEvent, ServerSpec, file_uri};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -33,10 +31,15 @@ fn start(arguments: &[&str]) -> (LanguageServer, Receiver<ServerEvent>) {
     (server.expect("the fake server starts"), events)
 }
 
+/// What the server did next, other than print on its standard error.
 fn next(events: &Receiver<ServerEvent>) -> ServerEvent {
-    events
-        .recv_timeout(WAIT)
-        .expect("the server does something")
+    loop {
+        let event = events.recv_timeout(WAIT);
+        match event.expect("the server does something") {
+            ServerEvent::Stderr(_) => {}
+            event => return event,
+        }
+    }
 }
 
 /// The server's end, which must be the next event and the last.
@@ -145,24 +148,39 @@ fn a_server_dropped_without_a_word_is_killed_at_once() {
 }
 
 #[test]
-fn a_server_that_dies_is_reported_with_its_code_and_its_last_words() {
+fn a_server_that_dies_is_reported_with_its_code_after_its_last_words() {
     let (server, events) = start(&["--flood", "--crash"]);
-    // It answered the greeting before dying.
-    ready(&events);
+    // Everything it printed is reported, in order, before its end.
+    let mut log = String::new();
+    let mut is_ready = false;
+    let exit = loop {
+        match events
+            .recv_timeout(WAIT)
+            .expect("the server does something")
+        {
+            ServerEvent::Stderr(text) => log.push_str(&text),
+            // It answered the greeting before dying.
+            ServerEvent::Ready => is_ready = true,
+            ServerEvent::Exited(exit) => break exit,
+            ServerEvent::Request { .. } | ServerEvent::Notification { .. } => {}
+        }
+    };
+    assert!(is_ready);
+    assert!(
+        events.recv_timeout(WAIT).is_err(),
+        "something after the end"
+    );
     let expected = Exit {
         code: Some(3),
         requested: false,
         error: None,
     };
-    assert_eq!(exit(&events), expected);
+    assert_eq!(exit, expected);
     assert_eq!(expected.to_string(), "exited with code 3");
-    // The end of what it printed is kept, and no more than that.
-    let log = server.stderr();
-    assert_eq!(log.len(), MAX_STDERR_SIZE);
-    assert!(
-        log.ends_with("nobody will read\nthe fake server crashes\n"),
-        "{log:?}"
-    );
+    let line = "a line of the log that nobody will read\n";
+    let flood = line.repeat(100 * 1024 / line.len());
+    assert_eq!(log.len(), flood.len() + "the fake server crashes\n".len());
+    assert!(log.starts_with(&flood) && log.ends_with("the fake server crashes\n"));
 
     // Asked after its end, a request is answered at once, and stopping does nothing.
     let (sender, late) = channel::<Result<Value, _>>();

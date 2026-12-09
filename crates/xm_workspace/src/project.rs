@@ -266,7 +266,7 @@ impl Workspace {
         self.file_index = Some(FileIndex::new(project.entry(project.root()).path(), false));
         self.project = Some(project);
         self.forget_project_roots();
-        self.stop_language_servers();
+        self.stop_language_servers(cx);
         self.underline_diagnostics(cx);
         self.start_project_watch(window, cx);
         // The title the system knows the window by: the Window menu, Mission Control.

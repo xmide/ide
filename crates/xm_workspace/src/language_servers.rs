@@ -11,6 +11,11 @@
 //! it is stopped when either goes, when another folder is opened, and when the window
 //! closes. One that cannot be started, or ends by itself, is reported once and not tried
 //! again while its declaration and root stay.
+//!
+//! Each server has an output channel ([`OutputChannels`]) for what it prints on its standard
+//! error, where servers log, and for how it ended. The channel goes when the workspace
+//! stops the server; that of a server that failed stays to be read, as long as the server
+//! would have.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,7 +26,7 @@ use xm_lsp::{LanguageServer, ResponseError, ServerEvent, ServerSpec, client_capa
 use xm_project::ProjectRoot;
 
 use crate::document_sync::OpenDocument;
-use crate::{Notification, NotificationLevel, Workspace, notify};
+use crate::{Notification, NotificationLevel, OutputChannels, Workspace, notify};
 
 /// A language server, as someone declared it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +117,8 @@ pub struct RunningLanguageServer {
 pub(crate) struct Running {
     pub(crate) declared: DeclaredLanguageServer,
     pub(crate) root: String,
+    /// The id of its output channel.
+    channel: SharedString,
     /// The errors and warnings it reports, for each file that has any, by the file's URI.
     /// See `diagnostics.rs`.
     pub(crate) problems: HashMap<String, (usize, usize)>,
@@ -141,9 +148,9 @@ impl Workspace {
     }
 
     /// Another folder is opened, or the window closes: the servers are told to stop.
-    pub(crate) fn stop_language_servers(&mut self) {
-        for running in self.language_servers.drain(..) {
-            running.server.iter().for_each(LanguageServer::stop);
+    pub(crate) fn stop_language_servers(&mut self, cx: &mut Context<Self>) {
+        for running in std::mem::take(&mut self.language_servers) {
+            running.stop(cx);
         }
     }
 
@@ -162,19 +169,20 @@ impl Workspace {
         let folder = project.entry(project.root()).path().to_path_buf();
         let roots = self.project_roots();
         let registry = cx.try_global::<LanguageServerRegistry>();
-        let declared = registry.map_or(&[][..], |registry| &registry.servers);
+        let declared = registry.map_or_else(Vec::new, |registry| registry.servers.clone());
 
-        let before = self.language_servers.len();
-        self.language_servers.retain(|running| {
+        let stays = |running: &Running| {
             let has_root =
                 |root: &ProjectRoot| root.path == running.root && running.declared.runs_in(root);
-            let stays = declared.contains(&running.declared) && roots.iter().any(has_root);
-            if !stays {
-                running.server.iter().for_each(LanguageServer::stop);
-            }
-            stays
-        });
-        let mut changed = self.language_servers.len() != before;
+            declared.contains(&running.declared) && roots.iter().any(has_root)
+        };
+        let all = std::mem::take(&mut self.language_servers);
+        let (staying, gone): (Vec<_>, Vec<_>) = all.into_iter().partition(stays);
+        let mut changed = !gone.is_empty();
+        self.language_servers = staying;
+        for running in gone {
+            running.stop(cx);
+        }
 
         self.forget_closed_tabs(cx);
         let mut wanted: Vec<(DeclaredLanguageServer, String)> = Vec::new();
@@ -218,6 +226,19 @@ impl Workspace {
     ) {
         self.language_servers_started += 1;
         let serial = self.language_servers_started;
+        // The same again for a server started again in the same place: its output goes on.
+        let channel = format!(
+            "language-server:{}/{}:{}",
+            declared.owner,
+            declared.id,
+            folder.display()
+        );
+        let title = match root.is_empty() {
+            true => format!("{}: {}", declared.owner_name, declared.id),
+            false => format!("{}: {} in {root}", declared.owner_name, declared.id),
+        };
+        cx.default_global::<OutputChannels>()
+            .open(channel.clone(), title);
         let spec = ServerSpec {
             program: declared.program.clone(),
             args: declared.args.clone(),
@@ -233,6 +254,7 @@ impl Workspace {
         let mut running = Running {
             declared,
             root,
+            channel: channel.into(),
             serial,
             state: LanguageServerState::Starting,
             server: None,
@@ -287,17 +309,14 @@ impl Workspace {
                 }
                 return;
             }
+            ServerEvent::Stderr(text) => {
+                let channel = running.channel.clone();
+                cx.default_global::<OutputChannels>()
+                    .append(&channel, &text);
+                return;
+            }
             ServerEvent::Exited(exit) => {
-                if let Some(server) = running.server.take() {
-                    let log = server.stderr();
-                    let log = log.trim_end();
-                    if !log.is_empty() {
-                        eprintln!(
-                            "xmide: [{}] {}:\n{log}",
-                            running.declared.owner, running.declared.id
-                        );
-                    }
-                }
+                running.server = None;
                 running.state = LanguageServerState::Failed;
                 running.documents.clear();
                 running.problems.clear();
@@ -310,7 +329,16 @@ impl Workspace {
     }
 }
 
-/// Tells the user, under the name of who declared it, what went wrong with a server.
+impl Running {
+    /// Tells the server to stop, if it runs, and removes its output channel.
+    fn stop(self, cx: &mut Context<Workspace>) {
+        self.server.iter().for_each(LanguageServer::stop);
+        cx.default_global::<OutputChannels>().remove(&self.channel);
+    }
+}
+
+/// Tells the user, under the name of who declared it, what went wrong with a server: in a
+/// notification, and at the end of the server's output.
 fn report(running: &Running, problem: &str, cx: &mut Context<Workspace>) {
     let (owner, id) = (&running.declared.owner, &running.declared.id);
     let place = match running.root.is_empty() {
@@ -318,6 +346,9 @@ fn report(running: &Running, problem: &str, cx: &mut Context<Workspace>) {
         false => format!(" in {}", running.root),
     };
     eprintln!("xmide: [{owner}] language server {id}{place} {problem}");
+    let line = format!("\n[The language server {problem}.]\n");
+    cx.default_global::<OutputChannels>()
+        .append(&running.channel, &line);
     let text = format!("The language server {id}{place} {problem}.");
     let source = running.declared.owner_name.clone();
     notify(

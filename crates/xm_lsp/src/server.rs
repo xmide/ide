@@ -8,13 +8,12 @@
 //! leave of it properly, `shutdown` then `exit`, and ends it by force if it stays.
 //!
 //! However it ends (asked to, by itself, killed), [`ServerEvent::Exited`] is the last event,
-//! with what is known of why. What the server printed on its standard error, where servers
-//! log, is kept for whoever wants to show it.
+//! with what is known of why. What the server prints on its standard error, where servers
+//! log, is reported as it arrives ([`ServerEvent::Stderr`]).
 //!
 //! Events are reported on threads of the server's connection: the callback should hand them
 //! over to whoever wants them rather than work there.
 
-use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
@@ -40,9 +39,6 @@ const SILENT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How often a server that is expected to end is looked at.
 const EXIT_POLL: Duration = Duration::from_millis(10);
-
-/// How much of what a server printed on its standard error is kept: the end of it.
-pub const MAX_STDERR_SIZE: usize = 64 * 1024;
 
 /// What to run as a language server, and what to tell it at the start.
 #[derive(Clone, Debug, Default)]
@@ -76,7 +72,12 @@ pub enum ServerEvent {
         method: String,
         params: Value,
     },
-    /// The server's process ended. Nothing comes after this.
+    /// The server printed this on its standard error. It is split wherever it happened to
+    /// be read, though never inside a character, and comes on a thread of its own: in order,
+    /// but not ordered with what the server sends.
+    Stderr(String),
+    /// The server's process ended. Nothing comes after this: what it printed last comes
+    /// before, unless a process it started holds its standard error open.
     Exited(Exit),
 }
 
@@ -133,8 +134,6 @@ struct Inner {
     connection: OnceLock<Connection>,
     /// What the server answered to `initialize`.
     initialized: OnceLock<InitializeResult>,
-    /// The end of what it printed on its standard error.
-    stderr: Mutex<VecDeque<u8>>,
     /// Its standard error is closed: all of it was read.
     stderr_read: AtomicBool,
     /// It was told to stop.
@@ -186,7 +185,6 @@ impl LanguageServer {
             }),
             connection: OnceLock::new(),
             initialized: OnceLock::new(),
-            stderr: Mutex::default(),
             stderr_read: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             failure: Mutex::default(),
@@ -194,7 +192,7 @@ impl LanguageServer {
         });
         if let Some(stderr) = stderr {
             let inner = inner.clone();
-            thread::spawn(move || inner.keep_stderr(stderr));
+            thread::spawn(move || inner.report_stderr(stderr));
         }
         let incoming = inner.clone();
         let connection = Connection::new(stdout, stdin, move |event| incoming.incoming(event));
@@ -240,14 +238,6 @@ impl LanguageServer {
     /// Answers a request of the server's.
     pub fn respond(&self, id: &RequestId, result: Result<Value, ResponseError>) {
         self.inner.connection().respond(id, result);
-    }
-
-    /// The end of what the server printed on its standard error so far, at most
-    /// [`MAX_STDERR_SIZE`] bytes of it.
-    pub fn stderr(&self) -> String {
-        let kept = lock(&self.inner.stderr);
-        let (first, second) = kept.as_slices();
-        String::from_utf8_lossy(&[first, second].concat()).into_owned()
     }
 
     /// Tells the server to end: `shutdown`, then `exit` when it has answered. Returns at
@@ -393,21 +383,39 @@ impl Inner {
         }
     }
 
-    /// Reads the server's standard error to its end, keeping the last of it.
-    fn keep_stderr(&self, mut stderr: ChildStderr) {
+    /// Reads the server's standard error to its end, reporting what arrives.
+    fn report_stderr(&self, mut stderr: ChildStderr) {
         let mut chunk = [0; 8 * 1024];
+        // What was read and not reported yet: the start of a character, at most.
+        let mut pending = Vec::new();
         loop {
             match stderr.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(count) => {
-                    let mut kept = lock(&self.stderr);
-                    kept.extend(&chunk[..count]);
-                    let excess = kept.len().saturating_sub(MAX_STDERR_SIZE);
-                    kept.drain(..excess);
+                    pending.extend(&chunk[..count]);
+                    let whole = whole_characters(&pending);
+                    let text = String::from_utf8_lossy(&pending[..whole]).into_owned();
+                    pending.drain(..whole);
+                    if !text.is_empty() {
+                        self.emit(ServerEvent::Stderr(text));
+                    }
                 }
             }
         }
+        if !pending.is_empty() {
+            let text = String::from_utf8_lossy(&pending).into_owned();
+            self.emit(ServerEvent::Stderr(text));
+        }
         self.stderr_read.store(true, Ordering::Release);
+    }
+}
+
+/// How many of these bytes can be read as text now: all of them, unless they end inside a
+/// character of UTF-8, which the bytes to come may complete.
+fn whole_characters(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(bytes) {
+        Err(error) if error.error_len().is_none() => error.valid_up_to(),
+        _ => bytes.len(),
     }
 }
 
@@ -483,6 +491,16 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(uri("C:\\work\\app"), Some("file:///C%3A/work/app".into()));
         assert_eq!(uri("relative/path"), None);
+    }
+
+    #[test]
+    fn text_is_not_cut_inside_a_character() {
+        let text = "caf\u{e9}".as_bytes();
+        assert_eq!(whole_characters(text), 5);
+        assert_eq!(whole_characters(&text[..4]), 3);
+        // Bytes that are no text at all are not waited on.
+        assert_eq!(whole_characters(b"a\xffb"), 3);
+        assert_eq!(whole_characters(b""), 0);
     }
 
     #[test]
