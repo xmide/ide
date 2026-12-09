@@ -8025,6 +8025,7 @@ dependencies = [
  "xm_lsp",
  "xm_project",
  "xm_syntax",
+ "xm_terminal",
  "xm_text",
  "xm_theme",
 ]

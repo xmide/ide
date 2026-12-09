@@ -14,7 +14,7 @@ use alacritty_terminal::{
     event_loop::{EventLoop, EventLoopSender, Msg},
     grid::{Dimensions, Scroll},
     sync::FairMutex,
-    term::Config,
+    term::{Config, TermMode},
     tty,
 };
 
@@ -148,6 +148,26 @@ impl Terminal {
         if !input.is_empty() {
             let _ = self.sender.send(Msg::Input(input));
         }
+    }
+
+    /// Sends the program text that was pasted: lines end as the Enter key ends them, and a
+    /// program that asked to be told about pastes (a shell, so that a pasted line is not run
+    /// before the user has seen it) is told.
+    pub fn paste(&self, text: &str) {
+        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        if self.term.lock().mode().contains(TermMode::BRACKETED_PASTE) {
+            // What would end the paste early is taken out of it.
+            let text = text.replace('\x1b', "");
+            self.write(format!("\x1b[200~{text}\x1b[201~").into_bytes());
+        } else {
+            self.write(text.into_bytes());
+        }
+    }
+
+    /// Whether the program asked for the arrow keys in their application form (`ESC O A`
+    /// where it is otherwise `ESC [ A`), as editors and pagers do.
+    pub fn application_cursor_keys(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::APP_CURSOR)
     }
 
     pub fn size(&self) -> Size {
@@ -352,6 +372,49 @@ mod tests {
         // The terminal echoed what was typed, then the program answered.
         assert_eq!(screen.line_text(0), "hello");
         assert_eq!(screen.cursor, Some(Cursor { line: 2, column: 0 }));
+    }
+
+    #[test]
+    fn a_paste_ends_lines_like_enter_and_is_bracketed_when_the_program_asks() {
+        let (terminal, events) = start("read a; read b; echo \"<$a|$b>\"; sleep 30", size(40, 6));
+        terminal.paste("one\r\ntwo\n");
+        wait_for(&terminal, &events, |screen| {
+            screen.text().contains("<one|two>")
+        });
+        assert!(!terminal.application_cursor_keys());
+
+        // `cat -v` shows the escape character as `^[`.
+        let script = r"printf '\033[?2004h\033[?1hready\n'; cat -v";
+        let (terminal, events) = start(script, size(40, 6));
+        wait_for(&terminal, &events, |screen| screen.line_text(0) == "ready");
+        assert!(terminal.application_cursor_keys());
+        terminal.paste("a\x1bb\n");
+        wait_for(&terminal, &events, |screen| {
+            screen.text().contains("^[[200~ab")
+        });
+    }
+
+    #[test]
+    fn dropping_the_terminal_ends_the_program() {
+        let (terminal, events) = start("echo pid $$; sleep 30", size(40, 5));
+        let screen = wait_for(&terminal, &events, |screen| {
+            screen.line_text(0).starts_with("pid ")
+        });
+        let pid = screen.line_text(0)[4..].to_owned();
+        let alive = || {
+            let kill = std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .output();
+            kill.expect("kill runs").status.success()
+        };
+        assert!(alive());
+
+        drop(terminal);
+        let end = Instant::now() + TIMEOUT;
+        while alive() {
+            assert!(Instant::now() < end, "the program is still running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

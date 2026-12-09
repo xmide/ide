@@ -73,6 +73,9 @@ pub struct ThemeColors {
     /// A breakpoint in the editor's gutter, and one that is not enabled.
     pub breakpoint: Hsla,
     pub breakpoint_disabled: Hsla,
+    /// The 16 colours programs in a terminal name: black, red, green, yellow, blue, magenta,
+    /// cyan and white, then their bright forms in the same order.
+    pub terminal_ansi: [Hsla; 16],
 
     /// Code in the editor, by what it is.
     pub syntax: SyntaxColors,

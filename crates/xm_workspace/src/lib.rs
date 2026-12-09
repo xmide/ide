@@ -66,6 +66,8 @@ mod search_panel;
 mod secondary_dock;
 mod session;
 mod status_bar;
+mod terminal_keys;
+mod terminal_panel;
 mod title_bar;
 
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
@@ -102,6 +104,7 @@ pub use placeholder_panel::PlaceholderPanel;
 pub use project_roots::ProjectKindRegistry;
 pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
+pub use terminal_panel::TerminalPanel;
 pub use title_bar::title_bar_options;
 
 use std::collections::{HashMap, HashSet};

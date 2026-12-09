@@ -5504,3 +5504,55 @@ fn a_language_server_has_an_output_channel_with_what_it_prints(cx: &mut TestAppC
     workspace.update(cx, |workspace, cx| workspace.stop_language_servers(cx));
     assert!(channels(cx).is_empty());
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn the_terminal_panel_runs_its_shell_in_the_open_folder(cx: &mut TestAppContext) {
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+
+    let folder = TestFolder::new("terminal-folder", &["a.txt"]);
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.bottom_dock.show();
+    });
+    let built = Rc::new(RefCell::new(None));
+    let panel = built.clone();
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<BottomPanelRegistry>();
+        let build = move |workspace, _: &mut Window, cx: &mut App| {
+            let shell = (
+                "/bin/sh".to_owned(),
+                vec!["-c".to_owned(), "pwd -P; cat".to_owned()],
+            );
+            let view = cx.new(|cx| crate::TerminalPanel::new(workspace, shell, cx));
+            *panel.borrow_mut() = Some(view.clone());
+            view.into()
+        };
+        registry
+            .register("terminal", "Terminal", "", build)
+            .unwrap();
+        cx.refresh_windows();
+    });
+
+    let expected = folder.0.canonicalize().unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        let panel = built.borrow().clone();
+        let text = panel.map(|panel| panel.read_with(cx, |panel, _| panel.text()));
+        let text = text.unwrap_or_default();
+        if text.lines().next() == Some(&*expected.to_string_lossy()) {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "the shell is not in the folder, it shows:\n{text}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

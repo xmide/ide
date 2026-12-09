@@ -10,7 +10,7 @@ use gpui::{
 use xm_actions::{ActionRegistry, Keymap};
 use xm_workspace::{
     BottomPanelRegistry, Explorer, OpenFolder, OutputPanel, Save, SearchPanel, SidePanelRegistry,
-    StatusAlignment, StatusBarRegistry, ToggleBottomDock, ToggleCommandPalette,
+    StatusAlignment, StatusBarRegistry, TerminalPanel, ToggleBottomDock, ToggleCommandPalette,
     ToggleSecondarySideDock, ToggleSideDock, Workspace,
 };
 
@@ -90,9 +90,12 @@ fn init_contributions(cx: &mut App) {
     cx.set_global(panels);
 
     // Not set: plugins that loaded first may have put theirs there.
-    cx.default_global::<BottomPanelRegistry>()
+    let bottom = cx.default_global::<BottomPanelRegistry>();
+    bottom
         .register(OutputPanel::ID, "Output", "", OutputPanel::build())
+        .and_then(|()| bottom.register(TerminalPanel::ID, "Terminal", "", TerminalPanel::build()))
         .expect("built-in panel ids are unique");
+    bottom.set_focus(TerminalPanel::ID, TerminalPanel::focus());
 
     let mut status_bar = StatusBarRegistry::default();
     let version = format!("xmide {}", env!("CARGO_PKG_VERSION"));
