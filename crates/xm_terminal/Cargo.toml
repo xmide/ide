@@ -1,0 +1,11 @@
+[package]
+name = "xm_terminal"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+alacritty_terminal.workspace = true
+
+[lints]
+workspace = true

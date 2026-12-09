@@ -7,6 +7,8 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+# Apache-2.0. The pseudo-terminal and the terminal emulation of xm_terminal (decision-31).
+alacritty_terminal = { version = "0.26", default-features = false }
 # MIT OR Apache-2.0. Already built for GPUI; carries plugin events to the UI thread (xm_plugins).
 async-channel = "2"
 # Pinned exactly: GPUI is pre-1.0 and its API changes between patch releases.
@@ -59,6 +61,7 @@ xm_plugin_host = { path = "crates/xm_plugin_host" }
 xm_plugins = { path = "crates/xm_plugins" }
 xm_project = { path = "crates/xm_project" }
 xm_syntax = { path = "crates/xm_syntax" }
+xm_terminal = { path = "crates/xm_terminal" }
 xm_text = { path = "crates/xm_text" }
 xm_theme = { path = "crates/xm_theme" }
 xm_ui_tree = { path = "crates/xm_ui_tree" }

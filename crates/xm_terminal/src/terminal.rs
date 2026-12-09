@@ -1,0 +1,431 @@
+//! A program on a pseudo-terminal.
+
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+use alacritty_terminal::{
+    Term,
+    event::{Event, EventListener, WindowSize},
+    event_loop::{EventLoop, EventLoopSender, Msg},
+    grid::{Dimensions, Scroll},
+    sync::FairMutex,
+    term::Config,
+    tty,
+};
+
+use crate::Screen;
+
+/// Lines kept after they scroll off the top, unless the options say otherwise.
+pub const DEFAULT_SCROLLBACK: usize = 10_000;
+
+/// How big a terminal is: its grid, and a cell in pixels for the programs that ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size {
+    pub columns: u16,
+    pub lines: u16,
+    pub cell_width: u16,
+    pub cell_height: u16,
+}
+
+impl Size {
+    fn window(self) -> WindowSize {
+        WindowSize {
+            num_lines: self.lines,
+            num_cols: self.columns,
+            cell_width: self.cell_width,
+            cell_height: self.cell_height,
+        }
+    }
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        self.screen_lines()
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.lines as usize
+    }
+
+    fn columns(&self) -> usize {
+        self.columns as usize
+    }
+}
+
+/// What to run on the terminal.
+#[derive(Clone, Debug)]
+pub struct TerminalOptions {
+    pub program: String,
+    pub arguments: Vec<String>,
+    /// The folder the program starts in.
+    pub folder: PathBuf,
+    /// Added to the environment the program gets from this process. `TERM` and `COLORTERM`
+    /// are set already.
+    pub environment: Vec<(String, String)>,
+    pub size: Size,
+    /// Lines kept after they scroll off the top.
+    pub scrollback: usize,
+}
+
+/// What a terminal tells its owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TerminalEvent {
+    /// The screen is not what it was: ask for it again.
+    Changed,
+    /// The program named the terminal, or with `None` took its name back.
+    Title(Option<String>),
+    Bell,
+    /// The program has ended, with its exit code unless a signal ended it. Nothing follows.
+    Exited(Option<i32>),
+}
+
+/// A program running on a pseudo-terminal. Dropping it hangs up on the program.
+pub struct Terminal {
+    term: Arc<FairMutex<Term<Listener>>>,
+    sender: EventLoopSender,
+    size: Arc<Mutex<Size>>,
+}
+
+impl Terminal {
+    /// Starts the program. `on_event` is called on the terminal's own thread, sometimes while
+    /// the terminal is busy: it must hand the event over and return, never call the terminal.
+    pub fn start(
+        options: TerminalOptions,
+        on_event: impl Fn(TerminalEvent) + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        if !options.folder.is_dir() {
+            let problem = format!("{} is not a folder", options.folder.display());
+            return Err(io::Error::new(io::ErrorKind::NotFound, problem));
+        }
+        let size = Arc::new(Mutex::new(options.size));
+        let listener = Listener {
+            on_event: Arc::new(on_event),
+            sender: Arc::new(OnceLock::new()),
+            size: size.clone(),
+            exit_code: Arc::new(Mutex::new(None)),
+        };
+        let config = Config {
+            scrolling_history: options.scrollback,
+            ..Config::default()
+        };
+        let term = Arc::new(FairMutex::new(Term::new(
+            config,
+            &options.size,
+            listener.clone(),
+        )));
+
+        let mut env: HashMap<String, String> =
+            [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .into();
+        env.extend(options.environment);
+        let pty_options = tty::Options {
+            shell: Some(tty::Shell::new(options.program, options.arguments)),
+            working_directory: Some(options.folder),
+            // What the program printed last is read even when it has already ended.
+            drain_on_exit: true,
+            env,
+            #[cfg(target_os = "windows")]
+            escape_args: true,
+        };
+        let pty = tty::new(&pty_options, options.size.window(), 0)?;
+        let event_loop = EventLoop::new(term.clone(), listener.clone(), pty, true, false)?;
+        let sender = event_loop.channel();
+        let _ = listener.sender.set(sender.clone());
+        // The thread ends by itself when the program does, or when this terminal is dropped.
+        event_loop.spawn();
+        Ok(Self { term, sender, size })
+    }
+
+    /// Sends the program what the user typed or pasted.
+    pub fn write(&self, input: impl Into<Cow<'static, [u8]>>) {
+        let input = input.into();
+        if !input.is_empty() {
+            let _ = self.sender.send(Msg::Input(input));
+        }
+    }
+
+    pub fn size(&self) -> Size {
+        *self
+            .size
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Gives the terminal another size, and tells the program. A size without columns or lines
+    /// is ignored.
+    pub fn resize(&self, size: Size) {
+        if size.columns == 0 || size.lines == 0 || size == self.size() {
+            return;
+        }
+        *self
+            .size
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = size;
+        self.term.lock().resize(size);
+        let _ = self.sender.send(Msg::Resize(size.window()));
+    }
+
+    /// What the terminal shows now.
+    pub fn screen(&self) -> Screen {
+        Screen::of(&self.term.lock())
+    }
+
+    /// Moves the view over the scrollback: up, to older lines, with a positive number.
+    pub fn scroll(&self, lines: i32) {
+        self.term.lock().scroll_display(Scroll::Delta(lines));
+    }
+
+    /// Shows the newest lines again.
+    pub fn scroll_to_end(&self) {
+        self.term.lock().scroll_display(Scroll::Bottom);
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.sender.send(Msg::Shutdown);
+    }
+}
+
+/// Receives what the emulation cannot do alone, on the terminal's thread.
+#[derive(Clone)]
+struct Listener {
+    on_event: Arc<dyn Fn(TerminalEvent) + Send + Sync>,
+    /// Set once the terminal's thread exists: the way to answer the program's questions.
+    sender: Arc<OnceLock<EventLoopSender>>,
+    size: Arc<Mutex<Size>>,
+    exit_code: Arc<Mutex<Option<i32>>>,
+}
+
+impl Listener {
+    fn answer(&self, text: String) {
+        if let Some(sender) = self.sender.get() {
+            let _ = sender.send(Msg::Input(text.into_bytes().into()));
+        }
+    }
+}
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        let event = match event {
+            Event::Wakeup => TerminalEvent::Changed,
+            Event::Title(title) => TerminalEvent::Title(Some(title)),
+            Event::ResetTitle => TerminalEvent::Title(None),
+            Event::Bell => TerminalEvent::Bell,
+            Event::ChildExit(status) => {
+                *self
+                    .exit_code
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = status.code();
+                return;
+            }
+            Event::Exit => TerminalEvent::Exited(
+                *self
+                    .exit_code
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            ),
+            Event::PtyWrite(text) => return self.answer(text),
+            Event::TextAreaSizeRequest(format) => {
+                let size = *self
+                    .size
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                return self.answer(format(size.window()));
+            }
+            // The clipboard and the colours belong to the window: its tasks answer these.
+            _ => return,
+        };
+        (self.on_event)(event);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{
+        sync::mpsc::{Receiver, channel},
+        time::{Duration, Instant},
+    };
+
+    use super::*;
+    use crate::{Color, Cursor};
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    fn size(columns: u16, lines: u16) -> Size {
+        Size {
+            columns,
+            lines,
+            cell_width: 8,
+            cell_height: 16,
+        }
+    }
+
+    fn start(script: &str, size: Size) -> (Terminal, Receiver<TerminalEvent>) {
+        let (sender, events) = channel();
+        let options = TerminalOptions {
+            program: "/bin/sh".to_owned(),
+            arguments: vec!["-c".to_owned(), script.to_owned()],
+            folder: std::env::temp_dir(),
+            environment: vec![("XM_TEST".to_owned(), "from the options".to_owned())],
+            size,
+            scrollback: 100,
+        };
+        let terminal = Terminal::start(options, move |event| {
+            let _ = sender.send(event);
+        })
+        .expect("the shell starts");
+        (terminal, events)
+    }
+
+    /// Waits until the screen is as asked, and gives it back.
+    fn wait_for(
+        terminal: &Terminal,
+        events: &Receiver<TerminalEvent>,
+        wanted: impl Fn(&Screen) -> bool,
+    ) -> Screen {
+        let end = Instant::now() + TIMEOUT;
+        loop {
+            let screen = terminal.screen();
+            if wanted(&screen) {
+                return screen;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "the screen never came, it shows:\n{}",
+                screen.text()
+            );
+            let _ = events.recv_timeout(left.min(Duration::from_millis(50)));
+        }
+    }
+
+    #[test]
+    fn a_program_runs_in_the_folder_with_the_environment_and_reports_its_exit() {
+        let (terminal, events) = start("pwd -P; echo $XM_TEST $TERM; exit 3", size(80, 10));
+        let folder = std::env::temp_dir().canonicalize().unwrap();
+
+        let screen = wait_for(&terminal, &events, |screen| {
+            screen.line_text(1).contains("xterm")
+        });
+        assert_eq!(screen.line_text(0), folder.to_string_lossy());
+        assert_eq!(screen.line_text(1), "from the options xterm-256color");
+
+        let end = Instant::now() + TIMEOUT;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match events.recv_timeout(left).expect("the exit is reported") {
+                TerminalEvent::Exited(code) => break assert_eq!(code, Some(3)),
+                _ => continue,
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_that_does_not_exist_is_an_error() {
+        let options = TerminalOptions {
+            program: "/bin/sh".to_owned(),
+            arguments: Vec::new(),
+            folder: std::env::temp_dir().join("xm-terminal-no-such-folder"),
+            environment: Vec::new(),
+            size: size(80, 10),
+            scrollback: 100,
+        };
+        let error = Terminal::start(options, |_| {}).err().expect("no terminal");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn input_reaches_the_program_and_the_cursor_follows() {
+        let (terminal, events) = start("read word; echo \"got $word\"; sleep 30", size(40, 5));
+        terminal.write(&b"hello\r"[..]);
+
+        let screen = wait_for(&terminal, &events, |screen| {
+            screen.line_text(1) == "got hello"
+        });
+        // The terminal echoed what was typed, then the program answered.
+        assert_eq!(screen.line_text(0), "hello");
+        assert_eq!(screen.cursor, Some(Cursor { line: 2, column: 0 }));
+    }
+
+    #[test]
+    fn a_resize_reaches_the_program_and_the_grid() {
+        let (terminal, events) = start("stty size; read go; stty size; sleep 30", size(40, 5));
+        wait_for(&terminal, &events, |screen| screen.line_text(0) == "5 40");
+
+        terminal.resize(size(60, 8));
+        terminal.resize(size(0, 8));
+        terminal.write(&b"\r"[..]);
+
+        let screen = wait_for(&terminal, &events, |screen| screen.text().contains("8 60"));
+        assert_eq!(terminal.size(), size(60, 8));
+        assert_eq!(screen.lines.len(), 8);
+        assert!(screen.lines.iter().all(|line| line.len() == 60));
+    }
+
+    #[test]
+    fn cells_keep_their_colours_and_attributes() {
+        let script = r"printf 'a\033[1;31mb\033[0;4;48;5;200mc\033[0;38;2;1;2;3md\033[0;7me\033[0m\344\270\255e\314\201\n'; sleep 30";
+        let (terminal, events) = start(script, size(40, 5));
+
+        let screen = wait_for(&terminal, &events, |screen| {
+            screen.cursor.is_some_and(|c| c.line == 1)
+        });
+        let cells = &screen.lines[0];
+        assert_eq!(screen.line_text(0), "abcde\u{4e2d}e\u{301}");
+
+        assert_eq!(
+            (cells[0].foreground, cells[0].background),
+            (Color::Foreground, Color::Background)
+        );
+        assert!(!cells[0].bold);
+        assert_eq!(cells[1].foreground, Color::Indexed(1));
+        assert!(cells[1].bold);
+        assert_eq!(cells[2].background, Color::Indexed(200));
+        assert!(cells[2].underline && !cells[2].bold);
+        assert_eq!(cells[3].foreground, Color::Rgb(1, 2, 3));
+        assert!(cells[4].inverse);
+        // A wide character takes two cells; an accent stays on its letter.
+        assert_eq!((cells[5].width, cells[6].width), (2, 0));
+        assert_eq!(
+            (cells[7].character, cells[7].combining.as_slice()),
+            ('e', &['\u{301}'][..])
+        );
+    }
+
+    #[test]
+    fn lines_that_scroll_away_are_kept_up_to_the_limit_and_can_be_shown_again() {
+        let script = "i=1; while [ $i -le 150 ]; do echo line $i; i=$((i+1)); done; sleep 30";
+        let (terminal, events) = start(script, size(40, 5));
+
+        let screen = wait_for(&terminal, &events, |screen| {
+            screen.line_text(3) == "line 150"
+        });
+        assert_eq!(screen.scrollback, 100);
+        assert_eq!(
+            (screen.offset, screen.cursor),
+            (0, Some(Cursor { line: 4, column: 0 }))
+        );
+
+        terminal.scroll(10);
+        let screen = terminal.screen();
+        assert_eq!((screen.offset, screen.cursor), (10, None));
+        assert_eq!(screen.line_text(0), "line 137");
+
+        terminal.scroll(1000);
+        assert_eq!(terminal.screen().line_text(0), "line 47");
+
+        terminal.scroll_to_end();
+        let screen = terminal.screen();
+        assert_eq!(
+            (screen.offset, screen.line_text(3)),
+            (0, "line 150".to_owned())
+        );
+    }
+}
