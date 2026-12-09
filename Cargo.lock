@@ -8035,6 +8035,9 @@ name = "xmide"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "xm_actions",
  "xm_editor",
  "xm_plugins",

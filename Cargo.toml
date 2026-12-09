@@ -22,10 +22,21 @@ rustix = { version = "1", features = ["process"] }
 # MIT. Already built for GPUI; used directly to move files to the Trash on macOS.
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
+    "NSData",
     "NSError",
     "NSFileManager",
     "NSString",
     "NSURL",
+] }
+# MIT. Already built for GPUI; the main-thread marker AppKit calls ask for (xmide, macOS only).
+objc2 = "0.6"
+# Zlib OR Apache-2.0 OR MIT. Already built for GPUI; sets the application icon (xmide, macOS
+# only).
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSImage",
+    "NSResponder",
 ] }
 # CC0-1.0: accepted for this crate by the user (backlog task 12.10).
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }

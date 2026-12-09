@@ -13,5 +13,10 @@ xm_syntax.workspace = true
 xm_theme.workspace = true
 xm_workspace.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
+
 [lints]
 workspace = true

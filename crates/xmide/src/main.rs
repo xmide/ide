@@ -1,6 +1,8 @@
 //! xmide binary: wiring only. It starts the GPUI application, registers actions and the
 //! default keymap, and opens the main window.
 
+mod platform;
+
 use std::path::PathBuf;
 
 use gpui::{
@@ -118,6 +120,7 @@ fn folder_argument() -> Option<PathBuf> {
 
 fn main() {
     Application::new().run(|cx: &mut App| {
+        platform::set_app_icon();
         xm_theme::init(cx);
         init_actions(cx);
         init_contributions(cx);
