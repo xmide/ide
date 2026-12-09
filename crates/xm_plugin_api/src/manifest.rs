@@ -46,6 +46,11 @@
 //! program = "rust-analyzer"    # a name looked up in PATH, an absolute path, or a path
 //!                              # with folders, inside the plugin's folder
 //! args = ["--stdio"]           # optional
+//!
+//! [[contributes.debuggers]]    # optional, any number: debuggers (decision-30)
+//! id = "lldb"                  # unique in this plugin
+//! languages = ["rust"]         # the languages, declared above, in whose files
+//!                              # breakpoints can be set
 //! ```
 //!
 //! Unknown keys are refused rather than ignored, so a typo is found when the plugin is
@@ -236,6 +241,17 @@ impl LanguageServerContribution {
     }
 }
 
+/// A debugger (decision-30). For now it only says where breakpoints make sense: the files
+/// of its languages can have them, whether or not anything is being debugged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebuggerContribution {
+    /// Unique within the plugin.
+    pub id: String,
+    /// The ids of the languages it can stop in, at least one, each a language of this
+    /// manifest.
+    pub languages: Vec<String>,
+}
+
 /// Whether the whole of `name` is what `pattern` describes: `*` is any run of characters,
 /// `?` is one, anything else is itself in either case.
 fn pattern_matches(pattern: &str, name: &str) -> bool {
@@ -287,6 +303,7 @@ pub struct Manifest {
     pub projects: Vec<ProjectContribution>,
     pub languages: Vec<LanguageContribution>,
     pub language_servers: Vec<LanguageServerContribution>,
+    pub debuggers: Vec<DebuggerContribution>,
 }
 
 /// Why a manifest cannot be used.
@@ -340,6 +357,8 @@ struct RawContributions {
     languages: Vec<RawLanguage>,
     #[serde(default, rename = "language-servers")]
     language_servers: Vec<RawLanguageServer>,
+    #[serde(default)]
+    debuggers: Vec<RawDebugger>,
 }
 
 #[derive(Deserialize)]
@@ -392,6 +411,13 @@ struct RawLanguageServer {
     program: String,
     #[serde(default)]
     args: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDebugger {
+    id: String,
+    languages: Vec<String>,
 }
 
 fn invalid(field: impl Into<String>, message: impl Into<String>) -> ManifestError {
@@ -676,6 +702,20 @@ impl Manifest {
             });
         }
 
+        let mut seen = HashSet::new();
+        let mut debuggers = Vec::new();
+        for (index, debugger) in raw.contributes.debuggers.into_iter().enumerate() {
+            let field = |key: &str| format!("contributes.debuggers[{index}].{key}");
+            check_local_id(field("id"), &debugger.id, &mut seen)?;
+            let declared = languages.iter().map(|language| &language.id);
+            let list = "contributes.languages";
+            check_references(&field("languages"), &debugger.languages, list, declared)?;
+            debuggers.push(DebuggerContribution {
+                id: debugger.id,
+                languages: debugger.languages,
+            });
+        }
+
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -689,6 +729,7 @@ impl Manifest {
             projects,
             languages,
             language_servers,
+            debuggers,
         })
     }
 
@@ -779,6 +820,14 @@ languages = ["cmake", "rust"]
 projects = ["dotnet", "cargo"]
 program = "bin/build-ls"
 args = ["--stdio", "--quiet"]
+
+[[contributes.debuggers]]
+id = "lldb"
+languages = ["rust", "cmake"]
+
+[[contributes.debuggers]]
+id = "scripts"
+languages = ["cmake"]
 "#;
 
     /// `FULL` with `from` replaced by `to`, which must be there.
@@ -919,7 +968,7 @@ entry = "tiny.wasm"
         assert!(manifest.commands.is_empty() && manifest.views.is_empty());
         assert!(manifest.editors.is_empty());
         assert!(manifest.projects.is_empty() && manifest.languages.is_empty());
-        assert!(manifest.language_servers.is_empty());
+        assert!(manifest.language_servers.is_empty() && manifest.debuggers.is_empty());
     }
 
     #[test]
@@ -1049,6 +1098,18 @@ entry = "tiny.wasm"
                 "contributes.language-servers[0].projects",
             ),
             (
+                changed("id = \"scripts\"", "id = \"lldb\""),
+                "contributes.debuggers[1].id",
+            ),
+            (
+                changed("[\"rust\", \"cmake\"]", "[]"),
+                "contributes.debuggers[0].languages",
+            ),
+            (
+                changed("[\"rust\", \"cmake\"]", "[\"rust\", \"go\"]"),
+                "contributes.debuggers[0].languages[1]",
+            ),
+            (
                 changed("projects = [\"cargo\"]", "projects = [\"npm\"]"),
                 "contributes.language-servers[0].projects[0]",
             ),
@@ -1132,6 +1193,18 @@ entry = "tiny.wasm"
         let manifest = Manifest::parse(&text).unwrap();
         let program = manifest.language_servers[1].program_path(folder);
         assert_eq!(program, Path::new("/usr/bin/build-ls"));
+    }
+
+    #[test]
+    fn a_debugger_names_the_languages_breakpoints_can_be_set_in() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        let debuggers = manifest.debuggers.iter();
+        let debuggers: Vec<_> = debuggers.map(|d| (d.id.as_str(), &d.languages)).collect();
+        let (both, one) = (
+            vec!["rust".to_string(), "cmake".into()],
+            vec!["cmake".to_string()],
+        );
+        assert_eq!(debuggers, [("lldb", &both), ("scripts", &one)]);
     }
 
     #[test]

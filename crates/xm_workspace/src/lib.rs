@@ -67,7 +67,7 @@ mod status_bar;
 mod title_bar;
 
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
-pub use breakpoints::BREAKPOINT_MARKERS;
+pub use breakpoints::{BREAKPOINT_MARKERS, BreakpointLanguages, breakpoints_allowed};
 pub use close::quit;
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use context_menu::{ContextMenu, ContextMenuItem};

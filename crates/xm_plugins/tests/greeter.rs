@@ -23,7 +23,7 @@ use xm_ui_tree::NodeKind;
 use xm_workspace::{
     BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest, LanguageServerState,
     Notification, NotificationCenter, ProjectKindRegistry, SessionStore, SidePanelRegistry,
-    Workspace, language_id,
+    Workspace, breakpoints_allowed, language_id,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -831,6 +831,7 @@ fn the_languages_of_the_installed_plugins_have_their_files_known(cx: &mut TestAp
     let manifest = manifest
         .replace("id = \"xmide.hello\"", "id = \"xmide.other\"")
         .replace("id = \"greeting\"", "id = \"postcard\"")
+        .replace("languages = [\"greeting\"]", "languages = [\"postcard\"]")
         .replace(
             "[\"*.greeting\"]",
             "[\"*.postcard\", \"*.holiday.greeting\"]",
@@ -841,7 +842,13 @@ fn the_languages_of_the_installed_plugins_have_their_files_known(cx: &mut TestAp
         let path = Path::new("/somewhere").join(name);
         cx.update(|cx| language_id(&path, cx).map(|id| id.to_string()))
     };
+    // Whether breakpoints can be set in a file: its language has a plugin's debugger.
+    let breakpoints = |name: &str, cx: &mut TestAppContext| {
+        let path = Path::new("/somewhere").join(name);
+        cx.update(|cx| breakpoints_allowed(&path, cx))
+    };
     assert_eq!(language("hi.greeting", cx), None);
+    assert!(!breakpoints("hi.greeting", cx));
     start(&plugins_dir, cx);
     // Each plugin's language has its files, in either case; the closest pattern decides.
     assert_eq!(language("hi.greeting", cx).unwrap(), "greeting");
@@ -849,6 +856,8 @@ fn the_languages_of_the_installed_plugins_have_their_files_known(cx: &mut TestAp
     assert_eq!(language("rome.postcard", cx).unwrap(), "postcard");
     assert_eq!(language("easter.holiday.greeting", cx).unwrap(), "postcard");
     assert_eq!(language("notes.md", cx), None);
+    assert!(breakpoints("hi.greeting", cx) && breakpoints("rome.postcard", cx));
+    assert!(!breakpoints("notes.md", cx));
 
     // A plugin that is gone takes its languages with it; the other one is started again.
     cx.update(|cx| {
@@ -860,6 +869,8 @@ fn the_languages_of_the_installed_plugins_have_their_files_known(cx: &mut TestAp
         holiday.as_deref() == Some("greeting")
     });
     assert_eq!(language("rome.postcard", cx), None);
+    // And its debugger: only the files the other plugin's debugger knows are left.
+    assert!(breakpoints("easter.holiday.greeting", cx) && !breakpoints("rome.postcard", cx));
 }
 
 /// The fake language server of `xm_lsp`, built once per test run.

@@ -46,10 +46,11 @@ use xm_plugin_host::{
 };
 use xm_ui_tree::TreeError;
 use xm_workspace::{
-    BottomPanelRegistry, CustomEditorData, CustomEditorRegistry, CustomEditorView,
-    DeclaredLanguageServer, EditorRequest, LanguageIdRegistry, LanguageServerRegistry,
-    Notification, NotificationCenter, NotificationLevel, Progress, ProjectKindRegistry, SavedView,
-    SecondarySidePanelRegistry, SidePanelRegistry, ViewTabRestorers, Workspace,
+    BottomPanelRegistry, BreakpointLanguages, CustomEditorData, CustomEditorRegistry,
+    CustomEditorView, DeclaredLanguageServer, EditorRequest, LanguageIdRegistry,
+    LanguageServerRegistry, Notification, NotificationCenter, NotificationLevel, Progress,
+    ProjectKindRegistry, SavedView, SecondarySidePanelRegistry, SidePanelRegistry,
+    ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -698,6 +699,7 @@ impl Plugins {
                 register_projects(&manifest, cx);
                 register_languages(&manifest, cx);
                 register_language_servers(&manifest, &folder, cx);
+                register_debuggers(&manifest, cx);
                 // Its view tabs of an earlier run, in the folders that are open or will be.
                 let restorers = cx.default_global::<ViewTabRestorers>();
                 restorers.register(manifest.id.clone(), |saved, _, window, cx| {
@@ -1133,10 +1135,24 @@ fn register_language_servers(manifest: &Manifest, folder: &Path, cx: &mut App) {
     }
 }
 
+/// Makes known where the debuggers of a plugin that was just activated can stop, under the
+/// plugin's id: breakpoints can be set in the files of those languages (decision-30).
+fn register_debuggers(manifest: &Manifest, cx: &mut App) {
+    let languages = manifest
+        .debuggers
+        .iter()
+        .flat_map(|debugger| &debugger.languages);
+    for language in languages {
+        cx.default_global::<BreakpointLanguages>()
+            .register(&manifest.id, language);
+    }
+}
+
 /// Takes what a plugin contributed out of the IDE when it is unloaded: its commands are no
 /// longer actions, their keys are free, its views are no longer side panels, its editors
-/// no longer open files, its project kinds have no roots, its languages have no files and
-/// its language servers are no longer declared, which stops them. A
+/// no longer open files, its project kinds have no roots, its languages have no files,
+/// its language servers are no longer declared, which stops them, and its debuggers no
+/// longer allow breakpoints. A
 /// window showing one of its views goes back to its first panel, and the files open in its
 /// editors are opened again as text.
 fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
@@ -1172,6 +1188,10 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     }
     if !manifest.language_servers.is_empty() {
         cx.default_global::<LanguageServerRegistry>()
+            .unregister_owner(&manifest.id);
+    }
+    if !manifest.debuggers.is_empty() {
+        cx.default_global::<BreakpointLanguages>()
             .unregister_owner(&manifest.id);
     }
     cx.refresh_windows();

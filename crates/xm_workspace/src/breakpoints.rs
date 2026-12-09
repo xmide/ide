@@ -7,20 +7,58 @@
 //!
 //! The lines are those of the text as it is in the editor: a file closed without saving
 //! keeps the breakpoints where its unsaved text had them.
+//!
+//! Which files can have breakpoints at all is for debuggers to say, by language
+//! (decision-30): see [`BreakpointLanguages`] and [`breakpoints_allowed`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use gpui::{Context, Entity};
+use gpui::{App, Context, Entity, Global};
 use xm_editor::{Document, DocumentEvent, GutterMarker, MarkerIcon, MarkerLook, MarkerOwner};
 use xm_project::{Breakpoint, BreakpointId, Breakpoints};
 
-use crate::Workspace;
+use crate::{Workspace, language_id};
 
 /// The gutter lane of the breakpoints: the first one.
 pub const BREAKPOINT_MARKERS: MarkerOwner = MarkerOwner {
     order: 0,
     name: "breakpoints",
 };
+
+/// The languages in whose files breakpoints can be set, as the debuggers that can stop in
+/// them say (a plugin, from its manifest). A global, read by every workspace.
+#[derive(Default)]
+pub struct BreakpointLanguages(Vec<(Arc<str>, Arc<str>)>);
+
+impl Global for BreakpointLanguages {}
+
+impl BreakpointLanguages {
+    /// From now on `owner` has a debugger for the language `language`, by its id.
+    pub fn register(&mut self, owner: &str, language: &str) {
+        self.0.push((owner.into(), language.into()));
+    }
+
+    /// Removes what `owner` registered, as when a plugin is unloaded.
+    pub fn unregister_owner(&mut self, owner: &str) {
+        self.0.retain(|(of, _)| &**of != owner);
+    }
+
+    /// Whether some debugger can stop in the language `language`.
+    pub fn allows(&self, language: &str) -> bool {
+        self.0.iter().any(|(_, allowed)| &**allowed == language)
+    }
+}
+
+/// Whether breakpoints can be set in the file at `path`: it is written in a language (see
+/// [`language_id`]) that a debugger known now can stop in. Nothing needs to be running.
+pub fn breakpoints_allowed(path: &Path, cx: &App) -> bool {
+    let languages = cx.try_global::<BreakpointLanguages>();
+    let language = language_id(path, cx);
+    languages
+        .zip(language)
+        .is_some_and(|(languages, language)| languages.allows(&language))
+}
 
 impl Workspace {
     /// Every breakpoint of the project.

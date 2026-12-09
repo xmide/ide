@@ -106,3 +106,8 @@ markers = ["cards.toml"]
 [[contributes.languages]]
 id = "greeting"
 patterns = ["*.greeting"]
+
+# A debugger for them: breakpoints can be set in greeting cards.
+[[contributes.debuggers]]
+id = "card-debugger"
+languages = ["greeting"]
