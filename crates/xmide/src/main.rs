@@ -23,6 +23,7 @@ fn default_keymap() -> Keymap {
         .bind("cmd-b", "workspace.toggle_side_dock")
         .bind("cmd-alt-b", "workspace.toggle_secondary_side_dock")
         .bind("cmd-j", "workspace.toggle_bottom_dock")
+        .bind("ctrl-shift-`", "workspace.new_terminal")
         .bind("cmd-shift-p", "workspace.toggle_command_palette")
         .bind("cmd-shift-o", "workspace.go_to_file")
         .bind_in(

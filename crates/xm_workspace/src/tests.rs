@@ -5507,7 +5507,7 @@ fn a_language_server_has_an_output_channel_with_what_it_prints(cx: &mut TestAppC
 
 #[cfg(unix)]
 #[gpui::test]
-fn the_terminal_panel_runs_its_shell_in_the_open_folder(cx: &mut TestAppContext) {
+fn the_new_terminal_command_opens_terminals_in_the_open_folder(cx: &mut TestAppContext) {
     use std::{
         cell::RefCell,
         rc::Rc,
@@ -5518,7 +5518,10 @@ fn the_terminal_panel_runs_its_shell_in_the_open_folder(cx: &mut TestAppContext)
     let (workspace, cx) = open_workspace(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_folder(&folder.0, window, cx).unwrap();
-        workspace.bottom_dock.show();
+        // Hidden: the panel is not built until the command asks for it.
+        if workspace.bottom_dock.is_visible() {
+            workspace.toggle_bottom_dock(cx);
+        }
     });
     let built = Rc::new(RefCell::new(None));
     let panel = built.clone();
@@ -5538,6 +5541,15 @@ fn the_terminal_panel_runs_its_shell_in_the_open_folder(cx: &mut TestAppContext)
             .unwrap();
         cx.refresh_windows();
     });
+    let terminals = |cx: &mut gpui::VisualTestContext| {
+        let panel = built.borrow().clone().expect("the panel is built");
+        panel.read_with(cx, |panel, _| (panel.titles().len(), panel.active()))
+    };
+
+    // The command shows the panel, which comes with its first terminal.
+    cx.dispatch_action(crate::NewTerminal);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.bottom_dock.is_visible()));
+    assert_eq!(terminals(cx), (1, 0));
 
     let expected = folder.0.canonicalize().unwrap();
     let end = Instant::now() + Duration::from_secs(10);
@@ -5555,4 +5567,8 @@ fn the_terminal_panel_runs_its_shell_in_the_open_folder(cx: &mut TestAppContext)
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+
+    // From then on it opens another terminal each time.
+    cx.dispatch_action(crate::NewTerminal);
+    assert_eq!(terminals(cx), (2, 1));
 }

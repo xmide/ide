@@ -8,10 +8,10 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyView, App, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Font,
-    FontStyle, FontWeight, Hsla, KeyDownEvent, MouseButton, Pixels, Point, Render,
-    ScrollWheelEvent, StrikethroughStyle, Task, TextRun, UTF16Selection, UnderlineStyle,
-    WeakEntity, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
+    AnyElement, AnyView, App, Bounds, Context, ElementInputHandler, EntityInputHandler,
+    FocusHandle, Font, FontStyle, FontWeight, Hsla, KeyDownEvent, MouseButton, Pixels, Point,
+    Render, ScrollWheelEvent, SharedString, StrikethroughStyle, Task, TextRun, UTF16Selection,
+    UnderlineStyle, WeakEntity, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
 use xm_editor::settings::{FONT_FAMILY, FONT_SIZE, LINE_HEIGHT};
 use xm_terminal::{
@@ -24,20 +24,38 @@ use crate::{Workspace, terminal_keys::key_bytes};
 /// Room between the panel's edge and the text, on each side.
 const PADDING: Pixels = px(8.0);
 
-pub struct TerminalPanel {
-    workspace: WeakEntity<Workspace>,
-    focus_handle: FocusHandle,
-    /// What runs as the shell: the program and its arguments.
-    shell: (String, Vec<String>),
-    /// `None` until the panel is first measured, and while a shell could not be started.
+/// How wide the list of terminals is.
+const LIST_WIDTH: Pixels = px(160.0);
+
+/// One terminal of the panel: a shell, from before it starts until its tab is closed.
+/// Dropping it ends the shell.
+struct Session {
+    /// Tells the terminals apart: their places in the list change when one is closed.
+    id: u64,
+    /// `None` until the panel is first measured with this terminal shown, and while a shell
+    /// could not be started.
     terminal: Option<Terminal>,
     /// How the shell ended, once it has: its exit code unless a signal ended it.
     ended: Option<Option<i32>>,
     /// Why no shell could be started.
     problem: Option<String>,
+    /// The title the program in the terminal gave it.
+    title: Option<String>,
+    _events: Option<Task<()>>,
+}
+
+pub struct TerminalPanel {
+    workspace: WeakEntity<Workspace>,
+    focus_handle: FocusHandle,
+    /// What runs as the shell: the program and its arguments.
+    shell: (String, Vec<String>),
+    /// The terminals, in the order of their tabs. Never empty.
+    sessions: Vec<Session>,
+    /// Which of them is shown.
+    active: usize,
+    next_id: u64,
     /// How far the wheel has turned short of a whole line.
     wheel: Pixels,
-    _events: Option<Task<()>>,
 }
 
 impl TerminalPanel {
@@ -61,41 +79,103 @@ impl TerminalPanel {
         }
     }
 
-    /// A panel that runs `shell`, a program and its arguments, in the folder open in
-    /// `workspace`, or in the user's home folder while none is.
+    /// A panel with one terminal. Its terminals run `shell`, a program and its arguments, in
+    /// the folder open in `workspace`, or in the user's home folder while none is.
     pub fn new(
         workspace: WeakEntity<Workspace>,
         shell: (String, Vec<String>),
         cx: &mut Context<Self>,
     ) -> Self {
-        Self {
+        let mut panel = Self {
             workspace,
             focus_handle: cx.focus_handle(),
             shell,
+            sessions: Vec::new(),
+            active: 0,
+            next_id: 0,
+            wheel: px(0.0),
+        };
+        panel.new_terminal(cx);
+        panel
+    }
+
+    /// Opens another terminal and shows it. Its shell starts when it is first drawn.
+    pub fn new_terminal(&mut self, cx: &mut Context<Self>) {
+        self.sessions.push(Session {
+            id: self.next_id,
             terminal: None,
             ended: None,
             problem: None,
-            wheel: px(0.0),
+            title: None,
             _events: None,
+        });
+        self.next_id += 1;
+        self.active = self.sessions.len() - 1;
+        cx.notify();
+    }
+
+    /// Shows the terminal at `index` in the list.
+    pub fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.sessions.len() {
+            self.active = index;
+            cx.notify();
         }
     }
 
-    /// The text on the terminal's screen, one line per line.
+    /// Closes the terminal at `index` in the list, which ends its shell. The one shown stays
+    /// shown, or the one after it if it was this one; after the last a new one opens.
+    pub fn close(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.sessions.len() {
+            return;
+        }
+        self.sessions.remove(index);
+        if index < self.active {
+            self.active -= 1;
+        }
+        if self.sessions.is_empty() {
+            self.new_terminal(cx);
+        }
+        self.active = self.active.min(self.sessions.len() - 1);
+        cx.notify();
+    }
+
+    /// The titles of the terminals, in the order of their tabs: what the program in each
+    /// called it, or else the shell's name.
+    pub fn titles(&self) -> Vec<String> {
+        let shell = std::path::Path::new(&self.shell.0).file_name();
+        let shell = shell.map(|name| name.to_string_lossy().into_owned());
+        let shell = shell.unwrap_or_else(|| self.shell.0.clone());
+        let title = |session: &Session| session.title.clone().unwrap_or_else(|| shell.clone());
+        self.sessions.iter().map(title).collect()
+    }
+
+    /// Which terminal is shown: its place in the list.
+    pub fn active(&self) -> usize {
+        self.active
+    }
+
+    fn session(&self) -> &Session {
+        &self.sessions[self.active]
+    }
+
+    /// The text on the screen of the terminal shown, one line per line.
     pub fn text(&self) -> String {
-        let screen = self.terminal.as_ref().map(Terminal::screen);
+        let screen = self.session().terminal.as_ref().map(Terminal::screen);
         screen.map(|screen| screen.text()).unwrap_or_default()
     }
 
-    /// How the shell ended, once it has: its exit code unless a signal ended it.
+    /// How the shell of the terminal shown ended, once it has: its exit code unless a signal
+    /// ended it.
     pub fn ended(&self) -> Option<Option<i32>> {
-        self.ended
+        self.session().ended
     }
 
-    /// Makes the terminal as big as the panel, starting the shell if none runs yet.
+    /// Makes the terminal shown as big as the panel, starting its shell if none runs yet.
     fn fit(&mut self, size: xm_terminal::Size, cx: &mut Context<Self>) {
-        match &self.terminal {
+        let session = self.session();
+        match &session.terminal {
             Some(terminal) => terminal.resize(size),
-            None if self.problem.is_none() => self.start(size, cx),
+            None if session.problem.is_none() => self.start(size, cx),
             None => {}
         }
     }
@@ -120,38 +200,53 @@ impl TerminalPanel {
         let started = Terminal::start(options, move |event| {
             let _ = sender.try_send(event);
         });
+        let session = &mut self.sessions[self.active];
+        let id = session.id;
         match started {
             Ok(terminal) => {
-                self.terminal = Some(terminal);
-                self._events = Some(cx.spawn(async move |this, cx| {
+                session.terminal = Some(terminal);
+                session._events = Some(cx.spawn(async move |this, cx| {
                     while let Ok(event) = events.recv().await {
-                        if this.update(cx, |this, cx| this.apply(event, cx)).is_err() {
+                        if this
+                            .update(cx, |this, cx| this.apply(id, event, cx))
+                            .is_err()
+                        {
                             break;
                         }
                     }
                 }));
             }
-            Err(error) => self.problem = Some(format!("{program} could not be started: {error}")),
+            Err(error) => {
+                session.problem = Some(format!("{program} could not be started: {error}"))
+            }
         }
         // This runs while a frame is drawn, when a notify is not heard.
         let id = cx.entity_id();
         cx.defer(move |cx| cx.notify(id));
     }
 
-    fn apply(&mut self, event: TerminalEvent, cx: &mut Context<Self>) {
+    /// Acts on what the terminal `id` reported, if it has not been closed since.
+    fn apply(&mut self, id: u64, event: TerminalEvent, cx: &mut Context<Self>) {
+        let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) else {
+            return;
+        };
         match event {
-            TerminalEvent::Changed => cx.notify(),
-            TerminalEvent::Exited(code) => {
-                self.ended = Some(code);
-                cx.notify();
-            }
-            TerminalEvent::Title(_) | TerminalEvent::Bell => {}
+            TerminalEvent::Changed => {}
+            TerminalEvent::Exited(code) => session.ended = Some(code),
+            TerminalEvent::Title(title) => session.title = title,
+            TerminalEvent::Bell => return,
         }
+        cx.notify();
     }
 
     /// Sends the shell what the user typed, and shows where it goes.
     fn send(&mut self, input: Vec<u8>, cx: &mut Context<Self>) {
-        if let Some(terminal) = self.terminal.as_ref().filter(|_| self.ended.is_none()) {
+        let session = self.session();
+        if let Some(terminal) = session
+            .terminal
+            .as_ref()
+            .filter(|_| session.ended.is_none())
+        {
             terminal.scroll_to_end();
             terminal.write(input);
             cx.notify();
@@ -160,13 +255,14 @@ impl TerminalPanel {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let Some(terminal) = &self.terminal else {
+        let session = &mut self.sessions[self.active];
+        let Some(terminal) = &session.terminal else {
             return;
         };
-        if self.ended.is_some() {
+        if session.ended.is_some() {
             // Enter starts another shell, at the next frame.
             if keystroke.key == "enter" {
-                (self.terminal, self.ended) = (None, None);
+                (session.terminal, session.ended, session.title) = (None, None, None);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -193,9 +289,92 @@ impl TerminalPanel {
         self.wheel += event.delta.pixel_delta(LINE_HEIGHT).y;
         let lines = (self.wheel / LINE_HEIGHT).trunc();
         self.wheel -= LINE_HEIGHT * lines;
-        if let Some(terminal) = self.terminal.as_ref().filter(|_| lines != 0.0) {
+        if let Some(terminal) = self.session().terminal.as_ref().filter(|_| lines != 0.0) {
             terminal.scroll(lines as i32);
             cx.notify();
+        }
+    }
+
+    /// The terminals as a list, each with a button to close it, under a button for a new one.
+    /// A click there leaves the keyboard with the terminal.
+    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = xm_theme::colors(cx);
+        let button = |name: String| {
+            let button = div()
+                .id(SharedString::from(name.clone()))
+                .px_1()
+                .rounded_sm();
+            button
+                .debug_selector(move || name)
+                .hover(|button| button.bg(colors.list_selection_background))
+        };
+        let rows = self.titles().into_iter().enumerate().map(|(index, title)| {
+            let close = button(format!("terminal-close-{index}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close(index, cx);
+                }))
+                .child("\u{d7}");
+            div()
+                .id(SharedString::from(format!("terminal-tab-{index}")))
+                .debug_selector(move || format!("terminal-tab-{index}"))
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_0p5()
+                .when(index == self.active, |row| {
+                    row.bg(colors.list_selection_background)
+                        .text_color(colors.text)
+                })
+                .hover(|row| row.bg(colors.list_selection_background))
+                .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(title),
+                )
+                .child(close)
+        });
+        let new = button("terminal-new".to_owned())
+            .on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))
+            .child("+ New Terminal");
+        div()
+            .id("terminal-list")
+            .w(LIST_WIDTH)
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .border_l_1()
+            .border_color(colors.border)
+            .text_xs()
+            .text_color(colors.text_muted)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, _| window.focus(&this.focus_handle)),
+            )
+            .child(div().flex().px_1().py_0p5().child(new))
+            .children(rows)
+            .into_any_element()
+    }
+}
+
+impl Workspace {
+    /// The New Terminal command: shows the Terminal panel with the keyboard, and opens
+    /// another terminal in it unless the panel is new, with its first terminal still unused.
+    pub fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = SharedString::from(TerminalPanel::ID);
+        let built = self.bottom_panel_views.contains_key(&id);
+        self.show_bottom_panel(&id, window, cx);
+        let view = self
+            .bottom_panel_views
+            .get(&id)
+            .map(|(_, view)| view.clone());
+        let panel = view.and_then(|view| view.downcast::<TerminalPanel>().ok());
+        if let Some(panel) = panel.filter(|_| built) {
+            panel.update(cx, |panel, cx| panel.new_terminal(cx));
         }
     }
 }
@@ -393,19 +572,25 @@ impl Render for TerminalPanel {
                 let input = ElementInputHandler::new(bounds, painted.clone());
                 window.handle_input(&focus_handle, input, cx);
                 // Read here, after the measure: the screen already has this frame's size.
-                let screen = painted.read(cx).terminal.as_ref().map(Terminal::screen);
+                let screen = painted
+                    .read(cx)
+                    .session()
+                    .terminal
+                    .as_ref()
+                    .map(Terminal::screen);
                 if let Some(screen) = screen {
                     paint_screen(&screen, bounds.origin, cell, focused, &colors, window, cx);
                 }
             },
         );
 
-        let ended = self.ended.map(|code| match code {
+        let session = self.session();
+        let ended = session.ended.map(|code| match code {
             Some(code) => format!("The shell has ended (exit code {code})."),
             None => "The shell was ended by a signal.".to_owned(),
         });
         let ended = ended.map(|ended| format!("{ended} Press Enter to start another."));
-        let message = ended.or_else(|| self.problem.clone()).map(|message| {
+        let message = ended.or_else(|| session.problem.clone()).map(|message| {
             let message_row = div()
                 .flex_none()
                 .py_1()
@@ -416,11 +601,13 @@ impl Render for TerminalPanel {
                 .child(message)
         });
 
-        div()
+        let terminal = div()
             .id("terminal-panel")
             .debug_selector(|| "terminal-panel".into())
             .track_focus(&self.focus_handle)
-            .size_full()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
             .flex_col()
             .p(PADDING)
@@ -431,7 +618,12 @@ impl Render for TerminalPanel {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(div().flex_1().min_h_0().child(screen.size_full()))
-            .children(message)
+            .children(message);
+        div()
+            .size_full()
+            .flex()
+            .child(terminal)
+            .child(self.render_list(cx))
     }
 }
 
@@ -585,10 +777,87 @@ mod tests {
     }
 
     #[gpui::test]
+    fn terminals_are_opened_switched_and_closed_and_closing_ends_the_shell(
+        cx: &mut TestAppContext,
+    ) {
+        // The first line each shell reads names its terminal; then it says which it is.
+        let script = r"read name; printf '\033]0;%s\007' $name; echo $name is $$; cat";
+        let (panel, cx) = panel("/bin/sh", script, cx);
+        let click = |selector: &'static str, cx: &mut VisualTestContext| {
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        };
+        let name = |name: &str, cx: &mut VisualTestContext| {
+            cx.simulate_input(name);
+            cx.simulate_keystrokes("enter");
+        };
+        let state = |cx: &mut VisualTestContext| {
+            panel.read_with(cx, |panel, _| (panel.titles(), panel.active()))
+        };
+        // Until its program names it, a terminal is called as its shell.
+        assert_eq!(state(cx), (vec!["sh".to_owned()], 0));
+        name("one", cx);
+        wait_for(&panel, cx, |panel| panel.text().contains("one is "));
+        let pid = panel.read_with(cx, |panel, _| panel.text());
+        let pid = pid
+            .lines()
+            .find_map(|line| line.strip_prefix("one is "))
+            .unwrap()
+            .to_owned();
+        let alive = || {
+            let kill = std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .output();
+            kill.expect("kill runs").status.success()
+        };
+
+        // The button opens another and shows it; what is typed goes to the one shown.
+        click("terminal-new", cx);
+        name("two", cx);
+        wait_for(&panel, cx, |panel| panel.text().contains("two is "));
+        assert_eq!(state(cx), (vec!["one".to_owned(), "two".to_owned()], 1));
+        assert!(!panel.read_with(cx, |panel, _| panel.text().contains("one")));
+
+        // A click on a tab shows that terminal, as it was left.
+        click("terminal-tab-0", cx);
+        assert_eq!(state(cx).1, 0);
+        assert!(panel.read_with(cx, |panel, _| panel.text().contains("one is ")));
+
+        // Closing the one shown ends its shell and shows the next.
+        assert!(alive());
+        click("terminal-close-0", cx);
+        assert_eq!(state(cx), (vec!["two".to_owned()], 0));
+        assert!(panel.read_with(cx, |panel, _| panel.text().contains("two is ")));
+        let end = Instant::now() + Duration::from_secs(10);
+        while alive() {
+            assert!(
+                Instant::now() < end,
+                "the closed terminal's shell is still running"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Closing one before the one shown keeps that one shown.
+        click("terminal-new", cx);
+        click("terminal-new", cx);
+        name("four", cx);
+        wait_for(&panel, cx, |panel| panel.text().contains("four is "));
+        click("terminal-close-1", cx);
+        assert_eq!(state(cx), (vec!["two".to_owned(), "four".to_owned()], 1));
+
+        // After the last is closed there is a new one.
+        click("terminal-close-0", cx);
+        click("terminal-close-0", cx);
+        assert_eq!(state(cx), (vec!["sh".to_owned()], 0));
+        name("five", cx);
+        wait_for(&panel, cx, |panel| panel.text().contains("five is "));
+    }
+
+    #[gpui::test]
     fn a_shell_that_cannot_start_is_told(cx: &mut TestAppContext) {
         let (panel, cx) = panel("/no/such/shell", "", cx);
         cx.run_until_parked();
-        let problem = panel.read_with(cx, |panel, _| panel.problem.clone());
+        let problem = panel.read_with(cx, |panel, _| panel.session().problem.clone());
         assert!(problem.is_some_and(|problem| problem.starts_with("/no/such/shell could not")));
         assert!(cx.debug_bounds("terminal-message").is_some());
     }

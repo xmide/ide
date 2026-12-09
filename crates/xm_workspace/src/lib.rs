@@ -129,6 +129,7 @@ actions!(
         ToggleSideDock,
         ToggleSecondarySideDock,
         ToggleBottomDock,
+        NewTerminal,
         ToggleCommandPalette,
         GoToFile,
         ReopenWith,
@@ -176,6 +177,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.toggle_bottom_dock",
         "Toggle Panel",
         ToggleBottomDock,
+    )?;
+    registry.register(
+        "workspace.new_terminal",
+        "Terminal: Create New Terminal",
+        NewTerminal,
     )?;
     registry.register(
         "workspace.toggle_command_palette",
@@ -690,6 +696,9 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &ToggleBottomDock, _window, cx| this.toggle_bottom_dock(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NewTerminal, window, cx| this.new_terminal(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &ToggleSecondarySideDock, _window, cx| {
