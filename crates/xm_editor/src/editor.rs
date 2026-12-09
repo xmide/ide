@@ -9,6 +9,7 @@ use gpui::{
 use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection, Selections};
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
+use crate::decorations::{DecorationColor, RangeStyle};
 use crate::display::{
     column_at, display_lines, line_parts, line_runs, merged_runs, selected_columns, stop_at,
 };
@@ -24,6 +25,11 @@ const RIGHT_MARGIN_COLUMNS: usize = 2;
 
 /// Width of the bar drawn at the cursor.
 const CURSOR_WIDTH: Pixels = px(2.0);
+
+/// The styled runs of each line, by line, as they were last drawn.
+#[cfg(test)]
+type DrawnStyles =
+    std::cell::RefCell<std::collections::HashMap<usize, Vec<(Range<usize>, HighlightStyle)>>>;
 
 /// A stretch of an editor's text to draw a wavy line under. `range` is in buffer offsets
 /// (bytes).
@@ -91,6 +97,9 @@ pub struct Editor {
     highlights: Vec<HighlightSpan>,
     /// What to underline, sorted by where each starts. See [`Editor::set_underlines`].
     underlines: Vec<Underline>,
+    /// How each line was styled when last drawn, for tests to look at.
+    #[cfg(test)]
+    pub(crate) drawn_styles: DrawnStyles,
     /// The popup about the place the pointer rests on. See `hover.rs`.
     pub(crate) hover: crate::hover::Hover,
     /// The view a feature shows under a line. See `line_view.rs`.
@@ -177,6 +186,8 @@ impl Editor {
             _document_subscription: document_subscription,
             highlights: Vec::new(),
             underlines: Vec::new(),
+            #[cfg(test)]
+            drawn_styles: Default::default(),
             hover: crate::hover::Hover::default(),
             line_view: None,
             completions: None,
@@ -393,6 +404,7 @@ impl Editor {
         match event {
             DocumentEvent::ModifiedChanged => cx.emit(EditorEvent::ModifiedChanged),
             DocumentEvent::MarkersChanged => {}
+            DocumentEvent::DecorationsChanged => cx.notify(),
             DocumentEvent::Changed(change) => {
                 let document = document.read(cx);
                 if document.version() == self.document_version {
@@ -876,12 +888,20 @@ impl Render for Editor {
             .iter()
             .filter(|underline| touches(&underline.range))
             .collect();
+        let document = self.document.read(cx);
+        let decorated = !document.decorations.is_empty();
+        // Selected text shows the selection, not what a decoration puts behind it.
+        let mut selected: Vec<Range<usize>> = self.selections.iter().map(|s| s.range()).collect();
+        selected.retain(|range| decorated && touches(range));
+        selected.sort_by_key(|range| range.start);
+        #[cfg(test)]
+        self.drawn_styles.borrow_mut().clear();
         let styled_lines: Vec<_> = lines
             .iter()
             .zip(visible.rows.clone())
             .map(|(drawn, line)| {
                 let mut styled = StyledText::new(drawn.clone());
-                if highlights.is_empty() && underlines.is_empty() {
+                if highlights.is_empty() && underlines.is_empty() && !decorated {
                     return styled;
                 }
                 let text = self.buffer.line_text(line).unwrap_or_default();
@@ -891,20 +911,51 @@ impl Render for Editor {
                     .iter()
                     .map(|line| (line.range.clone(), line.color));
                 let lined = line_parts(&text, start, lined, TAB_SIZE);
-                let style = |(range, kind, line): (Range<usize>, Option<_>, Option<Hsla>)| {
+                let runs = merged_runs(&coloured, &lined);
+                let runs: Vec<_> = runs
+                    .into_iter()
+                    .map(|(range, kind, line)| (range, (kind, line)))
+                    .collect();
+                let decorations = document.decorations.line_styles(&text, start, TAB_SIZE);
+                let selected = selected.iter().map(|range| (range.clone(), ()));
+                let selected = line_parts(&text, start, selected, TAB_SIZE);
+                let decorations = merged_runs(&decorations, &selected).into_iter();
+                let decorations: Vec<_> = decorations
+                    .filter_map(|(range, style, selected)| {
+                        let mut style: RangeStyle = style?;
+                        if selected.is_some() {
+                            style.background = None;
+                        }
+                        Some((range, style))
+                    })
+                    .collect();
+                let runs = merged_runs(&runs, &decorations).into_iter();
+                let runs = runs.map(|(range, code, decoration)| {
+                    let (kind, wavy) = code.unwrap_or_default();
+                    let decoration = decoration.unwrap_or_default();
+                    let resolve = |color: DecorationColor| color.resolve(&colors);
+                    let line = |(color, wavy): (Hsla, bool)| UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(color),
+                        wavy,
+                    };
+                    // A problem's wavy line is drawn rather than a decoration's.
+                    let straight = decoration.underline.map(|color| (resolve(color), false));
                     let style = HighlightStyle {
-                        color: kind.map(|kind| colors.syntax.color(kind)),
-                        underline: line.map(|color| UnderlineStyle {
-                            thickness: px(1.0),
-                            color: Some(color),
-                            wavy: true,
-                        }),
+                        color: decoration
+                            .foreground
+                            .map(resolve)
+                            .or(kind.map(|kind| colors.syntax.color(kind))),
+                        background_color: decoration.background.map(resolve),
+                        underline: wavy.map(|color| (color, true)).or(straight).map(line),
                         ..HighlightStyle::default()
                     };
                     (range, style)
-                };
-                let runs = merged_runs(&coloured, &lined);
-                styled = styled.with_highlights(runs.into_iter().map(style));
+                });
+                let runs: Vec<_> = runs.collect();
+                #[cfg(test)]
+                self.drawn_styles.borrow_mut().insert(line, runs.clone());
+                styled = styled.with_highlights(runs);
                 styled
             })
             .collect();

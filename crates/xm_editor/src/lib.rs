@@ -9,6 +9,7 @@
 //! - `display`: turning buffer lines into what is drawn (tab expansion), without any GPUI.
 //! - `document`: the text itself, its saved state and undo history, shared by the editors
 //!   showing it.
+//! - `decorations`: colours and lines features give to stretches of the text, which follow it.
 //! - `completion`: asking what could be written at the cursor, and the list to choose from.
 //! - `hover`: asking about the place the pointer rests on, and the popup with the answer.
 //! - `line_view`: a view some feature shows under a line.
@@ -19,6 +20,7 @@
 
 mod actions;
 mod completion;
+mod decorations;
 mod display;
 mod document;
 mod editor;
@@ -33,6 +35,7 @@ pub mod settings;
 
 pub use actions::*;
 pub use completion::Completion;
+pub use decorations::{DecorationColor, DecorationOwner, RangeDecoration, RangeStyle};
 pub use document::{Change, Document, DocumentEvent};
 pub use editor::{Editor, EditorEvent, Underline, ViewPosition};
 pub use hover::HOVER_DELAY;

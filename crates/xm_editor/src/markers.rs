@@ -121,7 +121,7 @@ impl GutterMarkers {
 
 /// Where the start of a line, at `offset`, is after `change`. Unlike [`Change::moved`],
 /// text put in exactly there pushes it: the line is what comes after.
-fn line_start_after(offset: usize, change: &Change) -> usize {
+pub(crate) fn line_start_after(offset: usize, change: &Change) -> usize {
     let Change { range, new_len } = change;
     if offset >= range.end {
         offset - range.len() + new_len

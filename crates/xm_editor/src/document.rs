@@ -10,6 +10,7 @@ use std::ops::Range;
 use gpui::{Context, EventEmitter};
 use xm_text::{Buffer, History, Selection, Selections};
 
+use crate::decorations::Decorations;
 use crate::markers::GutterMarkers;
 
 /// One replacement of text: `range` of the old text became `new_len` bytes.
@@ -44,6 +45,8 @@ pub enum DocumentEvent {
     ModifiedChanged,
     /// A feature changed its markers in the gutter. See `markers.rs`.
     MarkersChanged,
+    /// A feature changed how it decorates the text. See `decorations.rs`.
+    DecorationsChanged,
 }
 
 pub struct Document {
@@ -57,6 +60,8 @@ pub struct Document {
     version: u64,
     /// What features have put in the gutter, kept on its lines as the text changes.
     pub(crate) markers: GutterMarkers,
+    /// How features have styled stretches of the text, kept on them as it changes.
+    pub(crate) decorations: Decorations,
 }
 
 impl EventEmitter<DocumentEvent> for Document {}
@@ -69,6 +74,7 @@ impl Document {
             history: History::new(),
             version: 0,
             markers: GutterMarkers::default(),
+            decorations: Decorations::default(),
         }
     }
 
@@ -127,13 +133,16 @@ impl Document {
         result
     }
 
-    /// The text before a change, kept only if there are markers to move after it.
+    /// The text before a change, kept only if there are markers or decorations to move
+    /// after it.
     fn before_change(&self) -> Option<Buffer> {
-        (!self.markers.is_empty()).then(|| self.buffer.clone())
+        let followed = !self.markers.is_empty() || !self.decorations.is_empty();
+        followed.then(|| self.buffer.clone())
     }
 
-    /// Moves the gutter's markers after the text `before` became the current one through
-    /// `changes`; an undo or a redo does not say which, so there the two texts are compared.
+    /// Moves the gutter's markers and the decorations after the text `before` became the
+    /// current one through `changes`; an undo or a redo does not say which, so there the
+    /// two texts are compared.
     fn move_markers(&mut self, before: Option<Buffer>, changes: Option<&[Change]>) {
         let Some(before) = before else { return };
         let compared = match changes {
@@ -142,6 +151,7 @@ impl Document {
         };
         let changes = changes.unwrap_or(compared.as_slice());
         self.markers.follow(&before, changes, &self.buffer);
+        self.decorations.follow(changes);
     }
 
     /// Makes several replacements at once, as one undo step: see [`History::edit_all`],
