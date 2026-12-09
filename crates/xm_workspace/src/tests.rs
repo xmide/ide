@@ -53,6 +53,9 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
         panels
             .register(SearchPanel::ID, "Search", "S", SearchPanel::build())
             .unwrap();
+        panels
+            .register(DebugPanel::ID, "Run and Debug", "D", DebugPanel::build())
+            .unwrap();
         cx.set_global(panels);
         cx.set_global(Languages(
             xm_syntax::LanguageRegistry::with_builtin_languages(),
@@ -5571,4 +5574,133 @@ fn the_new_terminal_command_opens_terminals_in_the_open_folder(cx: &mut TestAppC
     // From then on it opens another terminal each time.
     cx.dispatch_action(crate::NewTerminal);
     assert_eq!(terminals(cx), (2, 1));
+}
+
+#[gpui::test]
+fn the_breakpoints_view_lists_them_by_file_and_enables_removes_and_opens_them(
+    cx: &mut TestAppContext,
+) {
+    use xm_project::{Breakpoint, BreakpointShown, BreakpointState, DebugSessionId};
+    let folder = TestFolder::new("breakpoints-view", &["a.txt", "sub/b.txt"]);
+    // Spelled as the project spells its folder, as the files opened from it are.
+    let root = folder.0.canonicalize().unwrap();
+    let (a, b) = (root.join("a.txt"), root.join("sub/b.txt"));
+    std::fs::write(&a, "one\ntwo\nthree\nfour\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| allow_breakpoints_in(".txt", cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+    });
+    cx.run_until_parked();
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(DebugPanel::ID).unwrap().clone();
+        view.downcast::<DebugPanel>().unwrap()
+    });
+    // What the view lists: file, line, what the breakpoint says and how it stands.
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let rows = panel.read_with(cx, |panel, cx| panel.rows(cx));
+        let row = |row: BreakpointRow| (row.file, row.line, row.says, row.shown);
+        rows.into_iter().map(row).collect::<Vec<_>>()
+    };
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).expect("the view shows it");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    };
+    let row = |file: &str, line, says: &str, shown| (file.to_owned(), line, says.to_owned(), shown);
+    let (verified, unverified, disabled) = (
+        BreakpointShown::Verified,
+        BreakpointShown::Unverified,
+        BreakpointShown::Disabled,
+    );
+    assert_eq!(rows(cx), []);
+
+    // By file, from the project's folder, and in a file by line, each with its condition.
+    let session = DebugSessionId(1);
+    workspace.update(cx, |workspace, cx| {
+        workspace.set_breakpoint(&b, Breakpoint::at(0), cx);
+        workspace.set_breakpoint(&a, Breakpoint::at(2), cx);
+        let conditional = Breakpoint {
+            condition: Some("x > 1".into()),
+            ..Breakpoint::at(1)
+        };
+        let id = workspace.set_breakpoint(&a, conditional, cx);
+        // While something is debugged, only what it confirmed is verified.
+        workspace.breakpoints_mut().begin_session(session);
+        let state = BreakpointState::Verified { line: 1 };
+        workspace.breakpoints_mut().set_state(session, id, state);
+        workspace.refresh_breakpoints(cx);
+    });
+    let b_name = std::path::Path::new("sub").join("b.txt");
+    let b_name = b_name.to_str().unwrap();
+    assert_eq!(
+        rows(cx),
+        [
+            row("a.txt", 1, "Condition: x > 1", verified),
+            row("a.txt", 2, "", unverified),
+            row(b_name, 0, "", unverified),
+        ]
+    );
+    assert!(cx.debug_bounds("breakpoint-verified-0").is_some());
+    assert!(cx.debug_bounds("breakpoint-unverified-1").is_some());
+    workspace.update(cx, |workspace, cx| {
+        workspace.breakpoints_mut().end_session(session);
+        workspace.refresh_breakpoints(cx);
+    });
+
+    // The box disables one and enables it again; the actions do it to all.
+    click("breakpoint-check-1", cx);
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        let rows = rows(cx).into_iter();
+        rows.map(|(_, _, _, shown)| shown).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(cx), [verified, disabled, verified]);
+    assert!(cx.debug_bounds("breakpoint-disabled-1").is_some());
+    click("breakpoint-check-1", cx);
+    assert_eq!(shown(cx), [verified; 3]);
+    click("breakpoints-disable-all", cx);
+    assert_eq!(shown(cx), [disabled; 3]);
+    click("breakpoints-enable-all", cx);
+    assert_eq!(shown(cx), [verified; 3]);
+    // Its condition is kept through it.
+    assert_eq!(rows(cx)[0].2, "Condition: x > 1");
+
+    // A click on a row opens the file with the cursor on the line.
+    click("breakpoint-row-1", cx);
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| {
+        assert!(workspace.has_tab(&a, cx));
+        let view = workspace.pane().read(cx).active_view().unwrap().entity_id();
+        let editor = workspace.editor_of(view, cx).unwrap();
+        let editor = editor.read(cx);
+        let cursor = editor.buffer().offset_to_point(editor.selection().head());
+        assert_eq!(cursor.unwrap().line, 2);
+        // The gutter of the open file shows the same breakpoints.
+        let document = workspace.document_of(&a, cx).unwrap();
+        assert_eq!(
+            document.read(cx).gutter_markers(BREAKPOINT_MARKERS).len(),
+            2
+        );
+    });
+
+    // An edit above moves the breakpoints, and the view with them.
+    workspace.update(cx, |workspace, cx| {
+        let document = workspace.document_of(&a, cx).unwrap();
+        document.update(cx, |document, cx| document.replace(&[(0..0, "zero\n")], cx));
+    });
+    let lines = |cx: &mut gpui::VisualTestContext| {
+        let rows = rows(cx).into_iter();
+        rows.map(|(_, line, _, _)| line).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(cx), [2, 3, 0]);
+
+    // The button removes one, Remove All the rest.
+    click("breakpoint-remove-0", cx);
+    assert_eq!(lines(cx), [3, 0]);
+    click("breakpoints-remove-all", cx);
+    assert_eq!(rows(cx), []);
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.breakpoints().files().count(), 0);
+    });
 }

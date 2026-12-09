@@ -33,6 +33,7 @@ mod command_palette;
 mod context_menu;
 mod contributions;
 mod custom_editors;
+mod debug_panel;
 mod delete;
 mod diagnostics;
 mod disk_changes;
@@ -84,6 +85,7 @@ pub use custom_editors::{
     AnswerEditorRequest, BuildEditorView, CustomEditor, CustomEditorData, CustomEditorRegistry,
     CustomEditorView, EditorMoved, EditorRequest,
 };
+pub use debug_panel::{BreakpointRow, DebugPanel};
 pub use diagnostics::{Diagnostic, Severity};
 pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;

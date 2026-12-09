@@ -17,11 +17,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{AnyView, App, Context, Entity, EntityId, Global, SharedString};
+use gpui::{AnyView, App, Context, Entity, EntityId, Global, SharedString, Window};
 use xm_editor::{
     Document, DocumentEvent, Editor, GutterMarker, MarkerIcon, MarkerLook, MarkerOwner,
 };
 use xm_project::{Breakpoint, BreakpointId, BreakpointShown, Breakpoints};
+use xm_text::Selection;
 
 use crate::{Notification, NotificationLevel, Workspace, language_id, notify};
 
@@ -65,6 +66,20 @@ pub fn breakpoints_allowed(path: &Path, cx: &App) -> bool {
         .is_some_and(|(languages, language)| languages.allows(&language))
 }
 
+/// What a breakpoint was given to say besides its line: its condition, hit count and log
+/// message, each with its name. Empty for a plain one.
+pub(crate) fn breakpoint_says(breakpoint: &Breakpoint) -> String {
+    let says = [
+        ("Condition", &breakpoint.condition),
+        ("Hit count", &breakpoint.hit_count),
+        ("Log message", &breakpoint.log_message),
+    ];
+    let says = says
+        .iter()
+        .filter_map(|(name, text)| Some(format!("{name}: {}", text.as_ref()?)));
+    says.collect::<Vec<_>>().join(" · ")
+}
+
 impl Workspace {
     /// Every breakpoint of the project.
     pub fn breakpoints(&self) -> &Breakpoints {
@@ -86,6 +101,7 @@ impl Workspace {
         for file in files {
             self.show_breakpoints(&file, cx);
         }
+        cx.notify();
     }
 
     /// Puts a breakpoint on `line` of `file`, or takes away the one that is there.
@@ -168,6 +184,7 @@ impl Workspace {
         let id = self.breakpoints.set(&file, breakpoint);
         self.show_breakpoints(&file, cx);
         self.save_session(cx);
+        cx.notify();
         id
     }
 
@@ -175,7 +192,67 @@ impl Workspace {
         if let Some((file, _)) = self.breakpoints.remove(id) {
             self.show_breakpoints(&file, cx);
             self.save_session(cx);
+            cx.notify();
         }
+    }
+
+    /// Enables the breakpoint `id`, or with `false` keeps it without it stopping anything.
+    pub fn enable_breakpoint(&mut self, id: BreakpointId, enabled: bool, cx: &mut Context<Self>) {
+        let Some((file, breakpoint)) = self.breakpoints.get(id) else {
+            return;
+        };
+        let (file, mut breakpoint) = (file.to_path_buf(), breakpoint.clone());
+        if breakpoint.enabled != enabled {
+            breakpoint.enabled = enabled;
+            self.set_breakpoint(&file, breakpoint, cx);
+        }
+    }
+
+    /// The ids of every breakpoint: by file, then in the order they were set.
+    fn breakpoint_ids(&self) -> Vec<BreakpointId> {
+        let files = self.breakpoints.files();
+        let ids = files.flat_map(|file| self.breakpoints.in_file(file).iter().map(|(id, _)| *id));
+        ids.collect()
+    }
+
+    /// Enables every breakpoint, or none.
+    pub fn enable_all_breakpoints(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        for id in self.breakpoint_ids() {
+            self.enable_breakpoint(id, enabled, cx);
+        }
+    }
+
+    pub fn remove_all_breakpoints(&mut self, cx: &mut Context<Self>) {
+        for id in self.breakpoint_ids() {
+            self.remove_breakpoint(id, cx);
+        }
+    }
+
+    /// Shows the file of the breakpoint `id`, in its tab if it has one, with the cursor on
+    /// its line.
+    pub fn open_breakpoint(
+        &mut self,
+        id: BreakpointId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((file, breakpoint)) = self.breakpoints.get(id) else {
+            return;
+        };
+        let (file, line) = (file.to_path_buf(), breakpoint.line);
+        self.open_file(&file, window, cx);
+        let editor = self.pane.read(cx).active_view().cloned();
+        // A file that cannot be shown as text has no line to go to.
+        let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            let buffer = editor.buffer();
+            let line = line.min(buffer.line_count() - 1);
+            if let Ok(offset) = buffer.point_to_offset(xm_text::Point::new(line, 0)) {
+                editor.set_selections(Selection::cursor(offset).into(), cx);
+            }
+        });
     }
 
     /// Draws the breakpoints of `file` in the gutter of its editors, if it is open as text:
@@ -203,15 +280,7 @@ impl Workspace {
                 BreakpointShown::Disabled => colors.breakpoint_disabled,
                 _ => colors.breakpoint,
             };
-            let says = [
-                ("Condition", &breakpoint.condition),
-                ("Hit count", &breakpoint.hit_count),
-                ("Log message", &breakpoint.log_message),
-            ];
-            let says = says
-                .iter()
-                .filter_map(|(name, text)| Some(format!("{name}: {}", text.as_ref()?)));
-            let says = says.collect::<Vec<_>>().join(" · ");
+            let says = breakpoint_says(breakpoint);
             let tooltip = (!says.is_empty()).then(|| SharedString::from(says));
             MarkerLook {
                 icon,
@@ -270,6 +339,7 @@ impl Workspace {
             // Two that ended on one line are one now: one marker.
             self.show_breakpoints(&file, cx);
             self.save_session(cx);
+            cx.notify();
         }
     }
 }
