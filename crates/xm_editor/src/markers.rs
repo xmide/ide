@@ -36,12 +36,12 @@ pub struct MarkerOwner {
 }
 
 /// The shape of a marker.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkerIcon {
     Dot,
     Ring,
     /// A character drawn in the editor's font, like `▶`.
-    Glyph(&'static str),
+    Glyph(SharedString),
 }
 
 /// How a marker looks. The colour is the owner's to choose, from the theme.
@@ -178,10 +178,10 @@ fn icon(look: &MarkerLook, ghost: bool) -> Div {
         look.color
     };
     let shape = div().size(px(9.0)).rounded_full();
-    match look.icon {
+    match &look.icon {
         MarkerIcon::Dot => shape.bg(color),
         MarkerIcon::Ring => shape.border_1().border_color(color),
-        MarkerIcon::Glyph(glyph) => div().text_color(color).child(glyph),
+        MarkerIcon::Glyph(glyph) => div().text_color(color).child(glyph.clone()),
     }
 }
 
@@ -392,7 +392,8 @@ mod tests {
         document.update(cx, |document, cx| {
             let marker = GutterMarker {
                 line: 2,
-                look: look(MarkerIcon::Dot),
+                // A glyph can be made at run time.
+                look: look(MarkerIcon::Glyph(format!("{}", 7).into())),
             };
             document.set_gutter_markers(second, vec![marker], cx);
             document.set_gutter_ghost(OWNER, Some(look(MarkerIcon::Ring)), cx);

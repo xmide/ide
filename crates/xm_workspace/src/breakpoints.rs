@@ -269,10 +269,10 @@ impl Workspace {
             let hollow = shown == BreakpointShown::Unverified;
             let conditional = breakpoint.condition.is_some() || breakpoint.hit_count.is_some();
             let icon = match (breakpoint.log_message.is_some(), conditional, hollow) {
-                (true, _, false) => MarkerIcon::Glyph("◆"),
-                (true, _, true) => MarkerIcon::Glyph("◇"),
-                (false, true, false) => MarkerIcon::Glyph("◉"),
-                (false, true, true) => MarkerIcon::Glyph("◎"),
+                (true, _, false) => MarkerIcon::Glyph("◆".into()),
+                (true, _, true) => MarkerIcon::Glyph("◇".into()),
+                (false, true, false) => MarkerIcon::Glyph("◉".into()),
+                (false, true, true) => MarkerIcon::Glyph("◎".into()),
                 (false, false, false) => MarkerIcon::Dot,
                 (false, false, true) => MarkerIcon::Ring,
             };

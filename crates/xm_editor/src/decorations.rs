@@ -14,6 +14,11 @@
 //! The same goes for text put inside a line ([`Document::set_inline_texts`]), such as the
 //! type of a variable after its name: what comes after it on the line is drawn further
 //! right, and it stays in front of the character it was put before.
+//!
+//! A decoration can say something about itself, its `hover`, shown in the hover popup
+//! while the pointer rests on it. A text can also have an `action`: a click on it then
+//! does not place the cursor but tells whoever listens to the editor, with the owner and
+//! that action ([`DecorationClicked`]).
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -78,6 +83,9 @@ impl RangeStyle {
 pub struct RangeDecoration {
     pub range: Range<usize>,
     pub style: RangeStyle,
+    /// Shown, with what else is known about the place, while the pointer rests on a word
+    /// of the range.
+    pub hover: Option<SharedString>,
 }
 
 /// A text drawn after the end of a line (the first line is 0), which is not part of the
@@ -88,6 +96,10 @@ pub struct LineText {
     pub text: SharedString,
     /// Its colour; without one it is drawn muted.
     pub color: Option<DecorationColor>,
+    /// Shown while the pointer rests on the text.
+    pub hover: Option<SharedString>,
+    /// Makes the text something to click: see [`DecorationClicked`].
+    pub action: Option<SharedString>,
 }
 
 /// A text drawn inside a line, before the character at `offset` (in bytes of the buffer),
@@ -98,6 +110,18 @@ pub struct InlineText {
     pub text: SharedString,
     /// Its colour; without one it is drawn muted.
     pub color: Option<DecorationColor>,
+    /// Shown while the pointer rests on the text.
+    pub hover: Option<SharedString>,
+    /// Makes the text something to click: see [`DecorationClicked`].
+    pub action: Option<SharedString>,
+}
+
+/// What an editor tells whoever subscribed to it when a text with an action, after a line
+/// or inside one, is clicked: whose it is and the action it was given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecorationClicked {
+    pub owner: DecorationOwner,
+    pub action: SharedString,
 }
 
 /// The decorations of a document, by owner, each owner's sorted by where they start.
@@ -123,14 +147,36 @@ impl Decorations {
     /// The texts inside the line that starts at `line_start` and is `len` bytes long, its
     /// end included, in the order they are drawn: by place, then by owner.
     pub(crate) fn inline_in(&self, line_start: usize, len: usize) -> Vec<&InlineText> {
+        let owned = self.inline_owned_in(line_start, len).into_iter();
+        owned.map(|(_, text)| text).collect()
+    }
+
+    /// [`Self::inline_in`], each text with its owner.
+    pub(crate) fn inline_owned_in(
+        &self,
+        line_start: usize,
+        len: usize,
+    ) -> Vec<(&DecorationOwner, &InlineText)> {
         let mut texts = Vec::new();
-        for of_owner in self.inline_texts.values() {
+        for (owner, of_owner) in &self.inline_texts {
             let from = of_owner.partition_point(|text| text.offset < line_start);
             let on_line = of_owner[from..].iter();
-            texts.extend(on_line.take_while(|text| text.offset <= line_start + len));
+            let on_line = on_line.take_while(|text| text.offset <= line_start + len);
+            texts.extend(on_line.map(|text| (owner, text)));
         }
-        texts.sort_by_key(|text| text.offset);
+        texts.sort_by_key(|(_, text)| text.offset);
         texts
+    }
+
+    /// What the decorations say about the character at `offset`: the hovers of the ranges
+    /// it is in, in the owners' order.
+    pub(crate) fn hovers_at(&self, offset: usize) -> impl Iterator<Item = &SharedString> {
+        self.sets.values().flat_map(move |decorations| {
+            let until = decorations.partition_point(|d| d.range.start <= offset);
+            let around = decorations[..until].iter();
+            let around = around.filter(move |decoration| decoration.range.end > offset);
+            around.filter_map(|decoration| decoration.hover.as_ref())
+        })
     }
 
     /// Whether some text is styled: an editor has nothing to work out for its lines if not.
@@ -140,9 +186,18 @@ impl Decorations {
 
     /// The texts to draw after the end of `line`, one per owner, in the owners' order.
     pub(crate) fn texts_after(&self, line: usize) -> impl Iterator<Item = &LineText> {
-        self.line_texts.values().filter_map(move |texts| {
+        self.owned_texts_after(line).map(|(_, text)| text)
+    }
+
+    /// [`Self::texts_after`], each text with its owner.
+    pub(crate) fn owned_texts_after(
+        &self,
+        line: usize,
+    ) -> impl Iterator<Item = (&DecorationOwner, &LineText)> {
+        self.line_texts.iter().filter_map(move |(owner, texts)| {
             let at = texts.partition_point(|text| text.line < line);
-            texts.get(at).filter(|text| text.line == line)
+            let text = texts.get(at).filter(|text| text.line == line);
+            text.map(|text| (owner, text))
         })
     }
 
@@ -329,7 +384,11 @@ mod tests {
     }
 
     fn decoration(range: Range<usize>, style: RangeStyle) -> RangeDecoration {
-        RangeDecoration { range, style }
+        RangeDecoration {
+            range,
+            style,
+            hover: None,
+        }
     }
 
     fn ranges(decorations: &Decorations, owner: &DecorationOwner) -> Vec<Range<usize>> {
@@ -528,6 +587,8 @@ mod tests {
             line,
             text: text.into(),
             color: None,
+            hover: None,
+            action: None,
         };
         document.update(cx, |document, cx| {
             // Sorted, one per line, and none past the last line.
@@ -627,6 +688,8 @@ mod tests {
             offset,
             text: text.into(),
             color: None,
+            hover: None,
+            action: None,
         }
     }
 
@@ -741,5 +804,114 @@ mod tests {
             assert!(document.decorations.is_empty());
         });
         assert_eq!(drawn(0, cx), None);
+    }
+    #[gpui::test]
+    fn decorations_say_what_they_are_and_texts_with_an_action_are_clicked(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        use crate::hover::HOVER_DELAY;
+        use crate::settings::LINE_HEIGHT;
+        use gpui::{Modifiers, point};
+
+        // Drawn as `let value: i32 = 1;   Ana` and `next   run`.
+        let (editor, cx) = open_editor("let value = 1;\nnext", cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        let (hints, blame) = (owner(0, "hints"), owner(1, "blame"));
+        let said = |text: &'static str| Some(SharedString::from(text));
+        document.update(cx, |document, cx| {
+            let mut mark = decoration(4..9, RangeStyle::default());
+            mark.hover = said("a mark");
+            document.set_range_decorations(hints.clone(), vec![mark], cx);
+            let mut kind = inline(9, ": i32");
+            (kind.hover, kind.action) = (said("its type"), said("pin"));
+            document.set_inline_texts(hints.clone(), vec![kind], cx);
+            let after = |line, text: &'static str, hover, action| LineText {
+                line,
+                text: text.into(),
+                color: None,
+                hover,
+                action,
+            };
+            let texts = vec![
+                after(0, "Ana", said("3 days ago"), None),
+                after(1, "run", None, said("run:1")),
+            ];
+            document.set_line_texts(blame.clone(), texts, cx);
+        });
+        cx.run_until_parked();
+        let (asked, clicked) = (Rc::new(RefCell::new(0)), Rc::new(RefCell::new(Vec::new())));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&editor, move |_, event: &crate::EditorEvent, _| {
+                if matches!(event, crate::EditorEvent::HoverRequested(_)) {
+                    *asked.borrow_mut() += 1;
+                }
+            })
+            .detach();
+            let clicked = clicked.clone();
+            cx.subscribe(&editor, move |_, event: &DecorationClicked, _| {
+                clicked.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+        let at = |line: usize, cells: f32, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                let down = LINE_HEIGHT * (line as f32 + 0.5);
+                editor.text_origin + point(editor.char_width * cells, down)
+            })
+        };
+        let rest = |line: usize, cells: f32, cx: &mut VisualTestContext| {
+            let position = at(line, cells, cx);
+            cx.simulate_mouse_move(position, None, Modifiers::default());
+            cx.executor().advance_clock(HOVER_DELAY * 2);
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                let text = editor.hover_text().map(ToString::to_string);
+                (editor.hover_place(), text)
+            })
+        };
+
+        // A text inside the line and one after it say their own, with nothing asked, and
+        // take no answer; the gap between the line and its text says nothing.
+        assert_eq!(rest(0, 10.5, cx), (Some(9), Some("its type".into())));
+        assert!(!editor.update(cx, |editor, cx| editor.show_hover(9, "late", cx)));
+        assert_eq!(rest(0, 23.0, cx), (Some(14), Some("3 days ago".into())));
+        assert_eq!(rest(0, 20.5, cx), (None, None));
+        // A text without a hover says nothing either.
+        assert_eq!(rest(1, 8.0, cx), (None, None));
+        assert_eq!(*asked.borrow(), 0);
+        // A word of a decorated range: asked about as any word, and what the decoration
+        // says is there at once, with the answers after it.
+        assert_eq!(rest(0, 5.5, cx), (Some(5), Some("a mark".into())));
+        assert_eq!(*asked.borrow(), 1);
+        assert!(editor.update(cx, |editor, cx| editor.show_hover(5, "a variable", cx)));
+        let text = editor.read_with(cx, |editor, _| editor.hover_text().cloned());
+        assert_eq!(text.unwrap().as_ref(), "a mark\n\na variable");
+
+        // A click on a text with an action is told with its owner and does not move the
+        // cursor; on one without, it is a click past the end of the line.
+        let head = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.selection().head())
+        };
+        let click = |line: usize, cells: f32, cx: &mut VisualTestContext| {
+            let position = at(line, cells, cx);
+            cx.simulate_click(position, Modifiers::default());
+        };
+        // (The pointer leaves the word first: its popup is over the line.)
+        assert_eq!(rest(1, 30.0, cx), (None, None));
+        click(0, 10.5, cx);
+        assert_eq!(head(cx), 0);
+        click(0, 23.0, cx);
+        assert_eq!(head(cx), 14);
+        click(1, 8.0, cx);
+        assert_eq!(head(cx), 14);
+        let told = |owner: &DecorationOwner, action: &'static str| DecorationClicked {
+            owner: owner.clone(),
+            action: action.into(),
+        };
+        assert_eq!(
+            *clicked.borrow(),
+            [told(&hints, "pin"), told(&blame, "run:1")]
+        );
     }
 }

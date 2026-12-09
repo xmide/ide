@@ -7,6 +7,11 @@
 //! question: an answer that comes late is dropped. The popup goes away when the pointer
 //! moves off the word, when the cursor moves or something is typed, on a scroll, and on
 //! Escape.
+//!
+//! What the decorations of the text say about themselves (see `decorations`) is shown the
+//! same way, and that the editor does know: the hover of a styled range is added to the
+//! answers for a word in it, and the hover of a text drawn after or inside a line is shown
+//! when the pointer rests on that text, with nothing asked.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -17,7 +22,9 @@ use gpui::{
 };
 use xm_text::Selection;
 
+use crate::decorations::{DecorationClicked, DecorationOwner};
 use crate::editor::{Editor, EditorEvent};
+use crate::measure::LineMeasure;
 use crate::settings::{FONT_FAMILY, LINE_HEIGHT};
 
 /// How long the pointer rests on a word before hover is asked for.
@@ -26,11 +33,34 @@ pub const HOVER_DELAY: Duration = Duration::from_millis(400);
 /// The most lines of an answer that are shown.
 const MAX_LINES: usize = 30;
 
+/// What the pointer is on that hover can be about.
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    /// A word of the text.
+    Word(Range<usize>),
+    /// A text a feature drew after the line that ends at `place`, or inside a line in
+    /// front of the character at `place`.
+    Drawn {
+        owner: DecorationOwner,
+        inline: bool,
+        place: usize,
+    },
+}
+
+/// A text a feature drew after or inside a line, under the pointer.
+pub(crate) struct DrawnText {
+    target: Target,
+    hover: Option<SharedString>,
+    action: Option<SharedString>,
+}
+
 /// Where an editor is with hover.
 #[derive(Default)]
 pub(crate) struct Hover {
-    /// The word the pointer is on, if it is on one.
-    word: Option<Range<usize>>,
+    /// What the pointer is on, if it is on a word or on a drawn text.
+    target: Option<Target>,
+    /// What is shown is a drawn text's own hover: nobody was asked, and no answer is taken.
+    own: bool,
     /// Runs while the pointer rests on that word, until hover is asked for.
     rest: Option<Task<()>>,
     /// The place hover was asked for and not yet dismissed.
@@ -67,27 +97,125 @@ impl Editor {
         (under != '\n' && word.contains(&offset)).then_some((word, offset))
     }
 
+    /// The text a feature drew after or inside a line that is under a point of the window.
+    fn drawn_text_under(
+        &self,
+        position: gpui::Point<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<DrawnText> {
+        let x = position.x - self.text_origin.x + px(self.scroll.x);
+        let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
+        let line = (y / f32::from(LINE_HEIGHT)).floor();
+        if x < px(0.0) || line < 0.0 || line as usize >= self.buffer.line_count() {
+            return None;
+        }
+        let line = line as usize;
+        let decorations = &self.document().read(cx).decorations;
+        if decorations.is_empty() {
+            return None;
+        }
+        let text = self.buffer.line_text(line).ok()?;
+        let start = self.buffer.point_to_offset(xm_text::Point::new(line, 0));
+        let start = start.ok()?;
+        let measure = self.measure_line(line, &text, self.char_width, window, cx);
+        let inline = decorations.inline_owned_in(start, text.len()).into_iter();
+        let mut inline = inline.zip(measure.inset_spans());
+        if let Some(((owner, inline), _)) = inline.find(|(_, span)| span.contains(&x)) {
+            let (owner, place) = (owner.clone(), inline.offset);
+            return Some(DrawnText {
+                target: Target::Drawn {
+                    owner,
+                    inline: true,
+                    place,
+                },
+                hover: inline.hover.clone(),
+                action: inline.action.clone(),
+            });
+        }
+        // After the line, each behind its gap: as `render` lays them out.
+        let mut left = measure.width();
+        for (owner, after) in decorations.owned_texts_after(line) {
+            left += self.char_width * crate::editor::LINE_TEXT_GAP as f32;
+            let width = LineMeasure::new(&after.text, self.char_width, window).width();
+            if (left..left + width).contains(&x) {
+                let (owner, place) = (owner.clone(), start + text.len());
+                return Some(DrawnText {
+                    target: Target::Drawn {
+                        owner,
+                        inline: false,
+                        place,
+                    },
+                    hover: after.hover.clone(),
+                    action: after.action.clone(),
+                });
+            }
+            left += width;
+        }
+        None
+    }
+
+    /// A press of the left button at `position`: if it is on a drawn text that has an
+    /// action, says so to whoever listens and returns true. The click is then not the
+    /// text's: the cursor stays where it is.
+    pub(crate) fn click_drawn_text(
+        &mut self,
+        position: gpui::Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(DrawnText {
+            target: Target::Drawn { owner, .. },
+            action: Some(action),
+            ..
+        }) = self.drawn_text_under(position, window, cx)
+        else {
+            return false;
+        };
+        cx.emit(DecorationClicked { owner, action });
+        true
+    }
+
     /// The pointer is at `position` of the window, or not over this editor's text. Resting
-    /// on a word asks for hover; leaving the word takes away what was shown for it.
+    /// on a word asks for hover, and resting on a drawn text shows its own; leaving it
+    /// takes away what was shown for it.
     pub(crate) fn pointer_moved(
         &mut self,
         position: Option<gpui::Point<Pixels>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let under = position.and_then(|position| self.word_under(position, window, cx));
-        let word = under.as_ref().map(|(word, _)| word.clone());
-        if word == self.hover.word {
+        let drawn = position.and_then(|position| self.drawn_text_under(position, window, cx));
+        let under = match drawn {
+            Some(_) => None,
+            None => position.and_then(|position| self.word_under(position, window, cx)),
+        };
+        let word = under.as_ref().map(|(word, _)| Target::Word(word.clone()));
+        let target = drawn.as_ref().map(|drawn| drawn.target.clone()).or(word);
+        if target == self.hover.target {
             return;
         }
         self.hide_hover(cx);
-        self.hover.word = word;
-        let Some((_, offset)) = under else {
+        self.hover.target = target;
+        let own = drawn.and_then(|drawn| match drawn.target {
+            Target::Drawn { place, .. } => drawn.hover.map(|hover| (place, hover)),
+            Target::Word(_) => None,
+        });
+        if own.is_none() && under.is_none() {
             return;
-        };
+        }
         self.hover.rest = Some(cx.spawn(async move |editor, cx| {
             cx.background_executor().timer(HOVER_DELAY).await;
-            let _ = editor.update(cx, |editor, cx| editor.ask_hover(offset, cx));
+            let _ = editor.update(cx, |editor, cx| match (own, under) {
+                (Some((place, text)), _) => {
+                    let hover = &mut editor.hover;
+                    (hover.rest, hover.place, hover.text) = (None, Some(place), Some(text));
+                    hover.own = true;
+                    cx.notify();
+                }
+                (None, Some((_, offset))) => editor.ask_hover(offset, cx),
+                (None, None) => {}
+            });
         }));
     }
 
@@ -97,6 +225,12 @@ impl Editor {
         self.hover.place = Some(place);
         self.hover.text = None;
         cx.emit(EditorEvent::HoverRequested(place));
+        // What the decorations of that place say is known here.
+        let decorations = &self.document().read(cx).decorations;
+        let said: Vec<_> = decorations.hovers_at(place).cloned().collect();
+        for text in said {
+            self.show_hover(place, &text, cx);
+        }
         cx.notify();
     }
 
@@ -120,7 +254,7 @@ impl Editor {
     /// those lines themselves are not shown. A second answer for the same place is added
     /// under the first.
     pub fn show_hover(&mut self, place: usize, text: &str, cx: &mut Context<Self>) -> bool {
-        if self.hover.place != Some(place) || text.trim().is_empty() {
+        if self.hover.place != Some(place) || self.hover.own || text.trim().is_empty() {
             return false;
         }
         let text = match &self.hover.text {
@@ -136,7 +270,7 @@ impl Editor {
     /// is not shown.
     pub(crate) fn hide_hover(&mut self, cx: &mut Context<Self>) {
         let hover = &mut self.hover;
-        hover.rest = None;
+        (hover.rest, hover.own) = (None, false);
         if hover.place.take().is_some() | hover.text.take().is_some() {
             cx.notify();
         }

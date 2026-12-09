@@ -26,7 +26,7 @@ const RIGHT_MARGIN_COLUMNS: usize = 2;
 
 /// Room between the end of a line and a text a feature put after it, and between two such
 /// texts, in characters.
-const LINE_TEXT_GAP: usize = 3;
+pub(crate) const LINE_TEXT_GAP: usize = 3;
 
 /// Width of the bar drawn at the cursor.
 const CURSOR_WIDTH: Pixels = px(2.0);
@@ -542,6 +542,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.click_count == 1 && self.click_drawn_text(event.position, window, cx) {
+            return;
+        }
         let selection = match event.click_count {
             1 => {
                 let offset = self.offset_at(event.position, true, window, cx);
@@ -1367,6 +1370,7 @@ fn measure_line<'a>(
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
+impl EventEmitter<crate::decorations::DecorationClicked> for Editor {}
 
 impl Focusable for Editor {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -1710,7 +1714,7 @@ pub(crate) mod tests {
         let reported = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let _subscription = cx.update(|_, cx| {
             let reported = reported.clone();
-            cx.subscribe(&editor, move |editor, event, cx| {
+            cx.subscribe(&editor, move |editor, event: &EditorEvent, cx| {
                 if *event == EditorEvent::ModifiedChanged {
                     reported.borrow_mut().push(editor.read(cx).is_modified(cx));
                 }
@@ -1773,7 +1777,9 @@ pub(crate) mod tests {
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let _subscription = cx.update(|_, cx| {
             let events = events.clone();
-            cx.subscribe(&second, move |_, event, _| events.borrow_mut().push(*event))
+            cx.subscribe(&second, move |_, event: &EditorEvent, _| {
+                events.borrow_mut().push(*event)
+            })
         });
         // (text, cursor, modified) of an editor.
         let state = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
@@ -2106,7 +2112,7 @@ pub(crate) mod tests {
         let edits = std::rc::Rc::new(std::cell::Cell::new(0));
         let _subscription = cx.update(|_, cx| {
             let edits = edits.clone();
-            cx.subscribe(&field, move |_, event, _| {
+            cx.subscribe(&field, move |_, event: &EditorEvent, _| {
                 if *event == EditorEvent::Edited {
                     edits.set(edits.get() + 1);
                 }

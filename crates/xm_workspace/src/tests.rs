@@ -5247,7 +5247,11 @@ fn breakpoints_are_toggled_in_the_gutter_and_with_a_key_where_a_debugger_allows(
             let color = xm_theme::colors(cx).breakpoint;
             let markers = document.read(cx).gutter_markers(BREAKPOINT_MARKERS);
             let marker = |marker: &xm_editor::GutterMarker| {
-                (marker.line, marker.look.icon, marker.look.color == color)
+                (
+                    marker.line,
+                    marker.look.icon.clone(),
+                    marker.look.color == color,
+                )
             };
             markers.iter().map(marker).collect::<Vec<_>>()
         })
@@ -5271,15 +5275,17 @@ fn breakpoints_are_toggled_in_the_gutter_and_with_a_key_where_a_debugger_allows(
         });
         cx.run_until_parked();
     };
-    let (dot, ring) = (MarkerIcon::Dot, MarkerIcon::Ring);
 
     // A click in the lane puts one on the line, the key one on the cursor's line (the
     // first); another click or press takes it away.
     click(2, cx);
     cx.simulate_keystrokes("f9");
-    assert_eq!(shown(&a, cx), [(2, dot, true), (0, dot, true)]);
+    assert_eq!(
+        shown(&a, cx),
+        [(2, MarkerIcon::Dot, true), (0, MarkerIcon::Dot, true)]
+    );
     click(2, cx);
-    assert_eq!(shown(&a, cx), [(0, dot, true)]);
+    assert_eq!(shown(&a, cx), [(0, MarkerIcon::Dot, true)]);
     assert!(said(cx).is_empty());
 
     // While something is debugged it is hollow until confirmed; not enabled, it is grey.
@@ -5290,13 +5296,13 @@ fn breakpoints_are_toggled_in_the_gutter_and_with_a_key_where_a_debugger_allows(
         workspace.refresh_breakpoints(cx);
         id
     });
-    assert_eq!(shown(&a, cx), [(0, ring, true)]);
+    assert_eq!(shown(&a, cx), [(0, MarkerIcon::Ring, true)]);
     workspace.update(cx, |workspace, cx| {
         let verified = BreakpointState::Verified { line: 0 };
         workspace.breakpoints_mut().set_state(session, id, verified);
         workspace.refresh_breakpoints(cx);
     });
-    assert_eq!(shown(&a, cx), [(0, dot, true)]);
+    assert_eq!(shown(&a, cx), [(0, MarkerIcon::Dot, true)]);
     workspace.update(cx, |workspace, cx| {
         let disabled = xm_project::Breakpoint {
             enabled: false,
@@ -5304,7 +5310,7 @@ fn breakpoints_are_toggled_in_the_gutter_and_with_a_key_where_a_debugger_allows(
         };
         workspace.set_breakpoint(&a, disabled, cx);
     });
-    assert_eq!(shown(&a, cx), [(0, dot, false)]);
+    assert_eq!(shown(&a, cx), [(0, MarkerIcon::Dot, false)]);
 
     // A file no debugger can stop in has none, and the key says why.
     workspace.update_in(cx, |workspace, window, cx| {
@@ -5337,7 +5343,7 @@ fn breakpoints_are_toggled_in_the_gutter_and_with_a_key_where_a_debugger_allows(
             .register("test", "plain")
     });
     cx.run_until_parked();
-    assert_eq!(shown(&a, cx), [(0, dot, false)]);
+    assert_eq!(shown(&a, cx), [(0, MarkerIcon::Dot, false)]);
 }
 
 #[gpui::test]
@@ -5373,7 +5379,7 @@ fn a_breakpoints_condition_hit_count_and_log_message_are_typed_under_its_line(
             let markers = document.gutter_markers(BREAKPOINT_MARKERS).iter();
             let look = |marker: &xm_editor::GutterMarker| {
                 let says = marker.look.tooltip.as_ref().map(ToString::to_string);
-                (marker.look.icon, says.unwrap_or_default())
+                (marker.look.icon.clone(), says.unwrap_or_default())
             };
             markers.map(look).collect::<Vec<_>>()
         })
@@ -5410,7 +5416,7 @@ fn a_breakpoints_condition_hit_count_and_log_message_are_typed_under_its_line(
     assert_eq!(kept(cx), std::slice::from_ref(&conditional));
     assert_eq!(
         drawn(cx),
-        [(MarkerIcon::Glyph("◉"), "Condition: n > 2".into())]
+        [(MarkerIcon::Glyph("◉".into()), "Condition: n > 2".into())]
     );
 
     // The keyboard is back in the editor, on that line: the command finds it. Escape
@@ -5427,7 +5433,7 @@ fn a_breakpoints_condition_hit_count_and_log_message_are_typed_under_its_line(
     cx.simulate_input("n is {n}");
     cx.simulate_keystrokes("enter");
     let says = "Condition: n > 2 · Log message: n is {n}";
-    assert_eq!(drawn(cx), [(MarkerIcon::Glyph("◆"), says.into())]);
+    assert_eq!(drawn(cx), [(MarkerIcon::Glyph("◆".into()), says.into())]);
     cx.dispatch_action(EditBreakpointLogMessage);
     cx.simulate_input("!");
     cx.simulate_keystrokes("enter");

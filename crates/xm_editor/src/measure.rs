@@ -73,6 +73,16 @@ impl<'a> LineMeasure<'a> {
         before.fold(self.text_x(column), |x, (_, width)| x + *width)
     }
 
+    /// Where each inset is drawn across the line, in their order.
+    pub(crate) fn inset_spans(&self) -> impl Iterator<Item = std::ops::Range<Pixels>> + '_ {
+        let mut before = Pixels::ZERO;
+        self.insets.iter().map(move |(column, width)| {
+            let start = self.text_x(*column) + before;
+            before += *width;
+            start..start + *width
+        })
+    }
+
     /// Where a place `x` across the line as it is drawn would be if the line had no
     /// insets: the room they take is removed, and a place on one is where it starts.
     pub(crate) fn without_insets(&self, x: Pixels) -> Pixels {
