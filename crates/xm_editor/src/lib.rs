@@ -11,6 +11,7 @@
 //!   showing it.
 //! - `completion`: asking what could be written at the cursor, and the list to choose from.
 //! - `hover`: asking about the place the pointer rests on, and the popup with the answer.
+//! - `line_view`: a view some feature shows under a line.
 //! - `markers`: icons features put next to the line numbers, which follow the text.
 //! - `actions`: the editor's keyboard actions and their default keys.
 //! - `input`: how typed text reaches the editor, including dead keys and input methods.
@@ -23,6 +24,7 @@ mod document;
 mod editor;
 mod hover;
 mod input;
+mod line_view;
 mod markers;
 mod measure;
 mod platform;

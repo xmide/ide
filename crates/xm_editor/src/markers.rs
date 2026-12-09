@@ -8,7 +8,8 @@
 //! ([`Document::gutter_markers`]). The gutter only has the column while some owner uses it.
 //!
 //! What the pointer does in the column is told to whoever listens to the editor, with the
-//! owner of the lane and the line: [`EditorEvent::GutterClicked`] and
+//! owner of the lane and the line: [`EditorEvent::GutterClicked`],
+//! [`EditorEvent::GutterMenuRequested`] (the right button) and
 //! [`EditorEvent::GutterHovered`]. An owner can also give a *ghost*, drawn faded on the line
 //! of its lane the pointer is over when that line has no marker: what a click would put
 //! there.
@@ -258,12 +259,19 @@ impl Editor {
                     cx.emit(EditorEvent::GutterClicked(place));
                 }
             };
+        let menu =
+            |editor: &mut Self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+                if let Some(place) = editor.gutter_place(event.position, cx) {
+                    cx.emit(EditorEvent::GutterMenuRequested(place));
+                }
+            };
         let column = column
             .id("gutter-markers")
             .flex_none()
             .on_mouse_move(cx.listener(moved))
             .on_hover(cx.listener(left))
-            .on_mouse_down(MouseButton::Left, cx.listener(pressed));
+            .on_mouse_down(MouseButton::Left, cx.listener(pressed))
+            .on_mouse_down(MouseButton::Right, cx.listener(menu));
         (column, tooltip)
     }
 }
@@ -396,6 +404,10 @@ mod tests {
             cx.simulate_mouse_move(position, None, Modifiers::default());
             cx.simulate_click(position, Modifiers::default());
         }
+        // The right button there asks for the place's menu.
+        let position = at(0.5, 1.5, cx);
+        cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::default());
         let place = |owner, line| GutterPlace { owner, line };
         let (on_marker, on_ghost) = (place(second, 2), place(OWNER, 1));
         let expected = [
@@ -403,6 +415,7 @@ mod tests {
             EditorEvent::GutterClicked(on_marker),
             EditorEvent::GutterHovered(Some(on_ghost)),
             EditorEvent::GutterClicked(on_ghost),
+            EditorEvent::GutterMenuRequested(on_ghost),
         ];
         assert_eq!(*heard.borrow(), expected);
 

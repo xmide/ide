@@ -522,7 +522,9 @@ impl Workspace {
                 EditorEvent::GutterClicked(place) if place.owner == BREAKPOINT_MARKERS => {
                     this.toggle_breakpoint_in(editor.entity_id(), place.line, cx)
                 }
-                EditorEvent::GutterClicked(_) | EditorEvent::GutterHovered(_) => {}
+                EditorEvent::GutterClicked(_)
+                | EditorEvent::GutterMenuRequested(_)
+                | EditorEvent::GutterHovered(_) => {}
             },
         )
         .detach();

@@ -62,6 +62,8 @@ pub enum EditorEvent {
     /// The left button was pressed on this lane and line of the gutter's marker column,
     /// with or without a marker there. See `markers.rs`.
     GutterClicked(GutterPlace),
+    /// The right button was pressed there: the user wants the menu of that place.
+    GutterMenuRequested(GutterPlace),
     /// The pointer is now on this lane and line of the marker column, or left the column.
     GutterHovered(Option<GutterPlace>),
 }
@@ -89,6 +91,8 @@ pub struct Editor {
     underlines: Vec<Underline>,
     /// The popup about the place the pointer rests on. See `hover.rs`.
     pub(crate) hover: crate::hover::Hover,
+    /// The view a feature shows under a line. See `line_view.rs`.
+    pub(crate) line_view: Option<crate::line_view::LineView>,
     /// The open question of what could be written at the cursor, with its answers.
     pub(crate) completions: Option<crate::completion::Completions>,
     /// See [`Editor::set_completion_triggers`].
@@ -122,7 +126,7 @@ pub struct Editor {
     scroll_limits: ScrollLimits,
     /// Size of the area the text is drawn in, measured while painting. Zero until the first
     /// frame has been painted.
-    text_area: Size<Pixels>,
+    pub(crate) text_area: Size<Pixels>,
     /// Where the top left corner of that area is in the window, to know which text is under
     /// the mouse.
     pub(crate) text_origin: gpui::Point<Pixels>,
@@ -170,6 +174,7 @@ impl Editor {
             highlights: Vec::new(),
             underlines: Vec::new(),
             hover: crate::hover::Hover::default(),
+            line_view: None,
             completions: None,
             completion_triggers: Vec::new(),
             single_line: false,
@@ -1108,9 +1113,11 @@ impl Render for Editor {
         let single_line = self.single_line;
         let several = self.selections.len() > 1;
         let hover = self.render_hover(window, cx);
+        let line_view = self.render_line_view(visible.rows.clone());
         let completions = self.render_completions(window, cx);
         let popup = self.has_hover() || self.has_completions();
         handle_actions(div(), !single_line, several, popup, cx)
+            .children(line_view)
             .children(hover)
             .children(completions)
             .track_focus(&self.focus_handle)
