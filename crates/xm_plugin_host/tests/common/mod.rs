@@ -58,10 +58,16 @@ pub fn fixture_folder() -> &'static Path {
 /// A plugin folder holding the example plugin (`examples/counter-plugin`) as its guide says
 /// to build it: its manifest, and its release component where the manifest expects it.
 pub fn example_folder() -> PathBuf {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter-plugin");
-    let built = build(&source, "counter-plugin", true);
+    example_folder_of("counter-plugin")
+}
 
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("counter-plugin");
+/// [`example_folder`] for the example plugin in `examples/<name>`.
+pub fn example_folder_of(name: &str) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let source = source.join(name);
+    let built = build(&source, name, true);
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let manifest = fs::read_to_string(source.join(MANIFEST_FILE)).unwrap();
     let entry = xm_plugin_api::Manifest::parse(&manifest).unwrap().entry;
     let component = folder.join(&entry);

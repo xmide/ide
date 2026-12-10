@@ -1,0 +1,12 @@
+id = "example.marks"
+name = "Marks"
+version = "0.1.0"
+api_version = "0.1"
+# Where `cargo build --target wasm32-wasip2 --release` puts the component, so this folder
+# can be installed as it is.
+entry = "target/wasm32-wasip2/release/marks_plugin.wasm"
+
+# The files whose text the plugin decorates when they are open in the text editor: by
+# name here; `languages = ["rust"]` would name them by language.
+[contributes.decorations]
+patterns = ["*.txt", "*.md"]
