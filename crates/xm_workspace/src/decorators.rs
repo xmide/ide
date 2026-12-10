@@ -4,8 +4,9 @@
 //! `decorations`); the workspace knows which files are open. A decorator, such as a plugin,
 //! says which files it decorates and is kept told of them through the
 //! [`DecoratorRegistry`]: each such file open as text is a *document* with an id, and the
-//! decorator hears that it was opened, its text and version each time it changes, the
-//! action of a text or gutter marker of its own that was clicked, and that it was closed
+//! decorator hears that it was opened, its text and version each time it changes, which
+//! of its lines are on screen, the action of a text or gutter marker of its own that was
+//! clicked, and that it was closed
 //! ([`DocumentNews`]). A file that is renamed is closed and opened again, and the documents
 //! of a window are closed with it.
 //!
@@ -28,6 +29,7 @@ use xm_editor::{
     LineText, MarkerOwner, RangeDecoration,
 };
 
+use crate::pane::Pane;
 use crate::{Workspace, language_id};
 
 /// Where the decorations of decorators are laid among those of the IDE's own features:
@@ -45,6 +47,10 @@ pub enum DocumentNews {
     /// The document's text, after it was opened and each time it changes: `version` is
     /// what [`set_decorations`] is given back, and only grows.
     Text { version: u64, text: String },
+    /// The lines of the document that are on screen, from `first` to `last`, the first
+    /// line being 0: told once they are known and each time they change. With several tabs
+    /// in front showing the document, from the first line of any to the last of any.
+    Visible { first: usize, last: usize },
     /// The user clicked a text or marker of the decorator's that has this action.
     Action(SharedString),
     /// The last news of a document: its decorations are gone.
@@ -317,13 +323,33 @@ pub(crate) struct DecoratedFile {
     document: Entity<Document>,
     /// The version of the text the decorator was last told of.
     seen: u64,
+    /// The first and last line on screen the decorator was last told of.
+    visible: Option<(usize, usize)>,
+}
+
+/// The first and last line of `document` on screen in the tabs in front of `panes`. `None`
+/// if none shows it, or none was drawn yet.
+fn lines_on_screen(
+    panes: &[Entity<Pane>],
+    document: &Entity<Document>,
+    cx: &App,
+) -> Option<(usize, usize)> {
+    let front = panes.iter().filter_map(|pane| pane.read(cx).active_view());
+    let editors = front.filter_map(|view| view.clone().downcast::<Editor>().ok());
+    let lines = editors.filter_map(|editor| {
+        let editor = editor.read(cx);
+        let lines = editor.visible_lines();
+        (editor.document() == document && !lines.is_empty()).then(|| (lines.start, lines.end - 1))
+    });
+    lines.reduce(|all, lines| (all.0.min(lines.0), all.1.max(lines.1)))
 }
 
 impl Workspace {
     /// Tells each decorator what changed among the open text files that are its own since
     /// it was last told: those that are closed, renamed or no longer its own are closed,
-    /// the new ones opened, and the text of those that changed is sent. Called after every
-    /// edit, when a file is opened, and every moment with the project's upkeep.
+    /// the new ones opened, the text of those that changed is sent, and so are the lines on
+    /// screen of those where they changed. Called after every edit, when a file is opened,
+    /// and every moment with the project's upkeep, which is what notices scrolling.
     pub(crate) fn sync_decorators(&mut self, cx: &mut Context<Self>) {
         let registry = cx.default_global::<DecoratorRegistry>();
         let decorators = registry.decorators.iter();
@@ -383,6 +409,7 @@ impl Workspace {
                             path: path.clone(),
                             document: document.clone(),
                             seen: version,
+                            visible: None,
                         });
                         let (path, language) = (path.clone(), language.clone());
                         let opened = DocumentNews::Opened { path, language };
@@ -390,6 +417,16 @@ impl Workspace {
                         news.push((tell.clone(), id, text));
                     }
                 }
+            }
+        }
+        for open in &mut kept {
+            let visible = lines_on_screen(&self.panes, &open.document, cx);
+            let decorator = decorators.iter().find(|(owner, ..)| *owner == open.owner);
+            if let (Some((first, last)), Some((.., tell))) = (visible, decorator)
+                && visible != open.visible
+            {
+                open.visible = visible;
+                news.push((tell.clone(), open.id, DocumentNews::Visible { first, last }));
             }
         }
         self.decorated = kept;

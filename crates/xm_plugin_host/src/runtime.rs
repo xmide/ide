@@ -2,7 +2,7 @@
 //! the thread that draws the IDE.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     env, fs, io,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
@@ -539,6 +539,37 @@ enum Request {
     Stop,
 }
 
+impl Request {
+    /// Whether this is the text or the visible lines of a document while a newer one for
+    /// the same document is among `waiting`: the plugin is busy or the user types faster
+    /// than it works, and only the last one matters (decision-33).
+    fn is_outdated_by(&self, waiting: &VecDeque<Request>) -> bool {
+        let Request::Document {
+            plugin_id,
+            document,
+            call,
+        } = self
+        else {
+            return false;
+        };
+        if !matches!(call, DocumentCall::Text { .. } | DocumentCall::Visible(..)) {
+            return false;
+        }
+        waiting.iter().any(|later| match later {
+            Request::Document {
+                plugin_id: its,
+                document: of,
+                call: newer,
+            } => {
+                its == plugin_id
+                    && of == document
+                    && std::mem::discriminant(newer) == std::mem::discriminant(call)
+            }
+            _ => false,
+        })
+    }
+}
+
 /// The running plugins. They live on their own thread; this is the handle to ask things of
 /// them. Dropping it waits for the call in progress, if any, then stops the thread, the
 /// plugins and the processes they started.
@@ -583,11 +614,25 @@ impl PluginRuntime {
             .spawn(move || {
                 plugins.activate_all(&plugins_dir);
                 (plugins.emit)(PluginEvent::Ready);
-                for request in incoming {
+                let mut waiting = VecDeque::new();
+                loop {
+                    if waiting.is_empty() {
+                        match incoming.recv() {
+                            Ok(request) => waiting.push_back(request),
+                            Err(_) => break,
+                        }
+                    }
+                    // Everything asked while the last call ran, to see what is out of date.
+                    waiting.extend(incoming.try_iter());
+                    let Some(request) = waiting.pop_front() else {
+                        continue;
+                    };
                     if matches!(request, Request::Stop) {
                         break;
                     }
-                    plugins.serve(request);
+                    if !request.is_outdated_by(&waiting) {
+                        plugins.serve(request);
+                    }
                 }
                 // The plugins are dropped here, and their sidecars killed.
             })?;
@@ -741,7 +786,8 @@ impl PluginRuntime {
     }
 
     /// Gives the plugin the text of an open document: after opening it and each time the
-    /// text changes, with a greater `version` each time.
+    /// text changes, with a greater `version` each time. A text still waiting for the plugin
+    /// when a newer one of the document is sent is never delivered.
     pub fn send_document_text(
         &self,
         plugin_id: &str,
@@ -753,6 +799,7 @@ impl PluginRuntime {
     }
 
     /// Tells the plugin which lines of an open document are on screen, the first being 0.
+    /// As with the text, only the last of those waiting is delivered.
     pub fn send_document_visible(&self, plugin_id: &str, document: DocumentId, lines: (u32, u32)) {
         self.document(plugin_id, document, DocumentCall::Visible(lines.0, lines.1));
     }

@@ -646,3 +646,66 @@ fn a_plugin_is_loaded_unloaded_and_loaded_again_while_the_others_run() {
         }
     }
 }
+
+#[test]
+fn only_the_last_text_and_lines_waiting_for_a_busy_plugin_are_delivered() {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-busy");
+    let _ = fs::remove_dir_all(&plugins_dir);
+    install(&plugins_dir, "hello", None, true);
+    let (sender, events) = mpsc::channel();
+    // The plugin thread is kept busy by not returning from the report of a click until
+    // the test says so.
+    let (release, held) = mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let runtime = PluginRuntime::start(plugins_dir, move |event| {
+        let thread = thread::current().name().unwrap_or_default().to_owned();
+        let busy = matches!(&event, PluginEvent::Message { message, .. }
+            if message.starts_with("Clicked"));
+        sender.send((event, thread)).unwrap();
+        if busy {
+            held.lock().unwrap().recv().unwrap();
+        }
+    })
+    .unwrap();
+    while !matches!(next(&events), PluginEvent::Ready) {}
+
+    let card = PathBuf::from("/cards/wishes.greeting");
+    runtime.open_document("xmide.hello", 3, card.clone(), None);
+    runtime.open_document("xmide.hello", 4, card, None);
+    runtime.send_document_action("xmide.hello", 3, "count".into());
+    while !matches!(next(&events), PluginEvent::Message { .. }) {}
+
+    // All of this waits; of each document only the last text and the last lines are taken.
+    runtime.send_document_text("xmide.hello", 3, 1, "H".into());
+    runtime.send_document_text("xmide.hello", 3, 2, "He".into());
+    runtime.send_document_visible("xmide.hello", 3, (0, 0));
+    runtime.send_document_text("xmide.hello", 4, 1, "Hello".into());
+    runtime.send_document_text("xmide.hello", 3, 3, "Hey".into());
+    runtime.send_document_visible("xmide.hello", 3, (1, 2));
+    release.send(()).unwrap();
+    assert!(matches!(
+        next(&events),
+        PluginEvent::DecorationsSet { document: 4, version: 1, decorations, .. }
+            if decorations.line_texts[0].text == "5 bytes"
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::DecorationsSet { document: 3, version: 3, decorations, .. }
+            if decorations.line_texts[0].text == "3 bytes"
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::Log { message, .. } if message == "document 3 shows lines 1 to 2"
+    ));
+
+    // Nothing is behind: what is sent now is taken at once.
+    runtime.send_document_text("xmide.hello", 3, 4, "Hi".into());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::DecorationsSet {
+            document: 3,
+            version: 4,
+            ..
+        }
+    ));
+}

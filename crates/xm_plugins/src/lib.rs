@@ -1301,6 +1301,10 @@ fn register_decorator(manifest: &Manifest, cx: &mut App) {
             DocumentNews::Text { version, text } => {
                 runtime.send_document_text(&plugin_id, document, version, text);
             }
+            DocumentNews::Visible { first, last } => {
+                let lines = (first as u32, last as u32);
+                runtime.send_document_visible(&plugin_id, document, lines);
+            }
             DocumentNews::Action(action) => {
                 runtime.send_document_action(&plugin_id, document, action.to_string());
             }

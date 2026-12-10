@@ -5734,7 +5734,12 @@ fn decorators_are_told_of_their_open_files_and_draw_on_the_version_they_saw(
         let decorates = |path: &std::path::Path, _: Option<&str>| {
             path.extension().is_some_and(|extension| extension == "txt")
         };
-        let tell = move |id, news, _: &mut App| heard.borrow_mut().push((id, news));
+        // The lines on screen have a test of their own.
+        let tell = move |id, news, _: &mut App| {
+            if !matches!(news, DocumentNews::Visible { .. }) {
+                heard.borrow_mut().push((id, news));
+            }
+        };
         let registry = cx.default_global::<DecoratorRegistry>();
         registry.register("acme.blame", decorates, tell);
     });
@@ -5987,4 +5992,73 @@ fn a_decorators_markers_share_a_lane_and_its_documents_close_with_the_window(
     });
     assert_eq!(heard.take(), [DocumentNews::Closed]);
     assert!(lines(cx).is_empty());
+}
+
+#[gpui::test]
+fn decorators_are_told_the_lines_on_screen_of_their_documents(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+
+    let folder = TestFolder::new("decorator-lines", &["a.txt"]);
+    let a = folder.0.join("a.txt");
+    // Lines 0 to 300, the last one empty.
+    std::fs::write(&a, "line\n".repeat(300)).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let heard = heard.clone();
+        let tell = move |id, news, _: &mut App| {
+            if let DocumentNews::Visible { first, last } = news {
+                heard.borrow_mut().push((id, first, last));
+            }
+        };
+        let registry = cx.default_global::<DecoratorRegistry>();
+        registry.register("acme.cover", |_, _| true, tell);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+    });
+    // Nothing is known before the editor is drawn.
+    assert!(heard.borrow().is_empty());
+    // What the upkeep does every moment.
+    let told = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| workspace.sync_decorators(cx));
+        heard.take()
+    };
+    let active_editor = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.pane().read(cx).active_view().unwrap().clone();
+            view.downcast::<Editor>().unwrap()
+        })
+    };
+
+    // The top of the file, said once.
+    let top = told(cx);
+    let [(1, 0, bottom)] = top[..] else {
+        panic!("{top:?}");
+    };
+    assert!(bottom > 0 && bottom < 300);
+    assert_eq!(told(cx), []);
+
+    // A second tab on the same lines changes nothing; scrolled to the end, the document
+    // is on screen from the top of one tab to the bottom of the other.
+    let first = active_editor(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.split_active_tab(Direction::Right, window, cx);
+    });
+    assert_eq!(told(cx), []);
+    let second = active_editor(cx);
+    assert_ne!(first, second);
+    second.update(cx, |editor, cx| editor.scroll_to_end(cx));
+    assert_eq!(told(cx), [(1, 0, 300)]);
+
+    // Both at the end: only the last lines.
+    first.update(cx, |editor, cx| editor.scroll_to_end(cx));
+    let end = told(cx);
+    let [(1, from, 300)] = end[..] else {
+        panic!("{end:?}");
+    };
+    assert!(from > bottom);
+    assert_eq!(told(cx), []);
 }

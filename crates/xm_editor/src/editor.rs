@@ -148,6 +148,8 @@ pub struct Editor {
     pub(crate) scroll: Scroll,
     /// Limits computed by the last render, used when the next wheel event arrives.
     scroll_limits: ScrollLimits,
+    /// The lines the last render drew. See [`Editor::visible_lines`].
+    visible_lines: Range<usize>,
     /// Size of the area the text is drawn in, measured while painting. Zero until the first
     /// frame has been painted.
     pub(crate) text_area: Size<Pixels>,
@@ -222,6 +224,7 @@ impl Editor {
             reveal_end: false,
             scroll: Scroll::default(),
             scroll_limits: ScrollLimits::default(),
+            visible_lines: 0..0,
             text_area: size(px(0.0), px(0.0)),
             text_origin: point(px(0.0), px(0.0)),
             gutter_width: px(0.0),
@@ -338,6 +341,13 @@ impl Editor {
         self.reveal_cursor = false;
         self.marked = None;
         cx.notify();
+    }
+
+    /// The lines that were on screen, at least in part, when the editor was last drawn:
+    /// none before it is drawn for the first time. An editor in a tab that is not in front
+    /// is not drawn, and keeps the lines it had.
+    pub fn visible_lines(&self) -> Range<usize> {
+        self.visible_lines.clone()
     }
 
     /// The document this editor shows, to show it in another editor too.
@@ -905,6 +915,7 @@ impl Render for Editor {
             f32::from(viewport_height),
             line_count,
         );
+        self.visible_lines = visible.rows.clone();
         let first_number = visible.rows.start + 1;
         let lines = display_lines(&self.buffer, visible.rows.clone(), TAB_SIZE);
 
