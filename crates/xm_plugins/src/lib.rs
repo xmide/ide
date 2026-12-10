@@ -2179,7 +2179,13 @@ mod tests {
                 hover: Some("its type".into()),
                 action: None,
             }],
-            gutter_markers: Vec::new(),
+            gutter_markers: vec![wit::GutterMarker {
+                line: 4,
+                icon: wit::MarkerIcon::Glyph("ab".into()),
+                color: wit::Color::Theme(wit::ThemeColor::Keyword),
+                hover: Some("covered".into()),
+                action: Some("open".into()),
+            }],
         };
         cx.update(|cx| {
             let colors = xm_theme::colors(cx);
@@ -2208,6 +2214,11 @@ mod tests {
                 Some(DecorationColor::Color(colors.text_muted))
             );
             assert_eq!(inline.hover, Some("its type".into()));
+            let (marker, action) = &taken.markers[0];
+            assert_eq!((marker.line, action.clone()), (4, Some("open".into())));
+            assert_eq!(marker.look.icon, xm_editor::MarkerIcon::Glyph("a".into()));
+            assert_eq!(marker.look.color, colors.syntax.keyword);
+            assert_eq!(marker.look.tooltip, Some("covered".into()));
         });
     }
 }

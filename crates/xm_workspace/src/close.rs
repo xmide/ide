@@ -126,6 +126,7 @@ impl Workspace {
     ) -> bool {
         if self.modified_views(cx).is_empty() {
             self.stop_language_servers(cx);
+            self.close_decorated(cx);
             return true;
         }
         let closing = self.close_modified_tabs(window, cx);
@@ -134,6 +135,7 @@ impl Workspace {
                 workspace
                     .update_in(cx, |workspace, window, cx| {
                         workspace.stop_language_servers(cx);
+                        workspace.close_decorated(cx);
                         window.remove_window();
                     })
                     .ok();

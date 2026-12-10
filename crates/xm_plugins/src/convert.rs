@@ -3,7 +3,10 @@
 //! same thing; they are separate so `xm_ui_tree` does not need the runtime.
 
 use gpui::App;
-use xm_editor::{DecorationColor, InlineText, LineText, RangeDecoration, RangeStyle};
+use xm_editor::{
+    DecorationColor, GutterMarker, InlineText, LineText, MarkerIcon, MarkerLook, RangeDecoration,
+    RangeStyle,
+};
 use xm_plugin_host::decorations;
 use xm_plugin_host::view as wit;
 use xm_text::SyntaxKind;
@@ -121,8 +124,7 @@ fn color(color: decorations::Color, cx: &App) -> DecorationColor {
     DecorationColor::Syntax(kind)
 }
 
-/// A set of decorations of the plugin API as the workspace takes it. Its gutter markers
-/// are not drawn yet (TASK-58.9).
+/// A set of decorations of the plugin API as the workspace takes it.
 pub(crate) fn decorations(set: decorations::DecorationSet, cx: &App) -> DocumentDecorations {
     let color = |given: Option<decorations::Color>| given.map(|given| color(given, cx));
     let range = |range: decorations::RangeDecoration| RangeDecoration {
@@ -148,7 +150,29 @@ pub(crate) fn decorations(set: decorations::DecorationSet, cx: &App) -> Document
         hover: text.hover.map(Into::into),
         action: text.action.map(Into::into),
     };
+    let marker = |marker: decorations::GutterMarker| {
+        let icon = match marker.icon {
+            decorations::MarkerIcon::Dot => MarkerIcon::Dot,
+            decorations::MarkerIcon::Ring => MarkerIcon::Ring,
+            // A glyph is one character: more would not fit the lane.
+            decorations::MarkerIcon::Glyph(glyph) => {
+                MarkerIcon::Glyph(glyph.chars().take(1).collect::<String>().into())
+            }
+        };
+        let color = match self::color(marker.color, cx) {
+            DecorationColor::Color(color) => color,
+            DecorationColor::Syntax(kind) => xm_theme::colors(cx).syntax.color(kind),
+        };
+        let look = MarkerLook {
+            icon,
+            color,
+            tooltip: marker.hover.map(Into::into),
+        };
+        let line = marker.line as usize;
+        (GutterMarker { line, look }, marker.action.map(Into::into))
+    };
     DocumentDecorations {
+        markers: set.gutter_markers.into_iter().map(marker).collect(),
         ranges: set.ranges.into_iter().map(range).collect(),
         line_texts: set.line_texts.into_iter().map(line_text).collect(),
         inline_texts: set.inline_texts.into_iter().map(inline_text).collect(),

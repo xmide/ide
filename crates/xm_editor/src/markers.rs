@@ -29,10 +29,10 @@ pub(crate) const LANE_WIDTH: Pixels = px(16.0);
 
 /// A feature that puts markers in the gutter. Lanes are drawn from left to right in the
 /// order of their owners: by `order`, then by `name`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MarkerOwner {
     pub order: u8,
-    pub name: &'static str,
+    pub name: SharedString,
 }
 
 /// The shape of a marker.
@@ -61,7 +61,7 @@ pub struct GutterMarker {
 }
 
 /// A lane of the marker column, on a line: what a click or the pointer was on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GutterPlace {
     pub owner: MarkerOwner,
     pub line: usize,
@@ -85,17 +85,17 @@ impl GutterMarkers {
     }
 
     /// The owners using the gutter, in the order their lanes are drawn.
-    pub(crate) fn owners(&self) -> impl Iterator<Item = MarkerOwner> + '_ {
-        self.lanes.keys().copied()
+    pub(crate) fn owners(&self) -> impl Iterator<Item = &MarkerOwner> {
+        self.lanes.keys()
     }
 
-    fn markers(&self, owner: MarkerOwner) -> &[GutterMarker] {
-        self.lanes.get(&owner).map_or(&[], |lane| &lane.markers)
+    fn markers(&self, owner: &MarkerOwner) -> &[GutterMarker] {
+        self.lanes.get(owner).map_or(&[], |lane| &lane.markers)
     }
 
     /// Changes one owner's lane, which is gone once it has no markers and no ghost.
     fn update(&mut self, owner: MarkerOwner, change: impl FnOnce(&mut Lane)) {
-        let lane = self.lanes.entry(owner).or_default();
+        let lane = self.lanes.entry(owner.clone()).or_default();
         change(lane);
         if lane.markers.is_empty() && lane.ghost.is_none() {
             self.lanes.remove(&owner);
@@ -144,7 +144,7 @@ impl Document {
     /// are on now: they have followed every edit when [`DocumentEvent::Changed`] is heard.
     /// Two can have ended up on one line; the first is the one drawn.
     pub fn gutter_markers(&self, owner: MarkerOwner) -> &[GutterMarker] {
-        self.markers.markers(owner)
+        self.markers.markers(&owner)
     }
 
     /// Replaces the markers `owner` has in the gutter; none takes them away.
@@ -204,7 +204,7 @@ impl Editor {
             return None;
         }
         let markers = &self.document().read(cx).markers;
-        let owner = markers.owners().nth((x / LANE_WIDTH) as usize)?;
+        let owner = markers.owners().nth((x / LANE_WIDTH) as usize)?.clone();
         let line = line as usize;
         Some(GutterPlace { owner, line })
     }
@@ -212,7 +212,7 @@ impl Editor {
     /// The pointer is on `place` of the marker column, or left it.
     pub(crate) fn set_gutter_hover(&mut self, place: Option<GutterPlace>, cx: &mut Context<Self>) {
         if place != self.gutter_hover {
-            self.gutter_hover = place;
+            self.gutter_hover = place.clone();
             cx.emit(EditorEvent::GutterHovered(place));
             cx.notify();
         }
@@ -227,14 +227,15 @@ impl Editor {
     ) -> (Stateful<Div>, Option<(usize, SharedString)>) {
         let mut tooltip = None;
         let mut column = div().flex();
-        for (&owner, lane) in &self.document().read(cx).markers.lanes {
+        for (owner, lane) in &self.document().read(cx).markers.lanes {
             // Only the markers on screen, and the first of each line.
             let mut on_line = HashMap::new();
             let visible = |marker: &&GutterMarker| rows.contains(&marker.line);
             for marker in lane.markers.iter().filter(visible).rev() {
                 on_line.insert(marker.line, &marker.look);
             }
-            let hovered = self.gutter_hover.filter(|place| place.owner == owner);
+            let hovered = self.gutter_hover.as_ref();
+            let hovered = hovered.filter(|place| place.owner == *owner);
             let cells = rows.clone().map(|line| {
                 let pointed = hovered.is_some_and(|place| place.line == line);
                 let marker = on_line.get(&line).copied();
@@ -290,7 +291,7 @@ mod tests {
 
     const OWNER: MarkerOwner = MarkerOwner {
         order: 0,
-        name: "test",
+        name: SharedString::new_static("test"),
     };
 
     /// Markers on `lines` of `old`, after the one replacement that turns it into `new`.
@@ -321,7 +322,7 @@ mod tests {
             new_len: text.len(),
         };
         markers.follow(&old, &[change], &new);
-        let lines = markers.markers(OWNER).iter().map(|marker| marker.line);
+        let lines = markers.markers(&OWNER).iter().map(|marker| marker.line);
         lines.collect()
     }
 
@@ -370,7 +371,7 @@ mod tests {
         cx.update(|_, cx| {
             let heard = heard.clone();
             let listen = move |_, event: &EditorEvent, _: &mut gpui::App| {
-                heard.borrow_mut().push(*event);
+                heard.borrow_mut().push(event.clone());
             };
             cx.subscribe(&editor, listen).detach();
         });
@@ -381,7 +382,7 @@ mod tests {
         };
         let second = MarkerOwner {
             order: 1,
-            name: "second",
+            name: "second".into(),
         };
         let document = editor.read_with(cx, |editor, _| editor.document().clone());
         let width = |cx: &mut gpui::VisualTestContext| {
@@ -395,7 +396,7 @@ mod tests {
                 // A glyph can be made at run time.
                 look: look(MarkerIcon::Glyph(format!("{}", 7).into())),
             };
-            document.set_gutter_markers(second, vec![marker], cx);
+            document.set_gutter_markers(second.clone(), vec![marker], cx);
             document.set_gutter_ghost(OWNER, Some(look(MarkerIcon::Ring)), cx);
         });
         assert_eq!(width(cx), plain + LANE_WIDTH * 2.0);
@@ -417,19 +418,21 @@ mod tests {
         cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::default());
         cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::default());
         let place = |owner, line| GutterPlace { owner, line };
-        let (on_marker, on_ghost) = (place(second, 2), place(OWNER, 1));
+        let (on_marker, on_ghost) = (place(second.clone(), 2), place(OWNER, 1));
         let expected = [
-            EditorEvent::GutterHovered(Some(on_marker)),
+            EditorEvent::GutterHovered(Some(on_marker.clone())),
             EditorEvent::GutterClicked(on_marker),
-            EditorEvent::GutterHovered(Some(on_ghost)),
-            EditorEvent::GutterClicked(on_ghost),
+            EditorEvent::GutterHovered(Some(on_ghost.clone())),
+            EditorEvent::GutterClicked(on_ghost.clone()),
             EditorEvent::GutterMenuRequested(on_ghost),
         ];
         assert_eq!(*heard.borrow(), expected);
 
         // The marker follows what is typed above it, and an undo.
         let line = |cx: &mut gpui::VisualTestContext| {
-            document.read_with(cx, |document, _| document.gutter_markers(second)[0].line)
+            document.read_with(cx, |document, _| {
+                document.gutter_markers(second.clone())[0].line
+            })
         };
         document.update(cx, |document, cx| document.replace(&[(0..0, "a\nb\n")], cx));
         assert_eq!(line(cx), 4);
@@ -453,7 +456,7 @@ mod tests {
         };
         let mut markers = GutterMarkers::default();
         markers.update(OWNER, |lane| lane.ghost = Some(look));
-        assert_eq!(markers.owners().collect::<Vec<_>>(), [OWNER]);
+        assert_eq!(markers.owners().collect::<Vec<_>>(), [&OWNER]);
         markers.update(OWNER, |lane| lane.ghost = None);
         assert!(markers.is_empty());
     }

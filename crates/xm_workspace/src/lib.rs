@@ -573,9 +573,8 @@ impl Workspace {
                 EditorEvent::GutterMenuRequested(place) if place.owner == BREAKPOINT_MARKERS => {
                     this.open_breakpoint_menu(editor, place.line, window, cx)
                 }
-                EditorEvent::GutterClicked(_)
-                | EditorEvent::GutterMenuRequested(_)
-                | EditorEvent::GutterHovered(_) => {}
+                EditorEvent::GutterClicked(place) => this.marker_clicked(editor, place, cx),
+                EditorEvent::GutterMenuRequested(_) | EditorEvent::GutterHovered(_) => {}
             },
         )
         .detach();

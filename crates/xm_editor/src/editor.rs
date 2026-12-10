@@ -54,7 +54,7 @@ pub struct ViewPosition {
 }
 
 /// What an editor tells whoever subscribed to it (GPUI's `cx.subscribe`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
     /// [`Editor::is_modified`] now answers differently.
     ModifiedChanged,
@@ -1778,7 +1778,7 @@ pub(crate) mod tests {
         let _subscription = cx.update(|_, cx| {
             let events = events.clone();
             cx.subscribe(&second, move |_, event: &EditorEvent, _| {
-                events.borrow_mut().push(*event)
+                events.borrow_mut().push(event.clone())
             })
         });
         // (text, cursor, modified) of an editor.

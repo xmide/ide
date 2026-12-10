@@ -29,7 +29,7 @@ use crate::{Notification, NotificationLevel, Workspace, language_id, notify};
 /// The gutter lane of the breakpoints: the first one.
 pub const BREAKPOINT_MARKERS: MarkerOwner = MarkerOwner {
     order: 0,
-    name: "breakpoints",
+    name: SharedString::new_static("breakpoints"),
 };
 
 /// The languages in whose files breakpoints can be set, as the debuggers that can stop in

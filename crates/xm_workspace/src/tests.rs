@@ -5271,7 +5271,9 @@ fn breakpoints_are_toggled_in_the_gutter_and_with_a_key_where_a_debugger_allows(
         workspace.update(cx, |workspace, cx| {
             let view = workspace.pane().read(cx).active_view().unwrap().entity_id();
             let editor = workspace.editor_of(view, cx).unwrap();
-            editor.update(cx, |_, cx| cx.emit(EditorEvent::GutterClicked(place)));
+            editor.update(cx, |_, cx| {
+                cx.emit(EditorEvent::GutterClicked(place.clone()))
+            });
         });
         cx.run_until_parked();
     };
@@ -5393,7 +5395,9 @@ fn a_breakpoints_condition_hit_count_and_log_message_are_typed_under_its_line(
         owner: BREAKPOINT_MARKERS,
         line: 1,
     };
-    editor.update(cx, |_, cx| cx.emit(EditorEvent::GutterMenuRequested(place)));
+    editor.update(cx, |_, cx| {
+        cx.emit(EditorEvent::GutterMenuRequested(place.clone()))
+    });
     cx.run_until_parked();
     let labels = workspace.read_with(cx, |workspace, cx| workspace.breakpoint_menu_labels(cx));
     let expected = [
@@ -5444,7 +5448,9 @@ fn a_breakpoints_condition_hit_count_and_log_message_are_typed_under_its_line(
     assert_eq!(kept(cx), [conditional]);
 
     // Now the menu offers to remove it.
-    editor.update(cx, |_, cx| cx.emit(EditorEvent::GutterMenuRequested(place)));
+    editor.update(cx, |_, cx| {
+        cx.emit(EditorEvent::GutterMenuRequested(place.clone()))
+    });
     cx.run_until_parked();
     let labels = workspace.read_with(cx, |workspace, cx| workspace.breakpoint_menu_labels(cx));
     assert_eq!(labels.unwrap()[0], "Remove Breakpoint");
@@ -5788,6 +5794,7 @@ fn decorators_are_told_of_their_open_files_and_draw_on_the_version_they_saw(
             ],
             line_texts: vec![blame(1, Some("who")), blame(7, None)],
             inline_texts: vec![inline(3), inline(40)],
+            markers: Vec::new(),
         };
         cx.update(|_, cx| set_decorations("acme.blame", 1, version, "blame", decorations, cx));
     };
@@ -5877,4 +5884,107 @@ fn decorators_are_told_of_their_open_files_and_draw_on_the_version_they_saw(
     assert_eq!(drawn(cx).1, Vec::<usize>::new());
     workspace.update(cx, |workspace, cx| workspace.sync_decorators(cx));
     assert!(heard.borrow().is_empty());
+}
+
+#[gpui::test]
+fn a_decorators_markers_share_a_lane_and_its_documents_close_with_the_window(
+    cx: &mut TestAppContext,
+) {
+    use std::{cell::RefCell, rc::Rc};
+    use xm_editor::{GutterMarker, GutterPlace, MarkerIcon, MarkerLook, MarkerOwner};
+
+    let folder = TestFolder::new("decorator-markers", &["a.txt"]);
+    let a = folder.0.join("a.txt");
+    std::fs::write(&a, "one\ntwo\ntri\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let heard = heard.clone();
+        let tell = move |_, news, _: &mut App| heard.borrow_mut().push(news);
+        let registry = cx.default_global::<DecoratorRegistry>();
+        registry.register("acme.cover", |_, _| true, tell);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+    });
+    cx.run_until_parked();
+    let document = workspace.read_with(cx, |workspace, cx| workspace.document_of(&a, cx).unwrap());
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.open_files[0].views[0];
+        workspace.editor_of(view, cx).unwrap()
+    });
+    let owner = MarkerOwner {
+        order: 100,
+        name: "acme.cover".into(),
+    };
+
+    let set = |name: &str, markers: &[(usize, &'static str)], cx: &mut gpui::VisualTestContext| {
+        let marker = |&(line, action): &(usize, &'static str)| {
+            let look = MarkerLook {
+                icon: MarkerIcon::Dot,
+                color: gpui::black(),
+                tooltip: None,
+            };
+            let action = (!action.is_empty()).then(|| action.into());
+            (GutterMarker { line, look }, action)
+        };
+        let decorations = DocumentDecorations {
+            markers: markers.iter().map(marker).collect(),
+            ..Default::default()
+        };
+        let version = document.read_with(cx, |document, _| document.version());
+        cx.update(|_, cx| set_decorations("acme.cover", 1, version, name, decorations, cx));
+    };
+    let lines = |cx: &mut gpui::VisualTestContext| {
+        let lane = owner.clone();
+        document.read_with(cx, |document, _| {
+            let markers = document.gutter_markers(lane).iter();
+            markers.map(|marker| marker.line).collect::<Vec<_>>()
+        })
+    };
+    let click = |line, cx: &mut gpui::VisualTestContext| {
+        heard.borrow_mut().clear();
+        let place = GutterPlace {
+            owner: owner.clone(),
+            line,
+        };
+        editor.update(cx, |_, cx| cx.emit(EditorEvent::GutterClicked(place)));
+        cx.run_until_parked();
+        heard.take()
+    };
+    let action = |action: &'static str| DocumentNews::Action(action.into());
+
+    // Both sets are in the one lane; what is past the end is left out.
+    set("hit", &[(0, "first"), (9, "past")], cx);
+    set("missed", &[(1, ""), (2, "third")], cx);
+    assert_eq!(lines(cx), [0, 1, 2]);
+    assert_eq!(click(0, cx), [action("first")]);
+    assert_eq!(click(1, cx), []);
+    assert_eq!(click(2, cx), [action("third")]);
+
+    // A set replaced after an edit leaves the other's markers where the edit put them.
+    document.update(cx, |document, cx| document.replace(&[(0..0, "new\n")], cx));
+    cx.run_until_parked();
+    set("hit", &[(0, "newer"), (2, "also")], cx);
+    assert_eq!(lines(cx), [0, 2, 2, 3]);
+    assert_eq!(click(3, cx), [action("third")]);
+    // Of two on a line the first is the one drawn and clicked.
+    assert_eq!(click(2, cx), [action("also")]);
+
+    cx.update(|_, cx| clear_decorations("acme.cover", 1, "hit", cx));
+    assert_eq!(lines(cx), [2, 3]);
+    assert_eq!(click(3, cx), [action("third")]);
+
+    // Closing the window closes the document for its decorator, with what it drew.
+    document.update(cx, |document, cx| document.undo(cx));
+    cx.run_until_parked();
+    heard.borrow_mut().clear();
+    cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.window_should_close(window, cx));
+        })
+    });
+    assert_eq!(heard.take(), [DocumentNews::Closed]);
+    assert!(lines(cx).is_empty());
 }

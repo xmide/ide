@@ -5,13 +5,18 @@
 //! says which files it decorates and is kept told of them through the
 //! [`DecoratorRegistry`]: each such file open as text is a *document* with an id, and the
 //! decorator hears that it was opened, its text and version each time it changes, the
-//! action of a text of its own that was clicked, and that it was closed
-//! ([`DocumentNews`]). A file that is renamed is closed and opened again.
+//! action of a text or gutter marker of its own that was clicked, and that it was closed
+//! ([`DocumentNews`]). A file that is renamed is closed and opened again, and the documents
+//! of a window are closed with it.
 //!
 //! A decorator answers when it likes, with [`set_decorations`]: a named set of its own on
 //! one document, for the version of the text it worked on. A set for another version than
 //! the document has now is dropped: the decorator has been told of the newer text, or is
 //! about to be. Until it answers again the document moves the decorations with the edits.
+//!
+//! The gutter markers of all the sets of a decorator share one lane. The lane holds them
+//! one set after another, and what each set put there is read back from the document, which
+//! has moved it, when another set changes.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -19,13 +24,14 @@ use std::sync::Arc;
 
 use gpui::{App, Context, Entity, Global, SharedString, WeakEntity};
 use xm_editor::{
-    DecorationClicked, DecorationOwner, Document, Editor, InlineText, LineText, RangeDecoration,
+    DecorationClicked, DecorationOwner, Document, Editor, GutterMarker, GutterPlace, InlineText,
+    LineText, MarkerOwner, RangeDecoration,
 };
 
 use crate::{Workspace, language_id};
 
 /// Where the decorations of decorators are laid among those of the IDE's own features:
-/// over them.
+/// over them, and their gutter lanes to the right.
 const DECORATOR_ORDER: u8 = 100;
 
 /// What a decorator is told about one of its documents.
@@ -39,7 +45,7 @@ pub enum DocumentNews {
     /// The document's text, after it was opened and each time it changes: `version` is
     /// what [`set_decorations`] is given back, and only grows.
     Text { version: u64, text: String },
-    /// The user clicked a text of the decorator's that has this action.
+    /// The user clicked a text or marker of the decorator's that has this action.
     Action(SharedString),
     /// The last news of a document: its decorations are gone.
     Closed,
@@ -60,6 +66,8 @@ pub struct DocumentDecorations {
     pub ranges: Vec<RangeDecoration>,
     pub line_texts: Vec<LineText>,
     pub inline_texts: Vec<InlineText>,
+    /// Each with the action a click on it has, if any.
+    pub markers: Vec<(GutterMarker, Option<SharedString>)>,
 }
 
 /// A document some decorator was told is open, and the sets it has on it.
@@ -67,7 +75,15 @@ struct Decorated {
     owner: Arc<str>,
     id: u64,
     document: WeakEntity<Document>,
-    sets: Vec<SharedString>,
+    /// In the order their markers are in the lane.
+    sets: Vec<DrawnSet>,
+}
+
+/// A set that is drawn on a document.
+struct DrawnSet {
+    name: SharedString,
+    /// The actions of its markers, one for each marker it has in the lane.
+    actions: Vec<Option<SharedString>>,
 }
 
 /// The decorators and the documents they were told are open, in every window.
@@ -113,6 +129,13 @@ impl DecoratorRegistry {
         });
         self.opened
     }
+
+    /// The sets `owner` has on the document `id`, if it is open.
+    fn sets_of(&mut self, owner: &str, id: u64) -> Option<&mut Vec<DrawnSet>> {
+        let mut open = self.open.iter_mut();
+        let open = open.find(|open| &*open.owner == owner && open.id == id)?;
+        Some(&mut open.sets)
+    }
 }
 
 fn set_owner(owner: &str, name: &str) -> DecorationOwner {
@@ -122,17 +145,65 @@ fn set_owner(owner: &str, name: &str) -> DecorationOwner {
     }
 }
 
-/// Takes what `owner` drew as the sets `names` away from a document, if it is still there.
-fn remove_sets(document: &WeakEntity<Document>, owner: &str, names: &[SharedString], cx: &mut App) {
-    let Some(document) = document.upgrade() else {
+fn lane(owner: &str) -> MarkerOwner {
+    MarkerOwner {
+        order: DECORATOR_ORDER,
+        name: owner.to_owned().into(),
+    }
+}
+
+/// Takes the ranges and texts of the set `name` of `owner` away.
+fn remove_texts(document: &mut Document, owner: &str, name: &str, cx: &mut Context<Document>) {
+    let set = set_owner(owner, name);
+    document.set_range_decorations(set.clone(), Vec::new(), cx);
+    document.set_line_texts(set.clone(), Vec::new(), cx);
+    document.set_inline_texts(set, Vec::new(), cx);
+}
+
+/// Puts `markers` in the lane of `owner` in place of those of the set `name`, which is added
+/// to `sets` if it is new.
+fn replace_markers(
+    document: &mut Document,
+    owner: &str,
+    sets: &mut Vec<DrawnSet>,
+    name: &str,
+    markers: Vec<(GutterMarker, Option<SharedString>)>,
+    cx: &mut Context<Document>,
+) {
+    let at = sets.iter().position(|set| set.name.as_ref() == name);
+    let at = at.unwrap_or_else(|| {
+        sets.push(DrawnSet {
+            name: name.to_owned().into(),
+            actions: Vec::new(),
+        });
+        sets.len() - 1
+    });
+    let start = sets[..at]
+        .iter()
+        .map(|set| set.actions.len())
+        .sum::<usize>();
+    let end = start + sets[at].actions.len();
+    if start == end && markers.is_empty() {
+        return;
+    }
+    let (markers, actions): (Vec<_>, Vec<_>) = markers.into_iter().unzip();
+    let mut all = document.gutter_markers(lane(owner)).to_vec();
+    all.splice(start..end, markers);
+    sets[at].actions = actions;
+    document.set_gutter_markers(lane(owner), all, cx);
+}
+
+/// Takes everything drawn on a document that is being forgotten, if it is still there.
+fn erase(open: &Decorated, cx: &mut App) {
+    let Some(document) = open.document.upgrade() else {
         return;
     };
     document.update(cx, |document, cx| {
-        for name in names {
-            let set = set_owner(owner, name);
-            document.set_range_decorations(set.clone(), Vec::new(), cx);
-            document.set_line_texts(set.clone(), Vec::new(), cx);
-            document.set_inline_texts(set, Vec::new(), cx);
+        for set in &open.sets {
+            remove_texts(document, &open.owner, &set.name, cx);
+        }
+        if open.sets.iter().any(|set| !set.actions.is_empty()) {
+            document.set_gutter_markers(lane(&open.owner), Vec::new(), cx);
         }
     });
 }
@@ -150,7 +221,7 @@ pub fn unregister_decorator(owner: &str, cx: &mut App) {
     registry.open = open;
     let gone: Vec<Decorated> = gone;
     for open in gone {
-        remove_sets(&open.document, owner, &open.sets, cx);
+        erase(&open, cx);
     }
 }
 
@@ -160,7 +231,7 @@ fn close_document(owner: &str, id: u64, cx: &mut App) {
     let of = |open: &Decorated| &*open.owner == owner && open.id == id;
     if let Some(at) = registry.open.iter().position(of) {
         let open = registry.open.remove(at);
-        remove_sets(&open.document, owner, &open.sets, cx);
+        erase(&open, cx);
     }
 }
 
@@ -195,18 +266,24 @@ pub fn set_decorations(
         .retain(|d| d.range.start < d.range.end && fits(d.range.start) && fits(d.range.end));
     decorations.line_texts.retain(|text| text.line < lines);
     decorations.inline_texts.retain(|text| fits(text.offset));
+    decorations
+        .markers
+        .retain(|(marker, _)| marker.line < lines);
     let set = set_owner(owner, name);
+    let registry = cx.default_global::<DecoratorRegistry>();
+    let mut sets = registry
+        .sets_of(owner, id)
+        .map(std::mem::take)
+        .unwrap_or_default();
     document.update(cx, |document, cx| {
         document.set_range_decorations(set.clone(), decorations.ranges, cx);
         document.set_line_texts(set.clone(), decorations.line_texts, cx);
         document.set_inline_texts(set, decorations.inline_texts, cx);
+        replace_markers(document, owner, &mut sets, name, decorations.markers, cx);
     });
     let registry = cx.default_global::<DecoratorRegistry>();
-    let of = |open: &&mut Decorated| &*open.owner == owner && open.id == id;
-    if let Some(open) = registry.open.iter_mut().find(of)
-        && !open.sets.iter().any(|set| set.as_ref() == name)
-    {
-        open.sets.push(name.to_owned().into());
+    if let Some(drawn) = registry.sets_of(owner, id) {
+        *drawn = sets;
     }
 }
 
@@ -214,12 +291,22 @@ pub fn set_decorations(
 /// text's version.
 pub fn clear_decorations(owner: &str, id: u64, name: &str, cx: &mut App) {
     let registry = cx.default_global::<DecoratorRegistry>();
-    let of = |open: &&Decorated| &*open.owner == owner && open.id == id;
-    let Some(open) = registry.open.iter().find(of) else {
+    let of = |open: &&mut Decorated| &*open.owner == owner && open.id == id;
+    let Some(open) = registry.open.iter_mut().find(of) else {
         return;
     };
-    let document = open.document.clone();
-    remove_sets(&document, owner, &[name.to_owned().into()], cx);
+    let Some(document) = open.document.upgrade() else {
+        return;
+    };
+    let mut sets = std::mem::take(&mut open.sets);
+    document.update(cx, |document, cx| {
+        remove_texts(document, owner, name, cx);
+        replace_markers(document, owner, &mut sets, name, Vec::new(), cx);
+    });
+    let registry = cx.default_global::<DecoratorRegistry>();
+    if let Some(drawn) = registry.sets_of(owner, id) {
+        *drawn = sets;
+    }
 }
 
 /// A document a decorator was told is open, as this workspace has it.
@@ -328,10 +415,59 @@ impl Workspace {
             return;
         };
         let (owner, id) = (open.owner.clone(), open.id);
-        let registry = cx.default_global::<DecoratorRegistry>();
-        let decorator = registry.decorators.iter().find(|d| d.owner == owner);
-        if let Some(tell) = decorator.map(|decorator| decorator.tell.clone()) {
-            tell(id, DocumentNews::Action(clicked.action.clone()), cx);
+        tell_action(&owner, id, clicked.action.clone(), cx);
+    }
+
+    /// The gutter was clicked in `editor`: if it was on a decorator's marker with an
+    /// action, the decorator is told.
+    pub(crate) fn marker_clicked(
+        &mut self,
+        editor: &Entity<Editor>,
+        place: &GutterPlace,
+        cx: &mut Context<Self>,
+    ) {
+        if place.owner.order != DECORATOR_ORDER {
+            return;
         }
+        let document = editor.read(cx).document().clone();
+        let of = |open: &&DecoratedFile| {
+            open.document == document && &*open.owner == place.owner.name.as_ref()
+        };
+        let Some(open) = self.decorated.iter().find(of) else {
+            return;
+        };
+        let (owner, id) = (open.owner.clone(), open.id);
+        // Of several markers on a line the first is the one drawn.
+        let mut markers = document.read(cx).gutter_markers(place.owner.clone()).iter();
+        let Some(at) = markers.position(|marker| marker.line == place.line) else {
+            return;
+        };
+        let registry = cx.default_global::<DecoratorRegistry>();
+        let of = |open: &&Decorated| open.owner == owner && open.id == id;
+        let sets = registry.open.iter().find(of).map(|open| &open.sets);
+        let mut actions = sets.into_iter().flatten().flat_map(|set| &set.actions);
+        if let Some(action) = actions.nth(at).cloned().flatten() {
+            tell_action(&owner, id, action, cx);
+        }
+    }
+
+    /// The window is closing: its documents are closed for their decorators.
+    pub(crate) fn close_decorated(&mut self, cx: &mut Context<Self>) {
+        for open in std::mem::take(&mut self.decorated) {
+            close_document(&open.owner, open.id, cx);
+            let registry = cx.default_global::<DecoratorRegistry>();
+            let decorator = registry.decorators.iter().find(|d| d.owner == open.owner);
+            if let Some(tell) = decorator.map(|decorator| decorator.tell.clone()) {
+                tell(open.id, DocumentNews::Closed, cx);
+            }
+        }
+    }
+}
+
+fn tell_action(owner: &str, id: u64, action: SharedString, cx: &mut App) {
+    let registry = cx.default_global::<DecoratorRegistry>();
+    let decorator = registry.decorators.iter().find(|d| &*d.owner == owner);
+    if let Some(tell) = decorator.map(|decorator| decorator.tell.clone()) {
+        tell(id, DocumentNews::Action(action), cx);
     }
 }
