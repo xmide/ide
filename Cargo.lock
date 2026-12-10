@@ -7905,6 +7905,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_dap"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "xm_lsp",
+]
+
+[[package]]
 name = "xm_editor"
 version = "0.1.0"
 dependencies = [

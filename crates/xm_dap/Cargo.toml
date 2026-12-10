@@ -1,0 +1,13 @@
+[package]
+name = "xm_dap"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+# The Content-Length framing, which the two protocols share.
+xm_lsp.workspace = true
+
+[lints]
+workspace = true
