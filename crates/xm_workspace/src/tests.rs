@@ -5710,3 +5710,171 @@ fn the_breakpoints_view_lists_them_by_file_and_enables_removes_and_opens_them(
         assert_eq!(workspace.breakpoints().files().count(), 0);
     });
 }
+
+#[gpui::test]
+fn decorators_are_told_of_their_open_files_and_draw_on_the_version_they_saw(
+    cx: &mut TestAppContext,
+) {
+    use std::{cell::RefCell, rc::Rc};
+    use xm_editor::{DecorationClicked, DecorationOwner, InlineText, LineText, RangeDecoration};
+
+    let folder = TestFolder::new("decorators", &["a.txt", "b.md"]);
+    let (a, b) = (folder.0.join("a.txt"), folder.0.join("b.md"));
+    std::fs::write(&a, "one\ntwo\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let heard = heard.clone();
+        let decorates = |path: &std::path::Path, _: Option<&str>| {
+            path.extension().is_some_and(|extension| extension == "txt")
+        };
+        let tell = move |id, news, _: &mut App| heard.borrow_mut().push((id, news));
+        let registry = cx.default_global::<DecoratorRegistry>();
+        registry.register("acme.blame", decorates, tell);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&b, window, cx);
+        workspace.open_file(&a, window, cx);
+    });
+    cx.run_until_parked();
+    let document = workspace.read_with(cx, |workspace, cx| workspace.document_of(&a, cx).unwrap());
+    let version = |cx: &mut gpui::VisualTestContext| document.read_with(cx, |d, _| d.version());
+    let text = |version, text: &str| DocumentNews::Text {
+        version,
+        text: text.into(),
+    };
+
+    // Only its own file, opened once however often the files are looked over.
+    workspace.update(cx, |workspace, cx| workspace.sync_decorators(cx));
+    let first = version(cx);
+    let opened = DocumentNews::Opened {
+        path: a.clone(),
+        language: None,
+    };
+    assert_eq!(heard.take(), [(1, opened), (1, text(first, "one\ntwo\n"))]);
+
+    // A set for the text as it is: drawn, what does not fit left out, under the
+    // decorator's name and the set's.
+    let set_owner = |name: &str| DecorationOwner {
+        order: 100,
+        name: format!("acme.blame:{name}").into(),
+    };
+    let blame = |line, action: Option<&'static str>| LineText {
+        line,
+        text: "Ana".into(),
+        color: None,
+        hover: None,
+        action: action.map(Into::into),
+    };
+    let set = |cx: &mut gpui::VisualTestContext, version: u64| {
+        let range = |range| RangeDecoration {
+            range,
+            style: Default::default(),
+            hover: Some("a word".into()),
+        };
+        let inline = |offset| InlineText {
+            offset,
+            text: "!".into(),
+            color: None,
+            hover: None,
+            action: None,
+        };
+        let decorations = DocumentDecorations {
+            ranges: vec![
+                range(0..3),
+                range(4..99),
+                range(std::ops::Range { start: 6, end: 5 }),
+            ],
+            line_texts: vec![blame(1, Some("who")), blame(7, None)],
+            inline_texts: vec![inline(3), inline(40)],
+        };
+        cx.update(|_, cx| set_decorations("acme.blame", 1, version, "blame", decorations, cx));
+    };
+    let drawn = |cx: &mut gpui::VisualTestContext| {
+        document.read_with(cx, |document, _| {
+            let owner = set_owner("blame");
+            let ranges = document.range_decorations(&owner).iter();
+            let ranges: Vec<_> = ranges.map(|d| (d.range.start, d.range.end)).collect();
+            let lines = document.line_texts(&owner).iter();
+            let lines: Vec<_> = lines.map(|text| text.line).collect();
+            let inline = document.inline_texts(&owner).iter();
+            (
+                ranges,
+                lines,
+                inline.map(|text| text.offset).collect::<Vec<_>>(),
+            )
+        })
+    };
+    set(cx, first);
+    assert_eq!(drawn(cx), (vec![(0, 3)], vec![1], vec![3]));
+
+    // An edit: the decorator is sent the new text, the decorations follow the edit, and a
+    // set for the text it saw before is dropped.
+    document.update(cx, |document, cx| document.replace(&[(0..0, "zero\n")], cx));
+    workspace.update(cx, |workspace, cx| workspace.sync_decorators(cx));
+    let second = version(cx);
+    assert_eq!(heard.take(), [(1, text(second, "zero\none\ntwo\n"))]);
+    assert_eq!(drawn(cx), (vec![(5, 8)], vec![2], vec![8]));
+    set(cx, first);
+    assert_eq!(drawn(cx), (vec![(5, 8)], vec![2], vec![8]));
+    set(cx, second);
+    assert_eq!(drawn(cx), (vec![(0, 3)], vec![1], vec![3]));
+    // Nor is one for a document that is not the decorator's, or not open.
+    cx.update(|_, cx| {
+        let other = || DocumentDecorations {
+            line_texts: vec![blame(0, None)],
+            ..Default::default()
+        };
+        set_decorations("acme.other", 1, second, "blame", other(), cx);
+        set_decorations("acme.blame", 2, second, "blame", other(), cx);
+    });
+    assert_eq!(drawn(cx).1, [1]);
+
+    // A click on a text with an action goes to its decorator, with the action.
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        workspace.editors_of_document(&document, cx).remove(0)
+    });
+    let clicked = DecorationClicked {
+        owner: set_owner("blame"),
+        action: "who".into(),
+    };
+    editor.update(cx, |_, cx| cx.emit(clicked));
+    cx.run_until_parked();
+    assert_eq!(heard.take(), [(1, DocumentNews::Action("who".into()))]);
+
+    // A set taken away; then the file renamed: closed, and opened as another document.
+    set(cx, second);
+    cx.update(|_, cx| clear_decorations("acme.blame", 1, "blame", cx));
+    assert_eq!(drawn(cx), (vec![], vec![], vec![]));
+    set(cx, second);
+    let renamed = folder.0.join("a.md");
+    let at = workspace.read_with(cx, |workspace, _| {
+        let of_a = |file: &crate::file_tab::OpenFile| file.path == a;
+        workspace.open_files.iter().position(of_a).unwrap()
+    });
+    workspace.update(cx, |workspace, cx| {
+        workspace.open_files[at].path = renamed.clone();
+        workspace.sync_decorators(cx);
+    });
+    assert_eq!(heard.take(), [(1, DocumentNews::Closed)]);
+    assert_eq!(drawn(cx), (vec![], vec![], vec![]));
+    workspace.update(cx, |workspace, cx| {
+        workspace.open_files[at].path = a.clone();
+        workspace.sync_decorators(cx);
+    });
+    assert_eq!(heard.borrow()[0].0, 2);
+
+    // A decorator that is gone takes what it drew with it and is told nothing more.
+    heard.take();
+    let again = DocumentDecorations {
+        line_texts: vec![blame(0, None)],
+        ..Default::default()
+    };
+    cx.update(|_, cx| set_decorations("acme.blame", 2, second, "blame", again, cx));
+    assert_eq!(drawn(cx).1, [0]);
+    cx.update(|_, cx| unregister_decorator("acme.blame", cx));
+    assert_eq!(drawn(cx).1, Vec::<usize>::new());
+    workspace.update(cx, |workspace, cx| workspace.sync_decorators(cx));
+    assert!(heard.borrow().is_empty());
+}

@@ -126,6 +126,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_file_with(path.as_ref(), OpenWith::Default, None, window, cx);
+        self.sync_decorators(cx);
     }
 
     /// [`Workspace::open_file`], saying what the file opens in if it has no tab yet, and

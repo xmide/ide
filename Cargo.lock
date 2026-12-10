@@ -7953,6 +7953,7 @@ dependencies = [
  "xm_editor",
  "xm_plugin_api",
  "xm_plugin_host",
+ "xm_text",
  "xm_theme",
  "xm_ui_tree",
  "xm_workspace",

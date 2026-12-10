@@ -2,8 +2,13 @@
 //! (`xm_plugin_host::view`) and the ones `xm_ui_tree` holds and draws. The two sets say the
 //! same thing; they are separate so `xm_ui_tree` does not need the runtime.
 
+use gpui::App;
+use xm_editor::{DecorationColor, InlineText, LineText, RangeDecoration, RangeStyle};
+use xm_plugin_host::decorations;
 use xm_plugin_host::view as wit;
+use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
+use xm_workspace::DocumentDecorations;
 
 fn column(column: wit::TableColumn) -> ui::TableColumn {
     ui::TableColumn {
@@ -82,5 +87,70 @@ pub(crate) fn event(event: ui::Event) -> wit::Event {
         ui::Event::FilterRequested { node, column, text } => {
             wit::Event::FilterRequested(wit::FilterRequest { node, column, text })
         }
+    }
+}
+
+/// A colour of the plugin API as the editor takes it. The colours of syntax highlighting
+/// follow the theme; the others are those of the theme as it is now.
+fn color(color: decorations::Color, cx: &App) -> DecorationColor {
+    use decorations::ThemeColor as Theme;
+    let colors = xm_theme::colors(cx);
+    let kind = match color {
+        decorations::Color::Rgba(rgba) => return DecorationColor::Color(gpui::rgba(rgba).into()),
+        decorations::Color::Theme(theme) => match theme {
+            Theme::Text => return DecorationColor::Color(colors.text),
+            Theme::Muted => return DecorationColor::Color(colors.text_muted),
+            Theme::Accent => return DecorationColor::Color(colors.accent),
+            Theme::Info => return DecorationColor::Color(colors.notification_info),
+            Theme::Warning => return DecorationColor::Color(colors.notification_warning),
+            Theme::Error => return DecorationColor::Color(colors.notification_error),
+            Theme::Comment => SyntaxKind::Comment,
+            Theme::Keyword => SyntaxKind::Keyword,
+            Theme::String => SyntaxKind::String,
+            Theme::Number => SyntaxKind::Number,
+            Theme::Constant => SyntaxKind::Constant,
+            Theme::Type => SyntaxKind::Type,
+            Theme::Function => SyntaxKind::Function,
+            Theme::Variable => SyntaxKind::Variable,
+            Theme::Property => SyntaxKind::Property,
+            Theme::Operator => SyntaxKind::Operator,
+            Theme::Punctuation => SyntaxKind::Punctuation,
+            Theme::Attribute => SyntaxKind::Attribute,
+        },
+    };
+    DecorationColor::Syntax(kind)
+}
+
+/// A set of decorations of the plugin API as the workspace takes it. Its gutter markers
+/// are not drawn yet (TASK-58.9).
+pub(crate) fn decorations(set: decorations::DecorationSet, cx: &App) -> DocumentDecorations {
+    let color = |given: Option<decorations::Color>| given.map(|given| color(given, cx));
+    let range = |range: decorations::RangeDecoration| RangeDecoration {
+        range: range.start as usize..range.end as usize,
+        style: RangeStyle {
+            foreground: color(range.style.foreground),
+            background: color(range.style.background),
+            underline: color(range.style.underline),
+        },
+        hover: range.hover.map(Into::into),
+    };
+    let line_text = |text: decorations::LineText| LineText {
+        line: text.line as usize,
+        text: text.text.into(),
+        color: color(text.color),
+        hover: text.hover.map(Into::into),
+        action: text.action.map(Into::into),
+    };
+    let inline_text = |text: decorations::InlineText| InlineText {
+        offset: text.offset as usize,
+        text: text.text.into(),
+        color: color(text.color),
+        hover: text.hover.map(Into::into),
+        action: text.action.map(Into::into),
+    };
+    DocumentDecorations {
+        ranges: set.ranges.into_iter().map(range).collect(),
+        line_texts: set.line_texts.into_iter().map(line_text).collect(),
+        inline_texts: set.inline_texts.into_iter().map(inline_text).collect(),
     }
 }

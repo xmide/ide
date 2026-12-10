@@ -34,6 +34,7 @@ mod context_menu;
 mod contributions;
 mod custom_editors;
 mod debug_panel;
+mod decorators;
 mod delete;
 mod diagnostics;
 mod disk_changes;
@@ -86,6 +87,10 @@ pub use custom_editors::{
     CustomEditorView, EditorMoved, EditorRequest,
 };
 pub use debug_panel::{BreakpointRow, DebugPanel};
+pub use decorators::{
+    DecoratorRegistry, DocumentDecorations, DocumentNews, clear_decorations, set_decorations,
+    unregister_decorator,
+};
 pub use diagnostics::{Diagnostic, Severity};
 pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
@@ -341,6 +346,8 @@ pub struct Workspace {
     editor_data: HashMap<EntityId, Entity<CustomEditorData>>,
     /// What the custom editors that want to know of a new path gave for their tabs, by view.
     editor_moves: HashMap<EntityId, EditorMoved>,
+    /// The open text files decorators were told of. See `decorators.rs`.
+    decorated: Vec<decorators::DecoratedFile>,
     /// The files opened in this window, most recent first, for Go to File. Bounded by
     /// `MAX_RECENT_FILES`; see `palette_host.rs`.
     recent_files: Vec<PathBuf>,
@@ -480,6 +487,7 @@ impl Workspace {
             open_files: Vec::new(),
             editor_data: HashMap::new(),
             editor_moves: HashMap::new(),
+            decorated: Vec::new(),
             recent_files: Vec::new(),
             session: Session::default(),
             breakpoints: Breakpoints::default(),
@@ -550,6 +558,7 @@ impl Workspace {
                 EditorEvent::Edited => {
                     this.highlight_view(editor.entity_id(), cx);
                     this.sync_documents(cx);
+                    this.sync_decorators(cx);
                 }
                 EditorEvent::HoverRequested(place) => this.request_hover(editor, *place, cx),
                 EditorEvent::CompletionsRequested(place) => {
@@ -567,6 +576,13 @@ impl Workspace {
                 EditorEvent::GutterClicked(_)
                 | EditorEvent::GutterMenuRequested(_)
                 | EditorEvent::GutterHovered(_) => {}
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &editor,
+            |this, editor, event: &xm_editor::DecorationClicked, cx| {
+                this.decoration_clicked(&editor, event, cx);
             },
         )
         .detach();

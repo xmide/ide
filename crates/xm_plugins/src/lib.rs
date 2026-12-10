@@ -48,10 +48,10 @@ use xm_plugin_host::{
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     BottomPanelRegistry, BreakpointLanguages, CustomEditorData, CustomEditorRegistry,
-    CustomEditorView, DeclaredLanguageServer, EditorRequest, LanguageIdRegistry,
-    LanguageServerRegistry, Notification, NotificationCenter, NotificationLevel, OutputChannels,
-    Progress, ProjectKindRegistry, SavedView, SecondarySidePanelRegistry, SidePanelRegistry,
-    ViewTabRestorers, Workspace,
+    CustomEditorView, DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest,
+    LanguageIdRegistry, LanguageServerRegistry, Notification, NotificationCenter,
+    NotificationLevel, OutputChannels, Progress, ProjectKindRegistry, SavedView,
+    SecondarySidePanelRegistry, SidePanelRegistry, ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -815,6 +815,7 @@ impl Plugins {
                 register_editors(&manifest, cx);
                 register_projects(&manifest, cx);
                 register_languages(&manifest, cx);
+                register_decorator(&manifest, cx);
                 register_language_servers(&manifest, &folder, cx);
                 register_debuggers(&manifest, cx);
                 // Its view tabs of an earlier run, in the folders that are open or will be.
@@ -966,10 +967,35 @@ impl Plugins {
                 let notification = Notification::new(NotificationLevel::Error, source, error);
                 xm_workspace::notify(notification, cx);
             }
-            // Nothing opens documents for plugins yet (TASK-58.5), so none of these comes.
-            PluginEvent::DecorationsSet { .. }
-            | PluginEvent::DecorationsCleared { .. }
-            | PluginEvent::DocumentEventFailed { .. } => {}
+            PluginEvent::DecorationsSet {
+                plugin_id,
+                document,
+                version,
+                name,
+                decorations,
+            } => {
+                let decorations = convert::decorations(decorations, cx);
+                xm_workspace::set_decorations(
+                    &plugin_id,
+                    document,
+                    version,
+                    &name,
+                    decorations,
+                    cx,
+                );
+            }
+            PluginEvent::DecorationsCleared {
+                plugin_id,
+                document,
+                name,
+            } => xm_workspace::clear_decorations(&plugin_id, document, &name, cx),
+            // Nothing to show the user: the plugin's failure itself is reported when it
+            // happens, and without decorations the text is only plainer.
+            PluginEvent::DocumentEventFailed {
+                plugin_id,
+                document,
+                error,
+            } => eprintln!("xmide: [{plugin_id}] document {document} failed: {error}"),
             PluginEvent::ViewRendered {
                 plugin_id,
                 view_id,
@@ -1252,6 +1278,39 @@ fn register_projects(manifest: &Manifest, cx: &mut App) {
     }
 }
 
+/// Makes a plugin that was just activated and decorates files a decorator of the
+/// workspaces, under its id (decision-33): what they say about its documents goes to the
+/// plugin, on its thread.
+fn register_decorator(manifest: &Manifest, cx: &mut App) {
+    let Some(decorations) = manifest.decorations.clone() else {
+        return;
+    };
+    let plugin_id = manifest.id.clone();
+    let decorates =
+        move |path: &Path, language: Option<&str>| decorations.decorates(path, language);
+    let tell = move |document: u64, news: DocumentNews, cx: &mut App| {
+        let plugins = cx.try_global::<Plugins>();
+        let Some(runtime) = plugins.and_then(|plugins| plugins.runtime.as_ref()) else {
+            return;
+        };
+        match news {
+            DocumentNews::Opened { path, language } => {
+                let language = language.map(|language| language.to_string());
+                runtime.open_document(&plugin_id, document, path, language);
+            }
+            DocumentNews::Text { version, text } => {
+                runtime.send_document_text(&plugin_id, document, version, text);
+            }
+            DocumentNews::Action(action) => {
+                runtime.send_document_action(&plugin_id, document, action.to_string());
+            }
+            DocumentNews::Closed => runtime.close_document(&plugin_id, document),
+        }
+    };
+    let registry = cx.default_global::<DecoratorRegistry>();
+    registry.register(&manifest.id, decorates, tell);
+}
+
 /// Makes the languages of a plugin that was just activated known to the IDE, under the
 /// plugin's id: a file with one of a language's names is then a file of that language.
 fn register_languages(manifest: &Manifest, cx: &mut App) {
@@ -1340,6 +1399,9 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     if !manifest.debuggers.is_empty() {
         cx.default_global::<BreakpointLanguages>()
             .unregister_owner(&manifest.id);
+    }
+    if manifest.decorations.is_some() {
+        xm_workspace::unregister_decorator(&manifest.id, cx);
     }
     cx.refresh_windows();
 }
@@ -2034,6 +2096,118 @@ mod tests {
             assert!(document.is_modified());
             document.undo(cx);
             assert_eq!(document.buffer().text(), "a,b");
+        });
+    }
+    #[gpui::test]
+    fn a_plugin_that_decorates_is_a_decorator_and_its_sets_are_taken_as_the_editor_draws_them(
+        cx: &mut TestAppContext,
+    ) {
+        use xm_editor::DecorationColor;
+        use xm_plugin_host::decorations as wit;
+
+        cx.update(|cx| {
+            xm_theme::init(cx);
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+            cx.set_global(Plugins::default());
+        });
+        let owners = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let registry = cx.default_global::<DecoratorRegistry>();
+                registry.owners().map(str::to_owned).collect::<Vec<_>>()
+            })
+        };
+        // Only a plugin whose manifest says so; unloaded, it is one no more.
+        let activate = |manifest: &str, cx: &mut TestAppContext| {
+            let manifest = Box::new(Manifest::parse(manifest).unwrap());
+            let folder = PathBuf::from("/plugins/hello");
+            apply(PluginEvent::Activated { manifest, folder }, cx);
+        };
+        activate(MANIFEST, cx);
+        assert!(owners(cx).is_empty());
+        let plugin_id = || "acme.hello".to_owned();
+        apply(
+            PluginEvent::Unloaded {
+                plugin_id: plugin_id(),
+            },
+            cx,
+        );
+        activate(
+            &format!("{MANIFEST}\n[contributes.decorations]\npatterns = [\"*.txt\"]\n"),
+            cx,
+        );
+        assert_eq!(owners(cx), ["acme.hello"]);
+        // What comes for a document nobody opened is dropped, quietly.
+        let cleared = PluginEvent::DecorationsCleared {
+            plugin_id: plugin_id(),
+            document: 4,
+            name: "blame".into(),
+        };
+        apply(cleared, cx);
+        apply(
+            PluginEvent::Unloaded {
+                plugin_id: plugin_id(),
+            },
+            cx,
+        );
+        assert!(owners(cx).is_empty());
+
+        // A set of the plugin API, as the workspace is given it.
+        let theme = |color| Some(wit::Color::Theme(color));
+        let set = wit::DecorationSet {
+            ranges: vec![wit::RangeDecoration {
+                start: 2,
+                end: 5,
+                style: wit::RangeStyle {
+                    foreground: theme(wit::ThemeColor::Keyword),
+                    background: Some(wit::Color::Rgba(0xff00_00ff)),
+                    underline: theme(wit::ThemeColor::Error),
+                },
+                hover: Some("a word".into()),
+            }],
+            line_texts: vec![wit::LineText {
+                line: 3,
+                text: "Ana".into(),
+                color: None,
+                hover: None,
+                action: Some("who".into()),
+            }],
+            inline_texts: vec![wit::InlineText {
+                offset: 7,
+                text: ": i32".into(),
+                color: theme(wit::ThemeColor::Muted),
+                hover: Some("its type".into()),
+                action: None,
+            }],
+            gutter_markers: Vec::new(),
+        };
+        cx.update(|cx| {
+            let colors = xm_theme::colors(cx);
+            let taken = convert::decorations(set, cx);
+            let range = &taken.ranges[0];
+            assert_eq!(
+                (range.range.clone(), range.hover.clone()),
+                (2..5, Some("a word".into()))
+            );
+            let keyword = DecorationColor::Syntax(xm_text::SyntaxKind::Keyword);
+            assert_eq!(range.style.foreground, Some(keyword));
+            let red = DecorationColor::Color(gpui::rgb(0xff0000).into());
+            assert_eq!(range.style.background, Some(red));
+            let error = DecorationColor::Color(colors.notification_error);
+            assert_eq!(range.style.underline, Some(error));
+            let after = &taken.line_texts[0];
+            assert_eq!(
+                (after.line, after.text.as_ref(), after.color),
+                (3, "Ana", None)
+            );
+            assert_eq!(after.action, Some("who".into()));
+            let inline = &taken.inline_texts[0];
+            assert_eq!((inline.offset, inline.text.as_ref()), (7, ": i32"));
+            assert_eq!(
+                inline.color,
+                Some(DecorationColor::Color(colors.text_muted))
+            );
+            assert_eq!(inline.hover, Some("its type".into()));
         });
     }
 }

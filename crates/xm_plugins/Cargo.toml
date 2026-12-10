@@ -11,6 +11,7 @@ xm_actions.workspace = true
 xm_editor.workspace = true
 xm_plugin_api.workspace = true
 xm_plugin_host.workspace = true
+xm_text.workspace = true
 xm_theme.workspace = true
 xm_ui_tree.workspace = true
 xm_workspace.workspace = true
