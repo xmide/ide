@@ -14,7 +14,9 @@ use xm_plugin_api::{MANIFEST_FILE, Manifest};
 use crate::{
     EditorInstanceId, EditorRequest, HostHandler, LogLevel, MessageLevel, NotificationId,
     OutputStream, Plugin, PluginError, PluginHost, ProgressChange, SidecarEvent, SidecarId,
-    SidecarSpec, TextEdit, platform, view,
+    SidecarSpec, TextEdit,
+    decorations::{DecorationSet, DocumentId},
+    platform, view,
 };
 
 /// Overrides [`plugins_dir`]: for development and tests.
@@ -133,6 +135,29 @@ pub enum PluginEvent {
         instance: EditorInstanceId,
         version: u64,
         edits: Vec<TextEdit>,
+    },
+    /// A plugin replaced its set of decorations called `name` on a document it was told is
+    /// open with [`PluginRuntime::open_document`]: they are for the text it was sent as
+    /// `version`, and are to be dropped if the text has another version by now.
+    DecorationsSet {
+        plugin_id: String,
+        document: DocumentId,
+        version: u64,
+        name: String,
+        decorations: DecorationSet,
+    },
+    /// A plugin took its set called `name` away from such a document.
+    DecorationsCleared {
+        plugin_id: String,
+        document: DocumentId,
+        name: String,
+    },
+    /// A call about a document, made with [`PluginRuntime::open_document`] or one of the
+    /// calls that follow it, could not be delivered, as [`PluginEvent::ViewEventFailed`].
+    DocumentEventFailed {
+        plugin_id: String,
+        document: DocumentId,
+        error: String,
     },
     /// A plugin opened a view tab: an editor instance without a file, to be shown in a tab
     /// with this title and tree. Events, requests and the close go to it as to any editor.
@@ -320,6 +345,31 @@ impl HostHandler for Forward {
         });
     }
 
+    fn set_decorations(
+        &mut self,
+        plugin_id: &str,
+        document: DocumentId,
+        version: u64,
+        name: &str,
+        decorations: DecorationSet,
+    ) {
+        (self.emit)(PluginEvent::DecorationsSet {
+            plugin_id: plugin_id.into(),
+            document,
+            version,
+            name: name.into(),
+            decorations,
+        });
+    }
+
+    fn clear_decorations(&mut self, plugin_id: &str, document: DocumentId, name: &str) {
+        (self.emit)(PluginEvent::DecorationsCleared {
+            plugin_id: plugin_id.into(),
+            document,
+            name: name.into(),
+        });
+    }
+
     fn open_tab(
         &mut self,
         plugin_id: &str,
@@ -396,6 +446,21 @@ impl HostHandler for Forward {
     }
 }
 
+/// What a plugin is told about a document it decorates.
+enum DocumentCall {
+    Opened {
+        path: PathBuf,
+        language: Option<String>,
+    },
+    Text {
+        version: u64,
+        text: String,
+    },
+    Visible(u32, u32),
+    Action(String),
+    Closed,
+}
+
 enum Request {
     Load {
         folder: PathBuf,
@@ -432,6 +497,11 @@ enum Request {
         instance: EditorInstanceId,
         version: u64,
         text: String,
+    },
+    Document {
+        plugin_id: String,
+        document: DocumentId,
+        call: DocumentCall,
     },
     AskEditor {
         plugin_id: String,
@@ -652,6 +722,58 @@ impl PluginRuntime {
             plugin_id: plugin_id.into(),
             instance,
             path,
+        });
+    }
+
+    /// Tells the plugin that a file it decorates (its manifest's `contributes.decorations`)
+    /// is open in the text editor, as `document`, an id of the caller's that it does not
+    /// use again for that plugin. What the plugin draws on it arrives as
+    /// [`PluginEvent::DecorationsSet`] and [`PluginEvent::DecorationsCleared`]; a failure
+    /// of this call or of those below as [`PluginEvent::DocumentEventFailed`].
+    pub fn open_document(
+        &self,
+        plugin_id: &str,
+        document: DocumentId,
+        path: PathBuf,
+        language: Option<String>,
+    ) {
+        self.document(plugin_id, document, DocumentCall::Opened { path, language });
+    }
+
+    /// Gives the plugin the text of an open document: after opening it and each time the
+    /// text changes, with a greater `version` each time.
+    pub fn send_document_text(
+        &self,
+        plugin_id: &str,
+        document: DocumentId,
+        version: u64,
+        text: String,
+    ) {
+        self.document(plugin_id, document, DocumentCall::Text { version, text });
+    }
+
+    /// Tells the plugin which lines of an open document are on screen, the first being 0.
+    pub fn send_document_visible(&self, plugin_id: &str, document: DocumentId, lines: (u32, u32)) {
+        self.document(plugin_id, document, DocumentCall::Visible(lines.0, lines.1));
+    }
+
+    /// Tells the plugin that the user clicked one of its decorations of an open document
+    /// that has this action.
+    pub fn send_document_action(&self, plugin_id: &str, document: DocumentId, action: String) {
+        self.document(plugin_id, document, DocumentCall::Action(action));
+    }
+
+    /// Tells the plugin that a document is closed: what it sets for it from then on is
+    /// dropped. A failure is not reported.
+    pub fn close_document(&self, plugin_id: &str, document: DocumentId) {
+        self.document(plugin_id, document, DocumentCall::Closed);
+    }
+
+    fn document(&self, plugin_id: &str, document: DocumentId, call: DocumentCall) {
+        let _ = self.requests.send(Request::Document {
+            plugin_id: plugin_id.into(),
+            document,
+            call,
         });
     }
 
@@ -886,6 +1008,33 @@ impl Plugins {
                     (self.emit)(PluginEvent::EditorEventFailed {
                         plugin_id,
                         instance,
+                        error,
+                    });
+                }
+            }
+            Request::Document {
+                plugin_id,
+                document,
+                call,
+            } => {
+                let closing = matches!(call, DocumentCall::Closed);
+                let result = self.call(&plugin_id, |plugin| match &call {
+                    DocumentCall::Opened { path, language } => {
+                        plugin.document_opened(document, path, language.as_deref())
+                    }
+                    DocumentCall::Text { version, text } => {
+                        plugin.document_text(document, *version, text)
+                    }
+                    DocumentCall::Visible(first, last) => {
+                        plugin.document_visible(document, *first, *last)
+                    }
+                    DocumentCall::Action(action) => plugin.document_action(document, action),
+                    DocumentCall::Closed => plugin.document_closed(document),
+                });
+                if let (Err(error), false) = (result, closing) {
+                    (self.emit)(PluginEvent::DocumentEventFailed {
+                        plugin_id,
+                        document,
                         error,
                     });
                 }

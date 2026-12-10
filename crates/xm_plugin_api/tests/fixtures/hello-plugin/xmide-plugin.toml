@@ -111,3 +111,7 @@ patterns = ["*.greeting"]
 [[contributes.debuggers]]
 id = "card-debugger"
 languages = ["greeting"]
+
+# Greeting cards open as text are decorated.
+[contributes.decorations]
+languages = ["greeting"]

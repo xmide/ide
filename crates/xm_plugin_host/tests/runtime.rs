@@ -247,6 +247,48 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         next(&events),
         PluginEvent::EditorEventFailed { instance: 7, error, .. } if error.contains("not running")
     ));
+    // A document the plugin decorates: what it sets comes back as events, for the version
+    // it was sent; closing it is the end.
+    let card_text = PathBuf::from("/cards/wishes.greeting");
+    runtime.open_document("xmide.hello", 3, card_text.clone(), Some("greeting".into()));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::Log { message, .. } if message.starts_with("document 3 opened")
+    ));
+    runtime.send_document_text("xmide.hello", 3, 9, "Hello there".into());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::DecorationsSet { plugin_id, document: 3, version: 9, name, decorations }
+            if plugin_id == "xmide.hello" && name == "card"
+                && decorations.line_texts[0].text == "11 bytes"
+                && decorations.gutter_markers.len() == 1
+    ));
+    runtime.send_document_visible("xmide.hello", 3, (0, 0));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::Log { message, .. } if message == "document 3 shows lines 0 to 0"
+    ));
+    runtime.send_document_action("xmide.hello", 3, "count".into());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::Message { message, .. } if message == "Clicked count in document 3"
+    ));
+    runtime.send_document_text("xmide.hello", 3, 10, String::new());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::DecorationsCleared { document: 3, name, .. } if name == "card"
+    ));
+    runtime.close_document("xmide.hello", 3);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::Log { message, .. } if message == "document 3 closed"
+    ));
+    runtime.open_document("xmide.twin", 3, card_text, None);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::DocumentEventFailed { document: 3, error, .. }
+            if error.contains("not running")
+    ));
     // A view tab the plugin opens itself: an instance of the host's, with its tree.
     runtime.run_command("xmide.hello", "open-card");
     assert!(matches!(

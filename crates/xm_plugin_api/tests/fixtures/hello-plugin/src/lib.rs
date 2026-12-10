@@ -10,7 +10,11 @@
 use std::sync::Mutex;
 
 use xm_plugin_api::guest::{
-    self, LogLevel, MessageLevel, Plugin, decorations,
+    self, LogLevel, MessageLevel, Plugin,
+    decorations::{
+        self, Color, DecorationSet, DocumentId, GutterMarker, LineText, MarkerIcon,
+        RangeDecoration, RangeStyle, ThemeColor,
+    },
     editor::{self, InstanceId, Request, TextEdit},
     process::{self, OutputStream, ProcessId, SpawnOptions},
     tab,
@@ -432,16 +436,66 @@ impl Plugin for Hello {
         guest::show_message(MessageLevel::Info, &message);
     }
 
-    // The fixture decorates no files.
-    fn handle_document_opened(_: decorations::DocumentId, _path: String, _: Option<String>) {}
+    fn handle_document_opened(document: DocumentId, path: String, language: Option<String>) {
+        let language = language.unwrap_or_else(|| "no language".into());
+        let message = format!("document {document} opened: {path} ({language})");
+        guest::log(LogLevel::Debug, &message);
+    }
 
-    fn handle_document_text(_: decorations::DocumentId, _version: u64, _text: String) {}
+    /// Decorates a greeting card: its first word, how long it is after its first line, and
+    /// a marker by that line. An empty card has nothing to decorate.
+    fn handle_document_text(document: DocumentId, version: u64, text: String) {
+        if text.is_empty() {
+            decorations::clear(document, "card");
+            return;
+        }
+        let word = text.find(char::is_whitespace).unwrap_or(text.len());
+        let accent = Some(Color::Theme(ThemeColor::Accent));
+        let set = DecorationSet {
+            ranges: vec![RangeDecoration {
+                start: 0,
+                end: word as u32,
+                style: RangeStyle {
+                    foreground: None,
+                    background: None,
+                    underline: accent,
+                },
+                hover: Some("The greeting".into()),
+            }],
+            line_texts: vec![LineText {
+                line: 0,
+                text: format!("{} bytes", text.len()),
+                color: None,
+                hover: None,
+                action: Some("count".into()),
+            }],
+            inline_texts: Vec::new(),
+            gutter_markers: vec![GutterMarker {
+                line: 0,
+                icon: MarkerIcon::Glyph("✉".into()),
+                color: Color::Rgba(0x3399_ffff),
+                hover: Some("A card".into()),
+                action: None,
+            }],
+        };
+        decorations::set(document, version, "card", &set);
+    }
 
-    fn handle_document_visible(_: decorations::DocumentId, _first: u32, _last: u32) {}
+    fn handle_document_visible(document: DocumentId, first: u32, last: u32) {
+        let message = format!("document {document} shows lines {first} to {last}");
+        guest::log(LogLevel::Debug, &message);
+    }
 
-    fn handle_document_action(_: decorations::DocumentId, _action: String) {}
+    fn handle_document_action(document: DocumentId, action: String) {
+        let message = format!("Clicked {action} in document {document}");
+        guest::show_message(MessageLevel::Info, &message);
+    }
 
-    fn handle_document_closed(_: decorations::DocumentId) {}
+    /// Too late to decorate it: the IDE drops this.
+    fn handle_document_closed(document: DocumentId) {
+        decorations::clear(document, "card");
+        guest::log(LogLevel::Debug, &format!("document {document} closed"));
+    }
 
     /// Says what the user answered to `ask`.
     fn handle_notification_closed(notification: guest::NotificationId, action: Option<u32>) {

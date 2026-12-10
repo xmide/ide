@@ -21,7 +21,7 @@
 //! [`Plugin::process_output`] and [`Plugin::process_exited`].
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt, fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -90,6 +90,16 @@ pub mod view {
 /// One change a plugin asks for in the text of one of its editors: bytes `start..end` of the
 /// text, as UTF-8, are replaced by `text`.
 pub use bindings::xmide::plugin::editor::TextEdit;
+
+/// What a plugin draws on the text of the documents it decorates (decision-33): the types
+/// of the `decorations` interface.
+pub mod decorations {
+    pub use super::bindings::xmide::plugin::decorations::{
+        Color, DecorationSet, DocumentId, GutterMarker, InlineText, LineText, MarkerIcon,
+        RangeDecoration, RangeStyle, ThemeColor,
+    };
+}
+use decorations::{DecorationSet, DocumentId};
 
 /// What the IDE asks of an open editor that keeps the file's data: save, undo, redo, reload.
 pub use bindings::xmide::plugin::editor::Request as EditorRequest;
@@ -166,6 +176,24 @@ pub trait HostHandler: Send + 'static {
         _modified: bool,
     ) {
     }
+
+    /// The plugin replaces its set of decorations called `name` on one of the documents it
+    /// was told is open: `decorations` are for the text it was given as `version` with
+    /// [`Plugin::document_text`]. Whoever keeps the text drops them if it has another
+    /// version by now. By default they are dropped.
+    fn set_decorations(
+        &mut self,
+        _plugin_id: &str,
+        _document: DocumentId,
+        _version: u64,
+        _name: &str,
+        _decorations: DecorationSet,
+    ) {
+    }
+
+    /// The plugin takes its set called `name` away from one of those documents. By default
+    /// it is dropped.
+    fn clear_decorations(&mut self, _plugin_id: &str, _document: DocumentId, _name: &str) {}
 
     /// The plugin opens a view tab: an editor instance without a file, named `instance`
     /// (chosen by the host, from [`FIRST_TAB_INSTANCE`] up), with its title and first tree.
@@ -271,6 +299,8 @@ pub enum PluginError {
         plugin_id: String,
         editor_id: String,
     },
+    /// A document was opened for a plugin whose manifest decorates nothing.
+    NoDecorations { plugin_id: String },
 }
 
 impl fmt::Display for PluginError {
@@ -310,6 +340,9 @@ impl fmt::Display for PluginError {
             } => {
                 write!(f, "plugin {plugin_id} declares no editor {editor_id}")
             }
+            Self::NoDecorations { plugin_id } => {
+                write!(f, "plugin {plugin_id} declares no decorations")
+            }
         }
     }
 }
@@ -329,6 +362,8 @@ struct State {
     editor_files: HashMap<EditorInstanceId, PathBuf>,
     /// How many view tabs the plugin has opened so far.
     tabs_opened: u64,
+    /// The documents the plugin was told are open: those it may decorate.
+    documents: HashSet<DocumentId>,
     wasi: WasiCtx,
     table: ResourceTable,
     limits: StoreLimits,
@@ -436,20 +471,22 @@ impl bindings::xmide::plugin::editor::Host for State {
     }
 }
 
-/// The `decorations` interface is part of the API (decision-33) but the IDE does not apply
-/// decorations yet (TASK-58.5): until then the calls are dropped, as for a document that
-/// is not open.
+/// Decorations for a document the plugin was not told is open, or was told is closed, are
+/// dropped here.
 impl bindings::xmide::plugin::decorations::Host for State {
-    fn set(
-        &mut self,
-        _document: u64,
-        _version: u64,
-        _name: String,
-        _decorations: bindings::xmide::plugin::decorations::DecorationSet,
-    ) {
+    fn set(&mut self, document: DocumentId, version: u64, name: String, set: DecorationSet) {
+        if self.documents.contains(&document) {
+            self.handler
+                .set_decorations(&self.plugin_id, document, version, &name, set);
+        }
     }
 
-    fn clear(&mut self, _document: u64, _name: String) {}
+    fn clear(&mut self, document: DocumentId, name: String) {
+        if self.documents.contains(&document) {
+            self.handler
+                .clear_decorations(&self.plugin_id, document, &name);
+        }
+    }
 }
 
 impl bindings::xmide::plugin::tab::Host for State {
@@ -621,6 +658,7 @@ impl PluginHost {
             sidecars: Sidecars::new(handler.sidecar_events(&manifest.id)),
             editor_files: HashMap::new(),
             tabs_opened: 0,
+            documents: HashSet::new(),
             may_spawn: manifest.capabilities.contains(&Capability::Process),
             handler,
             // Nothing granted: no preopened folders, environment, arguments, network or stdio.
@@ -845,6 +883,103 @@ impl Plugin {
         // After the call: the plugin can still write what it kept for the file.
         self.store.data_mut().editor_files.remove(&instance);
         closed
+    }
+
+    /// Tells the plugin that a file it decorates is open in the text editor, as `document`:
+    /// from now until [`Plugin::document_closed`] the plugin may decorate it. `language` is
+    /// the id of the file's language, if one is known.
+    ///
+    /// # Errors
+    /// [`PluginError::NoDecorations`] for a plugin whose manifest decorates nothing (the
+    /// plugin is not called); otherwise as [`Plugin::editor_event`].
+    pub fn document_opened(
+        &mut self,
+        document: DocumentId,
+        path: &Path,
+        language: Option<&str>,
+    ) -> Result<(), PluginError> {
+        if self.manifest.decorations.is_none() {
+            let plugin_id = self.manifest.id.clone();
+            return Err(PluginError::NoDecorations { plugin_id });
+        }
+        self.store.data_mut().documents.insert(document);
+        let path = path.to_string_lossy();
+        self.call(|exports, store| {
+            exports.call_handle_document_opened(store, document, &path, language)
+        })
+    }
+
+    /// Gives the plugin the text of an open document: after opening it and each time the
+    /// text changes, with a `version` greater than the one before. Like the three calls
+    /// below, it does nothing for a document that is not open.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn document_text(
+        &mut self,
+        document: DocumentId,
+        version: u64,
+        text: &str,
+    ) -> Result<(), PluginError> {
+        self.document_call(document, |exports, store| {
+            exports.call_handle_document_text(store, document, version, text)
+        })
+    }
+
+    /// Tells the plugin which lines of an open document are on screen, the first being 0.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn document_visible(
+        &mut self,
+        document: DocumentId,
+        first_line: u32,
+        last_line: u32,
+    ) -> Result<(), PluginError> {
+        self.document_call(document, |exports, store| {
+            exports.call_handle_document_visible(store, document, first_line, last_line)
+        })
+    }
+
+    /// Tells the plugin that the user clicked one of its decorations of an open document:
+    /// `action` is the one the plugin gave it.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn document_action(
+        &mut self,
+        document: DocumentId,
+        action: &str,
+    ) -> Result<(), PluginError> {
+        self.document_call(document, |exports, store| {
+            exports.call_handle_document_action(store, document, action)
+        })
+    }
+
+    /// Tells the plugin that a document is closed: the last call for it. What the plugin
+    /// sets for it from then on, that call included, is dropped.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn document_closed(&mut self, document: DocumentId) -> Result<(), PluginError> {
+        match self.store.data_mut().documents.remove(&document) {
+            true => {
+                self.call(|exports, store| exports.call_handle_document_closed(store, document))
+            }
+            false => Ok(()),
+        }
+    }
+
+    /// One call about `document`, made only while it is open.
+    fn document_call(
+        &mut self,
+        document: DocumentId,
+        call: impl FnOnce(&bindings::Plugin, &mut Store<State>) -> wasmtime::Result<()>,
+    ) -> Result<(), PluginError> {
+        match self.store.data().documents.contains(&document) {
+            true => self.call(call),
+            false => Ok(()),
+        }
     }
 
     /// Tells the plugin that a notification it showed is gone: `action` is the index of the

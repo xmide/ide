@@ -966,6 +966,10 @@ impl Plugins {
                 let notification = Notification::new(NotificationLevel::Error, source, error);
                 xm_workspace::notify(notification, cx);
             }
+            // Nothing opens documents for plugins yet (TASK-58.5), so none of these comes.
+            PluginEvent::DecorationsSet { .. }
+            | PluginEvent::DecorationsCleared { .. }
+            | PluginEvent::DocumentEventFailed { .. } => {}
             PluginEvent::ViewRendered {
                 plugin_id,
                 view_id,

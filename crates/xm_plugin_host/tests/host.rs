@@ -14,7 +14,7 @@ use common::{WASM, fixture_folder, folder_with_manifest};
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, HostHandler, Limits, LogLevel, MessageLevel, Plugin,
-    PluginError, PluginHost, ProgressChange, TextEdit, view,
+    PluginError, PluginHost, ProgressChange, TextEdit, decorations::DecorationSet, view,
 };
 
 /// Records what the plugin asked of the host, one line per call.
@@ -74,6 +74,31 @@ impl HostHandler for Recorder {
     ) {
         let edits: Vec<_> = edits.iter().map(|e| (e.start, e.end, &e.text)).collect();
         let line = format!("{plugin_id} edit text {instance} v{version}: {edits:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn set_decorations(
+        &mut self,
+        plugin_id: &str,
+        document: u64,
+        version: u64,
+        name: &str,
+        set: DecorationSet,
+    ) {
+        let ranges = set.ranges.iter();
+        let ranges: Vec<_> = ranges.map(|r| (r.start, r.end, &r.hover)).collect();
+        let texts = set.line_texts.iter();
+        let texts: Vec<_> = texts.map(|t| (t.line, &t.text, &t.action)).collect();
+        let (inline, markers) = (set.inline_texts.len(), set.gutter_markers.len());
+        let line = format!(
+            "{plugin_id} set {name} on {document} v{version}: {ranges:?} {texts:?} \
+             {inline} inline, {markers} markers"
+        );
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn clear_decorations(&mut self, plugin_id: &str, document: u64, name: &str) {
+        let line = format!("{plugin_id} clear {name} on {document}");
         self.0.lock().unwrap().push(line);
     }
 
@@ -457,6 +482,69 @@ fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
         "plugin xmide.hello declares no editor nope"
     );
     assert!(!plugin.is_failed());
+}
+
+#[test]
+fn a_plugin_is_told_about_the_documents_it_decorates_and_decorates_them_while_open() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let path = Path::new("/cards/wishes.greeting");
+    let since = |before: usize| recorder.calls()[before..].to_vec();
+    let start = recorder.calls().len();
+
+    // Nothing is said about a document that was not opened, and nothing set for it lands.
+    plugin.document_text(3, 1, "Hello there").unwrap();
+    plugin.document_closed(3).unwrap();
+    assert!(since(start).is_empty());
+
+    plugin.document_opened(3, path, Some("greeting")).unwrap();
+    plugin.document_text(3, 5, "Hello there\nfriend").unwrap();
+    plugin.document_visible(3, 0, 1).unwrap();
+    plugin.document_action(3, "count").unwrap();
+    let expected = [
+        "xmide.hello log LogLevel::Debug: document 3 opened: /cards/wishes.greeting (greeting)",
+        "xmide.hello set card on 3 v5: [(0, 5, Some(\"The greeting\"))] \
+         [(0, \"18 bytes\", Some(\"count\"))] 0 inline, 1 markers",
+        "xmide.hello log LogLevel::Debug: document 3 shows lines 0 to 1",
+        "xmide.hello message MessageLevel::Info: Clicked count in document 3",
+    ];
+    assert_eq!(since(start), expected);
+
+    // An empty text: the plugin takes its set away. A file without a known language.
+    let before = recorder.calls().len();
+    plugin
+        .document_opened(4, Path::new("/cards/other"), None)
+        .unwrap();
+    plugin.document_text(4, 1, "").unwrap();
+    assert!(since(before)[0].ends_with("document 4 opened: /cards/other (no language)"));
+    assert_eq!(since(before)[1..], ["xmide.hello clear card on 4"]);
+
+    // Closed: the plugin is told once, and what it sets for it, even then, is dropped.
+    let before = recorder.calls().len();
+    plugin.document_closed(3).unwrap();
+    plugin.document_closed(3).unwrap();
+    plugin.document_text(3, 6, "Hello").unwrap();
+    let closed = ["xmide.hello log LogLevel::Debug: document 3 closed"];
+    assert_eq!(since(before), closed);
+
+    // A plugin that decorates nothing is not given documents.
+    let manifest = fs::read_to_string(fixture_folder().join(MANIFEST_FILE)).unwrap();
+    let at = manifest.find("[contributes.decorations]").unwrap();
+    let folder = folder_with_manifest("no-decorations", &manifest[..at]);
+    fs::copy(fixture_folder().join(WASM), folder.join(WASM)).unwrap();
+    let recorder = Recorder::default();
+    let mut plain = PluginHost::new()
+        .load(&folder, Box::new(recorder.clone()))
+        .unwrap();
+    let refused = plain
+        .document_opened(1, path, Some("greeting"))
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "plugin xmide.hello declares no decorations"
+    );
+    plain.document_text(1, 1, "Hello").unwrap();
+    assert!(recorder.calls().is_empty() && !plain.is_failed());
 }
 
 #[test]
