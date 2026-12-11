@@ -6414,3 +6414,97 @@ fn a_debug_session_is_sent_the_breakpoints_and_what_it_answers_is_shown(cx: &mut
     workspace.update(cx, |workspace, cx| workspace.remove_all_breakpoints(cx));
     assert_eq!(sent().len(), 8);
 }
+
+#[gpui::test]
+fn a_debug_session_follows_what_its_adapter_says_of_a_breakpoint_later(cx: &mut TestAppContext) {
+    use xm_project::{Breakpoint, BreakpointState, DebugSessionId};
+
+    let folder = TestFolder::new("debug-breakpoint-events", &["a.card"]);
+    let a = folder.0.canonicalize().unwrap().join("a.card");
+    std::fs::write(&a, "one\ntwo\nthree\nfour\nfive\nsix\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        cx.default_global::<BreakpointLanguages>()
+            .register("cards", "card");
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: Vec::new(),
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    // By its condition the fake adapter changes its mind about each once it has answered.
+    let [stale, lost, gone, later] = workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .open_folder(folder.0.canonicalize().unwrap(), window, cx)
+            .unwrap();
+        workspace.open_file(&a, window, cx);
+        let mut line = 0;
+        ["stale", "lost", "gone", "later"].map(|condition| {
+            let breakpoint = Breakpoint {
+                condition: Some(condition.into()),
+                ..Breakpoint::at(line)
+            };
+            line += 1;
+            workspace.set_breakpoint(&a, breakpoint, cx)
+        })
+    });
+    let state = |id, cx: &mut gpui::VisualTestContext| {
+        let session = DebugSessionId(1);
+        workspace.read_with(cx, |workspace, _| {
+            workspace.breakpoints().state(session, id)
+        })
+    };
+    // Waits for the adapter, a real process, until `done`.
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    let unverified = BreakpointState::Unverified;
+    // Where the one confirmed later is said to be: on the line after its own.
+    let moved = BreakpointState::Verified { line: 4 };
+
+    // The last thing the adapter says is that it took the one it had not taken.
+    workspace.update(cx, |workspace, cx| workspace.start_debugging(cx));
+    wait(&|cx| state(later, cx) == moved, cx);
+    // Before that: one it had taken is not any more, and one it removed is not either.
+    assert_eq!(state(lost, cx), unverified);
+    assert_eq!(state(gone, cx), unverified);
+    assert_eq!(state(stale, cx), unverified);
+
+    // Sent again, the breakpoints have other ids: what the adapter then says by an id of
+    // before, here that it took the first, is of nothing.
+    let added = workspace.update(cx, |workspace, cx| {
+        workspace.set_breakpoint(&a, Breakpoint::at(5), cx)
+    });
+    let answered = BreakpointState::Verified { line: 5 };
+    wait(
+        &|cx| state(added, cx) == answered && state(later, cx) == moved,
+        cx,
+    );
+    assert_eq!(state(stale, cx), unverified);
+    assert_eq!(state(lost, cx), unverified);
+
+    // With the session, what it knew is gone.
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait(
+        &|cx| workspace.read_with(cx, |workspace, _| workspace.debug_sessions().is_empty()),
+        cx,
+    );
+    assert_eq!(state(later, cx), unverified);
+}

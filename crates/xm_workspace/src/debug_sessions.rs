@@ -15,7 +15,9 @@
 //! A session is told where to stop: once its adapter is ready to be configured it is sent
 //! the enabled breakpoints of every file written in a language of its debugger, file by
 //! file (`setBreakpoints`), and those of a file again each time they change. What the
-//! adapter answers about each is kept with the breakpoints, which are drawn by it.
+//! adapter answers about each is kept with the breakpoints, which are drawn by it. An
+//! adapter may change its mind later, as when the code a breakpoint is in gets loaded: it
+//! says so (a `breakpoint` event) by the id its answer gave the breakpoint.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,7 +27,7 @@ use std::sync::Arc;
 use gpui::{AnyView, Context, Global, SharedString, Task};
 use serde_json::{Value, json};
 use xm_dap::{AdapterEvent, AdapterSpec, DebugAdapter, Exit, ResponseError};
-use xm_project::{BreakpointId, BreakpointState, DebugSessionId};
+use xm_project::{BreakpointId, BreakpointState, Breakpoints, DebugSessionId};
 
 pub use xm_dap::Start as DebugStart;
 
@@ -127,6 +129,9 @@ pub(crate) struct DebugSession {
     breakpoints_sent: HashMap<PathBuf, u64>,
     /// How many of those requests were sent.
     breakpoint_requests: u64,
+    /// By file, what the adapter calls the breakpoints in its last answer that counts:
+    /// its id of each. None for a file whose breakpoints were sent and not answered yet.
+    adapter_ids: HashMap<PathBuf, Vec<(i64, BreakpointId)>>,
     /// Dropping it ends the process, unless it was told to stop.
     adapter: DebugAdapter,
     /// Where what happens to the session on other threads is put.
@@ -271,6 +276,7 @@ impl Workspace {
             configurable: false,
             breakpoints_sent: HashMap::new(),
             breakpoint_requests: 0,
+            adapter_ids: HashMap::new(),
             adapter,
             news,
             _events: listening,
@@ -365,7 +371,10 @@ impl Workspace {
                 let refusal = ResponseError::unknown_command(&command);
                 session.adapter.respond(&id, Err(refusal));
             }
-            // What the adapter says and prints has nowhere to be shown yet.
+            AdapterEvent::Event { event, body } if event == "breakpoint" => {
+                self.breakpoint_changed(id, &body, cx);
+            }
+            // What else the adapter says, and what it prints, has nowhere to be shown yet.
             AdapterEvent::Event { .. } | AdapterEvent::Stderr(_) => {}
             AdapterEvent::Exited(exit) => {
                 let session = self.debug_sessions.remove(at);
@@ -440,6 +449,8 @@ impl Workspace {
             session.breakpoint_requests += 1;
             let request = session.breakpoint_requests;
             session.breakpoints_sent.insert(file.to_path_buf(), request);
+            // The ids of the answer before are of breakpoints the adapter has no more.
+            session.adapter_ids.remove(file);
             let (news, file, ids) = (session.news.clone(), file.to_path_buf(), ids.clone());
             let answered = move |answer: Result<Value, _>| {
                 let body = answer.ok();
@@ -466,7 +477,7 @@ impl Workspace {
         answer: BreakpointsAnswer,
         cx: &mut Context<Self>,
     ) {
-        let mut sessions = self.debug_sessions.iter();
+        let mut sessions = self.debug_sessions.iter_mut();
         let Some(session) = sessions.find(|session| session.id == id) else {
             return;
         };
@@ -474,22 +485,58 @@ impl Workspace {
             return;
         }
         let said = answer.body.as_ref().map(|body| &body["breakpoints"]);
+        let mut adapter_ids = Vec::new();
         for (at, breakpoint) in answer.ids.into_iter().enumerate() {
-            let own = self.breakpoints.get(breakpoint).map(|(_, own)| own.line);
-            let said = said.map(|said| &said[at]);
-            let state = match (said, own) {
-                (Some(said), Some(own)) if said["verified"] == true => {
-                    let line = said["line"]
-                        .as_u64()
-                        .and_then(|line| usize::try_from(line).ok());
-                    let line = line.map_or(own, |line| line.saturating_sub(1));
-                    BreakpointState::Verified { line }
-                }
-                _ => BreakpointState::Unverified,
-            };
+            let said = said.map_or(&Value::Null, |said| &said[at]);
+            if let Some(adapter_id) = said["id"].as_i64() {
+                adapter_ids.push((adapter_id, breakpoint));
+            }
+            let state = said_state(said, &self.breakpoints, breakpoint);
             self.breakpoints.set_state(id, breakpoint, state);
         }
+        session.adapter_ids.insert(answer.file, adapter_ids);
         self.refresh_breakpoints(cx);
+    }
+
+    /// The adapter of the session `id` says something about a breakpoint changed (the
+    /// body of a `breakpoint` event): whether it is verified, or where. One it removed is
+    /// not verified. Nothing, if it is not a breakpoint of its last answer for a file.
+    fn breakpoint_changed(&mut self, id: DebugSessionId, body: &Value, cx: &mut Context<Self>) {
+        let said = &body["breakpoint"];
+        let mut sessions = self.debug_sessions.iter();
+        let session = sessions.find(|session| session.id == id);
+        let known = session
+            .zip(said["id"].as_i64())
+            .and_then(|(session, adapter_id)| {
+                let mut ids = session.adapter_ids.values().flatten();
+                ids.find(|(known, _)| *known == adapter_id)
+            });
+        let Some(&(_, breakpoint)) = known else {
+            return;
+        };
+        let state = match body["reason"].as_str() {
+            Some("changed") => said_state(said, &self.breakpoints, breakpoint),
+            Some("removed") => BreakpointState::Unverified,
+            _ => return,
+        };
+        self.breakpoints.set_state(id, breakpoint, state);
+        self.refresh_breakpoints(cx);
+    }
+}
+
+/// What an adapter says of the breakpoint `id` in `said`, a DAP `Breakpoint`: verified,
+/// on the line it names (the breakpoint's own if it names none), or not.
+fn said_state(said: &Value, breakpoints: &Breakpoints, id: BreakpointId) -> BreakpointState {
+    let own = breakpoints.get(id).map(|(_, own)| own.line);
+    match own {
+        Some(own) if said["verified"] == true => {
+            let line = said["line"].as_u64();
+            let line = line.and_then(|line| usize::try_from(line).ok());
+            // The adapter was greeted with lines that start at 1.
+            let line = line.map_or(own, |line| line.saturating_sub(1));
+            BreakpointState::Verified { line }
+        }
+        _ => BreakpointState::Unverified,
     }
 }
 

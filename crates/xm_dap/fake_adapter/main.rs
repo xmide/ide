@@ -18,7 +18,10 @@
 //!
 //! Sent the breakpoints of a file (`setBreakpoints`) it takes each on its line, but one
 //! with the condition `next` on the line after, and one with the condition `never` not at
-//! all.
+//! all. Each gets an id that was not given before. Some change once it has answered (a
+//! `breakpoint` event each, in this order): one with the condition `stale` is not taken,
+//! and then said to be by the id it had the time before; `lost` is taken and then not;
+//! `gone` is taken and then removed; `later` is not taken, and then is, on the line after.
 //!
 //! It answers `echo` with its arguments. Asked to `finish`, the program it debugs ends:
 //! it says `terminated`. Told to `disconnect` it exits: with code 0 if it is to end the
@@ -78,6 +81,8 @@ fn main() {
     let mut sender = Sender(0);
     let mut stdin = BufReader::new(io::stdin().lock());
     let mut greeting = Value::Null;
+    // The last id given to a breakpoint, and the one the `stale` breakpoint was last given.
+    let (mut last_breakpoint, mut stale) = (0_u64, None);
     // The `launch` or `attach` that waits for the configuration to be done.
     let mut start = Value::Null;
     while let Ok(Some(body)) = read_frame(&mut stdin) {
@@ -121,18 +126,42 @@ fn main() {
                     let file = file.as_mut().expect("the record can be written");
                     writeln!(file, "{arguments}").expect("the record can be written");
                 }
-                let taken = |breakpoint: &Value| match breakpoint["condition"].as_str() {
-                    Some("never") => json!({"verified": false, "message": "never"}),
-                    Some("next") => {
-                        let line = breakpoint["line"].as_u64().unwrap_or(0) + 1;
-                        json!({"verified": true, "line": line})
-                    }
-                    _ => json!({"verified": true, "line": breakpoint["line"]}),
+                // What is said of each afterwards, by what its condition is.
+                let mut changes = Vec::new();
+                let mut taken = |breakpoint: &Value| {
+                    last_breakpoint += 1;
+                    let (id, line) = (last_breakpoint, breakpoint["line"].as_u64().unwrap_or(0));
+                    let condition = breakpoint["condition"].as_str().unwrap_or_default();
+                    let (verified, on) = match condition {
+                        "never" | "later" | "stale" => (false, None),
+                        "next" => (true, Some(line + 1)),
+                        _ => (true, Some(line)),
+                    };
+                    let change = |reason: &str, breakpoint: Value| json!({"reason": reason, "breakpoint": breakpoint});
+                    let change = match condition {
+                        "stale" => stale.replace(id).map(|before| {
+                            change("changed", json!({"id": before, "verified": true}))
+                        }),
+                        "lost" => Some(change("changed", json!({"id": id, "verified": false}))),
+                        "gone" => Some(change("removed", json!({"id": id, "verified": true}))),
+                        "later" => {
+                            let now = json!({"id": id, "verified": true, "line": line + 1});
+                            Some(change("changed", now))
+                        }
+                        _ => None,
+                    };
+                    changes.extend(change.map(|change| (condition.to_string(), change)));
+                    json!({"id": id, "verified": verified, "line": on})
                 };
                 let breakpoints = arguments["breakpoints"].as_array();
                 let breakpoints: Vec<Value> =
-                    breakpoints.into_iter().flatten().map(taken).collect();
+                    breakpoints.into_iter().flatten().map(&mut taken).collect();
                 sender.respond(&message, Ok(json!({"breakpoints": breakpoints})));
+                let order = ["stale", "lost", "gone", "later"];
+                changes.sort_by_key(|(condition, _)| order.iter().position(|of| of == condition));
+                for (_, change) in changes {
+                    sender.event("breakpoint", change);
+                }
             }
             Some("echo") => sender.respond(&message, Ok(message["arguments"].clone())),
             Some("finish") => {
