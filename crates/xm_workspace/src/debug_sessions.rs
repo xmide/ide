@@ -39,6 +39,7 @@ use crate::breakpoint_edit::BreakpointOption;
 use crate::debug_control::DebugControl;
 use crate::debug_stop::{DebugStop, StopAnswer};
 use crate::debug_variables::VariablesAnswer;
+use crate::output::OutputChannels;
 use crate::{
     CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, language_id, notify,
 };
@@ -136,6 +137,8 @@ pub(crate) struct DebugSession {
     configuration: SharedString,
     /// The ids of the languages its debugger debugs.
     languages: Vec<String>,
+    /// The id of the output channel with what the program and the adapter print.
+    channel: SharedString,
     pub(crate) state: DebugSessionState,
     /// Where the program is stopped, if it is, and which of the session's stops it is.
     pub(crate) stop: Option<(u64, DebugStop)>,
@@ -399,8 +402,16 @@ impl Workspace {
                 }
             }
         });
+        // What it prints is kept after it ended, until something else is debugged.
+        let channel = SharedString::from(format!("debug:{}:{}", cx.entity_id(), id.0));
+        let channels = cx.default_global::<OutputChannels>();
+        for ended in self.ended_debug_channels.drain(..) {
+            channels.remove(&ended);
+        }
+        channels.open(channel.clone(), format!("Debug: {}", configuration.name));
         self.debug_sessions.push(DebugSession {
             id,
+            channel,
             owner: debugger.owner,
             owner_name: debugger.owner_name,
             debugger: debugger.id,
@@ -460,6 +471,12 @@ impl Workspace {
     /// their adapters are told to stop.
     pub(crate) fn stop_debug_sessions(&mut self, cx: &mut Context<Self>) {
         let sessions = std::mem::take(&mut self.debug_sessions);
+        // What they printed goes with the folder.
+        let channels = cx.default_global::<OutputChannels>();
+        let ended = self.ended_debug_channels.drain(..);
+        for channel in ended.chain(sessions.iter().map(|session| session.channel.clone())) {
+            channels.remove(&channel);
+        }
         if sessions.is_empty() {
             return;
         }
@@ -523,10 +540,25 @@ impl Workspace {
             AdapterEvent::Event { event, body } if event == "continued" => {
                 self.program_continued(id, &body, cx);
             }
-            // What else the adapter says, and what it prints, has nowhere to be shown yet.
-            AdapterEvent::Event { .. } | AdapterEvent::Stderr(_) => {}
+            // What the program prints, and what the adapter has to say to the user.
+            AdapterEvent::Event { event, body } if event == "output" => {
+                let text = body["output"]
+                    .as_str()
+                    .filter(|_| body["category"] != "telemetry");
+                if let Some(text) = text {
+                    let channels = cx.default_global::<OutputChannels>();
+                    channels.append(&session.channel, text);
+                }
+            }
+            AdapterEvent::Stderr(text) => {
+                let channels = cx.default_global::<OutputChannels>();
+                channels.append(&session.channel, &text);
+            }
+            // What else the adapter says is of no use yet.
+            AdapterEvent::Event { .. } => {}
             AdapterEvent::Exited(exit) => {
                 let session = self.debug_sessions.remove(at);
+                self.ended_debug_channels.push(session.channel.clone());
                 self.breakpoints.end_session(id);
                 if session.stop.is_some() {
                     self.clear_stopped_line(cx);

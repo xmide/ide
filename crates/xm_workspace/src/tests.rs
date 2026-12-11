@@ -7423,3 +7423,89 @@ fn the_variables_of_the_chosen_frame_are_listed_and_asked_for_when_opened(cx: &m
     });
     wait(&[], cx);
 }
+
+#[gpui::test]
+fn what_a_debug_session_prints_is_kept_in_an_output_channel(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("debug-output", &["a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let a = real.join("a.card");
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: vec!["--chatty".into()],
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+    });
+    // (title, text) of each channel.
+    let channels = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let channels = cx.default_global::<OutputChannels>();
+            let shown = |(id, title): (&SharedString, &SharedString)| {
+                (title.to_string(), channels.text(id).unwrap())
+            };
+            channels.iter().map(shown).collect::<Vec<_>>()
+        })
+    };
+    // Waits for the adapter, a real process, until `done`.
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    let sessions = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.debug_sessions().len())
+    };
+    // Whether the only channel has all the session prints.
+    let printed = |cx: &mut gpui::VisualTestContext| {
+        let all = channels(cx);
+        let [(title, text)] = &all[..] else {
+            panic!("not one channel: {} of them", all.len());
+        };
+        assert_eq!(title, "Debug: Debug card");
+        assert!(!text.contains("a measure"), "telemetry is not for the user");
+        text.contains("hello\n") && text.contains("the fake adapter warns\n")
+    };
+    assert_eq!(channels(cx), []);
+
+    // What the program prints and what the adapter prints on its standard error are in
+    // a channel named after what is debugged.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
+    wait(&printed, cx);
+
+    // It can still be read when the session has ended.
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait(&|cx| sessions(cx) == 0, cx);
+    assert!(printed(cx));
+
+    // Until something is debugged again: then there is only the channel of that.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
+    wait(&printed, cx);
+
+    // They go with the folder.
+    workspace.update(cx, |workspace, cx| workspace.stop_debug_sessions(cx));
+    assert_eq!(channels(cx), []);
+}

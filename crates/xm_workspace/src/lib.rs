@@ -378,6 +378,8 @@ pub struct Workspace {
     debug_choices: Vec<xm_project::DebugChoice>,
     /// The file that has the mark of the line the program being debugged is stopped on.
     stopped_line: Option<std::path::PathBuf>,
+    /// The output channels of the debug sessions that ended: removed when the next starts.
+    ended_debug_channels: Vec<SharedString>,
     /// The file that has the mark of the line of the chosen frame of the call stack.
     chosen_frame_line: Option<std::path::PathBuf>,
     /// The watch on that folder, for changes made by other programs. See `project.rs`.
@@ -521,6 +523,7 @@ impl Workspace {
             debug_choices: Vec::new(),
             stopped_line: None,
             chosen_frame_line: None,
+            ended_debug_channels: Vec::new(),
             // Start on the first registered panel.
             active_panel: cx
                 .try_global::<SidePanelRegistry>()
