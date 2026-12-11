@@ -14,7 +14,10 @@ use common::{WASM, fixture_folder, folder_with_manifest};
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, HostHandler, Limits, LogLevel, MessageLevel, Plugin,
-    PluginError, PluginHost, ProgressChange, TextEdit, decorations::DecorationSet, view,
+    PluginError, PluginHost, ProgressChange, TextEdit,
+    decorations::DecorationSet,
+    tests::{TestItem, TestResult},
+    view,
 };
 
 /// Records what the plugin asked of the host, one line per call.
@@ -100,6 +103,33 @@ impl HostHandler for Recorder {
     fn clear_decorations(&mut self, plugin_id: &str, document: u64, name: &str) {
         let line = format!("{plugin_id} clear {name} on {document}");
         self.0.lock().unwrap().push(line);
+    }
+
+    fn set_test_items(&mut self, plugin_id: &str, root: &str, items: Vec<TestItem>) {
+        let items = items.iter();
+        let items: Vec<_> = items
+            .map(|it| (&it.id, &it.parent, &it.label, it.line))
+            .collect();
+        let line = format!("{plugin_id} tests of {root}: {items:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn report_test(&mut self, plugin_id: &str, run: u64, test: &str, result: TestResult) {
+        let (state, message, took) = (result.state, result.message, result.duration_ms);
+        let line = format!("{plugin_id} run {run} {test}: {state:?} {message:?} {took:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn test_output(&mut self, plugin_id: &str, run: u64, text: &str) {
+        let line = format!("{plugin_id} run {run} printed {text:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn finish_test_run(&mut self, plugin_id: &str, run: u64) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{plugin_id} run {run} finished"));
     }
 
     fn open_tab(&mut self, plugin_id: &str, instance: u64, title: &str, tree: view::Tree) {
@@ -545,6 +575,79 @@ fn a_plugin_is_told_about_the_documents_it_decorates_and_decorates_them_while_op
     );
     plain.document_text(1, 1, "Hello").unwrap();
     assert!(recorder.calls().is_empty() && !plain.is_failed());
+}
+
+#[test]
+fn a_plugin_is_asked_for_the_tests_of_a_project_and_to_run_and_cancel_them() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let root = Path::new("/cards");
+    let since = |before: usize| recorder.calls()[before..].to_vec();
+    let start = recorder.calls().len();
+
+    // Only for a kind of project its manifest names, and to run only what it was asked
+    // the tests of: the plugin is not called.
+    let refused = plugin.discover_tests(root, "cargo").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "plugin xmide.hello finds no tests in cargo"
+    );
+    let refused = plugin.run_tests(1, root, &[]).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "plugin xmide.hello finds no tests in /cards"
+    );
+    plugin.cancel_test_run(1).unwrap();
+    assert!(since(start).is_empty());
+
+    // Asked, it says what the tests are; what it says of another root is dropped.
+    plugin.discover_tests(root, "cards").unwrap();
+    let expected = [
+        "xmide.hello log LogLevel::Debug: tests of cards in /cards",
+        "xmide.hello tests of /cards: [(\"deck\", None, \"Deck\", None), \
+         (\"deck::ace\", Some(\"deck\"), \"Ace\", Some(1)), \
+         (\"deck::king\", Some(\"deck\"), \"King\", Some(2))]",
+    ];
+    assert_eq!(since(start), expected);
+
+    // A run: how each test goes, what it prints, and its end, after which nothing is taken.
+    let before = recorder.calls().len();
+    plugin
+        .run_tests(7, root, &["deck::king".to_string()])
+        .unwrap();
+    let expected = [
+        "xmide.hello run 7 printed \"dealing\\n\"",
+        "xmide.hello run 7 deck::king: TestState::Running None None",
+        "xmide.hello run 7 deck::king: TestState::Failed Some(\"The king is missing\") None",
+        "xmide.hello run 7 finished",
+    ];
+    assert_eq!(since(before), expected);
+    plugin.cancel_test_run(7).unwrap();
+    assert_eq!(since(before).len(), 4);
+
+    // Every test with no ids; a run that goes on is told when it is no longer wanted.
+    let before = recorder.calls().len();
+    plugin.run_tests(8, root, &[]).unwrap();
+    assert_eq!(since(before).len(), 6);
+    assert_eq!(
+        since(before)[3],
+        "xmide.hello run 8 deck::ace: TestState::Passed None Some(3)"
+    );
+    let before = recorder.calls().len();
+    plugin
+        .run_tests(9, root, &["deck::slow".to_string()])
+        .unwrap();
+    assert_eq!(
+        since(before),
+        ["xmide.hello run 9 printed \"shuffling\\n\""]
+    );
+    plugin.cancel_test_run(9).unwrap();
+    plugin.cancel_test_run(9).unwrap();
+    let cancelled = [
+        "xmide.hello run 9 printed \"cancelled\\n\"",
+        "xmide.hello run 9 finished",
+    ];
+    assert_eq!(since(before)[1..], cancelled);
 }
 
 #[test]

@@ -101,6 +101,13 @@ pub mod decorations {
 }
 use decorations::{DecorationSet, DocumentId};
 
+/// The tests a plugin finds in a project, and what running them says (decision-35): the
+/// types of the `tests` interface.
+pub mod tests {
+    pub use super::bindings::xmide::plugin::tests::{RunId, TestItem, TestResult, TestState};
+}
+use tests::{RunId, TestItem, TestResult};
+
 /// What the IDE asks of an open editor that keeps the file's data: save, undo, redo, reload.
 pub use bindings::xmide::plugin::editor::Request as EditorRequest;
 
@@ -194,6 +201,21 @@ pub trait HostHandler: Send + 'static {
     /// The plugin takes its set called `name` away from one of those documents. By default
     /// it is dropped.
     fn clear_decorations(&mut self, _plugin_id: &str, _document: DocumentId, _name: &str) {}
+
+    /// The plugin says what the tests of the project at `root` are, one it was asked about
+    /// with [`Plugin::discover_tests`]: all of them, replacing what it said before. By
+    /// default they are dropped, as are the three calls below.
+    fn set_test_items(&mut self, _plugin_id: &str, _root: &str, _items: Vec<TestItem>) {}
+
+    /// The plugin says how a test is going, or went, in a run started with
+    /// [`Plugin::run_tests`] that it has not finished.
+    fn report_test(&mut self, _plugin_id: &str, _run: RunId, _test: &str, _result: TestResult) {}
+
+    /// The plugin passes on what such a run printed.
+    fn test_output(&mut self, _plugin_id: &str, _run: RunId, _text: &str) {}
+
+    /// The plugin ends such a run: nothing more is taken for it.
+    fn finish_test_run(&mut self, _plugin_id: &str, _run: RunId) {}
 
     /// The plugin opens a view tab: an editor instance without a file, named `instance`
     /// (chosen by the host, from [`FIRST_TAB_INSTANCE`] up), with its title and first tree.
@@ -301,6 +323,10 @@ pub enum PluginError {
     },
     /// A document was opened for a plugin whose manifest decorates nothing.
     NoDecorations { plugin_id: String },
+    /// The plugin was asked for the tests of a kind of project its manifest does not name
+    /// in `contributes.tests`, or to run tests of a root it was not asked about: `place`
+    /// is that kind, or that root.
+    NoTests { plugin_id: String, place: String },
 }
 
 impl fmt::Display for PluginError {
@@ -343,6 +369,9 @@ impl fmt::Display for PluginError {
             Self::NoDecorations { plugin_id } => {
                 write!(f, "plugin {plugin_id} declares no decorations")
             }
+            Self::NoTests { plugin_id, place } => {
+                write!(f, "plugin {plugin_id} finds no tests in {place}")
+            }
         }
     }
 }
@@ -364,6 +393,10 @@ struct State {
     tabs_opened: u64,
     /// The documents the plugin was told are open: those it may decorate.
     documents: HashSet<DocumentId>,
+    /// The project roots the plugin was asked the tests of: those it may say them of.
+    test_roots: HashSet<String>,
+    /// The runs of tests the plugin was asked for and has not finished.
+    test_runs: HashSet<RunId>,
     wasi: WasiCtx,
     table: ResourceTable,
     limits: StoreLimits,
@@ -471,23 +504,33 @@ impl bindings::xmide::plugin::editor::Host for State {
     }
 }
 
-/// The `tests` interface is part of the API (decision-35) but the IDE has no test explorer
-/// yet (TASK-22.3): until then the calls are dropped, as for a root the plugin was not
-/// asked about.
+/// The tests of a root the plugin was not asked about, and what is said of a run that is
+/// not going, are dropped here.
 impl bindings::xmide::plugin::tests::Host for State {
-    fn set_items(&mut self, _root: String, _items: Vec<bindings::xmide::plugin::tests::TestItem>) {}
-
-    fn report(
-        &mut self,
-        _run: u64,
-        _test: String,
-        _outcome: bindings::xmide::plugin::tests::TestResult,
-    ) {
+    fn set_items(&mut self, root: String, items: Vec<TestItem>) {
+        if self.test_roots.contains(&root) {
+            self.handler.set_test_items(&self.plugin_id, &root, items);
+        }
     }
 
-    fn output(&mut self, _run: u64, _text: String) {}
+    fn report(&mut self, run: RunId, test: String, outcome: TestResult) {
+        if self.test_runs.contains(&run) {
+            self.handler
+                .report_test(&self.plugin_id, run, &test, outcome);
+        }
+    }
 
-    fn finish(&mut self, _run: u64) {}
+    fn output(&mut self, run: RunId, text: String) {
+        if self.test_runs.contains(&run) {
+            self.handler.test_output(&self.plugin_id, run, &text);
+        }
+    }
+
+    fn finish(&mut self, run: RunId) {
+        if self.test_runs.remove(&run) {
+            self.handler.finish_test_run(&self.plugin_id, run);
+        }
+    }
 }
 
 /// Decorations for a document the plugin was not told is open, or was told is closed, are
@@ -678,6 +721,8 @@ impl PluginHost {
             editor_files: HashMap::new(),
             tabs_opened: 0,
             documents: HashSet::new(),
+            test_roots: HashSet::new(),
+            test_runs: HashSet::new(),
             may_spawn: manifest.capabilities.contains(&Capability::Process),
             handler,
             // Nothing granted: no preopened folders, environment, arguments, network or stdio.
@@ -902,6 +947,70 @@ impl Plugin {
         // After the call: the plugin can still write what it kept for the file.
         self.store.data_mut().editor_files.remove(&instance);
         closed
+    }
+
+    /// Asks the plugin what the tests of the project at `root` are, a root of the kind
+    /// `project`: from now on what it says of that root reaches the handler, whenever it
+    /// says it.
+    ///
+    /// # Errors
+    /// [`PluginError::NoTests`] for a kind the plugin's manifest does not name in
+    /// `contributes.tests` (the plugin is not called); otherwise as
+    /// [`Plugin::editor_event`].
+    pub fn discover_tests(&mut self, root: &Path, project: &str) -> Result<(), PluginError> {
+        let tests = self.manifest.tests.as_ref();
+        if !tests.is_some_and(|tests| tests.projects.iter().any(|kind| kind == project)) {
+            return Err(self.no_tests(project));
+        }
+        let root = root.to_string_lossy().into_owned();
+        self.store.data_mut().test_roots.insert(root.clone());
+        self.call(|exports, store| exports.call_discover_tests(store, &root, project))
+    }
+
+    /// Asks the plugin to run tests of the project at `root`, as the run `run`, an id of
+    /// the caller's that it does not use again for this plugin: `tests` are ids the
+    /// plugin gave, each standing for everything under it, or none for every test. Until
+    /// the plugin finishes the run, what it says of it reaches the handler.
+    ///
+    /// # Errors
+    /// [`PluginError::NoTests`] for a root the plugin was not asked the tests of (the
+    /// plugin is not called); otherwise as [`Plugin::editor_event`]. After an error there
+    /// is no such run.
+    pub fn run_tests(
+        &mut self,
+        run: RunId,
+        root: &Path,
+        tests: &[String],
+    ) -> Result<(), PluginError> {
+        let root = root.to_string_lossy().into_owned();
+        if !self.store.data().test_roots.contains(&root) {
+            return Err(self.no_tests(&root));
+        }
+        self.store.data_mut().test_runs.insert(run);
+        let result = self.call(|exports, store| exports.call_run_tests(store, run, &root, tests));
+        if result.is_err() {
+            self.store.data_mut().test_runs.remove(&run);
+        }
+        result
+    }
+
+    /// Tells the plugin that a run is no longer wanted: it is to stop it and finish it.
+    /// Does nothing for a run that is not going.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn cancel_test_run(&mut self, run: RunId) -> Result<(), PluginError> {
+        match self.store.data().test_runs.contains(&run) {
+            true => self.call(|exports, store| exports.call_cancel_test_run(store, run)),
+            false => Ok(()),
+        }
+    }
+
+    fn no_tests(&self, place: &str) -> PluginError {
+        PluginError::NoTests {
+            plugin_id: self.manifest.id.clone(),
+            place: place.into(),
+        }
     }
 
     /// Tells the plugin that a file it decorates is open in the text editor, as `document`:

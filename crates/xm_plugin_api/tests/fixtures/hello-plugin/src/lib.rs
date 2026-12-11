@@ -17,7 +17,8 @@ use xm_plugin_api::guest::{
     },
     editor::{self, InstanceId, Request, TextEdit},
     process::{self, OutputStream, ProcessId, SpawnOptions},
-    tab, tests,
+    tab,
+    tests::{self, TestItem, TestResult, TestState},
     view::{
         Event, Node, NodeId, NodeKind, Patch, RowPage, Table, TableColumn, TableSort, TextInput,
         Tree,
@@ -504,14 +505,64 @@ impl Plugin for Hello {
         guest::log(LogLevel::Debug, &format!("document {document} closed"));
     }
 
-    // The fixture finds no tests.
-    fn discover_tests(_root: String, _project: String) {}
-
-    fn run_tests(run: tests::RunId, _root: String, _tests: Vec<String>) {
-        tests::finish(run);
+    /// A project of cards has a deck with two tests, written in its `cards.toml`.
+    fn discover_tests(root: String, project: String) {
+        guest::log(LogLevel::Debug, &format!("tests of {project} in {root}"));
+        let item = |id: &str, parent: Option<&str>, label: &str, line| TestItem {
+            id: id.into(),
+            parent: parent.map(Into::into),
+            label: label.into(),
+            file: Some(format!("{root}/cards.toml")),
+            line,
+        };
+        let items = [
+            item("deck", None, "Deck", None),
+            item("deck::ace", Some("deck"), "Ace", Some(1)),
+            item("deck::king", Some("deck"), "King", Some(2)),
+        ];
+        // What is said of a root nobody asked about is dropped.
+        tests::set_items("/elsewhere", &items);
+        tests::set_items(&root, &items);
     }
 
-    fn cancel_test_run(_: tests::RunId) {}
+    /// The ace passes and the king fails. A run of `deck::slow` does not end until it is
+    /// cancelled.
+    fn run_tests(run: tests::RunId, _root: String, ids: Vec<String>) {
+        if ids.iter().any(|id| id == "deck::slow") {
+            tests::output(run, "shuffling\n");
+            return;
+        }
+        tests::output(run, "dealing\n");
+        let result = |state, message: Option<&str>, duration_ms| TestResult {
+            state,
+            message: message.map(Into::into),
+            file: None,
+            line: None,
+            duration_ms,
+        };
+        let outcomes = [
+            ("deck::ace", result(TestState::Passed, None, Some(3))),
+            (
+                "deck::king",
+                result(TestState::Failed, Some("The king is missing"), None),
+            ),
+        ];
+        let asked = |id: &str| ids.is_empty() || ids.iter().any(|it| it == id || it == "deck");
+        for (id, _) in outcomes.iter().filter(|(id, _)| asked(id)) {
+            tests::report(run, id, &result(TestState::Running, None, None));
+        }
+        for (id, outcome) in outcomes.iter().filter(|(id, _)| asked(id)) {
+            tests::report(run, id, outcome);
+        }
+        tests::finish(run);
+        // What is said of a run after its end is dropped.
+        tests::output(run, "late\n");
+    }
+
+    fn cancel_test_run(run: tests::RunId) {
+        tests::output(run, "cancelled\n");
+        tests::finish(run);
+    }
 
     /// Says what the user answered to `ask`.
     fn handle_notification_closed(notification: guest::NotificationId, action: Option<u32>) {

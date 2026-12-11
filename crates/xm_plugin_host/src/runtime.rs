@@ -16,7 +16,9 @@ use crate::{
     OutputStream, Plugin, PluginError, PluginHost, ProgressChange, SidecarEvent, SidecarId,
     SidecarSpec, TextEdit,
     decorations::{DecorationSet, DocumentId},
-    platform, view,
+    platform,
+    tests::{RunId, TestItem, TestResult},
+    view,
 };
 
 /// Overrides [`plugins_dir`]: for development and tests.
@@ -157,6 +159,38 @@ pub enum PluginEvent {
     DocumentEventFailed {
         plugin_id: String,
         document: DocumentId,
+        error: String,
+    },
+    /// A plugin said what the tests of the project at `root` are, one it was asked about
+    /// with [`PluginRuntime::discover_tests`]: all of them, replacing what it said before.
+    TestItemsSet {
+        plugin_id: String,
+        root: PathBuf,
+        items: Vec<TestItem>,
+    },
+    /// A plugin said how a test is going, or went, in a run started with
+    /// [`PluginRuntime::run_tests`].
+    TestReported {
+        plugin_id: String,
+        run: RunId,
+        test: String,
+        result: TestResult,
+    },
+    /// A plugin passed on what such a run printed.
+    TestOutput {
+        plugin_id: String,
+        run: RunId,
+        text: String,
+    },
+    /// Such a run is over: the plugin finished it, or it could not be started, or the
+    /// plugin could not be told to cancel it. Nothing more comes for it.
+    TestRunFinished { plugin_id: String, run: RunId },
+    /// A plugin could not be asked for the tests of a root (no `run`), or to run tests or
+    /// cancel a run, as [`PluginEvent::ViewEventFailed`]. For a run,
+    /// [`PluginEvent::TestRunFinished`] follows.
+    TestCallFailed {
+        plugin_id: String,
+        run: Option<RunId>,
         error: String,
     },
     /// A plugin opened a view tab: an editor instance without a file, to be shown in a tab
@@ -370,6 +404,36 @@ impl HostHandler for Forward {
         });
     }
 
+    fn set_test_items(&mut self, plugin_id: &str, root: &str, items: Vec<TestItem>) {
+        (self.emit)(PluginEvent::TestItemsSet {
+            plugin_id: plugin_id.into(),
+            root: root.into(),
+            items,
+        });
+    }
+
+    fn report_test(&mut self, plugin_id: &str, run: RunId, test: &str, result: TestResult) {
+        (self.emit)(PluginEvent::TestReported {
+            plugin_id: plugin_id.into(),
+            run,
+            test: test.into(),
+            result,
+        });
+    }
+
+    fn test_output(&mut self, plugin_id: &str, run: RunId, text: &str) {
+        (self.emit)(PluginEvent::TestOutput {
+            plugin_id: plugin_id.into(),
+            run,
+            text: text.into(),
+        });
+    }
+
+    fn finish_test_run(&mut self, plugin_id: &str, run: RunId) {
+        let plugin_id = plugin_id.into();
+        (self.emit)(PluginEvent::TestRunFinished { plugin_id, run });
+    }
+
     fn open_tab(
         &mut self,
         plugin_id: &str,
@@ -446,6 +510,20 @@ impl HostHandler for Forward {
     }
 }
 
+/// What a plugin is asked about the tests of a project.
+enum TestsCall {
+    Discover {
+        root: PathBuf,
+        project: String,
+    },
+    Run {
+        run: RunId,
+        root: PathBuf,
+        tests: Vec<String>,
+    },
+    Cancel(RunId),
+}
+
 /// What a plugin is told about a document it decorates.
 enum DocumentCall {
     Opened {
@@ -503,6 +581,10 @@ enum Request {
         document: DocumentId,
         call: DocumentCall,
     },
+    Tests {
+        plugin_id: String,
+        call: TestsCall,
+    },
     AskEditor {
         plugin_id: String,
         instance: EditorInstanceId,
@@ -542,8 +624,22 @@ enum Request {
 impl Request {
     /// Whether this is the text or the visible lines of a document while a newer one for
     /// the same document is among `waiting`: the plugin is busy or the user types faster
-    /// than it works, and only the last one matters (decision-33).
+    /// than it works, and only the last one matters (decision-33). The same for a question
+    /// about the tests of a root while a later one for that root waits (decision-35).
     fn is_outdated_by(&self, waiting: &VecDeque<Request>) -> bool {
+        if let Request::Tests {
+            plugin_id,
+            call: TestsCall::Discover { root, .. },
+        } = self
+        {
+            return waiting.iter().any(|later| match later {
+                Request::Tests {
+                    plugin_id: its,
+                    call: TestsCall::Discover { root: of, .. },
+                } => its == plugin_id && of == root,
+                _ => false,
+            });
+        }
         let Request::Document {
             plugin_id,
             document,
@@ -824,6 +920,34 @@ impl PluginRuntime {
         });
     }
 
+    /// Asks the plugin what the tests of the project at `root` are, a root of the kind
+    /// `project`, which its manifest's `contributes.tests` names. The answer arrives, now
+    /// or later and as often as the plugin likes, as [`PluginEvent::TestItemsSet`]; a
+    /// failure of this call or of those below as [`PluginEvent::TestCallFailed`]. While
+    /// the plugin is busy, only the last question about a root is put to it.
+    pub fn discover_tests(&self, plugin_id: &str, root: PathBuf, project: String) {
+        self.tests(plugin_id, TestsCall::Discover { root, project });
+    }
+
+    /// Asks the plugin to run tests of a root it was asked about, as the run `run`, an id
+    /// of the caller's that it does not use again for that plugin: `tests` are ids the
+    /// plugin gave, each standing for everything under it, or none for every test. How
+    /// it goes arrives as [`PluginEvent::TestReported`] and [`PluginEvent::TestOutput`],
+    /// and its end, always, as [`PluginEvent::TestRunFinished`].
+    pub fn run_tests(&self, plugin_id: &str, run: RunId, root: PathBuf, tests: Vec<String>) {
+        self.tests(plugin_id, TestsCall::Run { run, root, tests });
+    }
+
+    /// Tells the plugin that a run is no longer wanted: its end still arrives.
+    pub fn cancel_test_run(&self, plugin_id: &str, run: RunId) {
+        self.tests(plugin_id, TestsCall::Cancel(run));
+    }
+
+    fn tests(&self, plugin_id: &str, call: TestsCall) {
+        let plugin_id = plugin_id.into();
+        let _ = self.requests.send(Request::Tests { plugin_id, call });
+    }
+
     /// Asks the plugin to open again a view tab from the state it gave it in an earlier
     /// run, as [`PluginEvent::TabStateSet`]. The answer arrives as
     /// [`PluginEvent::TabRestored`] with this `id`, which is the caller's to choose.
@@ -1084,6 +1208,28 @@ impl Plugins {
                         document,
                         error,
                     });
+                }
+            }
+            Request::Tests { plugin_id, call } => {
+                let result = self.call(&plugin_id, |plugin| match &call {
+                    TestsCall::Discover { root, project } => plugin.discover_tests(root, project),
+                    TestsCall::Run { run, root, tests } => plugin.run_tests(*run, root, tests),
+                    TestsCall::Cancel(run) => plugin.cancel_test_run(*run),
+                });
+                if let Err(error) = result {
+                    let run = match call {
+                        TestsCall::Discover { .. } => None,
+                        TestsCall::Run { run, .. } | TestsCall::Cancel(run) => Some(run),
+                    };
+                    (self.emit)(PluginEvent::TestCallFailed {
+                        plugin_id: plugin_id.clone(),
+                        run,
+                        error,
+                    });
+                    // A run that was not started, or cannot be stopped, is over.
+                    if let Some(run) = run {
+                        (self.emit)(PluginEvent::TestRunFinished { plugin_id, run });
+                    }
                 }
             }
             Request::AskEditor {

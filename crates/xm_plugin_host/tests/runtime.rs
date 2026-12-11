@@ -13,7 +13,7 @@ use std::{
 use common::{WASM, fixture_folder};
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::{
-    EditorRequest, FIRST_TAB_INSTANCE, PluginEvent, PluginRuntime, discover, view,
+    EditorRequest, FIRST_TAB_INSTANCE, PluginEvent, PluginRuntime, discover, tests::TestState, view,
 };
 
 /// Installs the fixture plugin as `name`, with its id replaced when `id` is given and without
@@ -288,6 +288,51 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         next(&events),
         PluginEvent::DocumentEventFailed { document: 3, error, .. }
             if error.contains("not running")
+    ));
+    // The tests of a project: what the plugin finds, and how a run of them goes, as events.
+    let cards = PathBuf::from("/cards");
+    runtime.discover_tests("xmide.hello", cards.clone(), "cards".into());
+    assert!(matches!(next(&events), PluginEvent::Log { .. }));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TestItemsSet { plugin_id, root, items }
+            if plugin_id == "xmide.hello" && root == cards && items.len() == 3
+                && items[1].parent.as_deref() == Some("deck")
+    ));
+    runtime.run_tests("xmide.hello", 5, cards.clone(), vec!["deck::ace".into()]);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TestOutput { run: 5, text, .. } if text == "dealing\n"
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TestReported { run: 5, test, result, .. }
+            if test == "deck::ace" && result.state == TestState::Running
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TestReported { run: 5, test, result, .. }
+            if test == "deck::ace" && result.state == TestState::Passed
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TestRunFinished { plugin_id, run: 5 } if plugin_id == "xmide.hello"
+    ));
+    // A run that cannot be started is over at once; a question that cannot be put is
+    // only reported.
+    runtime.run_tests("xmide.twin", 6, cards.clone(), Vec::new());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TestCallFailed { run: Some(6), error, .. } if error.contains("not running")
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TestRunFinished { plugin_id, run: 6 } if plugin_id == "xmide.twin"
+    ));
+    runtime.discover_tests("xmide.twin", cards, "cards".into());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TestCallFailed { run: None, .. }
     ));
     // A view tab the plugin opens itself: an instance of the host's, with its tree.
     runtime.run_command("xmide.hello", "open-card");
@@ -682,6 +727,11 @@ fn only_the_last_text_and_lines_waiting_for_a_busy_plugin_are_delivered() {
     runtime.send_document_text("xmide.hello", 4, 1, "Hello".into());
     runtime.send_document_text("xmide.hello", 3, 3, "Hey".into());
     runtime.send_document_visible("xmide.hello", 3, (1, 2));
+    // And of each project only the last question about its tests is put.
+    let (cards, other) = (PathBuf::from("/cards"), PathBuf::from("/other"));
+    runtime.discover_tests("xmide.hello", cards.clone(), "cards".into());
+    runtime.discover_tests("xmide.hello", other.clone(), "cards".into());
+    runtime.discover_tests("xmide.hello", cards.clone(), "cards".into());
     release.send(()).unwrap();
     assert!(matches!(
         next(&events),
@@ -697,6 +747,13 @@ fn only_the_last_text_and_lines_waiting_for_a_busy_plugin_are_delivered() {
         next(&events),
         PluginEvent::Log { message, .. } if message == "document 3 shows lines 1 to 2"
     ));
+    for asked in [other, cards] {
+        assert!(matches!(next(&events), PluginEvent::Log { .. }));
+        assert!(matches!(
+            next(&events),
+            PluginEvent::TestItemsSet { root, .. } if root == asked
+        ));
+    }
 
     // Nothing is behind: what is sent now is taken at once.
     runtime.send_document_text("xmide.hello", 3, 4, "Hi".into());

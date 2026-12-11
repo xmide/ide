@@ -115,3 +115,7 @@ languages = ["greeting"]
 # Greeting cards open as text are decorated.
 [contributes.decorations]
 languages = ["greeting"]
+
+# The cards of a project of cards are its tests.
+[contributes.tests]
+projects = ["cards"]

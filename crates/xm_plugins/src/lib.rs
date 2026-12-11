@@ -997,6 +997,12 @@ impl Plugins {
                 document,
                 error,
             } => eprintln!("xmide: [{plugin_id}] document {document} failed: {error}"),
+            // There is no test explorer to show them in yet (TASK-22.7).
+            PluginEvent::TestItemsSet { .. }
+            | PluginEvent::TestReported { .. }
+            | PluginEvent::TestOutput { .. }
+            | PluginEvent::TestRunFinished { .. }
+            | PluginEvent::TestCallFailed { .. } => {}
             PluginEvent::ViewRendered {
                 plugin_id,
                 view_id,
