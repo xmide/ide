@@ -43,6 +43,8 @@ fn default_keymap() -> Keymap {
         .bind("shift-alt-f", "workspace.format_document")
         .bind("f9", "workspace.toggle_breakpoint")
         .bind("cmd-f8", "workspace.toggle_breakpoint")
+        .bind("f5", "workspace.start_debugging")
+        .bind("shift-f5", "workspace.stop_debugging")
         .bind("cmd-w", "workspace.close_active_tab")
         .bind("ctrl-tab", "workspace.activate_next_tab")
         .bind("ctrl-shift-tab", "workspace.activate_previous_tab")

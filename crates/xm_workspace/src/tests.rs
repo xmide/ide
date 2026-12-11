@@ -4456,30 +4456,35 @@ fn project_roots_follow_the_marker_files_and_the_registered_kinds(cx: &mut TestA
     expect_project_roots(&workspace, &[("", "web/npm")], cx);
 }
 
-/// The fake language server of `xm_lsp`, built once per test run into the target folder
-/// this test was built in, where most of it is built already.
+/// A program another crate has for its tests, built into the target folder this test was
+/// built in, where most of it is built already.
+fn fake_program(package: &str, name: &str) -> std::path::PathBuf {
+    // This test is `<target>/debug/deps/xm_workspace-<hash>`.
+    let test = std::env::current_exe().unwrap();
+    let debug = test.parent().and_then(|deps| deps.parent()).unwrap();
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let output = std::process::Command::new(cargo)
+        .args(["build", "--locked", "-p", package])
+        .args(["--bin", name, "--target-dir"])
+        .arg(debug.parent().unwrap())
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("cargo runs");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "building {name}: {errors}");
+    debug.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// The fake language server of `xm_lsp`, built once per test run.
 fn fake_language_server() -> &'static std::path::Path {
     static PROGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    PROGRAM.get_or_init(|| {
-        // This test is `<target>/debug/deps/xm_workspace-<hash>`.
-        let test = std::env::current_exe().unwrap();
-        let debug = test.parent().and_then(|deps| deps.parent()).unwrap();
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let output = std::process::Command::new(cargo)
-            .args(["build", "--locked", "-p", "xm_lsp"])
-            .args(["--bin", "xm-lsp-fake-server", "--target-dir"])
-            .arg(debug.parent().unwrap())
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .expect("cargo runs");
-        let errors = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success(),
-            "building the fake server: {errors}"
-        );
-        let program = format!("xm-lsp-fake-server{}", std::env::consts::EXE_SUFFIX);
-        debug.join(program)
-    })
+    PROGRAM.get_or_init(|| fake_program("xm_lsp", "xm-lsp-fake-server"))
+}
+
+/// The fake debug adapter of `xm_dap`, built once per test run.
+fn fake_debug_adapter() -> &'static std::path::Path {
+    static PROGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| fake_program("xm_dap", "xm-dap-fake-adapter"))
 }
 
 /// Declares the kind of project `cards/deck` (a folder with a `cards.toml`), the language
@@ -6061,4 +6066,181 @@ fn decorators_are_told_the_lines_on_screen_of_their_documents(cx: &mut TestAppCo
     };
     assert!(from > bottom);
     assert_eq!(told(cx), []);
+}
+
+#[gpui::test]
+fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    use xm_project::{Breakpoint, BreakpointShown};
+
+    let folder = TestFolder::new(
+        "debug-session",
+        &["app/cards.toml", "app/a.card", "notes.txt"],
+    );
+    let (card, notes) = (folder.0.join("app/a.card"), folder.0.join("notes.txt"));
+    let (workspace, cx) = open_workspace(cx);
+    // What the configuration was asked to make its arguments of: (file, root).
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let declare = |args: &[&str], cx: &mut gpui::VisualTestContext| {
+        let asked = asked.clone();
+        let arguments: DebugArguments = Rc::new(move |value_of| {
+            let (file, root) = (value_of("file"), value_of("root"));
+            asked.borrow_mut().push((file.clone(), root.clone()));
+            serde_json::json!({"program": file, "cwd": root})
+        });
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: args.iter().map(ToString::to_string).collect(),
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments,
+            }],
+        };
+        cx.update(|_, cx| {
+            let registry = cx.default_global::<DebuggerRegistry>();
+            registry.unregister_owner("cards");
+            registry.register(debugger);
+        });
+    };
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        kinds
+            .register("cards", "deck", |name| name == "cards.toml")
+            .unwrap();
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        cx.default_global::<BreakpointLanguages>()
+            .register("cards", "card");
+    });
+    declare(&[], cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&notes, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+
+    let said = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let center = NotificationCenter::global(cx).read(cx);
+            let texts = center.shown().map(|(_, shown)| shown.text.to_string());
+            texts.last()
+        })
+    };
+    let start = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.start_debugging(cx));
+    };
+    let sessions = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.debug_sessions())
+    };
+    let status = |cx: &mut gpui::VisualTestContext| {
+        let status = workspace.read_with(cx, |workspace, _| workspace.debug_status());
+        status.map(|status| status.to_string())
+    };
+    // Waits for the adapter, a real process, until the sessions are as `wanted` says.
+    let wait = |wanted: &dyn Fn(&[RunningDebugSession]) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        loop {
+            cx.run_until_parked();
+            let sessions = sessions(cx);
+            if wanted(&sessions) {
+                return sessions;
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "the sessions are {sessions:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let running = |sessions: &[RunningDebugSession]| matches!(sessions, [session] if session.state == DebugSessionState::Running);
+    let none = |sessions: &[RunningDebugSession]| sessions.is_empty();
+
+    // No debugger for the file of the active tab: the user is told, and nothing starts.
+    start(cx);
+    let refusal = "No installed debugger can be started on this kind of file.";
+    assert_eq!(said(cx).as_deref(), Some(refusal));
+    assert!(sessions(cx).is_empty() && status(cx).is_none());
+
+    // A breakpoint counts until something is debugged; then, only once confirmed.
+    let breakpoint = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&card, window, cx);
+        workspace.set_breakpoint(&card, Breakpoint::at(0), cx)
+    });
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.breakpoints().shown(breakpoint))
+    };
+    assert_eq!(shown(cx), Some(BreakpointShown::Verified));
+    start(cx);
+    let [session] = &sessions(cx)[..] else {
+        panic!("not one session");
+    };
+    assert_eq!(
+        (&*session.owner, &*session.debugger),
+        ("cards", "card-debug")
+    );
+    assert_eq!(session.state, DebugSessionState::Starting);
+    assert_eq!(status(cx).as_deref(), Some("Starting debugger: Debug card"));
+    assert_eq!(shown(cx), Some(BreakpointShown::Unverified));
+    // It was started on the file, in the root of the file's project, both named as the
+    // folder really is.
+    let real = folder.0.canonicalize().unwrap();
+    let text = |inside: &str| real.join(inside).to_string_lossy().into_owned();
+    assert_eq!(*asked.borrow(), [(text("app/a.card"), text("app"))]);
+
+    // The adapter is greeted, configured and launches the program.
+    wait(&running, cx);
+    assert_eq!(status(cx).as_deref(), Some("Debugging: Debug card"));
+    // One thing is debugged at a time.
+    start(cx);
+    let refusal = "Something is being debugged already: stop it first.";
+    assert_eq!(said(cx).as_deref(), Some(refusal));
+    assert_eq!(sessions(cx).len(), 1);
+
+    // Stopped, the session is over when the adapter has ended, and nothing is wrong.
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait(&none, cx);
+    assert_eq!(shown(cx), Some(BreakpointShown::Verified));
+    assert!(status(cx).is_none());
+    assert_eq!(said(cx).as_deref(), Some(refusal));
+
+    // An adapter that dies ends its session too, and the user is told how it ended.
+    declare(&["--crash"], cx);
+    start(cx);
+    assert_eq!(sessions(cx)[0].id, xm_project::DebugSessionId(2));
+    wait(&none, cx);
+    assert_eq!(shown(cx), Some(BreakpointShown::Verified));
+    let died = "The debugger card-debug exited with code 3.";
+    assert_eq!(said(cx).as_deref(), Some(died));
+
+    // One that cannot be started is said at once.
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<DebuggerRegistry>();
+        let mut missing = registry.debuggers()[0].clone();
+        missing.program = "/nowhere/xm-missing-adapter".into();
+        registry.unregister_owner("cards");
+        registry.register(missing);
+    });
+    start(cx);
+    assert!(sessions(cx).is_empty());
+    let missing = said(cx).unwrap();
+    assert!(
+        missing.starts_with("The debugger card-debug was not started: "),
+        "{missing}"
+    );
+
+    // Closing the window ends what is being debugged from it.
+    declare(&[], cx);
+    start(cx);
+    wait(&running, cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.window_should_close(window, cx));
+        })
+    });
+    assert!(sessions(cx).is_empty());
+    assert_eq!(shown(cx), Some(BreakpointShown::Verified));
 }

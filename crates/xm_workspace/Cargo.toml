@@ -9,6 +9,7 @@ async-channel.workspace = true
 gpui.workspace = true
 serde_json.workspace = true
 xm_actions.workspace = true
+xm_dap.workspace = true
 xm_editor.workspace = true
 xm_lsp.workspace = true
 xm_project.workspace = true

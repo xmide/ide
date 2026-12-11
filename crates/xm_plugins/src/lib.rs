@@ -39,7 +39,7 @@ use gpui::{
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_editor::{Document, DocumentEvent};
-use xm_plugin_api::{EditorPriority, Manifest, ViewLocation};
+use xm_plugin_api::{DebugConfiguration, DebugRequest, EditorPriority, Manifest, ViewLocation};
 use xm_plugin_host::{
     EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, MessageLevel,
     NotificationId, OutputStream, PluginEvent, PluginRuntime, ProgressChange, SidecarId, TextEdit,
@@ -48,7 +48,8 @@ use xm_plugin_host::{
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     BottomPanelRegistry, BreakpointLanguages, CustomEditorData, CustomEditorRegistry,
-    CustomEditorView, DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest,
+    CustomEditorView, DebugArguments, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
+    DeclaredDebugger, DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest,
     LanguageIdRegistry, LanguageServerRegistry, Notification, NotificationCenter,
     NotificationLevel, OutputChannels, Progress, ProjectKindRegistry, SavedView,
     SecondarySidePanelRegistry, SidePanelRegistry, ViewTabRestorers, Workspace,
@@ -817,7 +818,7 @@ impl Plugins {
                 register_languages(&manifest, cx);
                 register_decorator(&manifest, cx);
                 register_language_servers(&manifest, &folder, cx);
-                register_debuggers(&manifest, cx);
+                register_debuggers(&manifest, &folder, cx);
                 // Its view tabs of an earlier run, in the folders that are open or will be.
                 let restorers = cx.default_global::<ViewTabRestorers>();
                 restorers.register(manifest.id.clone(), |saved, _, window, cx| {
@@ -1346,8 +1347,9 @@ fn register_language_servers(manifest: &Manifest, folder: &Path, cx: &mut App) {
 }
 
 /// Makes known where the debuggers of a plugin that was just activated can stop, under the
-/// plugin's id: breakpoints can be set in the files of those languages (decision-30).
-fn register_debuggers(manifest: &Manifest, cx: &mut App) {
+/// plugin's id: breakpoints can be set in the files of those languages (decision-30). Those
+/// that have a debug adapter are declared too, so they can be started (decision-34).
+fn register_debuggers(manifest: &Manifest, folder: &Path, cx: &mut App) {
     let languages = manifest
         .debuggers
         .iter()
@@ -1355,6 +1357,37 @@ fn register_debuggers(manifest: &Manifest, cx: &mut App) {
     for language in languages {
         cx.default_global::<BreakpointLanguages>()
             .register(&manifest.id, language);
+    }
+    for contributed in &manifest.debuggers {
+        let Some(adapter) = &contributed.adapter else {
+            continue;
+        };
+        let configuration = |configuration: &DebugConfiguration| {
+            let filled = configuration.clone();
+            let arguments: DebugArguments = std::rc::Rc::new(move |value_of| {
+                let arguments = filled.arguments_with(|variable| value_of(variable));
+                // A checked manifest has nothing in them that JSON cannot say.
+                serde_json::to_value(arguments).unwrap_or_default()
+            });
+            DeclaredDebugConfiguration {
+                name: configuration.name.clone().into(),
+                start: match configuration.request {
+                    DebugRequest::Launch => DebugStart::Launch,
+                    DebugRequest::Attach => DebugStart::Attach,
+                },
+                arguments,
+            }
+        };
+        let debugger = DeclaredDebugger {
+            owner: manifest.id.as_str().into(),
+            owner_name: manifest.name.clone().into(),
+            id: contributed.id.as_str().into(),
+            languages: contributed.languages.clone(),
+            program: adapter.program_path(folder).to_string_lossy().into_owned(),
+            args: adapter.args.clone(),
+            configurations: adapter.configurations.iter().map(configuration).collect(),
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
     }
 }
 
@@ -1402,6 +1435,8 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     }
     if !manifest.debuggers.is_empty() {
         cx.default_global::<BreakpointLanguages>()
+            .unregister_owner(&manifest.id);
+        cx.default_global::<DebuggerRegistry>()
             .unregister_owner(&manifest.id);
     }
     if manifest.decorations.is_some() {
@@ -1508,6 +1543,71 @@ mod tests {
             };
             center.shown().map(line).collect()
         })
+    }
+
+    #[gpui::test]
+    fn debuggers_with_an_adapter_can_be_started_while_their_plugin_is_active(
+        cx: &mut TestAppContext,
+    ) {
+        let manifest = r#"
+            id = "acme.debug"
+            name = "Debug"
+            version = "1.0.0"
+            api_version = "0.1"
+            entry = "debug.wasm"
+            capabilities = ["process"]
+
+            [[contributes.languages]]
+            id = "card"
+            patterns = ["*.card"]
+
+            [[contributes.debuggers]]
+            id = "only-breakpoints"
+            languages = ["card"]
+
+            [[contributes.debuggers]]
+            id = "cards"
+            languages = ["card"]
+            program = "bin/card-dap"
+            args = ["--stdio"]
+
+            [[contributes.debuggers.configurations]]
+            name = "Attach"
+            request = "attach"
+            [contributes.debuggers.configurations.arguments]
+            program = "${file}"
+            cwd = "${root}"
+            port = 4711
+        "#;
+        let manifest = Manifest::parse(manifest).unwrap();
+        cx.update(|cx| {
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+            register_debuggers(&manifest, Path::new("/plugins/debug"), cx);
+            assert!(cx.global::<BreakpointLanguages>().allows("card"));
+            let [debugger] = cx.global::<DebuggerRegistry>().debuggers() else {
+                panic!("not one debugger");
+            };
+            assert_eq!((&*debugger.owner, &*debugger.id), ("acme.debug", "cards"));
+            assert_eq!(debugger.owner_name, "Debug");
+            assert_eq!(debugger.languages, ["card"]);
+            assert_eq!(debugger.program, "/plugins/debug/bin/card-dap");
+            assert_eq!(debugger.args, ["--stdio"]);
+            let [attach] = &debugger.configurations[..] else {
+                panic!("not one configuration");
+            };
+            assert_eq!(
+                (attach.name.as_ref(), attach.start),
+                ("Attach", DebugStart::Attach)
+            );
+            let arguments = (attach.arguments)(&|variable| format!("<{variable}>"));
+            let expected = serde_json::json!({"program": "<file>", "cwd": "<root>", "port": 4711});
+            assert_eq!(arguments, expected);
+
+            unregister_contributions(&manifest, cx);
+            assert!(cx.global::<DebuggerRegistry>().debuggers().is_empty());
+            assert!(!cx.global::<BreakpointLanguages>().allows("card"));
+        });
     }
 
     #[gpui::test]

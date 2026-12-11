@@ -7958,6 +7958,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
  "gpui",
+ "serde_json",
  "xm_actions",
  "xm_editor",
  "xm_plugin_api",
@@ -8031,6 +8032,7 @@ dependencies = [
  "gpui",
  "serde_json",
  "xm_actions",
+ "xm_dap",
  "xm_editor",
  "xm_lsp",
  "xm_project",

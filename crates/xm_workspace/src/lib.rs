@@ -34,6 +34,7 @@ mod context_menu;
 mod contributions;
 mod custom_editors;
 mod debug_panel;
+mod debug_sessions;
 mod decorators;
 mod delete;
 mod diagnostics;
@@ -87,6 +88,10 @@ pub use custom_editors::{
     CustomEditorView, EditorMoved, EditorRequest,
 };
 pub use debug_panel::{BreakpointRow, DebugPanel};
+pub use debug_sessions::{
+    DebugArguments, DebugSessionState, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
+    DeclaredDebugger, RunningDebugSession,
+};
 pub use decorators::{
     DecoratorRegistry, DocumentDecorations, DocumentNews, clear_decorations, set_decorations,
     unregister_decorator,
@@ -154,6 +159,8 @@ actions!(
         Save,
         FormatDocument,
         ToggleBreakpoint,
+        StartDebugging,
+        StopDebugging,
         EditBreakpointCondition,
         EditBreakpointHitCount,
         EditBreakpointLogMessage,
@@ -235,6 +242,12 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Toggle Breakpoint",
         ToggleBreakpoint,
     )?;
+    registry.register(
+        "workspace.start_debugging",
+        "Start Debugging",
+        StartDebugging,
+    )?;
+    registry.register("workspace.stop_debugging", "Stop Debugging", StopDebugging)?;
     registry.register(
         "workspace.edit_breakpoint_condition",
         "Breakpoint: Edit Condition...",
@@ -324,6 +337,10 @@ pub struct Workspace {
     language_servers: Vec<language_servers::Running>,
     /// How many were started so far: the last one's number.
     language_servers_started: u64,
+    /// What is being debugged from this window. See `debug_sessions.rs`.
+    debug_sessions: Vec<debug_sessions::DebugSession>,
+    /// How many debug sessions this workspace started so far: the id of the last one.
+    debug_sessions_started: u64,
     /// The watch on that folder, for changes made by other programs. See `project.rs`.
     project_watch: Option<project::ProjectWatch>,
     /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
@@ -426,6 +443,7 @@ impl Workspace {
         // Quitting drops nothing, and a language server left running would stay.
         cx.on_app_quit(|workspace, _| {
             workspace.end_language_servers();
+            workspace.end_debug_sessions();
             async {}
         })
         .detach();
@@ -459,6 +477,8 @@ impl Workspace {
             project_roots: project_roots::FoundRoots::default(),
             language_servers: Vec::new(),
             language_servers_started: 0,
+            debug_sessions: Vec::new(),
+            debug_sessions_started: 0,
             // Start on the first registered panel.
             active_panel: cx
                 .try_global::<SidePanelRegistry>()
@@ -788,6 +808,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleBreakpoint, _window, cx| {
                 this.toggle_breakpoint_at_cursor(cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &StartDebugging, _window, cx| this.start_debugging(cx)),
+            )
+            .on_action(cx.listener(|this, _: &StopDebugging, _window, _| this.stop_debugging()))
             .on_action(
                 cx.listener(|this, _: &EditBreakpointCondition, window, cx| {
                     this.edit_breakpoint_option(BreakpointOption::Condition, window, cx)

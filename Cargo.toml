@@ -66,6 +66,7 @@ wit-bindgen = "0.64"
 wit-parser = "0.264"
 xm_actions = { path = "crates/xm_actions" }
 xm_editor = { path = "crates/xm_editor" }
+xm_dap = { path = "crates/xm_dap" }
 xm_lsp = { path = "crates/xm_lsp" }
 xm_plugin_api = { path = "crates/xm_plugin_api" }
 xm_plugin_host = { path = "crates/xm_plugin_host" }

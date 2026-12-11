@@ -22,6 +22,8 @@ impl Workspace {
         };
         // The problems the language servers of this window found, after the items on the left.
         let problems = self.problems_status();
+        // And what is being debugged from it.
+        let debugging = self.debug_status();
 
         div()
             .h(STATUS_BAR_HEIGHT)
@@ -34,7 +36,11 @@ impl Workspace {
             .text_xs()
             .bg(colors.status_bar_background)
             .text_color(colors.status_bar_text)
-            .child(side(StatusAlignment::Left).children(problems))
+            .child(
+                side(StatusAlignment::Left)
+                    .children(problems)
+                    .children(debugging),
+            )
             .child(side(StatusAlignment::Right))
     }
 }
