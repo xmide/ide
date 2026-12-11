@@ -51,6 +51,18 @@
 //! id = "lldb"                  # unique in this plugin
 //! languages = ["rust"]         # the languages, declared above, in whose files
 //!                              # breakpoints can be set
+//! program = "lldb-dap"         # optional: its debug adapter, which the IDE starts itself
+//!                              # (decision-34), named as a language server's program;
+//!                              # needs the capability "process"
+//! args = []                    # optional, only with a program
+//!
+//! [[contributes.debuggers.configurations]]  # with a program, at least one: something
+//!                              # the debugger above can be started on
+//! name = "Debug this file"     # shown to the user; unique in this debugger
+//! request = "launch"           # optional: "launch" (the default) or "attach"
+//! [contributes.debuggers.configurations.arguments]  # optional: what the adapter is told
+//! program = "${file}"          # with the request, in its own terms; in texts, ${file} is
+//! cwd = "${root}"              # the file being edited and ${root} its project's folder
 //!
 //! [contributes.decorations]    # optional, once: the files whose text the plugin decorates
 //!                              # in the text editor (decision-33), by language, by name or both
@@ -238,23 +250,147 @@ impl LanguageServerContribution {
     /// does not start at the root is taken from there, anything else is as written.
     #[must_use]
     pub fn program_path(&self, folder: &Path) -> PathBuf {
-        let program = Path::new(&self.program);
-        match program.is_relative() && program.components().count() > 1 {
-            true => folder.join(program),
-            false => program.to_path_buf(),
-        }
+        program_path(&self.program, folder)
     }
 }
 
-/// A debugger (decision-30). For now it only says where breakpoints make sense: the files
-/// of its languages can have them, whether or not anything is being debugged.
-#[derive(Clone, Debug, PartialEq, Eq)]
+fn program_path(program: &str, folder: &Path) -> PathBuf {
+    let program = Path::new(program);
+    match program.is_relative() && program.components().count() > 1 {
+        true => folder.join(program),
+        false => program.to_path_buf(),
+    }
+}
+
+/// A debugger (decision-30, decision-34). It says where breakpoints make sense: the files
+/// of its languages can have them, whether or not anything is being debugged. With an
+/// adapter it can also be started.
+#[derive(Clone, Debug, PartialEq)]
 pub struct DebuggerContribution {
     /// Unique within the plugin.
     pub id: String,
     /// The ids of the languages it can stop in, at least one, each a language of this
     /// manifest.
     pub languages: Vec<String>,
+    /// The debug adapter the IDE starts and talks to itself, if the debugger has one.
+    pub adapter: Option<DebugAdapterContribution>,
+}
+
+/// The debug adapter of a debugger (decision-34).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DebugAdapterContribution {
+    /// The program to start, named as a language server's
+    /// ([`LanguageServerContribution::program`]).
+    pub program: String,
+    pub args: Vec<String>,
+    /// What the debugger can be started on, at least one.
+    pub configurations: Vec<DebugConfiguration>,
+}
+
+impl DebugAdapterContribution {
+    /// The program to start, for a plugin installed in `folder`; see
+    /// [`LanguageServerContribution::program_path`].
+    #[must_use]
+    pub fn program_path(&self, folder: &Path) -> PathBuf {
+        program_path(&self.program, folder)
+    }
+}
+
+/// How a debug adapter gets the program to debug.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DebugRequest {
+    /// It starts the program.
+    #[default]
+    Launch,
+    /// It joins a program that is running.
+    Attach,
+}
+
+/// Something a debugger can be started on (decision-34): a request and its arguments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DebugConfiguration {
+    /// Shown to the user. Unique within the debugger.
+    pub name: String,
+    pub request: DebugRequest,
+    /// What the adapter is told with the request, in its own terms. Its texts can name
+    /// the [`CONFIGURATION_VARIABLES`]; it holds no dates. See
+    /// [`DebugConfiguration::arguments_with`].
+    pub arguments: toml::Table,
+}
+
+/// The variables the texts of a debug configuration's arguments can name, as `${file}`:
+/// the file being edited when the debugger is started, and the folder of the project that
+/// file is in (the folder that is open, if it is in none).
+pub const CONFIGURATION_VARIABLES: [&str; 2] = ["file", "root"];
+
+impl DebugConfiguration {
+    /// The arguments with each variable of their texts replaced by what `value_of` gives
+    /// for its name, one of [`CONFIGURATION_VARIABLES`].
+    #[must_use]
+    pub fn arguments_with(&self, value_of: impl Fn(&str) -> String) -> toml::Table {
+        let mut arguments = toml::Value::Table(self.arguments.clone());
+        fill_in(&mut arguments, &value_of);
+        match arguments {
+            toml::Value::Table(arguments) => arguments,
+            _ => unreachable!("a table stays a table"),
+        }
+    }
+}
+
+/// Replaces the variables of every text in `value`.
+fn fill_in(value: &mut toml::Value, value_of: &impl Fn(&str) -> String) {
+    match value {
+        toml::Value::String(text) => {
+            let mut filled = String::new();
+            for piece in pieces(text) {
+                match piece {
+                    Ok(Piece::Text(text)) => filled.push_str(text),
+                    Ok(Piece::Variable(name)) => filled.push_str(&value_of(name)),
+                    // Not in a checked manifest: left as written.
+                    Err(rest) => filled.push_str(rest),
+                }
+            }
+            *text = filled;
+        }
+        toml::Value::Array(values) => values.iter_mut().for_each(|v| fill_in(v, value_of)),
+        toml::Value::Table(table) => table.iter_mut().for_each(|(_, v)| fill_in(v, value_of)),
+        _ => {}
+    }
+}
+
+/// A piece of a text with variables.
+enum Piece<'a> {
+    Text(&'a str),
+    /// `${name}`: the name.
+    Variable(&'a str),
+}
+
+/// Cuts a text at its variables. A `${` that is never closed is an error, with the rest
+/// of the text from there; nothing comes after it.
+fn pieces(text: &str) -> impl Iterator<Item = Result<Piece<'_>, &str>> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let piece = match rest.find("${") {
+            Some(0) => match rest.find('}') {
+                Some(end) => {
+                    let name = &rest[2..end];
+                    rest = &rest[end + 1..];
+                    Ok(Piece::Variable(name))
+                }
+                None => Err(std::mem::take(&mut rest)),
+            },
+            Some(start) => {
+                let (before, after) = rest.split_at(start);
+                rest = after;
+                Ok(Piece::Text(before))
+            }
+            None => Ok(Piece::Text(std::mem::take(&mut rest))),
+        };
+        Some(piece)
+    })
 }
 
 /// The files whose text the plugin decorates in the text editor (decision-33): those of
@@ -318,7 +454,7 @@ fn pattern_matches(pattern: &str, name: &str) -> bool {
 }
 
 /// A plugin's `xmide-plugin.toml`, checked.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
     pub id: String,
     pub name: String,
@@ -450,6 +586,19 @@ struct RawLanguageServer {
 struct RawDebugger {
     id: String,
     languages: Vec<String>,
+    program: Option<String>,
+    args: Option<Vec<String>>,
+    #[serde(default)]
+    configurations: Vec<RawDebugConfiguration>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDebugConfiguration {
+    name: String,
+    request: Option<String>,
+    #[serde(default)]
+    arguments: toml::Table,
 }
 
 fn invalid(field: impl Into<String>, message: impl Into<String>) -> ManifestError {
@@ -563,6 +712,40 @@ fn check_program(field: String, program: &str) -> Result<(), ManifestError> {
         return Err(invalid(field, message));
     }
     Ok(())
+}
+
+/// The arguments of a debug configuration, or a part of them at `field`: every text names
+/// only variables there are, and nothing is a date, which an adapter has no word for.
+fn check_arguments(field: &str, value: &toml::Value) -> Result<(), ManifestError> {
+    match value {
+        toml::Value::String(text) => {
+            for piece in pieces(text) {
+                match piece {
+                    Ok(Piece::Text(_)) => {}
+                    Ok(Piece::Variable(name)) if CONFIGURATION_VARIABLES.contains(&name) => {}
+                    Ok(Piece::Variable(name)) => {
+                        let known = CONFIGURATION_VARIABLES.map(|name| format!("${{{name}}}"));
+                        let known = known.join(" or ");
+                        let message = format!("'${{{name}}}' is not a variable: {known}");
+                        return Err(invalid(field, message));
+                    }
+                    Err(_) => return Err(invalid(field, "a '${' is not closed with '}'")),
+                }
+            }
+            Ok(())
+        }
+        toml::Value::Array(values) => {
+            let mut values = values.iter().enumerate();
+            values
+                .try_for_each(|(index, value)| check_arguments(&format!("{field}[{index}]"), value))
+        }
+        toml::Value::Table(table) => {
+            let mut values = table.iter();
+            values.try_for_each(|(key, value)| check_arguments(&format!("{field}.{key}"), value))
+        }
+        toml::Value::Datetime(_) => Err(invalid(field, "a date cannot be an argument")),
+        _ => Ok(()),
+    }
 }
 
 impl Manifest {
@@ -751,9 +934,67 @@ impl Manifest {
             let declared = languages.iter().map(|language| &language.id);
             let list = "contributes.languages";
             check_references(&field("languages"), &debugger.languages, list, declared)?;
+            let adapter = match debugger.program {
+                Some(program) => {
+                    if !capabilities.contains(&Capability::Process) {
+                        let message = "a debugger with a program needs the capability 'process'";
+                        return Err(invalid("capabilities", message));
+                    }
+                    check_program(field("program"), &program)?;
+                    if debugger.configurations.is_empty() {
+                        let message = "a debugger with a program needs at least one";
+                        return Err(invalid(field("configurations"), message));
+                    }
+                    let mut names = HashSet::new();
+                    let mut configurations = Vec::new();
+                    for (at, configuration) in debugger.configurations.into_iter().enumerate() {
+                        let field = |key: &str| field(&format!("configurations[{at}].{key}"));
+                        check_title(field("name"), &configuration.name)?;
+                        if !names.insert(configuration.name.clone()) {
+                            let message = format!("'{}' is used twice", configuration.name);
+                            return Err(invalid(field("name"), message));
+                        }
+                        let request = match configuration.request.as_deref() {
+                            None | Some("launch") => DebugRequest::Launch,
+                            Some("attach") => DebugRequest::Attach,
+                            Some(other) => {
+                                let message = format!("'{other}' is not launch or attach");
+                                return Err(invalid(field("request"), message));
+                            }
+                        };
+                        let arguments = toml::Value::Table(configuration.arguments);
+                        check_arguments(&field("arguments"), &arguments)?;
+                        let toml::Value::Table(arguments) = arguments else {
+                            unreachable!("made a table just above");
+                        };
+                        configurations.push(DebugConfiguration {
+                            name: configuration.name,
+                            request,
+                            arguments,
+                        });
+                    }
+                    Some(DebugAdapterContribution {
+                        program,
+                        args: debugger.args.unwrap_or_default(),
+                        configurations,
+                    })
+                }
+                None => {
+                    // Without an adapter there is nothing to start, with anything.
+                    let message = "only a debugger with a program has them";
+                    if debugger.args.is_some() {
+                        return Err(invalid(field("args"), message));
+                    }
+                    if !debugger.configurations.is_empty() {
+                        return Err(invalid(field("configurations"), message));
+                    }
+                    None
+                }
+            };
             debuggers.push(DebuggerContribution {
                 id: debugger.id,
                 languages: debugger.languages,
+                adapter,
             });
         }
 
@@ -888,6 +1129,20 @@ args = ["--stdio", "--quiet"]
 [[contributes.debuggers]]
 id = "lldb"
 languages = ["rust", "cmake"]
+program = "bin/lldb-dap"
+args = ["--quiet"]
+
+[[contributes.debuggers.configurations]]
+name = "Debug file"
+[contributes.debuggers.configurations.arguments]
+program = "${root}/target/${file}"
+args = ["--input", "${file}", 3]
+stopOnEntry = true
+env = { HOME = "${root}" }
+
+[[contributes.debuggers.configurations]]
+name = "Attach"
+request = "attach"
 
 [[contributes.debuggers]]
 id = "scripts"
@@ -1201,6 +1456,43 @@ entry = "tiny.wasm"
                 changed("\"*.lock\", \"Makefile\"", "\"*.lock\", \"src/Makefile\""),
                 "contributes.decorations.patterns[1]",
             ),
+            (
+                changed("\"bin/lldb-dap\"", "\"../lldb-dap\""),
+                "contributes.debuggers[0].program",
+            ),
+            (
+                changed("name = \"Attach\"", "name = \"Debug file\""),
+                "contributes.debuggers[0].configurations[1].name",
+            ),
+            (
+                changed("request = \"attach\"", "request = \"restart\""),
+                "contributes.debuggers[0].configurations[1].request",
+            ),
+            (
+                changed("\"${file}\", 3", "\"${fil}\", 3"),
+                "contributes.debuggers[0].configurations[0].arguments.args[1]",
+            ),
+            (
+                changed("HOME = \"${root}\"", "HOME = \"${root\""),
+                "contributes.debuggers[0].configurations[0].arguments.env.HOME",
+            ),
+            (
+                changed("stopOnEntry = true", "stopOnEntry = 1979-05-27"),
+                "contributes.debuggers[0].configurations[0].arguments.stopOnEntry",
+            ),
+            // Only a debugger with an adapter can be started, and then on something.
+            (
+                changed("id = \"scripts\"", "id = \"scripts\"\nargs = []"),
+                "contributes.debuggers[1].args",
+            ),
+            (
+                changed("id = \"scripts\"", "id = \"scripts\"\nprogram = \"dap\""),
+                "contributes.debuggers[1].configurations",
+            ),
+            (
+                changed("program = \"bin/lldb-dap\"\nargs = [\"--quiet\"]", ""),
+                "contributes.debuggers[0].configurations",
+            ),
             // A language server is a program the IDE runs for the plugin.
             (changed("\"process\", ", ""), "capabilities"),
         ];
@@ -1285,6 +1577,81 @@ entry = "tiny.wasm"
             vec!["cmake".to_string()],
         );
         assert_eq!(debuggers, [("lldb", &both), ("scripts", &one)]);
+    }
+
+    #[test]
+    fn a_debugger_names_its_adapter_and_what_it_can_be_started_on() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        // Without a program it only says where breakpoints can be set.
+        assert_eq!(manifest.debuggers[1].adapter, None);
+        let adapter = manifest.debuggers[0].adapter.as_ref().unwrap();
+        assert_eq!(adapter.args, ["--quiet"]);
+        let own = Path::new("/plugins/hello/bin/lldb-dap");
+        assert_eq!(adapter.program_path(Path::new("/plugins/hello")), own);
+        let [file, attach] = &adapter.configurations[..] else {
+            panic!("not two configurations");
+        };
+        assert_eq!(
+            (file.name.as_str(), file.request),
+            ("Debug file", DebugRequest::Launch)
+        );
+        assert_eq!(
+            (attach.name.as_str(), attach.request),
+            ("Attach", DebugRequest::Attach)
+        );
+        assert!(attach.arguments.is_empty());
+
+        // The variables are filled in wherever a text has them, and nothing else changes.
+        let filled = file.arguments_with(|name| match name {
+            "file" => "/work/app/main.rs".into(),
+            "root" => "/work/app".into(),
+            other => panic!("asked for {other}"),
+        });
+        let expected: toml::Table = toml::from_str(
+            r#"
+program = "/work/app/target//work/app/main.rs"
+args = ["--input", "/work/app/main.rs", 3]
+stopOnEntry = true
+env = { HOME = "/work/app" }
+"#,
+        )
+        .unwrap();
+        assert_eq!(filled, expected);
+
+        // The adapter is a program the IDE runs for the plugin, like a language server.
+        let only_debugger = r#"
+id = "acme.debug"
+name = "Debug"
+version = "1.0.0"
+api_version = "0.1"
+entry = "debug.wasm"
+
+[[contributes.languages]]
+id = "rust"
+patterns = ["*.rs"]
+
+[[contributes.debuggers]]
+id = "lldb"
+languages = ["rust"]
+program = "lldb-dap"
+
+[[contributes.debuggers.configurations]]
+name = "Debug"
+"#;
+        let (field, message) = refusal(only_debugger);
+        assert_eq!(field, "capabilities");
+        assert_eq!(
+            message,
+            "a debugger with a program needs the capability 'process'"
+        );
+        let allowed = only_debugger.replace("entry =", "capabilities = [\"process\"]\nentry =");
+        let manifest = Manifest::parse(&allowed).unwrap();
+        let adapter = manifest.debuggers[0].adapter.as_ref().unwrap();
+        assert_eq!(
+            adapter.program_path(Path::new("/plugins/debug")),
+            Path::new("lldb-dap")
+        );
+        assert!(adapter.args.is_empty());
     }
 
     #[test]
