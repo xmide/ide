@@ -67,6 +67,7 @@ impl DebugPanel {
         for file in breakpoints.files() {
             let inside = root.as_ref().and_then(|root| file.strip_prefix(root).ok());
             let name = inside.unwrap_or(file).to_string_lossy().into_owned();
+            let unsupported = workspace.unsupported_breakpoint_options(file, cx);
             let mut of_file: Vec<_> = breakpoints.in_file(file).iter().collect();
             // Where each is shown: its line, or the one what is being debugged took it on.
             let line = |id: &BreakpointId, breakpoint: &Breakpoint| {
@@ -77,7 +78,7 @@ impl DebugPanel {
                 id: *id,
                 file: name.clone(),
                 line: line(id, breakpoint),
-                says: breakpoint_says(breakpoint),
+                says: breakpoint_says(breakpoint, &unsupported),
                 shown: breakpoints.shown(*id).unwrap_or(BreakpointShown::Verified),
             }));
         }

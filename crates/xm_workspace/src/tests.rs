@@ -6629,3 +6629,134 @@ fn a_breakpoint_is_shown_on_the_line_a_debug_session_took_it_on(cx: &mut TestApp
     workspace.update(cx, |workspace, _| workspace.stop_debugging());
     wait(&ended, cx);
 }
+
+#[gpui::test]
+fn breakpoint_options_the_adapter_cannot_honour_are_shown_and_not_sent(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+    use xm_editor::MarkerIcon;
+    use xm_project::{Breakpoint, BreakpointShown};
+
+    let folder = TestFolder::new("debug-breakpoint-options", &["a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let (a, record) = (real.join("a.card"), real.join("record"));
+    std::fs::write(&a, "one\ntwo\nthree\nfour\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        cx.default_global::<BreakpointLanguages>()
+            .register("cards", "card");
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            // An adapter that says it can do nothing with a breakpoint but stop at it.
+            args: vec!["--plain".into(), format!("--record={}", record.display())],
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    // The fake adapter would refuse the first, if it were sent its condition.
+    let conditional = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+        let conditional = Breakpoint {
+            condition: Some("never".into()),
+            ..Breakpoint::at(0)
+        };
+        let log = Breakpoint {
+            hit_count: Some("2".into()),
+            log_message: Some("here".into()),
+            ..Breakpoint::at(1)
+        };
+        workspace.set_breakpoint(&a, log, cx);
+        workspace.set_breakpoint(&a, Breakpoint::at(2), cx);
+        workspace.set_breakpoint(&a, conditional, cx)
+    });
+    cx.run_until_parked();
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(DebugPanel::ID).unwrap().clone();
+        view.downcast::<DebugPanel>().unwrap()
+    });
+    // By line: the mark in the gutter with what it says, and what the view says.
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        let rows = panel.read_with(cx, |panel, cx| panel.rows(cx));
+        workspace.read_with(cx, |workspace, cx| {
+            let document = workspace.document_of(&a, cx).unwrap();
+            let mut markers = document
+                .read(cx)
+                .gutter_markers(BREAKPOINT_MARKERS)
+                .to_vec();
+            markers.sort_by_key(|marker| marker.line);
+            let shown = markers.into_iter().zip(rows).map(|(marker, row)| {
+                let tooltip = marker.look.tooltip.unwrap_or_default().to_string();
+                assert_eq!((marker.line, &tooltip), (row.line, &row.says));
+                (marker.look.icon, tooltip)
+            });
+            shown.collect::<Vec<_>>()
+        })
+    };
+    let glyph = |glyph: &str| MarkerIcon::Glyph(glyph.to_string().into());
+    let text = |text: &str| text.to_string();
+    let field = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.edit_breakpoint_option(BreakpointOption::Condition, window, cx);
+            workspace.breakpoint_field_label(cx).unwrap()
+        })
+    };
+    let idle = [
+        (glyph("◉"), text("Condition: never")),
+        (glyph("◆"), text("Hit count: 2 · Log message: here")),
+        (MarkerIcon::Dot, text("")),
+    ];
+    assert_eq!(shown(cx), idle);
+    assert_eq!(field(cx), "Condition");
+
+    // The adapter is sent only where to stop, and so takes all three.
+    workspace.update(cx, |workspace, cx| workspace.start_debugging(cx));
+    let start = std::time::Instant::now();
+    let verified = Some(BreakpointShown::Verified);
+    while workspace.read_with(cx, |workspace, _| {
+        workspace.breakpoints().shown(conditional)
+    }) != verified
+    {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    let sent = std::fs::read_to_string(&record).unwrap();
+    let sent: Value = serde_json::from_str(sent.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        sent["breakpoints"],
+        json!([{"line": 2}, {"line": 3}, {"line": 1}])
+    );
+    // What it cannot honour is said, in the gutter, in the view and in the field.
+    let no = "(not supported by what is being debugged)";
+    let debugging = [
+        (glyph("⊘"), format!("Condition: never {no}")),
+        (
+            glyph("⊘"),
+            format!("Hit count: 2 {no} · Log message: here {no}"),
+        ),
+        (MarkerIcon::Dot, text("")),
+    ];
+    assert_eq!(shown(cx), debugging);
+    assert_eq!(field(cx), format!("Condition {no}"));
+
+    // The session over, nothing says they will not be honoured.
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    while !workspace.read_with(cx, |workspace, _| workspace.debug_sessions().is_empty()) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(40));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    assert_eq!(shown(cx), idle);
+    assert_eq!(field(cx), "Condition");
+}

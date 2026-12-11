@@ -99,6 +99,9 @@ fn main() {
                     true => json!({}),
                     false => json!({
                         "supportsConfigurationDoneRequest": true,
+                        "supportsConditionalBreakpoints": true,
+                        "supportsHitConditionalBreakpoints": true,
+                        "supportsLogPoints": true,
                         "supportTerminateDebuggee": true,
                         "supportsTerminateRequest": told("--terminate"),
                     }),

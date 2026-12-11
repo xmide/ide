@@ -17,20 +17,23 @@
 //! file (`setBreakpoints`), and those of a file again each time they change. What the
 //! adapter answers about each is kept with the breakpoints, which are drawn by it. An
 //! adapter may change its mind later, as when the code a breakpoint is in gets loaded: it
-//! says so (a `breakpoint` event) by the id its answer gave the breakpoint.
+//! says so (a `breakpoint` event) by the id its answer gave the breakpoint. A condition,
+//! hit count or log message is sent only to an adapter that says it can honour it; where
+//! one cannot, the breakpoint is shown to have something that will not be done.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyView, Context, Global, SharedString, Task};
+use gpui::{AnyView, App, Context, Global, SharedString, Task};
 use serde_json::{Value, json};
 use xm_dap::{AdapterEvent, AdapterSpec, DebugAdapter, Exit, ResponseError};
 use xm_project::{BreakpointId, BreakpointState, Breakpoints, DebugSessionId};
 
 pub use xm_dap::Start as DebugStart;
 
+use crate::breakpoint_edit::BreakpointOption;
 use crate::{Notification, NotificationLevel, Workspace, language_id, notify};
 
 /// Makes the arguments of a configuration: it is given a function that says what each
@@ -361,6 +364,8 @@ impl Workspace {
                     self.send_breakpoints_to(Some(id), &file, cx);
                 }
                 self.debug_sessions[at].adapter.configuration_done();
+                // What the adapter cannot do with them is known now.
+                self.refresh_breakpoints(cx);
             }
             AdapterEvent::Started => {
                 session.state = DebugSessionState::Running;
@@ -393,6 +398,33 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// The options of a breakpoint in `file` that would do nothing now: those that the
+    /// adapter of a session stopping in files like it says it cannot honour.
+    pub(crate) fn unsupported_breakpoint_options(
+        &self,
+        file: &Path,
+        cx: &App,
+    ) -> Vec<BreakpointOption> {
+        if self.debug_sessions.is_empty() {
+            return Vec::new();
+        }
+        let language = language_id(file, cx);
+        let sessions = self.debug_sessions.iter().filter(|session| {
+            let language = language.as_deref();
+            // Before that, what the adapter can do is not known.
+            session.configurable && session.languages.iter().any(|id| Some(&**id) == language)
+        });
+        let adapters: Vec<&DebugAdapter> = sessions.map(|session| &session.adapter).collect();
+        let unsupported = |option: &BreakpointOption| {
+            let (_, capability) = option.in_protocol();
+            adapters.iter().any(|adapter| !adapter.supports(capability))
+        };
+        BreakpointOption::ALL
+            .into_iter()
+            .filter(unsupported)
+            .collect()
+    }
+
     /// The breakpoints of `file` changed: every session that stops in files like it is
     /// sent those that are enabled, in place of what it had for the file.
     pub(crate) fn send_breakpoints(&mut self, file: &Path, cx: &mut Context<Self>) {
@@ -418,28 +450,28 @@ impl Workspace {
             .filter(|(_, breakpoint)| breakpoint.enabled)
             .collect();
         let ids: Vec<BreakpointId> = enabled.iter().map(|(id, _)| *id).collect();
-        let told = enabled.iter().map(|(_, breakpoint)| {
-            // The adapter was greeted with lines that start at 1.
-            let mut told = json!({"line": breakpoint.line + 1});
-            let texts = [
-                ("condition", &breakpoint.condition),
-                ("hitCondition", &breakpoint.hit_count),
-                ("logMessage", &breakpoint.log_message),
-            ];
-            for (name, text) in texts {
-                if let Some(text) = text {
-                    told[name] = text.as_str().into();
+        // What an adapter is told, without what it cannot honour.
+        let told = |adapter: &DebugAdapter| {
+            let told = enabled.iter().map(|(_, breakpoint)| {
+                // The adapter was greeted with lines that start at 1.
+                let mut told = json!({"line": breakpoint.line + 1});
+                for option in BreakpointOption::ALL {
+                    let (name, capability) = option.in_protocol();
+                    if let Some(text) = option
+                        .text_of(breakpoint)
+                        .filter(|_| adapter.supports(capability))
+                    {
+                        told[name] = text.into();
+                    }
                 }
-            }
-            told
-        });
+                told
+            });
+            told.collect::<Vec<_>>()
+        };
         // The file is named as it was to the adapter when the session started.
         let (path, _) = self.debug_place(file);
         let name = path.file_name().map(|name| name.to_string_lossy());
-        let arguments = json!({
-            "source": {"name": name, "path": path.to_string_lossy()},
-            "breakpoints": told.collect::<Vec<_>>(),
-        });
+        let source = json!({"name": name, "path": path.to_string_lossy()});
         for session in &mut self.debug_sessions {
             let stops_in = session.languages.iter().any(|id| **id == *language);
             let wanted = only.is_none_or(|only| only == session.id);
@@ -462,9 +494,10 @@ impl Workspace {
                 };
                 let _ = news.send_blocking(SessionNews::Breakpoints(answer));
             };
+            let arguments = json!({"source": source, "breakpoints": told(&session.adapter)});
             session
                 .adapter
-                .request("setBreakpoints", arguments.clone(), answered);
+                .request("setBreakpoints", arguments, answered);
         }
     }
 

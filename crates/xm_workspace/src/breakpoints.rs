@@ -24,6 +24,7 @@ use xm_editor::{
 use xm_project::{Breakpoint, BreakpointId, BreakpointShown, Breakpoints};
 use xm_text::Selection;
 
+use crate::breakpoint_edit::{BreakpointOption, UNSUPPORTED};
 use crate::{Notification, NotificationLevel, Workspace, language_id, notify};
 
 /// The gutter lane of the breakpoints: the first one.
@@ -67,16 +68,16 @@ pub fn breakpoints_allowed(path: &Path, cx: &App) -> bool {
 }
 
 /// What a breakpoint was given to say besides its line: its condition, hit count and log
-/// message, each with its name. Empty for a plain one.
-pub(crate) fn breakpoint_says(breakpoint: &Breakpoint) -> String {
-    let says = [
-        ("Condition", &breakpoint.condition),
-        ("Hit count", &breakpoint.hit_count),
-        ("Log message", &breakpoint.log_message),
-    ];
-    let says = says
-        .iter()
-        .filter_map(|(name, text)| Some(format!("{name}: {}", text.as_ref()?)));
+/// message, each with its name, and that it does nothing if it is one of `unsupported`.
+/// Empty for a plain one.
+pub(crate) fn breakpoint_says(breakpoint: &Breakpoint, unsupported: &[BreakpointOption]) -> String {
+    let says = BreakpointOption::ALL.into_iter().filter_map(|option| {
+        let (name, text) = (option.label(), option.text_of(breakpoint)?);
+        Some(match unsupported.contains(&option) {
+            true => format!("{name}: {text} ({UNSUPPORTED})"),
+            false => format!("{name}: {text}"),
+        })
+    });
     says.collect::<Vec<_>>().join(" · ")
 }
 
@@ -261,7 +262,8 @@ impl Workspace {
     /// Draws the breakpoints of `file` in the gutter of its editors, if it is open as text:
     /// solid, hollow while what is being debugged has not confirmed them, grey when not
     /// enabled; a dot, a dot in a ring for one with a condition or a hit count, a diamond
-    /// for a logpoint, with what they say when the pointer is on them. A file that cannot
+    /// for a logpoint, with what they say when the pointer is on them; a barred circle
+    /// for one with something that what is being debugged cannot honour. A file that cannot
     /// have breakpoints shows none, and has no lane for them. One that what is being
     /// debugged took on another line is drawn there: where the program will stop.
     pub(crate) fn show_breakpoints(&mut self, file: &Path, cx: &mut Context<Self>) {
@@ -269,10 +271,15 @@ impl Workspace {
             return;
         };
         let colors = xm_theme::colors(cx);
+        let unsupported = self.unsupported_breakpoint_options(file, cx);
         let look = |shown: BreakpointShown, breakpoint: &Breakpoint| {
             let hollow = shown == BreakpointShown::Unverified;
             let conditional = breakpoint.condition.is_some() || breakpoint.hit_count.is_some();
+            let mut options = unsupported.iter();
+            let ignored = options.any(|option| option.text_of(breakpoint).is_some());
             let icon = match (breakpoint.log_message.is_some(), conditional, hollow) {
+                // Something of it will not be as the user asked.
+                _ if ignored && shown != BreakpointShown::Disabled => MarkerIcon::Glyph("⊘".into()),
                 (true, _, false) => MarkerIcon::Glyph("◆".into()),
                 (true, _, true) => MarkerIcon::Glyph("◇".into()),
                 (false, true, false) => MarkerIcon::Glyph("◉".into()),
@@ -284,7 +291,7 @@ impl Workspace {
                 BreakpointShown::Disabled => colors.breakpoint_disabled,
                 _ => colors.breakpoint,
             };
-            let says = breakpoint_says(breakpoint);
+            let says = breakpoint_says(breakpoint, &unsupported);
             let tooltip = (!says.is_empty()).then(|| SharedString::from(says));
             MarkerLook {
                 icon,

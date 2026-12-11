@@ -31,7 +31,10 @@ pub enum BreakpointOption {
 }
 
 impl BreakpointOption {
-    fn label(self) -> &'static str {
+    /// Every option.
+    pub const ALL: [Self; 3] = [Self::Condition, Self::HitCount, Self::LogMessage];
+
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Condition => "Condition",
             Self::HitCount => "Hit count",
@@ -54,6 +57,25 @@ impl BreakpointOption {
             Self::LogMessage => &mut breakpoint.log_message,
         }
     }
+
+    /// What `breakpoint` has for it.
+    pub(crate) fn text_of(self, breakpoint: &Breakpoint) -> Option<&str> {
+        match self {
+            Self::Condition => breakpoint.condition.as_deref(),
+            Self::HitCount => breakpoint.hit_count.as_deref(),
+            Self::LogMessage => breakpoint.log_message.as_deref(),
+        }
+    }
+
+    /// What a debug adapter calls it in a breakpoint it is sent, and the capability it
+    /// has if it can honour it, by their names in the protocol.
+    pub(crate) fn in_protocol(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Condition => ("condition", "supportsConditionalBreakpoints"),
+            Self::HitCount => ("hitCondition", "supportsHitConditionalBreakpoints"),
+            Self::LogMessage => ("logMessage", "supportsLogPoints"),
+        }
+    }
 }
 
 /// How the user left the field.
@@ -66,9 +88,14 @@ pub(crate) enum FieldEvent {
     Left,
 }
 
+/// What is said of an option that what is being debugged cannot honour.
+pub(crate) const UNSUPPORTED: &str = "not supported by what is being debugged";
+
 /// The field shown under the line: what it is for, and a place to type.
 pub(crate) struct BreakpointField {
-    option: BreakpointOption,
+    /// What it is for; and that it will do nothing, when what is being debugged cannot
+    /// honour it.
+    label: gpui::SharedString,
     input: Entity<Editor>,
     _blur: Subscription,
 }
@@ -84,10 +111,15 @@ impl Focusable for BreakpointField {
 impl BreakpointField {
     fn new(
         option: BreakpointOption,
+        supported: bool,
         value: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let label = match supported {
+            true => option.label().into(),
+            false => format!("{} ({UNSUPPORTED})", option.label()).into(),
+        };
         let input = cx.new(|cx| {
             let mut input = Editor::single_line(window, cx);
             input.set_placeholder(option.hint());
@@ -106,7 +138,7 @@ impl BreakpointField {
         focus.focus(window);
         let blur = cx.on_blur(&focus, window, |_, _, cx| cx.emit(FieldEvent::Left));
         Self {
-            option,
+            label,
             input,
             _blur: blur,
         }
@@ -155,7 +187,7 @@ impl Render for BreakpointField {
                 div()
                     .flex_none()
                     .text_color(colors.text_muted)
-                    .child(self.option.label()),
+                    .child(self.label.clone()),
             )
             .child(div().flex_1().min_w_0().child(self.input.clone()))
     }
@@ -239,7 +271,10 @@ impl Workspace {
             .as_mut()
             .and_then(|breakpoint| option.of(breakpoint).take());
         let value = value.unwrap_or_default();
-        let field = cx.new(|cx| BreakpointField::new(option, &value, window, cx));
+        let supported = !self
+            .unsupported_breakpoint_options(&file, cx)
+            .contains(&option);
+        let field = cx.new(|cx| BreakpointField::new(option, supported, &value, window, cx));
         let subscription = cx.subscribe_in(&field, window, Self::leave_breakpoint_field);
         host.update(cx, |host, cx| host.show_under_line(line, field.clone(), cx));
         self.breakpoint_edit = Some(BreakpointEdit {
@@ -287,6 +322,13 @@ impl Workspace {
         if !matches!(event, FieldEvent::Left) {
             edit.host.focus_handle(cx).focus(window);
         }
+    }
+
+    /// What the field that is open says it is for, for tests.
+    #[cfg(test)]
+    pub(crate) fn breakpoint_field_label(&self, cx: &gpui::App) -> Option<String> {
+        let edit = self.breakpoint_edit.as_ref()?;
+        Some(edit.field.read(cx).label.to_string())
     }
 
     /// The labels of the breakpoint menu, if it is open, for tests.
