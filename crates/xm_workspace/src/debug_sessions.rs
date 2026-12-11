@@ -448,6 +448,7 @@ impl Workspace {
             self.breakpoints.end_session(session.id);
         }
         self.clear_stopped_line(cx);
+        self.clear_chosen_frame_line(cx);
         self.refresh_breakpoints(cx);
     }
 
@@ -509,6 +510,7 @@ impl Workspace {
                 self.breakpoints.end_session(id);
                 if session.stop.is_some() {
                     self.clear_stopped_line(cx);
+                    self.clear_chosen_frame_line(cx);
                 }
                 self.refresh_breakpoints(cx);
                 if failed(&exit) {

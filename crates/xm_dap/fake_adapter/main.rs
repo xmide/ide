@@ -10,7 +10,8 @@
 //! - `--plain`: says it can do nothing: it does not wait for `configurationDone`.
 //! - `--stop=<file>:<line>`: once started, the program it debugs stops there (`stopped`,
 //!   in thread 1 of two, for a breakpoint), in `inner`, called from the first line of the
-//!   file in `outer`, called from `start`, which is in no file.
+//!   file in `outer`, called from `start`, which is in no file. Thread 2 is in `wait`,
+//!   on the second line of the file.
 //! - `--record=<file>`: adds to that file, a line each, the arguments of every
 //!   `setBreakpoints` it is sent, before it answers.
 //!
@@ -185,12 +186,17 @@ fn main() {
                 let (file, line) = place.rsplit_once(':').unwrap_or((place, "1"));
                 let line: u64 = line.parse().expect("a line to stop at");
                 let source = json!({"name": "stopped", "path": file});
-                let frames = json!([
-                    {"id": 10, "name": "inner", "source": source, "line": line, "column": 1},
-                    {"id": 11, "name": "outer", "source": source, "line": 1, "column": 1},
-                    {"id": 12, "name": "start", "line": 0, "column": 0},
-                ]);
-                let stack = json!({"stackFrames": frames, "totalFrames": 3});
+                let frames = match message["arguments"]["threadId"].as_i64() {
+                    Some(2) => json!([
+                        {"id": 20, "name": "wait", "source": source, "line": 2, "column": 1},
+                    ]),
+                    _ => json!([
+                        {"id": 10, "name": "inner", "source": source, "line": line, "column": 1},
+                        {"id": 11, "name": "outer", "source": source, "line": 1, "column": 1},
+                        {"id": 12, "name": "start", "line": 0, "column": 0},
+                    ]),
+                };
+                let stack = json!({"stackFrames": frames});
                 sender.respond(&message, Ok(stack));
             }
             Some("echo") => sender.respond(&message, Ok(message["arguments"].clone())),

@@ -7006,6 +7006,8 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
             frame(11, "outer", Some(&b), 0),
             frame(12, "start", None, 0),
         ],
+        stacks: Vec::new(),
+        chosen: Some((1, 0)),
     };
     assert_eq!(stop(cx), Some(stopped));
     assert_eq!(state(cx), Some(DebugSessionState::Stopped));
@@ -7112,44 +7114,83 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
         cx.simulate_click(bounds.center(), gpui::Modifiers::default());
     };
     assert_eq!(call_stack(cx), []);
-    assert!(cx.debug_bounds("call-stack-frame-0").is_none());
+    assert!(cx.debug_bounds("call-stack-frame-1-0").is_none());
 
     // Stopped: the threads, and under the one that stopped its frames.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.start_debugging(window, cx)
     });
     wait(&|cx| call_stack(cx).len() == 5, cx);
-    let thread = |name: &str, stopped| CallStackRow::Thread {
+    let thread = |id, name: &str, stopped| CallStackRow::Thread {
+        id,
         name: name.to_string(),
         stopped,
     };
-    let frame = |index, name: &str, place: Option<&str>| CallStackRow::Frame {
-        index,
-        name: name.to_string(),
-        place: place.map(ToString::to_string),
+    // A frame, by its thread and index, with its place; `chosen` says which one is.
+    let frame = |at: (i64, usize), name: &str, place: Option<&str>, chosen: (i64, usize)| {
+        CallStackRow::Frame {
+            thread: at.0,
+            index: at.1,
+            chosen: at == chosen,
+            name: name.to_string(),
+            place: place.map(ToString::to_string),
+        }
     };
-    let listed = [
-        thread("main", true),
-        frame(0, "inner", Some("b.card:3")),
-        frame(1, "outer", Some("b.card:1")),
-        frame(2, "start", None),
-        thread("worker", false),
-    ];
-    assert_eq!(call_stack(cx), listed);
+    let main = |chosen| {
+        vec![
+            thread(1, "main", true),
+            frame((1, 0), "inner", Some("b.card:3"), chosen),
+            frame((1, 1), "outer", Some("b.card:1"), chosen),
+            frame((1, 2), "start", None, chosen),
+            thread(2, "worker", false),
+        ]
+    };
+    // The lines of `b` marked as the chosen frame's.
+    let marked = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let document = workspace.document_of(&b, cx).unwrap();
+            let markers = document.read(cx).gutter_markers(CHOSEN_FRAME_MARKERS);
+            markers.iter().map(|marker| marker.line).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(call_stack(cx), main((1, 0)));
     assert_eq!(place(cx), ("b.card".to_string(), 2));
+    assert_eq!(marked(cx), Vec::<usize>::new());
 
-    // A click on a frame goes to its line; one that is in no file goes nowhere.
-    click("call-stack-frame-1", cx);
+    // A click on a frame goes to its line, which is marked, and it is the chosen one;
+    // one that is in no file goes nowhere.
+    click("call-stack-frame-1-1", cx);
     assert_eq!(place(cx), ("b.card".to_string(), 0));
+    assert_eq!((call_stack(cx), marked(cx)), (main((1, 1)), vec![0]));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_file(&a, window, cx)
     });
-    click("call-stack-frame-2", cx);
+    click("call-stack-frame-1-2", cx);
     assert_eq!(place(cx), ("a.card".to_string(), 0));
-    click("call-stack-frame-0", cx);
+    assert_eq!(call_stack(cx), main((1, 1)));
+
+    // Another thread, opened: its stack is asked for and listed; a frame of it is gone
+    // to as any other. Closed, its frames are not listed.
+    click("call-stack-thread-2", cx);
+    wait(&|cx| call_stack(cx).len() == 6, cx);
+    click("call-stack-frame-2-0", cx);
+    let mut with_worker = main((2, 0));
+    with_worker.push(frame((2, 0), "wait", Some("b.card:2"), (2, 0)));
+    assert_eq!((call_stack(cx), marked(cx)), (with_worker, vec![1]));
+    assert_eq!(place(cx), ("b.card".to_string(), 1));
+    click("call-stack-thread-2", cx);
+    assert_eq!(call_stack(cx).len(), 5);
+
+    // Back on the line the program is stopped on, only that mark is there.
+    click("call-stack-thread-1", cx);
+    click("call-stack-frame-1-0", cx);
     assert_eq!(place(cx), ("b.card".to_string(), 2));
+    assert_eq!((call_stack(cx), marked(cx)), (main((1, 0)), vec![]));
+    click("call-stack-frame-1-1", cx);
+    assert_eq!(marked(cx), [0]);
 
     // The session over, there is no call stack.
     workspace.update(cx, |workspace, _| workspace.stop_debugging());
     wait(&|cx| call_stack(cx).is_empty(), cx);
+    assert_eq!(marked(cx), Vec::<usize>::new());
 }

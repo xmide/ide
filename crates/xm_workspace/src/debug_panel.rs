@@ -38,13 +38,18 @@ pub struct BreakpointRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallStackRow {
     Thread {
+        id: i64,
         name: String,
-        /// Whether it is the one that stopped the program: its frames follow.
+        /// Whether it is the one that stopped the program: its frames follow, as do
+        /// those of another thread the user opened.
         stopped: bool,
     },
     Frame {
-        /// Which frame of the stopped thread, counted from the innermost.
+        thread: i64,
+        /// Which frame of the thread, counted from the innermost.
         index: usize,
+        /// Whether it is the one the user went to last.
+        chosen: bool,
         name: String,
         /// Its file's name and its line counted from 1, if it is in a file.
         place: Option<String>,
@@ -82,16 +87,18 @@ impl DebugPanel {
         let Some(stop) = workspace.as_ref().and_then(|it| it.read(cx).debug_stop()) else {
             return Vec::new();
         };
-        let frame = |(index, frame): (usize, &DebugFrame)| {
+        let frame = |thread: i64, index: usize, frame: &DebugFrame| {
             let name = frame.file.as_ref().and_then(|file| file.file_name());
             let name = name.map(|name| name.to_string_lossy());
             CallStackRow::Frame {
+                thread,
                 index,
+                chosen: stop.chosen == Some((thread, index)),
                 name: frame.name.clone(),
                 place: name.map(|name| format!("{name}:{}", frame.line + 1)),
             }
         };
-        let frames = || stop.frames.iter().enumerate().map(frame);
+
         let mut rows = Vec::new();
         // The thread that stopped is listed even if the adapter has not named it (yet).
         let known = |thread: &DebugThread| Some(thread.id) == stop.thread;
@@ -103,23 +110,34 @@ impl DebugPanel {
         for thread in unnamed.iter().chain(&stop.threads) {
             let stopped = Some(thread.id) == stop.thread;
             rows.push(CallStackRow::Thread {
+                id: thread.id,
                 name: thread.name.clone(),
                 stopped,
             });
-            if stopped {
-                rows.extend(frames());
-            }
+            let frames = stop.stack(thread.id).unwrap_or_default().iter().enumerate();
+            rows.extend(frames.map(|(index, it)| frame(thread.id, index, it)));
         }
         rows
     }
 
-    /// A row of the call stack: a thread, or under it a frame, which a click goes to.
+    /// A row of the call stack: a thread, which a click opens or closes, or under it a
+    /// frame, which a click goes to.
     fn render_call_stack_row(&self, row: &CallStackRow, cx: &mut Context<Self>) -> AnyElement {
         let colors = xm_theme::colors(cx);
         match row {
-            CallStackRow::Thread { name, stopped } => {
+            CallStackRow::Thread { id, name, stopped } => {
                 let state = if *stopped { "paused" } else { "" };
+                let id = *id;
+                let workspace = self.workspace.clone();
                 div()
+                    .id(SharedString::from(format!("call-stack-thread-{id}")))
+                    .debug_selector(move || format!("call-stack-thread-{id}"))
+                    .hover(|row| row.bg(colors.list_selection_background))
+                    .on_click(move |_, _, cx| {
+                        let _ = workspace.update(cx, |workspace, cx| {
+                            workspace.open_thread(id, cx);
+                        });
+                    })
                     .px_2()
                     .flex()
                     .gap_2()
@@ -129,12 +147,21 @@ impl DebugPanel {
                     .child(div().text_color(colors.text_muted).child(state))
                     .into_any_element()
             }
-            CallStackRow::Frame { index, name, place } => {
-                let index = *index;
+            CallStackRow::Frame {
+                thread,
+                index,
+                chosen,
+                name,
+                place,
+            } => {
+                let (thread, index) = (*thread, *index);
                 let workspace = self.workspace.clone();
                 div()
-                    .id(SharedString::from(format!("call-stack-frame-{index}")))
-                    .debug_selector(move || format!("call-stack-frame-{index}"))
+                    .id(SharedString::from(format!(
+                        "call-stack-frame-{thread}-{index}"
+                    )))
+                    .debug_selector(move || format!("call-stack-frame-{thread}-{index}"))
+                    .when(*chosen, |row| row.bg(colors.list_selection_background))
                     .pl_5()
                     .pr_2()
                     .flex()
@@ -143,8 +170,9 @@ impl DebugPanel {
                     .whitespace_nowrap()
                     .hover(|row| row.bg(colors.list_selection_background))
                     .on_click(move |_, window, cx| {
-                        let _ = workspace
-                            .update(cx, |workspace, cx| workspace.go_to_frame(index, window, cx));
+                        let _ = workspace.update(cx, |workspace, cx| {
+                            workspace.go_to_frame(thread, index, window, cx)
+                        });
                     })
                     .child(name.clone())
                     .child(

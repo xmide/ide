@@ -93,7 +93,9 @@ pub use debug_sessions::{
     DebugArguments, DebugSessionState, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
     DeclaredDebugger, RunningDebugSession,
 };
-pub use debug_stop::{DebugFrame, DebugStop, DebugThread, STOPPED_LINE_MARKERS};
+pub use debug_stop::{
+    CHOSEN_FRAME_MARKERS, DebugFrame, DebugStop, DebugThread, STOPPED_LINE_MARKERS,
+};
 pub use decorators::{
     DecoratorRegistry, DocumentDecorations, DocumentNews, clear_decorations, set_decorations,
     unregister_decorator,
@@ -354,6 +356,8 @@ pub struct Workspace {
     debug_choices: Vec<xm_project::DebugChoice>,
     /// The file that has the mark of the line the program being debugged is stopped on.
     stopped_line: Option<std::path::PathBuf>,
+    /// The file that has the mark of the line of the chosen frame of the call stack.
+    chosen_frame_line: Option<std::path::PathBuf>,
     /// The watch on that folder, for changes made by other programs. See `project.rs`.
     project_watch: Option<project::ProjectWatch>,
     /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
@@ -494,6 +498,7 @@ impl Workspace {
             debug_sessions_started: 0,
             debug_choices: Vec::new(),
             stopped_line: None,
+            chosen_frame_line: None,
             // Start on the first registered panel.
             active_panel: cx
                 .try_global::<SidePanelRegistry>()
