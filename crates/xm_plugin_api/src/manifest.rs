@@ -68,6 +68,10 @@
 //!                              # in the text editor (decision-33), by language, by name or both
 //! languages = ["rust"]         # ids of languages, of this plugin or of any other
 //! patterns = ["*.lock"]        # file names, as for an editor
+//!
+//! [contributes.tests]          # optional, once: the plugin finds and runs the tests of
+//!                              # some projects (decision-35)
+//! projects = ["cargo"]         # the project kinds, declared above, in whose roots it does
 //! ```
 //!
 //! Unknown keys are refused rather than ignored, so a typo is found when the plugin is
@@ -418,6 +422,13 @@ impl DecorationsContribution {
     }
 }
 
+/// The plugin finds and runs tests (decision-35): in the roots of some kinds of project.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TestsContribution {
+    /// The ids of project kinds of this plugin; at least one.
+    pub projects: Vec<String>,
+}
+
 /// Whether the whole of `name` is what `pattern` describes: `*` is any run of characters,
 /// `?` is one, anything else is itself in either case.
 fn pattern_matches(pattern: &str, name: &str) -> bool {
@@ -471,6 +482,7 @@ pub struct Manifest {
     pub language_servers: Vec<LanguageServerContribution>,
     pub debuggers: Vec<DebuggerContribution>,
     pub decorations: Option<DecorationsContribution>,
+    pub tests: Option<TestsContribution>,
 }
 
 /// Why a manifest cannot be used.
@@ -527,6 +539,7 @@ struct RawContributions {
     #[serde(default)]
     debuggers: Vec<RawDebugger>,
     decorations: Option<RawDecorations>,
+    tests: Option<RawTests>,
 }
 
 #[derive(Deserialize)]
@@ -656,6 +669,13 @@ struct RawDecorations {
     languages: Vec<String>,
     #[serde(default)]
     patterns: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTests {
+    #[serde(default)]
+    projects: Vec<String>,
 }
 
 /// `patterns`, the list at `field`, must have at least one, each describing a file's name.
@@ -1020,6 +1040,18 @@ impl Manifest {
             None => None,
         };
 
+        let tests = match raw.contributes.tests {
+            Some(raw) => {
+                let declared = projects.iter().map(|kind| &kind.id);
+                let field = "contributes.tests.projects";
+                check_references(field, &raw.projects, "contributes.projects", declared)?;
+                Some(TestsContribution {
+                    projects: raw.projects,
+                })
+            }
+            None => None,
+        };
+
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -1035,6 +1067,7 @@ impl Manifest {
             language_servers,
             debuggers,
             decorations,
+            tests,
         })
     }
 
@@ -1151,7 +1184,13 @@ languages = ["cmake"]
 [contributes.decorations]
 languages = ["rust", "toml"]
 patterns = ["*.lock", "Makefile"]
+
+[contributes.tests]
+projects = ["dotnet", "cargo"]
 "#;
+
+    /// The table of `FULL` that says where the plugin finds tests.
+    const TESTS: &str = "[contributes.tests]\nprojects = [\"dotnet\", \"cargo\"]";
 
     /// `FULL` with `from` replaced by `to`, which must be there.
     fn changed(from: &str, to: &str) -> String {
@@ -1461,6 +1500,24 @@ entry = "tiny.wasm"
                 "contributes.debuggers[0].program",
             ),
             (
+                changed(
+                    TESTS,
+                    "[contributes.tests]\nprojects = [\"dotnet\", \"npm\"]",
+                ),
+                "contributes.tests.projects[1]",
+            ),
+            (
+                changed(
+                    TESTS,
+                    "[contributes.tests]\nprojects = [\"cargo\", \"cargo\"]",
+                ),
+                "contributes.tests.projects[1]",
+            ),
+            (
+                changed(TESTS, "[contributes.tests]\nprojects = []"),
+                "contributes.tests.projects",
+            ),
+            (
                 changed("name = \"Attach\"", "name = \"Debug file\""),
                 "contributes.debuggers[0].configurations[1].name",
             ),
@@ -1685,6 +1742,29 @@ name = "Debug"
         // A plugin that decorates nothing says nothing.
         let at = FULL.find("[contributes.decorations]").unwrap();
         assert_eq!(Manifest::parse(&FULL[..at]).unwrap().decorations, None);
+    }
+
+    #[test]
+    fn tests_are_found_in_the_roots_of_project_kinds_of_the_plugin() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        let tests = manifest.tests.as_ref().unwrap();
+        assert_eq!(tests.projects, ["dotnet", "cargo"]);
+
+        // The table is there once, and names nothing but its projects.
+        let twice = format!("{FULL}\n[contributes.tests]\nprojects = [\"cargo\"]\n");
+        assert!(matches!(
+            Manifest::parse(&twice),
+            Err(ManifestError::Syntax(_))
+        ));
+        let more = format!("{FULL}languages = [\"rust\"]\n");
+        assert!(matches!(
+            Manifest::parse(&more),
+            Err(ManifestError::Syntax(_))
+        ));
+
+        // A plugin that finds no tests says nothing.
+        let at = FULL.find("[contributes.tests]").unwrap();
+        assert_eq!(Manifest::parse(&FULL[..at]).unwrap().tests, None);
     }
 
     #[test]

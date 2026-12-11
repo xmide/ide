@@ -471,6 +471,25 @@ impl bindings::xmide::plugin::editor::Host for State {
     }
 }
 
+/// The `tests` interface is part of the API (decision-35) but the IDE has no test explorer
+/// yet (TASK-22.3): until then the calls are dropped, as for a root the plugin was not
+/// asked about.
+impl bindings::xmide::plugin::tests::Host for State {
+    fn set_items(&mut self, _root: String, _items: Vec<bindings::xmide::plugin::tests::TestItem>) {}
+
+    fn report(
+        &mut self,
+        _run: u64,
+        _test: String,
+        _outcome: bindings::xmide::plugin::tests::TestResult,
+    ) {
+    }
+
+    fn output(&mut self, _run: u64, _text: String) {}
+
+    fn finish(&mut self, _run: u64) {}
+}
+
 /// Decorations for a document the plugin was not told is open, or was told is closed, are
 /// dropped here.
 impl bindings::xmide::plugin::decorations::Host for State {

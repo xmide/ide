@@ -4,7 +4,9 @@
 //! and exports it once with [`export_plugin!`](crate::export_plugin):
 //!
 //! ```ignore
-//! use xm_plugin_api::guest::{self, MessageLevel, Plugin, decorations, editor, process, view};
+//! use xm_plugin_api::guest::{
+//!     self, MessageLevel, Plugin, decorations, editor, process, tests, view,
+//! };
 //!
 //! struct Hello;
 //!
@@ -53,6 +55,14 @@
 //!     fn handle_document_action(_: decorations::DocumentId, _action: String) {}
 //!
 //!     fn handle_document_closed(_: decorations::DocumentId) {}
+//!
+//!     fn discover_tests(_root: String, _project: String) {}
+//!
+//!     fn run_tests(run: tests::RunId, _root: String, _tests: Vec<String>) {
+//!         tests::finish(run);
+//!     }
+//!
+//!     fn cancel_test_run(_: tests::RunId) {}
 //!
 //!     fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}
 //!
@@ -111,6 +121,14 @@ pub mod decorations {
     pub use super::bindings::xmide::plugin::decorations::{
         Color, DecorationSet, DocumentId, GutterMarker, InlineText, LineText, MarkerIcon,
         RangeDecoration, RangeStyle, ThemeColor, clear, set,
+    };
+}
+
+/// The tests of the projects the plugin finds tests in, and their runs: the `tests`
+/// interface.
+pub mod tests {
+    pub use super::bindings::xmide::plugin::tests::{
+        RunId, TestItem, TestResult, TestState, finish, output, report, set_items,
     };
 }
 

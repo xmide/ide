@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use xm_plugin_api::guest::{
-    self, LogLevel, MessageLevel, Plugin, decorations, editor, process,
+    self, LogLevel, MessageLevel, Plugin, decorations, editor, process, tests,
     view::{Event, Node, NodeId, NodeKind, Patch, Tree},
 };
 
@@ -115,6 +115,15 @@ impl Plugin for Counter {
     fn handle_document_action(_: decorations::DocumentId, _action: String) {}
 
     fn handle_document_closed(_: decorations::DocumentId) {}
+
+    // This plugin finds no tests.
+    fn discover_tests(_root: String, _project: String) {}
+
+    fn run_tests(run: tests::RunId, _root: String, _tests: Vec<String>) {
+        tests::finish(run);
+    }
+
+    fn cancel_test_run(_: tests::RunId) {}
 
     // This plugin shows no notification with buttons.
     fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}

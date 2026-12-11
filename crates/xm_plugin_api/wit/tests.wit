@@ -1,0 +1,79 @@
+/// Tests: what a plugin finds in a project that can be run to check it, and what running
+/// them says. The IDE owns the test explorer; the plugin knows the tool.
+///
+/// The manifest's `contributes.tests` names the kinds of project the plugin finds tests in.
+/// For each root of such a project in the open folder the IDE asks with `discover-tests` of
+/// the `plugin` world, and again whenever the tests may have changed; the plugin answers
+/// when it likes, with `set-items` here. To run some, the IDE calls `run-tests` with a run
+/// of its own naming; the plugin says how each test goes with `report`, passes on what the
+/// run prints with `output`, and ends the run with `finish`.
+///
+/// None of the functions needs a capability. A plugin that starts a tool to find or run
+/// the tests does so through the `process` interface, which does.
+interface tests {
+    /// Identifies one run of tests, started by `run-tests`. Chosen by the IDE and never
+    /// reused while the plugin runs.
+    type run-id = u64;
+
+    /// Something that can be run, or that groups others: a test, a suite, a file, a module.
+    record test-item {
+        /// The plugin's own name for it: unique among the items of its root, and the same
+        /// from one `set-items` to the next for as long as it is the same test, so that
+        /// its last result stays with it.
+        id: string,
+        /// The id of the item it is under; without one it is at the top.
+        parent: option<string>,
+        /// What the user reads.
+        label: string,
+        /// The file it is written in, as an absolute path, if it is in one.
+        file: option<string>,
+        /// Its line in that file; the first line is 0. Ignored without a file.
+        line: option<u32>,
+    }
+
+    /// How a test is going, or went.
+    enum test-state {
+        /// It has started and has not ended.
+        running,
+        passed,
+        /// It did not pass, or could not be run at all: `message` says which.
+        failed,
+        /// The tool left it out: ignored, filtered, not for this platform.
+        skipped,
+    }
+
+    record test-result {
+        state: test-state,
+        /// What the user should read about it: why it failed, why it was skipped.
+        message: option<string>,
+        /// Where it failed, when that is not where the test is written: an absolute path.
+        file: option<string>,
+        /// The line in `file`; the first line is 0. Ignored without a file.
+        line: option<u32>,
+        /// How long it took, in milliseconds.
+        duration-ms: option<u64>,
+    }
+
+    /// Says what the tests of a project are: all of them, replacing what the plugin said
+    /// before for that `root`, the folder as `discover-tests` gave it. An empty list is a
+    /// project without tests. An item whose id was already used in the list, or whose
+    /// parent is not in the list or is under itself, is left out with everything under it,
+    /// and the rest is taken; items may come in any order. Ignored for a root the plugin
+    /// was not asked about.
+    set-items: func(root: string, items: list<test-item>);
+
+    /// Says how a test of a run is going or went. A test may be reported several times:
+    /// the last one counts. An item that groups others is given the state the plugin
+    /// reports for it; unreported, the IDE works one out from those under it. Ignored for
+    /// a run that is finished or unknown, and for an id that is not among the root's.
+    report: func(run: run-id, test: string, outcome: test-result);
+
+    /// Passes on what the run prints, for the user to read: text, split anywhere. Ignored
+    /// for a run that is finished or unknown.
+    output: func(run: run-id, text: string);
+
+    /// Ends a run: the plugin has no more to say about it. Tests of the run that were not
+    /// reported, or only as running, count as not run. Every run must be finished, also
+    /// one that was cancelled or could not be started.
+    finish: func(run: run-id);
+}

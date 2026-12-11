@@ -70,13 +70,15 @@ world plugin {
     use process.{process-id, output-stream};
     use editor.{instance-id, request};
     use host.{notification-id};
-    use decorations.{document-id};
+        use decorations.{document-id};
+    use tests.{run-id};
 
     import host;
     import process;
     import editor;
     import tab;
-    import decorations;
+        import decorations;
+    import tests;
 
     /// Called once, after the component is loaded and before anything else.
     export activate: func();
@@ -160,6 +162,25 @@ world plugin {
     /// Tells the plugin that a document it decorates is closed: the last call for it. Its
     /// decorations are gone.
     export handle-document-closed: func(document: document-id);
+
+        /// Asks the plugin what the tests of a project are: `root` is the folder of a project
+    /// root in the open folder, of the kind `project`, one of those the manifest's
+    /// `contributes.tests` names. Called when the root is found, when the user asks to look
+    /// again, and when files in it changed, as often as the IDE sees fit. The plugin
+    /// answers with `set-items` of the `tests` interface, now or later; a later call for
+    /// the same root makes an answer to an earlier one unnecessary, though not wrong.
+    export discover-tests: func(root: string, project: string);
+
+    /// Asks the plugin to run tests of the project at `root`: `tests` are ids the plugin
+    /// gave with `set-items`, an item standing for everything under it; an empty list is
+    /// every test of the root. `run` names this run in `report`, `output` and `finish` of
+    /// the `tests` interface, and the plugin must `finish` it, whatever happens. Several
+    /// runs may be going at once.
+    export run-tests: func(run: run-id, root: string, tests: list<string>);
+
+    /// Tells the plugin that the user no longer wants a run: it should stop it and
+    /// `finish` it. Results reported before that still count.
+    export cancel-test-run: func(run: run-id);
 
     /// Tells the plugin that a notification it showed with `show-notification` is gone:
     /// `action` is the index in its `actions` of the button the user clicked, or empty if

@@ -17,7 +17,7 @@ use xm_plugin_api::guest::{
     },
     editor::{self, InstanceId, Request, TextEdit},
     process::{self, OutputStream, ProcessId, SpawnOptions},
-    tab,
+    tab, tests,
     view::{
         Event, Node, NodeId, NodeKind, Patch, RowPage, Table, TableColumn, TableSort, TextInput,
         Tree,
@@ -67,7 +67,11 @@ impl Squares {
     /// The cells of a row. Both columns grow with n, so either sorts the same way.
     fn row(&self, at: u64) -> Vec<String> {
         let descending = self.sort.is_some_and(|sort| sort.descending);
-        let place = if descending { self.row_count() - 1 - at } else { at };
+        let place = if descending {
+            self.row_count() - 1 - at
+        } else {
+            at
+        };
         let n = place * self.step;
         vec![n.to_string(), (n * n).to_string()]
     }
@@ -407,7 +411,10 @@ impl Plugin for Hello {
         TEXTS.lock().unwrap().retain(|(open, ..)| *open != instance);
         CARDS.lock().unwrap().retain(|(open, _)| *open != instance);
         TABS.lock().unwrap().retain(|open| *open != instance);
-        SQUARES.lock().unwrap().retain(|(open, _)| *open != instance);
+        SQUARES
+            .lock()
+            .unwrap()
+            .retain(|(open, _)| *open != instance);
         guest::log(LogLevel::Debug, &format!("card {instance} closed"));
     }
 
@@ -496,6 +503,15 @@ impl Plugin for Hello {
         decorations::clear(document, "card");
         guest::log(LogLevel::Debug, &format!("document {document} closed"));
     }
+
+    // The fixture finds no tests.
+    fn discover_tests(_root: String, _project: String) {}
+
+    fn run_tests(run: tests::RunId, _root: String, _tests: Vec<String>) {
+        tests::finish(run);
+    }
+
+    fn cancel_test_run(_: tests::RunId) {}
 
     /// Says what the user answered to `ask`.
     fn handle_notification_closed(notification: guest::NotificationId, action: Option<u32>) {

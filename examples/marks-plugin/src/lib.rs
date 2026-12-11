@@ -11,7 +11,7 @@ use xm_plugin_api::guest::{
     decorations::{
         self, Color, DecorationSet, DocumentId, LineText, RangeDecoration, RangeStyle, ThemeColor,
     },
-    editor, process,
+    editor, process, tests,
     view::{Event, Node, NodeKind, Tree},
 };
 
@@ -95,6 +95,15 @@ impl Plugin for Marks {
     fn handle_document_action(_: DocumentId, _action: String) {}
 
     fn handle_document_closed(_: DocumentId) {}
+
+    // This plugin finds no tests.
+    fn discover_tests(_root: String, _project: String) {}
+
+    fn run_tests(run: tests::RunId, _root: String, _tests: Vec<String>) {
+        tests::finish(run);
+    }
+
+    fn cancel_test_run(_: tests::RunId) {}
 
     // This plugin has no commands, views, editors, tabs, notifications or processes.
     fn run_command(id: String) -> Result<(), String> {

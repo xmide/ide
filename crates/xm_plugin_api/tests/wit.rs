@@ -67,6 +67,9 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "handle-document-visible",
             "handle-document-action",
             "handle-document-closed",
+            "discover-tests",
+            "run-tests",
+            "cancel-test-run",
             "handle-notification-closed",
             "handle-process-output",
             "handle-process-exit"
@@ -98,6 +101,19 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     assert_eq!(
         functions,
         ["open", "set-title", "focus", "close", "set-state"]
+    );
+
+    let tests = &resolve.interfaces[package.interfaces["tests"]];
+    let functions: Vec<&str> = tests.functions.keys().map(String::as_str).collect();
+    assert_eq!(functions, ["set-items", "report", "output", "finish"]);
+    let types: Vec<&str> = tests.types.keys().map(String::as_str).collect();
+    assert_eq!(types, ["run-id", "test-item", "test-state", "test-result"]);
+    assert!(
+        world
+            .imports
+            .keys()
+            .any(|key| *key == WorldKey::Interface(package.interfaces["tests"])),
+        "the plugin world imports the tests interface"
     );
 
     let decorations = &resolve.interfaces[package.interfaces["decorations"]];
