@@ -8,6 +8,9 @@
 //! - `--deaf`: answers neither `terminate` nor `disconnect`.
 //! - `--terminate`: says it can end the program when asked to (`terminate`), and does.
 //! - `--plain`: says it can do nothing: it does not wait for `configurationDone`.
+//! - `--stop=<file>:<line>`: once started, the program it debugs stops there (`stopped`,
+//!   in thread 1 of two, for a breakpoint), in `inner`, called from the first line of the
+//!   file in `outer`, called from `start`, which is in no file.
 //! - `--record=<file>`: adds to that file, a line each, the arguments of every
 //!   `setBreakpoints` it is sent, before it answers.
 //!
@@ -22,6 +25,7 @@
 //! `breakpoint` event each, in this order): one with the condition `stale` is not taken,
 //! and then said to be by the id it had the time before; `lost` is taken and then not;
 //! `gone` is taken and then removed; `later` is not taken, and then is, on the line after.
+//! Sent one with the condition `continue`, the program runs again (`continued`).
 //!
 //! It answers `echo` with its arguments. Asked to `finish`, the program it debugs ends:
 //! it says `terminated`. Told to `disconnect` it exits: with code 0 if it is to end the
@@ -165,6 +169,29 @@ fn main() {
                 for (_, change) in changes {
                     sender.event("breakpoint", change);
                 }
+                let sent = arguments["breakpoints"].as_array();
+                let mut sent = sent.into_iter().flatten();
+                if sent.any(|breakpoint| breakpoint["condition"] == "continue") {
+                    let all = json!({"threadId": 1, "allThreadsContinued": true});
+                    sender.event("continued", all);
+                }
+            }
+            Some("threads") => {
+                let threads = json!([{"id": 1, "name": "main"}, {"id": 2, "name": "worker"}]);
+                sender.respond(&message, Ok(json!({"threads": threads})));
+            }
+            Some("stackTrace") => {
+                let place = arguments_named("--stop=", &arguments_given).unwrap_or_default();
+                let (file, line) = place.rsplit_once(':').unwrap_or((place, "1"));
+                let line: u64 = line.parse().expect("a line to stop at");
+                let source = json!({"name": "stopped", "path": file});
+                let frames = json!([
+                    {"id": 10, "name": "inner", "source": source, "line": line, "column": 1},
+                    {"id": 11, "name": "outer", "source": source, "line": 1, "column": 1},
+                    {"id": 12, "name": "start", "line": 0, "column": 0},
+                ]);
+                let stack = json!({"stackFrames": frames, "totalFrames": 3});
+                sender.respond(&message, Ok(stack));
             }
             Some("echo") => sender.respond(&message, Ok(message["arguments"].clone())),
             Some("finish") => {
@@ -215,6 +242,11 @@ fn main() {
             let question = json!({"type": "request", "command": "runInTerminal",
                 "arguments": {"args": ["ls"]}});
             sender.send(question);
+            if arguments_named("--stop=", &arguments_given).is_some() {
+                let stopped = json!({"reason": "breakpoint", "threadId": 1,
+                    "allThreadsStopped": true});
+                sender.event("stopped", stopped);
+            }
         }
     }
     // The client closed its side without a word.

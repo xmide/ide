@@ -6890,3 +6890,150 @@ fn start_debugging_asks_once_what_to_debug_a_project_with(cx: &mut TestAppContex
     assert_eq!(offered(cx).unwrap(), all[..2]);
     cx.simulate_keystrokes("escape");
 }
+
+#[gpui::test]
+fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
+    cx: &mut TestAppContext,
+) {
+    use xm_editor::MarkerIcon;
+    use xm_project::Breakpoint;
+
+    let folder = TestFolder::new("debug-stop", &["a.card", "b.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let (a, b) = (real.join("a.card"), real.join("b.card"));
+    std::fs::write(&b, "one\ntwo\nthree\nfour\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        cx.default_global::<BreakpointLanguages>()
+            .register("cards", "card");
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            // The program stops on the third line of the other file as it starts.
+            args: vec![format!("--stop={}:3", b.display())],
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+    });
+    cx.run_until_parked();
+    // Waits for the adapter, a real process, until `done`.
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    let stop = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.debug_stop().cloned())
+    };
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let sessions = workspace.read_with(cx, |workspace, _| workspace.debug_sessions());
+        sessions.first().map(|session| session.state)
+    };
+    let status = |cx: &mut gpui::VisualTestContext| {
+        let status = workspace.read_with(cx, |workspace, _| workspace.debug_status());
+        status.map(|status| status.to_string())
+    };
+    // The file of the active tab, the line of its cursor, and the lines marked in `b`.
+    let place = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let editor = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let editor = editor.downcast::<Editor>().unwrap();
+            let view = editor.entity_id();
+            let mut files = workspace.open_files.iter();
+            let file = files.find(|file| file.views.contains(&view)).unwrap();
+            let name = file
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let editor = editor.read(cx);
+            let cursor = editor.buffer().offset_to_point(editor.selection().head());
+            let marked = workspace.document_of(&b, cx).map(|document| {
+                let markers = document.read(cx).gutter_markers(STOPPED_LINE_MARKERS);
+                let marker = |marker: &xm_editor::GutterMarker| {
+                    assert_eq!(marker.look.icon, MarkerIcon::Glyph("▶".into()));
+                    marker.line
+                };
+                markers.iter().map(marker).collect::<Vec<_>>()
+            });
+            (name, cursor.unwrap().line, marked)
+        })
+    };
+    assert_eq!(place(cx), ("a.card".to_string(), 0, None));
+
+    // Stopped: the adapter is asked where, and the place of the top frame is shown.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
+    wait(
+        &|cx| stop(cx).is_some_and(|stop| !stop.threads.is_empty() && !stop.frames.is_empty()),
+        cx,
+    );
+    let thread = |id: i64, name: &str| DebugThread {
+        id,
+        name: name.to_string(),
+    };
+    let frame = |id: i64, name: &str, file: Option<&std::path::Path>, line: usize| DebugFrame {
+        id,
+        name: name.to_string(),
+        file: file.map(Into::into),
+        line,
+    };
+    let stopped = DebugStop {
+        reason: "breakpoint".into(),
+        thread: Some(1),
+        threads: vec![thread(1, "main"), thread(2, "worker")],
+        frames: vec![
+            frame(10, "inner", Some(&b), 2),
+            frame(11, "outer", Some(&b), 0),
+            frame(12, "start", None, 0),
+        ],
+    };
+    assert_eq!(stop(cx), Some(stopped));
+    assert_eq!(state(cx), Some(DebugSessionState::Stopped));
+    assert_eq!(status(cx).as_deref(), Some("Paused: Debug card"));
+    assert_eq!(place(cx), ("b.card".to_string(), 2, Some(vec![2])));
+
+    // Running again (the fake adapter says so when sent this breakpoint), nothing is
+    // known of the stop, and the mark is gone.
+    workspace.update(cx, |workspace, cx| {
+        let go = Breakpoint {
+            condition: Some("continue".into()),
+            ..Breakpoint::at(0)
+        };
+        workspace.set_breakpoint(&a, go, cx);
+    });
+    wait(&|cx| state(cx) == Some(DebugSessionState::Running), cx);
+    assert_eq!(stop(cx), None);
+    assert_eq!(status(cx).as_deref(), Some("Debugging: Debug card"));
+    assert_eq!(place(cx), ("b.card".to_string(), 2, Some(vec![])));
+
+    // A session that ends while stopped takes the mark with it.
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait(&|cx| state(cx).is_none(), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
+    wait(&|cx| place(cx).2 == Some(vec![2]), cx);
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait(&|cx| state(cx).is_none(), cx);
+    assert_eq!((stop(cx), place(cx).2), (None, Some(vec![])));
+}

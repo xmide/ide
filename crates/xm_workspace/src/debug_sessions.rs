@@ -36,6 +36,7 @@ use xm_project::{BreakpointId, BreakpointState, Breakpoints, DebugSessionId};
 pub use xm_dap::Start as DebugStart;
 
 use crate::breakpoint_edit::BreakpointOption;
+use crate::debug_stop::{DebugStop, StopAnswer};
 use crate::{
     CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, language_id, notify,
 };
@@ -107,6 +108,8 @@ pub enum DebugSessionState {
     Starting,
     /// The adapter launched the program, or attached to it.
     Running,
+    /// The program is stopped: see `debug_stop.rs`.
+    Stopped,
 }
 
 /// A debug session of a workspace, for whoever wants to show or check them.
@@ -124,14 +127,18 @@ pub struct RunningDebugSession {
 
 /// A session this workspace started.
 pub(crate) struct DebugSession {
-    id: DebugSessionId,
+    pub(crate) id: DebugSessionId,
     owner: Arc<str>,
     owner_name: SharedString,
     debugger: Arc<str>,
     configuration: SharedString,
     /// The ids of the languages its debugger debugs.
     languages: Vec<String>,
-    state: DebugSessionState,
+    pub(crate) state: DebugSessionState,
+    /// Where the program is stopped, if it is, and which of the session's stops it is.
+    pub(crate) stop: Option<(u64, DebugStop)>,
+    /// How many times the program stopped.
+    pub(crate) stops: u64,
     /// Whether the adapter said it can be told the breakpoints.
     configurable: bool,
     /// By file, which of the requests with its breakpoints was the last: the only one
@@ -143,21 +150,25 @@ pub(crate) struct DebugSession {
     /// its id of each. None for a file whose breakpoints were sent and not answered yet.
     adapter_ids: HashMap<PathBuf, Vec<(i64, BreakpointId)>>,
     /// Dropping it ends the process, unless it was told to stop.
-    adapter: DebugAdapter,
+    pub(crate) adapter: DebugAdapter,
     /// Where what happens to the session on other threads is put.
-    news: async_channel::Sender<SessionNews>,
+    pub(crate) news: async_channel::Sender<SessionNews>,
     /// Brings that news to this thread.
     _events: Task<()>,
 }
 
 /// What happens to a session on the threads of its adapter.
-enum SessionNews {
+pub(crate) enum SessionNews {
     Adapter(AdapterEvent),
     Breakpoints(BreakpointsAnswer),
+    /// The threads of the stopped program.
+    Threads(StopAnswer),
+    /// The stack of the thread that stopped.
+    Stack(StopAnswer),
 }
 
 /// The adapter answered a request with the breakpoints of a file.
-struct BreakpointsAnswer {
+pub(crate) struct BreakpointsAnswer {
     file: PathBuf,
     /// Which request to the session it answers.
     request: u64,
@@ -188,6 +199,7 @@ impl Workspace {
         Some(match session.state {
             DebugSessionState::Starting => format!("Starting debugger: {name}").into(),
             DebugSessionState::Running => format!("Debugging: {name}").into(),
+            DebugSessionState::Stopped => format!("Paused: {name}").into(),
         })
     }
 
@@ -256,7 +268,7 @@ impl Workspace {
             });
         }
         if candidates.len() == 1 {
-            return self.start_debug_session(&file, candidates.remove(0), cx);
+            return self.start_debug_session(&file, candidates.remove(0), window, cx);
         }
         let (_, root) = self.debug_place(&file);
         let mut choices = self.debug_choices.iter();
@@ -269,7 +281,7 @@ impl Workspace {
             })
         });
         if let Some(chosen) = chosen {
-            return self.start_debug_session(&file, candidates.remove(chosen), cx);
+            return self.start_debug_session(&file, candidates.remove(chosen), window, cx);
         }
 
         let title = |(debugger, configuration): &DebugCandidate| {
@@ -303,7 +315,8 @@ impl Workspace {
                     configuration: configuration.name.to_string(),
                 });
                 this.save_session(cx);
-                let started = this.start_debug_session(&file, (debugger, configuration), cx);
+                let candidate = (debugger, configuration);
+                let started = this.start_debug_session(&file, candidate, window, cx);
                 this.say_debug_refusal(started, cx);
             },
         );
@@ -317,6 +330,7 @@ impl Workspace {
         &mut self,
         file: &Path,
         (debugger, configuration): DebugCandidate,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let (file, root) = self.debug_place(file);
@@ -348,12 +362,16 @@ impl Workspace {
 
         self.debug_sessions_started += 1;
         let id = DebugSessionId(self.debug_sessions_started);
-        let listening = cx.spawn(async move |workspace, cx| {
+        let listening = cx.spawn_in(window, async move |workspace, cx| {
             while let Ok(news) = events.recv().await {
-                let handled = workspace.update(cx, |workspace, cx| match news {
+                let handled = workspace.update_in(cx, |workspace, window, cx| match news {
                     SessionNews::Adapter(event) => workspace.debug_adapter_event(id, event, cx),
                     SessionNews::Breakpoints(answer) => {
                         workspace.breakpoints_answered(id, answer, cx);
+                    }
+                    SessionNews::Threads(answer) => workspace.threads_answered(id, answer, cx),
+                    SessionNews::Stack(answer) => {
+                        workspace.stack_answered(id, answer, window, cx);
                     }
                 });
                 if handled.is_err() {
@@ -369,6 +387,8 @@ impl Workspace {
             configuration: configuration.name,
             languages: debugger.languages,
             state: DebugSessionState::Starting,
+            stop: None,
+            stops: 0,
             configurable: false,
             breakpoints_sent: HashMap::new(),
             breakpoint_requests: 0,
@@ -427,6 +447,7 @@ impl Workspace {
             session.adapter.stop();
             self.breakpoints.end_session(session.id);
         }
+        self.clear_stopped_line(cx);
         self.refresh_breakpoints(cx);
     }
 
@@ -460,8 +481,11 @@ impl Workspace {
                 // What the adapter cannot do with them is known now.
                 self.refresh_breakpoints(cx);
             }
+            // A program that stopped as it started stays stopped.
             AdapterEvent::Started => {
-                session.state = DebugSessionState::Running;
+                if session.state == DebugSessionState::Starting {
+                    session.state = DebugSessionState::Running;
+                }
                 cx.notify();
             }
             // Nothing an adapter asks for is done yet.
@@ -472,11 +496,20 @@ impl Workspace {
             AdapterEvent::Event { event, body } if event == "breakpoint" => {
                 self.breakpoint_changed(id, &body, cx);
             }
+            AdapterEvent::Event { event, body } if event == "stopped" => {
+                self.program_stopped(id, &body, cx);
+            }
+            AdapterEvent::Event { event, body } if event == "continued" => {
+                self.program_continued(id, &body, cx);
+            }
             // What else the adapter says, and what it prints, has nowhere to be shown yet.
             AdapterEvent::Event { .. } | AdapterEvent::Stderr(_) => {}
             AdapterEvent::Exited(exit) => {
                 let session = self.debug_sessions.remove(at);
                 self.breakpoints.end_session(id);
+                if session.stop.is_some() {
+                    self.clear_stopped_line(cx);
+                }
                 self.refresh_breakpoints(cx);
                 if failed(&exit) {
                     let debugger = &session.debugger;
