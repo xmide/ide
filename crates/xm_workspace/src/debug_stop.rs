@@ -21,6 +21,7 @@ use xm_text::{Point, Selection};
 
 use crate::Workspace;
 use crate::debug_sessions::{DebugSession, DebugSessionState, SessionNews};
+use crate::debug_variables::DebugVariables;
 
 /// The gutter lane of the line the program is stopped on: after the breakpoints'.
 pub const STOPPED_LINE_MARKERS: MarkerOwner = MarkerOwner {
@@ -69,6 +70,8 @@ pub struct DebugStop {
     pub stacks: Vec<(i64, Vec<DebugFrame>)>,
     /// The frame the user went to last: its thread, and which of its frames.
     pub chosen: Option<(i64, usize)>,
+    /// The variables of that frame: see `debug_variables.rs`.
+    pub variables: DebugVariables,
 }
 
 impl DebugStop {
@@ -227,6 +230,7 @@ impl Workspace {
             let line = stop.frames[index].line;
             stop.chosen = stop.thread.map(|thread| (thread, index));
             self.show_stopped_line(&file, line, window, cx);
+            self.ask_scopes();
         }
     }
 
@@ -295,6 +299,7 @@ impl Workspace {
             let in_file = stop.frames.iter().position(|frame| frame.file.is_some());
             top = in_file.filter(|_| stop.thread == Some(thread));
         }
+        self.ask_scopes();
         cx.notify();
         if !self.show_line(&file, line, window, cx) || top == Some(index) {
             return;

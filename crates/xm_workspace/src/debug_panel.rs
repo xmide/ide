@@ -1,6 +1,10 @@
 //! The Run and Debug side panel: the call stack of the program being debugged, while it
 //! is stopped, and the project's breakpoints.
 //!
+//! The variables are those of the frame chosen in the call stack (see
+//! `debug_variables.rs`): its scopes and, under each scope or variable that is open, what
+//! is in it. A click opens or closes one.
+//!
 //! The call stack is what the workspace knows of the stop (see `debug_stop.rs`): the
 //! threads and, under the one that stopped, its frames, innermost first. A click on a
 //! frame goes to its line.
@@ -13,11 +17,12 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, AnyView, App, Context, SharedString, Subscription, WeakEntity, Window, div,
-    prelude::*,
+    prelude::*, px,
 };
 use xm_project::{Breakpoint, BreakpointId, BreakpointShown};
 
 use crate::debug_stop::{DebugFrame, DebugThread};
+use crate::debug_variables::DebugVariables;
 use crate::{Workspace, breakpoints::breakpoint_says};
 
 /// One breakpoint as the panel lists it.
@@ -56,6 +61,20 @@ pub enum CallStackRow {
     },
 }
 
+/// A scope or a variable as the panel lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariableRow {
+    /// How deep it is: 0 for a scope.
+    pub depth: usize,
+    /// What the adapter knows by what is in it.
+    pub reference: i64,
+    /// Whether it is open, if something is in it.
+    pub open: Option<bool>,
+    pub name: String,
+    /// Empty for a scope.
+    pub value: String,
+}
+
 pub struct DebugPanel {
     workspace: WeakEntity<Workspace>,
     _workspace_changed: Option<Subscription>,
@@ -79,6 +98,86 @@ impl DebugPanel {
             })
             .into()
         }
+    }
+
+    /// The variables of the frame chosen in the call stack: its scopes and, under each
+    /// scope or variable that is open, what is in it. Empty unless the program is stopped.
+    pub fn variables(&self, cx: &App) -> Vec<VariableRow> {
+        // Adapters give each thing a reference of its own, but nothing makes them.
+        const DEEPEST: usize = 64;
+        fn add(rows: &mut Vec<VariableRow>, all: &DebugVariables, reference: i64, depth: usize) {
+            for variable in all.children.get(&reference).into_iter().flatten() {
+                let holds = variable.reference != 0 && depth < DEEPEST;
+                let open = holds.then(|| all.children.contains_key(&variable.reference));
+                rows.push(VariableRow {
+                    depth,
+                    reference: variable.reference,
+                    open,
+                    name: variable.name.clone(),
+                    value: variable.value.clone(),
+                });
+                if open == Some(true) {
+                    add(rows, all, variable.reference, depth + 1);
+                }
+            }
+        }
+        let workspace = self.workspace.upgrade();
+        let Some(stop) = workspace.as_ref().and_then(|it| it.read(cx).debug_stop()) else {
+            return Vec::new();
+        };
+        let all = &stop.variables;
+        let mut rows = Vec::new();
+        for scope in &all.scopes {
+            let open = all.children.contains_key(&scope.reference);
+            rows.push(VariableRow {
+                depth: 0,
+                reference: scope.reference,
+                open: Some(open),
+                name: scope.name.clone(),
+                value: String::new(),
+            });
+            if open {
+                add(&mut rows, all, scope.reference, 1);
+            }
+        }
+        rows
+    }
+
+    /// A row of the variables: indented by its depth, with a mark if it can be opened,
+    /// which a click does, or closes it.
+    fn render_variable_row(&self, index: usize, row: &VariableRow, cx: &App) -> AnyElement {
+        let colors = xm_theme::colors(cx);
+        let mark = match row.open {
+            Some(true) => "\u{25be}",
+            Some(false) => "\u{25b8}",
+            None => "",
+        };
+        let reference = row.reference;
+        let workspace = self.workspace.clone();
+        #[allow(clippy::cast_precision_loss)]
+        let indent = px(8.0 + 12.0 * row.depth as f32);
+        div()
+            .id(SharedString::from(format!("variable-{index}")))
+            .debug_selector(move || format!("variable-{index}"))
+            .pl(indent)
+            .pr_2()
+            .flex()
+            .gap_1()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .when(row.open.is_some(), |element| {
+                element
+                    .hover(|row| row.bg(colors.list_selection_background))
+                    .on_click(move |_, _, cx| {
+                        let _ = workspace.update(cx, |workspace, cx| {
+                            workspace.open_variables(reference, cx);
+                        });
+                    })
+            })
+            .child(div().w_3().flex_none().child(mark))
+            .child(row.name.clone())
+            .child(div().text_color(colors.text_muted).child(row.value.clone()))
+            .into_any_element()
     }
 
     /// The call stack of the program being debugged: empty unless it is stopped.
@@ -346,9 +445,17 @@ impl Render for DebugPanel {
             let none = div().px_2().py_1().text_color(colors.text_muted);
             list.push(none.child("No breakpoints.").into_any_element());
         }
-        // The call stack stands over the breakpoints while there is one.
+        // The variables and the call stack stand over the breakpoints while the program
+        // is stopped.
         let call_stack = self.call_stack(cx);
         let mut stack: Vec<AnyElement> = Vec::new();
+        if !call_stack.is_empty() {
+            let title = div().px_2().py_1().text_xs().child("VARIABLES");
+            stack.push(title.into_any_element());
+        }
+        for (index, row) in self.variables(cx).iter().enumerate() {
+            stack.push(self.render_variable_row(index, row, cx));
+        }
         if !call_stack.is_empty() {
             let title = div().px_2().py_1().text_xs().child("CALL STACK");
             stack.push(title.into_any_element());

@@ -38,6 +38,7 @@ pub use xm_dap::Start as DebugStart;
 use crate::breakpoint_edit::BreakpointOption;
 use crate::debug_control::DebugControl;
 use crate::debug_stop::{DebugStop, StopAnswer};
+use crate::debug_variables::VariablesAnswer;
 use crate::{
     CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, language_id, notify,
 };
@@ -166,6 +167,8 @@ pub(crate) enum SessionNews {
     Threads(StopAnswer),
     /// The stack of a thread of the stopped program.
     Stack(StopAnswer),
+    /// The scopes of a frame, or what is in one of them or in a variable.
+    Variables(VariablesAnswer),
     /// The adapter answered a request to continue or step.
     Resumed(StopAnswer),
     /// The threads of the running program, asked for in order to pause it. `None` if the
@@ -382,6 +385,9 @@ impl Workspace {
                     SessionNews::Threads(answer) => workspace.threads_answered(id, answer, cx),
                     SessionNews::Stack(answer) => {
                         workspace.stack_answered(id, answer, window, cx);
+                    }
+                    SessionNews::Variables(answer) => {
+                        workspace.variables_answered(id, &answer, cx);
                     }
                     SessionNews::Resumed(answer) => workspace.resumed(id, &answer, cx),
                     SessionNews::ThreadsToPause(body) => {

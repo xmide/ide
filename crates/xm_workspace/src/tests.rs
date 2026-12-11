@@ -6939,8 +6939,13 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
             cx.run_until_parked();
         }
     };
+    // What is known of the stop, but for the variables, which have a test of their own.
     let stop = |cx: &mut gpui::VisualTestContext| {
-        workspace.read_with(cx, |workspace, _| workspace.debug_stop().cloned())
+        let stop = workspace.read_with(cx, |workspace, _| workspace.debug_stop().cloned());
+        stop.map(|stop| DebugStop {
+            variables: DebugVariables::default(),
+            ..stop
+        })
     };
     let state = |cx: &mut gpui::VisualTestContext| {
         let sessions = workspace.read_with(cx, |workspace, _| workspace.debug_sessions());
@@ -7008,6 +7013,7 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
         ],
         stacks: Vec::new(),
         chosen: Some((1, 0)),
+        variables: DebugVariables::default(),
     };
     assert_eq!(stop(cx), Some(stopped));
     assert_eq!(state(cx), Some(DebugSessionState::Stopped));
@@ -7304,4 +7310,116 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_debug_toolbar(
     click("debug-stop", cx);
     wait(&|cx| state(cx).is_none(), cx);
     assert_eq!(applying(cx), [false; 5]);
+}
+
+#[gpui::test]
+fn the_variables_of_the_chosen_frame_are_listed_and_asked_for_when_opened(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("debug-variables", &["a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let a = real.join("a.card");
+    std::fs::write(&a, "one\ntwo\nthree\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: vec![format!("--stop={}:3", a.display())],
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+    });
+    cx.run_until_parked();
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(DebugPanel::ID).unwrap().clone();
+        view.downcast::<DebugPanel>().unwrap()
+    });
+    // Each row as its depth, whether it is open, its name and its value.
+    let variables = |cx: &mut gpui::VisualTestContext| {
+        let rows = panel.read_with(cx, |panel, cx| panel.variables(cx));
+        let row = |row: VariableRow| (row.depth, row.open, row.name, row.value);
+        rows.into_iter().map(row).collect::<Vec<_>>()
+    };
+    let row = |depth: usize, open: Option<bool>, name: &str, value: &str| {
+        (depth, open, name.to_string(), value.to_string())
+    };
+    // Waits for the adapter, a real process, until the variables are `listed`.
+    let wait = |listed: &[(usize, Option<bool>, String, String)],
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while variables(cx) != listed {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(selector).expect("the view shows it");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    };
+    assert_eq!(variables(cx), []);
+
+    // Stopped: the scopes of the innermost frame, the first open by itself, the costly
+    // one not.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
+    let closed = [
+        row(0, Some(true), "Locals", ""),
+        row(1, None, "count", "3"),
+        row(1, Some(false), "point", "Point"),
+        row(0, Some(false), "Globals", ""),
+    ];
+    wait(&closed, cx);
+
+    // What is in a variable or a scope is asked for when it is opened; a second click
+    // closes it.
+    click("variable-2", cx);
+    let open = [
+        row(0, Some(true), "Locals", ""),
+        row(1, None, "count", "3"),
+        row(1, Some(true), "point", "Point"),
+        row(2, None, "x", "1"),
+        row(2, None, "y", "2"),
+        row(0, Some(false), "Globals", ""),
+    ];
+    wait(&open, cx);
+    click("variable-5", cx);
+    let mut with_globals = open.to_vec();
+    with_globals[5].1 = Some(true);
+    with_globals.push(row(1, None, "LIMIT", "10"));
+    wait(&with_globals, cx);
+    click("variable-2", cx);
+    click("variable-0", cx);
+    let only_globals = [
+        row(0, Some(false), "Locals", ""),
+        row(0, Some(true), "Globals", ""),
+        row(1, None, "LIMIT", "10"),
+    ];
+    assert_eq!(variables(cx), only_globals);
+
+    // Another frame chosen: its variables instead.
+    click("call-stack-frame-1-1", cx);
+    let outer = [row(0, Some(true), "Locals", ""), row(1, None, "total", "7")];
+    wait(&outer, cx);
+
+    // The program runs on: there are none.
+    workspace.update(cx, |workspace, _| {
+        workspace.debug_control(DebugControl::Continue)
+    });
+    wait(&[], cx);
 }

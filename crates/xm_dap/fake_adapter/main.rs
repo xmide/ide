@@ -28,6 +28,10 @@
 //! `gone` is taken and then removed; `later` is not taken, and then is, on the line after.
 //! Sent one with the condition `continue`, the program runs again (`continued`).
 //!
+//! The frame `inner` has two scopes: `Locals`, with `count` and `point`, in which are `x`
+//! and `y`; and `Globals`, costly, with `LIMIT`. The other frames have `Locals` with
+//! `total`.
+//!
 //! Asked to `continue`, the program runs, and it says no more of it. Asked to `pause` it
 //! stops where it was. A step stops it again at once, in the same thread: `next` a line
 //! further, `stepIn` two lines further, `stepOut` a line back.
@@ -226,6 +230,32 @@ fn main() {
                         "allThreadsStopped": true});
                     sender.event("stopped", stopped);
                 }
+            }
+            Some("scopes") => {
+                let scopes = match message["arguments"]["frameId"].as_i64() {
+                    Some(10) => json!([
+                        {"name": "Locals", "variablesReference": 100, "expensive": false},
+                        {"name": "Globals", "variablesReference": 200, "expensive": true},
+                    ]),
+                    _ => json!([{"name": "Locals", "variablesReference": 110}]),
+                };
+                sender.respond(&message, Ok(json!({"scopes": scopes})));
+            }
+            Some("variables") => {
+                let variables = match message["arguments"]["variablesReference"].as_i64() {
+                    Some(100) => json!([
+                        {"name": "count", "value": "3", "variablesReference": 0},
+                        {"name": "point", "value": "Point", "variablesReference": 101},
+                    ]),
+                    Some(101) => json!([
+                        {"name": "x", "value": "1", "variablesReference": 0},
+                        {"name": "y", "value": "2", "variablesReference": 0},
+                    ]),
+                    Some(110) => json!([{"name": "total", "value": "7", "variablesReference": 0}]),
+                    Some(200) => json!([{"name": "LIMIT", "value": "10", "variablesReference": 0}]),
+                    _ => json!([]),
+                };
+                sender.respond(&message, Ok(json!({"variables": variables})));
             }
             Some("echo") => sender.respond(&message, Ok(message["arguments"].clone())),
             Some("finish") => {

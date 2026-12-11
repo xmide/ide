@@ -37,6 +37,7 @@ mod debug_control;
 mod debug_panel;
 mod debug_sessions;
 mod debug_stop;
+mod debug_variables;
 mod decorators;
 mod delete;
 mod diagnostics;
@@ -90,7 +91,7 @@ pub use custom_editors::{
     CustomEditorView, EditorMoved, EditorRequest,
 };
 pub use debug_control::DebugControl;
-pub use debug_panel::{BreakpointRow, CallStackRow, DebugPanel};
+pub use debug_panel::{BreakpointRow, CallStackRow, DebugPanel, VariableRow};
 pub use debug_sessions::{
     DebugArguments, DebugSessionState, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
     DeclaredDebugger, RunningDebugSession,
@@ -98,6 +99,7 @@ pub use debug_sessions::{
 pub use debug_stop::{
     CHOSEN_FRAME_MARKERS, DebugFrame, DebugStop, DebugThread, STOPPED_LINE_MARKERS,
 };
+pub use debug_variables::{DebugScope, DebugVariable, DebugVariables};
 pub use decorators::{
     DecoratorRegistry, DocumentDecorations, DocumentNews, clear_decorations, set_decorations,
     unregister_decorator,
