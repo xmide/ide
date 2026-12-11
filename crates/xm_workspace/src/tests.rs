@@ -6244,3 +6244,173 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
     assert!(sessions(cx).is_empty());
     assert_eq!(shown(cx), Some(BreakpointShown::Verified));
 }
+
+#[gpui::test]
+fn a_debug_session_is_sent_the_breakpoints_and_what_it_answers_is_shown(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+    use xm_editor::MarkerIcon;
+    use xm_project::{Breakpoint, BreakpointShown, BreakpointState, DebugSessionId};
+
+    let folder = TestFolder::new("debug-breakpoints", &["a.card", "b.card", "c.txt"]);
+    let real = folder.0.canonicalize().unwrap();
+    let (a, b, c) = (real.join("a.card"), real.join("b.card"), real.join("c.txt"));
+    let (d, record) = (real.join("d.card"), real.join("record"));
+    std::fs::write(&a, "one\ntwo\nthree\nfour\nfive\nsix\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        languages.register("cards", "text", |name| name.ends_with(".txt").then_some(4));
+        let allowed = cx.default_global::<BreakpointLanguages>();
+        allowed.register("cards", "card");
+        allowed.register("cards", "text");
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: vec![format!("--record={}", record.display())],
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    let conditional = |line: usize, condition: &str| Breakpoint {
+        condition: Some(condition.into()),
+        ..Breakpoint::at(line)
+    };
+    // Before anything is debugged: in two files of the debugger's language, one of them
+    // not open, and in a file of another.
+    let (plain, never, next) = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+        let plain = workspace.set_breakpoint(&a, Breakpoint::at(1), cx);
+        let never = workspace.set_breakpoint(&a, conditional(3, "never"), cx);
+        let off = Breakpoint {
+            enabled: false,
+            ..Breakpoint::at(4)
+        };
+        workspace.set_breakpoint(&a, off, cx);
+        let next = workspace.set_breakpoint(&b, conditional(0, "next"), cx);
+        workspace.set_breakpoint(&c, Breakpoint::at(0), cx);
+        (plain, never, next)
+    });
+    // What the adapter was sent so far: the file and its breakpoints, request by request.
+    let sent = || {
+        let record = std::fs::read_to_string(&record).unwrap_or_default();
+        let request = |line: &str| {
+            let arguments: Value = serde_json::from_str(line).unwrap();
+            let path = arguments["source"]["path"].as_str().unwrap().to_string();
+            (path, arguments["breakpoints"].clone())
+        };
+        record.lines().map(request).collect::<Vec<_>>()
+    };
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let session = DebugSessionId(1);
+    let shown = |id, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.breakpoints().shown(id))
+    };
+    let state = |id, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.breakpoints().state(session, id)
+        })
+    };
+    // Waits for the adapter, a real process, until `done`.
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "the adapter was sent {:?}", sent());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    let icons = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let document = workspace.document_of(&a, cx).unwrap();
+            let markers = document.read(cx).gutter_markers(BREAKPOINT_MARKERS);
+            let icon = |marker: &xm_editor::GutterMarker| (marker.line, marker.look.icon.clone());
+            markers.iter().map(icon).collect::<Vec<_>>()
+        })
+    };
+    let glyph = |glyph: &str| MarkerIcon::Glyph(glyph.to_string().into());
+
+    // Started, the session is sent those of its language, file by file, the enabled ones,
+    // with lines counted from 1; and each is as the adapter says.
+    workspace.update(cx, |workspace, cx| workspace.start_debugging(cx));
+    assert_eq!(shown(plain, cx), Some(BreakpointShown::Unverified));
+    wait(&|cx| state(next, cx) != BreakpointState::Unverified, cx);
+    let first = [
+        (
+            text(&a),
+            json!([{"line": 2}, {"line": 4, "condition": "never"}]),
+        ),
+        (text(&b), json!([{"line": 1, "condition": "next"}])),
+    ];
+    assert_eq!(sent(), first);
+    assert_eq!(state(plain, cx), BreakpointState::Verified { line: 1 });
+    assert_eq!(state(never, cx), BreakpointState::Unverified);
+    assert_eq!(state(next, cx), BreakpointState::Verified { line: 1 });
+    assert_eq!(shown(never, cx), Some(BreakpointShown::Unverified));
+    let drawn = [(1, MarkerIcon::Dot), (3, glyph("◎")), (4, MarkerIcon::Dot)];
+    assert_eq!(icons(cx), drawn);
+
+    // One more: hollow until the adapter, sent the file's again, takes it.
+    let added = workspace.update(cx, |workspace, cx| {
+        let log = Breakpoint {
+            hit_count: Some("3".into()),
+            log_message: Some("here".into()),
+            ..Breakpoint::at(5)
+        };
+        workspace.set_breakpoint(&a, log, cx)
+    });
+    assert_eq!(icons(cx)[3], (5, glyph("◇")));
+    wait(
+        &|cx| shown(added, cx) == Some(BreakpointShown::Verified),
+        cx,
+    );
+    assert_eq!(icons(cx)[3], (5, glyph("◆")));
+    let with_added = json!([{"line": 2}, {"line": 4, "condition": "never"},
+        {"line": 6, "hitCondition": "3", "logMessage": "here"}]);
+    assert_eq!(sent()[2..], [(text(&a), with_added)]);
+
+    // Removed, enabled, moved by an edit: the file's are sent each time.
+    workspace.update(cx, |workspace, cx| {
+        workspace.remove_breakpoint(never, cx);
+        workspace.enable_all_breakpoints(true, cx);
+        let document = workspace.document_of(&a, cx).unwrap();
+        document.update(cx, |document, cx| document.replace(&[(0..0, "zero\n")], cx));
+    });
+    wait(&|_| sent().len() == 6, cx);
+    let log = json!({"line": 7, "hitCondition": "3", "logMessage": "here"});
+    let moved = json!([{"line": 3}, {"line": 6}, log]);
+    assert_eq!(sent()[5], (text(&a), moved));
+    // A file that is not of the session's language was never sent, though enabled again.
+    assert!(sent().iter().all(|(path, _)| *path != text(&c)));
+
+    // Renamed, the file has none for the adapter, and the new one has them.
+    std::fs::rename(&b, &d).unwrap();
+    workspace.update(cx, |workspace, cx| workspace.move_open_files(&b, &d, cx));
+    wait(&|_| sent().len() == 8, cx);
+    let renamed = [
+        (text(&b), json!([])),
+        (text(&d), json!([{"line": 1, "condition": "next"}])),
+    ];
+    assert_eq!(sent()[6..], renamed);
+
+    // Over, nothing says they will not hold; and nothing more is sent.
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait(
+        &|cx| workspace.read_with(cx, |workspace, _| workspace.debug_sessions().is_empty()),
+        cx,
+    );
+    assert_eq!(state(plain, cx), BreakpointState::Unverified);
+    assert_eq!(shown(plain, cx), Some(BreakpointShown::Verified));
+    workspace.update(cx, |workspace, cx| workspace.remove_all_breakpoints(cx));
+    assert_eq!(sent().len(), 8);
+}

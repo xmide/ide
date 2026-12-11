@@ -8,16 +8,23 @@
 //! - `--deaf`: answers neither `terminate` nor `disconnect`.
 //! - `--terminate`: says it can end the program when asked to (`terminate`), and does.
 //! - `--plain`: says it can do nothing: it does not wait for `configurationDone`.
+//! - `--record=<file>`: adds to that file, a line each, the arguments of every
+//!   `setBreakpoints` it is sent, before it answers.
 //!
 //! As some real adapters do, it answers `launch` or `attach` only once the configuration
 //! is done. Then it says what it was started with (an `output` event with the folder it
 //! runs in, the request and its arguments, and how it was greeted) and asks for a terminal
 //! (`runInTerminal`), whose answer it gives back as an event `answer`.
 //!
+//! Sent the breakpoints of a file (`setBreakpoints`) it takes each on its line, but one
+//! with the condition `next` on the line after, and one with the condition `never` not at
+//! all.
+//!
 //! It answers `echo` with its arguments. Asked to `finish`, the program it debugs ends:
 //! it says `terminated`. Told to `disconnect` it exits: with code 0 if it is to end the
 //! program, 4 if it is to leave it running, 5 if it is not told which.
 
+use std::fs::OpenOptions;
 use std::io::{self, BufReader, Write};
 use std::{env, process, thread};
 
@@ -59,9 +66,14 @@ impl Sender {
     }
 }
 
+/// The value of the argument that starts with `name`, as `--record=`.
+fn arguments_named<'a>(name: &str, given: &'a [String]) -> Option<&'a str> {
+    given.iter().find_map(|given| given.strip_prefix(name))
+}
+
 fn main() {
-    let arguments: Vec<String> = env::args().skip(1).collect();
-    let told = |argument: &str| arguments.iter().any(|given| given == argument);
+    let arguments_given: Vec<String> = env::args().skip(1).collect();
+    let told = |argument: &str| arguments_given.iter().any(|given| given == argument);
 
     let mut sender = Sender(0);
     let mut stdin = BufReader::new(io::stdin().lock());
@@ -101,6 +113,27 @@ fn main() {
             }
             Some("launch" | "attach") => start = message.clone(),
             Some("configurationDone") => sender.respond(&message, Ok(Value::Null)),
+            Some("setBreakpoints") => {
+                let arguments = &message["arguments"];
+                let record = arguments_named("--record=", &arguments_given);
+                if let Some(file) = record {
+                    let mut file = OpenOptions::new().create(true).append(true).open(file);
+                    let file = file.as_mut().expect("the record can be written");
+                    writeln!(file, "{arguments}").expect("the record can be written");
+                }
+                let taken = |breakpoint: &Value| match breakpoint["condition"].as_str() {
+                    Some("never") => json!({"verified": false, "message": "never"}),
+                    Some("next") => {
+                        let line = breakpoint["line"].as_u64().unwrap_or(0) + 1;
+                        json!({"verified": true, "line": line})
+                    }
+                    _ => json!({"verified": true, "line": breakpoint["line"]}),
+                };
+                let breakpoints = arguments["breakpoints"].as_array();
+                let breakpoints: Vec<Value> =
+                    breakpoints.into_iter().flatten().map(taken).collect();
+                sender.respond(&message, Ok(json!({"breakpoints": breakpoints})));
+            }
             Some("echo") => sender.respond(&message, Ok(message["arguments"].clone())),
             Some("finish") => {
                 sender.respond(&message, Ok(Value::Null));

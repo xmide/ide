@@ -360,7 +360,27 @@ impl Workspace {
         }
         // Their folders are watched, wherever they now are.
         self.watch_loaded_directories();
+        let inside = |file: &&Path| file.starts_with(from);
+        let before: Vec<PathBuf> = self
+            .breakpoints
+            .files()
+            .filter(inside)
+            .map(Into::into)
+            .collect();
         self.breakpoints.rename(from, to);
+        // What is being debugged has none where they were, and has them where they are.
+        for file in before {
+            self.send_breakpoints(&file, cx);
+            if let Ok(rest) = file.strip_prefix(from) {
+                let empty = rest.as_os_str().is_empty();
+                let file = if empty {
+                    to.to_path_buf()
+                } else {
+                    to.join(rest)
+                };
+                self.send_breakpoints(&file, cx);
+            }
+        }
         // Under another name a file may be of another language.
         self.refresh_breakpoints(cx);
         self.save_session(cx);

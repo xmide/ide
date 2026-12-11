@@ -182,6 +182,7 @@ impl Workspace {
     ) -> BreakpointId {
         let file = self.breakpoint_file(file);
         let id = self.breakpoints.set(&file, breakpoint);
+        self.send_breakpoints(&file, cx);
         self.show_breakpoints(&file, cx);
         self.save_session(cx);
         cx.notify();
@@ -190,6 +191,7 @@ impl Workspace {
 
     pub fn remove_breakpoint(&mut self, id: BreakpointId, cx: &mut Context<Self>) {
         if let Some((file, _)) = self.breakpoints.remove(id) {
+            self.send_breakpoints(&file, cx);
             self.show_breakpoints(&file, cx);
             self.save_session(cx);
             cx.notify();
@@ -336,6 +338,7 @@ impl Workspace {
         let markers = document.read(cx).gutter_markers(BREAKPOINT_MARKERS);
         let lines: Vec<usize> = markers.iter().map(|marker| marker.line).collect();
         if self.breakpoints.moved_to(&file, &lines) {
+            self.send_breakpoints(&file, cx);
             // Two that ended on one line are one now: one marker.
             self.show_breakpoints(&file, cx);
             self.save_session(cx);

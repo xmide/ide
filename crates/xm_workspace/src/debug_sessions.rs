@@ -11,15 +11,21 @@
 //! Debugging asked for it, the program being debugged finished, or the adapter died, of
 //! which the user is told. The sessions are stopped when another folder is opened and when
 //! the window closes. For now a window has one session at a time.
+//!
+//! A session is told where to stop: once its adapter is ready to be configured it is sent
+//! the enabled breakpoints of every file written in a language of its debugger, file by
+//! file (`setBreakpoints`), and those of a file again each time they change. What the
+//! adapter answers about each is kept with the breakpoints, which are drawn by it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{AnyView, Context, Global, SharedString, Task};
-use serde_json::Value;
+use serde_json::{Value, json};
 use xm_dap::{AdapterEvent, AdapterSpec, DebugAdapter, Exit, ResponseError};
-use xm_project::DebugSessionId;
+use xm_project::{BreakpointId, BreakpointState, DebugSessionId};
 
 pub use xm_dap::Start as DebugStart;
 
@@ -111,11 +117,39 @@ pub(crate) struct DebugSession {
     owner_name: SharedString,
     debugger: Arc<str>,
     configuration: SharedString,
+    /// The ids of the languages its debugger debugs.
+    languages: Vec<String>,
     state: DebugSessionState,
+    /// Whether the adapter said it can be told the breakpoints.
+    configurable: bool,
+    /// By file, which of the requests with its breakpoints was the last: the only one
+    /// whose answer counts.
+    breakpoints_sent: HashMap<PathBuf, u64>,
+    /// How many of those requests were sent.
+    breakpoint_requests: u64,
     /// Dropping it ends the process, unless it was told to stop.
     adapter: DebugAdapter,
-    /// Brings the adapter's events to this thread.
+    /// Where what happens to the session on other threads is put.
+    news: async_channel::Sender<SessionNews>,
+    /// Brings that news to this thread.
     _events: Task<()>,
+}
+
+/// What happens to a session on the threads of its adapter.
+enum SessionNews {
+    Adapter(AdapterEvent),
+    Breakpoints(BreakpointsAnswer),
+}
+
+/// The adapter answered a request with the breakpoints of a file.
+struct BreakpointsAnswer {
+    file: PathBuf,
+    /// Which request to the session it answers.
+    request: u64,
+    /// The breakpoints it was told, in the order of the request and of the answer.
+    ids: Vec<BreakpointId>,
+    /// What it says. `None` if it refused, or is gone.
+    body: Option<Value>,
 }
 
 impl Workspace {
@@ -201,9 +235,10 @@ impl Workspace {
             configuration: arguments,
         };
         // The adapter's events come on threads of its own.
-        let (sender, events) = async_channel::unbounded();
+        let (news, events) = async_channel::unbounded();
+        let sender = news.clone();
         let adapter = DebugAdapter::start(spec, move |event| {
-            let _ = sender.send_blocking(event);
+            let _ = sender.send_blocking(SessionNews::Adapter(event));
         });
         let adapter = adapter.map_err(|error| {
             let id = &debugger.id;
@@ -213,9 +248,12 @@ impl Workspace {
         self.debug_sessions_started += 1;
         let id = DebugSessionId(self.debug_sessions_started);
         let listening = cx.spawn(async move |workspace, cx| {
-            while let Ok(event) = events.recv().await {
-                let handled = workspace.update(cx, |workspace, cx| {
-                    workspace.debug_adapter_event(id, event, cx);
+            while let Ok(news) = events.recv().await {
+                let handled = workspace.update(cx, |workspace, cx| match news {
+                    SessionNews::Adapter(event) => workspace.debug_adapter_event(id, event, cx),
+                    SessionNews::Breakpoints(answer) => {
+                        workspace.breakpoints_answered(id, answer, cx);
+                    }
                 });
                 if handled.is_err() {
                     break;
@@ -228,8 +266,13 @@ impl Workspace {
             owner_name: debugger.owner_name,
             debugger: debugger.id,
             configuration: configuration.name,
+            languages: debugger.languages,
             state: DebugSessionState::Starting,
+            configurable: false,
+            breakpoints_sent: HashMap::new(),
+            breakpoint_requests: 0,
             adapter,
+            news,
             _events: listening,
         });
         // From now on a breakpoint counts only once the adapter has confirmed it.
@@ -304,8 +347,15 @@ impl Workspace {
         };
         let session = &mut self.debug_sessions[at];
         match event {
-            // The breakpoints are not sent yet: there is nothing to configure.
-            AdapterEvent::Initialized => session.adapter.configuration_done(),
+            // It is told where to stop, and then that this is all.
+            AdapterEvent::Initialized => {
+                session.configurable = true;
+                let files = self.breakpoints.files().map(Path::to_path_buf);
+                for file in files.collect::<Vec<_>>() {
+                    self.send_breakpoints_to(Some(id), &file, cx);
+                }
+                self.debug_sessions[at].adapter.configuration_done();
+            }
             AdapterEvent::Started => {
                 session.state = DebugSessionState::Running;
                 cx.notify();
@@ -330,6 +380,116 @@ impl Workspace {
                 }
             }
         }
+    }
+}
+
+impl Workspace {
+    /// The breakpoints of `file` changed: every session that stops in files like it is
+    /// sent those that are enabled, in place of what it had for the file.
+    pub(crate) fn send_breakpoints(&mut self, file: &Path, cx: &mut Context<Self>) {
+        self.send_breakpoints_to(None, file, cx);
+    }
+
+    /// Sends the enabled breakpoints of `file` to the session `only`, or to all, if the
+    /// adapter can be told them and the file is in a language of its debugger.
+    fn send_breakpoints_to(
+        &mut self,
+        only: Option<DebugSessionId>,
+        file: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        if self.debug_sessions.is_empty() {
+            return;
+        }
+        let Some(language) = language_id(file, cx) else {
+            return;
+        };
+        let of_file = self.breakpoints.in_file(file).iter();
+        let enabled: Vec<_> = of_file
+            .filter(|(_, breakpoint)| breakpoint.enabled)
+            .collect();
+        let ids: Vec<BreakpointId> = enabled.iter().map(|(id, _)| *id).collect();
+        let told = enabled.iter().map(|(_, breakpoint)| {
+            // The adapter was greeted with lines that start at 1.
+            let mut told = json!({"line": breakpoint.line + 1});
+            let texts = [
+                ("condition", &breakpoint.condition),
+                ("hitCondition", &breakpoint.hit_count),
+                ("logMessage", &breakpoint.log_message),
+            ];
+            for (name, text) in texts {
+                if let Some(text) = text {
+                    told[name] = text.as_str().into();
+                }
+            }
+            told
+        });
+        // The file is named as it was to the adapter when the session started.
+        let (path, _) = self.debug_place(file);
+        let name = path.file_name().map(|name| name.to_string_lossy());
+        let arguments = json!({
+            "source": {"name": name, "path": path.to_string_lossy()},
+            "breakpoints": told.collect::<Vec<_>>(),
+        });
+        for session in &mut self.debug_sessions {
+            let stops_in = session.languages.iter().any(|id| **id == *language);
+            let wanted = only.is_none_or(|only| only == session.id);
+            if !(wanted && session.configurable && stops_in) {
+                continue;
+            }
+            session.breakpoint_requests += 1;
+            let request = session.breakpoint_requests;
+            session.breakpoints_sent.insert(file.to_path_buf(), request);
+            let (news, file, ids) = (session.news.clone(), file.to_path_buf(), ids.clone());
+            let answered = move |answer: Result<Value, _>| {
+                let body = answer.ok();
+                let answer = BreakpointsAnswer {
+                    file,
+                    request,
+                    ids,
+                    body,
+                };
+                let _ = news.send_blocking(SessionNews::Breakpoints(answer));
+            };
+            session
+                .adapter
+                .request("setBreakpoints", arguments.clone(), answered);
+        }
+    }
+
+    /// The adapter of the session `id` answered about the breakpoints of a file: each is
+    /// verified, on the line the adapter will stop at, or not. An answer to a request that
+    /// another one for the file followed says nothing any more.
+    fn breakpoints_answered(
+        &mut self,
+        id: DebugSessionId,
+        answer: BreakpointsAnswer,
+        cx: &mut Context<Self>,
+    ) {
+        let mut sessions = self.debug_sessions.iter();
+        let Some(session) = sessions.find(|session| session.id == id) else {
+            return;
+        };
+        if session.breakpoints_sent.get(&answer.file) != Some(&answer.request) {
+            return;
+        }
+        let said = answer.body.as_ref().map(|body| &body["breakpoints"]);
+        for (at, breakpoint) in answer.ids.into_iter().enumerate() {
+            let own = self.breakpoints.get(breakpoint).map(|(_, own)| own.line);
+            let said = said.map(|said| &said[at]);
+            let state = match (said, own) {
+                (Some(said), Some(own)) if said["verified"] == true => {
+                    let line = said["line"]
+                        .as_u64()
+                        .and_then(|line| usize::try_from(line).ok());
+                    let line = line.map_or(own, |line| line.saturating_sub(1));
+                    BreakpointState::Verified { line }
+                }
+                _ => BreakpointState::Unverified,
+            };
+            self.breakpoints.set_state(id, breakpoint, state);
+        }
+        self.refresh_breakpoints(cx);
     }
 }
 
