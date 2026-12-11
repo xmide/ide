@@ -1,0 +1,157 @@
+//! A debug adapter for the tests of `xm_dap`: it does the least an adapter must, and what
+//! its arguments tell it to do wrong.
+//!
+//! - `--refuse`: answers `initialize` with a failure.
+//! - `--refuse-start`: answers `launch` or `attach` with a failure that has a text.
+//! - `--crash`: prints a line on its standard error and exits with code 3 once greeted.
+//! - `--garbage`: once started, prints something that is not a message, and stays.
+//! - `--deaf`: answers neither `terminate` nor `disconnect`.
+//! - `--terminate`: says it can end the program when asked to (`terminate`), and does.
+//! - `--plain`: says it can do nothing: it does not wait for `configurationDone`.
+//!
+//! As some real adapters do, it answers `launch` or `attach` only once the configuration
+//! is done. Then it says what it was started with (an `output` event with the folder it
+//! runs in, the request and its arguments, and how it was greeted) and asks for a terminal
+//! (`runInTerminal`), whose answer it gives back as an event `answer`.
+//!
+//! It answers `echo` with its arguments. Asked to `finish`, the program it debugs ends:
+//! it says `terminated`. Told to `disconnect` it exits: with code 0 if it is to end the
+//! program, 4 if it is to leave it running, 5 if it is not told which.
+
+use std::io::{self, BufReader, Write};
+use std::{env, process, thread};
+
+use serde_json::{Value, json};
+use xm_lsp::{read_frame, write_frame};
+
+/// Sends messages, counting them.
+struct Sender(u64);
+
+impl Sender {
+    fn send(&mut self, mut message: Value) {
+        self.0 += 1;
+        message["seq"] = self.0.into();
+        let mut stdout = io::stdout().lock();
+        write_frame(&mut stdout, message.to_string().as_bytes()).expect("the client reads");
+        stdout.flush().expect("the client reads");
+    }
+
+    fn event(&mut self, event: &str, body: Value) {
+        self.send(json!({"type": "event", "event": event, "body": body}));
+    }
+
+    /// Answers `request`: with `body`, or that it failed.
+    fn respond(&mut self, request: &Value, result: Result<Value, Value>) {
+        let (seq, command) = (&request["seq"], &request["command"]);
+        let mut response = json!({"type": "response", "request_seq": seq, "command": command});
+        match result {
+            Ok(body) => {
+                response["success"] = true.into();
+                response["body"] = body;
+            }
+            Err(failure) => {
+                response["success"] = false.into();
+                let fields = response.as_object_mut().unwrap();
+                fields.extend(failure.as_object().unwrap().clone());
+            }
+        }
+        self.send(response);
+    }
+}
+
+fn main() {
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    let told = |argument: &str| arguments.iter().any(|given| given == argument);
+
+    let mut sender = Sender(0);
+    let mut stdin = BufReader::new(io::stdin().lock());
+    let mut greeting = Value::Null;
+    // The `launch` or `attach` that waits for the configuration to be done.
+    let mut start = Value::Null;
+    while let Ok(Some(body)) = read_frame(&mut stdin) {
+        let message: Value = serde_json::from_slice(&body).expect("the client sends JSON");
+        // A response names the command it answers: it is not asked to do it.
+        let asked = message["type"] == "request";
+        match message["command"].as_str().filter(|_| asked) {
+            Some("initialize") if told("--refuse") => {
+                sender.respond(&message, Err(json!({"message": "not today"})));
+            }
+            Some("initialize") => {
+                greeting = message["arguments"].clone();
+                let capabilities = match told("--plain") {
+                    true => json!({}),
+                    false => json!({
+                        "supportsConfigurationDoneRequest": true,
+                        "supportTerminateDebuggee": true,
+                        "supportsTerminateRequest": told("--terminate"),
+                    }),
+                };
+                sender.respond(&message, Ok(capabilities));
+                if told("--crash") {
+                    eprintln!("the fake adapter crashes");
+                    process::exit(3);
+                }
+                sender.event("initialized", Value::Null);
+            }
+            Some("launch" | "attach") if told("--refuse-start") => {
+                let error = json!({"id": 1, "format": "no program called {name}",
+                    "variables": {"name": message["arguments"]["program"]}});
+                let failure = json!({"message": "failed", "body": {"error": error}});
+                sender.respond(&message, Err(failure));
+            }
+            Some("launch" | "attach") => start = message.clone(),
+            Some("configurationDone") => sender.respond(&message, Ok(Value::Null)),
+            Some("echo") => sender.respond(&message, Ok(message["arguments"].clone())),
+            Some("finish") => {
+                sender.respond(&message, Ok(Value::Null));
+                sender.event("terminated", Value::Null);
+            }
+            Some("terminate") if !told("--deaf") => {
+                sender.respond(&message, Ok(Value::Null));
+                sender.event("terminated", Value::Null);
+            }
+            Some("disconnect") if !told("--deaf") => {
+                sender.respond(&message, Ok(Value::Null));
+                process::exit(match message["arguments"]["terminateDebuggee"].as_bool() {
+                    Some(true) => 0,
+                    Some(false) => 4,
+                    None => 5,
+                });
+            }
+            // The answer to its question.
+            None if !asked => {
+                sender.event("answer", message["body"].clone());
+            }
+            _ => {}
+        }
+        let done = asked && message["command"] == "configurationDone";
+        let configured = done || told("--plain");
+        if configured && !start.is_null() {
+            let started = std::mem::take(&mut start);
+            sender.respond(&started, Ok(Value::Null));
+            if told("--garbage") {
+                print!("this is not a message\r\n\r\n");
+                io::stdout().flush().unwrap();
+                loop {
+                    thread::park();
+                }
+            }
+            let folder = env::current_dir().unwrap();
+            let said = json!({
+                "category": "console",
+                "output": folder.to_string_lossy(),
+                "data": {
+                    "command": started["command"],
+                    "arguments": started["arguments"],
+                    "greeting": greeting,
+                },
+            });
+            sender.event("output", said);
+            let question = json!({"type": "request", "command": "runInTerminal",
+                "arguments": {"args": ["ls"]}});
+            sender.send(question);
+        }
+    }
+    // The client closed its side without a word.
+    process::exit(2);
+}

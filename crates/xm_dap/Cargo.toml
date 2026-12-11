@@ -9,5 +9,15 @@ serde_json.workspace = true
 # The Content-Length framing, which the two protocols share.
 xm_lsp.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+# A debug adapter that does what the tests tell it to: built for them only, never shipped.
+[[bin]]
+name = "xm-dap-fake-adapter"
+path = "fake_adapter/main.rs"
+test = false
+doc = false
+
 [lints]
 workspace = true

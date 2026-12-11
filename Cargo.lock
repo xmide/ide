@@ -7908,6 +7908,7 @@ dependencies = [
 name = "xm_dap"
 version = "0.1.0"
 dependencies = [
+ "rustix 1.1.6",
  "serde_json",
  "xm_lsp",
 ]
