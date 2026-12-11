@@ -6132,7 +6132,9 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
         })
     };
     let start = |cx: &mut gpui::VisualTestContext| {
-        workspace.update(cx, |workspace, cx| workspace.start_debugging(cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.start_debugging(window, cx)
+        });
     };
     let sessions = |cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |workspace, _| workspace.debug_sessions())
@@ -6342,7 +6344,9 @@ fn a_debug_session_is_sent_the_breakpoints_and_what_it_answers_is_shown(cx: &mut
 
     // Started, the session is sent those of its language, file by file, the enabled ones,
     // with lines counted from 1; and each is as the adapter says.
-    workspace.update(cx, |workspace, cx| workspace.start_debugging(cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
     assert_eq!(shown(plain, cx), Some(BreakpointShown::Unverified));
     wait(&|cx| state(next, cx) != BreakpointState::Unverified, cx);
     let first = [
@@ -6480,7 +6484,9 @@ fn a_debug_session_follows_what_its_adapter_says_of_a_breakpoint_later(cx: &mut 
     let moved = BreakpointState::Verified { line: 4 };
 
     // The last thing the adapter says is that it took the one it had not taken.
-    workspace.update(cx, |workspace, cx| workspace.start_debugging(cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
     wait(&|cx| state(later, cx) == moved, cx);
     // Before that: one it had taken is not any more, and one it removed is not either.
     assert_eq!(state(lost, cx), unverified);
@@ -6590,7 +6596,9 @@ fn a_breakpoint_is_shown_on_the_line_a_debug_session_took_it_on(cx: &mut TestApp
     assert_eq!(lines(cx), (vec![0, 2], vec![0, 2], vec![0, 2]));
 
     // Taken on the line after, it is shown there, and stays where it was set.
-    workspace.update(cx, |workspace, cx| workspace.start_debugging(cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
     wait(
         &|cx| state(moved, cx) == BreakpointState::Verified { line: 3 },
         cx,
@@ -6615,7 +6623,9 @@ fn a_breakpoint_is_shown_on_the_line_a_debug_session_took_it_on(cx: &mut TestApp
     assert_eq!(lines(cx), (vec![0, 3], vec![0, 3], vec![0, 3]));
 
     // A click where it is shown takes it away; then its own line can have another.
-    workspace.update(cx, |workspace, cx| workspace.start_debugging(cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
     let shown_line = |id, cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |workspace, _| workspace.breakpoints().shown_line(id))
     };
@@ -6720,7 +6730,9 @@ fn breakpoint_options_the_adapter_cannot_honour_are_shown_and_not_sent(cx: &mut 
     assert_eq!(field(cx), "Condition");
 
     // The adapter is sent only where to stop, and so takes all three.
-    workspace.update(cx, |workspace, cx| workspace.start_debugging(cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
     let start = std::time::Instant::now();
     let verified = Some(BreakpointShown::Verified);
     while workspace.read_with(cx, |workspace, _| {
@@ -6759,4 +6771,122 @@ fn breakpoint_options_the_adapter_cannot_honour_are_shown_and_not_sent(cx: &mut 
     }
     assert_eq!(shown(cx), idle);
     assert_eq!(field(cx), "Condition");
+}
+
+#[gpui::test]
+fn start_debugging_asks_once_what_to_debug_a_project_with(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("debug-choice", &["a.card"]);
+    let sessions = TestFolder::new("debug-choice-store", &[]);
+    let real = folder.0.canonicalize().unwrap();
+    let a = real.join("a.card");
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        cx.set_global(SessionStore(sessions.0.clone()));
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        let configuration = |name: &'static str| DeclaredDebugConfiguration {
+            name: name.into(),
+            start: DebugStart::Launch,
+            arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+        };
+        let debugger = |id: &'static str, configurations: &[&'static str]| DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: id.into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: Vec::new(),
+            configurations: configurations.iter().copied().map(configuration).collect(),
+        };
+        let registry = cx.default_global::<DebuggerRegistry>();
+        registry.register(debugger("card-debug", &["Run", "Attach"]));
+        registry.register(debugger("deck-debug", &["Deal"]));
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+    });
+    cx.run_until_parked();
+    // What the list offers, if it is shown.
+    let offered = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+    // What is being debugged: the debugger and the configuration.
+    let debugged = |cx: &mut gpui::VisualTestContext| {
+        let sessions = workspace.read_with(cx, |workspace, _| workspace.debug_sessions());
+        let named = |session: &RunningDebugSession| {
+            format!("{}: {}", session.debugger, session.configuration)
+        };
+        sessions.iter().map(named).collect::<Vec<_>>()
+    };
+    let stop = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, _| workspace.stop_debugging());
+        let start = std::time::Instant::now();
+        while !debugged(cx).is_empty() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    let start = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.start_debugging(window, cx)
+        });
+    };
+    let all = ["card-debug: Run", "card-debug: Attach", "deck-debug: Deal"];
+
+    // Several to start: the user is asked, and may leave it.
+    start(cx);
+    assert_eq!(offered(cx).unwrap(), all);
+    assert_eq!(debugged(cx), [""; 0]);
+    cx.simulate_keystrokes("escape");
+    assert_eq!((offered(cx), debugged(cx)), (None, vec![]));
+
+    // The one chosen is started, and is what the project is debugged with from now on.
+    start(cx);
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(
+        (offered(cx), debugged(cx)),
+        (None, vec!["card-debug: Attach".to_string()])
+    );
+    stop(cx);
+    start(cx);
+    assert_eq!(
+        (offered(cx), debugged(cx)),
+        (None, vec!["card-debug: Attach".to_string()])
+    );
+    stop(cx);
+    let saved = xm_project::Session::load(&sessions.0, &real).unwrap();
+    let choice = xm_project::DebugChoice {
+        root: real.clone(),
+        owner: "cards".into(),
+        debugger: "card-debug".into(),
+        configuration: "Attach".into(),
+    };
+    assert_eq!(saved.debug_choices, [choice]);
+
+    // Start Debugging With... asks again.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging_with(window, cx);
+    });
+    assert_eq!(offered(cx).unwrap(), all);
+    cx.simulate_input("deal");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(debugged(cx), ["deck-debug: Deal"]);
+    stop(cx);
+
+    // A choice that is not there any more is asked for again.
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<DebuggerRegistry>();
+        let kept = registry.debuggers()[0].clone();
+        registry.unregister_owner("cards");
+        registry.register(kept);
+    });
+    start(cx);
+    assert_eq!(offered(cx).unwrap(), all[..2]);
+    cx.simulate_keystrokes("escape");
 }

@@ -91,6 +91,22 @@ pub struct Session {
     /// The folder's breakpoints; `line` is counted from 0. See `breakpoints.rs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub breakpoints: Vec<SavedBreakpoint>,
+    /// What Start Debugging was last chosen to start, project by project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub debug_choices: Vec<DebugChoice>,
+}
+
+/// What the user chose to debug a project with, among several debuggers or
+/// configurations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugChoice {
+    /// The folder of the project.
+    pub root: PathBuf,
+    /// Who declared the debugger: a plugin's id.
+    pub owner: String,
+    pub debugger: String,
+    /// The configuration's name.
+    pub configuration: String,
 }
 
 impl Session {
@@ -169,6 +185,12 @@ mod tests {
                     condition: Some("pages > 3".into()),
                     ..crate::Breakpoint::at(11)
                 },
+            }],
+            debug_choices: vec![DebugChoice {
+                root: "/work/site".into(),
+                owner: "xmide.rust".into(),
+                debugger: "lldb".into(),
+                configuration: "Debug tests".into(),
             }],
             ..Session::default()
         };

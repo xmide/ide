@@ -98,6 +98,7 @@ impl Workspace {
     fn session_now(&self, cx: &App) -> Session {
         let mut session = Session::default();
         session.breakpoints = self.breakpoints.saved();
+        session.debug_choices = self.debug_choices.clone();
         // The panel still waited for, before the one shown in its place meanwhile.
         let panel = self.wanted_bottom_panel.as_ref();
         let panel = panel.or(self.active_bottom_panel.as_ref());
@@ -181,6 +182,8 @@ impl Workspace {
         // Before its files open: they show their breakpoints as they do.
         let breakpoints = saved.as_ref().map(|saved| saved.breakpoints.as_slice());
         self.breakpoints = Breakpoints::from_saved(breakpoints.unwrap_or_default());
+        let choices = saved.as_ref().map(|saved| saved.debug_choices.clone());
+        self.debug_choices = choices.unwrap_or_default();
         let Some(saved) = saved else {
             return;
         };

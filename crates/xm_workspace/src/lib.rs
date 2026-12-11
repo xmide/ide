@@ -160,6 +160,7 @@ actions!(
         FormatDocument,
         ToggleBreakpoint,
         StartDebugging,
+        StartDebuggingWith,
         StopDebugging,
         EditBreakpointCondition,
         EditBreakpointHitCount,
@@ -246,6 +247,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.start_debugging",
         "Start Debugging",
         StartDebugging,
+    )?;
+    registry.register(
+        "workspace.start_debugging_with",
+        "Start Debugging With...",
+        StartDebuggingWith,
     )?;
     registry.register("workspace.stop_debugging", "Stop Debugging", StopDebugging)?;
     registry.register(
@@ -341,6 +347,9 @@ pub struct Workspace {
     debug_sessions: Vec<debug_sessions::DebugSession>,
     /// How many debug sessions this workspace started so far: the id of the last one.
     debug_sessions_started: u64,
+    /// What Start Debugging was last chosen to start, project by project; saved with the
+    /// folder's session.
+    debug_choices: Vec<xm_project::DebugChoice>,
     /// The watch on that folder, for changes made by other programs. See `project.rs`.
     project_watch: Option<project::ProjectWatch>,
     /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
@@ -479,6 +488,7 @@ impl Workspace {
             language_servers_started: 0,
             debug_sessions: Vec::new(),
             debug_sessions_started: 0,
+            debug_choices: Vec::new(),
             // Start on the first registered panel.
             active_panel: cx
                 .try_global::<SidePanelRegistry>()
@@ -809,8 +819,13 @@ impl Render for Workspace {
                 this.toggle_breakpoint_at_cursor(cx)
             }))
             .on_action(
-                cx.listener(|this, _: &StartDebugging, _window, cx| this.start_debugging(cx)),
+                cx.listener(|this, _: &StartDebugging, window, cx| {
+                    this.start_debugging(window, cx)
+                }),
             )
+            .on_action(cx.listener(|this, _: &StartDebuggingWith, window, cx| {
+                this.start_debugging_with(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &StopDebugging, _window, _| this.stop_debugging()))
             .on_action(
                 cx.listener(|this, _: &EditBreakpointCondition, window, cx| {

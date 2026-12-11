@@ -3,8 +3,10 @@
 //! Whoever knows a debugger that has a debug adapter (a plugin, from its manifest,
 //! decision-34) declares it in the [`DebuggerRegistry`]: the languages it debugs, the
 //! adapter's program, and the configurations it can be started on. Start Debugging starts
-//! the first configuration of the first declared debugger for the language of the file in
-//! the active tab, with the adapter running in the folder of that file's project.
+//! a configuration of a declared debugger for the language of the file in the active tab,
+//! with the adapter running in the folder of that file's project. Where there are several
+//! to start the user chooses one from a list, once: the choice is kept for the project,
+//! with what is open in the folder, until Start Debugging With... is used to choose again.
 //!
 //! A session lasts while its adapter runs: it begins in the project's breakpoints when the
 //! adapter is started, and ends there when the adapter's process ends, whether Stop
@@ -26,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyView, App, Context, Global, SharedString, Task};
+use gpui::{AnyView, App, AppContext, Context, Global, SharedString, Task, Window};
 use serde_json::{Value, json};
 use xm_dap::{AdapterEvent, AdapterSpec, DebugAdapter, Exit, ResponseError};
 use xm_project::{BreakpointId, BreakpointState, Breakpoints, DebugSessionId};
@@ -34,7 +36,9 @@ use xm_project::{BreakpointId, BreakpointState, Breakpoints, DebugSessionId};
 pub use xm_dap::Start as DebugStart;
 
 use crate::breakpoint_edit::BreakpointOption;
-use crate::{Notification, NotificationLevel, Workspace, language_id, notify};
+use crate::{
+    CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, language_id, notify,
+};
 
 /// Makes the arguments of a configuration: it is given a function that says what each
 /// variable is, by name (`file`, `root`).
@@ -92,6 +96,9 @@ impl DebuggerRegistry {
         self.debuggers.retain(|debugger| &*debugger.owner != owner);
     }
 }
+
+/// Something Start Debugging can start: a debugger, on one of its configurations.
+type DebugCandidate = (DeclaredDebugger, DeclaredDebugConfiguration);
 
 /// How far a debug session has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,20 +191,42 @@ impl Workspace {
         })
     }
 
-    /// Start Debugging: on the file of the active tab, with the first debugger declared
-    /// for its language. Where that cannot be, the user is told why.
-    pub fn start_debugging(&mut self, cx: &mut Context<Self>) {
+    /// Start Debugging: on the file of the active tab, with a debugger declared for its
+    /// language. With several, or several things one can be started on, the one chosen
+    /// last for the file's project is started, and the first time the user chooses from
+    /// a list. Where nothing can be started, the user is told why.
+    pub fn start_debugging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_debugging(false, window, cx);
+    }
+
+    /// Start Debugging With...: as Start Debugging, but the user chooses again.
+    pub fn start_debugging_with(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_debugging(true, window, cx);
+    }
+
+    fn begin_debugging(&mut self, choose: bool, window: &mut Window, cx: &mut Context<Self>) {
         let started = match self.debug_sessions.is_empty() {
-            true => self.start_debug_session(cx),
+            true => self.start_or_choose(choose, window, cx),
             false => Err("Something is being debugged already: stop it first.".to_string()),
         };
+        self.say_debug_refusal(started, cx);
+    }
+
+    fn say_debug_refusal(&mut self, started: Result<(), String>, cx: &mut Context<Self>) {
         if let Err(refusal) = started {
             let level = NotificationLevel::Info;
             notify(Notification::new(level, "Debug", refusal), cx);
         }
     }
 
-    fn start_debug_session(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+    /// Starts what there is to start on the file of the active tab, or what was chosen
+    /// for its project; else, or to `choose` again, shows the list to choose from.
+    fn start_or_choose(
+        &mut self,
+        choose: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let view = self.pane.read(cx).active_view().map(AnyView::entity_id);
         let editor = view.and_then(|view| self.editor_of(view, cx));
         let view = editor.map(|editor| editor.entity_id());
@@ -208,25 +237,89 @@ impl Workspace {
         };
         let language = language_id(&file, cx);
         let registry = cx.try_global::<DebuggerRegistry>();
-        let mut debuggers = registry.iter().flat_map(|registry| &registry.debuggers);
-        let debugger = debuggers.find(|debugger| {
+        let debuggers = registry.iter().flat_map(|registry| &registry.debuggers);
+        let debuggers = debuggers.filter(|debugger| {
             let language = language.as_deref();
             language.is_some_and(|language| debugger.languages.iter().any(|id| id == language))
         });
-        let chosen = debugger.and_then(|debugger| {
-            let configuration = debugger.configurations.first()?;
-            Some((debugger.clone(), configuration.clone()))
+        let candidates = debuggers.flat_map(|debugger| {
+            let configurations = debugger.configurations.iter();
+            configurations.map(|configuration| (debugger.clone(), configuration.clone()))
         });
-        let Some((debugger, configuration)) = chosen else {
+        let mut candidates: Vec<DebugCandidate> = candidates.collect();
+        if candidates.is_empty() {
             return Err(match language {
                 Some(language) => {
                     format!("No installed debugger can be started on {language} files.")
                 }
                 None => "No installed debugger can be started on this kind of file.".to_string(),
             });
-        };
+        }
+        if candidates.len() == 1 {
+            return self.start_debug_session(&file, candidates.remove(0), cx);
+        }
+        let (_, root) = self.debug_place(&file);
+        let mut choices = self.debug_choices.iter();
+        let choice = choices.find(|choice| choice.root == root && !choose);
+        let chosen = choice.and_then(|choice| {
+            candidates.iter().position(|(debugger, configuration)| {
+                *debugger.owner == *choice.owner
+                    && *debugger.id == *choice.debugger
+                    && configuration.name.as_ref() == choice.configuration
+            })
+        });
+        if let Some(chosen) = chosen {
+            return self.start_debug_session(&file, candidates.remove(chosen), cx);
+        }
 
-        let (file, root) = self.debug_place(&file);
+        let title = |(debugger, configuration): &DebugCandidate| {
+            SharedString::from(format!("{}: {}", debugger.id, configuration.name))
+        };
+        let item = |(index, it): (usize, &DebugCandidate)| (index.to_string().into(), title(it));
+        let items: Vec<(SharedString, SharedString)> =
+            candidates.iter().enumerate().map(item).collect();
+        self.file_finder = None;
+        let picker = cx.new(|cx| CommandPalette::pick(items, "Debug with what", window, cx));
+        let subscription = cx.subscribe_in(
+            &picker,
+            window,
+            move |this, _, event: &PaletteEvent, window, cx| {
+                this.close_command_palette(window, cx);
+                let chosen = match event {
+                    PaletteEvent::Confirmed(id) => {
+                        id.parse().ok().and_then(|it: usize| candidates.get(it))
+                    }
+                    PaletteEvent::Dismissed => None,
+                };
+                let Some((debugger, configuration)) = chosen.cloned() else {
+                    return;
+                };
+                // From now on this is what the project is debugged with.
+                this.debug_choices.retain(|choice| choice.root != root);
+                this.debug_choices.push(xm_project::DebugChoice {
+                    root: root.clone(),
+                    owner: debugger.owner.to_string(),
+                    debugger: debugger.id.to_string(),
+                    configuration: configuration.name.to_string(),
+                });
+                this.save_session(cx);
+                let started = this.start_debug_session(&file, (debugger, configuration), cx);
+                this.say_debug_refusal(started, cx);
+            },
+        );
+        self.command_palette = Some((picker, subscription));
+        cx.notify();
+        Ok(())
+    }
+
+    /// Starts the adapter of a debugger on one of its configurations, for `file`.
+    fn start_debug_session(
+        &mut self,
+        file: &Path,
+        (debugger, configuration): DebugCandidate,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let (file, root) = self.debug_place(file);
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let arguments = (configuration.arguments)(&|variable| match variable {
             "file" => text(&file),
