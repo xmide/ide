@@ -168,15 +168,30 @@ impl Breakpoints {
     }
 
     /// The text of `file` was edited: its breakpoints, in the order [`Self::in_file`] gives
-    /// them, are now on `lines`. Where two ended up on one line, the first stays and the
-    /// other is removed. Returns whether anything changed.
+    /// them, are now shown on `lines` (see [`Self::shown_line`]). Each is moved by as much
+    /// as it is shown to have moved, and so is where the debug sessions have it. Where
+    /// two ended up on one line, the first stays and the other is removed. Returns whether
+    /// anything changed.
     pub fn moved_to(&mut self, file: &Path, lines: &[usize]) -> bool {
+        let Some(before) = self.files.get(file).cloned() else {
+            return false;
+        };
+        let moves = before.iter().zip(lines).map(|((id, _), to)| {
+            let from = self.shown_line(*id).unwrap_or(*to);
+            (*id, *to, from)
+        });
+        let moves: Vec<_> = moves.collect();
+        let moved = |line: usize, to: usize, from: usize| (line + to).saturating_sub(from);
         let Some(of_file) = self.files.get_mut(file) else {
             return false;
         };
-        let before = of_file.clone();
-        for ((_, breakpoint), line) in of_file.iter_mut().zip(lines) {
-            breakpoint.line = *line;
+        for ((_, breakpoint), (_, to, from)) in of_file.iter_mut().zip(&moves) {
+            breakpoint.line = moved(breakpoint.line, *to, *from);
+        }
+        for ((_, id), line) in &mut self.verified {
+            if let Some((_, to, from)) = moves.iter().find(|(moved, ..)| moved == id) {
+                *line = moved(*line, *to, *from);
+            }
         }
         let mut taken = Vec::new();
         of_file.retain(|(_, breakpoint)| {
@@ -232,6 +247,28 @@ impl Breakpoints {
             }
             true => BreakpointShown::Unverified,
         })
+    }
+
+    /// The line to draw the breakpoint `id` on: where the program will really stop, if a
+    /// debug session that is running took it on another line (the first one that did),
+    /// else its own. `None` once it was removed.
+    pub fn shown_line(&self, id: BreakpointId) -> Option<usize> {
+        let (_, breakpoint) = self.get(id)?;
+        let taken_on = |session: &DebugSessionId| self.verified.get(&(*session, id));
+        let taken_on = self.sessions.iter().find_map(taken_on);
+        Some(match taken_on {
+            Some(&line) if breakpoint.enabled => line,
+            _ => breakpoint.line,
+        })
+    }
+
+    /// The breakpoint of `file` that is shown on `line` (see [`Self::shown_line`]), if
+    /// there is one; else the one that is on `line` and shown on another, since the line
+    /// can have no other.
+    pub fn shown_on_line(&self, file: &Path, line: usize) -> Option<BreakpointId> {
+        let mut ids = self.in_file(file).iter().map(|(id, _)| *id);
+        let shown = ids.find(|id| self.shown_line(*id) == Some(line));
+        shown.or_else(|| self.at_line(file, line))
     }
 
     /// What `session` knows about the breakpoint `id`.
@@ -385,5 +422,56 @@ mod tests {
             .collect();
         assert_eq!(places, [("/p/a.rs", 1), ("/p/a.rs", 5), ("/p/b.rs", 9)]);
         assert_eq!(Breakpoints::from_saved(&saved).saved(), saved);
+    }
+
+    #[test]
+    fn a_breakpoint_is_shown_where_a_running_session_took_it() {
+        let mut breakpoints = Breakpoints::default();
+        let file = Path::new("/p/main.rs");
+        let (first, second) = (DebugSessionId(1), DebugSessionId(2));
+        let id = breakpoints.set(file, Breakpoint::at(3));
+        let other = breakpoints.set(file, Breakpoint::at(8));
+        assert_eq!(breakpoints.shown_line(id), Some(3));
+
+        // The first session that took it says where; one that did not says nothing.
+        breakpoints.begin_session(first);
+        breakpoints.begin_session(second);
+        breakpoints.set_state(second, id, BreakpointState::Verified { line: 6 });
+        assert_eq!(breakpoints.shown_line(id), Some(6));
+        breakpoints.set_state(first, id, BreakpointState::Verified { line: 5 });
+        assert_eq!(breakpoints.shown_line(id), Some(5));
+        assert_eq!(breakpoints.shown_on_line(file, 5), Some(id));
+        assert_eq!(breakpoints.shown_on_line(file, 4), None);
+        // Its own line can take no other: it is the one there too.
+        assert_eq!(breakpoints.shown_on_line(file, 3), Some(id));
+
+        // An edit moved what is shown: the breakpoint and what the sessions know follow.
+        assert!(breakpoints.moved_to(file, &[7, 10]));
+        assert_eq!(lines(&breakpoints, "/p/main.rs"), [5, 10]);
+        assert_eq!(
+            breakpoints.state(first, id),
+            BreakpointState::Verified { line: 7 }
+        );
+        assert_eq!(
+            breakpoints.state(second, id),
+            BreakpointState::Verified { line: 8 }
+        );
+        assert_eq!(breakpoints.shown_line(other), Some(10));
+
+        // Not enabled, it is on its own line; and so it is when the sessions end.
+        let mut off = Breakpoint::at(5);
+        off.enabled = false;
+        breakpoints.set(file, off);
+        assert_eq!(breakpoints.shown_line(id), Some(5));
+        // Changed, it is to be taken again.
+        breakpoints.set(file, Breakpoint::at(5));
+        assert_eq!(breakpoints.shown_line(id), Some(5));
+        breakpoints.set_state(first, id, BreakpointState::Verified { line: 7 });
+        breakpoints.set_state(second, id, BreakpointState::Verified { line: 8 });
+        assert_eq!(breakpoints.shown_line(id), Some(7));
+        breakpoints.end_session(first);
+        assert_eq!(breakpoints.shown_line(id), Some(8));
+        breakpoints.end_session(second);
+        assert_eq!(breakpoints.shown_line(id), Some(5));
     }
 }

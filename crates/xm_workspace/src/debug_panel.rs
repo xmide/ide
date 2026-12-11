@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, AnyView, App, Context, SharedString, Subscription, WeakEntity, Window, div,
     prelude::*,
 };
-use xm_project::{BreakpointId, BreakpointShown};
+use xm_project::{Breakpoint, BreakpointId, BreakpointShown};
 
 use crate::{Workspace, breakpoints::breakpoint_says};
 
@@ -68,11 +68,15 @@ impl DebugPanel {
             let inside = root.as_ref().and_then(|root| file.strip_prefix(root).ok());
             let name = inside.unwrap_or(file).to_string_lossy().into_owned();
             let mut of_file: Vec<_> = breakpoints.in_file(file).iter().collect();
-            of_file.sort_by_key(|(_, breakpoint)| breakpoint.line);
+            // Where each is shown: its line, or the one what is being debugged took it on.
+            let line = |id: &BreakpointId, breakpoint: &Breakpoint| {
+                breakpoints.shown_line(*id).unwrap_or(breakpoint.line)
+            };
+            of_file.sort_by_key(|(id, breakpoint)| line(id, breakpoint));
             rows.extend(of_file.into_iter().map(|(id, breakpoint)| BreakpointRow {
                 id: *id,
                 file: name.clone(),
-                line: breakpoint.line,
+                line: line(id, breakpoint),
                 says: breakpoint_says(breakpoint),
                 shown: breakpoints.shown(*id).unwrap_or(BreakpointShown::Verified),
             }));

@@ -104,10 +104,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Puts a breakpoint on `line` of `file`, or takes away the one that is there.
+    /// Puts a breakpoint on `line` of `file`, or takes away the one that is shown there.
     pub fn toggle_breakpoint(&mut self, file: &Path, line: usize, cx: &mut Context<Self>) {
         let file = self.breakpoint_file(file);
-        match self.breakpoints.at_line(&file, line) {
+        match self.breakpoints.shown_on_line(&file, line) {
             Some(id) => self.remove_breakpoint(id, cx),
             None => drop(self.set_breakpoint(&file, Breakpoint::at(line), cx)),
         }
@@ -241,7 +241,8 @@ impl Workspace {
         let Some((file, breakpoint)) = self.breakpoints.get(id) else {
             return;
         };
-        let (file, line) = (file.to_path_buf(), breakpoint.line);
+        let line = self.breakpoints.shown_line(id).unwrap_or(breakpoint.line);
+        let file = file.to_path_buf();
         self.open_file(&file, window, cx);
         let editor = self.pane.read(cx).active_view().cloned();
         // A file that cannot be shown as text has no line to go to.
@@ -261,7 +262,8 @@ impl Workspace {
     /// solid, hollow while what is being debugged has not confirmed them, grey when not
     /// enabled; a dot, a dot in a ring for one with a condition or a hit count, a diamond
     /// for a logpoint, with what they say when the pointer is on them. A file that cannot
-    /// have breakpoints shows none, and has no lane for them.
+    /// have breakpoints shows none, and has no lane for them. One that what is being
+    /// debugged took on another line is drawn there: where the program will stop.
     pub(crate) fn show_breakpoints(&mut self, file: &Path, cx: &mut Context<Self>) {
         let Some(document) = self.document_of(file, cx) else {
             return;
@@ -293,7 +295,7 @@ impl Workspace {
         let marker = |(id, breakpoint): &(BreakpointId, Breakpoint)| {
             let shown = self.breakpoints.shown(*id);
             GutterMarker {
-                line: breakpoint.line,
+                line: self.breakpoints.shown_line(*id).unwrap_or(breakpoint.line),
                 look: look(shown.unwrap_or(BreakpointShown::Verified), breakpoint),
             }
         };

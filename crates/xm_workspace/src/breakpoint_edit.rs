@@ -186,7 +186,7 @@ impl Workspace {
         let Some(file) = files.find(|file| file.views.contains(&view)) else {
             return;
         };
-        let toggle = match self.breakpoints.at_line(&file.path, line).is_some() {
+        let toggle = match self.breakpoints.shown_on_line(&file.path, line).is_some() {
             true => "Remove Breakpoint",
             false => "Add Breakpoint",
         };
@@ -232,7 +232,7 @@ impl Workspace {
             return;
         };
         self.close_breakpoint_field(cx);
-        let id = self.breakpoints.at_line(&file, line);
+        let id = self.breakpoints.shown_on_line(&file, line);
         let mut breakpoint = id.and_then(|id| self.breakpoints.get(id));
         let mut breakpoint = breakpoint.take().map(|(_, breakpoint)| breakpoint.clone());
         let value = breakpoint
@@ -275,7 +275,7 @@ impl Workspace {
             return;
         };
         if let FieldEvent::Entered(text) = event {
-            let id = self.breakpoints.at_line(&edit.file, edit.line);
+            let id = self.breakpoints.shown_on_line(&edit.file, edit.line);
             let breakpoint = id.and_then(|id| self.breakpoints.get(id));
             let breakpoint = breakpoint.map(|(_, breakpoint)| breakpoint.clone());
             let mut breakpoint = breakpoint.unwrap_or(Breakpoint::at(edit.line));

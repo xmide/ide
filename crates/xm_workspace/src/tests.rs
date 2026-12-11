@@ -6508,3 +6508,124 @@ fn a_debug_session_follows_what_its_adapter_says_of_a_breakpoint_later(cx: &mut 
     );
     assert_eq!(state(later, cx), unverified);
 }
+
+#[gpui::test]
+fn a_breakpoint_is_shown_on_the_line_a_debug_session_took_it_on(cx: &mut TestAppContext) {
+    use xm_project::{Breakpoint, BreakpointState, DebugSessionId};
+
+    let folder = TestFolder::new("debug-breakpoint-line", &["a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let a = real.join("a.card");
+    std::fs::write(&a, "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        cx.default_global::<BreakpointLanguages>()
+            .register("cards", "card");
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: Vec::new(),
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    // The fake adapter takes a breakpoint with this condition on the line after.
+    let next = |line: usize| Breakpoint {
+        condition: Some("next".into()),
+        ..Breakpoint::at(line)
+    };
+    let moved = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+        workspace.set_breakpoint(&a, Breakpoint::at(0), cx);
+        workspace.set_breakpoint(&a, next(2), cx)
+    });
+    cx.run_until_parked();
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(DebugPanel::ID).unwrap().clone();
+        view.downcast::<DebugPanel>().unwrap()
+    });
+    // The lines the breakpoints are on: their own, in the gutter, and in the view.
+    let lines = |cx: &mut gpui::VisualTestContext| {
+        let rows = panel.read_with(cx, |panel, cx| panel.rows(cx));
+        let listed: Vec<usize> = rows.iter().map(|row| row.line).collect();
+        workspace.read_with(cx, |workspace, cx| {
+            let own = workspace.breakpoints().in_file(&a).iter();
+            let own: Vec<usize> = own.map(|(_, breakpoint)| breakpoint.line).collect();
+            let document = workspace.document_of(&a, cx).unwrap();
+            let markers = document.read(cx).gutter_markers(BREAKPOINT_MARKERS);
+            let drawn: Vec<usize> = markers.iter().map(|marker| marker.line).collect();
+            (own, drawn, listed)
+        })
+    };
+    let state = |id, cx: &mut gpui::VisualTestContext| {
+        let session = DebugSessionId(1);
+        workspace.read_with(cx, |workspace, _| {
+            workspace.breakpoints().state(session, id)
+        })
+    };
+    // Waits for the adapter, a real process, until `done`.
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    let ended = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.debug_sessions().is_empty())
+    };
+    assert_eq!(lines(cx), (vec![0, 2], vec![0, 2], vec![0, 2]));
+
+    // Taken on the line after, it is shown there, and stays where it was set.
+    workspace.update(cx, |workspace, cx| workspace.start_debugging(cx));
+    wait(
+        &|cx| state(moved, cx) == BreakpointState::Verified { line: 3 },
+        cx,
+    );
+    assert_eq!(lines(cx), (vec![0, 2], vec![0, 3], vec![0, 3]));
+
+    // A line typed above: both lines go down, and so does where the session has it.
+    workspace.update(cx, |workspace, cx| {
+        let document = workspace.document_of(&a, cx).unwrap();
+        document.update(cx, |document, cx| document.replace(&[(4..4, "half\n")], cx));
+    });
+    assert_eq!(lines(cx), (vec![0, 3], vec![0, 4], vec![0, 4]));
+    wait(
+        &|cx| state(moved, cx) == BreakpointState::Verified { line: 4 },
+        cx,
+    );
+    assert_eq!(lines(cx), (vec![0, 3], vec![0, 4], vec![0, 4]));
+
+    // The session over, it is shown on its own line again.
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait(&ended, cx);
+    assert_eq!(lines(cx), (vec![0, 3], vec![0, 3], vec![0, 3]));
+
+    // A click where it is shown takes it away; then its own line can have another.
+    workspace.update(cx, |workspace, cx| workspace.start_debugging(cx));
+    let shown_line = |id, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.breakpoints().shown_line(id))
+    };
+    wait(&|cx| shown_line(moved, cx) == Some(4), cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.toggle_breakpoint(&a, 4, cx);
+        assert!(workspace.breakpoints().get(moved).is_none());
+        workspace.toggle_breakpoint(&a, 3, cx);
+    });
+    assert_eq!(lines(cx).0, [0, 3]);
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait(&ended, cx);
+}
