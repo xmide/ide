@@ -28,6 +28,10 @@
 //! `gone` is taken and then removed; `later` is not taken, and then is, on the line after.
 //! Sent one with the condition `continue`, the program runs again (`continued`).
 //!
+//! Asked to `continue`, the program runs, and it says no more of it. Asked to `pause` it
+//! stops where it was. A step stops it again at once, in the same thread: `next` a line
+//! further, `stepIn` two lines further, `stepOut` a line back.
+//!
 //! It answers `echo` with its arguments. Asked to `finish`, the program it debugs ends:
 //! it says `terminated`. Told to `disconnect` it exits: with code 0 if it is to end the
 //! program, 4 if it is to leave it running, 5 if it is not told which.
@@ -90,6 +94,8 @@ fn main() {
     let (mut last_breakpoint, mut stale) = (0_u64, None);
     // The `launch` or `attach` that waits for the configuration to be done.
     let mut start = Value::Null;
+    // How many lines after where it stopped the program is, for the steps it was asked.
+    let mut stepped: i64 = 0;
     while let Ok(Some(body)) = read_frame(&mut stdin) {
         let message: Value = serde_json::from_slice(&body).expect("the client sends JSON");
         // A response names the command it answers: it is not asked to do it.
@@ -191,13 +197,35 @@ fn main() {
                         {"id": 20, "name": "wait", "source": source, "line": 2, "column": 1},
                     ]),
                     _ => json!([
-                        {"id": 10, "name": "inner", "source": source, "line": line, "column": 1},
+                                                {"id": 10, "name": "inner", "source": source,
+                            "line": line.saturating_add_signed(stepped), "column": 1},
                         {"id": 11, "name": "outer", "source": source, "line": 1, "column": 1},
                         {"id": 12, "name": "start", "line": 0, "column": 0},
                     ]),
                 };
                 let stack = json!({"stackFrames": frames});
                 sender.respond(&message, Ok(stack));
+            }
+            Some(command @ ("continue" | "pause" | "next" | "stepIn" | "stepOut")) => {
+                let body = match command {
+                    "continue" => json!({"allThreadsContinued": true}),
+                    _ => Value::Null,
+                };
+                sender.respond(&message, Ok(body));
+                let (reason, lines) = match command {
+                    "continue" => (None, 0),
+                    "pause" => (Some("pause"), 0),
+                    "next" => (Some("step"), 1),
+                    "stepIn" => (Some("step"), 2),
+                    _ => (Some("step"), -1),
+                };
+                stepped += lines;
+                if let Some(reason) = reason {
+                    let thread = &message["arguments"]["threadId"];
+                    let stopped = json!({"reason": reason, "threadId": thread,
+                        "allThreadsStopped": true});
+                    sender.event("stopped", stopped);
+                }
             }
             Some("echo") => sender.respond(&message, Ok(message["arguments"].clone())),
             Some("finish") => {

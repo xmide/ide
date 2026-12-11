@@ -33,6 +33,7 @@ mod command_palette;
 mod context_menu;
 mod contributions;
 mod custom_editors;
+mod debug_control;
 mod debug_panel;
 mod debug_sessions;
 mod debug_stop;
@@ -88,6 +89,7 @@ pub use custom_editors::{
     AnswerEditorRequest, BuildEditorView, CustomEditor, CustomEditorData, CustomEditorRegistry,
     CustomEditorView, EditorMoved, EditorRequest,
 };
+pub use debug_control::DebugControl;
 pub use debug_panel::{BreakpointRow, CallStackRow, DebugPanel};
 pub use debug_sessions::{
     DebugArguments, DebugSessionState, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
@@ -166,6 +168,11 @@ actions!(
         StartDebugging,
         StartDebuggingWith,
         StopDebugging,
+        DebugContinue,
+        DebugPause,
+        DebugStepOver,
+        DebugStepInto,
+        DebugStepOut,
         EditBreakpointCondition,
         EditBreakpointHitCount,
         EditBreakpointLogMessage,
@@ -258,6 +265,19 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         StartDebuggingWith,
     )?;
     registry.register("workspace.stop_debugging", "Stop Debugging", StopDebugging)?;
+    registry.register("workspace.debug_continue", "Debug: Continue", DebugContinue)?;
+    registry.register("workspace.debug_pause", "Debug: Pause", DebugPause)?;
+    registry.register(
+        "workspace.debug_step_over",
+        "Debug: Step Over",
+        DebugStepOver,
+    )?;
+    registry.register(
+        "workspace.debug_step_into",
+        "Debug: Step Into",
+        DebugStepInto,
+    )?;
+    registry.register("workspace.debug_step_out", "Debug: Step Out", DebugStepOut)?;
     registry.register(
         "workspace.edit_breakpoint_condition",
         "Breakpoint: Edit Condition...",
@@ -686,6 +706,7 @@ impl Render for Workspace {
             .flex_col()
             .flex_1()
             .min_w_0()
+            .children(self.render_debug_toolbar(cx))
             .child(self.render_panes(cx));
         // The handle of a dock is there even when the dock is hidden, to drag it back out.
         center = center.child(self.resize_handle(DockPosition::Bottom, cx));
@@ -837,6 +858,23 @@ impl Render for Workspace {
                 this.start_debugging_with(window, cx)
             }))
             .on_action(cx.listener(|this, _: &StopDebugging, _window, _| this.stop_debugging()))
+            .on_action(cx.listener(|this, _: &DebugContinue, _, _| {
+                this.debug_control(DebugControl::Continue)
+            }))
+            .on_action(
+                cx.listener(|this, _: &DebugPause, _, _| this.debug_control(DebugControl::Pause)),
+            )
+            .on_action(cx.listener(|this, _: &DebugStepOver, _, _| {
+                this.debug_control(DebugControl::StepOver)
+            }))
+            .on_action(cx.listener(|this, _: &DebugStepInto, _, _| {
+                this.debug_control(DebugControl::StepInto)
+            }))
+            .on_action(
+                cx.listener(|this, _: &DebugStepOut, _, _| {
+                    this.debug_control(DebugControl::StepOut)
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &EditBreakpointCondition, window, cx| {
                     this.edit_breakpoint_option(BreakpointOption::Condition, window, cx)

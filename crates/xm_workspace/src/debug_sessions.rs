@@ -36,6 +36,7 @@ use xm_project::{BreakpointId, BreakpointState, Breakpoints, DebugSessionId};
 pub use xm_dap::Start as DebugStart;
 
 use crate::breakpoint_edit::BreakpointOption;
+use crate::debug_control::DebugControl;
 use crate::debug_stop::{DebugStop, StopAnswer};
 use crate::{
     CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, language_id, notify,
@@ -163,8 +164,13 @@ pub(crate) enum SessionNews {
     Breakpoints(BreakpointsAnswer),
     /// The threads of the stopped program.
     Threads(StopAnswer),
-    /// The stack of the thread that stopped.
+    /// The stack of a thread of the stopped program.
     Stack(StopAnswer),
+    /// The adapter answered a request to continue or step.
+    Resumed(StopAnswer),
+    /// The threads of the running program, asked for in order to pause it. `None` if the
+    /// adapter refused, or is gone.
+    ThreadsToPause(Option<Value>),
 }
 
 /// The adapter answered a request with the breakpoints of a file.
@@ -206,8 +212,12 @@ impl Workspace {
     /// Start Debugging: on the file of the active tab, with a debugger declared for its
     /// language. With several, or several things one can be started on, the one chosen
     /// last for the file's project is started, and the first time the user chooses from
-    /// a list. Where nothing can be started, the user is told why.
+    /// a list. Where nothing can be started, the user is told why. While the program
+    /// being debugged is stopped, it continues instead.
     pub fn start_debugging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.debug_control_applies(DebugControl::Continue) {
+            return self.debug_control(DebugControl::Continue);
+        }
         self.begin_debugging(false, window, cx);
     }
 
@@ -372,6 +382,10 @@ impl Workspace {
                     SessionNews::Threads(answer) => workspace.threads_answered(id, answer, cx),
                     SessionNews::Stack(answer) => {
                         workspace.stack_answered(id, answer, window, cx);
+                    }
+                    SessionNews::Resumed(answer) => workspace.resumed(id, &answer, cx),
+                    SessionNews::ThreadsToPause(body) => {
+                        workspace.threads_to_pause_answered(id, body.as_ref());
                     }
                 });
                 if handled.is_err() {

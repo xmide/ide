@@ -7194,3 +7194,114 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
     wait(&|cx| call_stack(cx).is_empty(), cx);
     assert_eq!(marked(cx), Vec::<usize>::new());
 }
+
+#[gpui::test]
+fn the_stopped_program_continues_steps_and_is_paused_from_the_debug_toolbar(
+    cx: &mut TestAppContext,
+) {
+    let folder = TestFolder::new("debug-controls", &["a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let a = real.join("a.card");
+    std::fs::write(&a, "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            // The program stops on the first line as it starts.
+            args: vec![format!("--stop={}:1", a.display())],
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+    });
+    // Waits for the adapter, a real process, until `done`.
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    // Why the program is stopped, and the line of its innermost frame once it is known.
+    let stopped = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let stop = workspace.debug_stop()?;
+            Some((stop.reason.clone(), stop.frames.first()?.line))
+        })
+    };
+    let stopped_at = |reason: &'static str, line| {
+        move |cx: &mut gpui::VisualTestContext| stopped(cx) == Some((reason.to_string(), line))
+    };
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let sessions = workspace.read_with(cx, |workspace, _| workspace.debug_sessions());
+        sessions.first().map(|session| session.state)
+    };
+    // Which of Continue, Pause, Step Over, Step Into and Step Out apply.
+    let applying = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            DebugControl::ALL.map(|control| workspace.debug_control_applies(control))
+        })
+    };
+    let control = |control, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, _| workspace.debug_control(control));
+    };
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(selector).expect("the toolbar shows it");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    };
+
+    // Nothing debugged: nothing applies, and asking does nothing.
+    assert_eq!(applying(cx), [false; 5]);
+    control(DebugControl::StepOver, cx);
+    assert!(cx.debug_bounds("debug-stop").is_none());
+
+    // Stopped: all but Pause apply. A step is asked of the adapter, which says where the
+    // program stopped next.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
+    wait(&stopped_at("breakpoint", 0), cx);
+    assert_eq!(applying(cx), [true, false, true, true, true]);
+    control(DebugControl::Pause, cx);
+    click("debug-step-over", cx);
+    wait(&stopped_at("step", 1), cx);
+    click("debug-step-into", cx);
+    wait(&stopped_at("step", 3), cx);
+    control(DebugControl::StepOut, cx);
+    wait(&stopped_at("step", 2), cx);
+
+    // Start Debugging continues it: it runs once the adapter accepts, and only Pause
+    // applies.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
+    wait(&|cx| state(cx) == Some(DebugSessionState::Running), cx);
+    assert_eq!(stopped(cx), None);
+    assert_eq!(applying(cx), [false, true, false, false, false]);
+    control(DebugControl::StepOver, cx);
+    click("debug-pause", cx);
+    wait(&stopped_at("pause", 2), cx);
+    click("debug-continue", cx);
+    wait(&|cx| state(cx) == Some(DebugSessionState::Running), cx);
+
+    // Stop is on the toolbar too.
+    click("debug-stop", cx);
+    wait(&|cx| state(cx).is_none(), cx);
+    assert_eq!(applying(cx), [false; 5]);
+}

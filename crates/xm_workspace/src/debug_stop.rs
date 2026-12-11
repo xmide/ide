@@ -86,11 +86,11 @@ impl DebugStop {
 /// The adapter answered a question about a stop.
 pub(crate) struct StopAnswer {
     /// Which stop of the session it is about.
-    stop: u64,
-    /// The thread whose stack it is, if it is a stack.
-    thread: Option<i64>,
+    pub(crate) stop: u64,
+    /// The thread it is about, if it is about one.
+    pub(crate) thread: Option<i64>,
     /// What it says. `None` if it refused, or is gone.
-    body: Option<Value>,
+    pub(crate) body: Option<Value>,
 }
 
 impl Workspace {
@@ -232,7 +232,11 @@ impl Workspace {
 
     /// The stop of the session `id` that `answer` is about, if it is where the program
     /// still is.
-    fn stop_answered(&mut self, id: DebugSessionId, answer: &StopAnswer) -> Option<&mut DebugStop> {
+    pub(crate) fn stop_answered(
+        &mut self,
+        id: DebugSessionId,
+        answer: &StopAnswer,
+    ) -> Option<&mut DebugStop> {
         let mut sessions = self.debug_sessions.iter_mut();
         let session = sessions.find(|session| session.id == id)?;
         let (serial, stop) = session.stop.as_mut()?;
