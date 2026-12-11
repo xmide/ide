@@ -211,6 +211,40 @@ impl Workspace {
         (*serial == answer.stop).then_some(stop)
     }
 
+    /// Go to the frame `index` of the stopped thread's stack, counted from the innermost:
+    /// its file is shown with the cursor on its line. Nothing, if it is in no file.
+    pub fn go_to_frame(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let frame = self.debug_stop().and_then(|stop| stop.frames.get(index));
+        let place = frame.and_then(|frame| Some((frame.file.clone()?, frame.line)));
+        if let Some((file, line)) = place {
+            self.show_line(&file, line, window, cx);
+        }
+    }
+
+    /// Shows `file` with the cursor on `line`. Whether it could: a file that cannot be
+    /// shown as text has no lines.
+    fn show_line(
+        &mut self,
+        file: &Path,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.open_file(file, window, cx);
+        let editor = self.pane.read(cx).active_view().cloned();
+        let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
+            return false;
+        };
+        editor.update(cx, |editor, cx| {
+            let buffer = editor.buffer();
+            let line = line.min(buffer.line_count() - 1);
+            if let Ok(offset) = buffer.point_to_offset(Point::new(line, 0)) {
+                editor.set_selections(Selection::cursor(offset).into(), cx);
+            }
+        });
+        true
+    }
+
     /// Shows `file` with the cursor on `line`, marked as where the program is stopped.
     fn show_stopped_line(
         &mut self,
@@ -220,19 +254,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.clear_stopped_line(cx);
-        self.open_file(file, window, cx);
-        let editor = self.pane.read(cx).active_view().cloned();
-        // A file that cannot be shown as text has no line to mark.
-        let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
+        if !self.show_line(file, line, window, cx) {
             return;
-        };
-        editor.update(cx, |editor, cx| {
-            let buffer = editor.buffer();
-            let line = line.min(buffer.line_count() - 1);
-            if let Ok(offset) = buffer.point_to_offset(Point::new(line, 0)) {
-                editor.set_selections(Selection::cursor(offset).into(), cx);
-            }
-        });
+        }
         let Some(document) = self.document_of(file, cx) else {
             return;
         };

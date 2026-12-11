@@ -88,7 +88,7 @@ pub use custom_editors::{
     AnswerEditorRequest, BuildEditorView, CustomEditor, CustomEditorData, CustomEditorRegistry,
     CustomEditorView, EditorMoved, EditorRequest,
 };
-pub use debug_panel::{BreakpointRow, DebugPanel};
+pub use debug_panel::{BreakpointRow, CallStackRow, DebugPanel};
 pub use debug_sessions::{
     DebugArguments, DebugSessionState, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
     DeclaredDebugger, RunningDebugSession,

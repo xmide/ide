@@ -7037,3 +7037,119 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
     wait(&|cx| state(cx).is_none(), cx);
     assert_eq!((stop(cx), place(cx).2), (None, Some(vec![])));
 }
+
+#[gpui::test]
+fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
+    cx: &mut TestAppContext,
+) {
+    let folder = TestFolder::new("debug-call-stack", &["a.card", "b.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let (a, b) = (real.join("a.card"), real.join("b.card"));
+    std::fs::write(&b, "one\ntwo\nthree\nfour\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            // The program stops on the third line of the other file as it starts.
+            args: vec![format!("--stop={}:3", b.display())],
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+    });
+    cx.run_until_parked();
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(DebugPanel::ID).unwrap().clone();
+        view.downcast::<DebugPanel>().unwrap()
+    });
+    let call_stack =
+        |cx: &mut gpui::VisualTestContext| panel.read_with(cx, |panel, cx| panel.call_stack(cx));
+    // Waits for the adapter, a real process, until `done`.
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    // The file of the active tab and the line of its cursor.
+    let place = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let editor = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let editor = editor.downcast::<Editor>().unwrap();
+            let view = editor.entity_id();
+            let mut files = workspace.open_files.iter();
+            let file = files.find(|file| file.views.contains(&view)).unwrap();
+            let name = file
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let editor = editor.read(cx);
+            let cursor = editor.buffer().offset_to_point(editor.selection().head());
+            (name, cursor.unwrap().line)
+        })
+    };
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).expect("the view shows it");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    };
+    assert_eq!(call_stack(cx), []);
+    assert!(cx.debug_bounds("call-stack-frame-0").is_none());
+
+    // Stopped: the threads, and under the one that stopped its frames.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
+    wait(&|cx| call_stack(cx).len() == 5, cx);
+    let thread = |name: &str, stopped| CallStackRow::Thread {
+        name: name.to_string(),
+        stopped,
+    };
+    let frame = |index, name: &str, place: Option<&str>| CallStackRow::Frame {
+        index,
+        name: name.to_string(),
+        place: place.map(ToString::to_string),
+    };
+    let listed = [
+        thread("main", true),
+        frame(0, "inner", Some("b.card:3")),
+        frame(1, "outer", Some("b.card:1")),
+        frame(2, "start", None),
+        thread("worker", false),
+    ];
+    assert_eq!(call_stack(cx), listed);
+    assert_eq!(place(cx), ("b.card".to_string(), 2));
+
+    // A click on a frame goes to its line; one that is in no file goes nowhere.
+    click("call-stack-frame-1", cx);
+    assert_eq!(place(cx), ("b.card".to_string(), 0));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&a, window, cx)
+    });
+    click("call-stack-frame-2", cx);
+    assert_eq!(place(cx), ("a.card".to_string(), 0));
+    click("call-stack-frame-0", cx);
+    assert_eq!(place(cx), ("b.card".to_string(), 2));
+
+    // The session over, there is no call stack.
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait(&|cx| call_stack(cx).is_empty(), cx);
+}

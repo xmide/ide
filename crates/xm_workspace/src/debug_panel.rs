@@ -1,4 +1,9 @@
-//! The Run and Debug side panel. For now it has one section: the project's breakpoints.
+//! The Run and Debug side panel: the call stack of the program being debugged, while it
+//! is stopped, and the project's breakpoints.
+//!
+//! The call stack is what the workspace knows of the stop (see `debug_stop.rs`): the
+//! threads and, under the one that stopped, its frames, innermost first. A click on a
+//! frame goes to its line.
 //!
 //! The breakpoints are the workspace's (see `breakpoints.rs`); the panel only lists them,
 //! by file, and asks the workspace for what the user does to them: enable or not, remove,
@@ -12,6 +17,7 @@ use gpui::{
 };
 use xm_project::{Breakpoint, BreakpointId, BreakpointShown};
 
+use crate::debug_stop::{DebugFrame, DebugThread};
 use crate::{Workspace, breakpoints::breakpoint_says};
 
 /// One breakpoint as the panel lists it.
@@ -26,6 +32,23 @@ pub struct BreakpointRow {
     pub says: String,
     /// Not enabled, verified, or not confirmed by what is being debugged.
     pub shown: BreakpointShown,
+}
+
+/// A row of the call stack as the panel lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallStackRow {
+    Thread {
+        name: String,
+        /// Whether it is the one that stopped the program: its frames follow.
+        stopped: bool,
+    },
+    Frame {
+        /// Which frame of the stopped thread, counted from the innermost.
+        index: usize,
+        name: String,
+        /// Its file's name and its line counted from 1, if it is in a file.
+        place: Option<String>,
+    },
 }
 
 pub struct DebugPanel {
@@ -50,6 +73,87 @@ impl DebugPanel {
                 }
             })
             .into()
+        }
+    }
+
+    /// The call stack of the program being debugged: empty unless it is stopped.
+    pub fn call_stack(&self, cx: &App) -> Vec<CallStackRow> {
+        let workspace = self.workspace.upgrade();
+        let Some(stop) = workspace.as_ref().and_then(|it| it.read(cx).debug_stop()) else {
+            return Vec::new();
+        };
+        let frame = |(index, frame): (usize, &DebugFrame)| {
+            let name = frame.file.as_ref().and_then(|file| file.file_name());
+            let name = name.map(|name| name.to_string_lossy());
+            CallStackRow::Frame {
+                index,
+                name: frame.name.clone(),
+                place: name.map(|name| format!("{name}:{}", frame.line + 1)),
+            }
+        };
+        let frames = || stop.frames.iter().enumerate().map(frame);
+        let mut rows = Vec::new();
+        // The thread that stopped is listed even if the adapter has not named it (yet).
+        let known = |thread: &DebugThread| Some(thread.id) == stop.thread;
+        let unnamed = stop.thread.filter(|_| !stop.threads.iter().any(known));
+        let unnamed = unnamed.map(|id| DebugThread {
+            id,
+            name: format!("Thread {id}"),
+        });
+        for thread in unnamed.iter().chain(&stop.threads) {
+            let stopped = Some(thread.id) == stop.thread;
+            rows.push(CallStackRow::Thread {
+                name: thread.name.clone(),
+                stopped,
+            });
+            if stopped {
+                rows.extend(frames());
+            }
+        }
+        rows
+    }
+
+    /// A row of the call stack: a thread, or under it a frame, which a click goes to.
+    fn render_call_stack_row(&self, row: &CallStackRow, cx: &mut Context<Self>) -> AnyElement {
+        let colors = xm_theme::colors(cx);
+        match row {
+            CallStackRow::Thread { name, stopped } => {
+                let state = if *stopped { "paused" } else { "" };
+                div()
+                    .px_2()
+                    .flex()
+                    .gap_2()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(name.clone())
+                    .child(div().text_color(colors.text_muted).child(state))
+                    .into_any_element()
+            }
+            CallStackRow::Frame { index, name, place } => {
+                let index = *index;
+                let workspace = self.workspace.clone();
+                div()
+                    .id(SharedString::from(format!("call-stack-frame-{index}")))
+                    .debug_selector(move || format!("call-stack-frame-{index}"))
+                    .pl_5()
+                    .pr_2()
+                    .flex()
+                    .gap_2()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .hover(|row| row.bg(colors.list_selection_background))
+                    .on_click(move |_, window, cx| {
+                        let _ = workspace
+                            .update(cx, |workspace, cx| workspace.go_to_frame(index, window, cx));
+                    })
+                    .child(name.clone())
+                    .child(
+                        div()
+                            .text_color(colors.text_muted)
+                            .child(place.clone().unwrap_or_default()),
+                    )
+                    .into_any_element()
+            }
         }
     }
 
@@ -214,11 +318,22 @@ impl Render for DebugPanel {
             let none = div().px_2().py_1().text_color(colors.text_muted);
             list.push(none.child("No breakpoints.").into_any_element());
         }
+        // The call stack stands over the breakpoints while there is one.
+        let call_stack = self.call_stack(cx);
+        let mut stack: Vec<AnyElement> = Vec::new();
+        if !call_stack.is_empty() {
+            let title = div().px_2().py_1().text_xs().child("CALL STACK");
+            stack.push(title.into_any_element());
+        }
+        for row in &call_stack {
+            stack.push(self.render_call_stack_row(row, cx));
+        }
         div()
             .id("debug-panel")
             .size_full()
             .overflow_y_scroll()
             .text_sm()
+            .children(stack)
             .child(
                 div()
                     .px_2()
