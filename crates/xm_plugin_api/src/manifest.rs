@@ -72,6 +72,10 @@
 //! [contributes.tests]          # optional, once: the plugin finds and runs the tests of
 //!                              # some projects (decision-35)
 //! projects = ["cargo"]         # the project kinds, declared above, in whose roots it does
+//!
+//! [contributes.run]            # optional, once: the plugin finds what can be run in some
+//!                              # projects (decision-36)
+//! projects = ["cargo"]         # the project kinds, declared above, in whose roots it does
 //! ```
 //!
 //! Unknown keys are refused rather than ignored, so a typo is found when the plugin is
@@ -429,6 +433,14 @@ pub struct TestsContribution {
     pub projects: Vec<String>,
 }
 
+/// The plugin finds run configurations (decision-36): in the roots of some kinds of
+/// project.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunContribution {
+    /// The ids of project kinds of this plugin; at least one.
+    pub projects: Vec<String>,
+}
+
 /// Whether the whole of `name` is what `pattern` describes: `*` is any run of characters,
 /// `?` is one, anything else is itself in either case.
 fn pattern_matches(pattern: &str, name: &str) -> bool {
@@ -483,6 +495,7 @@ pub struct Manifest {
     pub debuggers: Vec<DebuggerContribution>,
     pub decorations: Option<DecorationsContribution>,
     pub tests: Option<TestsContribution>,
+    pub run: Option<RunContribution>,
 }
 
 /// Why a manifest cannot be used.
@@ -540,6 +553,7 @@ struct RawContributions {
     debuggers: Vec<RawDebugger>,
     decorations: Option<RawDecorations>,
     tests: Option<RawTests>,
+    run: Option<RawRun>,
 }
 
 #[derive(Deserialize)]
@@ -674,6 +688,13 @@ struct RawDecorations {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawTests {
+    #[serde(default)]
+    projects: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRun {
     #[serde(default)]
     projects: Vec<String>,
 }
@@ -1052,6 +1073,18 @@ impl Manifest {
             None => None,
         };
 
+        let run = match raw.contributes.run {
+            Some(raw) => {
+                let declared = projects.iter().map(|kind| &kind.id);
+                let field = "contributes.run.projects";
+                check_references(field, &raw.projects, "contributes.projects", declared)?;
+                Some(RunContribution {
+                    projects: raw.projects,
+                })
+            }
+            None => None,
+        };
+
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -1068,6 +1101,7 @@ impl Manifest {
             debuggers,
             decorations,
             tests,
+            run,
         })
     }
 
@@ -1187,7 +1221,13 @@ patterns = ["*.lock", "Makefile"]
 
 [contributes.tests]
 projects = ["dotnet", "cargo"]
+
+[contributes.run]
+projects = ["cargo"]
 "#;
+
+    /// The table of `FULL` that says where the plugin finds what can be run.
+    const RUN: &str = "[contributes.run]\nprojects = [\"cargo\"]";
 
     /// The table of `FULL` that says where the plugin finds tests.
     const TESTS: &str = "[contributes.tests]\nprojects = [\"dotnet\", \"cargo\"]";
@@ -1518,6 +1558,18 @@ entry = "tiny.wasm"
                 "contributes.tests.projects",
             ),
             (
+                changed(RUN, "[contributes.run]\nprojects = [\"npm\"]"),
+                "contributes.run.projects[0]",
+            ),
+            (
+                changed(RUN, "[contributes.run]\nprojects = [\"cargo\", \"cargo\"]"),
+                "contributes.run.projects[1]",
+            ),
+            (
+                changed(RUN, "[contributes.run]\nprojects = []"),
+                "contributes.run.projects",
+            ),
+            (
                 changed("name = \"Attach\"", "name = \"Debug file\""),
                 "contributes.debuggers[0].configurations[1].name",
             ),
@@ -1765,6 +1817,28 @@ name = "Debug"
         // A plugin that finds no tests says nothing.
         let at = FULL.find("[contributes.tests]").unwrap();
         assert_eq!(Manifest::parse(&FULL[..at]).unwrap().tests, None);
+    }
+
+    #[test]
+    fn run_configurations_are_found_in_the_roots_of_project_kinds_of_the_plugin() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        assert_eq!(manifest.run.as_ref().unwrap().projects, ["cargo"]);
+
+        // The table is there once, and names nothing but its projects.
+        let twice = format!("{FULL}\n{RUN}\n");
+        assert!(matches!(
+            Manifest::parse(&twice),
+            Err(ManifestError::Syntax(_))
+        ));
+        let more = format!("{FULL}program = \"cargo\"\n");
+        assert!(matches!(
+            Manifest::parse(&more),
+            Err(ManifestError::Syntax(_))
+        ));
+
+        // A plugin that finds nothing to run says nothing.
+        let at = FULL.find("[contributes.run]").unwrap();
+        assert_eq!(Manifest::parse(&FULL[..at]).unwrap().run, None);
     }
 
     #[test]

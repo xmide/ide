@@ -78,7 +78,8 @@ world plugin {
     import editor;
     import tab;
         import decorations;
-    import tests;
+        import tests;
+    import run;
 
     /// Called once, after the component is loaded and before anything else.
     export activate: func();
@@ -180,7 +181,16 @@ world plugin {
 
     /// Tells the plugin that the user no longer wants a run: it should stop it and
     /// `finish` it. Results reported before that still count.
-    export cancel-test-run: func(run: run-id);
+        export cancel-test-run: func(run: run-id);
+
+    /// Asks the plugin what can be run in a project: `root` is the folder of a project
+    /// root in the open folder, of the kind `project`, one of those the manifest's
+    /// `contributes.run` names. Called when the root is found, when the user asks to look
+    /// again, and when files in it changed, as often as the IDE sees fit. The plugin
+    /// answers with `set-configurations` of the `run` interface, now or later; a later
+    /// call for the same root makes an answer to an earlier one unnecessary, though not
+    /// wrong.
+    export discover-run-configurations: func(root: string, project: string);
 
     /// Tells the plugin that a notification it showed with `show-notification` is gone:
     /// `action` is the index in its `actions` of the button the user clicked, or empty if

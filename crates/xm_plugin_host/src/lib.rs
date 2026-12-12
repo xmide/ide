@@ -504,6 +504,18 @@ impl bindings::xmide::plugin::editor::Host for State {
     }
 }
 
+/// The `run` interface is part of the API (decision-36) but the IDE does not list run
+/// configurations yet (TASK-36.2): until then the call is dropped, as for a root the
+/// plugin was not asked about.
+impl bindings::xmide::plugin::run::Host for State {
+    fn set_configurations(
+        &mut self,
+        _root: String,
+        _configurations: Vec<bindings::xmide::plugin::run::RunConfiguration>,
+    ) {
+    }
+}
+
 /// The tests of a root the plugin was not asked about, and what is said of a run that is
 /// not going, are dropped here.
 impl bindings::xmide::plugin::tests::Host for State {

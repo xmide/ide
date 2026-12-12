@@ -103,7 +103,10 @@ impl Plugin for Marks {
         tests::finish(run);
     }
 
-    fn cancel_test_run(_: tests::RunId) {}
+        fn cancel_test_run(_: tests::RunId) {}
+
+    // This plugin finds nothing to run.
+    fn discover_run_configurations(_root: String, _project: String) {}
 
     // This plugin has no commands, views, editors, tabs, notifications or processes.
     fn run_command(id: String) -> Result<(), String> {

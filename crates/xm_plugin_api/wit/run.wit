@@ -1,0 +1,38 @@
+/// Run configurations: the things of a project that can be run, as a plugin finds them.
+/// The IDE owns the list, starts the programs and shows what they print; the plugin knows
+/// what there is to run: the binaries of a workspace, the scripts of a package, a server.
+///
+/// The manifest's `contributes.run` names the kinds of project the plugin finds
+/// configurations in. For each root of such a project in the open folder the IDE asks with
+/// `discover-run-configurations` of the `plugin` world, and again whenever they may have
+/// changed; the plugin answers when it likes, with `set-configurations` here. The IDE runs
+/// a configuration when the user asks: the plugin is not told, and does not need the
+/// `process` capability for it.
+interface run {
+    /// Something that can be run: a program and how to start it.
+    record run-configuration {
+        /// The plugin's own name for it: unique among the configurations of its root, and
+        /// the same from one `set-configurations` to the next for as long as it is the
+        /// same thing, so that the IDE knows which one is running and which was run last.
+        id: string,
+        /// What the user reads.
+        label: string,
+        /// The program to start: a name looked for in the user's `PATH`, or a path, which
+        /// if not absolute is from `cwd`.
+        program: string,
+        args: list<string>,
+        /// The folder to start it in, as an absolute path; the root without one.
+        cwd: option<string>,
+        /// Variables added to the environment the IDE gives the program, or replacing
+        /// those of the same name: name and value.
+        env: list<tuple<string, string>>,
+    }
+
+    /// Says what can be run in a project: all of it, replacing what the plugin said before
+    /// for that `root`, the folder as `discover-run-configurations` gave it. An empty list
+    /// is a project with nothing to run. A configuration whose id was already used in the
+    /// list is left out, and the rest is taken, in the order given. Ignored for a root the
+    /// plugin was not asked about. A configuration that is running goes on running, even
+    /// if it is no longer in the list.
+    set-configurations: func(root: string, configurations: list<run-configuration>);
+}

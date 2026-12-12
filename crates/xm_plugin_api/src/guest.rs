@@ -64,6 +64,8 @@
 //!
 //!     fn cancel_test_run(_: tests::RunId) {}
 //!
+//!     fn discover_run_configurations(_root: String, _project: String) {}
+//!
 //!     fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}
 //!
 //!     fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
@@ -130,6 +132,12 @@ pub mod tests {
     pub use super::bindings::xmide::plugin::tests::{
         RunId, TestItem, TestResult, TestState, finish, output, report, set_items,
     };
+}
+
+/// What can be run in the projects the plugin finds run configurations in: the `run`
+/// interface.
+pub mod run {
+    pub use super::bindings::xmide::plugin::run::{RunConfiguration, set_configurations};
 }
 
 /// Sidecars, the processes the IDE runs for a plugin: the `process` interface. Needs the

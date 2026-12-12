@@ -559,10 +559,13 @@ impl Plugin for Hello {
         tests::output(run, "late\n");
     }
 
-    fn cancel_test_run(run: tests::RunId) {
+        fn cancel_test_run(run: tests::RunId) {
         tests::output(run, "cancelled\n");
         tests::finish(run);
     }
+
+    // The fixture finds nothing to run.
+    fn discover_run_configurations(_root: String, _project: String) {}
 
     /// Says what the user answered to `ask`.
     fn handle_notification_closed(notification: guest::NotificationId, action: Option<u32>) {

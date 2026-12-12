@@ -123,7 +123,10 @@ impl Plugin for Counter {
         tests::finish(run);
     }
 
-    fn cancel_test_run(_: tests::RunId) {}
+        fn cancel_test_run(_: tests::RunId) {}
+
+    // This plugin finds nothing to run.
+    fn discover_run_configurations(_root: String, _project: String) {}
 
     // This plugin shows no notification with buttons.
     fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}
