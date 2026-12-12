@@ -174,14 +174,16 @@ impl Workspace {
         let folder = project.map(|project| project.entry(project.root()).path().to_path_buf());
         let found = self.project_roots();
         let index = self.file_index.as_ref().map_or(0, |index| index.version());
-        let all = cx.default_global::<Tests>();
+        // Read only, for nothing to be told that the tests changed when they did not.
+        let providers = cx.try_global::<Tests>().map_or(0, |all| all.version);
         let last = self.test_roots.seen.as_ref();
         let same = |last: &(Arc<Vec<ProjectRoot>>, u64, u64)| {
-            Arc::ptr_eq(&last.0, &found) && (last.1, last.2) == (all.version, index)
+            Arc::ptr_eq(&last.0, &found) && (last.1, last.2) == (providers, index)
         };
         if last.is_some_and(same) && !self.test_roots.stale {
             return;
         }
+        let all = cx.default_global::<Tests>();
         // A new list of files: tests may have come or gone with them.
         let again = self.test_roots.stale || last.is_some_and(|last| last.2 != index);
         self.test_roots.stale = false;

@@ -7792,3 +7792,151 @@ fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestApp
     };
     assert_eq!(*asked.borrow(), [again]);
 }
+
+#[gpui::test]
+fn the_tests_of_an_open_file_have_gutter_markers_that_run_them(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    use xm_editor::{GutterPlace, MarkerIcon};
+    let folder = TestFolder::new("test-markers", &["cards.toml", "other.toml"]);
+    let home = folder.0.canonicalize().unwrap();
+    let cards = home.join("cards.toml");
+    std::fs::write(&cards, "deck\nace\nking\nqueen\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let asked: Rc<RefCell<Vec<TestRequest>>> = Rc::default();
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let marks = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", marks).unwrap();
+        let asked = asked.clone();
+        let ask = move |request, _: &mut App| asked.borrow_mut().push(request);
+        let tests = cx.default_global::<Tests>();
+        tests.register("acme", vec!["cards".into()], ask).unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&cards, window, cx);
+    });
+    let start = std::time::Instant::now();
+    while workspace.read_with(cx, |workspace, _| workspace.test_roots().count()) == 0 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_project_roots(cx);
+            workspace.sync_test_roots(cx);
+        });
+        cx.run_until_parked();
+    }
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+        view.downcast::<Editor>().unwrap()
+    });
+    // The markers of the file: the line, the glyph and what each says.
+    let markers = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |workspace, cx| workspace.document_of(&cards, cx));
+        let document = document.unwrap();
+        let short = |marker: &xm_editor::GutterMarker| {
+            let MarkerIcon::Glyph(glyph) = &marker.look.icon else {
+                panic!("not a glyph");
+            };
+            let says = marker.look.tooltip.clone().unwrap();
+            (marker.line, glyph.to_string(), says.to_string())
+        };
+        document.read_with(cx, |document, _| {
+            let markers = document.gutter_markers(TEST_MARKERS);
+            markers.iter().map(short).collect::<Vec<_>>()
+        })
+    };
+    let marker = |line, glyph: &str, says: &str| (line, glyph.to_string(), says.to_string());
+    let say = |cx: &mut gpui::VisualTestContext, change: &dyn Fn(&mut TestExplorer)| {
+        cx.update(|_, cx| change(cx.global_mut::<Tests>().explorer_mut()));
+    };
+    assert_eq!(markers(cx), []);
+
+    // A marker for each test written in the file, on its line: not for one written
+    // nowhere, or in a file that is not open.
+    let item = |id: &str, file: Option<&std::path::Path>, line| TestItem {
+        id: id.into(),
+        parent: None,
+        label: id.to_uppercase(),
+        file: file.map(Into::into),
+        line,
+    };
+    let other = home.join("other.toml");
+    let items = vec![
+        item("ace", Some(&cards), Some(1)),
+        item("king", Some(&cards), Some(2)),
+        item("nowhere", None, None),
+        item("elsewhere", Some(&other), Some(0)),
+        item("lineless", Some(&cards), None),
+    ];
+    say(cx, &|tests| {
+        assert!(tests.set_items("acme", &home, items.clone()))
+    });
+    let not_run = [
+        marker(1, "\u{25b7}", "Run ACE"),
+        marker(2, "\u{25b7}", "Run KING"),
+    ];
+    assert_eq!(markers(cx), not_run);
+
+    // A click on a marker runs its test; how it goes shows on the marker.
+    asked.borrow_mut().clear();
+    let click = |line: usize, cx: &mut gpui::VisualTestContext| {
+        let place = GutterPlace {
+            owner: TEST_MARKERS,
+            line,
+        };
+        editor.update(cx, |_, cx| cx.emit(EditorEvent::GutterClicked(place)));
+        cx.run_until_parked();
+    };
+    click(0, cx);
+    assert!(asked.borrow().is_empty());
+    click(2, cx);
+    let run = match &asked.borrow()[..] {
+        [TestRequest::Run { run, root, tests }] if *root == home && tests[..] == ["king"] => *run,
+        other => panic!("asked {other:?}"),
+    };
+    let report = |state, message: Option<&str>| {
+        let result = TestResult {
+            message: message.map(Into::into),
+            ..TestResult::of(state)
+        };
+        move |tests: &mut TestExplorer| assert!(tests.report("acme", run, "king", result.clone()))
+    };
+    say(cx, &report(TestState::Running, None));
+    assert_eq!(markers(cx)[1], marker(2, "\u{25d4}", "KING is running"));
+
+    // The text changes: the markers go with their lines, and a click still runs the
+    // right test; what a failed test said is on its marker.
+    let document = workspace.read_with(cx, |workspace, cx| workspace.document_of(&cards, cx));
+    let edit = [(0..0, "\n")];
+    assert!(
+        document
+            .unwrap()
+            .update(cx, |document, cx| document.replace(&edit, cx))
+    );
+    say(cx, &report(TestState::Failed, Some("The king is missing")));
+    let failed = [
+        marker(2, "\u{25b7}", "Run ACE"),
+        marker(3, "\u{2717}", "KING failed: The king is missing"),
+    ];
+    assert_eq!(markers(cx), failed);
+    say(cx, &|tests| assert!(tests.finish("acme", run)));
+    asked.borrow_mut().clear();
+    click(2, cx);
+    assert!(matches!(
+        &asked.borrow()[..],
+        [TestRequest::Run { tests, .. }] if tests[..] == ["ace"]
+    ));
+
+    // Found again, the tests are where the provider says; with no tests, no markers.
+    let moved = vec![item("ace", Some(&cards), Some(3))];
+    say(cx, &|tests| {
+        assert!(tests.set_items("acme", &home, moved.clone()))
+    });
+    assert_eq!(markers(cx), [marker(3, "\u{25b7}", "Run ACE")]);
+    say(cx, &|tests| {
+        assert!(tests.set_items("acme", &home, Vec::new()))
+    });
+    assert_eq!(markers(cx), []);
+}

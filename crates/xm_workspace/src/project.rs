@@ -229,6 +229,7 @@ impl Workspace {
                     workspace.refresh_file_finder(cx);
                     workspace.refresh_project_roots(cx);
                     workspace.sync_test_roots(cx);
+                    workspace.sync_test_markers(cx);
                     workspace.refresh_language_servers(cx);
                     workspace.sync_documents(cx);
                     workspace.sync_decorators(cx);

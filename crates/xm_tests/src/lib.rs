@@ -103,6 +103,11 @@ impl TestRoot {
         self.by_id.get(id).map(|at| &self.items[*at])
     }
 
+    /// Every item, in the plugin's order.
+    pub fn items(&self) -> impl Iterator<Item = &TestItem> {
+        self.items.iter()
+    }
+
     /// The items right under `parent`, or at the top without one, in the plugin's order.
     pub fn children(&self, parent: Option<&str>) -> impl Iterator<Item = &TestItem> {
         let under = self.children.get(&parent.map(str::to_string));

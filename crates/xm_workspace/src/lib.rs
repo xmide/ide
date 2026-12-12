@@ -75,6 +75,7 @@ mod status_bar;
 mod terminal_keys;
 mod terminal_panel;
 mod test_explorer;
+mod test_markers;
 mod tests_panel;
 mod title_bar;
 
@@ -128,6 +129,7 @@ pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use terminal_panel::TerminalPanel;
 pub use test_explorer::{TestRequest, Tests, cancel_test_run, run_tests};
+pub use test_markers::TEST_MARKERS;
 pub use tests_panel::{TestRow, TestsPanel};
 pub use title_bar::title_bar_options;
 pub use xm_tests::{RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState};
@@ -387,6 +389,8 @@ pub struct Workspace {
     stopped_line: Option<std::path::PathBuf>,
     /// The roots this workspace has in the model of the tests.
     test_roots: test_explorer::TestRoots,
+    /// Which test each test marker of the open files is for.
+    test_marks: test_markers::TestMarks,
     /// The output channels of the debug sessions that ended: removed when the next starts.
     ended_debug_channels: Vec<SharedString>,
     /// The file that has the mark of the line of the chosen frame of the call stack.
@@ -509,6 +513,8 @@ impl Workspace {
             .detach();
         cx.observe_global::<LanguageIdRegistry>(Self::refresh_breakpoints)
             .detach();
+        // How the tests stand is shown in the gutter of their files.
+        cx.observe_global::<Tests>(Self::sync_test_markers).detach();
         // The owner of view tabs that were open the last time may register after them.
         cx.observe_global_in::<ViewTabRestorers>(window, |workspace, window, cx| {
             workspace.restore_saved_views(window, cx);
@@ -534,6 +540,7 @@ impl Workspace {
             chosen_frame_line: None,
             ended_debug_channels: Vec::new(),
             test_roots: test_explorer::TestRoots::default(),
+            test_marks: test_markers::TestMarks::default(),
             // Start on the first registered panel.
             active_panel: cx
                 .try_global::<SidePanelRegistry>()
@@ -647,6 +654,9 @@ impl Workspace {
                 }
                 EditorEvent::GutterMenuRequested(place) if place.owner == BREAKPOINT_MARKERS => {
                     this.open_breakpoint_menu(editor, place.line, window, cx)
+                }
+                EditorEvent::GutterClicked(place) if place.owner == TEST_MARKERS => {
+                    this.test_marker_clicked(editor.entity_id(), place, cx)
                 }
                 EditorEvent::GutterClicked(place) => this.marker_clicked(editor, place, cx),
                 EditorEvent::GutterMenuRequested(_) | EditorEvent::GutterHovered(_) => {}
