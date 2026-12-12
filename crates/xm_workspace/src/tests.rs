@@ -7776,12 +7776,65 @@ fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestApp
     say(cx, &|tests| {
         assert!(tests.report("acme", run, "deck::ace", result(passed)));
         assert!(tests.report("acme", run, "deck::king", result(failed)));
-        assert!(tests.finish("acme", run));
     });
+    cx.update(|_, cx| assert!(finish_test_run("acme", run, cx)));
     let after = tree(Some(failed), Some(failed), Some(passed), Some(failed));
     assert_eq!(rows(cx), after);
     assert!(cx.debug_bounds("test-failed-3").is_some());
     assert!(cx.debug_bounds("test-run-0").is_some());
+
+    // What a run prints is in the output channel of its root, emptied when the next
+    // starts, with how many tests passed, failed and were skipped as its last line; the
+    // root's row says the same of its latest run.
+    let channel = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let channels = cx.default_global::<OutputChannels>();
+            let shown = |(id, title): (&SharedString, &SharedString)| {
+                (title.to_string(), channels.text(id).unwrap())
+            };
+            channels.iter().map(shown).collect::<Vec<_>>()
+        })
+    };
+    let summary = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let rows = panel.read_with(cx, |panel, cx| panel.rows(cx));
+        rows.into_iter().map(|row| row.summary).collect::<Vec<_>>()
+    };
+    let title = format!("Tests: {name}");
+    assert_eq!(
+        channel(cx),
+        [(
+            title.clone(),
+            "Tests finished: 1 passed, 1 failed.\n".into()
+        )]
+    );
+    assert_eq!(summary(cx)[0].as_deref(), Some("1 passed, 1 failed"));
+    assert!(cx.debug_bounds("test-summary-0").is_some());
+    asked.borrow_mut().clear();
+    click("test-run-1", cx);
+    let run = match &asked.borrow()[..] {
+        [TestRequest::Run { run, .. }] => *run,
+        other => panic!("asked {other:?}"),
+    };
+    assert_eq!(channel(cx), [(title.clone(), String::new())]);
+    assert_eq!(summary(cx), vec![None; 5]);
+    cx.update(|_, cx| {
+        assert!(test_output("acme", run, "dealing\n", cx));
+        assert!(!test_output("other", run, "not its run\n", cx));
+        let tests = cx.global_mut::<Tests>().explorer_mut();
+        assert!(tests.report("acme", run, "deck::ace", result(passed)));
+        assert!(tests.report("acme", run, "deck::king", result(TestState::Skipped)));
+    });
+    assert_eq!(summary(cx)[0].as_deref(), Some("1 passed, 1 skipped"));
+    cx.update(|_, cx| {
+        assert!(test_output("acme", run, "dealt", cx));
+        assert!(finish_test_run("acme", run, cx));
+        assert!(!finish_test_run("acme", run, cx));
+        assert!(!test_output("acme", run, "late\n", cx));
+    });
+    let printed = "dealing\ndealt\nTests finished: 1 passed, 1 skipped.\n";
+    assert_eq!(channel(cx), [(title, printed.into())]);
+    assert_eq!(summary(cx)[0].as_deref(), Some("1 passed, 1 skipped"));
 
     // Refresh asks the providers again.
     asked.borrow_mut().clear();

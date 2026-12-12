@@ -35,6 +35,9 @@ pub struct TestRow {
     pub state: Option<TestState>,
     /// For a root: its run that is going.
     pub run: Option<RunId>,
+    /// For a root: how many tests of its latest run passed, failed and were skipped, once
+    /// the run is over or something is known of one.
+    pub summary: Option<String>,
 }
 
 /// What names a row among those the user closed: owner, root and test.
@@ -97,9 +100,15 @@ impl TestsPanel {
                     .unwrap_or(path.as_os_str())
                     .to_string_lossy(),
             };
-            let of_root = |run: &&xm_tests::TestRun| {
-                !run.is_finished() && run.owner() == owner && run.root() == path
-            };
+            let of_root = |run: &&xm_tests::TestRun| run.owner() == owner && run.root() == path;
+            // The one going, or else the last that finished.
+            let mut runs: Vec<_> = tests.runs().filter(of_root).collect();
+            runs.sort_by_key(|run| (run.is_finished(), std::cmp::Reverse(run.id)));
+            let latest = runs.first();
+            let summary = latest.and_then(|run| {
+                let summary = tests.summary(run.id)?;
+                (run.is_finished() || !summary.is_empty()).then(|| summary.to_string())
+            });
             let top = root.children(None).filter_map(|item| root.state(&item.id));
             let open = !self.closed.contains(&(owner.into(), path.into(), None));
             rows.push(TestRow {
@@ -110,7 +119,8 @@ impl TestsPanel {
                 label: name.into_owned(),
                 open: (!root.is_empty()).then_some(open),
                 state: worst(top),
-                run: tests.runs().find(of_root).map(|run| run.id),
+                run: latest.filter(|run| !run.is_finished()).map(|run| run.id),
+                summary,
             });
             if open {
                 self.add_under(&mut rows, root, None, 1);
@@ -145,6 +155,7 @@ impl TestsPanel {
                 open,
                 state: root.state(&item.id),
                 run: None,
+                summary: None,
             });
             if open == Some(true) {
                 self.add_under(rows, root, Some(&item.id), depth + 1);
@@ -267,7 +278,16 @@ impl TestsPanel {
                     .flex_1()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .child(row.label.clone()),
+                    .flex()
+                    .gap_2()
+                    .child(row.label.clone())
+                    .children(row.summary.clone().map(|summary| {
+                        div()
+                            .id(SharedString::from(format!("test-summary-{index}")))
+                            .debug_selector(move || format!("test-summary-{index}"))
+                            .text_color(colors.text_muted)
+                            .child(summary)
+                    })),
             )
             .child(act)
             .into_any_element()

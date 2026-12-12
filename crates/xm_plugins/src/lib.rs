@@ -1024,12 +1024,10 @@ impl Plugins {
                 run,
                 text,
             } => {
-                let tests = cx.default_global::<Tests>().explorer_mut();
-                tests.output(&plugin_id, RunId(run), &text);
+                xm_workspace::test_output(&plugin_id, RunId(run), &text, cx);
             }
             PluginEvent::TestRunFinished { plugin_id, run } => {
-                let tests = cx.default_global::<Tests>().explorer_mut();
-                tests.finish(&plugin_id, RunId(run));
+                xm_workspace::finish_test_run(&plugin_id, RunId(run), cx);
             }
             // The run, if it was about one, is ended by the event that follows.
             PluginEvent::TestCallFailed {

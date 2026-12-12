@@ -9,6 +9,7 @@
 //! what the plugin reports of them, and ends with [`TestExplorer::finish`].
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// Something that can be run, or that groups others: a test, a suite, a file, a module.
@@ -58,6 +59,39 @@ impl TestResult {
             line: None,
             duration_ms: None,
         }
+    }
+}
+
+/// How many of the tests of a run passed, failed and were skipped, so far or in the end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TestSummary {
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+}
+
+impl TestSummary {
+    /// Whether nothing was reported of any test.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// As `2 passed, 1 failed, 1 skipped`, without what there is none of.
+impl fmt::Display for TestSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_empty() {
+            return f.write_str("no tests ran");
+        }
+        let counts = [
+            (self.passed, "passed"),
+            (self.failed, "failed"),
+            (self.skipped, "skipped"),
+        ];
+        let said = counts.iter().filter(|(count, _)| *count > 0);
+        let said: Vec<String> = said.map(|(count, how)| format!("{count} {how}")).collect();
+        f.write_str(&said.join(", "))
     }
 }
 
@@ -219,6 +253,8 @@ pub struct TestRun {
     finished: bool,
     /// The tests it was started on, with everything under them.
     covered: HashSet<String>,
+    /// Whether it was started on every test: also those found since.
+    all: bool,
 }
 
 impl TestRun {
@@ -247,7 +283,7 @@ impl TestRun {
     /// Whether `test` is one of those it was started on, or under one.
     #[must_use]
     pub fn covers(&self, test: &str) -> bool {
-        self.covered.contains(test)
+        self.all || self.covered.contains(test)
     }
 }
 
@@ -332,6 +368,7 @@ impl TestExplorer {
             output: String::new(),
             finished: false,
             covered,
+            all: tests.is_empty(),
         });
         Some(id)
     }
@@ -344,6 +381,27 @@ impl TestExplorer {
     #[must_use]
     pub fn run(&self, id: RunId) -> Option<&TestRun> {
         self.runs.iter().find(|run| run.id == id)
+    }
+
+    /// How the tests of the run `id` stand: those it covers that group no others, by what
+    /// was last reported of each. `None` for a run that is not kept, or whose root is gone.
+    #[must_use]
+    pub fn summary(&self, id: RunId) -> Option<TestSummary> {
+        let run = self.run(id)?;
+        let root = self.root(&run.owner, &run.root)?;
+        let mut summary = TestSummary::default();
+        for (test, result) in &root.results {
+            if !run.covers(test) || root.children(Some(test)).next().is_some() {
+                continue;
+            }
+            match result.state {
+                TestState::Passed => summary.passed += 1,
+                TestState::Failed => summary.failed += 1,
+                TestState::Skipped => summary.skipped += 1,
+                TestState::Running => {}
+            }
+        }
+        Some(summary)
     }
 
     /// The run `id` if it is `owner`'s and goes on.
@@ -597,6 +655,24 @@ mod tests {
         assert_eq!(state(&explorer, "a::one"), None);
         assert_eq!(state(&explorer, "b::one"), Some(TestState::Running));
         assert_eq!(explorer.runs().count(), 2);
+
+        // The summary of a run counts the tests it covers, not the groups.
+        let passed = TestResult::of(TestState::Passed);
+        let failed = TestResult::of(TestState::Failed);
+        assert_eq!(explorer.summary(third).unwrap().to_string(), "no tests ran");
+        assert!(explorer.report("rust", third, "b", failed.clone()));
+        assert!(explorer.report("rust", third, "b::one", failed));
+        assert!(explorer.finish("rust", third));
+        let summary = explorer.summary(third).unwrap();
+        assert_eq!((summary.passed, summary.failed, summary.skipped), (0, 1, 0));
+        let all = explorer.start_run("rust", p, &[]).unwrap();
+        assert!(explorer.report("rust", all, "a::one", passed));
+        let skipped = TestResult::of(TestState::Skipped);
+        assert!(explorer.report("rust", all, "b::one", skipped));
+        let summary = explorer.summary(all).unwrap();
+        assert_eq!(summary.to_string(), "1 passed, 1 skipped");
+        assert!(explorer.summary(third).is_none());
+        assert!(explorer.finish("rust", all));
 
         // A plugin that is gone takes its roots and runs with it.
         explorer.remove_owner("rust");

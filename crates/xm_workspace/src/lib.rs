@@ -128,11 +128,15 @@ pub use project_roots::ProjectKindRegistry;
 pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use terminal_panel::TerminalPanel;
-pub use test_explorer::{TestRequest, Tests, cancel_test_run, run_tests};
+pub use test_explorer::{
+    TestRequest, Tests, cancel_test_run, finish_test_run, run_tests, test_output,
+};
 pub use test_markers::TEST_MARKERS;
 pub use tests_panel::{TestRow, TestsPanel};
 pub use title_bar::title_bar_options;
-pub use xm_tests::{RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState};
+pub use xm_tests::{
+    RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState, TestSummary,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

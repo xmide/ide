@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, Context, Global};
+use gpui::{App, Context, Global, SharedString};
 use xm_project::ProjectRoot;
-use xm_tests::{RunId, TestExplorer};
+use xm_tests::{RunId, TestExplorer, TestRun};
 
-use crate::{DuplicateId, Workspace};
+use crate::{DuplicateId, OutputChannels, Workspace};
 
 /// What a test provider is asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,13 +110,32 @@ impl Tests {
     }
 }
 
+/// The id of the output channel of a root's runs.
+fn test_channel(owner: &str, root: &Path) -> SharedString {
+    format!("tests:{owner}:{}", root.display()).into()
+}
+
 /// Starts a run of tests of the root `root` of the provider `owner`: `tests` are ids of its
 /// items, each standing for everything under it, or none for every test. `None` if there
-/// is no such root or provider.
+/// is no such root or provider. What the run prints goes to the output channel of the
+/// root, `Tests: <folder>`, which is emptied first unless another run of the root is going.
 pub fn run_tests(owner: &str, root: &Path, tests: Vec<String>, cx: &mut App) -> Option<RunId> {
     let all = cx.default_global::<Tests>();
     let ask = all.ask_of(owner)?;
     let run = all.explorer.start_run(owner, root, &tests)?;
+    let of_root = |it: &TestRun| it.owner() == owner && it.root() == root;
+    let other = |it: &TestRun| !it.is_finished() && it.id != run && of_root(it);
+    let alone = !all.explorer.runs().any(other);
+    let channels = cx.default_global::<OutputChannels>();
+    let channel = test_channel(owner, root);
+    let name = root.file_name().unwrap_or(root.as_os_str());
+    channels.open(
+        channel.clone(),
+        format!("Tests: {}", name.to_string_lossy()),
+    );
+    if alone {
+        channels.clear(&channel);
+    }
     let root = root.to_path_buf();
     ask(TestRequest::Run { run, root, tests }, cx);
     Some(run)
@@ -131,6 +150,44 @@ pub fn cancel_test_run(run: RunId, cx: &mut App) {
     if let Some(ask) = ask {
         ask(TestRequest::Cancel(run), cx);
     }
+}
+
+/// The provider `owner` passes on what its run `run` printed: it is kept with the run and
+/// shown in the output channel of the root. Whether it was taken: only for a run of its
+/// own that is going.
+pub fn test_output(owner: &str, run: RunId, text: &str, cx: &mut App) -> bool {
+    let tests = &mut cx.default_global::<Tests>().explorer;
+    if !tests.output(owner, run, text) {
+        return false;
+    }
+    let channel = tests.run(run).map(|run| test_channel(owner, run.root()));
+    if let Some(channel) = channel {
+        cx.default_global::<OutputChannels>().append(&channel, text);
+    }
+    true
+}
+
+/// The provider `owner` ends its run `run`: how many of its tests passed, failed and were
+/// skipped is the last line of the output channel of the root. Whether there was such a
+/// run going.
+pub fn finish_test_run(owner: &str, run: RunId, cx: &mut App) -> bool {
+    let tests = &mut cx.default_global::<Tests>().explorer;
+    if !tests.finish(owner, run) {
+        return false;
+    }
+    let ended = tests.run(run).zip(tests.summary(run));
+    let line = ended.map(|(run, summary)| {
+        // On a line of its own, whatever the run printed last.
+        let whole = run.output().is_empty() || run.output().ends_with('\n');
+        let start = if whole { "" } else { "\n" };
+        let line = format!("{start}Tests finished: {summary}.\n");
+        (test_channel(owner, run.root()), line)
+    });
+    if let Some((channel, line)) = line {
+        cx.default_global::<OutputChannels>()
+            .append(&channel, &line);
+    }
+    true
 }
 
 /// The roots a workspace has in the model.
@@ -217,12 +274,19 @@ impl Workspace {
         for (owner, path) in &wanted {
             all.explorer.add_root(owner, path);
         }
+        let mut gone = Vec::new();
         for (owner, path) in &self.test_roots.roots {
             if !wanted.iter().any(|(its, at)| its == owner && at == path) {
                 all.explorer.remove_root(owner, path);
+                gone.push(test_channel(owner, path));
             }
         }
         self.test_roots.roots = wanted;
+        // What its runs printed goes with a root.
+        let channels = cx.default_global::<OutputChannels>();
+        for channel in gone {
+            channels.remove(&channel);
+        }
         for (ask, request) in asks {
             ask(request, cx);
         }
@@ -237,6 +301,10 @@ impl Workspace {
         let all = cx.default_global::<Tests>();
         for (owner, path) in &gone.roots {
             all.explorer.remove_root(owner, path);
+        }
+        let channels = cx.default_global::<OutputChannels>();
+        for (owner, path) in &gone.roots {
+            channels.remove(&test_channel(owner, path));
         }
     }
 }
