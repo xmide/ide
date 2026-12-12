@@ -56,6 +56,9 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
         panels
             .register(DebugPanel::ID, "Run and Debug", "D", DebugPanel::build())
             .unwrap();
+        panels
+            .register(TestsPanel::ID, "Testing", "T", TestsPanel::build())
+            .unwrap();
         cx.set_global(panels);
         cx.set_global(Languages(
             xm_syntax::LanguageRegistry::with_builtin_languages(),
@@ -7624,4 +7627,168 @@ fn the_tests_of_the_project_roots_are_asked_of_their_providers(cx: &mut TestAppC
             .unwrap();
     });
     assert!(roots(cx).is_empty());
+}
+
+#[gpui::test]
+fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let folder = TestFolder::new("tests-panel", &["cards.toml"]);
+    let home = folder.0.canonicalize().unwrap();
+    let cards = home.join("cards.toml");
+    std::fs::write(&cards, "deck\nace\nking\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let asked: Rc<RefCell<Vec<TestRequest>>> = Rc::default();
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let marks = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", marks).unwrap();
+        let asked = asked.clone();
+        let ask = move |request, _: &mut App| asked.borrow_mut().push(request);
+        let tests = cx.default_global::<Tests>();
+        tests.register("acme", vec!["cards".into()], ask).unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.select_panel(&TestsPanel::ID.into(), cx);
+    });
+    let start = std::time::Instant::now();
+    while workspace.read_with(cx, |workspace, _| workspace.test_roots().count()) == 0 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_project_roots(cx);
+            workspace.sync_test_roots(cx);
+        });
+        cx.run_until_parked();
+    }
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(TestsPanel::ID).unwrap().clone();
+        view.downcast::<TestsPanel>().unwrap()
+    });
+    // Each row by its depth, name, whether it is open and how it stands.
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let short = |row: TestRow| (row.depth, row.label, row.open, row.state);
+        let rows = panel.read_with(cx, |panel, cx| panel.rows(cx));
+        rows.into_iter().map(short).collect::<Vec<_>>()
+    };
+    let row = |depth, label: &str, open, state| (depth, label.to_string(), open, state);
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(selector).expect("the panel shows it");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    // What the provider says, as a plugin's events do.
+    let say = |cx: &mut gpui::VisualTestContext, change: &dyn Fn(&mut TestExplorer)| {
+        cx.update(|_, cx| change(cx.global_mut::<Tests>().explorer_mut()));
+    };
+    let result = |state| TestResult::of(state);
+
+    // The root alone until its tests are known, then the tree, open.
+    let name = home.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(rows(cx), [row(0, &name, None, None)]);
+    let item = |id: &str, parent: Option<&str>, label: &str, line: Option<u32>| TestItem {
+        id: id.into(),
+        parent: parent.map(Into::into),
+        label: label.into(),
+        file: line.map(|_| cards.clone()),
+        line,
+    };
+    let items = vec![
+        item("deck", None, "Deck", None),
+        item("deck::ace", Some("deck"), "Ace", Some(1)),
+        item("deck::king", Some("deck"), "King", Some(2)),
+        item("loose", None, "Loose", None),
+    ];
+    say(cx, &|tests| {
+        assert!(tests.set_items("acme", &home, items.clone()))
+    });
+    let tree = |root, deck, ace, king| {
+        vec![
+            row(0, &name, Some(true), root),
+            row(1, "Deck", Some(true), deck),
+            row(2, "Ace", None, ace),
+            row(2, "King", None, king),
+            row(1, "Loose", None, None),
+        ]
+    };
+    assert_eq!(rows(cx), tree(None, None, None, None));
+
+    // A click on a test goes to its line; on a group that is written nowhere, or on the
+    // mark of any, it closes it or opens it again.
+    click("test-row-3", cx);
+    let place = workspace.update(cx, |workspace, cx| {
+        let editor = workspace.pane.read(cx).active_view().cloned().unwrap();
+        let editor = editor.downcast::<Editor>().unwrap();
+        let editor = editor.read(cx);
+        let cursor = editor.buffer().offset_to_point(editor.selection().head());
+        cursor.unwrap().line
+    });
+    assert_eq!(place, 2);
+    click("test-row-1", cx);
+    let closed = [
+        row(0, &name, Some(true), None),
+        row(1, "Deck", Some(false), None),
+        row(1, "Loose", None, None),
+    ];
+    assert_eq!(rows(cx), closed);
+    click("test-mark-1", cx);
+    assert_eq!(rows(cx), tree(None, None, None, None));
+    click("test-mark-0", cx);
+    assert_eq!(rows(cx), [row(0, &name, Some(false), None)]);
+    click("test-row-0", cx);
+
+    // A test is run from its row; while its root has a run going, the root's button stops it.
+    asked.borrow_mut().clear();
+    click("test-run-2", cx);
+    let run = match &asked.borrow()[..] {
+        [TestRequest::Run { run, root, tests }] if *root == home && tests[..] == ["deck::ace"] => {
+            *run
+        }
+        other => panic!("asked {other:?}"),
+    };
+    let (running, passed, failed) = (TestState::Running, TestState::Passed, TestState::Failed);
+    say(cx, &|tests| {
+        assert!(tests.report("acme", run, "deck::ace", result(running)))
+    });
+    let going = Some(running);
+    assert_eq!(rows(cx), tree(going, going, going, None));
+    assert!(cx.debug_bounds("test-running-2").is_some());
+    click("test-cancel-0", cx);
+    assert_eq!(asked.borrow()[1], TestRequest::Cancel(run));
+    say(cx, &|tests| {
+        assert!(tests.report("acme", run, "deck::ace", result(passed)));
+        assert!(tests.finish("acme", run));
+    });
+    assert_eq!(
+        rows(cx),
+        tree(Some(passed), Some(passed), Some(passed), None)
+    );
+
+    // Run All runs every root whole; a group stands as the worst under it.
+    asked.borrow_mut().clear();
+    click("tests-run-all", cx);
+    let run = match &asked.borrow()[..] {
+        [TestRequest::Run { run, tests, .. }] if tests.is_empty() => *run,
+        other => panic!("asked {other:?}"),
+    };
+    say(cx, &|tests| {
+        assert!(tests.report("acme", run, "deck::ace", result(passed)));
+        assert!(tests.report("acme", run, "deck::king", result(failed)));
+        assert!(tests.finish("acme", run));
+    });
+    let after = tree(Some(failed), Some(failed), Some(passed), Some(failed));
+    assert_eq!(rows(cx), after);
+    assert!(cx.debug_bounds("test-failed-3").is_some());
+    assert!(cx.debug_bounds("test-run-0").is_some());
+
+    // Refresh asks the providers again.
+    asked.borrow_mut().clear();
+    click("tests-refresh", cx);
+    let again = TestRequest::Discover {
+        root: home.clone(),
+        kind: "cards".into(),
+    };
+    assert_eq!(*asked.borrow(), [again]);
 }

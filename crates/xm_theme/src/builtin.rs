@@ -45,6 +45,8 @@ impl Theme {
                 breakpoint_disabled: hex(0x848484),
                 debug_stopped_line: hex(0xffcc00),
                 debug_chosen_frame_line: hex(0x89d185),
+                test_passed: hex(0x73c991),
+                test_failed: hex(0xf14c4c),
                 terminal_ansi: [
                     0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5,
                     0x666666, 0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
@@ -103,6 +105,8 @@ impl Theme {
                 breakpoint_disabled: hex(0x848484),
                 debug_stopped_line: hex(0xbf8803),
                 debug_chosen_frame_line: hex(0x388a34),
+                test_passed: hex(0x388a34),
+                test_failed: hex(0xe51400),
                 terminal_ansi: [
                     0x000000, 0xcd3131, 0x00bc00, 0x949800, 0x0451a5, 0xbc05bc, 0x0598bc, 0x555555,
                     0x666666, 0xcd3131, 0x14ce14, 0xb5ba00, 0x0451a5, 0xbc05bc, 0x0598bc, 0xa5a5a5,

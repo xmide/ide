@@ -335,7 +335,7 @@ impl Workspace {
 
     /// Shows `file` with the cursor on `line`. Whether it could: a file that cannot be
     /// shown as text has no lines.
-    fn show_line(
+    pub(crate) fn show_line(
         &mut self,
         file: &Path,
         line: usize,

@@ -146,6 +146,13 @@ pub(crate) struct TestRoots {
 }
 
 impl Workspace {
+    /// The roots of this workspace that have a provider of tests, as they are in the
+    /// model: who finds the tests of each, and its folder.
+    pub fn test_roots(&self) -> impl Iterator<Item = (&str, &Path)> {
+        let roots = self.test_roots.roots.iter();
+        roots.map(|(owner, root)| (&**owner, root.as_path()))
+    }
+
     /// Tests: Refresh, or a file was saved: the providers are asked again what the tests
     /// of every root are, the next time the roots are looked at.
     pub fn refresh_tests(&mut self, cx: &mut Context<Self>) {

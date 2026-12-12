@@ -77,6 +77,9 @@ pub struct ThemeColors {
     pub debug_stopped_line: Hsla,
     /// The mark of the line of the frame chosen in the call stack.
     pub debug_chosen_frame_line: Hsla,
+    /// The mark of a test that passed, and of one that failed.
+    pub test_passed: Hsla,
+    pub test_failed: Hsla,
     /// The 16 colours programs in a terminal name: black, red, green, yellow, blue, magenta,
     /// cyan and white, then their bright forms in the same order.
     pub terminal_ansi: [Hsla; 16],

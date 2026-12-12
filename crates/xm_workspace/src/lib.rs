@@ -75,6 +75,7 @@ mod status_bar;
 mod terminal_keys;
 mod terminal_panel;
 mod test_explorer;
+mod tests_panel;
 mod title_bar;
 
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
@@ -127,6 +128,7 @@ pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use terminal_panel::TerminalPanel;
 pub use test_explorer::{TestRequest, Tests, cancel_test_run, run_tests};
+pub use tests_panel::{TestRow, TestsPanel};
 pub use title_bar::title_bar_options;
 pub use xm_tests::{RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState};
 

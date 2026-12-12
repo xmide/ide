@@ -12,8 +12,8 @@ use gpui::{
 use xm_actions::{ActionRegistry, Keymap};
 use xm_workspace::{
     BottomPanelRegistry, DebugPanel, Explorer, OpenFolder, OutputPanel, Save, SearchPanel,
-    SidePanelRegistry, StatusAlignment, StatusBarRegistry, TerminalPanel, ToggleBottomDock,
-    ToggleCommandPalette, ToggleSecondarySideDock, ToggleSideDock, Workspace,
+    SidePanelRegistry, StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel,
+    ToggleBottomDock, ToggleCommandPalette, ToggleSecondarySideDock, ToggleSideDock, Workspace,
 };
 
 actions!(xmide, [Quit]);
@@ -96,6 +96,7 @@ fn init_contributions(cx: &mut App) {
         .register(Explorer::ID, "Explorer", "E", Explorer::build())
         .and_then(|()| panels.register(SearchPanel::ID, "Search", "S", SearchPanel::build()))
         .and_then(|()| panels.register(DebugPanel::ID, "Run and Debug", "D", DebugPanel::build()))
+        .and_then(|()| panels.register(TestsPanel::ID, "Testing", "T", TestsPanel::build()))
         .expect("built-in panel ids are unique");
     cx.set_global(panels);
 
