@@ -51,8 +51,8 @@ use xm_workspace::{
     CustomEditorView, DebugArguments, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
     DeclaredDebugger, DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest,
     LanguageIdRegistry, LanguageServerRegistry, Notification, NotificationCenter,
-    NotificationLevel, OutputChannels, Progress, ProjectKindRegistry, SavedView,
-    SecondarySidePanelRegistry, SidePanelRegistry, ViewTabRestorers, Workspace,
+    NotificationLevel, OutputChannels, Progress, ProjectKindRegistry, RunId, SavedView,
+    SecondarySidePanelRegistry, SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -817,6 +817,7 @@ impl Plugins {
                 register_projects(&manifest, cx);
                 register_languages(&manifest, cx);
                 register_decorator(&manifest, cx);
+                register_tests(&manifest, cx);
                 register_language_servers(&manifest, &folder, cx);
                 register_debuggers(&manifest, &folder, cx);
                 // Its view tabs of an earlier run, in the folders that are open or will be.
@@ -997,12 +998,48 @@ impl Plugins {
                 document,
                 error,
             } => eprintln!("xmide: [{plugin_id}] document {document} failed: {error}"),
-            // There is no test explorer to show them in yet (TASK-22.7).
-            PluginEvent::TestItemsSet { .. }
-            | PluginEvent::TestReported { .. }
-            | PluginEvent::TestOutput { .. }
-            | PluginEvent::TestRunFinished { .. }
-            | PluginEvent::TestCallFailed { .. } => {}
+            // What a plugin says of tests goes to the model the test explorer shows, which
+            // drops what does not fit it (decision-35).
+            PluginEvent::TestItemsSet {
+                plugin_id,
+                root,
+                items,
+            } => {
+                let items = items.into_iter().map(convert::test_item).collect();
+                let tests = cx.default_global::<Tests>().explorer_mut();
+                tests.set_items(&plugin_id, &root, items);
+            }
+            PluginEvent::TestReported {
+                plugin_id,
+                run,
+                test,
+                result,
+            } => {
+                let result = convert::test_result(result);
+                let tests = cx.default_global::<Tests>().explorer_mut();
+                tests.report(&plugin_id, RunId(run), &test, result);
+            }
+            PluginEvent::TestOutput {
+                plugin_id,
+                run,
+                text,
+            } => {
+                let tests = cx.default_global::<Tests>().explorer_mut();
+                tests.output(&plugin_id, RunId(run), &text);
+            }
+            PluginEvent::TestRunFinished { plugin_id, run } => {
+                let tests = cx.default_global::<Tests>().explorer_mut();
+                tests.finish(&plugin_id, RunId(run));
+            }
+            // The run, if it was about one, is ended by the event that follows.
+            PluginEvent::TestCallFailed {
+                plugin_id,
+                run,
+                error,
+            } => {
+                let what = run.map_or("its tests".to_string(), |run| format!("test run {run}"));
+                eprintln!("xmide: [{plugin_id}] was not asked about {what}: {error}");
+            }
             PluginEvent::ViewRendered {
                 plugin_id,
                 view_id,
@@ -1322,6 +1359,33 @@ fn register_decorator(manifest: &Manifest, cx: &mut App) {
     registry.register(&manifest.id, decorates, tell);
 }
 
+/// Makes a plugin that was just activated and finds tests the provider of the tests of its
+/// project kinds, under its id (decision-35): what the IDE asks about them goes to the
+/// plugin, on its thread.
+fn register_tests(manifest: &Manifest, cx: &mut App) {
+    let Some(tests) = &manifest.tests else {
+        return;
+    };
+    let plugin_id = manifest.id.clone();
+    let ask = move |request: TestRequest, cx: &mut App| {
+        let plugins = cx.try_global::<Plugins>();
+        let Some(runtime) = plugins.and_then(|plugins| plugins.runtime.as_ref()) else {
+            return;
+        };
+        match request {
+            TestRequest::Discover { root, kind } => runtime.discover_tests(&plugin_id, root, kind),
+            TestRequest::Run { run, root, tests } => {
+                runtime.run_tests(&plugin_id, run.0, root, tests);
+            }
+            TestRequest::Cancel(run) => runtime.cancel_test_run(&plugin_id, run.0),
+        }
+    };
+    let registry = cx.default_global::<Tests>();
+    if let Err(error) = registry.register(&manifest.id, tests.projects.clone(), ask) {
+        eprintln!("xmide: [{}] not asked for tests: {error}", manifest.id);
+    }
+}
+
 /// Makes the languages of a plugin that was just activated known to the IDE, under the
 /// plugin's id: a file with one of a language's names is then a file of that language.
 fn register_languages(manifest: &Manifest, cx: &mut App) {
@@ -1447,6 +1511,9 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     }
     if manifest.decorations.is_some() {
         xm_workspace::unregister_decorator(&manifest.id, cx);
+    }
+    if manifest.tests.is_some() {
+        cx.default_global::<Tests>().unregister_owner(&manifest.id);
     }
     cx.refresh_windows();
 }
@@ -2329,6 +2396,138 @@ mod tests {
             assert_eq!(marker.look.icon, xm_editor::MarkerIcon::Glyph("a".into()));
             assert_eq!(marker.look.color, colors.syntax.keyword);
             assert_eq!(marker.look.tooltip, Some("covered".into()));
+        });
+    }
+
+    #[gpui::test]
+    fn what_a_plugin_says_of_tests_changes_the_model(cx: &mut TestAppContext) {
+        use xm_plugin_host::tests as host;
+        use xm_workspace::TestState;
+        const TESTS_MANIFEST: &str = r#"
+            id = "acme.hello"
+            name = "Hello"
+            version = "1.0.0"
+            api_version = "0.1"
+            entry = "hello.wasm"
+
+            [[contributes.projects]]
+            id = "cards"
+            markers = ["cards.toml"]
+
+            [contributes.tests]
+            projects = ["cards"]
+        "#;
+        cx.update(|cx| {
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+            cx.set_global(Plugins::default());
+        });
+        let manifest = Box::new(Manifest::parse(TESTS_MANIFEST).unwrap());
+        let folder = PathBuf::from("/plugins/hello");
+        apply(PluginEvent::Activated { manifest, folder }, cx);
+        let plugin_id = || "acme.hello".to_string();
+        let cards = Path::new("/cards");
+
+        // The plugin is the provider of its tests: a workspace with such a root adds it.
+        cx.update(|cx| {
+            let tests = cx.global_mut::<Tests>();
+            assert!(tests.register("acme.hello", Vec::new(), |_, _| {}).is_err());
+            tests.explorer_mut().add_root("acme.hello", cards);
+            tests.explorer_mut().add_root("acme.other", cards);
+        });
+        let item = |id: &str, parent: Option<&str>| host::TestItem {
+            id: id.into(),
+            parent: parent.map(Into::into),
+            label: id.to_uppercase(),
+            file: Some("/cards/cards.toml".into()),
+            line: Some(2),
+        };
+        let event = PluginEvent::TestItemsSet {
+            plugin_id: plugin_id(),
+            root: cards.into(),
+            items: vec![item("deck", None), item("deck::king", Some("deck"))],
+        };
+        apply(event, cx);
+        let run = cx.update(|cx| {
+            let tests = cx.global_mut::<Tests>();
+            let root = tests.explorer().root("acme.hello", cards).unwrap();
+            let king = root.item("deck::king").unwrap();
+            assert_eq!((king.label.as_str(), king.line), ("DECK::KING", Some(2)));
+            assert_eq!(king.file.as_deref(), Some(Path::new("/cards/cards.toml")));
+            // Only its own root.
+            assert!(
+                tests
+                    .explorer()
+                    .root("acme.other", cards)
+                    .unwrap()
+                    .is_empty()
+            );
+            tests.explorer_mut().start_run("acme.hello", cards, &[])
+        });
+        let run = run.expect("a run");
+
+        // How a run goes, what it prints, and its end.
+        let result = host::TestResult {
+            state: host::TestState::Failed,
+            message: Some("The king is missing".into()),
+            file: None,
+            line: None,
+            duration_ms: Some(4),
+        };
+        let reported = PluginEvent::TestReported {
+            plugin_id: plugin_id(),
+            run: run.0,
+            test: "deck::king".into(),
+            result,
+        };
+        apply(reported, cx);
+        let printed = PluginEvent::TestOutput {
+            plugin_id: plugin_id(),
+            run: run.0,
+            text: "dealing\n".into(),
+        };
+        apply(printed, cx);
+        let failed = PluginEvent::TestCallFailed {
+            plugin_id: plugin_id(),
+            run: Some(run.0),
+            error: "is not running".into(),
+        };
+        apply(failed, cx);
+        cx.update(|cx| {
+            let tests = cx.global::<Tests>().explorer();
+            let root = tests.root("acme.hello", cards).unwrap();
+            assert_eq!(root.state("deck::king"), Some(TestState::Failed));
+            let king = root.result("deck::king").unwrap();
+            assert_eq!(king.message.as_deref(), Some("The king is missing"));
+            assert_eq!(king.duration_ms, Some(4));
+            let going = tests.run(run).unwrap();
+            assert_eq!((going.output(), going.is_finished()), ("dealing\n", false));
+        });
+        let finished = PluginEvent::TestRunFinished {
+            plugin_id: plugin_id(),
+            run: run.0,
+        };
+        apply(finished, cx);
+        cx.update(|cx| {
+            assert!(
+                cx.global::<Tests>()
+                    .explorer()
+                    .run(run)
+                    .unwrap()
+                    .is_finished()
+            )
+        });
+
+        // Unloaded, it provides nothing, and its tests are gone.
+        let unloaded = PluginEvent::Unloaded {
+            plugin_id: plugin_id(),
+        };
+        apply(unloaded, cx);
+        cx.update(|cx| {
+            let tests = cx.global_mut::<Tests>();
+            assert!(tests.explorer().root("acme.hello", cards).is_none());
+            assert!(tests.explorer().root("acme.other", cards).is_some());
+            assert!(tests.register("acme.hello", Vec::new(), |_, _| {}).is_ok());
         });
     }
 }

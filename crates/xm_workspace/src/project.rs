@@ -228,6 +228,7 @@ impl Workspace {
                     }
                     workspace.refresh_file_finder(cx);
                     workspace.refresh_project_roots(cx);
+                    workspace.sync_test_roots(cx);
                     workspace.refresh_language_servers(cx);
                     workspace.sync_documents(cx);
                     workspace.sync_decorators(cx);
@@ -267,6 +268,7 @@ impl Workspace {
         self.file_index = Some(FileIndex::new(project.entry(project.root()).path(), false));
         self.project = Some(project);
         self.forget_project_roots();
+        self.forget_test_roots(cx);
         self.stop_language_servers(cx);
         self.stop_debug_sessions(cx);
         self.underline_diagnostics(cx);

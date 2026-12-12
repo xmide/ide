@@ -74,6 +74,7 @@ mod session;
 mod status_bar;
 mod terminal_keys;
 mod terminal_panel;
+mod test_explorer;
 mod title_bar;
 
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
@@ -125,7 +126,9 @@ pub use project_roots::ProjectKindRegistry;
 pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use terminal_panel::TerminalPanel;
+pub use test_explorer::{TestRequest, Tests, cancel_test_run, run_tests};
 pub use title_bar::title_bar_options;
+pub use xm_tests::{RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -170,6 +173,7 @@ actions!(
         StartDebugging,
         StartDebuggingWith,
         StopDebugging,
+        RefreshTests,
         DebugContinue,
         DebugPause,
         DebugStepOver,
@@ -267,6 +271,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         StartDebuggingWith,
     )?;
     registry.register("workspace.stop_debugging", "Stop Debugging", StopDebugging)?;
+    registry.register("workspace.refresh_tests", "Tests: Refresh", RefreshTests)?;
     registry.register("workspace.debug_continue", "Debug: Continue", DebugContinue)?;
     registry.register("workspace.debug_pause", "Debug: Pause", DebugPause)?;
     registry.register(
@@ -378,6 +383,8 @@ pub struct Workspace {
     debug_choices: Vec<xm_project::DebugChoice>,
     /// The file that has the mark of the line the program being debugged is stopped on.
     stopped_line: Option<std::path::PathBuf>,
+    /// The roots this workspace has in the model of the tests.
+    test_roots: test_explorer::TestRoots,
     /// The output channels of the debug sessions that ended: removed when the next starts.
     ended_debug_channels: Vec<SharedString>,
     /// The file that has the mark of the line of the chosen frame of the call stack.
@@ -524,6 +531,7 @@ impl Workspace {
             stopped_line: None,
             chosen_frame_line: None,
             ended_debug_channels: Vec::new(),
+            test_roots: test_explorer::TestRoots::default(),
             // Start on the first registered panel.
             active_panel: cx
                 .try_global::<SidePanelRegistry>()
@@ -863,6 +871,7 @@ impl Render for Workspace {
                 this.start_debugging_with(window, cx)
             }))
             .on_action(cx.listener(|this, _: &StopDebugging, _window, _| this.stop_debugging()))
+            .on_action(cx.listener(|this, _: &RefreshTests, _, cx| this.refresh_tests(cx)))
             .on_action(cx.listener(|this, _: &DebugContinue, _, _| {
                 this.debug_control(DebugControl::Continue)
             }))

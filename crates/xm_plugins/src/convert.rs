@@ -7,11 +7,11 @@ use xm_editor::{
     DecorationColor, GutterMarker, InlineText, LineText, MarkerIcon, MarkerLook, RangeDecoration,
     RangeStyle,
 };
-use xm_plugin_host::decorations;
 use xm_plugin_host::view as wit;
+use xm_plugin_host::{decorations, tests};
 use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
-use xm_workspace::DocumentDecorations;
+use xm_workspace::{DocumentDecorations, TestState};
 
 fn column(column: wit::TableColumn) -> ui::TableColumn {
     ui::TableColumn {
@@ -176,5 +176,33 @@ pub(crate) fn decorations(set: decorations::DecorationSet, cx: &App) -> Document
         ranges: set.ranges.into_iter().map(range).collect(),
         line_texts: set.line_texts.into_iter().map(line_text).collect(),
         inline_texts: set.inline_texts.into_iter().map(inline_text).collect(),
+    }
+}
+
+/// A test as a plugin describes it, as the test explorer keeps it.
+pub(crate) fn test_item(item: tests::TestItem) -> xm_workspace::TestItem {
+    xm_workspace::TestItem {
+        id: item.id,
+        parent: item.parent,
+        label: item.label,
+        file: item.file.map(Into::into),
+        line: item.line,
+    }
+}
+
+/// What a plugin reports of a test, as the test explorer keeps it.
+pub(crate) fn test_result(result: tests::TestResult) -> xm_workspace::TestResult {
+    let state = match result.state {
+        tests::TestState::Running => TestState::Running,
+        tests::TestState::Passed => TestState::Passed,
+        tests::TestState::Failed => TestState::Failed,
+        tests::TestState::Skipped => TestState::Skipped,
+    };
+    xm_workspace::TestResult {
+        state,
+        message: result.message,
+        file: result.file.map(Into::into),
+        line: result.line,
+        duration_ms: result.duration_ms,
     }
 }

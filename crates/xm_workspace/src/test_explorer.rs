@@ -1,0 +1,233 @@
+//! Tests: what is known of the tests of the open projects, and who finds and runs them.
+//!
+//! [`Tests`] is a GPUI global with the model (`xm_tests`) and the test providers. Whoever
+//! can find and run the tests of some kinds of project (a plugin, from its manifest,
+//! decision-35) registers as a provider, with a way to be asked; what it answers, whenever
+//! it does, it puts into the model ([`Tests::explorer_mut`]).
+//!
+//! Each workspace keeps the model in step with its project roots
+//! ([`Workspace::project_roots`]): a root of a kind a provider names is added and its
+//! provider asked what its tests are, and asked again when the files of the folder
+//! changed; a root that is gone is removed.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{App, Context, Global};
+use xm_project::ProjectRoot;
+use xm_tests::{RunId, TestExplorer};
+
+use crate::{DuplicateId, Workspace};
+
+/// What a test provider is asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TestRequest {
+    /// What the tests of the project at `root` are, a root of the kind `kind`. The answer
+    /// is put into the model ([`TestExplorer::set_items`]), now or later.
+    Discover { root: PathBuf, kind: String },
+    /// To run tests of a root, each standing for everything under it, or every test with
+    /// none, as `run`. How it goes is put into the model, and always its end
+    /// ([`TestExplorer::finish`]).
+    Run {
+        run: RunId,
+        root: PathBuf,
+        tests: Vec<String>,
+    },
+    /// To stop a run, which the provider still ends.
+    Cancel(RunId),
+}
+
+type Ask = Rc<dyn Fn(TestRequest, &mut App)>;
+
+struct TestProvider {
+    owner: Arc<str>,
+    /// The ids of the owner's project kinds it finds tests in.
+    kinds: Vec<String>,
+    ask: Ask,
+}
+
+/// The tests of the open projects, and their providers.
+#[derive(Default)]
+pub struct Tests {
+    explorer: TestExplorer,
+    providers: Vec<TestProvider>,
+    /// How many times the providers changed.
+    version: u64,
+}
+
+impl Global for Tests {}
+
+impl Tests {
+    /// What is known: the tests of each root, and the runs.
+    pub fn explorer(&self) -> &TestExplorer {
+        &self.explorer
+    }
+
+    /// Makes `owner` the provider of the tests of its project kinds `kinds`: `ask` puts a
+    /// request to it, and must not wait for the answer. An owner is a provider once.
+    pub fn register(
+        &mut self,
+        owner: &str,
+        kinds: Vec<String>,
+        ask: impl Fn(TestRequest, &mut App) + 'static,
+    ) -> Result<(), DuplicateId> {
+        if self.providers.iter().any(|it| &*it.owner == owner) {
+            return Err(DuplicateId(owner.to_string().into()));
+        }
+        self.providers.push(TestProvider {
+            owner: owner.into(),
+            kinds,
+            ask: Rc::new(ask),
+        });
+        self.version += 1;
+        Ok(())
+    }
+
+    /// `owner` no longer provides tests, as when a plugin is unloaded: its tests and its
+    /// runs are forgotten. Returns whether it was a provider.
+    pub fn unregister_owner(&mut self, owner: &str) -> bool {
+        let before = self.providers.len();
+        self.providers.retain(|it| &*it.owner != owner);
+        self.explorer.remove_owner(owner);
+        let removed = self.providers.len() != before;
+        if removed {
+            self.version += 1;
+        }
+        removed
+    }
+
+    fn ask_of(&self, owner: &str) -> Option<Ask> {
+        let mut providers = self.providers.iter();
+        let provider = providers.find(|it| &*it.owner == owner)?;
+        Some(provider.ask.clone())
+    }
+
+    /// The model, for what a provider says: the tests of a root it was asked about, and
+    /// how a run of them goes and ends. The model drops what does not fit it.
+    pub fn explorer_mut(&mut self) -> &mut TestExplorer {
+        &mut self.explorer
+    }
+}
+
+/// Starts a run of tests of the root `root` of the provider `owner`: `tests` are ids of its
+/// items, each standing for everything under it, or none for every test. `None` if there
+/// is no such root or provider.
+pub fn run_tests(owner: &str, root: &Path, tests: Vec<String>, cx: &mut App) -> Option<RunId> {
+    let all = cx.default_global::<Tests>();
+    let ask = all.ask_of(owner)?;
+    let run = all.explorer.start_run(owner, root, &tests)?;
+    let root = root.to_path_buf();
+    ask(TestRequest::Run { run, root, tests }, cx);
+    Some(run)
+}
+
+/// Asks the provider of the run `run` to stop it, if it is going. Its end comes from the
+/// provider.
+pub fn cancel_test_run(run: RunId, cx: &mut App) {
+    let all = cx.default_global::<Tests>();
+    let going = all.explorer.run(run).filter(|run| !run.is_finished());
+    let ask = going.and_then(|run| all.ask_of(run.owner()));
+    if let Some(ask) = ask {
+        ask(TestRequest::Cancel(run), cx);
+    }
+}
+
+/// The roots a workspace has in the model.
+#[derive(Default)]
+pub(crate) struct TestRoots {
+    /// By the owner of each and its folder.
+    roots: Vec<(Arc<str>, PathBuf)>,
+    /// What they were last worked out from: the project roots, and the versions of the
+    /// providers and of the file index. `None`: not yet in this folder.
+    seen: Option<(Arc<Vec<ProjectRoot>>, u64, u64)>,
+    /// Whether the tests may have changed since the providers were last asked.
+    stale: bool,
+}
+
+impl Workspace {
+    /// Tests: Refresh, or a file was saved: the providers are asked again what the tests
+    /// of every root are, the next time the roots are looked at.
+    pub fn refresh_tests(&mut self, cx: &mut Context<Self>) {
+        self.test_roots.stale = true;
+        self.sync_test_roots(cx);
+    }
+
+    /// A file of the folder was written: its tests may have changed.
+    pub(crate) fn tests_may_have_changed(&mut self) {
+        self.test_roots.stale = true;
+    }
+
+    /// Brings the model in step with the project roots and the providers, if either
+    /// changed since the last time: a root of a kind a provider names is added and the
+    /// provider asked for its tests; a root that is no longer one is removed. Every
+    /// provider is asked again when the files of the folder changed.
+    pub(crate) fn sync_test_roots(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.as_ref();
+        let folder = project.map(|project| project.entry(project.root()).path().to_path_buf());
+        let found = self.project_roots();
+        let index = self.file_index.as_ref().map_or(0, |index| index.version());
+        let all = cx.default_global::<Tests>();
+        let last = self.test_roots.seen.as_ref();
+        let same = |last: &(Arc<Vec<ProjectRoot>>, u64, u64)| {
+            Arc::ptr_eq(&last.0, &found) && (last.1, last.2) == (all.version, index)
+        };
+        if last.is_some_and(same) && !self.test_roots.stale {
+            return;
+        }
+        // A new list of files: tests may have come or gone with them.
+        let again = self.test_roots.stale || last.is_some_and(|last| last.2 != index);
+        self.test_roots.stale = false;
+        self.test_roots.seen = Some((found.clone(), all.version, index));
+
+        let mut wanted: Vec<(Arc<str>, PathBuf)> = Vec::new();
+        let mut asks: Vec<(Ask, TestRequest)> = Vec::new();
+        for root in folder.iter().flat_map(|_| found.iter()) {
+            let provides = |it: &&TestProvider| {
+                it.owner == root.owner && it.kinds.iter().any(|kind| **kind == *root.kind)
+            };
+            let Some(provider) = all.providers.iter().find(provides) else {
+                continue;
+            };
+            let folder = folder.as_ref().expect("roots are of a folder");
+            let path = match root.path.is_empty() {
+                true => folder.clone(),
+                false => folder.join(&root.path),
+            };
+            let key = (root.owner.clone(), path.clone());
+            let known = self.test_roots.roots.contains(&key);
+            if !wanted.contains(&key) {
+                wanted.push(key);
+            }
+            if again || !known {
+                let kind = root.kind.to_string();
+                let request = TestRequest::Discover { root: path, kind };
+                asks.push((provider.ask.clone(), request));
+            }
+        }
+        for (owner, path) in &wanted {
+            all.explorer.add_root(owner, path);
+        }
+        for (owner, path) in &self.test_roots.roots {
+            if !wanted.iter().any(|(its, at)| its == owner && at == path) {
+                all.explorer.remove_root(owner, path);
+            }
+        }
+        self.test_roots.roots = wanted;
+        for (ask, request) in asks {
+            ask(request, cx);
+        }
+    }
+
+    /// Another folder is opened, or the window closes: its roots leave the model.
+    pub(crate) fn forget_test_roots(&mut self, cx: &mut Context<Self>) {
+        let gone = std::mem::take(&mut self.test_roots);
+        if gone.roots.is_empty() {
+            return;
+        }
+        let all = cx.default_global::<Tests>();
+        for (owner, path) in &gone.roots {
+            all.explorer.remove_root(owner, path);
+        }
+    }
+}

@@ -7509,3 +7509,119 @@ fn what_a_debug_session_prints_is_kept_in_an_output_channel(cx: &mut TestAppCont
     workspace.update(cx, |workspace, cx| workspace.stop_debug_sessions(cx));
     assert_eq!(channels(cx), []);
 }
+
+#[gpui::test]
+fn the_tests_of_the_project_roots_are_asked_of_their_providers(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let files = [
+        "cards.toml",
+        "box/cards.toml",
+        "Cargo.toml",
+        "docs/readme.md",
+    ];
+    let folder = TestFolder::new("test-roots", &files);
+    // As the workspace names it: the system's temporary folder is behind a link.
+    let home = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let asked: Rc<RefCell<Vec<TestRequest>>> = Rc::default();
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", cards).unwrap();
+        let cargo = |name: &str| name == "Cargo.toml";
+        registry.register("acme", "cargo", cargo).unwrap();
+        // The provider of the tests of one of its kinds, once.
+        let tests = cx.default_global::<Tests>();
+        let asked = asked.clone();
+        let ask = move |request, _: &mut App| asked.borrow_mut().push(request);
+        tests.register("acme", vec!["cards".into()], ask).unwrap();
+        assert!(tests.register("acme", Vec::new(), |_, _| {}).is_err());
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    // The roots with tests in the model, as folders, and what was asked since the last
+    // time, without repeats: once what the workspace does every `WATCH_INTERVAL` has made
+    // `done` true.
+    let roots = |cx: &mut gpui::VisualTestContext| -> Vec<std::path::PathBuf> {
+        let root = |root: &TestRoot| root.root().to_path_buf();
+        cx.update(|_, cx| cx.global::<Tests>().explorer().roots().map(root).collect())
+    };
+    let settle = |cx: &mut gpui::VisualTestContext,
+                  done: &dyn Fn(&[TestRequest], usize) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_project_roots(cx);
+                workspace.sync_test_roots(cx);
+            });
+            cx.run_until_parked();
+            let mut requests = asked.borrow().clone();
+            requests.dedup();
+            let known = roots(cx).len();
+            if done(&requests, known) {
+                asked.borrow_mut().clear();
+                return requests;
+            }
+            assert!(
+                start.elapsed().as_secs() < 10,
+                "asked {requests:?}, {known} roots"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let discover = |path: &str| TestRequest::Discover {
+        root: match path {
+            "" => home.clone(),
+            path => home.join(path),
+        },
+        kind: "cards".into(),
+    };
+    let both = [discover(""), discover("box")];
+
+    // Each root of that kind is in the model, and the provider asked for its tests; a
+    // root of a kind nobody finds tests in is not.
+    let first = settle(cx, &|asked, roots| asked.len() >= 2 && roots == 2);
+    assert_eq!(first[..2], both);
+    assert_eq!(roots(cx), [home.clone(), home.join("box")]);
+
+    // Tests: Refresh asks again, and so does a change in the files of the folder.
+    cx.dispatch_action(RefreshTests);
+    assert_eq!(settle(cx, &|asked, _| !asked.is_empty())[..2], both);
+    std::fs::write(home.join("box/more.toml"), "").unwrap();
+    assert_eq!(settle(cx, &|asked, _| !asked.is_empty())[..2], both);
+
+    // A run is asked of the provider of its root, and so is its end while it is going.
+    let boxed = home.join("box");
+    let run = cx.update(|_, cx| {
+        assert_eq!(run_tests("acme", &home.join("docs"), Vec::new(), cx), None);
+        assert_eq!(run_tests("other", &boxed, Vec::new(), cx), None);
+        let run = run_tests("acme", &boxed, vec!["deck".into()], cx).expect("a run");
+        cancel_test_run(run, cx);
+        let tests = cx.global_mut::<Tests>().explorer_mut();
+        assert!(tests.finish("acme", run));
+        cancel_test_run(run, cx);
+        run
+    });
+    let run_asked = [
+        TestRequest::Run {
+            run,
+            root: boxed.clone(),
+            tests: vec!["deck".into()],
+        },
+        TestRequest::Cancel(run),
+    ];
+    assert_eq!(*asked.borrow(), run_asked);
+    asked.borrow_mut().clear();
+
+    // A root that is no longer one leaves the model, and all of them with the folder.
+    std::fs::remove_file(boxed.join("cards.toml")).unwrap();
+    settle(cx, &|_, roots| roots == 1);
+    assert_eq!(roots(cx), std::slice::from_ref(&home));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .open_folder(home.join("docs"), window, cx)
+            .unwrap();
+    });
+    assert!(roots(cx).is_empty());
+}
