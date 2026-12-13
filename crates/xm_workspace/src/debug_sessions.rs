@@ -18,7 +18,9 @@
 //! debugged in the same folder is not started again. One of them is the selected one: the
 //! one started last, or the one whose program stopped last, unless the user selects
 //! another; when it ends, another takes its place. The stop that is shown, the debug
-//! toolbar and the status bar are those of the selected session.
+//! toolbar and the status bar are those of the selected session. Each can be stopped on
+//! its own, and restarted: stopped, and started again on what it was started on once its
+//! adapter has ended.
 //!
 //! A session is told where to stop: once its adapter is ready to be configured it is sent
 //! the enabled breakpoints of every file written in a language of its debugger, file by
@@ -143,6 +145,10 @@ pub(crate) struct DebugSession {
     configuration: SharedString,
     /// The folder its adapter runs in.
     root: PathBuf,
+    /// The file it was started for, and what on: what it is started on again.
+    started_on: (PathBuf, DebugCandidate),
+    /// Whether it is to be started again when its adapter has ended.
+    restarting: bool,
     /// The ids of the languages its debugger debugs.
     languages: Vec<String>,
     /// The id of the output channel with what the program and the adapter print.
@@ -394,6 +400,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let started_on = (
+            file.to_path_buf(),
+            (debugger.clone(), configuration.clone()),
+        );
         let (file, root) = self.debug_place(file);
         let same = |session: &DebugSession| {
             session.owner == debugger.owner
@@ -474,6 +484,8 @@ impl Workspace {
             debugger: debugger.id,
             configuration: configuration.name,
             root,
+            started_on,
+            restarting: false,
             languages: debugger.languages,
             state: DebugSessionState::Starting,
             stop: None,
@@ -524,6 +536,24 @@ impl Workspace {
     /// session ends when it does.
     pub fn stop_debugging(&mut self) {
         if let Some(session) = self.selected_session() {
+            session.adapter.stop();
+        }
+    }
+
+    /// Stops the session `id` alone: its adapter is told to end.
+    pub fn stop_debug_session(&mut self, id: DebugSessionId) {
+        let mut sessions = self.debug_sessions.iter();
+        if let Some(session) = sessions.find(|session| session.id == id) {
+            session.adapter.stop();
+        }
+    }
+
+    /// Restarts the session `id` alone: its adapter is told to end, and when it has, what
+    /// the session was started on is started again, as a new session.
+    pub fn restart_debug_session(&mut self, id: DebugSessionId) {
+        let mut sessions = self.debug_sessions.iter_mut();
+        if let Some(session) = sessions.find(|session| session.id == id) {
+            session.restarting = true;
             session.adapter.stop();
         }
     }
@@ -632,6 +662,8 @@ impl Workspace {
                     self.selected_debug_session = next.map(|session| session.id);
                     self.show_selected_stop(window, cx);
                 }
+                // One less is listed.
+                cx.notify();
                 self.refresh_breakpoints(cx);
                 if failed(&exit) {
                     let debugger = &session.debugger;
@@ -639,6 +671,11 @@ impl Workspace {
                     let text = format!("The debugger {debugger} {exit}.");
                     let level = NotificationLevel::Error;
                     notify(Notification::new(level, session.owner_name, text), cx);
+                }
+                if session.restarting {
+                    let (file, candidate) = session.started_on;
+                    let started = self.start_debug_session(&file, candidate, window, cx);
+                    self.say_debug_refusal(started, cx);
                 }
             }
         }

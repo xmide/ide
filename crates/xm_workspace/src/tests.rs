@@ -7429,6 +7429,33 @@ fn the_variables_of_the_chosen_frame_are_listed_and_asked_for_when_opened(cx: &m
     wait(&[], cx);
 }
 
+/// Declares the languages `card` (`*.card`) and `dice` (`*.dice`) with a debugger each,
+/// `Debug card` and `Debug dice`, on the fake adapter: their programs stop as they start,
+/// on the third line of `card` and on the second of `dice`.
+fn declare_game_debuggers(card: &std::path::Path, dice: &std::path::Path, cx: &mut App) {
+    for (language, file, line) in [("card", card, 3), ("dice", dice, 2)] {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        let ending = format!(".{language}");
+        languages.register("games", language, move |name| {
+            name.ends_with(&ending).then_some(5)
+        });
+        let debugger = DeclaredDebugger {
+            owner: "games".into(),
+            owner_name: "Games".into(),
+            id: format!("{language}-debug").into(),
+            languages: vec![language.into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: vec![format!("--stop={}:{line}", file.display())],
+            configurations: vec![DeclaredDebugConfiguration {
+                name: format!("Debug {language}").into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    }
+}
+
 #[gpui::test]
 fn several_debug_sessions_run_at_once_and_the_selected_one_is_shown(cx: &mut TestAppContext) {
     use xm_project::DebugSessionId;
@@ -7440,30 +7467,7 @@ fn several_debug_sessions_run_at_once_and_the_selected_one_is_shown(cx: &mut Tes
         std::fs::write(file, "one\ntwo\nthree\nfour\n").unwrap();
     }
     let (workspace, cx) = open_workspace(cx);
-    // A debugger for each of two languages, whose programs stop as they start.
-    cx.update(|_, cx| {
-        for (language, file, line) in [("card", &card, 3), ("dice", &dice, 2)] {
-            let languages = cx.default_global::<LanguageIdRegistry>();
-            let ending = format!(".{language}");
-            languages.register("games", language, move |name| {
-                name.ends_with(&ending).then_some(5)
-            });
-            let debugger = DeclaredDebugger {
-                owner: "games".into(),
-                owner_name: "Games".into(),
-                id: format!("{language}-debug").into(),
-                languages: vec![language.into()],
-                program: fake_debug_adapter().to_string_lossy().into_owned(),
-                args: vec![format!("--stop={}:{line}", file.display())],
-                configurations: vec![DeclaredDebugConfiguration {
-                    name: format!("Debug {language}").into(),
-                    start: DebugStart::Launch,
-                    arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
-                }],
-            };
-            cx.default_global::<DebuggerRegistry>().register(debugger);
-        }
-    });
+    cx.update(|_, cx| declare_game_debuggers(&card, &dice, cx));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_folder(&real, window, cx).unwrap();
     });
@@ -7597,6 +7601,117 @@ fn several_debug_sessions_run_at_once_and_the_selected_one_is_shown(cx: &mut Tes
     workspace.update(cx, |workspace, _| workspace.stop_debugging());
     wait(None, None, &[], &[], cx);
     assert!(sessions(cx).is_empty());
+}
+
+#[gpui::test]
+fn the_debug_panel_lists_the_debug_sessions_to_select_stop_and_restart_each(
+    cx: &mut TestAppContext,
+) {
+    use xm_project::DebugSessionId;
+
+    let folder = TestFolder::new("debug-session-rows", &["a.card", "b.dice"]);
+    let real = folder.0.canonicalize().unwrap();
+    let (card, dice) = (real.join("a.card"), real.join("b.dice"));
+    for file in [&card, &dice] {
+        std::fs::write(file, "one\ntwo\nthree\nfour\n").unwrap();
+    }
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_game_debuggers(&card, &dice, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+    });
+    cx.run_until_parked();
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(DebugPanel::ID).unwrap().clone();
+        view.downcast::<DebugPanel>().unwrap()
+    });
+    // Start Debugging would continue the stopped program of the selected session.
+    let start_on = |file: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(file, window, cx);
+            workspace.start_debugging_with(window, cx);
+        });
+    };
+    let rows =
+        |cx: &mut gpui::VisualTestContext| panel.read_with(cx, |panel, cx| panel.sessions(cx));
+    let row = |id: u64, name: &str, selected: bool| SessionRow {
+        id: DebugSessionId(id),
+        name: name.to_string(),
+        state: DebugSessionState::Stopped,
+        selected,
+    };
+    // Waits for the adapters, real processes, until the panel lists `wanted`.
+    let wait = |wanted: &[SessionRow], cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        loop {
+            cx.run_until_parked();
+            let rows = rows(cx);
+            if rows == wanted {
+                return;
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "listed {rows:?}, not {wanted:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let click = |selector: &str, cx: &mut gpui::VisualTestContext| {
+        let selector: &'static str = selector.to_string().leak();
+        let bounds = cx.debug_bounds(selector).expect("the view shows it");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    };
+    // Where the top frame of the call stack listed is.
+    let top = |cx: &mut gpui::VisualTestContext| {
+        let stack = panel.read_with(cx, |panel, cx| panel.call_stack(cx));
+        stack.into_iter().find_map(|row| match row {
+            CallStackRow::Frame { place, .. } => place,
+            CallStackRow::Thread { .. } => None,
+        })
+    };
+    assert_eq!(rows(cx), []);
+    assert!(cx.debug_bounds("debug-session-1").is_none());
+
+    // The sessions are listed as they are started, with which is selected.
+    start_on(&card, cx);
+    wait(&[row(1, "Debug card", true)], cx);
+    start_on(&dice, cx);
+    wait(
+        &[row(1, "Debug card", false), row(2, "Debug dice", true)],
+        cx,
+    );
+    assert_eq!(top(cx).as_deref(), Some("b.dice:2"));
+
+    // A click selects one: the call stack is its.
+    click("debug-session-1", cx);
+    assert_eq!(
+        rows(cx),
+        [row(1, "Debug card", true), row(2, "Debug dice", false)]
+    );
+    assert_eq!(top(cx).as_deref(), Some("a.card:3"));
+
+    // Its Stop ends that one alone, and does not select it.
+    click("debug-session-stop-2", cx);
+    assert_eq!(rows(cx)[0], row(1, "Debug card", true));
+    wait(&[row(1, "Debug card", true)], cx);
+
+    // Its Restart ends it and starts it again, as a new session, which is selected.
+    start_on(&dice, cx);
+    wait(
+        &[row(1, "Debug card", false), row(3, "Debug dice", true)],
+        cx,
+    );
+    click("debug-session-restart-1", cx);
+    assert!(rows(cx)[1].selected);
+    wait(
+        &[row(3, "Debug dice", false), row(4, "Debug card", true)],
+        cx,
+    );
+    assert_eq!(top(cx).as_deref(), Some("a.card:3"));
+
+    click("debug-session-stop-4", cx);
+    wait(&[row(3, "Debug dice", true)], cx);
+    click("debug-session-stop-3", cx);
+    wait(&[], cx);
 }
 
 #[gpui::test]

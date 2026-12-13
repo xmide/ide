@@ -1,9 +1,14 @@
-//! The Run and Debug side panel: what can be run in the project, the call stack of the
-//! program being debugged, while it is stopped, and the project's breakpoints.
+//! The Run and Debug side panel: what can be run in the project, what is being debugged,
+//! the call stack of the program of the selected debug session, while it is stopped, and
+//! the project's breakpoints.
 //!
 //! What can be run is what the providers said for the workspace's roots (see
 //! `run_configurations.rs`), by root; each is started, stopped and started again from its
 //! row, which says how its last run stands (see `running.rs`).
+//!
+//! What is being debugged is the workspace's debug sessions (see `debug_sessions.rs`),
+//! with how each stands. A click selects one, which the variables, the call stack and
+//! the debug toolbar are then of; each is restarted or stopped from its row.
 //!
 //! The variables are those of the frame chosen in the call stack (see
 //! `debug_variables.rs`): its scopes and, under each scope or variable that is open, what
@@ -23,8 +28,9 @@ use gpui::{
     AnyElement, AnyView, App, Context, SharedString, Subscription, WeakEntity, Window, div,
     prelude::*, px,
 };
-use xm_project::{Breakpoint, BreakpointId, BreakpointShown};
+use xm_project::{Breakpoint, BreakpointId, BreakpointShown, DebugSessionId};
 
+use crate::debug_sessions::DebugSessionState;
 use crate::debug_stop::{DebugFrame, DebugThread};
 use crate::debug_variables::DebugVariables;
 use crate::{RunConfigurations, RunStatus, Workspace, breakpoints::breakpoint_says};
@@ -41,6 +47,17 @@ pub struct BreakpointRow {
     pub says: String,
     /// Not enabled, verified, or not confirmed by what is being debugged.
     pub shown: BreakpointShown,
+}
+
+/// A debug session as the panel lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionRow {
+    pub id: DebugSessionId,
+    /// The name of the configuration it was started on.
+    pub name: String,
+    pub state: DebugSessionState,
+    /// Whether it is the one the variables, the call stack and the toolbar are of.
+    pub selected: bool,
 }
 
 /// A row of the call stack as the panel lists it.
@@ -278,6 +295,90 @@ impl DebugPanel {
                     .child(div().text_color(colors.text_muted).child(says)),
             )
             .children(buttons)
+            .into_any_element()
+    }
+
+    /// What is being debugged from the window, in the order it was started.
+    pub fn sessions(&self, cx: &App) -> Vec<SessionRow> {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Vec::new();
+        };
+        let workspace = workspace.read(cx);
+        let selected = workspace.selected_debug_session();
+        let sessions = workspace.debug_sessions().into_iter();
+        let row = |session: crate::RunningDebugSession| SessionRow {
+            id: session.id,
+            name: session.configuration.to_string(),
+            state: session.state,
+            selected: selected == Some(session.id),
+        };
+        sessions.map(row).collect()
+    }
+
+    /// A debug session: its name, how it stands, and its buttons, to restart it and to
+    /// stop it. A click anywhere else on it selects it.
+    fn render_session_row(&self, row: &SessionRow, cx: &mut Context<Self>) -> AnyElement {
+        let colors = xm_theme::colors(cx);
+        let id = row.id;
+        let number = id.0;
+        let says = match row.state {
+            DebugSessionState::Starting => "starting",
+            DebugSessionState::Running => "running",
+            DebugSessionState::Stopped => "paused",
+        };
+        let button =
+            |name: String, glyph: &'static str, act: fn(&mut Workspace, DebugSessionId)| {
+                div()
+                    .id(SharedString::from(name.clone()))
+                    .debug_selector(move || name)
+                    .px_1()
+                    .rounded_sm()
+                    .text_color(colors.text_muted)
+                    .hover(|button| button.bg(colors.list_selection_background))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let _ = this.workspace.update(cx, |workspace, _| act(workspace, id));
+                    }))
+                    .child(glyph)
+            };
+        let restart = button(
+            format!("debug-session-restart-{number}"),
+            "\u{21bb}",
+            Workspace::restart_debug_session,
+        );
+        let stop = button(
+            format!("debug-session-stop-{number}"),
+            "\u{25a0}",
+            Workspace::stop_debug_session,
+        );
+        let workspace = self.workspace.clone();
+        div()
+            .id(SharedString::from(format!("debug-session-{number}")))
+            .debug_selector(move || format!("debug-session-{number}"))
+            .when(row.selected, |row| row.bg(colors.list_selection_background))
+            .pl_5()
+            .pr_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .hover(|row| row.bg(colors.list_selection_background))
+            .on_click(move |_, window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.select_debug_session(id, window, cx);
+                });
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .flex()
+                    .gap_2()
+                    .child(row.name.clone())
+                    .child(div().text_color(colors.text_muted).child(says)),
+            )
+            .child(restart)
+            .child(stop)
             .into_any_element()
     }
 
@@ -661,12 +762,23 @@ impl Render for DebugPanel {
         for (index, row) in run_rows.iter().enumerate() {
             run.push(self.render_run_row(index, row, cx));
         }
+        // Then what is being debugged, while something is.
+        let sessions = self.sessions(cx);
+        let mut debugging: Vec<AnyElement> = Vec::new();
+        if !sessions.is_empty() {
+            let title = div().px_2().py_1().text_xs().child("DEBUGGING");
+            debugging.push(title.into_any_element());
+        }
+        for row in &sessions {
+            debugging.push(self.render_session_row(row, cx));
+        }
         div()
             .id("debug-panel")
             .size_full()
             .overflow_y_scroll()
             .text_sm()
             .children(run)
+            .children(debugging)
             .children(stack)
             .child(
                 div()

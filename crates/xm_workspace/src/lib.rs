@@ -97,7 +97,7 @@ pub use custom_editors::{
     CustomEditorView, EditorMoved, EditorRequest,
 };
 pub use debug_control::DebugControl;
-pub use debug_panel::{BreakpointRow, CallStackRow, DebugPanel, RunRow, VariableRow};
+pub use debug_panel::{BreakpointRow, CallStackRow, DebugPanel, RunRow, SessionRow, VariableRow};
 pub use debug_sessions::{
     DebugArguments, DebugSessionState, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
     DeclaredDebugger, RunningDebugSession,
