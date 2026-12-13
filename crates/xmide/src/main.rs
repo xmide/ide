@@ -45,6 +45,8 @@ fn default_keymap() -> Keymap {
         .bind("cmd-f8", "workspace.toggle_breakpoint")
         .bind("f5", "workspace.start_debugging")
         .bind("shift-f5", "workspace.stop_debugging")
+        .bind("ctrl-f5", "workspace.run_last")
+        .bind("ctrl-shift-f5", "workspace.stop_run")
         .bind("f6", "workspace.debug_pause")
         .bind("f10", "workspace.debug_step_over")
         .bind("f11", "workspace.debug_step_into")

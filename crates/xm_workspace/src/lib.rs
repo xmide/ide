@@ -186,6 +186,8 @@ actions!(
         StartDebuggingWith,
         StopDebugging,
         RefreshTests,
+        RunLast,
+        StopRun,
         DebugContinue,
         DebugPause,
         DebugStepOver,
@@ -284,6 +286,8 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     )?;
     registry.register("workspace.stop_debugging", "Stop Debugging", StopDebugging)?;
     registry.register("workspace.refresh_tests", "Tests: Refresh", RefreshTests)?;
+    registry.register("workspace.run_last", "Run: Run Last", RunLast)?;
+    registry.register("workspace.stop_run", "Run: Stop", StopRun)?;
     registry.register("workspace.debug_continue", "Debug: Continue", DebugContinue)?;
     registry.register("workspace.debug_pause", "Debug: Pause", DebugPause)?;
     registry.register(
@@ -900,6 +904,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &StopDebugging, _window, _| this.stop_debugging()))
             .on_action(cx.listener(|this, _: &RefreshTests, _, cx| this.refresh_tests(cx)))
+            .on_action(cx.listener(|this, _: &RunLast, _, cx| {
+                this.run_last(cx);
+            }))
+            .on_action(cx.listener(|this, _: &StopRun, _, _| {
+                this.stop_last_run();
+            }))
             .on_action(cx.listener(|this, _: &DebugContinue, _, _| {
                 this.debug_control(DebugControl::Continue)
             }))

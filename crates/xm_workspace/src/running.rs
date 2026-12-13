@@ -143,6 +143,36 @@ impl Workspace {
         started
     }
 
+    /// Run Last: what was started last in this window is started again, its run ended
+    /// first if it still goes. Whether it was: not if nothing was started since the
+    /// folder was opened, or it can no longer be run.
+    pub fn run_last(&mut self, cx: &mut Context<Self>) -> bool {
+        // The runs are in the order they were started.
+        let Some(last) = self.runs.last().map(|run| run.state.clone()) else {
+            return false;
+        };
+        let all = cx.try_global::<RunConfigurations>();
+        let said = all.and_then(|all| all.of(&last.owner, &last.root));
+        if !said.is_some_and(|said| said.iter().any(|it| it.id == last.id)) {
+            return false;
+        }
+        self.restart_run(&last.owner, &last.root, &last.id, cx)
+    }
+
+    /// Run: Stop: of what is running, what was started last is stopped. Whether
+    /// something was running.
+    pub fn stop_last_run(&mut self) -> bool {
+        let mut runs = self.runs.iter_mut().rev();
+        let Some(run) = runs.find(|run| run.process.is_some()) else {
+            return false;
+        };
+        run.stopping = true;
+        if let Some(process) = &run.process {
+            process.kill();
+        }
+        true
+    }
+
     fn start(
         &mut self,
         owner: &str,

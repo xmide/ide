@@ -31,6 +31,8 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
             .bind("cmd-s", "workspace.save")
             .bind("shift-alt-f", "workspace.format_document")
             .bind("f9", "workspace.toggle_breakpoint")
+            .bind("ctrl-f5", "workspace.run_last")
+            .bind("ctrl-shift-f5", "workspace.stop_run")
             .bind("cmd-w", "workspace.close_active_tab")
             .bind("ctrl-tab", "workspace.activate_next_tab")
             .bind("ctrl-shift-tab", "workspace.activate_previous_tab")
@@ -8426,4 +8428,93 @@ fn the_debug_panel_lists_what_can_be_run_by_root_and_runs_it(cx: &mut TestAppCon
         rows(cx)[1..],
         ["DEAL Exited(Some(3))", "[box]", "PACK Exited(Some(0))"]
     );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn run_last_starts_again_what_was_started_last_and_stop_ends_what_runs(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("run-last", &["cards.toml"]);
+    let home = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    let shell = |id: &str, script: &str| RunConfiguration {
+        id: id.into(),
+        label: id.to_uppercase(),
+        program: "sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: None,
+        env: Vec::new(),
+    };
+    let both = vec![shell("serve", "sleep 600"), shell("wait", "sleep 600")];
+    cx.update(|_, cx| {
+        let all = cx.default_global::<RunConfigurations>();
+        all.add_root("acme", &home);
+        assert!(all.set("acme", &home, both.clone()));
+    });
+    // The runs in the order they were started, as "id status".
+    let runs = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let short = |run: &RunState| format!("{} {:?}", run.id, run.status);
+            workspace.runs().map(short).collect()
+        })
+    };
+    let wait = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while runs(cx) != expected {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(20),
+                "{:?}",
+                runs(cx)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+
+    // Nothing was run yet: the commands do nothing.
+    cx.simulate_keystrokes("ctrl-f5 ctrl-shift-f5");
+    assert!(runs(cx).is_empty());
+
+    // Stop ends what was started last of what runs, one at a time.
+    let start = |id: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.start_run("acme", &home, id, cx)
+        })
+    };
+    assert!(start("serve", cx) && start("wait", cx));
+    cx.simulate_keystrokes("ctrl-shift-f5");
+    wait(&["serve Running", "wait Stopped"], cx);
+    cx.simulate_keystrokes("ctrl-shift-f5");
+    wait(&["serve Stopped", "wait Stopped"], cx);
+    cx.simulate_keystrokes("ctrl-shift-f5");
+    assert_eq!(runs(cx), ["serve Stopped", "wait Stopped"]);
+
+    // Run Last starts the last again, also while it runs; the commands do the same.
+    cx.simulate_keystrokes("ctrl-f5");
+    assert_eq!(runs(cx), ["serve Stopped", "wait Running"]);
+    assert!(start("serve", cx));
+    cx.dispatch_action(RunLast);
+    assert_eq!(runs(cx), ["wait Running", "serve Running"]);
+    let channel = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let channels = cx.default_global::<OutputChannels>();
+            let mut all = channels.iter();
+            let id = all.find(|(_, title)| title.as_ref() == "Run: SERVE");
+            let id = id.map(|(id, _)| id.clone()).unwrap();
+            channels.text(&id).unwrap()
+        })
+    };
+    assert_eq!(channel(cx), "> sh -c sleep 600\n");
+    cx.dispatch_action(StopRun);
+    wait(&["wait Running", "serve Stopped"], cx);
+
+    // What can no longer be run is not started again.
+    cx.update(|_, cx| {
+        let all = cx.global_mut::<RunConfigurations>();
+        assert!(all.set("acme", &home, Vec::new()));
+    });
+    cx.simulate_keystrokes("ctrl-f5");
+    assert_eq!(runs(cx), ["wait Running", "serve Stopped"]);
 }
