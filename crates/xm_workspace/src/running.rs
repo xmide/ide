@@ -1,0 +1,277 @@
+//! Running what can be run: the programs of run configurations, started by the workspace.
+//!
+//! A run configuration (see `run_configurations.rs`) names a program; the workspace starts
+//! it (`xm_run`) in the configuration's folder, shows what it prints in an output channel
+//! of its own, `Run: <label>`, and knows how it stands: running, or how it ended. Several
+//! can run at once, each configuration once. They are the window's: all are stopped when
+//! another folder is opened or the window closes.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{Context, SharedString, Task};
+use xm_run::{RunEvent, RunSpec, Running};
+
+use crate::{OutputChannels, RunConfiguration, RunConfigurations, Workspace};
+
+/// How a run stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunStatus {
+    Running,
+    /// It ended by itself: with this exit code, or without one (a signal).
+    Exited(Option<i32>),
+    /// The user stopped it.
+    Stopped,
+    /// It could not be started, for this reason.
+    Failed(String),
+}
+
+/// A run of a configuration, the last of it: going on, or over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunState {
+    /// Who found the configuration, the root it is of, and its id there.
+    pub owner: String,
+    pub root: PathBuf,
+    pub id: String,
+    pub label: String,
+    pub status: RunStatus,
+}
+
+pub(crate) struct Run {
+    state: RunState,
+    channel: SharedString,
+    /// Which start of the workspace it is: what a program reports is for its own.
+    serial: u64,
+    /// The user asked to stop it: its end is not its own doing.
+    stopping: bool,
+    /// The program, while it runs. Dropped, it is killed.
+    process: Option<Running>,
+    /// The end of what it printed that is not a whole character yet.
+    pending: Vec<u8>,
+    /// Whether what it printed last did not end its line.
+    midline: bool,
+    _news: Option<Task<()>>,
+}
+
+impl Run {
+    fn is(&self, owner: &str, root: &Path, id: &str) -> bool {
+        self.state.owner == owner && self.state.root == root && self.state.id == id
+    }
+
+    fn print(&mut self, text: &str, cx: &mut Context<Workspace>) {
+        if let Some(last) = text.chars().last() {
+            self.midline = last != '\n';
+            cx.default_global::<OutputChannels>()
+                .append(&self.channel, text);
+        }
+    }
+
+    /// A line of the IDE's own, after what the program printed.
+    fn say(&mut self, line: &str, cx: &mut Context<Workspace>) {
+        let start = if self.midline { "\n" } else { "" };
+        self.print(&format!("{start}{line}\n"), cx);
+    }
+}
+
+impl Workspace {
+    /// The runs of this window: one for each configuration that was started, the last.
+    pub fn runs(&self) -> impl Iterator<Item = &RunState> {
+        self.runs.iter().map(|run| &run.state)
+    }
+
+    /// How the last run of a configuration stands, if it was started.
+    pub fn run_status(&self, owner: &str, root: &Path, id: &str) -> Option<&RunStatus> {
+        let mut runs = self.runs.iter();
+        let run = runs.find(|run| run.is(owner, root, id))?;
+        Some(&run.state.status)
+    }
+
+    /// Starts the configuration `id` that `owner` found in `root`: its program, in its
+    /// folder, printing to its output channel, which is emptied first. Whether it was:
+    /// not if there is no such configuration, or it is already running.
+    pub fn start_run(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let all = cx.try_global::<RunConfigurations>();
+        let found = all.and_then(|all| all.of(owner, root));
+        let found = found.and_then(|all| all.iter().find(|it| it.id == id));
+        let Some(configuration) = found.cloned() else {
+            return false;
+        };
+        let last = self.runs.iter().position(|run| run.is(owner, root, id));
+        if let Some(last) = last {
+            if self.runs[last].state.status == RunStatus::Running {
+                return false;
+            }
+            self.runs.remove(last);
+        }
+        self.start(owner, root, configuration, cx);
+        true
+    }
+
+    /// Stops the run of a configuration, with the processes its program started. Its
+    /// status follows when it has ended. Whether it was running.
+    pub fn stop_run(&mut self, owner: &str, root: &Path, id: &str) -> bool {
+        let mut runs = self.runs.iter_mut();
+        let Some(run) = runs.find(|run| run.is(owner, root, id)) else {
+            return false;
+        };
+        let Some(process) = &run.process else {
+            return false;
+        };
+        run.stopping = true;
+        process.kill();
+        true
+    }
+
+    /// Starts a configuration again, stopping its run first if it is going. Whether it
+    /// was: not if there is no such configuration.
+    pub fn restart_run(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // Dropped, the program is killed; what it still reports is for no run.
+        self.runs.retain(|run| !run.is(owner, root, id));
+        let started = self.start_run(owner, root, id, cx);
+        cx.notify();
+        started
+    }
+
+    fn start(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        configuration: RunConfiguration,
+        cx: &mut Context<Self>,
+    ) {
+        let RunConfiguration {
+            id,
+            label,
+            program,
+            args,
+            cwd,
+            env,
+        } = configuration;
+        let channel = format!("run:{}:{owner}:{}:{id}", cx.entity_id(), root.display());
+        let channel = SharedString::from(channel);
+        let channels = cx.default_global::<OutputChannels>();
+        channels.open(channel.clone(), format!("Run: {label}"));
+        channels.clear(&channel);
+
+        self.runs_started += 1;
+        let serial = self.runs_started;
+        let mut run = Run {
+            state: RunState {
+                owner: owner.into(),
+                root: root.into(),
+                id,
+                label,
+                status: RunStatus::Running,
+            },
+            channel,
+            serial,
+            stopping: false,
+            process: None,
+            pending: Vec::new(),
+            midline: false,
+            _news: None,
+        };
+        // What is run, as the user would type it.
+        let mut command = vec![program.clone()];
+        command.extend(args.iter().cloned());
+        run.say(&format!("> {}", command.join(" ")), cx);
+
+        let cwd = cwd.unwrap_or_else(|| root.to_path_buf());
+        let spec = RunSpec {
+            program,
+            args,
+            cwd,
+            env,
+        };
+        // The program reports on threads of its own, which cannot touch the workspace.
+        let (sender, news) = async_channel::unbounded();
+        let started = Running::start(&spec, move |event| {
+            let _ = sender.send_blocking(event);
+        });
+        match started {
+            Ok(process) => {
+                run.process = Some(process);
+                run._news = Some(cx.spawn(async move |workspace, cx| {
+                    while let Ok(event) = news.recv().await {
+                        let told = workspace.update(cx, |workspace, cx| {
+                            workspace.run_event(serial, event, cx);
+                        });
+                        if told.is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+            Err(error) => {
+                run.say(&format!("Could not start it: {}.", error.reason), cx);
+                run.state.status = RunStatus::Failed(error.reason);
+            }
+        }
+        self.runs.push(run);
+        cx.notify();
+    }
+
+    /// The program of the start `serial` printed something, or ended.
+    fn run_event(&mut self, serial: u64, event: RunEvent, cx: &mut Context<Self>) {
+        let mut runs = self.runs.iter_mut();
+        let Some(run) = runs.find(|run| run.serial == serial) else {
+            return;
+        };
+        match event {
+            RunEvent::Output(bytes) => {
+                // A character cut in two is shown once it is whole.
+                run.pending.extend(bytes);
+                let whole = match std::str::from_utf8(&run.pending) {
+                    Err(error) if error.error_len().is_none() => error.valid_up_to(),
+                    _ => run.pending.len(),
+                };
+                let text = String::from_utf8_lossy(&run.pending[..whole]).into_owned();
+                run.pending.drain(..whole);
+                run.print(&text, cx);
+            }
+            RunEvent::Exited(code) => {
+                let rest = std::mem::take(&mut run.pending);
+                run.print(&String::from_utf8_lossy(&rest), cx);
+                run.process = None;
+                let (status, line) = match code {
+                    _ if run.stopping => (RunStatus::Stopped, "Stopped.".to_string()),
+                    Some(code) => (
+                        RunStatus::Exited(Some(code)),
+                        format!("Exited with code {code}."),
+                    ),
+                    None => (
+                        RunStatus::Exited(None),
+                        "Ended without an exit code.".to_string(),
+                    ),
+                };
+                run.state.status = status;
+                run.say(&line, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Another folder is opened, or the window closes: what runs is stopped, and what the
+    /// runs printed goes with them.
+    pub(crate) fn stop_runs(&mut self, cx: &mut Context<Self>) {
+        let runs = std::mem::take(&mut self.runs);
+        if runs.is_empty() {
+            return;
+        }
+        let channels = cx.default_global::<OutputChannels>();
+        for run in &runs {
+            channels.remove(&run.channel);
+        }
+    }
+}

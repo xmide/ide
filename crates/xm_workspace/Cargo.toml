@@ -13,6 +13,7 @@ xm_dap.workspace = true
 xm_editor.workspace = true
 xm_lsp.workspace = true
 xm_project.workspace = true
+xm_run.workspace = true
 xm_tests.workspace = true
 xm_syntax.workspace = true
 xm_terminal.workspace = true

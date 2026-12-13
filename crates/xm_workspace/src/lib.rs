@@ -68,6 +68,7 @@ mod project;
 mod project_roots;
 mod replace;
 mod run_configurations;
+mod running;
 mod save;
 mod search_panel;
 mod secondary_dock;
@@ -127,6 +128,7 @@ pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
 pub use project_roots::ProjectKindRegistry;
 pub use run_configurations::{RunConfiguration, RunConfigurations, RunDiscovery};
+pub use running::{RunState, RunStatus};
 pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use terminal_panel::TerminalPanel;
@@ -397,6 +399,9 @@ pub struct Workspace {
     test_roots: test_explorer::TestRoots,
     /// The roots this workspace has among the run configurations.
     run_roots: run_configurations::RunRoots,
+    /// The programs of run configurations started in this window: the last of each.
+    runs: Vec<running::Run>,
+    runs_started: u64,
     /// Which test each test marker of the open files is for.
     test_marks: test_markers::TestMarks,
     /// The output channels of the debug sessions that ended: removed when the next starts.
@@ -549,6 +554,8 @@ impl Workspace {
             ended_debug_channels: Vec::new(),
             test_roots: test_explorer::TestRoots::default(),
             run_roots: run_configurations::RunRoots::default(),
+            runs: Vec::new(),
+            runs_started: 0,
             test_marks: test_markers::TestMarks::default(),
             // Start on the first registered panel.
             active_panel: cx

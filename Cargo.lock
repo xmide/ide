@@ -7982,6 +7982,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_run"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "xm_syntax"
 version = "0.1.0"
 dependencies = [
@@ -8040,6 +8047,7 @@ dependencies = [
  "xm_editor",
  "xm_lsp",
  "xm_project",
+ "xm_run",
  "xm_syntax",
  "xm_terminal",
  "xm_tests",

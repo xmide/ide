@@ -8127,3 +8127,168 @@ fn what_can_be_run_in_the_project_roots_is_asked_of_its_providers_and_kept(
     assert!(roots(cx).is_empty());
     assert_eq!(ids(cx, &home), None);
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn run_configurations_are_started_stopped_and_restarted_each_with_its_channel(
+    cx: &mut TestAppContext,
+) {
+    let folder = TestFolder::new("running", &["cards.toml", "tools/readme.md"]);
+    let home = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    // What a provider said can be run in the folder.
+    let shell = |id: &str, script: &str, cwd: Option<&str>| RunConfiguration {
+        id: id.into(),
+        label: id.to_uppercase(),
+        program: "sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: cwd.map(|cwd| home.join(cwd)),
+        env: vec![("DECK".into(), "full".into())],
+    };
+    let missing = RunConfiguration {
+        program: "xm-no-such-program".into(),
+        args: Vec::new(),
+        ..shell("missing", "", None)
+    };
+    cx.update(|_, cx| {
+        let all = cx.default_global::<RunConfigurations>();
+        all.add_root("acme", &home);
+        let said = vec![
+            shell(
+                "deal",
+                "echo $DECK deck in $(basename $PWD); printf done; exit 3",
+                Some("tools"),
+            ),
+            shell("serve", "echo serving; sleep 600", None),
+            shell("wait", "echo waiting; sleep 600", None),
+            missing,
+        ];
+        assert!(all.set("acme", &home, said));
+    });
+    let start = |id: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.start_run("acme", &home, id, cx)
+        })
+    };
+    let status = |id: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.run_status("acme", &home, id).cloned()
+        })
+    };
+    // What the channel of a run says, by its title.
+    let printed = |title: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let channels = cx.default_global::<OutputChannels>();
+            let mut all = channels.iter();
+            let id = all
+                .find(|(_, its)| its.as_ref() == title)
+                .map(|(id, _)| id.clone())?;
+            channels.text(&id)
+        })
+    };
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+
+    // Nothing runs what is not a configuration of the root.
+    assert!(!start("nothing", cx));
+    assert_eq!(status("deal", cx), None);
+
+    // A program runs in its folder with its environment; what it prints is in its
+    // channel, after the command and before how it ended.
+    assert!(start("deal", cx));
+    wait(
+        &|cx| status("deal", cx) == Some(RunStatus::Exited(Some(3))),
+        cx,
+    );
+    let said = "> sh -c echo $DECK deck in $(basename $PWD); printf done; exit 3\n\
+                full deck in tools\ndone\nExited with code 3.\n";
+    assert_eq!(printed("Run: DEAL", cx).as_deref(), Some(said));
+
+    // Several run at once, each once; one is stopped without the other.
+    assert!(start("serve", cx) && start("wait", cx));
+    assert!(!start("serve", cx));
+    wait(
+        &|cx| printed("Run: SERVE", cx).is_some_and(|text| text.contains("serving\n")),
+        cx,
+    );
+    wait(
+        &|cx| printed("Run: WAIT", cx).is_some_and(|text| text.contains("waiting\n")),
+        cx,
+    );
+    let stop = |id: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, _| workspace.stop_run("acme", &home, id))
+    };
+    assert!(stop("serve", cx));
+    wait(&|cx| status("serve", cx) == Some(RunStatus::Stopped), cx);
+    assert!(
+        printed("Run: SERVE", cx)
+            .unwrap()
+            .ends_with("serving\nStopped.\n")
+    );
+    assert!(!stop("serve", cx) && !stop("deal", cx));
+    assert_eq!(status("wait", cx), Some(RunStatus::Running));
+
+    // Restarted, a run that is going is ended and started anew, and one that is over
+    // just started: the channel has the new run only.
+    let restart = |id: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.restart_run("acme", &home, id, cx)
+        })
+    };
+    assert!(restart("wait", cx));
+    assert_eq!(status("wait", cx), Some(RunStatus::Running));
+    wait(
+        &|cx| printed("Run: WAIT", cx).is_some_and(|text| text.contains("waiting\n")),
+        cx,
+    );
+    assert_eq!(
+        printed("Run: WAIT", cx)
+            .unwrap()
+            .matches("\nwaiting\n")
+            .count(),
+        1
+    );
+    assert!(restart("deal", cx));
+    wait(
+        &|cx| status("deal", cx) == Some(RunStatus::Exited(Some(3))),
+        cx,
+    );
+    assert_eq!(printed("Run: DEAL", cx).as_deref(), Some(said));
+
+    // A program that cannot be started says why.
+    assert!(start("missing", cx));
+    assert!(matches!(status("missing", cx), Some(RunStatus::Failed(_))));
+    let failed = printed("Run: MISSING", cx).unwrap();
+    assert!(
+        failed.starts_with("> xm-no-such-program\nCould not start it: "),
+        "{failed}"
+    );
+    let runs = workspace.read_with(cx, |workspace, _| {
+        let short = |run: &RunState| (run.id.clone(), run.label.clone());
+        workspace.runs().map(short).collect::<Vec<_>>()
+    });
+    let pair = |id: &str| (id.to_string(), id.to_uppercase());
+    assert_eq!(
+        runs,
+        [pair("serve"), pair("wait"), pair("deal"), pair("missing")]
+    );
+
+    // With the folder, what runs is stopped and its channels go.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .open_folder(home.join("tools"), window, cx)
+            .unwrap();
+        assert_eq!(workspace.runs().count(), 0);
+    });
+    assert_eq!(printed("Run: WAIT", cx), None);
+}

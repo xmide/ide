@@ -129,6 +129,7 @@ impl Workspace {
             self.stop_debug_sessions(cx);
             self.forget_test_roots(cx);
             self.forget_run_roots(cx);
+            self.stop_runs(cx);
             self.close_decorated(cx);
             return true;
         }
@@ -141,6 +142,7 @@ impl Workspace {
                         workspace.stop_debug_sessions(cx);
                         workspace.forget_test_roots(cx);
                         workspace.forget_run_roots(cx);
+                        workspace.stop_runs(cx);
                         workspace.close_decorated(cx);
                         window.remove_window();
                     })

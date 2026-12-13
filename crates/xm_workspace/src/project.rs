@@ -272,6 +272,7 @@ impl Workspace {
         self.forget_project_roots();
         self.forget_test_roots(cx);
         self.forget_run_roots(cx);
+        self.stop_runs(cx);
         self.stop_language_servers(cx);
         self.stop_debug_sessions(cx);
         self.underline_diagnostics(cx);
