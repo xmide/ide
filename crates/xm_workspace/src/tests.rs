@@ -8518,3 +8518,183 @@ fn run_last_starts_again_what_was_started_last_and_stop_ends_what_runs(cx: &mut 
     cx.simulate_keystrokes("ctrl-f5");
     assert_eq!(runs(cx), ["wait Running", "serve Stopped"]);
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mut TestAppContext) {
+    // The file as the user writes it.
+    let said = parse_user_runs(
+        r#"
+            [[run]]
+            name = "Serve"
+            program = "bin/serve"
+            args = ["--port", "8080"]
+            cwd = "server"
+            env = { PORT = "8080", HOST = "localhost" }
+
+            [[run]]
+            name = "Check"
+            program = "true"
+        "#,
+        std::path::Path::new("/home"),
+    );
+    let serve = RunConfiguration {
+        id: "Serve".into(),
+        label: "Serve".into(),
+        program: "bin/serve".into(),
+        args: vec!["--port".into(), "8080".into()],
+        cwd: Some("/home/server".into()),
+        env: vec![
+            ("HOST".into(), "localhost".into()),
+            ("PORT".into(), "8080".into()),
+        ],
+    };
+    let said = said.unwrap();
+    assert_eq!(
+        (said.len(), &said[0], said[1].cwd.as_ref()),
+        (2, &serve, None)
+    );
+    let wrong = |text: &str| parse_user_runs(text, std::path::Path::new("/home")).unwrap_err();
+    assert_eq!(
+        parse_user_runs("", std::path::Path::new("/home")),
+        Ok(Vec::new())
+    );
+    assert!(wrong("[[run]]\nname = \"x\"").contains("program"));
+    assert!(wrong("[[run]]\nname = \"x\"\nprogram = \"y\"\nshell = true").contains("shell"));
+    let empty = "[[run]]\nname = \"x\"\nprogram = \"y\"\n[[run]]\nname = \" \"\nprogram = \"y\"";
+    assert_eq!(wrong(empty), "run 2: 'name' must not be empty");
+
+    // A project with the file, and a plugin's configuration in the same folder.
+    let folder = TestFolder::new("user-runs", &["cards.toml", "tools/readme.md"]);
+    let home = folder.0.canonicalize().unwrap();
+    let file = home.join(USER_RUN_FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let text = "[[run]]\nname = \"Where\"\nprogram = \"sh\"\n\
+                args = [\"-c\", \"echo $WHO in $(basename $PWD)\"]\n\
+                cwd = \"tools\"\nenv = { WHO = \"me\" }\n";
+    std::fs::write(&file, text).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", cards).unwrap();
+        let all = cx.default_global::<RunConfigurations>();
+        all.register("acme", vec!["cards".into()], |_, _| {})
+            .unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+    });
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(DebugPanel::ID).unwrap().clone();
+        view.downcast::<DebugPanel>().unwrap()
+    });
+    let rows = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.run_until_parked();
+        let rows = panel.read_with(cx, |panel, cx| panel.run_rows(cx));
+        let short = |row: &RunRow| match row {
+            RunRow::Root { .. } => "[root]".to_string(),
+            RunRow::Configuration { label, status, .. } => match status {
+                None => label.clone(),
+                Some(status) => format!("{label} {status:?}"),
+            },
+        };
+        rows.iter().map(short).collect()
+    };
+    let wait = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while rows(cx) != expected {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(20),
+                "{:?}",
+                rows(cx)
+            );
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_project_roots(cx);
+                workspace.sync_run_roots(cx);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let notified = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.update(|_, cx| {
+            let center = NotificationCenter::global(cx);
+            let texts = center.read(cx).shown().map(|(_, it)| it.text.to_string());
+            texts.collect()
+        })
+    };
+
+    // The user's are listed in the folder, after the plugin's, and run like them.
+    wait(&["[root]", "Where"], cx);
+    let start = std::time::Instant::now();
+    while workspace.read_with(cx, |workspace, _| workspace.run_roots().count()) < 2 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_project_roots(cx);
+            workspace.sync_run_roots(cx);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    cx.update(|_, cx| {
+        let all = cx.global_mut::<RunConfigurations>();
+        let deal = RunConfiguration {
+            id: "deal".into(),
+            label: "Deal".into(),
+            program: "true".into(),
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+        };
+        assert!(all.set("acme", &home, vec![deal]));
+    });
+    assert_eq!(rows(cx), ["[root]", "Deal", "Where"]);
+    let bounds = cx.debug_bounds("run-start-2").expect("the panel shows it");
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    wait(&["[root]", "Deal", "Where Exited(Some(0))"], cx);
+    let printed = cx.update(|_, cx| {
+        let channels = cx.default_global::<OutputChannels>();
+        let mut all = channels.iter();
+        let id = all.find(|(_, title)| title.as_ref() == "Run: Where");
+        let id = id.map(|(id, _)| id.clone()).unwrap();
+        channels.text(&id).unwrap()
+    });
+    assert!(
+        printed.ends_with("\nme in tools\nExited with code 0.\n"),
+        "{printed}"
+    );
+
+    // The file changes: what it says now is listed. Wrong, the user is told once and
+    // what was listed stays; gone, so are its configurations.
+    let refresh = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.refresh_run_configurations(cx));
+    };
+    std::fs::write(
+        &file,
+        format!("{text}[[run]]\nname = \"More\"\nprogram = \"true\"\n"),
+    )
+    .unwrap();
+    refresh(cx);
+    assert_eq!(
+        rows(cx),
+        ["[root]", "Deal", "Where Exited(Some(0))", "More"]
+    );
+    assert!(notified(cx).is_empty());
+    std::fs::write(&file, "[[run]]\nname = \"Broken\"\n").unwrap();
+    refresh(cx);
+    refresh(cx);
+    assert_eq!(
+        rows(cx),
+        ["[root]", "Deal", "Where Exited(Some(0))", "More"]
+    );
+    let told = notified(cx);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].starts_with(".xmide/run.toml cannot be read: "),
+        "{told:?}"
+    );
+    std::fs::remove_file(&file).unwrap();
+    refresh(cx);
+    assert_eq!(rows(cx), ["[root]", "Deal"]);
+}

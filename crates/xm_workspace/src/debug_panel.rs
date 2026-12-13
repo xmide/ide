@@ -127,7 +127,8 @@ impl DebugPanel {
 
     /// What can be run, by project root: the configurations the providers said, in their
     /// order, and after them what is still running of a root though it is no longer said.
-    /// A root with nothing to run is left out.
+    /// A root is listed once, with the user's own configurations after the plugins'; a
+    /// root with nothing to run is left out.
     pub fn run_rows(&self, cx: &App) -> Vec<RunRow> {
         let Some(workspace) = self.workspace.upgrade() else {
             return Vec::new();
@@ -136,7 +137,7 @@ impl DebugPanel {
         let all = cx.try_global::<RunConfigurations>();
         let project = workspace.project();
         let folder = project.map(|project| project.entry(project.root()).path());
-        let mut rows = Vec::new();
+        let mut groups: Vec<(&std::path::Path, Vec<RunRow>)> = Vec::new();
         for (owner, root) in workspace.run_roots() {
             let said = all.and_then(|all| all.of(owner, root)).unwrap_or_default();
             let row = |id: &str, label: &str| RunRow::Configuration {
@@ -153,6 +154,13 @@ impl DebugPanel {
                     && !said.iter().any(|it| it.id == run.id)
             });
             of_root.extend(unsaid.map(|run| row(&run.id, &run.label)));
+            match groups.iter_mut().find(|(its, _)| *its == root) {
+                Some((_, rows)) => rows.extend(of_root),
+                None => groups.push((root, of_root)),
+            }
+        }
+        let mut rows = Vec::new();
+        for (root, of_root) in groups {
             if of_root.is_empty() {
                 continue;
             }

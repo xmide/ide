@@ -9,6 +9,8 @@
 //! ([`Workspace::project_roots`]), as it does for tests (see `test_explorer.rs`): a root
 //! of a kind a provider names is added and its provider asked, and asked again when the
 //! files of the folder changed; a root that is gone is removed with what could be run in it.
+//! The open folder is also a root of the user's own configurations, when it has the file
+//! of them (see `user_run_configurations.rs`), read at the same moments.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -18,7 +20,8 @@ use std::sync::Arc;
 use gpui::{App, Context, Global};
 use xm_project::ProjectRoot;
 
-use crate::{DuplicateId, Workspace};
+use crate::user_run_configurations::{USER_RUN_FILE, USER_RUN_OWNER, read_user_runs};
+use crate::{DuplicateId, Notification, NotificationLevel, Workspace, notify};
 
 /// Something that can be run: a program and how to start it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +164,8 @@ pub(crate) struct RunRoots {
     seen: Option<(Arc<Vec<ProjectRoot>>, u64, u64)>,
     /// Whether what can be run may have changed since the providers were last asked.
     stale: bool,
+    /// What the user was last told is wrong with the file of their configurations.
+    user_error: Option<String>,
 }
 
 impl Workspace {
@@ -206,6 +211,7 @@ impl Workspace {
         self.run_roots.stale = false;
         self.run_roots.seen = Some((found.clone(), providers, index));
 
+        let user = folder.as_deref().and_then(read_user_runs);
         let all = cx.default_global::<RunConfigurations>();
         let mut wanted: Vec<(Arc<str>, PathBuf)> = Vec::new();
         let mut asks: Vec<(Ask, RunDiscovery)> = Vec::new();
@@ -233,8 +239,20 @@ impl Workspace {
                 asks.push((provider.ask.clone(), RunDiscovery { root: path, kind }));
             }
         }
+        // The user's own, of the open folder, after the plugins'.
+        let user = folder.as_ref().zip(user);
+        if let Some((folder, _)) = &user {
+            wanted.push((USER_RUN_OWNER.into(), (*folder).clone()));
+        }
         for (owner, path) in &wanted {
             all.add_root(owner, path);
+        }
+        // A file that cannot be read as one leaves what was listed.
+        let mut wrong = None;
+        match user {
+            Some((folder, Ok(said))) => drop(all.set(USER_RUN_OWNER, folder, said)),
+            Some((_, Err(error))) => wrong = Some(error),
+            None => {}
         }
         for (owner, path) in &self.run_roots.roots {
             if !wanted.iter().any(|(its, at)| its == owner && at == path) {
@@ -245,6 +263,16 @@ impl Workspace {
         for (ask, request) in asks {
             ask(request, cx);
         }
+        // Told once, until the file says something else.
+        if let Some(error) = wrong
+            .as_ref()
+            .filter(|_| wrong != self.run_roots.user_error)
+        {
+            let text = format!("{USER_RUN_FILE} cannot be read: {error}");
+            let level = NotificationLevel::Error;
+            notify(Notification::new(level, "Run", text), cx);
+        }
+        self.run_roots.user_error = wrong;
     }
 
     /// Another folder is opened, or the window closes: its roots are forgotten.
