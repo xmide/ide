@@ -1,5 +1,9 @@
-//! The Run and Debug side panel: the call stack of the program being debugged, while it
-//! is stopped, and the project's breakpoints.
+//! The Run and Debug side panel: what can be run in the project, the call stack of the
+//! program being debugged, while it is stopped, and the project's breakpoints.
+//!
+//! What can be run is what the providers said for the workspace's roots (see
+//! `run_configurations.rs`), by root; each is started, stopped and started again from its
+//! row, which says how its last run stands (see `running.rs`).
 //!
 //! The variables are those of the frame chosen in the call stack (see
 //! `debug_variables.rs`): its scopes and, under each scope or variable that is open, what
@@ -23,7 +27,7 @@ use xm_project::{Breakpoint, BreakpointId, BreakpointShown};
 
 use crate::debug_stop::{DebugFrame, DebugThread};
 use crate::debug_variables::DebugVariables;
-use crate::{Workspace, breakpoints::breakpoint_says};
+use crate::{RunConfigurations, RunStatus, Workspace, breakpoints::breakpoint_says};
 
 /// One breakpoint as the panel lists it.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,9 +79,29 @@ pub struct VariableRow {
     pub value: String,
 }
 
+/// A row of what can be run as the panel lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunRow {
+    /// A project root with something to run: what follows is of it.
+    Root {
+        /// Its folder, from the open folder; the open folder itself by its name.
+        name: String,
+    },
+    Configuration {
+        /// Who found it, the root it is of, and its id there.
+        owner: String,
+        root: PathBuf,
+        id: String,
+        label: String,
+        /// How its last run stands, if it was started.
+        status: Option<RunStatus>,
+    },
+}
+
 pub struct DebugPanel {
     workspace: WeakEntity<Workspace>,
     _workspace_changed: Option<Subscription>,
+    _runs_changed: Subscription,
 }
 
 impl DebugPanel {
@@ -94,10 +118,159 @@ impl DebugPanel {
                 Self {
                     workspace,
                     _workspace_changed: changed,
+                    _runs_changed: cx.observe_global::<RunConfigurations>(|_, cx| cx.notify()),
                 }
             })
             .into()
         }
+    }
+
+    /// What can be run, by project root: the configurations the providers said, in their
+    /// order, and after them what is still running of a root though it is no longer said.
+    /// A root with nothing to run is left out.
+    pub fn run_rows(&self, cx: &App) -> Vec<RunRow> {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Vec::new();
+        };
+        let workspace = workspace.read(cx);
+        let all = cx.try_global::<RunConfigurations>();
+        let project = workspace.project();
+        let folder = project.map(|project| project.entry(project.root()).path());
+        let mut rows = Vec::new();
+        for (owner, root) in workspace.run_roots() {
+            let said = all.and_then(|all| all.of(owner, root)).unwrap_or_default();
+            let row = |id: &str, label: &str| RunRow::Configuration {
+                owner: owner.into(),
+                root: root.into(),
+                id: id.into(),
+                label: label.into(),
+                status: workspace.run_status(owner, root, id).cloned(),
+            };
+            let mut of_root: Vec<_> = said.iter().map(|it| row(&it.id, &it.label)).collect();
+            let unsaid = workspace.runs().filter(|run| {
+                (run.owner.as_str(), run.root.as_path()) == (owner, root)
+                    && run.status == RunStatus::Running
+                    && !said.iter().any(|it| it.id == run.id)
+            });
+            of_root.extend(unsaid.map(|run| row(&run.id, &run.label)));
+            if of_root.is_empty() {
+                continue;
+            }
+            let inside = folder.and_then(|folder| root.strip_prefix(folder).ok());
+            let name = match inside {
+                Some(inside) if !inside.as_os_str().is_empty() => inside.to_string_lossy(),
+                _ => root
+                    .file_name()
+                    .unwrap_or(root.as_os_str())
+                    .to_string_lossy(),
+            };
+            rows.push(RunRow::Root {
+                name: name.into_owned(),
+            });
+            rows.extend(of_root);
+        }
+        rows
+    }
+
+    /// A row of what can be run: a root's name, or under it a configuration with how its
+    /// last run stands and its buttons: run it or, while it runs, start it again or stop it.
+    fn render_run_row(&self, index: usize, row: &RunRow, cx: &mut Context<Self>) -> AnyElement {
+        let colors = xm_theme::colors(cx);
+        let (owner, root, id, label, status) = match row {
+            RunRow::Root { name } => {
+                let row = div().px_2().overflow_hidden().whitespace_nowrap();
+                let name = row.text_color(colors.text_muted).child(name.clone());
+                return name.into_any_element();
+            }
+            RunRow::Configuration {
+                owner,
+                root,
+                id,
+                label,
+                status,
+            } => (owner, root, id, label, status),
+        };
+        let says = match status {
+            None => String::new(),
+            Some(RunStatus::Running) => "running".into(),
+            Some(RunStatus::Exited(Some(0))) => "done".into(),
+            Some(RunStatus::Exited(Some(code))) => format!("exit code {code}"),
+            Some(RunStatus::Exited(None)) => "ended".into(),
+            Some(RunStatus::Stopped) => "stopped".into(),
+            Some(RunStatus::Failed(_)) => "could not start".into(),
+        };
+        let running = *status == Some(RunStatus::Running);
+        let button = |name: String,
+                      glyph: &'static str,
+                      act: fn(
+            &mut Workspace,
+            &str,
+            &std::path::Path,
+            &str,
+            &mut Context<Workspace>,
+        )| {
+            let (owner, root, id) = (owner.clone(), root.clone(), id.clone());
+            let workspace = self.workspace.clone();
+            div()
+                .id(SharedString::from(name.clone()))
+                .debug_selector(move || name)
+                .px_1()
+                .rounded_sm()
+                .text_color(colors.text_muted)
+                .hover(|button| button.bg(colors.list_selection_background))
+                .on_click(move |_, _, cx| {
+                    let _ = workspace.update(cx, |workspace, cx| {
+                        act(workspace, &owner, &root, &id, cx);
+                    });
+                })
+                .child(glyph)
+        };
+        let buttons = match running {
+            true => vec![
+                button(
+                    format!("run-restart-{index}"),
+                    "\u{21bb}",
+                    |workspace, owner, root, id, cx| {
+                        workspace.restart_run(owner, root, id, cx);
+                    },
+                ),
+                button(
+                    format!("run-stop-{index}"),
+                    "\u{25a0}",
+                    |workspace, owner, root, id, _| {
+                        workspace.stop_run(owner, root, id);
+                    },
+                ),
+            ],
+            false => vec![button(
+                format!("run-start-{index}"),
+                "\u{25b6}",
+                |workspace, owner, root, id, cx| {
+                    workspace.start_run(owner, root, id, cx);
+                },
+            )],
+        };
+        div()
+            .id(SharedString::from(format!("run-row-{index}")))
+            .debug_selector(move || format!("run-row-{index}"))
+            .pl_5()
+            .pr_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .hover(|row| row.bg(colors.list_selection_background))
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .flex()
+                    .gap_2()
+                    .child(label.clone())
+                    .child(div().text_color(colors.text_muted).child(says)),
+            )
+            .children(buttons)
+            .into_any_element()
     }
 
     /// The variables of the frame chosen in the call stack: its scopes and, under each
@@ -463,11 +636,29 @@ impl Render for DebugPanel {
         for row in &call_stack {
             stack.push(self.render_call_stack_row(row, cx));
         }
+        // What can be run stands first, when there is something.
+        let run_rows = self.run_rows(cx);
+        let mut run: Vec<AnyElement> = Vec::new();
+        if !run_rows.is_empty() {
+            let refresh =
+                action("run-refresh", "Refresh").on_click(cx.listener(|this, _, _, cx| {
+                    let _ = this.workspace.update(cx, |workspace, cx| {
+                        workspace.refresh_run_configurations(cx);
+                    });
+                }));
+            let title = div().px_2().py_1().flex().justify_between().text_xs();
+            let refresh = div().text_color(colors.text_muted).child(refresh);
+            run.push(title.child("RUN").child(refresh).into_any_element());
+        }
+        for (index, row) in run_rows.iter().enumerate() {
+            run.push(self.render_run_row(index, row, cx));
+        }
         div()
             .id("debug-panel")
             .size_full()
             .overflow_y_scroll()
             .text_sm()
+            .children(run)
             .children(stack)
             .child(
                 div()

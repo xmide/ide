@@ -8292,3 +8292,138 @@ fn run_configurations_are_started_stopped_and_restarted_each_with_its_channel(
     });
     assert_eq!(printed("Run: WAIT", cx), None);
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn the_debug_panel_lists_what_can_be_run_by_root_and_runs_it(cx: &mut TestAppContext) {
+    let folder = TestFolder::new(
+        "run-panel",
+        &["cards.toml", "box/cards.toml", "empty/cards.toml"],
+    );
+    let home = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", cards).unwrap();
+        let all = cx.default_global::<RunConfigurations>();
+        all.register("acme", vec!["cards".into()], |_, _| {})
+            .unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+    });
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(DebugPanel::ID).unwrap().clone();
+        view.downcast::<DebugPanel>().unwrap()
+    });
+    // A row as "label status", a root as "[name]".
+    let rows = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.run_until_parked();
+        let rows = panel.read_with(cx, |panel, cx| panel.run_rows(cx));
+        let short = |row: &RunRow| match row {
+            RunRow::Root { name } => format!("[{name}]"),
+            RunRow::Configuration { label, status, .. } => match status {
+                None => label.clone(),
+                Some(status) => format!("{label} {status:?}"),
+            },
+        };
+        rows.iter().map(short).collect()
+    };
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(20),
+                "{:?}",
+                rows(cx)
+            );
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_project_roots(cx);
+                workspace.sync_run_roots(cx);
+            });
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(selector).expect("the panel shows it");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+
+    // Nothing to run: no section. Then what the provider says, by root, in its order;
+    // a root with nothing to run is left out.
+    wait(
+        &|cx| workspace.read_with(cx, |workspace, _| workspace.run_roots().count() == 3),
+        cx,
+    );
+    assert!(rows(cx).is_empty());
+    assert!(cx.debug_bounds("run-refresh").is_none());
+    let shell = |id: &str, script: &str| RunConfiguration {
+        id: id.into(),
+        label: id.to_uppercase(),
+        program: "sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: None,
+        env: Vec::new(),
+    };
+    cx.update(|_, cx| {
+        let all = cx.global_mut::<RunConfigurations>();
+        let said = vec![shell("serve", "sleep 600"), shell("deal", "exit 3")];
+        assert!(all.set("acme", &home, said));
+        assert!(all.set("acme", &home.join("box"), vec![shell("pack", "exit 0")]));
+    });
+    let name = home.file_name().unwrap().to_string_lossy().into_owned();
+    let listed = [
+        format!("[{name}]"),
+        "SERVE".into(),
+        "DEAL".into(),
+        "[box]".into(),
+        "PACK".into(),
+    ];
+    assert_eq!(rows(cx), listed);
+    assert!(cx.debug_bounds("run-refresh").is_some());
+
+    // Each is run from its row, which then says how it stands; while it runs it can
+    // be stopped or started again instead.
+    assert!(cx.debug_bounds("run-stop-1").is_none());
+    click("run-start-1", cx);
+    click("run-start-2", cx);
+    click("run-start-4", cx);
+    assert_eq!(rows(cx)[1], "SERVE Running");
+    wait(
+        &|cx| rows(cx)[2] == "DEAL Exited(Some(3))" && rows(cx)[4] == "PACK Exited(Some(0))",
+        cx,
+    );
+    assert!(cx.debug_bounds("run-start-2").is_some());
+    click("run-restart-1", cx);
+    assert_eq!(rows(cx)[1], "SERVE Running");
+    click("run-stop-1", cx);
+    wait(&|cx| rows(cx)[1] == "SERVE Stopped", cx);
+    assert!(cx.debug_bounds("run-start-1").is_some());
+
+    // What still runs stays listed when the provider no longer says it.
+    click("run-start-1", cx);
+    cx.update(|_, cx| {
+        let all = cx.global_mut::<RunConfigurations>();
+        assert!(all.set("acme", &home, vec![shell("deal", "exit 3")]));
+    });
+    assert_eq!(
+        rows(cx)[..3],
+        [
+            format!("[{name}]"),
+            "DEAL Exited(Some(3))".into(),
+            "SERVE Running".into()
+        ]
+    );
+    click("run-stop-2", cx);
+    wait(&|cx| rows(cx).len() == 4, cx);
+    assert_eq!(
+        rows(cx)[1..],
+        ["DEAL Exited(Some(3))", "[box]", "PACK Exited(Some(0))"]
+    );
+}
