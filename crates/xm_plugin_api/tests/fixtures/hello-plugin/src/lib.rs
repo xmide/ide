@@ -17,6 +17,7 @@ use xm_plugin_api::guest::{
     },
     editor::{self, InstanceId, Request, TextEdit},
     process::{self, OutputStream, ProcessId, SpawnOptions},
+        run::{self, RunConfiguration},
     tab,
     tests::{self, TestItem, TestResult, TestState},
     view::{
@@ -564,8 +565,29 @@ impl Plugin for Hello {
         tests::finish(run);
     }
 
-    // The fixture finds nothing to run.
-    fn discover_run_configurations(_root: String, _project: String) {}
+        /// A project of cards can be dealt and shuffled.
+    fn discover_run_configurations(root: String, project: String) {
+        guest::log(LogLevel::Debug, &format!("what runs of {project} in {root}"));
+        let deal = RunConfiguration {
+            id: "deal".into(),
+            label: "Deal the cards".into(),
+            program: "deal".into(),
+            args: vec!["--from".into(), format!("{root}/cards.toml")],
+            cwd: None,
+            env: vec![("DECK".into(), "full".into())],
+        };
+        let shuffle = RunConfiguration {
+            id: "shuffle".into(),
+            label: "Shuffle".into(),
+            program: "bin/shuffle".into(),
+            args: Vec::new(),
+            cwd: Some(format!("{root}/tools")),
+            env: Vec::new(),
+        };
+        // What is said of a root nobody asked about is dropped.
+        run::set_configurations("/elsewhere", &[deal.clone()]);
+        run::set_configurations(&root, &[deal, shuffle]);
+    }
 
     /// Says what the user answered to `ask`.
     fn handle_notification_closed(notification: guest::NotificationId, action: Option<u32>) {

@@ -16,6 +16,7 @@ use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, HostHandler, Limits, LogLevel, MessageLevel, Plugin,
     PluginError, PluginHost, ProgressChange, TextEdit,
     decorations::DecorationSet,
+    run::RunConfiguration,
     tests::{TestItem, TestResult},
     view,
 };
@@ -123,6 +124,19 @@ impl HostHandler for Recorder {
     fn test_output(&mut self, plugin_id: &str, run: u64, text: &str) {
         let line = format!("{plugin_id} run {run} printed {text:?}");
         self.0.lock().unwrap().push(line);
+    }
+
+    fn set_run_configurations(&mut self, plugin_id: &str, root: &str, all: Vec<RunConfiguration>) {
+        let mut lines = vec![format!("{plugin_id} runs in {root}:")];
+        for it in all {
+            let (id, label, program, args) = (it.id, it.label, it.program, it.args);
+            let line = format!(
+                "{id} ({label}): {program} {args:?} in {:?} with {:?}",
+                it.cwd, it.env
+            );
+            lines.push(line);
+        }
+        self.0.lock().unwrap().push(lines.join(" | "));
     }
 
     fn finish_test_run(&mut self, plugin_id: &str, run: u64) {
@@ -648,6 +662,32 @@ fn a_plugin_is_asked_for_the_tests_of_a_project_and_to_run_and_cancel_them() {
         "xmide.hello run 9 finished",
     ];
     assert_eq!(since(before)[1..], cancelled);
+}
+
+#[test]
+fn a_plugin_is_asked_what_can_be_run_in_a_project() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let start = recorder.calls().len();
+
+    // Only for a kind of project its manifest names: the plugin is not called.
+    let refused = plugin.discover_run_configurations(Path::new("/cards"), "cargo");
+    let refused = refused.unwrap_err().to_string();
+    assert_eq!(refused, "plugin xmide.hello finds nothing to run in cargo");
+    assert_eq!(recorder.calls().len(), start);
+
+    // Asked, it says what can be run; what it says of another root is dropped.
+    plugin
+        .discover_run_configurations(Path::new("/cards"), "cards")
+        .unwrap();
+    let expected = [
+        "xmide.hello log LogLevel::Debug: what runs of cards in /cards",
+        "xmide.hello runs in /cards: | \
+         deal (Deal the cards): deal [\"--from\", \"/cards/cards.toml\"] in None \
+         with [(\"DECK\", \"full\")] | \
+         shuffle (Shuffle): bin/shuffle [] in Some(\"/cards/tools\") with []",
+    ];
+    assert_eq!(recorder.calls()[start..], expected);
 }
 
 #[test]

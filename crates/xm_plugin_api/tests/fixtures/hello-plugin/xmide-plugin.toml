@@ -119,3 +119,7 @@ languages = ["greeting"]
 # The cards of a project of cards are its tests.
 [contributes.tests]
 projects = ["cards"]
+
+# And what can be run in it.
+[contributes.run]
+projects = ["cards"]

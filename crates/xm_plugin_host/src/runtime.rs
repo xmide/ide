@@ -17,6 +17,7 @@ use crate::{
     SidecarSpec, TextEdit,
     decorations::{DecorationSet, DocumentId},
     platform,
+    run::RunConfiguration,
     tests::{RunId, TestItem, TestResult},
     view,
 };
@@ -191,6 +192,21 @@ pub enum PluginEvent {
     TestCallFailed {
         plugin_id: String,
         run: Option<RunId>,
+        error: String,
+    },
+    /// A plugin said what can be run in the project at `root`, one it was asked about with
+    /// [`PluginRuntime::discover_run_configurations`]: all of it, replacing what it said
+    /// before.
+    RunConfigurationsSet {
+        plugin_id: String,
+        root: PathBuf,
+        configurations: Vec<RunConfiguration>,
+    },
+    /// A plugin could not be asked what can be run in `root`, as
+    /// [`PluginEvent::ViewEventFailed`].
+    RunDiscoveryFailed {
+        plugin_id: String,
+        root: PathBuf,
         error: String,
     },
     /// A plugin opened a view tab: an editor instance without a file, to be shown in a tab
@@ -434,6 +450,19 @@ impl HostHandler for Forward {
         (self.emit)(PluginEvent::TestRunFinished { plugin_id, run });
     }
 
+    fn set_run_configurations(
+        &mut self,
+        plugin_id: &str,
+        root: &str,
+        configurations: Vec<RunConfiguration>,
+    ) {
+        (self.emit)(PluginEvent::RunConfigurationsSet {
+            plugin_id: plugin_id.into(),
+            root: root.into(),
+            configurations,
+        });
+    }
+
     fn open_tab(
         &mut self,
         plugin_id: &str,
@@ -585,6 +614,11 @@ enum Request {
         plugin_id: String,
         call: TestsCall,
     },
+    DiscoverRun {
+        plugin_id: String,
+        root: PathBuf,
+        project: String,
+    },
     AskEditor {
         plugin_id: String,
         instance: EditorInstanceId,
@@ -625,8 +659,22 @@ impl Request {
     /// Whether this is the text or the visible lines of a document while a newer one for
     /// the same document is among `waiting`: the plugin is busy or the user types faster
     /// than it works, and only the last one matters (decision-33). The same for a question
-    /// about the tests of a root while a later one for that root waits (decision-35).
+    /// about the tests of a root while a later one for that root waits (decision-35), or
+    /// about what can be run in it (decision-36).
     fn is_outdated_by(&self, waiting: &VecDeque<Request>) -> bool {
+        if let Request::DiscoverRun {
+            plugin_id, root, ..
+        } = self
+        {
+            return waiting.iter().any(|later| match later {
+                Request::DiscoverRun {
+                    plugin_id: its,
+                    root: of,
+                    ..
+                } => its == plugin_id && of == root,
+                _ => false,
+            });
+        }
         if let Request::Tests {
             plugin_id,
             call: TestsCall::Discover { root, .. },
@@ -948,6 +996,19 @@ impl PluginRuntime {
         let _ = self.requests.send(Request::Tests { plugin_id, call });
     }
 
+    /// Asks the plugin what can be run in the project at `root`, a root of the kind
+    /// `project`, which its manifest's `contributes.run` names. The answer arrives, now or
+    /// later and as often as the plugin likes, as [`PluginEvent::RunConfigurationsSet`]; a
+    /// failure as [`PluginEvent::RunDiscoveryFailed`]. While the plugin is busy, only the
+    /// last question about a root is put to it.
+    pub fn discover_run_configurations(&self, plugin_id: &str, root: PathBuf, project: String) {
+        let _ = self.requests.send(Request::DiscoverRun {
+            plugin_id: plugin_id.into(),
+            root,
+            project,
+        });
+    }
+
     /// Asks the plugin to open again a view tab from the state it gave it in an earlier
     /// run, as [`PluginEvent::TabStateSet`]. The answer arrives as
     /// [`PluginEvent::TabRestored`] with this `id`, which is the caller's to choose.
@@ -1230,6 +1291,21 @@ impl Plugins {
                     if let Some(run) = run {
                         (self.emit)(PluginEvent::TestRunFinished { plugin_id, run });
                     }
+                }
+            }
+            Request::DiscoverRun {
+                plugin_id,
+                root,
+                project,
+            } => {
+                let asked =
+                    |plugin: &mut Plugin| plugin.discover_run_configurations(&root, &project);
+                if let Err(error) = self.call(&plugin_id, asked) {
+                    (self.emit)(PluginEvent::RunDiscoveryFailed {
+                        plugin_id,
+                        root,
+                        error,
+                    });
                 }
             }
             Request::AskEditor {

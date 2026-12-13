@@ -998,6 +998,8 @@ impl Plugins {
                 document,
                 error,
             } => eprintln!("xmide: [{plugin_id}] document {document} failed: {error}"),
+            // Nothing lists what can be run yet (TASK-36.3).
+            PluginEvent::RunConfigurationsSet { .. } | PluginEvent::RunDiscoveryFailed { .. } => {}
             // What a plugin says of tests goes to the model the test explorer shows, which
             // drops what does not fit it (decision-35).
             PluginEvent::TestItemsSet {

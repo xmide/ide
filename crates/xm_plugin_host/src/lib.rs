@@ -108,6 +108,13 @@ pub mod tests {
 }
 use tests::{RunId, TestItem, TestResult};
 
+/// What can be run in a project, as a plugin finds it (decision-36): the type of the `run`
+/// interface.
+pub mod run {
+    pub use super::bindings::xmide::plugin::run::RunConfiguration;
+}
+use run::RunConfiguration;
+
 /// What the IDE asks of an open editor that keeps the file's data: save, undo, redo, reload.
 pub use bindings::xmide::plugin::editor::Request as EditorRequest;
 
@@ -216,6 +223,17 @@ pub trait HostHandler: Send + 'static {
 
     /// The plugin ends such a run: nothing more is taken for it.
     fn finish_test_run(&mut self, _plugin_id: &str, _run: RunId) {}
+
+    /// The plugin says what can be run in the project at `root`, one it was asked about
+    /// with [`Plugin::discover_run_configurations`]: all of it, replacing what it said
+    /// before. By default it is dropped.
+    fn set_run_configurations(
+        &mut self,
+        _plugin_id: &str,
+        _root: &str,
+        _configurations: Vec<RunConfiguration>,
+    ) {
+    }
 
     /// The plugin opens a view tab: an editor instance without a file, named `instance`
     /// (chosen by the host, from [`FIRST_TAB_INSTANCE`] up), with its title and first tree.
@@ -327,6 +345,9 @@ pub enum PluginError {
     /// in `contributes.tests`, or to run tests of a root it was not asked about: `place`
     /// is that kind, or that root.
     NoTests { plugin_id: String, place: String },
+    /// The plugin was asked what can be run in a kind of project its manifest does not
+    /// name in `contributes.run`.
+    NoRunConfigurations { plugin_id: String, project: String },
 }
 
 impl fmt::Display for PluginError {
@@ -372,6 +393,9 @@ impl fmt::Display for PluginError {
             Self::NoTests { plugin_id, place } => {
                 write!(f, "plugin {plugin_id} finds no tests in {place}")
             }
+            Self::NoRunConfigurations { plugin_id, project } => {
+                write!(f, "plugin {plugin_id} finds nothing to run in {project}")
+            }
         }
     }
 }
@@ -395,6 +419,8 @@ struct State {
     documents: HashSet<DocumentId>,
     /// The project roots the plugin was asked the tests of: those it may say them of.
     test_roots: HashSet<String>,
+    /// The project roots the plugin was asked what can be run in.
+    run_roots: HashSet<String>,
     /// The runs of tests the plugin was asked for and has not finished.
     test_runs: HashSet<RunId>,
     wasi: WasiCtx,
@@ -504,15 +530,14 @@ impl bindings::xmide::plugin::editor::Host for State {
     }
 }
 
-/// The `run` interface is part of the API (decision-36) but the IDE does not list run
-/// configurations yet (TASK-36.2): until then the call is dropped, as for a root the
-/// plugin was not asked about.
+/// What is said of a root the plugin was not asked about is dropped here.
 impl bindings::xmide::plugin::run::Host for State {
-    fn set_configurations(
-        &mut self,
-        _root: String,
-        _configurations: Vec<bindings::xmide::plugin::run::RunConfiguration>,
-    ) {
+    fn set_configurations(&mut self, root: String, configurations: Vec<RunConfiguration>) {
+        if self.run_roots.contains(&root) {
+            let plugin_id = &self.plugin_id;
+            self.handler
+                .set_run_configurations(plugin_id, &root, configurations);
+        }
     }
 }
 
@@ -734,6 +759,7 @@ impl PluginHost {
             tabs_opened: 0,
             documents: HashSet::new(),
             test_roots: HashSet::new(),
+            run_roots: HashSet::new(),
             test_runs: HashSet::new(),
             may_spawn: manifest.capabilities.contains(&Capability::Process),
             handler,
@@ -1016,6 +1042,31 @@ impl Plugin {
             true => self.call(|exports, store| exports.call_cancel_test_run(store, run)),
             false => Ok(()),
         }
+    }
+
+    /// Asks the plugin what can be run in the project at `root`, a root of the kind
+    /// `project`: from now on what it says of that root reaches the handler, whenever it
+    /// says it.
+    ///
+    /// # Errors
+    /// [`PluginError::NoRunConfigurations`] for a kind the plugin's manifest does not name
+    /// in `contributes.run` (the plugin is not called); otherwise as
+    /// [`Plugin::editor_event`].
+    pub fn discover_run_configurations(
+        &mut self,
+        root: &Path,
+        project: &str,
+    ) -> Result<(), PluginError> {
+        let run = self.manifest.run.as_ref();
+        if !run.is_some_and(|run| run.projects.iter().any(|kind| kind == project)) {
+            return Err(PluginError::NoRunConfigurations {
+                plugin_id: self.manifest.id.clone(),
+                project: project.into(),
+            });
+        }
+        let root = root.to_string_lossy().into_owned();
+        self.store.data_mut().run_roots.insert(root.clone());
+        self.call(|exports, store| exports.call_discover_run_configurations(store, &root, project))
     }
 
     fn no_tests(&self, place: &str) -> PluginError {

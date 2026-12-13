@@ -329,10 +329,25 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         next(&events),
         PluginEvent::TestRunFinished { plugin_id, run: 6 } if plugin_id == "xmide.twin"
     ));
-    runtime.discover_tests("xmide.twin", cards, "cards".into());
+    runtime.discover_tests("xmide.twin", cards.clone(), "cards".into());
     assert!(matches!(
         next(&events),
         PluginEvent::TestCallFailed { run: None, .. }
+    ));
+    // What can be run in a project, as an event; a question that cannot be put is reported.
+    runtime.discover_run_configurations("xmide.hello", cards.clone(), "cards".into());
+    assert!(matches!(next(&events), PluginEvent::Log { .. }));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::RunConfigurationsSet { plugin_id, root, configurations }
+            if plugin_id == "xmide.hello" && root == cards && configurations.len() == 2
+                && configurations[0].program == "deal"
+    ));
+    runtime.discover_run_configurations("xmide.hello", cards.clone(), "cargo".into());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::RunDiscoveryFailed { root, error, .. }
+            if root == cards && error.contains("finds nothing to run in cargo")
     ));
     // A view tab the plugin opens itself: an instance of the host's, with its tree.
     runtime.run_command("xmide.hello", "open-card");
@@ -732,6 +747,9 @@ fn only_the_last_text_and_lines_waiting_for_a_busy_plugin_are_delivered() {
     runtime.discover_tests("xmide.hello", cards.clone(), "cards".into());
     runtime.discover_tests("xmide.hello", other.clone(), "cards".into());
     runtime.discover_tests("xmide.hello", cards.clone(), "cards".into());
+    // And only the last one about what can be run in it.
+    runtime.discover_run_configurations("xmide.hello", cards.clone(), "cards".into());
+    runtime.discover_run_configurations("xmide.hello", cards.clone(), "cards".into());
     release.send(()).unwrap();
     assert!(matches!(
         next(&events),
@@ -754,6 +772,11 @@ fn only_the_last_text_and_lines_waiting_for_a_busy_plugin_are_delivered() {
             PluginEvent::TestItemsSet { root, .. } if root == asked
         ));
     }
+    assert!(matches!(next(&events), PluginEvent::Log { .. }));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::RunConfigurationsSet { .. }
+    ));
 
     // Nothing is behind: what is sent now is taken at once.
     runtime.send_document_text("xmide.hello", 3, 4, "Hi".into());
