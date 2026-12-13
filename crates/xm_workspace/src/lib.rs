@@ -396,6 +396,9 @@ pub struct Workspace {
     debug_sessions: Vec<debug_sessions::DebugSession>,
     /// How many debug sessions this workspace started so far: the id of the last one.
     debug_sessions_started: u64,
+    /// The session whose stop, controls and status are shown: one of `debug_sessions`,
+    /// while there are any.
+    selected_debug_session: Option<xm_project::DebugSessionId>,
     /// What Start Debugging was last chosen to start, project by project; saved with the
     /// folder's session.
     debug_choices: Vec<xm_project::DebugChoice>,
@@ -554,6 +557,7 @@ impl Workspace {
             language_servers_started: 0,
             debug_sessions: Vec::new(),
             debug_sessions_started: 0,
+            selected_debug_session: None,
             debug_choices: Vec::new(),
             stopped_line: None,
             chosen_frame_line: None,

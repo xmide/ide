@@ -6201,9 +6201,9 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
     // The adapter is greeted, configured and launches the program.
     wait(&running, cx);
     assert_eq!(status(cx).as_deref(), Some("Debugging: Debug card"));
-    // One thing is debugged at a time.
+    // What is being debugged is not started again.
     start(cx);
-    let refusal = "Something is being debugged already: stop it first.";
+    let refusal = "Debug card is being debugged already: stop it first.";
     assert_eq!(said(cx).as_deref(), Some(refusal));
     assert_eq!(sessions(cx).len(), 1);
 
@@ -7427,6 +7427,176 @@ fn the_variables_of_the_chosen_frame_are_listed_and_asked_for_when_opened(cx: &m
         workspace.debug_control(DebugControl::Continue)
     });
     wait(&[], cx);
+}
+
+#[gpui::test]
+fn several_debug_sessions_run_at_once_and_the_selected_one_is_shown(cx: &mut TestAppContext) {
+    use xm_project::DebugSessionId;
+
+    let folder = TestFolder::new("debug-several", &["a.card", "b.dice"]);
+    let real = folder.0.canonicalize().unwrap();
+    let (card, dice) = (real.join("a.card"), real.join("b.dice"));
+    for file in [&card, &dice] {
+        std::fs::write(file, "one\ntwo\nthree\nfour\n").unwrap();
+    }
+    let (workspace, cx) = open_workspace(cx);
+    // A debugger for each of two languages, whose programs stop as they start.
+    cx.update(|_, cx| {
+        for (language, file, line) in [("card", &card, 3), ("dice", &dice, 2)] {
+            let languages = cx.default_global::<LanguageIdRegistry>();
+            let ending = format!(".{language}");
+            languages.register("games", language, move |name| {
+                name.ends_with(&ending).then_some(5)
+            });
+            let debugger = DeclaredDebugger {
+                owner: "games".into(),
+                owner_name: "Games".into(),
+                id: format!("{language}-debug").into(),
+                languages: vec![language.into()],
+                program: fake_debug_adapter().to_string_lossy().into_owned(),
+                args: vec![format!("--stop={}:{line}", file.display())],
+                configurations: vec![DeclaredDebugConfiguration {
+                    name: format!("Debug {language}").into(),
+                    start: DebugStart::Launch,
+                    arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+                }],
+            };
+            cx.default_global::<DebuggerRegistry>().register(debugger);
+        }
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+    });
+    cx.run_until_parked();
+    // Start Debugging would continue the stopped program of the selected session.
+    let start_on = |file: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(file, window, cx);
+            workspace.start_debugging_with(window, cx);
+        });
+    };
+    let select = |id: u64, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.select_debug_session(DebugSessionId(id), window, cx);
+        });
+    };
+    // The selected session, the status, and the lines marked as stopped on in each file.
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let marked = |file: &std::path::Path| {
+                let document = workspace.document_of(file, cx);
+                let lines = document.map(|document| {
+                    let markers = document.read(cx).gutter_markers(STOPPED_LINE_MARKERS);
+                    markers.iter().map(|marker| marker.line).collect::<Vec<_>>()
+                });
+                lines.unwrap_or_default()
+            };
+            let selected = workspace.selected_debug_session().map(|id| id.0);
+            let status = workspace.debug_status().map(|status| status.to_string());
+            (selected, status, marked(&card), marked(&dice))
+        })
+    };
+    // Waits for the adapters, real processes, until what is shown is `wanted`.
+    let wait = |selected: Option<u64>,
+                status: Option<&str>,
+                card: &[usize],
+                dice: &[usize],
+                cx: &mut gpui::VisualTestContext| {
+        let wanted = (
+            selected,
+            status.map(str::to_string),
+            card.to_vec(),
+            dice.to_vec(),
+        );
+        let start = std::time::Instant::now();
+        loop {
+            cx.run_until_parked();
+            let shown = shown(cx);
+            if shown == wanted {
+                return;
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "shown {shown:?}, not {wanted:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let sessions = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.debug_sessions())
+    };
+    let applies = |control: DebugControl, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.debug_control_applies(control))
+    };
+
+    // One session, stopped: it is the selected one.
+    start_on(&card, cx);
+    wait(Some(1), Some("Paused: Debug card"), &[2], &[], cx);
+
+    // Another is started while it goes on: it is selected, with an adapter of its own,
+    // and the marks of the first one's stop go until that one is selected again.
+    start_on(&dice, cx);
+    assert_eq!(shown(cx).0, Some(2));
+    wait(Some(2), Some("Paused: Debug dice (+1)"), &[], &[1], cx);
+    let [first, second] = &sessions(cx)[..] else {
+        panic!("not two sessions");
+    };
+    assert_eq!(
+        (&*first.debugger, &*second.debugger),
+        ("card-debug", "dice-debug")
+    );
+    assert_ne!(first.process, second.process);
+
+    // What is being debugged already is not started again.
+    start_on(&dice, cx);
+    let said = cx.update(|_, cx| {
+        let center = NotificationCenter::global(cx).read(cx);
+        let texts = center.shown().map(|(_, shown)| shown.text.to_string());
+        texts.last()
+    });
+    let refusal = "Debug dice is being debugged already: stop it first.";
+    assert_eq!(said.as_deref(), Some(refusal));
+    assert_eq!(sessions(cx).len(), 2);
+
+    // The stop shown is that of the selected session, and a session that is over cannot
+    // be selected.
+    select(1, cx);
+    wait(Some(1), Some("Paused: Debug card (+1)"), &[2], &[], cx);
+    let frames = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let stop = workspace.debug_stop().unwrap();
+            stop.frames[0].file.clone()
+        })
+    };
+    assert_eq!(frames(cx).as_deref(), Some(&*card));
+    select(7, cx);
+    assert_eq!(shown(cx).0, Some(1));
+
+    // The controls are for the selected session: the second steps, and is selected again
+    // when its program has stopped, although the first was selected meanwhile.
+    select(2, cx);
+    assert!(applies(DebugControl::StepOver, cx));
+    workspace.update(cx, |workspace, _| {
+        workspace.debug_control(DebugControl::StepOver)
+    });
+    select(1, cx);
+    assert_eq!(shown(cx).0, Some(1));
+    wait(Some(2), Some("Paused: Debug dice (+1)"), &[], &[2], cx);
+    assert_eq!(frames(cx).as_deref(), Some(&*dice));
+
+    // Stop Debugging ends the selected session only: the other takes its place.
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait(Some(1), Some("Paused: Debug card"), &[2], &[], cx);
+    let [left] = &sessions(cx)[..] else {
+        panic!("not one session");
+    };
+    assert_eq!(
+        (left.id, left.state),
+        (DebugSessionId(1), DebugSessionState::Stopped)
+    );
+    assert!(applies(DebugControl::Continue, cx));
+
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait(None, None, &[], &[], cx);
+    assert!(sessions(cx).is_empty());
 }
 
 #[gpui::test]

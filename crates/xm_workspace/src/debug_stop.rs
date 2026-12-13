@@ -7,6 +7,9 @@
 //! is: the file is shown with the cursor on that line, which has a mark of its own in the
 //! gutter until the program goes on.
 //!
+//! With several sessions, what is shown is the stop of the selected one (see
+//! `debug_sessions.rs`), which a session becomes when its program stops.
+//!
 //! The user can look elsewhere in the stopped program: the stack of another thread is
 //! asked for when the thread is opened, and going to a frame makes it the chosen one,
 //! whose line has a mark too when it is not the line the program is stopped on.
@@ -97,26 +100,48 @@ pub(crate) struct StopAnswer {
 }
 
 impl Workspace {
-    /// Where the program being debugged is stopped, if it is.
+    /// Where the program of the selected debug session is stopped, if it is.
     pub fn debug_stop(&self) -> Option<&DebugStop> {
-        let mut stops = self
-            .debug_sessions
-            .iter()
-            .filter_map(|session| session.stop.as_ref());
-        stops.next().map(|(_, stop)| stop)
+        let stop = self.selected_session()?.stop.as_ref();
+        stop.map(|(_, stop)| stop)
+    }
+
+    /// The selected session is another, or over: the marks of the stop that was shown
+    /// go, and where the program of the session selected now is stopped, if it is, is
+    /// shown as when it stopped, on the frame that was chosen.
+    pub(crate) fn show_selected_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_stopped_line(cx);
+        self.clear_chosen_frame_line(cx);
+        let Some(stop) = self.debug_stop() else {
+            return;
+        };
+        let mut in_files = stop.frames.iter();
+        let top = in_files.find_map(|frame| Some((frame.file.clone()?, frame.line)));
+        let chosen = stop.chosen;
+        if let Some((file, line)) = top {
+            self.show_stopped_line(&file, line, window, cx);
+        }
+        if let Some((thread, index)) = chosen {
+            self.go_to_frame(thread, index, window, cx);
+        }
     }
 
     /// The adapter of the session `id` says the program stopped (the body of a `stopped`
     /// event): it is asked for the threads, and for the stack of the one that stopped.
+    /// It is the selected session from now on.
     pub(crate) fn program_stopped(
         &mut self,
         id: DebugSessionId,
         body: &Value,
         cx: &mut Context<Self>,
     ) {
+        if !self.debug_sessions.iter().any(|session| session.id == id) {
+            return;
+        }
+        self.selected_debug_session = Some(id);
         self.clear_stopped_line(cx);
-        let mut sessions = self.debug_sessions.iter_mut();
-        let Some(session) = sessions.find(|session| session.id == id) else {
+        self.clear_chosen_frame_line(cx);
+        let Some(session) = self.selected_session_mut() else {
             return;
         };
         session.stops += 1;
@@ -158,8 +183,11 @@ impl Workspace {
         }
         session.stop = None;
         session.state = DebugSessionState::Running;
-        self.clear_stopped_line(cx);
-        self.clear_chosen_frame_line(cx);
+        // The marks are of the selected session's stop.
+        if self.selected_debug_session == Some(id) {
+            self.clear_stopped_line(cx);
+            self.clear_chosen_frame_line(cx);
+        }
         cx.notify();
     }
 
@@ -186,7 +214,8 @@ impl Workspace {
     }
 
     /// The adapter of the session `id` said what the stack of a thread is. If it is the
-    /// one that stopped, the place of its first frame that is in a file is shown.
+    /// one that stopped, the place of its first frame that is in a file is shown, unless
+    /// another session was selected since: then it is shown when this one is selected.
     pub(crate) fn stack_answered(
         &mut self,
         id: DebugSessionId,
@@ -194,6 +223,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let selected = self.selected_debug_session == Some(id);
         let Some(stop) = self.stop_answered(id, &answer) else {
             return;
         };
@@ -229,8 +259,10 @@ impl Workspace {
         if let Some((index, file)) = place {
             let line = stop.frames[index].line;
             stop.chosen = stop.thread.map(|thread| (thread, index));
-            self.show_stopped_line(&file, line, window, cx);
-            self.ask_scopes();
+            if selected {
+                self.show_stopped_line(&file, line, window, cx);
+                self.ask_scopes();
+            }
         }
     }
 
@@ -251,8 +283,7 @@ impl Workspace {
     /// listed. Closes it if it was open. Nothing for the thread that stopped, whose stack
     /// is always known.
     pub fn open_thread(&mut self, thread: i64, cx: &mut Context<Self>) {
-        let mut sessions = self.debug_sessions.iter_mut();
-        let Some(session) = sessions.find(|session| session.stop.is_some()) else {
+        let Some(session) = self.selected_session_mut() else {
             return;
         };
         let Some((serial, stop)) = session.stop.as_mut() else {
@@ -290,8 +321,8 @@ impl Workspace {
             return;
         };
         self.clear_chosen_frame_line(cx);
-        let mut stops = self.debug_sessions.iter_mut();
-        let stop = stops.find_map(|session| session.stop.as_mut());
+        let selected = self.selected_session_mut();
+        let stop = selected.and_then(|session| session.stop.as_mut());
         // The frame the stopped line's mark is for.
         let mut top = None;
         if let Some((_, stop)) = stop {

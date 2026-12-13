@@ -1,6 +1,6 @@
 //! Making the program being debugged go on: continue, pause, and the three steps.
 //!
-//! Each is asked of the adapter of the session, for the thread of the frame chosen in the
+//! Each is asked of the adapter of the selected session, for the thread of the frame chosen in the
 //! call stack (see `debug_stop.rs`). The program is taken to run again once the adapter
 //! accepts; where it stops next, the adapter says as for any stop. A toolbar over the
 //! editors has them, and Stop, while something is being debugged.
@@ -70,7 +70,7 @@ impl Workspace {
     /// Whether `control` can be asked for now: Pause while the program runs, the others
     /// while it is stopped.
     pub fn debug_control_applies(&self, control: DebugControl) -> bool {
-        let state = self.debug_sessions.first().map(|session| session.state);
+        let state = self.selected_session().map(|session| session.state);
         match control {
             DebugControl::Pause => state == Some(DebugSessionState::Running),
             _ => state == Some(DebugSessionState::Stopped),
@@ -84,7 +84,7 @@ impl Workspace {
         if !self.debug_control_applies(control) {
             return;
         }
-        let Some(session) = self.debug_sessions.first() else {
+        let Some(session) = self.selected_session() else {
             return;
         };
         // The answers come on a thread of the adapter's.
@@ -146,7 +146,7 @@ impl Workspace {
     /// The toolbar over the editors while something is being debugged: Continue or Pause,
     /// the steps, and Stop. Those that do not apply now are dimmed, and do nothing.
     pub(crate) fn render_debug_toolbar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        self.debug_sessions.first()?;
+        self.selected_session()?;
         let colors = xm_theme::colors(cx);
         let button = |(name, glyph): (&'static str, &'static str), label: &'static str| {
             div()

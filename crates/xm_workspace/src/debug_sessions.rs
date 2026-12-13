@@ -12,7 +12,13 @@
 //! adapter is started, and ends there when the adapter's process ends, whether Stop
 //! Debugging asked for it, the program being debugged finished, or the adapter died, of
 //! which the user is told. The sessions are stopped when another folder is opened and when
-//! the window closes. For now a window has one session at a time.
+//! the window closes.
+//!
+//! Several sessions can run at once, each with its adapter; only what is already being
+//! debugged in the same folder is not started again. One of them is the selected one: the
+//! one started last, or the one whose program stopped last, unless the user selects
+//! another; when it ends, another takes its place. The stop that is shown, the debug
+//! toolbar and the status bar are those of the selected session.
 //!
 //! A session is told where to stop: once its adapter is ready to be configured it is sent
 //! the enabled breakpoints of every file written in a language of its debugger, file by
@@ -135,6 +141,8 @@ pub(crate) struct DebugSession {
     owner_name: SharedString,
     debugger: Arc<str>,
     configuration: SharedString,
+    /// The folder its adapter runs in.
+    root: PathBuf,
     /// The ids of the languages its debugger debugs.
     languages: Vec<String>,
     /// The id of the output channel with what the program and the adapter print.
@@ -204,14 +212,53 @@ impl Workspace {
         self.debug_sessions.iter().map(shown).collect()
     }
 
-    /// What the status bar says while something is being debugged.
+    /// The session the stop shown, the debug toolbar and the status bar are of, while
+    /// something is being debugged.
+    pub fn selected_debug_session(&self) -> Option<DebugSessionId> {
+        self.selected_debug_session
+    }
+
+    pub(crate) fn selected_session(&self) -> Option<&DebugSession> {
+        let selected = self.selected_debug_session?;
+        let mut sessions = self.debug_sessions.iter();
+        sessions.find(|session| session.id == selected)
+    }
+
+    pub(crate) fn selected_session_mut(&mut self) -> Option<&mut DebugSession> {
+        let selected = self.selected_debug_session?;
+        let mut sessions = self.debug_sessions.iter_mut();
+        sessions.find(|session| session.id == selected)
+    }
+
+    /// Selects the session `id`: where its program is stopped, if it is, is shown in
+    /// place of what was. Nothing, if the session is over.
+    pub fn select_debug_session(
+        &mut self,
+        id: DebugSessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.debug_sessions.iter().any(|session| session.id == id) {
+            return;
+        }
+        self.selected_debug_session = Some(id);
+        self.show_selected_stop(window, cx);
+        cx.notify();
+    }
+
+    /// What the status bar says while something is being debugged: how the selected
+    /// session is doing, and how many more there are.
     pub(crate) fn debug_status(&self) -> Option<SharedString> {
-        let session = self.debug_sessions.first()?;
+        let session = self.selected_session()?;
         let name = &session.configuration;
-        Some(match session.state {
-            DebugSessionState::Starting => format!("Starting debugger: {name}").into(),
-            DebugSessionState::Running => format!("Debugging: {name}").into(),
-            DebugSessionState::Stopped => format!("Paused: {name}").into(),
+        let status = match session.state {
+            DebugSessionState::Starting => format!("Starting debugger: {name}"),
+            DebugSessionState::Running => format!("Debugging: {name}"),
+            DebugSessionState::Stopped => format!("Paused: {name}"),
+        };
+        Some(match self.debug_sessions.len() - 1 {
+            0 => status.into(),
+            others => format!("{status} (+{others})").into(),
         })
     }
 
@@ -219,7 +266,7 @@ impl Workspace {
     /// language. With several, or several things one can be started on, the one chosen
     /// last for the file's project is started, and the first time the user chooses from
     /// a list. Where nothing can be started, the user is told why. While the program
-    /// being debugged is stopped, it continues instead.
+    /// of the selected session is stopped, it continues instead.
     pub fn start_debugging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.debug_control_applies(DebugControl::Continue) {
             return self.debug_control(DebugControl::Continue);
@@ -233,10 +280,7 @@ impl Workspace {
     }
 
     fn begin_debugging(&mut self, choose: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let started = match self.debug_sessions.is_empty() {
-            true => self.start_or_choose(choose, window, cx),
-            false => Err("Something is being debugged already: stop it first.".to_string()),
-        };
+        let started = self.start_or_choose(choose, window, cx);
         self.say_debug_refusal(started, cx);
     }
 
@@ -341,7 +385,8 @@ impl Workspace {
         Ok(())
     }
 
-    /// Starts the adapter of a debugger on one of its configurations, for `file`.
+    /// Starts the adapter of a debugger on one of its configurations, for `file`, unless
+    /// that is being debugged already in the folder the adapter would run in.
     fn start_debug_session(
         &mut self,
         file: &Path,
@@ -350,6 +395,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let (file, root) = self.debug_place(file);
+        let same = |session: &DebugSession| {
+            session.owner == debugger.owner
+                && session.debugger == debugger.id
+                && session.configuration == configuration.name
+                && session.root == root
+        };
+        if self.debug_sessions.iter().any(same) {
+            let name = &configuration.name;
+            return Err(format!("{name} is being debugged already: stop it first."));
+        }
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let arguments = (configuration.arguments)(&|variable| match variable {
             "file" => text(&file),
@@ -359,7 +414,7 @@ impl Workspace {
         let spec = AdapterSpec {
             program: debugger.program.clone(),
             args: debugger.args.clone(),
-            cwd: root,
+            cwd: root.clone(),
             env: Vec::new(),
             adapter_id: debugger.id.to_string(),
             start: configuration.start,
@@ -381,7 +436,9 @@ impl Workspace {
         let listening = cx.spawn_in(window, async move |workspace, cx| {
             while let Ok(news) = events.recv().await {
                 let handled = workspace.update_in(cx, |workspace, window, cx| match news {
-                    SessionNews::Adapter(event) => workspace.debug_adapter_event(id, event, cx),
+                    SessionNews::Adapter(event) => {
+                        workspace.debug_adapter_event(id, event, window, cx);
+                    }
                     SessionNews::Breakpoints(answer) => {
                         workspace.breakpoints_answered(id, answer, cx);
                     }
@@ -416,6 +473,7 @@ impl Workspace {
             owner_name: debugger.owner_name,
             debugger: debugger.id,
             configuration: configuration.name,
+            root,
             languages: debugger.languages,
             state: DebugSessionState::Starting,
             stop: None,
@@ -431,6 +489,8 @@ impl Workspace {
         // From now on a breakpoint counts only once the adapter has confirmed it.
         self.breakpoints.begin_session(id);
         self.refresh_breakpoints(cx);
+        // What was started last is what the user looks at.
+        self.select_debug_session(id, window, cx);
         Ok(())
     }
 
@@ -460,9 +520,10 @@ impl Workspace {
         (folder.join(inside), root)
     }
 
-    /// Stop Debugging: the adapters are told to end, and the sessions end when they do.
+    /// Stop Debugging: the adapter of the selected session is told to end, and the
+    /// session ends when it does.
     pub fn stop_debugging(&mut self) {
-        for session in &self.debug_sessions {
+        if let Some(session) = self.selected_session() {
             session.adapter.stop();
         }
     }
@@ -471,6 +532,7 @@ impl Workspace {
     /// their adapters are told to stop.
     pub(crate) fn stop_debug_sessions(&mut self, cx: &mut Context<Self>) {
         let sessions = std::mem::take(&mut self.debug_sessions);
+        self.selected_debug_session = None;
         // What they printed goes with the folder.
         let channels = cx.default_global::<OutputChannels>();
         let ended = self.ended_debug_channels.drain(..);
@@ -493,6 +555,7 @@ impl Workspace {
     /// would outlive it.
     pub(crate) fn end_debug_sessions(&mut self) {
         self.debug_sessions.clear();
+        self.selected_debug_session = None;
     }
 
     /// What the adapter of the session `id` did. Nothing, if the session is over.
@@ -500,6 +563,7 @@ impl Workspace {
         &mut self,
         id: DebugSessionId,
         event: AdapterEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let is_it = |session: &DebugSession| session.id == id;
@@ -560,9 +624,13 @@ impl Workspace {
                 let session = self.debug_sessions.remove(at);
                 self.ended_debug_channels.push(session.channel.clone());
                 self.breakpoints.end_session(id);
-                if session.stop.is_some() {
-                    self.clear_stopped_line(cx);
-                    self.clear_chosen_frame_line(cx);
+                if self.selected_debug_session == Some(id) {
+                    // Another takes its place: one whose program is stopped, if any.
+                    let mut latest = self.debug_sessions.iter().rev();
+                    let stopped = latest.find(|session| session.stop.is_some());
+                    let next = stopped.or(self.debug_sessions.last());
+                    self.selected_debug_session = next.map(|session| session.id);
+                    self.show_selected_stop(window, cx);
                 }
                 self.refresh_breakpoints(cx);
                 if failed(&exit) {

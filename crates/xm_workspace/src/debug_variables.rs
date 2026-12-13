@@ -60,8 +60,7 @@ impl Workspace {
     /// The frame chosen in the call stack changed: what was known of the variables is
     /// forgotten, and the adapter is asked for the scopes of that frame.
     pub(crate) fn ask_scopes(&mut self) {
-        let mut sessions = self.debug_sessions.iter_mut();
-        let Some(session) = sessions.find(|session| session.stop.is_some()) else {
+        let Some(session) = self.selected_session_mut() else {
             return;
         };
         let Some((serial, stop)) = session.stop.as_mut() else {
@@ -84,8 +83,7 @@ impl Workspace {
     /// Opens the scope or variable the adapter knows by `reference`: what is in it is
     /// asked for, to be listed. Closes it if it was open.
     pub fn open_variables(&mut self, reference: i64, cx: &mut Context<Self>) {
-        let mut sessions = self.debug_sessions.iter_mut();
-        let Some(session) = sessions.find(|session| session.stop.is_some()) else {
+        let Some(session) = self.selected_session_mut() else {
             return;
         };
         let Some((serial, stop)) = session.stop.as_mut() else {
