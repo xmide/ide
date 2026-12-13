@@ -51,8 +51,9 @@ use xm_workspace::{
     CustomEditorView, DebugArguments, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
     DeclaredDebugger, DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest,
     LanguageIdRegistry, LanguageServerRegistry, Notification, NotificationCenter,
-    NotificationLevel, OutputChannels, Progress, ProjectKindRegistry, RunId, SavedView,
-    SecondarySidePanelRegistry, SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
+    NotificationLevel, OutputChannels, Progress, ProjectKindRegistry, RunConfigurations,
+    RunDiscovery, RunId, SavedView, SecondarySidePanelRegistry, SidePanelRegistry, TestRequest,
+    Tests, ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -818,6 +819,7 @@ impl Plugins {
                 register_languages(&manifest, cx);
                 register_decorator(&manifest, cx);
                 register_tests(&manifest, cx);
+                register_run(&manifest, cx);
                 register_language_servers(&manifest, &folder, cx);
                 register_debuggers(&manifest, &folder, cx);
                 // Its view tabs of an earlier run, in the folders that are open or will be.
@@ -998,8 +1000,24 @@ impl Plugins {
                 document,
                 error,
             } => eprintln!("xmide: [{plugin_id}] document {document} failed: {error}"),
-            // Nothing lists what can be run yet (TASK-36.3).
-            PluginEvent::RunConfigurationsSet { .. } | PluginEvent::RunDiscoveryFailed { .. } => {}
+            // What a plugin says can be run is kept for its root (decision-36).
+            PluginEvent::RunConfigurationsSet {
+                plugin_id,
+                root,
+                configurations,
+            } => {
+                let all = configurations.into_iter().map(convert::run_configuration);
+                let kept = cx.default_global::<RunConfigurations>();
+                kept.set(&plugin_id, &root, all.collect());
+            }
+            PluginEvent::RunDiscoveryFailed {
+                plugin_id,
+                root,
+                error,
+            } => {
+                let root = root.display();
+                eprintln!("xmide: [{plugin_id}] was not asked what runs in {root}: {error}");
+            }
             // What a plugin says of tests goes to the model the test explorer shows, which
             // drops what does not fit it (decision-35).
             PluginEvent::TestItemsSet {
@@ -1386,6 +1404,29 @@ fn register_tests(manifest: &Manifest, cx: &mut App) {
     }
 }
 
+/// Makes a plugin that was just activated and finds run configurations the provider of
+/// those of its project kinds, under its id (decision-36): what the IDE asks goes to the
+/// plugin, on its thread.
+fn register_run(manifest: &Manifest, cx: &mut App) {
+    let Some(run) = &manifest.run else {
+        return;
+    };
+    let plugin_id = manifest.id.clone();
+    let ask = move |asked: RunDiscovery, cx: &mut App| {
+        let plugins = cx.try_global::<Plugins>();
+        if let Some(runtime) = plugins.and_then(|plugins| plugins.runtime.as_ref()) {
+            runtime.discover_run_configurations(&plugin_id, asked.root, asked.kind);
+        }
+    };
+    let registry = cx.default_global::<RunConfigurations>();
+    if let Err(error) = registry.register(&manifest.id, run.projects.clone(), ask) {
+        eprintln!(
+            "xmide: [{}] not asked what can be run: {error}",
+            manifest.id
+        );
+    }
+}
+
 /// Makes the languages of a plugin that was just activated known to the IDE, under the
 /// plugin's id: a file with one of a language's names is then a file of that language.
 fn register_languages(manifest: &Manifest, cx: &mut App) {
@@ -1514,6 +1555,10 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     }
     if manifest.tests.is_some() {
         cx.default_global::<Tests>().unregister_owner(&manifest.id);
+    }
+    if manifest.run.is_some() {
+        let registry = cx.default_global::<RunConfigurations>();
+        registry.unregister_owner(&manifest.id);
     }
     cx.refresh_windows();
 }
@@ -2528,6 +2573,95 @@ mod tests {
             assert!(tests.explorer().root("acme.hello", cards).is_none());
             assert!(tests.explorer().root("acme.other", cards).is_some());
             assert!(tests.register("acme.hello", Vec::new(), |_, _| {}).is_ok());
+        });
+    }
+
+    #[gpui::test]
+    fn what_a_plugin_says_can_be_run_is_kept_for_its_root(cx: &mut TestAppContext) {
+        use xm_plugin_host::run as host;
+        const RUN_MANIFEST: &str = r#"
+            id = "acme.hello"
+            name = "Hello"
+            version = "1.0.0"
+            api_version = "0.1"
+            entry = "hello.wasm"
+
+            [[contributes.projects]]
+            id = "cards"
+            markers = ["cards.toml"]
+
+            [contributes.run]
+            projects = ["cards"]
+        "#;
+        cx.update(|cx| {
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+            cx.set_global(Plugins::default());
+        });
+        let manifest = Box::new(Manifest::parse(RUN_MANIFEST).unwrap());
+        let folder = PathBuf::from("/plugins/hello");
+        apply(PluginEvent::Activated { manifest, folder }, cx);
+        let cards = Path::new("/cards");
+
+        // The plugin is the provider: a workspace with such a root adds it.
+        cx.update(|cx| {
+            let all = cx.global_mut::<RunConfigurations>();
+            assert!(all.register("acme.hello", Vec::new(), |_, _| {}).is_err());
+            all.add_root("acme.hello", cards);
+        });
+        let deal = host::RunConfiguration {
+            id: "deal".into(),
+            label: "Deal the cards".into(),
+            program: "deal".into(),
+            args: vec!["--from".into(), "cards.toml".into()],
+            cwd: Some("/cards/tools".into()),
+            env: vec![("DECK".into(), "full".into())],
+        };
+        let said = |plugin_id: &str, root: &str| PluginEvent::RunConfigurationsSet {
+            plugin_id: plugin_id.into(),
+            root: root.into(),
+            configurations: vec![deal.clone()],
+        };
+        apply(said("acme.hello", "/cards"), cx);
+        apply(said("acme.hello", "/elsewhere"), cx);
+        apply(said("acme.other", "/cards"), cx);
+        let failed = PluginEvent::RunDiscoveryFailed {
+            plugin_id: "acme.hello".into(),
+            root: cards.into(),
+            error: "is not running".into(),
+        };
+        apply(failed, cx);
+        cx.update(|cx| {
+            let all = cx.global::<RunConfigurations>();
+            let [kept] = all.of("acme.hello", cards).unwrap() else {
+                panic!("not one configuration");
+            };
+            assert_eq!(
+                (kept.id.as_str(), kept.label.as_str()),
+                ("deal", "Deal the cards")
+            );
+            assert_eq!(
+                (kept.program.as_str(), &kept.args[..]),
+                (
+                    "deal",
+                    &["--from".to_string(), "cards.toml".to_string()][..]
+                )
+            );
+            assert_eq!(kept.cwd.as_deref(), Some(Path::new("/cards/tools")));
+            assert_eq!(kept.env, [("DECK".to_string(), "full".to_string())]);
+            assert!(all.of("acme.hello", Path::new("/elsewhere")).is_none());
+            assert!(all.of("acme.other", cards).is_none());
+        });
+
+        // Unloaded, it provides nothing, and what it said is gone.
+        let unloaded = PluginEvent::Unloaded {
+            plugin_id: "acme.hello".into(),
+        };
+        apply(unloaded, cx);
+        cx.update(|cx| {
+            let all = cx.global_mut::<RunConfigurations>();
+            assert!(all.of("acme.hello", cards).is_none());
+            assert!(all.register("acme.hello", Vec::new(), |_, _| {}).is_ok());
         });
     }
 }

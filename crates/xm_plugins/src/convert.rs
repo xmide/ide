@@ -8,7 +8,7 @@ use xm_editor::{
     RangeStyle,
 };
 use xm_plugin_host::view as wit;
-use xm_plugin_host::{decorations, tests};
+use xm_plugin_host::{decorations, run, tests};
 use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
 use xm_workspace::{DocumentDecorations, TestState};
@@ -204,5 +204,17 @@ pub(crate) fn test_result(result: tests::TestResult) -> xm_workspace::TestResult
         file: result.file.map(Into::into),
         line: result.line,
         duration_ms: result.duration_ms,
+    }
+}
+
+/// Something that can be run as a plugin describes it, as the IDE keeps it.
+pub(crate) fn run_configuration(it: run::RunConfiguration) -> xm_workspace::RunConfiguration {
+    xm_workspace::RunConfiguration {
+        id: it.id,
+        label: it.label,
+        program: it.program,
+        args: it.args,
+        cwd: it.cwd.map(Into::into),
+        env: it.env,
     }
 }

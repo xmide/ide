@@ -7993,3 +7993,137 @@ fn the_tests_of_an_open_file_have_gutter_markers_that_run_them(cx: &mut TestAppC
     });
     assert_eq!(markers(cx), []);
 }
+
+#[gpui::test]
+fn what_can_be_run_in_the_project_roots_is_asked_of_its_providers_and_kept(
+    cx: &mut TestAppContext,
+) {
+    use std::{cell::RefCell, rc::Rc};
+    let files = [
+        "cards.toml",
+        "box/cards.toml",
+        "Cargo.toml",
+        "docs/readme.md",
+    ];
+    let folder = TestFolder::new("run-roots", &files);
+    // As the workspace names it: the system's temporary folder is behind a link.
+    let home = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let asked: Rc<RefCell<Vec<RunDiscovery>>> = Rc::default();
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", cards).unwrap();
+        let cargo = |name: &str| name == "Cargo.toml";
+        registry.register("acme", "cargo", cargo).unwrap();
+        // The provider for one of its kinds, once.
+        let all = cx.default_global::<RunConfigurations>();
+        let asked = asked.clone();
+        let ask = move |request, _: &mut App| asked.borrow_mut().push(request);
+        all.register("acme", vec!["cards".into()], ask).unwrap();
+        assert!(all.register("acme", Vec::new(), |_, _| {}).is_err());
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    let roots = |cx: &mut gpui::VisualTestContext| -> Vec<std::path::PathBuf> {
+        workspace.read_with(cx, |workspace, _| {
+            let roots = workspace.run_roots();
+            roots.map(|(_, root)| root.to_path_buf()).collect()
+        })
+    };
+    // What was asked since the last time, without repeats, once what the workspace does
+    // every `WATCH_INTERVAL` has made `done` true.
+    let settle = |cx: &mut gpui::VisualTestContext,
+                  done: &dyn Fn(&[RunDiscovery], usize) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_project_roots(cx);
+                workspace.sync_run_roots(cx);
+            });
+            cx.run_until_parked();
+            let mut requests = asked.borrow().clone();
+            requests.dedup();
+            let known = roots(cx).len();
+            if done(&requests, known) {
+                asked.borrow_mut().clear();
+                return requests;
+            }
+            assert!(
+                start.elapsed().as_secs() < 10,
+                "asked {requests:?}, {known} roots"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let discover = |path: &str| RunDiscovery {
+        root: match path {
+            "" => home.clone(),
+            path => home.join(path),
+        },
+        kind: "cards".into(),
+    };
+    let both = [discover(""), discover("box")];
+
+    // The provider is asked for each root of its kind, not for a root of another kind;
+    // again on request, and when the files of the folder change.
+    let first = settle(cx, &|asked, roots| asked.len() >= 2 && roots == 2);
+    assert_eq!(first[..2], both);
+    assert_eq!(roots(cx), [home.clone(), home.join("box")]);
+    workspace.update(cx, |workspace, cx| workspace.refresh_run_configurations(cx));
+    assert_eq!(settle(cx, &|asked, _| !asked.is_empty())[..2], both);
+    std::fs::write(home.join("box/more.toml"), "").unwrap();
+    assert_eq!(settle(cx, &|asked, _| !asked.is_empty())[..2], both);
+
+    // What it says is kept for the root, whole, without a repeated id; not for a root
+    // that is not its own.
+    let boxed = home.join("box");
+    let configuration = |id: &str, program: &str| RunConfiguration {
+        id: id.into(),
+        label: id.to_uppercase(),
+        program: program.into(),
+        args: vec!["--fast".into()],
+        cwd: None,
+        env: vec![("DECK".into(), "full".into())],
+    };
+    let ids = |cx: &mut gpui::VisualTestContext, root: &std::path::Path| {
+        cx.update(|_, cx| {
+            let all = cx.global::<RunConfigurations>().of("acme", root)?;
+            let short = |it: &RunConfiguration| format!("{} {}", it.id, it.program);
+            Some(all.iter().map(short).collect::<Vec<_>>())
+        })
+    };
+    assert_eq!(ids(cx, &boxed), Some(Vec::new()));
+    assert_eq!(ids(cx, &home.join("docs")), None);
+    cx.update(|_, cx| {
+        let all = cx.global_mut::<RunConfigurations>();
+        let said = vec![
+            configuration("deal", "deal"),
+            configuration("shuffle", "shuffle"),
+            configuration("deal", "again"),
+        ];
+        assert!(all.set("acme", &boxed, said));
+        assert!(!all.set("acme", &home.join("docs"), vec![configuration("x", "x")]));
+        assert!(!all.set("other", &boxed, vec![configuration("x", "x")]));
+    });
+    let kept = vec!["deal deal".to_string(), "shuffle shuffle".to_string()];
+    assert_eq!(ids(cx, &boxed), Some(kept));
+    cx.update(|_, cx| {
+        let all = cx.global_mut::<RunConfigurations>();
+        assert!(all.set("acme", &boxed, vec![configuration("draw", "draw")]));
+    });
+    assert_eq!(ids(cx, &boxed), Some(vec!["draw draw".to_string()]));
+
+    // A root that is no longer one is forgotten, and all of them with the folder.
+    std::fs::remove_file(boxed.join("cards.toml")).unwrap();
+    settle(cx, &|_, roots| roots == 1);
+    assert_eq!((ids(cx, &boxed), ids(cx, &home)), (None, Some(Vec::new())));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .open_folder(home.join("docs"), window, cx)
+            .unwrap();
+    });
+    assert!(roots(cx).is_empty());
+    assert_eq!(ids(cx, &home), None);
+}

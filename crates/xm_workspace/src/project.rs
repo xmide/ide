@@ -229,6 +229,7 @@ impl Workspace {
                     workspace.refresh_file_finder(cx);
                     workspace.refresh_project_roots(cx);
                     workspace.sync_test_roots(cx);
+                    workspace.sync_run_roots(cx);
                     workspace.sync_test_markers(cx);
                     workspace.refresh_language_servers(cx);
                     workspace.sync_documents(cx);
@@ -270,6 +271,7 @@ impl Workspace {
         self.project = Some(project);
         self.forget_project_roots();
         self.forget_test_roots(cx);
+        self.forget_run_roots(cx);
         self.stop_language_servers(cx);
         self.stop_debug_sessions(cx);
         self.underline_diagnostics(cx);

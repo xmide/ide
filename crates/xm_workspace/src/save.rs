@@ -148,6 +148,7 @@ impl Workspace {
                 document.update(cx, |document, cx| document.mark_saved(cx));
                 self.sync_saved_document(path, cx);
                 self.tests_may_have_changed();
+                self.run_configurations_may_have_changed();
                 // The file on disk is ours again: not a change made by someone else.
                 if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
                     file.disk = file_stamp(path);
