@@ -8,6 +8,10 @@
 //! to start the user chooses one from a list, once: the choice is kept for the project,
 //! with what is open in the folder, until Start Debugging With... is used to choose again.
 //!
+//! A run configuration that says what it is debugged with (see `run_configurations.rs`)
+//! is debugged from its row of the Run and Debug panel: the debugger it names is started
+//! in the configuration's root, with the arguments the configuration gives its adapter.
+//!
 //! A session lasts while its adapter runs: it begins in the project's breakpoints when the
 //! adapter is started, and ends there when the adapter's process ends, whether Stop
 //! Debugging asked for it, the program being debugged finished, or the adapter died, of
@@ -52,7 +56,8 @@ use crate::debug_stop::{DebugStop, StopAnswer};
 use crate::debug_variables::VariablesAnswer;
 use crate::output::OutputChannels;
 use crate::{
-    CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, language_id, notify,
+    CommandPalette, Notification, NotificationLevel, PaletteEvent, RunConfigurations, Workspace,
+    language_id, notify,
 };
 
 /// Makes the arguments of a configuration: it is given a function that says what each
@@ -148,7 +153,8 @@ pub(crate) struct DebugSession {
     configuration: SharedString,
     /// The folder its adapter runs in.
     root: PathBuf,
-    /// The file it was started for, and what on: what it is started on again.
+    /// The file it was started for (none for a run configuration), and what on: what it
+    /// is started on again, in its folder.
     started_on: (PathBuf, DebugCandidate),
     /// Whether it is to be started again when its adapter has ended.
     restarting: bool,
@@ -394,20 +400,75 @@ impl Workspace {
         Ok(())
     }
 
+    /// Debugs the run configuration `id` that `owner` found in `root`, with what it says
+    /// it is debugged with: a session of that debugger, in the root. Where it cannot be,
+    /// the user is told why.
+    pub fn debug_run(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let all = cx.try_global::<RunConfigurations>();
+        let found = all.and_then(|all| all.of(owner, root));
+        let found = found.and_then(|all| all.iter().find(|it| it.id == id));
+        let candidate = match found.map(|it| (it.label.clone(), it.debug.clone())) {
+            None => Err("It can no longer be run.".to_string()),
+            Some((label, None)) => Err(format!("{label} does not say how it is debugged.")),
+            Some((label, Some(debug))) => {
+                let registry = cx.try_global::<DebuggerRegistry>();
+                let debuggers = registry.map_or(&[][..], DebuggerRegistry::debuggers);
+                let called = |it: &&DeclaredDebugger| *it.id == *debug.debugger;
+                let own = debuggers
+                    .iter()
+                    .filter(called)
+                    .find(|it| &*it.owner == owner);
+                let debugger = own.or_else(|| debuggers.iter().find(called));
+                let name = &debug.debugger;
+                let missing =
+                    || format!("{label} is debugged with {name}, which is not installed.");
+                debugger.cloned().ok_or_else(missing).map(|debugger| {
+                    let arguments = debug.arguments;
+                    let configuration = DeclaredDebugConfiguration {
+                        name: label.into(),
+                        start: debug.start,
+                        arguments: Rc::new(move |_| arguments.clone()),
+                    };
+                    (debugger, configuration)
+                })
+            }
+        };
+        let started = candidate.and_then(|candidate| {
+            self.start_debug_session_in(PathBuf::new(), root.to_path_buf(), candidate, window, cx)
+        });
+        self.say_debug_refusal(started, cx);
+    }
+
     /// Starts the adapter of a debugger on one of its configurations, for `file`, unless
     /// that is being debugged already in the folder the adapter would run in.
     fn start_debug_session(
         &mut self,
         file: &Path,
+        candidate: DebugCandidate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let (file, root) = self.debug_place(file);
+        self.start_debug_session_in(file, root, candidate, window, cx)
+    }
+
+    /// As [`Self::start_debug_session`], with the adapter running in `root`.
+    fn start_debug_session_in(
+        &mut self,
+        file: PathBuf,
+        root: PathBuf,
         (debugger, configuration): DebugCandidate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let started_on = (
-            file.to_path_buf(),
-            (debugger.clone(), configuration.clone()),
-        );
-        let (file, root) = self.debug_place(file);
+        let started_on = (file.clone(), (debugger.clone(), configuration.clone()));
         let same = |session: &DebugSession| {
             session.owner == debugger.owner
                 && session.debugger == debugger.id
@@ -682,7 +743,8 @@ impl Workspace {
                 }
                 if session.restarting {
                     let (file, candidate) = session.started_on;
-                    let started = self.start_debug_session(&file, candidate, window, cx);
+                    let root = session.root;
+                    let started = self.start_debug_session_in(file, root, candidate, window, cx);
                     self.say_debug_refusal(started, cx);
                 }
             }

@@ -128,7 +128,7 @@ pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
 pub use project_roots::ProjectKindRegistry;
-pub use run_configurations::{RunConfiguration, RunConfigurations, RunDiscovery};
+pub use run_configurations::{RunConfiguration, RunConfigurations, RunDebug, RunDiscovery};
 pub use running::{RunState, RunStatus};
 pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};

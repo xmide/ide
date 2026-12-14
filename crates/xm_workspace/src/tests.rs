@@ -8521,6 +8521,7 @@ fn what_can_be_run_in_the_project_roots_is_asked_of_its_providers_and_kept(
         args: vec!["--fast".into()],
         cwd: None,
         env: vec![("DECK".into(), "full".into())],
+        debug: None,
     };
     let ids = |cx: &mut gpui::VisualTestContext, root: &std::path::Path| {
         cx.update(|_, cx| {
@@ -8582,6 +8583,7 @@ fn run_configurations_are_started_stopped_and_restarted_each_with_its_channel(
         args: vec!["-c".into(), script.into()],
         cwd: cwd.map(|cwd| home.join(cwd)),
         env: vec![("DECK".into(), "full".into())],
+        debug: None,
     };
     let missing = RunConfiguration {
         program: "xm-no-such-program".into(),
@@ -8805,6 +8807,7 @@ fn the_debug_panel_lists_what_can_be_run_by_root_and_runs_it(cx: &mut TestAppCon
         args: vec!["-c".into(), script.into()],
         cwd: None,
         env: Vec::new(),
+        debug: None,
     };
     cx.update(|_, cx| {
         let all = cx.global_mut::<RunConfigurations>();
@@ -8879,6 +8882,7 @@ fn run_last_starts_again_what_was_started_last_and_stop_ends_what_runs(cx: &mut 
         args: vec!["-c".into(), script.into()],
         cwd: None,
         env: Vec::new(),
+        debug: None,
     };
     let both = vec![shell("serve", "sleep 600"), shell("wait", "sleep 600")];
     cx.update(|_, cx| {
@@ -8965,6 +8969,11 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
             cwd = "server"
             env = { PORT = "8080", HOST = "localhost" }
 
+            [run.debug]
+            debugger = "lldb"
+            request = "attach"
+            arguments = { program = "${root}/bin/serve", ports = [8080], wait = true }
+
             [[run]]
             name = "Check"
             program = "true"
@@ -8981,6 +8990,13 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
             ("HOST".into(), "localhost".into()),
             ("PORT".into(), "8080".into()),
         ],
+        debug: Some(RunDebug {
+            debugger: "lldb".into(),
+            start: DebugStart::Attach,
+            arguments: serde_json::json!({
+                "program": "/home/bin/serve", "ports": [8080], "wait": true,
+            }),
+        }),
     };
     let said = said.unwrap();
     assert_eq!(
@@ -8996,6 +9012,16 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
     assert!(wrong("[[run]]\nname = \"x\"\nprogram = \"y\"\nshell = true").contains("shell"));
     let empty = "[[run]]\nname = \"x\"\nprogram = \"y\"\n[[run]]\nname = \" \"\nprogram = \"y\"";
     assert_eq!(wrong(empty), "run 2: 'name' must not be empty");
+    let debugged =
+        |debug: &str| format!("[[run]]\nname = \"x\"\nprogram = \"y\"\n[run.debug]\n{debug}");
+    assert!(wrong(&debugged("request = \"attach\"")).contains("debugger"));
+    assert_eq!(
+        wrong(&debugged("debugger = \" \"")),
+        "run 1: 'debugger' must not be empty"
+    );
+    let dated = debugged("debugger = \"d\"\narguments = { since = 1979-05-27 }");
+    assert_eq!(wrong(&dated), "run 1: a date cannot be an argument");
+    assert!(wrong(&debugged("debugger = \"d\"\nrequest = \"run\"")).contains("attach"));
 
     // A project with the file, and a plugin's configuration in the same folder.
     let folder = TestFolder::new("user-runs", &["cards.toml", "tools/readme.md"]);
@@ -9079,6 +9105,7 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
             args: Vec::new(),
             cwd: None,
             env: Vec::new(),
+            debug: None,
         };
         assert!(all.set("acme", &home, vec![deal]));
     });
@@ -9130,4 +9157,157 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
     std::fs::remove_file(&file).unwrap();
     refresh(cx);
     assert_eq!(rows(cx), ["[root]", "Deal"]);
+}
+
+#[gpui::test]
+fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("debug-run", &["app/cards.toml", "app/a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let app = real.join("app");
+    let file = real.join(USER_RUN_FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let text = "[[run]]\nname = \"Plain\"\nprogram = \"true\"\n\
+                [[run]]\nname = \"Lost\"\nprogram = \"true\"\n\
+                [run.debug]\ndebugger = \"nobody\"\n";
+    std::fs::write(&file, text).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        kinds.register("cards", "deck", cards).unwrap();
+        let all = cx.default_global::<RunConfigurations>();
+        all.register("cards", vec!["deck".into()], |_, _| {})
+            .unwrap();
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: Vec::new(),
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+    });
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(DebugPanel::ID).unwrap().clone();
+        view.downcast::<DebugPanel>().unwrap()
+    });
+    // Waits for the roots to be found, and for the adapters, real processes, until `done`.
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_project_roots(cx);
+                workspace.sync_run_roots(cx);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    wait(
+        &|cx| workspace.read_with(cx, |workspace, _| workspace.run_roots().count()) == 2,
+        cx,
+    );
+    cx.update(|_, cx| {
+        let deal = RunConfiguration {
+            id: "deal".into(),
+            label: "Deal".into(),
+            program: "true".into(),
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+            debug: Some(RunDebug {
+                debugger: "card-debug".into(),
+                start: DebugStart::Launch,
+                arguments: serde_json::json!({"program": "deal"}),
+            }),
+        };
+        let all = cx.global_mut::<RunConfigurations>();
+        assert!(all.set("cards", &app, vec![deal]));
+    });
+    cx.run_until_parked();
+
+    // Only what says how it is debugged has Debug next to Run.
+    let rows = panel.read_with(cx, |panel, cx| panel.run_rows(cx));
+    let short = |row: &RunRow| match row {
+        RunRow::Root { name } => format!("[{name}]"),
+        RunRow::Configuration {
+            label, debuggable, ..
+        } => format!("{label} {debuggable}"),
+    };
+    let rows: Vec<String> = rows.iter().map(short).collect();
+    let home = real.file_name().unwrap().to_string_lossy();
+    let expected = [
+        "[app]",
+        "Deal true",
+        &format!("[{home}]"),
+        "Plain false",
+        "Lost true",
+    ];
+    assert_eq!(rows, expected);
+    assert!(cx.debug_bounds("run-start-3").is_some());
+    assert!(cx.debug_bounds("run-debug-3").is_none());
+    let debug = |index: usize, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(format!("run-debug-{index}").leak());
+        cx.simulate_click(bounds.unwrap().center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    let notified = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.update(|_, cx| {
+            let center = NotificationCenter::global(cx);
+            let texts = center.read(cx).shown().map(|(_, it)| it.text.to_string());
+            texts.collect()
+        })
+    };
+
+    // Debug starts the debugger it names, in the configuration's root: the adapter says
+    // the folder it runs in.
+    debug(1, cx);
+    let printed = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let channels = cx.default_global::<OutputChannels>();
+            let mut all = channels.iter();
+            let id = all.find(|(_, title)| title.as_ref() == "Debug: Deal");
+            let id = id.map(|(id, _)| id.clone());
+            id.and_then(|id| channels.text(&id)).unwrap_or_default()
+        })
+    };
+    wait(&|cx| printed(cx).contains(&*app.to_string_lossy()), cx);
+    let sessions = workspace.read_with(cx, |workspace, _| workspace.debug_sessions());
+    let [session] = &sessions[..] else {
+        panic!("not one session: {sessions:?}");
+    };
+    assert_eq!(
+        (
+            &*session.owner,
+            &*session.debugger,
+            session.configuration.as_ref()
+        ),
+        ("cards", "card-debug", "Deal")
+    );
+    assert!(notified(cx).is_empty());
+
+    // Not twice, and not with a debugger nobody declared: the user is told.
+    debug(1, cx);
+    debug(4, cx);
+    assert_eq!(
+        notified(cx),
+        [
+            "Deal is being debugged already: stop it first.",
+            "Lost is debugged with nobody, which is not installed.",
+        ]
+    );
+    let sessions = workspace.read_with(cx, |workspace, _| workspace.debug_sessions().len());
+    assert_eq!(sessions, 1);
 }

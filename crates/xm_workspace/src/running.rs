@@ -187,6 +187,7 @@ impl Workspace {
             args,
             cwd,
             env,
+            debug: _,
         } = configuration;
         let channel = format!("run:{}:{owner}:{}:{id}", cx.entity_id(), root.display());
         let channel = SharedString::from(channel);

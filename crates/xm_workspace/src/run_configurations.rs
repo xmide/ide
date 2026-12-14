@@ -21,7 +21,7 @@ use gpui::{App, Context, Global};
 use xm_project::ProjectRoot;
 
 use crate::user_run_configurations::{USER_RUN_FILE, USER_RUN_OWNER, read_user_runs};
-use crate::{DuplicateId, Notification, NotificationLevel, Workspace, notify};
+use crate::{DebugStart, DuplicateId, Notification, NotificationLevel, Workspace, notify};
 
 /// Something that can be run: a program and how to start it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +37,21 @@ pub struct RunConfiguration {
     pub cwd: Option<PathBuf>,
     /// Variables added to the environment, or replacing those of the same name.
     pub env: Vec<(String, String)>,
+    /// What it is debugged with, if it can be: see `Workspace::debug_run`.
+    pub debug: Option<RunDebug>,
+}
+
+/// What a run configuration is debugged with (decision-37): a debugger, and what its
+/// adapter is told. The program, arguments, folder and environment of the configuration
+/// are for running it; the adapter is told only this.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunDebug {
+    /// The id of a debugger that has an adapter (see `debug_sessions.rs`): one of the
+    /// configuration's owner, else the first so called.
+    pub debugger: String,
+    pub start: DebugStart,
+    /// What the adapter is told with the request, in its own terms.
+    pub arguments: serde_json::Value,
 }
 
 /// A provider is asked what can be run in the project at `root`, a root of the kind

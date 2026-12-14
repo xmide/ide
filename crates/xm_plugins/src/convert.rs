@@ -216,5 +216,6 @@ pub(crate) fn run_configuration(it: run::RunConfiguration) -> xm_workspace::RunC
         args: it.args,
         cwd: it.cwd.map(Into::into),
         env: it.env,
+        debug: None,
     }
 }

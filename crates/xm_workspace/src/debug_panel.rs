@@ -4,7 +4,8 @@
 //!
 //! What can be run is what the providers said for the workspace's roots (see
 //! `run_configurations.rs`), by root; each is started, stopped and started again from its
-//! row, which says how its last run stands (see `running.rs`).
+//! row, which says how its last run stands (see `running.rs`). One that says what it is
+//! debugged with is also debugged from its row.
 //!
 //! What is being debugged is the workspace's debug sessions (see `debug_sessions.rs`),
 //! with how each stands. A click selects one, which the variables, the call stack and
@@ -112,6 +113,8 @@ pub enum RunRow {
         label: String,
         /// How its last run stands, if it was started.
         status: Option<RunStatus>,
+        /// Whether it says what it is debugged with.
+        debuggable: bool,
     },
 }
 
@@ -157,20 +160,23 @@ impl DebugPanel {
         let mut groups: Vec<(&std::path::Path, Vec<RunRow>)> = Vec::new();
         for (owner, root) in workspace.run_roots() {
             let said = all.and_then(|all| all.of(owner, root)).unwrap_or_default();
-            let row = |id: &str, label: &str| RunRow::Configuration {
+            let row = |id: &str, label: &str, debuggable: bool| RunRow::Configuration {
                 owner: owner.into(),
                 root: root.into(),
                 id: id.into(),
                 label: label.into(),
                 status: workspace.run_status(owner, root, id).cloned(),
+                debuggable,
             };
-            let mut of_root: Vec<_> = said.iter().map(|it| row(&it.id, &it.label)).collect();
+            let said_row =
+                |it: &crate::RunConfiguration| row(&it.id, &it.label, it.debug.is_some());
+            let mut of_root: Vec<_> = said.iter().map(said_row).collect();
             let unsaid = workspace.runs().filter(|run| {
                 (run.owner.as_str(), run.root.as_path()) == (owner, root)
                     && run.status == RunStatus::Running
                     && !said.iter().any(|it| it.id == run.id)
             });
-            of_root.extend(unsaid.map(|run| row(&run.id, &run.label)));
+            of_root.extend(unsaid.map(|run| row(&run.id, &run.label, false)));
             match groups.iter_mut().find(|(its, _)| *its == root) {
                 Some((_, rows)) => rows.extend(of_root),
                 None => groups.push((root, of_root)),
@@ -198,10 +204,11 @@ impl DebugPanel {
     }
 
     /// A row of what can be run: a root's name, or under it a configuration with how its
-    /// last run stands and its buttons: run it or, while it runs, start it again or stop it.
+    /// last run stands and its buttons: run it or, while it runs, start it again or stop
+    /// it; and debug it, if it says with what.
     fn render_run_row(&self, index: usize, row: &RunRow, cx: &mut Context<Self>) -> AnyElement {
         let colors = xm_theme::colors(cx);
-        let (owner, root, id, label, status) = match row {
+        let (owner, root, id, label, status, debuggable) = match row {
             RunRow::Root { name } => {
                 let row = div().px_2().overflow_hidden().whitespace_nowrap();
                 let name = row.text_color(colors.text_muted).child(name.clone());
@@ -213,7 +220,8 @@ impl DebugPanel {
                 id,
                 label,
                 status,
-            } => (owner, root, id, label, status),
+                debuggable,
+            } => (owner, root, id, label, status, *debuggable),
         };
         let says = match status {
             None => String::new(),
@@ -232,6 +240,7 @@ impl DebugPanel {
             &str,
             &std::path::Path,
             &str,
+            &mut Window,
             &mut Context<Workspace>,
         )| {
             let (owner, root, id) = (owner.clone(), root.clone(), id.clone());
@@ -243,26 +252,26 @@ impl DebugPanel {
                 .rounded_sm()
                 .text_color(colors.text_muted)
                 .hover(|button| button.bg(colors.list_selection_background))
-                .on_click(move |_, _, cx| {
+                .on_click(move |_, window, cx| {
                     let _ = workspace.update(cx, |workspace, cx| {
-                        act(workspace, &owner, &root, &id, cx);
+                        act(workspace, &owner, &root, &id, window, cx);
                     });
                 })
                 .child(glyph)
         };
-        let buttons = match running {
+        let mut buttons = match running {
             true => vec![
                 button(
                     format!("run-restart-{index}"),
                     "\u{21bb}",
-                    |workspace, owner, root, id, cx| {
+                    |workspace, owner, root, id, _, cx| {
                         workspace.restart_run(owner, root, id, cx);
                     },
                 ),
                 button(
                     format!("run-stop-{index}"),
                     "\u{25a0}",
-                    |workspace, owner, root, id, _| {
+                    |workspace, owner, root, id, _, _| {
                         workspace.stop_run(owner, root, id);
                     },
                 ),
@@ -270,11 +279,20 @@ impl DebugPanel {
             false => vec![button(
                 format!("run-start-{index}"),
                 "\u{25b6}",
-                |workspace, owner, root, id, cx| {
+                |workspace, owner, root, id, _, cx| {
                     workspace.start_run(owner, root, id, cx);
                 },
             )],
         };
+        if debuggable {
+            buttons.push(button(
+                format!("run-debug-{index}"),
+                "\u{25b7}",
+                |workspace, owner, root, id, window, cx| {
+                    workspace.debug_run(owner, root, id, window, cx);
+                },
+            ));
+        }
         div()
             .id(SharedString::from(format!("run-row-{index}")))
             .debug_selector(move || format!("run-row-{index}"))
