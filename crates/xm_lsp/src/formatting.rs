@@ -5,7 +5,7 @@ use std::ops::Range;
 use lsp_types::{OneOf, ServerCapabilities, TextEdit};
 use serde_json::Value;
 
-use crate::PositionEncoding;
+use crate::{PositionEncoding, text_edit_ranges};
 
 /// Whether a server answers `textDocument/formatting`.
 pub fn provides_formatting(capabilities: &ServerCapabilities) -> bool {
@@ -25,19 +25,7 @@ pub fn formatting_edits(
     encoding: PositionEncoding,
 ) -> Vec<(Range<usize>, String)> {
     let edits: Vec<TextEdit> = serde_json::from_value(result).unwrap_or_default();
-    let offsets = |edit: TextEdit| {
-        let start = encoding.offset(text, edit.range.start);
-        let end = encoding.offset(text, edit.range.end).max(start);
-        (start..end, edit.new_text)
-    };
-    let mut edits: Vec<(Range<usize>, String)> = edits.into_iter().map(offsets).collect();
-    // Stable: what is written at one place stays in the order the server gave.
-    edits.sort_by_key(|(range, _)| range.start);
-    let overlap = edits.windows(2).any(|pair| pair[1].0.start < pair[0].0.end);
-    match overlap {
-        true => Vec::new(),
-        false => edits,
-    }
+    text_edit_ranges(&edits, text, encoding).unwrap_or_default()
 }
 
 #[cfg(test)]

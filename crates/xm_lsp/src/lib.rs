@@ -7,6 +7,7 @@
 //! - `message`: what a body is in JSON-RPC 2.0: a request, a notification or a response.
 //! - `connection`: both directions of a conversation, over any reader and writer.
 //! - `hover`, `completion`, `definition`, `formatting`: reading a server's answers to those questions.
+//! - `workspace_edit`: reading the changes a server wants made to several files.
 //! - `server`: a language server as a process, greeted, and ended.
 //! - `platform`: what of that depends on the operating system.
 
@@ -21,6 +22,7 @@ mod platform;
 mod position;
 mod server;
 mod sync;
+mod workspace_edit;
 
 pub use completion::{Completed, completion_items, completion_triggers, provides_completion};
 pub use connection::{Connection, Incoming, RequestError};
@@ -35,6 +37,7 @@ pub use server::{
     Exit, LanguageServer, STOP_TIMEOUT, ServerEvent, ServerSpec, StartError, file_uri,
 };
 pub use sync::{SyncedDocument, client_capabilities};
+pub use workspace_edit::{FileOperation, WorkspaceEdit, text_edit_ranges, workspace_edit};
 
 use std::{fmt, io};
 
