@@ -397,6 +397,8 @@ pub struct Workspace {
     project_roots: project_roots::FoundRoots,
     /// The language servers started for that folder. See `language_servers.rs`.
     language_servers: Vec<language_servers::Running>,
+    /// The workspace edits made, to undo and redo each as one. See `workspace_edit.rs`.
+    made_edits: Vec<workspace_edit::MadeEdit>,
     /// How many were started so far: the last one's number.
     language_servers_started: u64,
     /// What is being debugged from this window. See `debug_sessions.rs`.
@@ -561,6 +563,7 @@ impl Workspace {
             file_index: None,
             project_roots: project_roots::FoundRoots::default(),
             language_servers: Vec::new(),
+            made_edits: Vec::new(),
             language_servers_started: 0,
             debug_sessions: Vec::new(),
             debug_sessions_started: 0,
@@ -953,6 +956,17 @@ impl Render for Workspace {
                     this.edit_breakpoint_option(BreakpointOption::LogMessage, window, cx)
                 }),
             )
+            // A workspace edit is undone and redone as one, before the editor takes these.
+            .capture_action(cx.listener(|this, _: &xm_editor::Undo, window, cx| {
+                if this.travel_workspace_edit(true, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &xm_editor::Redo, window, cx| {
+                if this.travel_workspace_edit(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // A text editor takes these itself; they come this far from other tabs.
             .on_action(cx.listener(|this, _: &xm_editor::Undo, _window, cx| {
                 this.travel_active_document(true, cx)

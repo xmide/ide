@@ -690,12 +690,12 @@ impl Editor {
     }
 
     /// Takes back the last undo step and puts the selections back as they were before it.
-    pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
         self.travel(Document::undo, cx);
     }
 
     /// Makes again the step that was last undone.
-    pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
         self.travel(Document::redo, cx);
     }
 

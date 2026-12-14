@@ -5139,10 +5139,17 @@ fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContex
         1,
     );
     assert_eq!(state(cx), changed);
-    // What was not saved is the open file, whose changes are one step to undo.
+    // What was not saved is the open file. One undo takes the changes back in both, and
+    // one redo makes them again.
     assert_eq!(std::fs::read_to_string(&open).unwrap(), "one\ntwo\n");
     cx.simulate_keystrokes("cmd-z");
-    let undone = ("one\ntwo\n".to_string(), changed.1.clone(), 1);
+    let undone = ("one\ntwo\n".to_string(), "alpha\r\nbeta\r\n".to_string(), 1);
+    assert_eq!(state(cx), undone);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), undone);
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(state(cx), changed);
+    cx.simulate_keystrokes("cmd-shift-z cmd-z");
     assert_eq!(state(cx), undone);
 
     // Changes computed for a text that is no longer the document's: nothing is made, in
@@ -5153,7 +5160,7 @@ fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContex
     let other_change = json!([{"range": range(0, 0, 5), "newText": "A"}]);
     let refused = apply(edit(stale, other_change), cx);
     assert!(refused.unwrap_err().contains("a.card changed since"));
-    let typed = ("one\ntwo\nx".to_string(), changed.1.clone(), 1);
+    let typed = ("one\ntwo\nx".to_string(), undone.1.clone(), 1);
     assert_eq!(state(cx), typed);
     let center = cx.update(|_, cx| NotificationCenter::global(cx));
     let shown = center.read_with(cx, |center, _| {
@@ -5184,6 +5191,119 @@ fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContex
     assert!(gone.unwrap_err().contains("is gone"));
     let text = editor.read_with(cx, |editor, _| editor.buffer().text());
     assert_eq!(text, typed.0);
+}
+
+#[gpui::test]
+fn workspace_edits_are_undone_and_redone_as_one(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let files = ["app/cards.toml", "app/a.card", "app/b.card", "app/c.card"];
+    let folder = TestFolder::new("workspace-edit-undo", &files);
+    let path = |name: &str| folder.0.join("app").join(name);
+    std::fs::write(path("a.card"), "one\n").unwrap();
+    std::fs::write(path("b.card"), "two\n").unwrap();
+    std::fs::write(path("c.card"), "three\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&[], cx));
+    // Two files are open, the first in the active tab; the third is not.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(path("b.card"), window, cx);
+        workspace.open_file(path("a.card"), window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let told = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_language_servers(cx);
+            workspace.sync_documents(cx);
+            let running = workspace.language_servers.first()?;
+            let synced = &running.documents.first()?.synced;
+            Some((running.serial, synced.uri().to_string()))
+        })
+    };
+    let start = std::time::Instant::now();
+    while told(cx).is_none() {
+        cx.run_until_parked();
+        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        assert!(waited, "timed out waiting for the server");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (server, uri) = told(cx).unwrap();
+    let folder_uri = uri.rsplit_once('/').unwrap().0.to_string();
+    // Writes `word` at the start of each of the files.
+    let prefix = |word: &str, files: &[&str], cx: &mut gpui::VisualTestContext| {
+        let at = json!({"line": 0, "character": 0});
+        let edits = json!([{"range": {"start": at, "end": at}, "newText": word}]);
+        let changes: serde_json::Map<String, serde_json::Value> = files
+            .iter()
+            .map(|file| (format!("{folder_uri}/{file}"), edits.clone()))
+            .collect();
+        let edit = xm_lsp::workspace_edit(json!({"changes": changes})).unwrap();
+        let done = workspace.update(cx, |workspace, cx| {
+            workspace.apply_workspace_edit(server, &edit, cx)
+        });
+        assert_eq!(done, Ok(()));
+    };
+    // The texts of the two open files, and of the third on disk.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let text = |file: &str, cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                let document = workspace.document_of(&path(file), cx).unwrap();
+                document.read(cx).buffer().text().replace('\n', "")
+            })
+        };
+        let closed = std::fs::read_to_string(path("c.card")).unwrap();
+        [
+            text("a.card", cx),
+            text("b.card", cx),
+            closed.replace('\n', ""),
+        ]
+    };
+    let center = cx.update(|_, cx| NotificationCenter::global(cx));
+    let said = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        center.read_with(cx, |center, _| {
+            let texts = center.shown().map(|(_, shown)| shown.text.to_string());
+            texts.collect()
+        })
+    };
+
+    // Two edits, one on the other. Undo in the active editor takes each back in all its
+    // files, the last first, and redo makes them again.
+    prefix("1-", &["a.card", "b.card", "c.card"], cx);
+    prefix("2-", &["a.card", "c.card"], cx);
+    assert_eq!(state(cx), ["2-1-one", "1-two", "2-1-three"]);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), ["1-one", "1-two", "1-three"]);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), ["one", "two", "three"]);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), ["one", "two", "three"]);
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(state(cx), ["1-one", "1-two", "1-three"]);
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(state(cx), ["2-1-one", "1-two", "2-1-three"]);
+
+    // What is typed after an edit is undone by itself, and then the edit as one.
+    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_input("x");
+    assert_eq!(state(cx), ["2-1-onex", "1-two", "2-1-three"]);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), ["2-1-one", "1-two", "2-1-three"]);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), ["1-one", "1-two", "1-three"]);
+    assert_eq!(said(cx), [""; 0]);
+
+    // A file of the edit that changed since stops its undo: nothing is taken back, the
+    // user is told, and the next undo is the document's own.
+    std::fs::write(path("c.card"), "1-three, changed\n").unwrap();
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), ["1-one", "1-two", "1-three, changed"]);
+    let said = said(cx);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].starts_with("Nothing was undone: "), "{said:?}");
+    assert!(said[0].contains("c.card changed since"), "{said:?}");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), ["one", "1-two", "1-three, changed"]);
 }
 
 #[gpui::test]

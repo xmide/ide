@@ -194,6 +194,19 @@ impl Document {
         done.is_some()
     }
 
+    /// Which undo step [`Document::undo`] would take back, if any: a number the step keeps
+    /// while it is undone and redone, and no other step of this document has. With it,
+    /// whoever called [`Document::replace`] can tell later whether that is the next step to
+    /// undo, or with [`Document::next_redo`] to redo.
+    pub fn next_undo(&self) -> Option<u64> {
+        self.history.next_undo()
+    }
+
+    /// Which undo step [`Document::redo`] would make again, if any.
+    pub fn next_redo(&self) -> Option<u64> {
+        self.history.next_redo()
+    }
+
     /// Takes back the last undo step. Returns the selections as they were before that step,
     /// or `None` if there was nothing to undo.
     pub fn undo(&mut self, cx: &mut Context<Self>) -> Option<Selections> {

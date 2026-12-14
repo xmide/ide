@@ -58,6 +58,8 @@ impl Edit {
 /// Edits that are undone and redone together.
 #[derive(Debug)]
 struct Group {
+    /// Which group of its history it is: see [`History::next_undo`].
+    id: u64,
     /// In the order they were made. The edits of one step go from the end of the text to
     /// its start, so that none moves the place of the next: the offset of each is where it
     /// was both in the text before the step and at the moment it was made.
@@ -106,6 +108,8 @@ pub struct History {
     redo: Vec<Group>,
     /// Whether the next edit may join the last group of `undo`.
     group_open: bool,
+    /// How many groups were started, which gives each its id.
+    started: u64,
 }
 
 impl History {
@@ -119,6 +123,18 @@ impl History {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// Which group of edits undo would take back, if any. Every group of a history has its
+    /// own number, which it keeps while it is undone and redone: whoever made an edit can
+    /// tell by it whether that edit is the next to undo, or to redo.
+    pub fn next_undo(&self) -> Option<u64> {
+        self.undo.last().map(|group| group.id)
+    }
+
+    /// Which group of edits redo would make again, if any. See [`History::next_undo`].
+    pub fn next_redo(&self) -> Option<u64> {
+        self.redo.last().map(|group| group.id)
     }
 
     /// Replaces the text in `range` with `new_text`, like [`Buffer::edit`], and remembers
@@ -198,11 +214,15 @@ impl History {
                 group.last_step = step.len();
                 group.edits.append(&mut step);
             }
-            _ => self.undo.push(Group {
-                last_step: step.len(),
-                edits: step,
-                selections_before: selections,
-            }),
+            _ => {
+                self.started += 1;
+                self.undo.push(Group {
+                    id: self.started,
+                    last_step: step.len(),
+                    edits: step,
+                    selections_before: selections,
+                })
+            }
         }
         self.group_open = true;
         Ok(after)
@@ -330,6 +350,31 @@ mod tests {
             .iter()
             .map(|selection| selection.head())
             .collect()
+    }
+
+    #[test]
+    fn every_group_keeps_a_number_of_its_own_through_undo_and_redo() {
+        let mut text = Text::new("");
+        assert_eq!(text.history.next_undo(), None);
+        text.type_text("ab");
+        let first = text.history.next_undo().unwrap();
+        text.history.close_group();
+        text.type_text("c");
+        let second = text.history.next_undo().unwrap();
+        assert_ne!(first, second);
+
+        text.history.undo(&mut text.buffer);
+        assert_eq!(text.history.next_undo(), Some(first));
+        assert_eq!(text.history.next_redo(), Some(second));
+        text.history.redo(&mut text.buffer);
+        assert_eq!(text.history.next_undo(), Some(second));
+        assert_eq!(text.history.next_redo(), None);
+
+        // A group made after an undo is a new one, not the one it took the place of.
+        text.selection = text.history.undo(&mut text.buffer).unwrap().primary();
+        text.type_text("d");
+        let third = text.history.next_undo().unwrap();
+        assert!(third != first && third != second);
     }
 
     #[test]
