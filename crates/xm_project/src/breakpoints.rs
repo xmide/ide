@@ -5,7 +5,7 @@
 //! (unverified), or that it took it, perhaps on another line. They are saved with what is
 //! open in the folder: see [`Session`](crate::Session).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -80,9 +80,9 @@ pub enum BreakpointState {
 pub enum BreakpointShown {
     /// Not enabled.
     Disabled,
-    /// Something is being debugged, and no session has confirmed it.
+    /// A debug session stops in its file, and none that does has confirmed it.
     Unverified,
-    /// A session confirmed it, or nothing is being debugged: nothing says it will not hold.
+    /// A session confirmed it, or none stops in its file: nothing says it will not hold.
     Verified,
 }
 
@@ -93,6 +93,8 @@ pub struct Breakpoints {
     last_id: u64,
     /// The debug sessions that are running.
     sessions: Vec<DebugSessionId>,
+    /// The files each of them stops in: those whose breakpoints it is told.
+    stops_in: HashSet<(DebugSessionId, PathBuf)>,
     verified: HashMap<(DebugSessionId, BreakpointId), usize>,
 }
 
@@ -229,22 +231,30 @@ impl Breakpoints {
         self.in_file(file).iter().find(on_line).map(|(id, _)| *id)
     }
 
-    /// `session` started: until it ends, a breakpoint it has not confirmed is unverified.
+    /// `session` started: what it says of the breakpoints counts until it ends.
     pub fn begin_session(&mut self, session: DebugSessionId) {
         if !self.sessions.contains(&session) {
             self.sessions.push(session);
         }
     }
 
+    /// `session`, which is running, stops in `file`: it is told the breakpoints of the
+    /// file, and until it ends those that no session has confirmed are unverified.
+    pub fn stops_in(&mut self, session: DebugSessionId, file: &Path) {
+        if self.sessions.contains(&session) {
+            self.stops_in.insert((session, file.to_path_buf()));
+        }
+    }
+
     /// How to draw the breakpoint `id`. `None` once it was removed.
     pub fn shown(&self, id: BreakpointId) -> Option<BreakpointShown> {
-        let (_, breakpoint) = self.get(id)?;
-        let confirmed = |session: &DebugSessionId| self.verified.contains_key(&(*session, id));
+        let (file, breakpoint) = self.get(id)?;
+        let mut waited = self.stops_in.iter().filter(|(_, of)| of == file).peekable();
+        let nobody = waited.peek().is_none();
+        let confirmed = waited.any(|(session, _)| self.verified.contains_key(&(*session, id)));
         Some(match breakpoint.enabled {
             false => BreakpointShown::Disabled,
-            true if self.sessions.is_empty() || self.sessions.iter().any(confirmed) => {
-                BreakpointShown::Verified
-            }
+            true if nobody || confirmed => BreakpointShown::Verified,
             true => BreakpointShown::Unverified,
         })
     }
@@ -294,6 +304,7 @@ impl Breakpoints {
     /// `session` is over: what it knew is forgotten.
     pub fn end_session(&mut self, session: DebugSessionId) {
         self.verified.retain(|(of, _), _| *of != session);
+        self.stops_in.retain(|(of, _)| *of != session);
         self.sessions.retain(|running| *running != session);
     }
 }
@@ -386,6 +397,12 @@ mod tests {
         let (one, two) = (DebugSessionId(1), DebugSessionId(2));
         breakpoints.begin_session(one);
         breakpoints.begin_session(two);
+        // A session that does not stop in the file says nothing of it either.
+        assert_eq!(breakpoints.shown(id), Some(Verified));
+        breakpoints.stops_in(one, Path::new("/p/other.rs"));
+        assert_eq!(breakpoints.shown(id), Some(Verified));
+        breakpoints.stops_in(one, file);
+        breakpoints.stops_in(two, file);
         assert_eq!(breakpoints.shown(id), Some(Unverified));
         // One session that took it is enough.
         breakpoints.set_state(two, id, BreakpointState::Verified { line: 3 });

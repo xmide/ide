@@ -5305,6 +5305,7 @@ fn breakpoints_are_toggled_in_the_gutter_and_with_a_key_where_a_debugger_allows(
     let id = workspace.update(cx, |workspace, cx| {
         let id = workspace.breakpoints().in_file(&a)[0].0;
         workspace.breakpoints_mut().begin_session(session);
+        workspace.breakpoints_mut().stops_in(session, &a);
         workspace.refresh_breakpoints(cx);
         id
     });
@@ -5650,6 +5651,9 @@ fn the_breakpoints_view_lists_them_by_file_and_enables_removes_and_opens_them(
         let id = workspace.set_breakpoint(&a, conditional, cx);
         // While something is debugged, only what it confirmed is verified.
         workspace.breakpoints_mut().begin_session(session);
+        for file in [&a, &b] {
+            workspace.breakpoints_mut().stops_in(session, file);
+        }
         let state = BreakpointState::Verified { line: 1 };
         workspace.breakpoints_mut().set_state(session, id, state);
         workspace.refresh_breakpoints(cx);
@@ -6422,6 +6426,150 @@ fn a_debug_session_is_sent_the_breakpoints_and_what_it_answers_is_shown(cx: &mut
     assert_eq!(shown(plain, cx), Some(BreakpointShown::Verified));
     workspace.update(cx, |workspace, cx| workspace.remove_all_breakpoints(cx));
     assert_eq!(sent().len(), 8);
+}
+
+#[gpui::test]
+fn a_debug_session_is_sent_the_breakpoints_of_the_files_of_its_root_only(cx: &mut TestAppContext) {
+    use xm_project::{Breakpoint, BreakpointShown, BreakpointState, DebugSessionId};
+
+    let files = [
+        "app/cards.toml",
+        "app/a.card",
+        "lib/cards.toml",
+        "lib/b.card",
+        "c.card",
+    ];
+    let folder = TestFolder::new("debug-breakpoints-by-root", &files);
+    let real = folder.0.canonicalize().unwrap();
+    let [a, b, c] = ["app/a.card", "lib/b.card", "c.card"].map(|file| real.join(file));
+    // What the adapters are sent about breakpoints, a line each. Not in the project.
+    let record = TestFolder::new("debug-breakpoints-by-root-record", &["record"]);
+    let record = record.0.join("record");
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        kinds
+            .register("cards", "deck", |name| name == "cards.toml")
+            .unwrap();
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        cx.default_global::<BreakpointLanguages>()
+            .register("cards", "card");
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: vec![format!("--record={}", record.display())],
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+    });
+    expect_project_roots(
+        &workspace,
+        &[("app", "cards/deck"), ("lib", "cards/deck")],
+        cx,
+    );
+    let set = |file: &std::path::Path, line: usize, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.set_breakpoint(file, Breakpoint::at(line), cx)
+        })
+    };
+    let start_on = |file: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(file, window, cx);
+            workspace.start_debugging(window, cx);
+        });
+    };
+    let shown = |id, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.breakpoints().shown(id).unwrap()
+        })
+    };
+    // Whether the session `session` has confirmed the breakpoint `id`.
+    let took = |session: u64, id, cx: &mut gpui::VisualTestContext| {
+        let session = DebugSessionId(session);
+        let state = workspace.read_with(cx, |workspace, _| {
+            workspace.breakpoints().state(session, id)
+        });
+        matches!(state, BreakpointState::Verified { .. })
+    };
+    // Waits for the adapters, real processes, until `done`.
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    // The files the adapters were sent the breakpoints of so far, in order.
+    let sent = || {
+        let lines = std::fs::read_to_string(&record).unwrap_or_default();
+        let file = |line: &str| {
+            let sent: serde_json::Value = serde_json::from_str(line).unwrap();
+            let path = std::path::Path::new(sent["source"]["path"].as_str().unwrap());
+            path.strip_prefix(&real)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+        lines.lines().map(file).collect::<Vec<_>>()
+    };
+    let (in_a, in_b, in_c) = (set(&a, 0, cx), set(&b, 0, cx), set(&c, 0, cx));
+    let (verified, unverified) = (BreakpointShown::Verified, BreakpointShown::Unverified);
+
+    // A session in a root: only the breakpoints of that root's files wait for it, and
+    // only those are sent to it.
+    start_on(&a, cx);
+    assert_eq!(
+        [in_a, in_b, in_c].map(|id| shown(id, cx)),
+        [unverified, verified, verified]
+    );
+    wait(&|cx| took(1, in_a, cx), cx);
+    assert_eq!(sent(), ["app/a.card"]);
+    assert!(!took(1, in_b, cx) && !took(1, in_c, cx));
+    assert_eq!([in_a, in_b, in_c].map(|id| shown(id, cx)), [verified; 3]);
+
+    // One outside every root: the files outside every root are its.
+    start_on(&c, cx);
+    assert_eq!(
+        [in_a, in_b, in_c].map(|id| shown(id, cx)),
+        [verified, verified, unverified]
+    );
+    wait(&|cx| took(2, in_c, cx), cx);
+    assert_eq!(sent(), ["app/a.card", "c.card"]);
+    assert!(!took(2, in_a, cx) && !took(2, in_b, cx));
+
+    // A change is sent to the session that stops in the file, if one does.
+    let more_b = set(&b, 1, cx);
+    let more_a = set(&a, 1, cx);
+    assert_eq!(
+        (shown(more_b, cx), shown(more_a, cx)),
+        (verified, unverified)
+    );
+    wait(&|cx| took(1, more_a, cx), cx);
+    assert!(!took(2, more_a, cx) && !took(1, more_b, cx) && !took(2, more_b, cx));
+    assert_eq!(sent(), ["app/a.card", "c.card", "app/a.card"]);
+
+    workspace.update(cx, |workspace, _| {
+        workspace.stop_debug_session(DebugSessionId(1));
+        workspace.stop_debug_session(DebugSessionId(2));
+    });
+    wait(
+        &|cx| workspace.read_with(cx, |workspace, _| workspace.debug_sessions().is_empty()),
+        cx,
+    );
 }
 
 #[gpui::test]
