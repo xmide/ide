@@ -121,7 +121,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     let functions: Vec<&str> = run.functions.keys().map(String::as_str).collect();
     assert_eq!(functions, ["set-configurations"]);
     let types: Vec<&str> = run.types.keys().map(String::as_str).collect();
-    assert_eq!(types, ["run-configuration"]);
+    assert_eq!(types, ["debug-request", "run-debug", "run-configuration"]);
     assert!(
         world
             .imports

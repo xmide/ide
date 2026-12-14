@@ -342,6 +342,11 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         PluginEvent::RunConfigurationsSet { plugin_id, root, configurations }
             if plugin_id == "xmide.hello" && root == cards && configurations.len() == 2
                 && configurations[0].program == "deal"
+                && configurations[0].debug.as_ref().is_some_and(|debug| {
+                    debug.debugger == "cards-debug"
+                        && debug.arguments == r#"{"deck": "/cards/cards.toml"}"#
+                })
+                && configurations[1].debug.is_none()
     ));
     runtime.discover_run_configurations("xmide.hello", cards.clone(), "cargo".into());
     assert!(matches!(

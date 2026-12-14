@@ -137,7 +137,9 @@ pub mod tests {
 /// What can be run in the projects the plugin finds run configurations in: the `run`
 /// interface.
 pub mod run {
-    pub use super::bindings::xmide::plugin::run::{RunConfiguration, set_configurations};
+    pub use super::bindings::xmide::plugin::run::{
+        DebugRequest, RunConfiguration, RunDebug, set_configurations,
+    };
 }
 
 /// Sidecars, the processes the IDE runs for a plugin: the `process` interface. Needs the

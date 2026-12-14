@@ -207,15 +207,48 @@ pub(crate) fn test_result(result: tests::TestResult) -> xm_workspace::TestResult
     }
 }
 
-/// Something that can be run as a plugin describes it, as the IDE keeps it.
-pub(crate) fn run_configuration(it: run::RunConfiguration) -> xm_workspace::RunConfiguration {
-    xm_workspace::RunConfiguration {
+/// What a plugin says a run configuration is debugged with, as the IDE keeps it
+/// (decision-37).
+///
+/// # Errors
+/// What is wrong with its arguments: they are not a JSON object.
+fn run_debug(it: run::RunDebug) -> Result<xm_workspace::RunDebug, String> {
+    let arguments = match it.arguments.trim() {
+        "" => serde_json::Value::Object(serde_json::Map::new()),
+        text => serde_json::from_str(text).map_err(|error| error.to_string())?,
+    };
+    if !arguments.is_object() {
+        return Err("they are not a JSON object".to_string());
+    }
+    Ok(xm_workspace::RunDebug {
+        debugger: it.debugger,
+        start: match it.request {
+            run::DebugRequest::Launch => xm_workspace::DebugStart::Launch,
+            run::DebugRequest::Attach => xm_workspace::DebugStart::Attach,
+        },
+        arguments,
+    })
+}
+
+/// Something that can be run as a plugin describes it, as the IDE keeps it, and what is
+/// wrong with the arguments it is debugged with, if they cannot be taken: it is kept
+/// then as something that cannot be debugged.
+pub(crate) fn run_configuration(
+    it: run::RunConfiguration,
+) -> (xm_workspace::RunConfiguration, Option<String>) {
+    let (debug, wrong) = match it.debug.map(run_debug) {
+        None => (None, None),
+        Some(Ok(debug)) => (Some(debug), None),
+        Some(Err(wrong)) => (None, Some(wrong)),
+    };
+    let kept = xm_workspace::RunConfiguration {
         id: it.id,
         label: it.label,
         program: it.program,
         args: it.args,
         cwd: it.cwd.map(Into::into),
         env: it.env,
-        debug: None,
-    }
+        debug,
+    };
+    (kept, wrong)
 }

@@ -111,7 +111,7 @@ use tests::{RunId, TestItem, TestResult};
 /// What can be run in a project, as a plugin finds it (decision-36): the type of the `run`
 /// interface.
 pub mod run {
-    pub use super::bindings::xmide::plugin::run::RunConfiguration;
+    pub use super::bindings::xmide::plugin::run::{DebugRequest, RunConfiguration, RunDebug};
 }
 use run::RunConfiguration;
 

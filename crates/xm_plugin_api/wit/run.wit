@@ -8,7 +8,31 @@
 /// changed; the plugin answers when it likes, with `set-configurations` here. The IDE runs
 /// a configuration when the user asks: the plugin is not told, and does not need the
 /// `process` capability for it.
+///
+/// A configuration may also say what it is debugged with (decision-37): the IDE then
+/// offers to debug it, and starts the debugger's adapter itself, in the root.
 interface run {
+    /// How a debug adapter gets the program to debug.
+    enum debug-request {
+        /// It starts the program, and ends it when the session ends.
+        launch,
+        /// It joins a program that is running, and leaves it running.
+        attach,
+    }
+
+    /// What a run configuration is debugged with. The adapter is told only this: not the
+    /// program, arguments, folder or environment the configuration is run with.
+    record run-debug {
+        /// The id of a debugger that has an adapter (`contributes.debuggers` with a
+        /// `program`): one of this plugin's, else the first so called of another.
+        debugger: string,
+        request: debug-request,
+        /// What the adapter is told with the request, in its own terms: a JSON object as
+        /// text, or nothing for no arguments. With anything else the configuration is
+        /// taken as one that cannot be debugged.
+        arguments: string,
+    }
+
     /// Something that can be run: a program and how to start it.
     record run-configuration {
         /// The plugin's own name for it: unique among the configurations of its root, and
@@ -26,6 +50,8 @@ interface run {
         /// Variables added to the environment the IDE gives the program, or replacing
         /// those of the same name: name and value.
         env: list<tuple<string, string>>,
+        /// What it is debugged with, if it can be.
+        debug: option<run-debug>,
     }
 
     /// Says what can be run in a project: all of it, replacing what the plugin said before

@@ -1006,9 +1006,19 @@ impl Plugins {
                 root,
                 configurations,
             } => {
-                let all = configurations.into_iter().map(convert::run_configuration);
+                let all = configurations.into_iter().map(|said| {
+                    let (kept, wrong) = convert::run_configuration(said);
+                    if let Some(wrong) = wrong {
+                        let id = &kept.id;
+                        eprintln!(
+                            "xmide: [{plugin_id}] {id} cannot be debugged: its arguments: {wrong}"
+                        );
+                    }
+                    kept
+                });
+                let all = all.collect();
                 let kept = cx.default_global::<RunConfigurations>();
-                kept.set(&plugin_id, &root, all.collect());
+                kept.set(&plugin_id, &root, all);
             }
             PluginEvent::RunDiscoveryFailed {
                 plugin_id,
@@ -2616,11 +2626,29 @@ mod tests {
             args: vec!["--from".into(), "cards.toml".into()],
             cwd: Some("/cards/tools".into()),
             env: vec![("DECK".into(), "full".into())],
+            debug: Some(host::RunDebug {
+                debugger: "cards-debug".into(),
+                request: host::DebugRequest::Attach,
+                arguments: r#"{"deck": "cards.toml"}"#.into(),
+            }),
         };
+        // Debugged with arguments that are no JSON object, they can only be run.
+        let debugged_with = |id: &str, arguments: &str| {
+            let mut it = deal.clone();
+            it.id = id.into();
+            it.debug.as_mut().unwrap().arguments = arguments.into();
+            it
+        };
+        let all = vec![
+            deal.clone(),
+            debugged_with("none", " "),
+            debugged_with("list", "[1]"),
+            debugged_with("text", "{deck}"),
+        ];
         let said = |plugin_id: &str, root: &str| PluginEvent::RunConfigurationsSet {
             plugin_id: plugin_id.into(),
             root: root.into(),
-            configurations: vec![deal.clone()],
+            configurations: all.clone(),
         };
         apply(said("acme.hello", "/cards"), cx);
         apply(said("acme.hello", "/elsewhere"), cx);
@@ -2633,9 +2661,22 @@ mod tests {
         apply(failed, cx);
         cx.update(|cx| {
             let all = cx.global::<RunConfigurations>();
-            let [kept] = all.of("acme.hello", cards).unwrap() else {
-                panic!("not one configuration");
+            let [kept, none, list, text] = all.of("acme.hello", cards).unwrap() else {
+                panic!("not four configurations");
             };
+            let debug = |start, arguments| {
+                let debugger = "cards-debug".into();
+                Some(xm_workspace::RunDebug {
+                    debugger,
+                    start,
+                    arguments,
+                })
+            };
+            let attach = xm_workspace::DebugStart::Attach;
+            let deck = serde_json::json!({"deck": "cards.toml"});
+            assert_eq!(kept.debug, debug(attach, deck));
+            assert_eq!(none.debug, debug(attach, serde_json::json!({})));
+            assert_eq!((&list.debug, &text.debug), (&None, &None));
             assert_eq!(
                 (kept.id.as_str(), kept.label.as_str()),
                 ("deal", "Deal the cards")

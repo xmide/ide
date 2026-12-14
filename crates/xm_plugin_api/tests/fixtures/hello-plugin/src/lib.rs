@@ -17,7 +17,7 @@ use xm_plugin_api::guest::{
     },
     editor::{self, InstanceId, Request, TextEdit},
     process::{self, OutputStream, ProcessId, SpawnOptions},
-        run::{self, RunConfiguration},
+        run::{self, DebugRequest, RunConfiguration, RunDebug},
     tab,
     tests::{self, TestItem, TestResult, TestState},
     view::{
@@ -575,6 +575,11 @@ impl Plugin for Hello {
             args: vec!["--from".into(), format!("{root}/cards.toml")],
             cwd: None,
             env: vec![("DECK".into(), "full".into())],
+            debug: Some(RunDebug {
+                debugger: "cards-debug".into(),
+                request: DebugRequest::Attach,
+                arguments: format!(r#"{{"deck": "{root}/cards.toml"}}"#),
+            }),
         };
         let shuffle = RunConfiguration {
             id: "shuffle".into(),
@@ -583,6 +588,7 @@ impl Plugin for Hello {
             args: Vec::new(),
             cwd: Some(format!("{root}/tools")),
             env: Vec::new(),
+            debug: None,
         };
         // What is said of a root nobody asked about is dropped.
         run::set_configurations("/elsewhere", &[deal.clone()]);
