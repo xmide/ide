@@ -5062,6 +5062,131 @@ fn format_document_makes_the_changes_the_language_server_says(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let files = ["app/cards.toml", "app/a.card", "app/b.card"];
+    let folder = TestFolder::new("workspace-edit", &files);
+    let (open, closed) = (folder.0.join("app/a.card"), folder.0.join("app/b.card"));
+    std::fs::write(&open, "one\ntwo\n").unwrap();
+    std::fs::write(&closed, "alpha\r\nbeta\r\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&[], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&open, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.open_files[0].views[0];
+        workspace.editor_of(view, cx).unwrap()
+    });
+    // The server, and the open document as it knows it: its name and its version.
+    let told = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_language_servers(cx);
+            workspace.sync_documents(cx);
+            let running = workspace.language_servers.first()?;
+            let synced = &running.documents.first()?.synced;
+            Some((running.serial, synced.uri().to_string(), synced.version()))
+        })
+    };
+    let start = std::time::Instant::now();
+    while told(cx).is_none() {
+        cx.run_until_parked();
+        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        assert!(waited, "timed out waiting for the server");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (server, uri, version) = told(cx).unwrap();
+    let other = uri.replace("a.card", "b.card");
+    let range = |line: u32, from: u32, to: u32| {
+        let at = |character: u32| json!({"line": line, "character": character});
+        json!({"start": at(from), "end": at(to)})
+    };
+    // Two changes to the open file, computed for `version` of it, and `in_closed` to the
+    // other.
+    let edit = |version: i32, in_closed: serde_json::Value| {
+        let in_open = json!([
+            {"range": range(0, 0, 3), "newText": "ONE"},
+            {"range": range(1, 3, 3), "newText": "!"},
+        ]);
+        let changes = json!([
+            {"textDocument": {"uri": uri, "version": version}, "edits": in_open},
+            {"textDocument": {"uri": other, "version": null}, "edits": in_closed},
+        ]);
+        xm_lsp::workspace_edit(json!({"documentChanges": changes})).unwrap()
+    };
+    let apply = |edit: xm_lsp::WorkspaceEdit, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.apply_workspace_edit(server, &edit, cx)
+        })
+    };
+    // The text in the editor, the text on disk of the other file, and the open files.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+        let tabs = workspace.read_with(cx, |workspace, _| workspace.open_files.len());
+        (text, std::fs::read_to_string(&closed).unwrap(), tabs)
+    };
+    let fits = json!([{"range": range(1, 0, 4), "newText": "BETA"}]);
+
+    // The open file changes in its editor and the other on disk, with its line endings,
+    // without a tab.
+    assert_eq!(apply(edit(version, fits.clone()), cx), Ok(()));
+    let changed = (
+        "ONE\ntwo!\n".to_string(),
+        "alpha\r\nBETA\r\n".to_string(),
+        1,
+    );
+    assert_eq!(state(cx), changed);
+    // What was not saved is the open file, whose changes are one step to undo.
+    assert_eq!(std::fs::read_to_string(&open).unwrap(), "one\ntwo\n");
+    cx.simulate_keystrokes("cmd-z");
+    let undone = ("one\ntwo\n".to_string(), changed.1.clone(), 1);
+    assert_eq!(state(cx), undone);
+
+    // Changes computed for a text that is no longer the document's: nothing is made, in
+    // either file, and the user is told.
+    let stale = told(cx).unwrap().2;
+    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_input("x");
+    let other_change = json!([{"range": range(0, 0, 5), "newText": "A"}]);
+    let refused = apply(edit(stale, other_change), cx);
+    assert!(refused.unwrap_err().contains("a.card changed since"));
+    let typed = ("one\ntwo\nx".to_string(), changed.1.clone(), 1);
+    assert_eq!(state(cx), typed);
+    let center = cx.update(|_, cx| NotificationCenter::global(cx));
+    let shown = center.read_with(cx, |center, _| {
+        let shown = center.shown().map(|(_, shown)| shown.clone());
+        shown.collect::<Vec<_>>()
+    });
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].source, "Cards");
+    assert!(shown[0].text.starts_with("The changes were not made: "));
+
+    // Changes that do not fit the other file, here two of the same text: none is made in
+    // the open one either.
+    let current = told(cx).unwrap().2;
+    assert_ne!(current, stale);
+    let overlapping = json!([
+        {"range": range(0, 0, 5), "newText": "A"},
+        {"range": range(0, 2, 4), "newText": "B"},
+    ]);
+    let refused = apply(edit(current, overlapping), cx);
+    assert!(refused.unwrap_err().contains("do not fit the text of"));
+    assert_eq!(state(cx), typed);
+    // A file that cannot be read, and a server that is not there.
+    std::fs::remove_file(&closed).unwrap();
+    assert!(apply(edit(current, fits.clone()), cx).is_err());
+    let gone = workspace.update(cx, |workspace, cx| {
+        workspace.apply_workspace_edit(server + 1, &edit(current, fits), cx)
+    });
+    assert!(gone.unwrap_err().contains("is gone"));
+    let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+    assert_eq!(text, typed.0);
+}
+
+#[gpui::test]
 fn hover_on_a_diagnostic_says_it_above_what_the_server_answers(cx: &mut TestAppContext) {
     let folder = TestFolder::new("diagnostic-hover", &["app/cards.toml", "app/a.card"]);
     let file = folder.0.join("app/a.card");

@@ -82,6 +82,7 @@ mod test_markers;
 mod tests_panel;
 mod title_bar;
 mod user_run_configurations;
+mod workspace_edit;
 
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
 pub use breakpoint_edit::BreakpointOption;
