@@ -19,6 +19,18 @@
 //!
 //! In the texts of the arguments, at any depth, `${root}` is the open folder.
 //!
+//! After them, `[[compound]]` tables: what is started and stopped together (see
+//! `run_compounds.rs`), each run by the name the panel shows.
+//!
+//! ```toml
+//! [[compound]]
+//! name = "Everything"       # unique among the compounds
+//! runs = [
+//!     "Serve",                           # of the open folder: the user's, or a plugin's
+//!     { name = "Deal", root = "app" },   # of a project root, from the open folder
+//! ]
+//! ```
+//!
 //! The workspace reads it with its run roots (see `run_configurations.rs`) and keeps what
 //! it says as a root of the open folder, under an owner no plugin can have.
 
@@ -27,7 +39,8 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::{DebugStart, RunConfiguration, RunDebug};
+use crate::run_compounds::member_root;
+use crate::{CompoundMember, DebugStart, RunCompound, RunConfiguration, RunDebug};
 
 /// Where the user's run configurations are, from the open folder.
 pub const USER_RUN_FILE: &str = ".xmide/run.toml";
@@ -41,6 +54,22 @@ pub const USER_RUN_OWNER: &str = "User";
 struct File {
     #[serde(default)]
     run: Vec<Entry>,
+    #[serde(default)]
+    compound: Vec<CompoundEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompoundEntry {
+    name: String,
+    runs: Vec<MemberEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MemberEntry {
+    Name(String),
+    In { name: String, root: String },
 }
 
 #[derive(Deserialize)]
@@ -95,12 +124,24 @@ fn argument(value: toml::Value, root: &str) -> Result<serde_json::Value, String>
     })
 }
 
+/// What a [`USER_RUN_FILE`] says: the configurations and the compounds.
+pub type UserRuns = (Vec<RunConfiguration>, Vec<RunCompound>);
+
 /// The configurations the text of a [`USER_RUN_FILE`] of `folder` describes, in its order.
 ///
 /// # Errors
 /// What is wrong with it, for the user: it is not TOML, has something unknown, or a
 /// configuration without a name or a program, or debugged with something that cannot be.
 pub fn parse_user_runs(text: &str, folder: &Path) -> Result<Vec<RunConfiguration>, String> {
+    parse_user_file(text, folder).map(|(runs, _)| runs)
+}
+
+/// What the text of a [`USER_RUN_FILE`] of `folder` describes: the configurations and
+/// the compounds, each in its order.
+///
+/// # Errors
+/// As [`parse_user_runs`], or a compound without a name or with nothing to start.
+pub fn parse_user_file(text: &str, folder: &Path) -> Result<UserRuns, String> {
     let file: File = toml::from_str(text).map_err(|error| error.message().to_string())?;
     let mut all = Vec::new();
     for (index, entry) in file.run.into_iter().enumerate() {
@@ -136,11 +177,34 @@ pub fn parse_user_runs(text: &str, folder: &Path) -> Result<Vec<RunConfiguration
             debug,
         });
     }
-    Ok(all)
+    let mut compounds: Vec<RunCompound> = Vec::new();
+    for (index, entry) in file.compound.into_iter().enumerate() {
+        let wrong = match () {
+            () if entry.name.trim().is_empty() => Some("'name' must not be empty"),
+            () if entry.runs.is_empty() => Some("'runs' must not be empty"),
+            () if compounds.iter().any(|it| it.name == entry.name) => Some("its name is taken"),
+            () => None,
+        };
+        if let Some(wrong) = wrong {
+            return Err(format!("compound {}: {wrong}", index + 1));
+        }
+        let member = |it: MemberEntry| match it {
+            MemberEntry::Name(name) => (name, member_root(folder, None)),
+            MemberEntry::In { name, root } => (name, member_root(folder, Some(&root))),
+        };
+        let members = entry.runs.into_iter().map(member);
+        compounds.push(RunCompound {
+            name: entry.name,
+            members: members
+                .map(|(name, root)| CompoundMember { root, name })
+                .collect(),
+        });
+    }
+    Ok((all, compounds))
 }
 
 /// What the file of `folder` says, if there is one.
-pub(crate) fn read_user_runs(folder: &Path) -> Option<Result<Vec<RunConfiguration>, String>> {
+pub(crate) fn read_user_runs(folder: &Path) -> Option<Result<UserRuns, String>> {
     let text = std::fs::read_to_string(folder.join(USER_RUN_FILE)).ok()?;
-    Some(parse_user_runs(&text, folder))
+    Some(parse_user_file(&text, folder))
 }

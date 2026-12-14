@@ -609,6 +609,13 @@ impl Workspace {
         }
     }
 
+    /// The session that debugs what is called `name` in the folder `root`, if one does.
+    pub(crate) fn debug_session_of(&self, root: &Path, name: &str) -> Option<DebugSessionId> {
+        let mut sessions = self.debug_sessions.iter();
+        let found = sessions.find(|it| it.root == root && it.configuration.as_ref() == name);
+        found.map(|session| session.id)
+    }
+
     /// Stops the session `id` alone: its adapter is told to end.
     pub fn stop_debug_session(&mut self, id: DebugSessionId) {
         let mut sessions = self.debug_sessions.iter();

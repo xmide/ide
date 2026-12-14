@@ -5,7 +5,8 @@
 //! What can be run is what the providers said for the workspace's roots (see
 //! `run_configurations.rs`), by root; each is started, stopped and started again from its
 //! row, which says how its last run stands (see `running.rs`). One that says what it is
-//! debugged with is also debugged from its row.
+//! debugged with is also debugged from its row. Before them stand the compounds of the
+//! folder (see `run_compounds.rs`), each run, debugged and stopped whole from its row.
 //!
 //! What is being debugged is the workspace's debug sessions (see `debug_sessions.rs`),
 //! with how each stands. A click selects one, which the variables, the call stack and
@@ -118,6 +119,16 @@ pub enum RunRow {
     },
 }
 
+/// A compound as the panel lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompoundRow {
+    pub name: String,
+    /// Whether something of it is running or being debugged.
+    pub going: bool,
+    /// Whether something of it says how it is debugged.
+    pub debuggable: bool,
+}
+
 pub struct DebugPanel {
     workspace: WeakEntity<Workspace>,
     _workspace_changed: Option<Subscription>,
@@ -201,6 +212,78 @@ impl DebugPanel {
             rows.extend(of_root);
         }
         rows
+    }
+
+    /// The compounds of the open folder, in the order of the user's file.
+    pub fn compound_rows(&self, cx: &App) -> Vec<CompoundRow> {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Vec::new();
+        };
+        let workspace = workspace.read(cx);
+        let row = |it: &crate::RunCompound| {
+            let (going, debuggable) = workspace.compound_state(&it.name, cx);
+            let name = it.name.clone();
+            CompoundRow {
+                name,
+                going,
+                debuggable,
+            }
+        };
+        workspace.run_compounds().iter().map(row).collect()
+    }
+
+    /// A compound, with its buttons: run it and, if something of it can be, debug it;
+    /// or, while something of it goes, stop it.
+    fn render_compound_row(&self, index: usize, row: &CompoundRow, cx: &App) -> AnyElement {
+        let colors = xm_theme::colors(cx);
+        let button = |name: String, glyph: &'static str, debug: Option<bool>| {
+            let (compound, workspace) = (row.name.clone(), self.workspace.clone());
+            div()
+                .id(SharedString::from(name.clone()))
+                .debug_selector(move || name)
+                .px_1()
+                .rounded_sm()
+                .text_color(colors.text_muted)
+                .hover(|button| button.bg(colors.list_selection_background))
+                .on_click(move |_, window, cx| {
+                    let _ = workspace.update(cx, |workspace, cx| match debug {
+                        Some(debug) => workspace.start_compound(&compound, debug, window, cx),
+                        None => workspace.stop_compound(&compound, cx),
+                    });
+                })
+                .child(glyph)
+        };
+        let mut buttons = Vec::new();
+        if row.going {
+            buttons.push(button(format!("compound-stop-{index}"), "\u{25a0}", None));
+        } else {
+            let start = format!("compound-start-{index}");
+            buttons.push(button(start, "\u{25b6}", Some(false)));
+        }
+        if row.debuggable && !row.going {
+            let debug = format!("compound-debug-{index}");
+            buttons.push(button(debug, "\u{25b7}", Some(true)));
+        }
+        let says = if row.going { "running" } else { "" };
+        div()
+            .id(SharedString::from(format!("compound-row-{index}")))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .hover(|row| row.bg(colors.list_selection_background))
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .flex()
+                    .gap_2()
+                    .child(row.name.clone())
+                    .child(div().text_color(colors.text_muted).child(says)),
+            )
+            .children(buttons)
+            .into_any_element()
     }
 
     /// A row of what can be run: a root's name, or under it a configuration with how its
@@ -766,7 +849,8 @@ impl Render for DebugPanel {
         // What can be run stands first, when there is something.
         let run_rows = self.run_rows(cx);
         let mut run: Vec<AnyElement> = Vec::new();
-        if !run_rows.is_empty() {
+        let compounds = self.compound_rows(cx);
+        if !run_rows.is_empty() || !compounds.is_empty() {
             let refresh =
                 action("run-refresh", "Refresh").on_click(cx.listener(|this, _, _, cx| {
                     let _ = this.workspace.update(cx, |workspace, cx| {
@@ -776,6 +860,9 @@ impl Render for DebugPanel {
             let title = div().px_2().py_1().flex().justify_between().text_xs();
             let refresh = div().text_color(colors.text_muted).child(refresh);
             run.push(title.child("RUN").child(refresh).into_any_element());
+        }
+        for (index, row) in compounds.iter().enumerate() {
+            run.push(self.render_compound_row(index, row, cx));
         }
         for (index, row) in run_rows.iter().enumerate() {
             run.push(self.render_run_row(index, row, cx));

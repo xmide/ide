@@ -181,6 +181,8 @@ pub(crate) struct RunRoots {
     stale: bool,
     /// What the user was last told is wrong with the file of their configurations.
     user_error: Option<String>,
+    /// The compounds that file says (see `run_compounds.rs`).
+    pub(crate) compounds: Vec<crate::RunCompound>,
 }
 
 impl Workspace {
@@ -265,9 +267,12 @@ impl Workspace {
         // A file that cannot be read as one leaves what was listed.
         let mut wrong = None;
         match user {
-            Some((folder, Ok(said))) => drop(all.set(USER_RUN_OWNER, folder, said)),
+            Some((folder, Ok((said, compounds)))) => {
+                all.set(USER_RUN_OWNER, folder, said);
+                self.run_roots.compounds = compounds;
+            }
             Some((_, Err(error))) => wrong = Some(error),
-            None => {}
+            None => self.run_roots.compounds.clear(),
         }
         for (owner, path) in &self.run_roots.roots {
             if !wanted.iter().any(|(its, at)| its == owner && at == path) {

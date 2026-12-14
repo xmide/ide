@@ -9022,6 +9022,26 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
     let dated = debugged("debugger = \"d\"\narguments = { since = 1979-05-27 }");
     assert_eq!(wrong(&dated), "run 1: a date cannot be an argument");
     assert!(wrong(&debugged("debugger = \"d\"\nrequest = \"run\"")).contains("attach"));
+    let compounds = "[[compound]]\nname = \"All\"\n\
+                     runs = [\"Serve\", { name = \"Deal\", root = \"app\" }]\n";
+    let (runs, said) = parse_user_file(compounds, std::path::Path::new("/home")).unwrap();
+    let member = |root: &str, name: &str| CompoundMember {
+        root: root.into(),
+        name: name.into(),
+    };
+    let all = RunCompound {
+        name: "All".into(),
+        members: vec![member("/home", "Serve"), member("/home/app", "Deal")],
+    };
+    assert_eq!((runs, said), (Vec::new(), vec![all]));
+    assert_eq!(
+        wrong("[[compound]]\nname = \"x\"\nruns = []"),
+        "compound 1: 'runs' must not be empty"
+    );
+    assert_eq!(
+        wrong(&format!("{compounds}{compounds}")),
+        "compound 2: its name is taken"
+    );
 
     // A project with the file, and a plugin's configuration in the same folder.
     let folder = TestFolder::new("user-runs", &["cards.toml", "tools/readme.md"]);
@@ -9310,4 +9330,131 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
     );
     let sessions = workspace.read_with(cx, |workspace, _| workspace.debug_sessions().len());
     assert_eq!(sessions, 1);
+}
+
+#[gpui::test]
+fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("compound-runs", &["app/cards.toml", "app/a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let app = real.join("app");
+    let file = real.join(USER_RUN_FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let text = "[[run]]\nname = \"Wait\"\nprogram = \"sleep\"\nargs = [\"30\"]\n\
+                [[compound]]\nname = \"All\"\n\
+                runs = [\"Wait\", { name = \"Deal\", root = \"app\" }, \"Lost\"]\n";
+    std::fs::write(&file, text).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        kinds.register("cards", "deck", cards).unwrap();
+        let all = cx.default_global::<RunConfigurations>();
+        all.register("cards", vec!["deck".into()], |_, _| {})
+            .unwrap();
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: Vec::new(),
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+    });
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(DebugPanel::ID).unwrap().clone();
+        view.downcast::<DebugPanel>().unwrap()
+    });
+    // Waits for the roots to be found, and for the programs, real processes, until `done`.
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_project_roots(cx);
+                workspace.sync_run_roots(cx);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    wait(
+        &|cx| workspace.read_with(cx, |workspace, _| workspace.run_roots().count()) == 2,
+        cx,
+    );
+    cx.update(|_, cx| {
+        let deal = RunConfiguration {
+            id: "deal".into(),
+            label: "Deal".into(),
+            program: "sleep".into(),
+            args: vec!["30".into()],
+            cwd: None,
+            env: Vec::new(),
+            debug: Some(RunDebug {
+                debugger: "card-debug".into(),
+                start: DebugStart::Launch,
+                arguments: serde_json::Value::Null,
+            }),
+        };
+        let all = cx.global_mut::<RunConfigurations>();
+        assert!(all.set("cards", &app, vec![deal]));
+    });
+    // The compound's row, what runs and what is being debugged.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let rows = panel.read_with(cx, |panel, cx| panel.compound_rows(cx));
+        let [row] = &rows[..] else {
+            panic!("not one compound: {rows:?}");
+        };
+        assert_eq!((row.name.as_str(), row.debuggable), ("All", true));
+        workspace.read_with(cx, |workspace, _| {
+            let running = |run: &&RunState| run.status == RunStatus::Running;
+            let runs = workspace.runs().filter(running);
+            let mut runs: Vec<String> = runs.map(|run| run.label.clone()).collect();
+            runs.sort();
+            let sessions = workspace.debug_sessions();
+            let debugged = sessions.iter().map(|it| it.configuration.to_string());
+            (row.going, runs, debugged.collect::<Vec<_>>())
+        })
+    };
+    let click = |button: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(button).expect("the panel shows it");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    };
+    let notified = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.update(|_, cx| {
+            let center = NotificationCenter::global(cx);
+            let texts = center.read(cx).shown().map(|(_, it)| it.text.to_string());
+            texts.collect()
+        })
+    };
+    let none: (bool, Vec<String>, Vec<String>) = (false, Vec::new(), Vec::new());
+    assert_eq!(state(cx), none);
+
+    // Run starts all of it, of both roots; what it names that is not there is told.
+    click("compound-start-0", cx);
+    let both = vec!["Deal".to_string(), "Wait".to_string()];
+    assert_eq!(state(cx), (true, both, Vec::new()));
+    assert_eq!(notified(cx), ["All: nothing to run is called Lost."]);
+    // Stop ends all of it.
+    click("compound-stop-0", cx);
+    wait(&|cx| state(cx) == none, cx);
+
+    // Debug: what says how is debugged, the rest is run. Stop ends both.
+    click("compound-debug-0", cx);
+    let mixed = (true, vec!["Wait".to_string()], vec!["Deal".to_string()]);
+    assert_eq!(state(cx), mixed);
+    click("compound-stop-0", cx);
+    wait(&|cx| state(cx) == none, cx);
 }

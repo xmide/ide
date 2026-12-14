@@ -67,6 +67,7 @@ mod placeholder_panel;
 mod project;
 mod project_roots;
 mod replace;
+mod run_compounds;
 mod run_configurations;
 mod running;
 mod save;
@@ -97,7 +98,9 @@ pub use custom_editors::{
     CustomEditorView, EditorMoved, EditorRequest,
 };
 pub use debug_control::DebugControl;
-pub use debug_panel::{BreakpointRow, CallStackRow, DebugPanel, RunRow, SessionRow, VariableRow};
+pub use debug_panel::{
+    BreakpointRow, CallStackRow, CompoundRow, DebugPanel, RunRow, SessionRow, VariableRow,
+};
 pub use debug_sessions::{
     DebugArguments, DebugSessionState, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
     DeclaredDebugger, RunningDebugSession,
@@ -128,6 +131,7 @@ pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;
 pub use project_roots::ProjectKindRegistry;
+pub use run_compounds::{CompoundMember, RunCompound};
 pub use run_configurations::{RunConfiguration, RunConfigurations, RunDebug, RunDiscovery};
 pub use running::{RunState, RunStatus};
 pub use search_panel::SearchPanel;
@@ -139,7 +143,9 @@ pub use test_explorer::{
 pub use test_markers::TEST_MARKERS;
 pub use tests_panel::{TestRow, TestsPanel};
 pub use title_bar::title_bar_options;
-pub use user_run_configurations::{USER_RUN_FILE, USER_RUN_OWNER, parse_user_runs};
+pub use user_run_configurations::{
+    USER_RUN_FILE, USER_RUN_OWNER, parse_user_file, parse_user_runs,
+};
 pub use xm_tests::{
     RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState, TestSummary,
 };
