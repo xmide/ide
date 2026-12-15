@@ -5455,6 +5455,189 @@ fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestApp
     assert_eq!(state(cx), before);
 }
 
+/// Does what the workspace does every `WATCH_INTERVAL` until `done` says so.
+fn wait_until(
+    workspace: &Entity<Workspace>,
+    what: &str,
+    cx: &mut gpui::VisualTestContext,
+    done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+) {
+    let start = std::time::Instant::now();
+    loop {
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_language_servers(cx);
+            workspace.sync_documents(cx);
+        });
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        assert!(waited, "timed out waiting for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// What the user was told and has not dismissed.
+fn told(cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    let center = cx.update(|_, cx| NotificationCenter::global(cx));
+    center.read_with(cx, |center, _| {
+        let texts = center.shown().map(|(_, shown)| shown.text.to_string());
+        texts.collect()
+    })
+}
+
+/// A project with `a.card` open, and `b.card` beside it, whose language server is started
+/// with `args` and ready.
+fn open_cards<'a>(
+    name: &str,
+    args: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (
+    TestFolder,
+    Entity<Workspace>,
+    Entity<Editor>,
+    &'a mut gpui::VisualTestContext,
+) {
+    let files = ["app/cards.toml", "app/a.card", "app/b.card"];
+    let folder = TestFolder::new(name, &files);
+    let file = folder.0.join("app/a.card");
+    std::fs::write(&file, "one\ntwo\n\n").unwrap();
+    std::fs::write(folder.0.join("app/b.card"), "one more\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    cx.update(|_, cx| declare_card_server(&args, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&file, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.open_files[0].views[0];
+        workspace.editor_of(view, cx).unwrap()
+    });
+    wait_until(&workspace, "the server", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| {
+            let mut servers = workspace.language_servers.iter();
+            servers.any(|running| !running.documents.is_empty())
+        })
+    });
+    (folder, workspace, editor, cx)
+}
+
+#[gpui::test]
+fn rename_symbol_changes_a_name_in_every_file_as_one_step(cx: &mut TestAppContext) {
+    let (folder, workspace, editor, cx) = open_cards("lsp-rename", &[], cx);
+    let field = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.rename_field_text(cx))
+    };
+    // The text of the open file, and of the other on disk.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let other = std::fs::read_to_string(folder.0.join("app/b.card")).unwrap();
+        (
+            editor.read_with(cx, |editor, _| editor.buffer().text()),
+            other,
+        )
+    };
+    let texts = |a: &str, b: &str| (a.to_string(), b.to_string());
+    let before = texts("one\ntwo\n\n", "one more\n");
+    let open_field = |keys: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        wait_until(&workspace, "the field", cx, &|cx| field(cx).is_some());
+    };
+
+    // The field has the name the server said, selected: typing replaces it. Escape
+    // changes nothing, and the keyboard is the editor's again.
+    open_field("cmd-up f2", cx);
+    assert_eq!(field(cx).as_deref(), Some("one"));
+    cx.simulate_input("été");
+    assert_eq!(field(cx).as_deref(), Some("été"));
+    cx.simulate_keystrokes("escape");
+    assert_eq!((field(cx), state(cx)), (None, before.clone()));
+    assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)));
+
+    // Enter renames in both files; one undo takes it back in both.
+    open_field("shift-f6", cx);
+    cx.simulate_input("été");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(field(cx), None);
+    let after = texts("été\ntwo\n\n", "été more\n");
+    wait_until(&workspace, "the rename", cx, &|cx| state(cx) == after);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+    assert_eq!(told(cx), [""; 0]);
+
+    // What cannot be renamed, and a name the server does not take: the user is told why.
+    cx.simulate_keystrokes("cmd-up down f2");
+    wait_until(&workspace, "the refusal", cx, &|cx| told(cx).len() == 1);
+    cx.simulate_keystrokes("down f2");
+    wait_until(&workspace, "the second", cx, &|cx| told(cx).len() == 2);
+    assert_eq!(field(cx), None);
+    open_field("cmd-up f2", cx);
+    cx.simulate_input("bad");
+    cx.simulate_keystrokes("enter");
+    wait_until(&workspace, "the third", cx, &|cx| told(cx).len() == 3);
+
+    // An answer about a text that changed since is not used, in any file.
+    open_field("f2", cx);
+    cx.simulate_input("three");
+    cx.simulate_keystrokes("enter cmd-down");
+    cx.simulate_input("x");
+    wait_until(&workspace, "the fourth", cx, &|cx| told(cx).len() == 4);
+    assert_eq!(state(cx), texts("one\ntwo\n\nx", "one more\n"));
+    let mut told = told(cx);
+    told.sort();
+    let expected = [
+        "Nothing was renamed: the text changed meanwhile.",
+        "There is nothing to rename here.",
+        "bad is not a name",
+        "not yours to rename",
+    ];
+    assert_eq!(told, expected);
+}
+
+#[gpui::test]
+fn rename_symbol_takes_the_word_at_the_cursor_if_the_server_names_none(cx: &mut TestAppContext) {
+    let (_folder, workspace, _, cx) = open_cards("lsp-rename-word", &["--no-prepare"], cx);
+    let field = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.rename_field_text(cx))
+    };
+    // Where the name ends, it is still the name at the cursor.
+    cx.simulate_keystrokes("cmd-up down end f2");
+    assert_eq!(field(cx).as_deref(), Some("two"));
+    // Leaving the field by another way than its keys closes it too. The focus is only
+    // followed in the window in front.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_active_tab(window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(field(cx), None);
+    cx.simulate_keystrokes("down f2");
+    assert_eq!(field(cx), None);
+    assert_eq!(told(cx), ["There is nothing to rename here."]);
+}
+
+#[gpui::test]
+fn rename_symbol_says_when_the_server_does_not_rename(cx: &mut TestAppContext) {
+    let (folder, workspace, _, cx) = open_cards("lsp-no-rename", &["--no-rename"], cx);
+    cx.simulate_keystrokes("cmd-up f2");
+    let refused = "The language server of Cards does not rename symbols.";
+    assert_eq!(told(cx), [refused]);
+    // A file that is no server's.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("app/cards.toml"), window, cx)
+    });
+    cx.simulate_keystrokes("f2");
+    let mut told = told(cx);
+    told.sort();
+    assert_eq!(
+        told,
+        ["No language server is ready for this file.", refused]
+    );
+}
+
 #[gpui::test]
 fn hover_on_a_diagnostic_says_it_above_what_the_server_answers(cx: &mut TestAppContext) {
     let folder = TestFolder::new("diagnostic-hover", &["app/cards.toml", "app/a.card"]);

@@ -10,7 +10,8 @@ use std::ops::Range;
 use std::path::Path;
 
 use lsp_types::{
-    ClientCapabilities, FailureHandlingKind, GeneralClientCapabilities, ResourceOperationKind,
+    ClientCapabilities, FailureHandlingKind, GeneralClientCapabilities,
+    PrepareSupportDefaultBehavior, RenameClientCapabilities, ResourceOperationKind,
     ServerCapabilities, TextDocumentClientCapabilities, TextDocumentSyncCapability,
     TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri, WorkspaceClientCapabilities,
     WorkspaceEditClientCapabilities,
@@ -30,6 +31,11 @@ pub fn client_capabilities() -> ClientCapabilities {
             synchronization: Some(TextDocumentSyncClientCapabilities {
                 did_save: Some(true),
                 ..TextDocumentSyncClientCapabilities::default()
+            }),
+            rename: Some(RenameClientCapabilities {
+                prepare_support: Some(true),
+                prepare_support_default_behavior: Some(PrepareSupportDefaultBehavior::IDENTIFIER),
+                ..RenameClientCapabilities::default()
             }),
             ..TextDocumentClientCapabilities::default()
         }),

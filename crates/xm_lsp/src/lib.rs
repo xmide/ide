@@ -6,7 +6,8 @@
 //! - `frame`: one message on the wire, a `Content-Length` header and a body.
 //! - `message`: what a body is in JSON-RPC 2.0: a request, a notification or a response.
 //! - `connection`: both directions of a conversation, over any reader and writer.
-//! - `hover`, `completion`, `definition`, `formatting`: reading a server's answers to those questions.
+//! - `hover`, `completion`, `definition`, `formatting`, `rename`: reading a server's answers to
+//!   those questions.
 //! - `workspace_edit`: reading the changes a server wants made to several files.
 //! - `server`: a language server as a process, greeted, and ended.
 //! - `platform`: what of that depends on the operating system.
@@ -20,6 +21,7 @@ mod hover;
 mod message;
 mod platform;
 mod position;
+mod rename;
 mod server;
 mod sync;
 mod workspace_edit;
@@ -33,6 +35,7 @@ pub use hover::{hover_text, provides_hover};
 pub use lsp_types;
 pub use message::{RequestId, ResponseError};
 pub use position::PositionEncoding;
+pub use rename::{RenameTarget, prepares_rename, provides_rename, rename_target};
 pub use server::{
     Exit, LanguageServer, STOP_TIMEOUT, ServerEvent, ServerSpec, StartError, file_uri,
 };

@@ -91,61 +91,61 @@ pub(crate) enum FieldEvent {
 /// What is said of an option that what is being debugged cannot honour.
 pub(crate) const UNSUPPORTED: &str = "not supported by what is being debugged";
 
-/// The field shown under the line: what it is for, and a place to type.
-pub(crate) struct BreakpointField {
-    /// What it is for; and that it will do nothing, when what is being debugged cannot
-    /// honour it.
+/// A field shown under a line of an editor: what it is for, and a place to type. For an
+/// option of a breakpoint, and for a symbol's new name (`lsp_rename.rs`).
+pub(crate) struct LineField {
     label: gpui::SharedString,
     input: Entity<Editor>,
     _blur: Subscription,
 }
 
-impl EventEmitter<FieldEvent> for BreakpointField {}
+impl EventEmitter<FieldEvent> for LineField {}
 
-impl Focusable for BreakpointField {
+impl Focusable for LineField {
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         self.input.focus_handle(cx)
     }
 }
 
-impl BreakpointField {
-    fn new(
-        option: BreakpointOption,
-        supported: bool,
+impl LineField {
+    /// A field with `value` in it, and `selection` of it selected.
+    pub(crate) fn new(
+        label: impl Into<gpui::SharedString>,
+        hint: &'static str,
         value: &str,
+        selection: Selection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let label = match supported {
-            true => option.label().into(),
-            false => format!("{} ({UNSUPPORTED})", option.label()).into(),
-        };
         let input = cx.new(|cx| {
             let mut input = Editor::single_line(window, cx);
-            input.set_placeholder(option.hint());
+            input.set_placeholder(hint);
             input
         });
         let document = input.read(cx).document().clone();
         document.update(cx, |document, cx| document.reload(value, cx));
-        // After the editor has taken the text, which moves its cursor: to the end.
-        let (editor, end) = (input.clone(), value.len());
+        // After the editor has taken the text, which moves its cursor.
+        let editor = input.clone();
         cx.defer(move |cx| {
-            editor.update(cx, |editor, cx| {
-                editor.set_selections(Selection::cursor(end).into(), cx)
-            })
+            editor.update(cx, |editor, cx| editor.set_selections(selection.into(), cx))
         });
         let focus = input.focus_handle(cx);
         focus.focus(window);
         let blur = cx.on_blur(&focus, window, |_, _, cx| cx.emit(FieldEvent::Left));
         Self {
-            label,
+            label: label.into(),
             input,
             _blur: blur,
         }
     }
 
+    /// What is in it.
+    pub(crate) fn text(&self, cx: &gpui::App) -> String {
+        self.input.read(cx).buffer().text()
+    }
+
     fn enter(&mut self, cx: &mut Context<Self>) {
-        cx.emit(FieldEvent::Entered(self.input.read(cx).buffer().text()));
+        cx.emit(FieldEvent::Entered(self.text(cx)));
     }
 
     /// Enter and Escape, which the text field does not use, when no key binding makes
@@ -160,7 +160,7 @@ impl BreakpointField {
     }
 }
 
-impl Render for BreakpointField {
+impl Render for LineField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
         div()
@@ -199,7 +199,7 @@ pub(crate) struct BreakpointEdit {
     file: PathBuf,
     line: usize,
     option: BreakpointOption,
-    field: Entity<BreakpointField>,
+    field: Entity<LineField>,
     _subscription: Subscription,
 }
 
@@ -264,6 +264,7 @@ impl Workspace {
             return;
         };
         self.close_breakpoint_field(cx);
+        self.close_rename_field(cx);
         let id = self.breakpoints.shown_on_line(&file, line);
         let mut breakpoint = id.and_then(|id| self.breakpoints.get(id));
         let mut breakpoint = breakpoint.take().map(|(_, breakpoint)| breakpoint.clone());
@@ -274,7 +275,13 @@ impl Workspace {
         let supported = !self
             .unsupported_breakpoint_options(&file, cx)
             .contains(&option);
-        let field = cx.new(|cx| BreakpointField::new(option, supported, &value, window, cx));
+        // It says so when what is being debugged cannot honour it.
+        let label = match supported {
+            true => option.label().to_string(),
+            false => format!("{} ({UNSUPPORTED})", option.label()),
+        };
+        let (hint, end) = (option.hint(), Selection::cursor(value.len()));
+        let field = cx.new(|cx| LineField::new(label, hint, &value, end, window, cx));
         let subscription = cx.subscribe_in(&field, window, Self::leave_breakpoint_field);
         host.update(cx, |host, cx| host.show_under_line(line, field.clone(), cx));
         self.breakpoint_edit = Some(BreakpointEdit {
@@ -288,7 +295,10 @@ impl Workspace {
     }
 
     /// Takes the field away, if one is open, without setting anything.
-    fn close_breakpoint_field(&mut self, cx: &mut Context<Self>) -> Option<BreakpointEdit> {
+    pub(crate) fn close_breakpoint_field(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<BreakpointEdit> {
         let edit = self.breakpoint_edit.take()?;
         edit.host.update(cx, |host, cx| host.hide_under_line(cx));
         Some(edit)
@@ -297,7 +307,7 @@ impl Workspace {
     /// The user is done with the field.
     fn leave_breakpoint_field(
         &mut self,
-        field: &Entity<BreakpointField>,
+        field: &Entity<LineField>,
         event: &FieldEvent,
         window: &mut Window,
         cx: &mut Context<Self>,

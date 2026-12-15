@@ -56,6 +56,7 @@ mod lsp_completion;
 mod lsp_definition;
 mod lsp_formatting;
 mod lsp_hover;
+mod lsp_rename;
 mod notifications;
 mod output;
 mod palette_host;
@@ -462,6 +463,8 @@ pub struct Workspace {
     /// breakpoint's options is being typed in. See `breakpoint_edit.rs`.
     breakpoint_menu: Option<(Entity<ContextMenu>, Subscription)>,
     breakpoint_edit: Option<breakpoint_edit::BreakpointEdit>,
+    /// The field a symbol's new name is being typed in. See `lsp_rename.rs`.
+    rename_edit: Option<lsp_rename::RenameEdit>,
     /// While the files of the last time are being opened again: not the time to write down
     /// what is open.
     restoring_session: bool,
@@ -611,6 +614,7 @@ impl Workspace {
             breakpoints: Breakpoints::default(),
             breakpoint_menu: None,
             breakpoint_edit: None,
+            rename_edit: None,
             restoring_session: false,
             view_states: HashMap::new(),
             saved_views: Vec::new(),
@@ -684,6 +688,9 @@ impl Workspace {
                 }
                 EditorEvent::DefinitionRequested(place) => {
                     this.request_definition(editor, *place, window, cx)
+                }
+                EditorEvent::RenameRequested(place) => {
+                    this.request_rename(editor, *place, window, cx)
                 }
                 EditorEvent::GutterClicked(place) if place.owner == BREAKPOINT_MARKERS => {
                     this.toggle_breakpoint_in(editor.entity_id(), place.line, cx)

@@ -50,6 +50,7 @@ actions!(
         ShowHover,
         ShowCompletions,
         GoToDefinition,
+        RenameSymbol,
         ClosePopup
     ]
 );
@@ -152,6 +153,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Go to Definition",
         GoToDefinition,
     )?;
+    registry.register("editor.rename_symbol", "Rename Symbol", RenameSymbol)?;
     registry.register(
         "editor.close_popup",
         "Close Hover and Suggestions",
@@ -203,6 +205,8 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("cmd-k cmd-i", "editor.show_hover"),
         ("ctrl-space", "editor.show_completions"),
         ("f12", "editor.go_to_definition"),
+        ("f2", "editor.rename_symbol"),
+        ("shift-f6", "editor.rename_symbol"),
         // After the other escape: the key first closes the popup, while there is one.
         ("escape", "editor.close_popup"),
     ]
@@ -244,7 +248,8 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
         InsertTab,
         ShowHover,
         ShowCompletions,
-        GoToDefinition
+        GoToDefinition,
+        RenameSymbol
     )
 }
 
@@ -311,6 +316,7 @@ pub(crate) fn handle_actions(
             cx.listener(|editor, _: &ShowCompletions, _window, cx| editor.ask_completions(cx)),
         )
         .on_action(cx.listener(|editor, _: &GoToDefinition, _window, cx| editor.ask_definition(cx)))
+        .on_action(cx.listener(|editor, _: &RenameSymbol, _window, cx| editor.ask_rename(cx)))
         .when(popup, |element| {
             element.on_action(cx.listener(|editor, _: &ClosePopup, _window, cx| {
                 editor.hide_hover(cx);

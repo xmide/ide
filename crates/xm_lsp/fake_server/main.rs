@@ -27,6 +27,13 @@
 //! It answers `textDocument/formatting`, a little late, with two changes, the second
 //! first: `// ` before the first line, and the first two characters of the second line
 //! taken away.
+//!
+//! It renames: asked to prepare it on the first line, the name is `one`, its first three
+//! characters; on the second, it refuses (`not yours to rename`); on any other, nothing.
+//! A rename, answered a little late, replaces the first three characters of the document
+//! and of the `b.card` beside it, but to `bad` it refuses.
+//! - `--no-rename`: it does not say it renames.
+//! - `--no-prepare`: it does not say it answers `textDocument/prepareRename`.
 //! - `--log=<file>`: writes each `textDocument/` notification it is sent to the end of that
 //!   file, as a line of JSON.
 
@@ -131,12 +138,18 @@ fn main() {
             Some("initialize") => {
                 root = message["params"]["rootUri"].clone();
                 let folder = env::current_dir().unwrap();
+                let rename = match (told("--no-rename"), told("--no-prepare")) {
+                    (true, _) => json!(false),
+                    (false, true) => json!(true),
+                    (false, false) => json!({"prepareProvider": true}),
+                };
                 let result = json!({
                     "capabilities": {
                         "completionProvider": {"triggerCharacters": ["."]},
                         "definitionProvider": true,
                         "documentFormattingProvider": true,
                         "hoverProvider": true,
+                        "renameProvider": rename,
                         "textDocumentSync": 2,
                     },
                     "serverInfo": {"name": "fake", "version": folder.to_string_lossy()},
@@ -225,6 +238,34 @@ fn main() {
                 };
                 let result = json!([edit(1, 2, ""), edit(0, 0, "// ")]);
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/prepareRename") => {
+                let name = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}});
+                send(match message["params"]["position"]["line"].as_u64() {
+                    Some(0) => {
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"range": name, "placeholder": "one"}})
+                    }
+                    Some(1) => {
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "not yours to rename"}})
+                    }
+                    _ => json!({"jsonrpc": "2.0", "id": id, "result": null}),
+                });
+            }
+            Some("textDocument/rename") => {
+                thread::sleep(Duration::from_millis(100));
+                let params = &message["params"];
+                let here = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                let range = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}});
+                let edits = json!([{"range": range, "newText": params["newName"]}]);
+                let changes = json!({here: edits, here.replace("a.card", "b.card"): edits});
+                send(match params["newName"] == "bad" {
+                    true => {
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "bad is not a name"}})
+                    }
+                    false => {
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"changes": changes}})
+                    }
+                });
             }
             Some("test/echo") => {
                 send(json!({"jsonrpc": "2.0", "id": id, "result": message["params"]}));
