@@ -6,9 +6,16 @@
 //! the edit was computed for, and every edit against the text. If one does not fit, nothing
 //! is changed in any file and the user is told.
 //!
+//! An edit can also create files and rename them, among its changes to texts: what it says
+//! of a file after that is said by the name the file then has. The files are created and
+//! renamed first, in the order given, and then the texts are changed. Open tabs follow a
+//! renamed file. What would destroy something (deleting, or writing over a file that is
+//! there) is not done yet: such an edit is refused whole.
+//!
 //! What was made is remembered as one operation. Undo in the editor of a file it changed,
 //! while that is the last thing done to that file, takes it back in every file: the open
-//! documents by their own undo, the files written on disk by writing back what they had.
+//! documents by their own undo, the files written on disk by writing back what they had,
+//! the files renamed by their old names, and the files created by removing them.
 //! Redo makes it again the same way. If one of its files was changed since, nothing is
 //! taken back, the user is told, and undo is again each document's own.
 //!
@@ -16,8 +23,10 @@
 //! document has a number of its own, so an operation knows whether it is the next thing to
 //! undo or redo in a document by asking the document which step that is.
 
+use std::collections::HashMap;
+use std::fs;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{AnyView, Context, Entity, Focusable, WeakEntity, Window};
 use xm_editor::Document;
@@ -27,8 +36,92 @@ use xm_project::{LineEnding, read_text_file, write_text_file};
 use crate::notifications::{Notification, NotificationLevel, notify};
 use crate::{LanguageServerState, Workspace};
 
+/// What an edit does, checked and ready to be made.
+struct Plan {
+    resources: Vec<Resource>,
+    files: Vec<Planned>,
+}
+
+/// A file an operation creates (it comes from nowhere) or renames.
+struct Resource {
+    from: Option<PathBuf>,
+    to: PathBuf,
+}
+
+/// Taking something from a place, if it is anywhere, to a place, if it is to be anywhere:
+/// creating, renaming, or removing what was created.
+type Step<'a> = (Option<&'a Path>, Option<&'a Path>);
+
+/// What making the `resources` takes, in order; or, with `undo`, taking them back.
+fn steps(resources: &[Resource], undo: bool) -> Vec<Step<'_>> {
+    let mut steps: Vec<Step> = Vec::new();
+    for resource in resources {
+        steps.push((resource.from.as_deref(), Some(&resource.to)));
+    }
+    if undo {
+        steps.reverse();
+        steps
+            .iter_mut()
+            .for_each(|(from, to)| std::mem::swap(from, to));
+    }
+    steps
+}
+
+/// Whether there is something at `path`, once the steps noted in `moved` are taken.
+fn is_there(moved: &HashMap<PathBuf, bool>, path: &Path) -> bool {
+    let on_disk = || path.symlink_metadata().is_ok();
+    moved.get(path).copied().unwrap_or_else(on_disk)
+}
+
+/// Whether the steps can be taken, one after the other: each finds what it takes, and
+/// nothing where it puts it.
+fn steps_fit(steps: &[Step]) -> Result<(), String> {
+    let mut moved = HashMap::new();
+    for (from, to) in steps {
+        if let Some(from) = from.filter(|from| !is_there(&moved, from)) {
+            return Err(format!("{} is not there", from.display()));
+        }
+        if let Some(to) = to.filter(|to| is_there(&moved, to)) {
+            return Err(format!("{} is there already", to.display()));
+        }
+        moved.extend(from.map(|from| (from.to_path_buf(), false)));
+        moved.extend(to.map(|to| (to.to_path_buf(), true)));
+    }
+    Ok(())
+}
+
+/// Takes the steps. If one cannot be taken, those taken are taken back.
+fn take_steps(steps: &[Step]) -> Result<(), String> {
+    let take = |(from, to): Step| match (from, to) {
+        (from, Some(to)) => {
+            fs::create_dir_all(to.parent().unwrap_or(to))?;
+            match from {
+                Some(from) => fs::rename(from, to),
+                // Never over a file that is there.
+                None => fs::File::create_new(to).map(drop),
+            }
+        }
+        (Some(from), None) => fs::remove_file(from),
+        (None, None) => Ok(()),
+    };
+    for (index, step) in steps.iter().enumerate() {
+        if let Err(error) = take(*step) {
+            for (from, to) in steps[..index].iter().rev() {
+                let _ = take((*to, *from));
+            }
+            let (from, to) = step;
+            let name = to.or(*from).map(|path| path.display().to_string());
+            return Err(format!("{}: {error}", name.unwrap_or_default()));
+        }
+    }
+    Ok(())
+}
+
 /// The changes to one file, checked and ready to be made.
 struct Planned {
+    /// Where the file is before the edit; `None` for one the edit creates.
+    origin: Option<PathBuf>,
+    /// Where it is after it.
     path: PathBuf,
     target: Target,
     /// In the order of the text, without overlapping.
@@ -47,6 +140,7 @@ const REMEMBERED: usize = 32;
 
 /// A workspace edit that was made, kept to take it back and make it again as one.
 pub(crate) struct MadeEdit {
+    resources: Vec<Resource>,
     documents: Vec<DocumentPart>,
     files: Vec<FilePart>,
 }
@@ -72,6 +166,9 @@ impl DocumentPart {
 
 /// What an operation did to a file that was not open.
 struct FilePart {
+    /// Where the file is before the operation; `None` for one it creates.
+    origin: Option<PathBuf>,
+    /// Where it is after it.
     path: PathBuf,
     before: String,
     after: String,
@@ -100,7 +197,7 @@ impl Workspace {
     ) -> Result<(), String> {
         let made = self
             .plan_workspace_edit(server, edit, cx)
-            .and_then(|planned| make_changes(planned, cx));
+            .and_then(|plan| self.make_workspace_edit(plan, cx));
         let done = made.map(|made| {
             if self.made_edits.len() == REMEMBERED {
                 self.made_edits.remove(0);
@@ -121,13 +218,13 @@ impl Workspace {
         done
     }
 
-    /// Checks every file of `edit` and says what to change in each.
+    /// Checks every file of `edit` and says what to do to each.
     fn plan_workspace_edit(
         &mut self,
         server: u64,
         edit: &WorkspaceEdit,
         cx: &mut Context<Self>,
-    ) -> Result<Vec<Planned>, String> {
+    ) -> Result<Plan, String> {
         // The server's versions must be of the texts as they are now.
         self.forget_closed_tabs(cx);
         self.sync_documents(cx);
@@ -141,36 +238,118 @@ impl Workspace {
         let encoding = PositionEncoding::chosen(capabilities);
         let documents = running.map_or(&[][..], |running| &running.documents);
 
+        let mut resources: Vec<Resource> = Vec::new();
         let mut planned: Vec<Planned> = Vec::new();
+        // What the operations so far put somewhere, or took from somewhere.
+        let mut moved: HashMap<PathBuf, bool> = HashMap::new();
         for operation in &edit.operations {
-            let FileOperation::Edit {
-                path,
-                version,
-                edits,
-            } = operation
-            else {
-                return Err("creating, renaming and deleting files is not supported yet".into());
+            let (path, version, edits) = match operation {
+                FileOperation::Edit {
+                    path,
+                    version,
+                    edits,
+                } => (path, version, edits),
+                FileOperation::Create {
+                    path: to,
+                    overwrite,
+                    ignore_if_exists,
+                }
+                | FileOperation::Rename {
+                    to,
+                    overwrite,
+                    ignore_if_exists,
+                    ..
+                } => {
+                    let from = match operation {
+                        FileOperation::Rename { from, .. } => Some(from),
+                        _ => None,
+                    };
+                    if let Some(from) = from.filter(|from| !is_there(&moved, from)) {
+                        return Err(format!("{} is not there", from.display()));
+                    }
+                    if is_there(&moved, to) {
+                        match (overwrite, ignore_if_exists) {
+                            (true, _) => {
+                                return Err("writing over a file is not supported yet".into());
+                            }
+                            (false, true) => continue,
+                            (false, false) => {
+                                return Err(format!("{} is there already", to.display()));
+                            }
+                        }
+                    }
+                    match from {
+                        Some(from) => {
+                            moved.insert(from.clone(), false);
+                            // What was said of the file, or of a file inside it, goes with it.
+                            for file in &mut planned {
+                                if let Ok(inside) = file.path.strip_prefix(from) {
+                                    file.path = match inside.as_os_str().is_empty() {
+                                        true => to.clone(),
+                                        false => to.join(inside),
+                                    };
+                                }
+                            }
+                        }
+                        // A new file is an empty one, whose text the edit may then change.
+                        None => planned.push(Planned {
+                            origin: None,
+                            path: to.clone(),
+                            target: Target::Disk(String::new(), LineEnding::default()),
+                            edits: Vec::new(),
+                        }),
+                    }
+                    moved.insert(to.clone(), true);
+                    let (from, to) = (from.cloned(), to.clone());
+                    resources.push(Resource { from, to });
+                    continue;
+                }
+                FileOperation::Delete { .. } => {
+                    return Err("deleting files is not supported yet".into());
+                }
             };
             let name = path.display();
-            if planned.iter().any(|planned| &planned.path == path) {
+            let known = planned.iter().position(|planned| &planned.path == path);
+            if known.is_some_and(|known| !planned[known].edits.is_empty()) {
                 return Err(format!("{name} is changed more than once"));
+            }
+            if moved.get(path) == Some(&false) {
+                return Err(format!("{name} is not there"));
+            }
+            // Where the file is now: the edit may name it as an earlier operation renamed
+            // it, or a directory it is in.
+            let mut origin = path.clone();
+            for resource in resources.iter().rev() {
+                let inside = origin.strip_prefix(&resource.to).ok();
+                if let (Some(from), Some(inside)) = (&resource.from, inside) {
+                    origin = match inside.as_os_str().is_empty() {
+                        true => from.clone(),
+                        false => from.join(inside),
+                    };
+                }
             }
             // The server names the file as it was told of it, which may not be how its tab
             // does.
             let told = documents
                 .iter()
-                .find(|open| file_path(open.synced.uri()).as_deref() == Some(path.as_path()));
-            let tab = told.map_or(path.as_path(), |open| open.path.as_path());
-            let target = match self.document_of(tab, cx) {
-                Some(document) => {
+                .find(|open| file_path(open.synced.uri()).as_deref() == Some(origin.as_path()));
+            let tab = told.map_or(origin.as_path(), |open| open.path.as_path());
+            let target = match (known, self.document_of(tab, cx)) {
+                // A file the edit creates, still empty.
+                (Some(known), _) => {
+                    planned.remove(known);
+                    Target::Disk(String::new(), LineEnding::default())
+                }
+                (None, Some(document)) => {
                     let known = told.map(|open| open.synced.version());
                     if version.is_some() && *version != known {
                         return Err(format!("{name} changed since they were worked out"));
                     }
                     Target::Document(document)
                 }
-                None => {
-                    let file = read_text_file(path).map_err(|error| format!("{name}: {error}"))?;
+                (None, None) => {
+                    let file =
+                        read_text_file(&origin).map_err(|error| format!("{name}: {error}"))?;
                     Target::Disk(file.text, file.line_ending)
                 }
             };
@@ -181,62 +360,123 @@ impl Workspace {
                 Target::Disk(text, _) => text_edit_ranges(edits, text, encoding),
             };
             let edits = ranges.ok_or_else(|| format!("they do not fit the text of {name}"))?;
-            if !edits.is_empty() {
-                let path = path.clone();
+            let created = known.is_some();
+            if created || !edits.is_empty() {
                 planned.push(Planned {
-                    path,
+                    origin: (!created).then_some(origin),
+                    path: path.clone(),
                     target,
                     edits,
                 });
             }
         }
-        Ok(planned)
+        let files = planned;
+        Ok(Plan { resources, files })
     }
-}
 
-/// Makes the planned changes: first the files on disk, which are put back as they were if
-/// one cannot be written, then the open documents.
-fn make_changes(planned: Vec<Planned>, cx: &mut Context<Workspace>) -> Result<MadeEdit, String> {
-    let (mut documents, mut files) = (Vec::new(), Vec::new());
-    for file in &planned {
-        let Target::Disk(before, line_ending) = &file.target else {
-            continue;
-        };
-        let mut after = before.clone();
-        // From the last: each leaves the ones before it where they were.
-        for (range, new) in file.edits.iter().rev() {
-            after.replace_range(range.clone(), new);
-        }
-        files.push(FilePart {
-            path: file.path.clone(),
-            before: before.clone(),
-            after,
-            line_ending: *line_ending,
-        });
-    }
-    write_files(&files, false)?;
-    for file in planned {
-        let Target::Document(document) = &file.target else {
-            continue;
-        };
-        let mut edits: Vec<(Range<usize>, &str)> = Vec::new();
-        for (range, text) in &file.edits {
-            edits.push((range.clone(), text));
-        }
-        let before = document.read(cx).next_undo();
-        // The ranges were made from this very text, so they fit it.
-        document.update(cx, |document, cx| document.replace(&edits, cx));
-        // Edits that change nothing are no step to undo.
-        let step = document.read(cx).next_undo();
-        if let Some(step) = step.filter(|step| Some(*step) != before) {
-            documents.push(DocumentPart {
-                path: file.path,
-                document: document.downgrade(),
-                step,
+    /// Makes the planned changes: the files are created and renamed, then the files on disk
+    /// are written, and all of that is taken back if some of it cannot be done; then the tabs
+    /// follow their files and the open documents are changed.
+    fn make_workspace_edit(
+        &mut self,
+        plan: Plan,
+        cx: &mut Context<Self>,
+    ) -> Result<MadeEdit, String> {
+        let Plan { resources, files } = plan;
+        let (mut documents, mut parts) = (Vec::new(), Vec::new());
+        for file in &files {
+            let Target::Disk(before, line_ending) = &file.target else {
+                continue;
+            };
+            let mut after = before.clone();
+            // From the last: each leaves the ones before it where they were.
+            for (range, new) in file.edits.iter().rev() {
+                after.replace_range(range.clone(), new);
+            }
+            parts.push(FilePart {
+                origin: file.origin.clone(),
+                path: file.path.clone(),
+                before: before.clone(),
+                after,
+                line_ending: *line_ending,
             });
         }
+        if !resources.is_empty() {
+            let steps = steps(&resources, false);
+            let moves = self.tab_moves(&steps);
+            take_steps(&steps)?;
+            self.follow_resources(moves, cx);
+        }
+        if let Err(why) = write_files(&parts, false) {
+            let _ = take_steps(&steps(&resources, true));
+            let back = self.tab_moves(&steps(&resources, true));
+            self.follow_resources(back, cx);
+            return Err(why);
+        }
+        for file in files {
+            let Target::Document(document) = &file.target else {
+                continue;
+            };
+            let mut edits: Vec<(Range<usize>, &str)> = Vec::new();
+            for (range, text) in &file.edits {
+                edits.push((range.clone(), text));
+            }
+            let before = document.read(cx).next_undo();
+            // The ranges were made from this very text, so they fit it.
+            document.update(cx, |document, cx| document.replace(&edits, cx));
+            // Edits that change nothing are no step to undo.
+            let step = document.read(cx).next_undo();
+            if let Some(step) = step.filter(|step| Some(*step) != before) {
+                documents.push(DocumentPart {
+                    path: file.path,
+                    document: document.downgrade(),
+                    step,
+                });
+            }
+        }
+        let files = parts;
+        Ok(MadeEdit {
+            resources,
+            documents,
+            files,
+        })
     }
-    Ok(MadeEdit { documents, files })
+
+    /// The renames the tabs are to follow once the `steps` are taken, to be asked before
+    /// they are: a tab may spell the path of its file another way than the steps do (through
+    /// a symbolic link), which can only be found out while the file is still there.
+    fn tab_moves(&self, steps: &[Step]) -> Vec<(PathBuf, PathBuf)> {
+        let mut moves = Vec::new();
+        for step in steps {
+            let (Some(from), Some(to)) = *step else {
+                continue;
+            };
+            let real = fs::canonicalize(from).ok();
+            for file in &self.open_files {
+                let path = fs::canonicalize(&file.path).ok();
+                let inside = path.as_ref().zip(real.as_ref());
+                let inside = inside.and_then(|(path, real)| path.strip_prefix(real).ok());
+                if let Some(inside) = inside.filter(|_| !file.path.starts_with(from)) {
+                    let to = match inside.as_os_str().is_empty() {
+                        true => to.to_path_buf(),
+                        false => to.join(inside),
+                    };
+                    moves.push((file.path.clone(), to));
+                }
+            }
+            moves.push((from.to_path_buf(), to.to_path_buf()));
+        }
+        moves
+    }
+
+    /// After files were created, renamed or put back: the tree shows them where they are,
+    /// and the tabs follow the renamed ones (see [`Workspace::tab_moves`]).
+    fn follow_resources(&mut self, moves: Vec<(PathBuf, PathBuf)>, cx: &mut Context<Self>) {
+        self.refresh_project(cx);
+        for (from, to) in moves {
+            self.move_open_files(&from, &to, cx);
+        }
+    }
 }
 
 /// Gives each file the text it has on one side of the operation. If one cannot be written,
@@ -288,16 +528,45 @@ impl Workspace {
         let other = |part: &&DocumentPart| !part.is_next(undo, cx);
         let mut changed = made.documents.iter().find(other).map(|part| &part.path);
         let differs = |file: &&FilePart| {
+            // Where it is to be found now. One the edit created is not there to redo.
+            let place = match undo {
+                true => Some(&file.path),
+                false => file.origin.as_ref(),
+            };
             // However its lines end.
             let lines = |text: &str| text.replace("\r\n", "\n");
-            let now = read_text_file(&file.path).map(|now| lines(&now.text));
-            now.ok() != Some(lines(file.text(!undo)))
+            place.is_some_and(|place| {
+                let now = read_text_file(place).map(|now| lines(&now.text));
+                now.ok() != Some(lines(file.text(!undo)))
+            })
         };
         changed = changed.or(made.files.iter().find(differs).map(|file| &file.path));
+        let steps = steps(&made.resources, undo);
+        let moves = self.tab_moves(&steps);
         let done = match changed {
             Some(path) => Err(format!("{} changed since", path.display())),
-            None => write_files(&made.files, undo),
+            None => steps_fit(&steps),
         };
+        // The texts are changed where the edit leaves the files: before they go back to
+        // where they were, or after they are there again.
+        let done = done.and_then(|()| match undo {
+            true => write_files(&made.files, true).and_then(|()| {
+                let taken = take_steps(&steps);
+                if taken.is_err() {
+                    let _ = write_files(&made.files, false);
+                }
+                taken
+            }),
+            false => take_steps(&steps).and_then(|()| {
+                let written = write_files(&made.files, false);
+                if written.is_err() {
+                    let back: Vec<Step> =
+                        steps.iter().rev().map(|(from, to)| (*to, *from)).collect();
+                    let _ = take_steps(&back);
+                }
+                written
+            }),
+        });
         if let Err(why) = done {
             let (source, nothing) = match undo {
                 true => ("Undo", "Nothing was undone"),
@@ -307,6 +576,9 @@ impl Workspace {
             let told = Notification::new(NotificationLevel::Warning, source, text);
             notify(told, cx);
             return true;
+        }
+        if !made.resources.is_empty() {
+            self.follow_resources(moves, cx);
         }
 
         for part in &made.documents {

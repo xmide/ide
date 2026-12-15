@@ -10,9 +10,10 @@ use std::ops::Range;
 use std::path::Path;
 
 use lsp_types::{
-    ClientCapabilities, GeneralClientCapabilities, ServerCapabilities,
-    TextDocumentClientCapabilities, TextDocumentSyncCapability, TextDocumentSyncClientCapabilities,
-    TextDocumentSyncKind, Uri,
+    ClientCapabilities, FailureHandlingKind, GeneralClientCapabilities, ResourceOperationKind,
+    ServerCapabilities, TextDocumentClientCapabilities, TextDocumentSyncCapability,
+    TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri, WorkspaceClientCapabilities,
+    WorkspaceEditClientCapabilities,
 };
 use serde_json::{Value, json};
 
@@ -31,6 +32,19 @@ pub fn client_capabilities() -> ClientCapabilities {
                 ..TextDocumentSyncClientCapabilities::default()
             }),
             ..TextDocumentClientCapabilities::default()
+        }),
+        // What `apply_workspace_edit` of the workspace does. Deleting is not done yet.
+        workspace: Some(WorkspaceClientCapabilities {
+            workspace_edit: Some(WorkspaceEditClientCapabilities {
+                document_changes: Some(true),
+                resource_operations: Some(vec![
+                    ResourceOperationKind::Create,
+                    ResourceOperationKind::Rename,
+                ]),
+                failure_handling: Some(FailureHandlingKind::Undo),
+                ..WorkspaceEditClientCapabilities::default()
+            }),
+            ..WorkspaceClientCapabilities::default()
         }),
         ..ClientCapabilities::default()
     }
@@ -186,6 +200,17 @@ impl SyncedDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_client_says_which_workspace_edits_it_makes() {
+        let said = serde_json::to_value(client_capabilities()).unwrap();
+        let expected = json!({
+            "documentChanges": true,
+            "resourceOperations": ["create", "rename"],
+            "failureHandling": "undo",
+        });
+        assert_eq!(said["workspace"]["workspaceEdit"], expected);
+    }
 
     #[test]
     fn the_difference_is_what_lies_between_the_common_start_and_end() {

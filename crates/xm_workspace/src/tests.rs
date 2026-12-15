@@ -5307,6 +5307,155 @@ fn workspace_edits_are_undone_and_redone_as_one(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+
+    let files = ["app/cards.toml", "app/a.card", "app/b.card"];
+    let folder = TestFolder::new("workspace-edit-files", &files);
+    let path = |name: &str| folder.0.join("app").join(name);
+    std::fs::write(path("a.card"), "one\n").unwrap();
+    std::fs::write(path("b.card"), "two\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&[], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(path("a.card"), window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let told = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_language_servers(cx);
+            workspace.sync_documents(cx);
+            let running = workspace.language_servers.first()?;
+            let synced = &running.documents.first()?.synced;
+            Some((running.serial, synced.uri().to_string()))
+        })
+    };
+    let start = std::time::Instant::now();
+    while told(cx).is_none() {
+        cx.run_until_parked();
+        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        assert!(waited, "timed out waiting for the server");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (server, uri) = told(cx).unwrap();
+    let folder_uri = uri.rsplit_once('/').unwrap().0.to_string();
+    let uri = |name: &str| format!("{folder_uri}/{name}");
+    // The operations a server writes.
+    let write = |name: &str, text: &str| {
+        let at = json!({"line": 0, "character": 0});
+        let edits = json!([{"range": {"start": at, "end": at}, "newText": text}]);
+        json!({"textDocument": {"uri": uri(name), "version": null}, "edits": edits})
+    };
+    let create = |name: &str, options: Value| json!({"kind": "create", "uri": uri(name), "options": options});
+    let rename =
+        |from: &str, to: &str| json!({"kind": "rename", "oldUri": uri(from), "newUri": uri(to)});
+    let apply = |changes: Value, cx: &mut gpui::VisualTestContext| {
+        let edit = xm_lsp::workspace_edit(json!({"documentChanges": changes})).unwrap();
+        workspace.update(cx, |workspace, cx| {
+            workspace.apply_workspace_edit(server, &edit, cx)
+        })
+    };
+    // What each file has on disk, where the open file is and what its editor shows.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let names = ["a.card", "moved/a2.card", "b.card", "b2.card", "new/n.card"];
+        let mut on_disk: Vec<(&str, String)> = Vec::new();
+        for name in names {
+            on_disk.extend(
+                std::fs::read_to_string(path(name))
+                    .ok()
+                    .map(|text| (name, text)),
+            );
+        }
+        let open = workspace.read_with(cx, |workspace, cx| {
+            let file = &workspace.open_files[0];
+            let document = workspace.document_of(&file.path, cx).unwrap();
+            // From the project, however the folder it is in is spelled.
+            let whole = file.path.to_string_lossy();
+            let inside = whole.rsplit_once("/app/").unwrap().1.to_string();
+            (inside, document.read(cx).buffer().text())
+        });
+        (on_disk, open)
+    };
+    let text = |name: &'static str, text: &str| (name, text.to_string());
+    let before = (
+        vec![text("a.card", "one\n"), text("b.card", "two\n")],
+        ("a.card".to_string(), "one\n".to_string()),
+    );
+    assert_eq!(state(cx), before);
+
+    // A file is created and written, one is renamed and then changed under its new name
+    // (it is open: its tab follows, with the change unsaved), one is changed and then
+    // renamed. Creating what is there, if that is to be ignored, does nothing.
+    let changes = json!([
+        create("new/n.card", json!({})),
+        write("new/n.card", "hello\n"),
+        rename("a.card", "moved/a2.card"),
+        write("moved/a2.card", "A-"),
+        write("b.card", "B-"),
+        rename("b.card", "b2.card"),
+        create("b2.card", json!({"ignoreIfExists": true})),
+    ]);
+    assert_eq!(apply(changes, cx), Ok(()));
+    let after = (
+        vec![
+            text("moved/a2.card", "one\n"),
+            text("b2.card", "B-two\n"),
+            text("new/n.card", "hello\n"),
+        ],
+        ("moved/a2.card".to_string(), "A-one\n".to_string()),
+    );
+    assert_eq!(state(cx), after);
+
+    // One undo takes all of it back, and one redo makes it again.
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(state(cx), after);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+    // Not while there is something where a file is to be again.
+    std::fs::write(path("b2.card"), "").unwrap();
+    cx.simulate_keystrokes("cmd-shift-z");
+    std::fs::remove_file(path("b2.card")).unwrap();
+    assert_eq!(state(cx), before);
+
+    // What cannot be done, or is not done yet, refuses the whole edit: nothing of it is
+    // made.
+    let refused = [
+        (create("b.card", json!({})), "b.card is there already"),
+        (rename("a.card", "b.card"), "b.card is there already"),
+        (rename("c.card", "d.card"), "c.card is not there"),
+        (
+            create("b.card", json!({"overwrite": true})),
+            "not supported yet",
+        ),
+        (
+            json!({"kind": "delete", "uri": uri("b.card")}),
+            "not supported yet",
+        ),
+    ];
+    for (operation, why) in refused {
+        let changes = json!([
+            create("new/n.card", json!({})),
+            write("a.card", "x"),
+            operation
+        ]);
+        let said = apply(changes, cx).unwrap_err();
+        assert!(said.contains(why), "{said}");
+        assert_eq!(state(cx), before);
+    }
+    // Nor is a file changed by the name it no longer has.
+    let changes = json!([rename("b.card", "b2.card"), write("b.card", "x")]);
+    assert!(
+        apply(changes, cx)
+            .unwrap_err()
+            .contains("b.card is not there")
+    );
+    assert_eq!(state(cx), before);
+}
+
+#[gpui::test]
 fn hover_on_a_diagnostic_says_it_above_what_the_server_answers(cx: &mut TestAppContext) {
     let folder = TestFolder::new("diagnostic-hover", &["app/cards.toml", "app/a.card"]);
     let file = folder.0.join("app/a.card");
