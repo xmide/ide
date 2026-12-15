@@ -1,8 +1,9 @@
 //! The status bar: the registered items, drawn at the bottom of the window, and what there is
 //! to say about the active editor.
 
-use gpui::{App, Context, Div, SharedString, div, prelude::*};
+use gpui::{App, Context, Div, Entity, SharedString, div, prelude::*};
 use xm_editor::Editor;
+use xm_project::LineEnding;
 use xm_text::{Buffer, Point, Selection};
 
 use crate::{STATUS_BAR_HEIGHT, StatusAlignment, StatusBarRegistry, Workspace};
@@ -36,13 +37,41 @@ fn position_text(selection: Selection, buffer: &Buffer) -> String {
 }
 
 impl Workspace {
-    /// What the status bar says of the main cursor of the active editor: nothing if the
-    /// active tab is not a text editor.
-    pub(crate) fn position_status(&self, cx: &App) -> Option<SharedString> {
+    /// The editor of the active tab. `None` if that is not a text editor: the status bar then
+    /// says nothing of what follows.
+    fn active_editor(&self, cx: &App) -> Option<Entity<Editor>> {
         let view = self.pane.read(cx).active_view()?.clone();
-        let editor = view.downcast::<Editor>().ok()?;
-        let editor = editor.read(cx);
+        view.downcast().ok()
+    }
+
+    /// What the status bar says of the main cursor of the active editor.
+    pub(crate) fn position_status(&self, cx: &App) -> Option<SharedString> {
+        let editor = self.active_editor(cx)?.read(cx);
         Some(position_text(editor.selection(), editor.buffer()).into())
+    }
+
+    /// How the lines of the active editor's file end: what saving writes. A text that was
+    /// never saved gets the default.
+    pub(crate) fn line_ending_status(&self, cx: &App) -> Option<SharedString> {
+        let view = self.active_editor(cx)?.entity_id();
+        let mut files = self.open_files.iter();
+        let file = files.find(|file| file.views.contains(&view));
+        let ending = file.and_then(|file| file.line_ending).unwrap_or_default();
+        Some(match ending {
+            LineEnding::Lf => "LF".into(),
+            LineEnding::CrLf => "CRLF".into(),
+        })
+    }
+
+    /// The encoding of the active editor's file. Only UTF-8 is opened; a byte order mark is
+    /// the first character of the text, and is saved with it.
+    pub(crate) fn encoding_status(&self, cx: &App) -> Option<SharedString> {
+        let buffer = self.active_editor(cx)?.read(cx).buffer();
+        let first = buffer.text_in_range(0..buffer.next_offset(0));
+        Some(match first.as_str() {
+            "\u{feff}" => "UTF-8 with BOM".into(),
+            _ => "UTF-8".into(),
+        })
     }
 
     /// Registered items: left ones from the left edge, right ones up to the right edge.
@@ -70,6 +99,8 @@ impl Workspace {
                 .debug_selector(|| "cursor-position".into())
                 .child(position)
         });
+        let line_ending = self.line_ending_status(cx);
+        let encoding = self.encoding_status(cx);
 
         div()
             .h(STATUS_BAR_HEIGHT)
@@ -93,6 +124,8 @@ impl Workspace {
                     .items_center()
                     .gap_4()
                     .children(position)
+                    .children(line_ending)
+                    .children(encoding)
                     .child(side(StatusAlignment::Right)),
             )
     }

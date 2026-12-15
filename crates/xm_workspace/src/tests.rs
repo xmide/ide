@@ -1800,6 +1800,50 @@ fn the_status_bar_follows_the_cursor_of_the_active_editor(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_status_bar_tells_the_line_separator_and_encoding(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("encoding", &["unix.txt", "windows.txt", "image.bin"]);
+    let path = |name: &str| std::fs::canonicalize(&folder.0).unwrap().join(name);
+    std::fs::write(path("unix.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(path("windows.txt"), "\u{feff}one\r\ntwo\r\n").unwrap();
+    std::fs::write(path("image.bin"), [0, 159, 146, 150]).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let ending = workspace.line_ending_status(cx)?;
+            Some((
+                ending.to_string(),
+                workspace.encoding_status(cx)?.to_string(),
+            ))
+        })
+    };
+    let facts = |ending: &str, encoding: &str| Some((ending.to_owned(), encoding.to_owned()));
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path(name), window, cx)
+        });
+        shown(cx)
+    };
+
+    // A new text is saved with the defaults.
+    cx.simulate_keystrokes("cmd-n");
+    assert_eq!(shown(cx), facts("LF", "UTF-8"));
+    assert_eq!(open("unix.txt", cx), facts("LF", "UTF-8"));
+    assert_eq!(open("image.bin", cx), None);
+    assert_eq!(open("windows.txt", cx), facts("CRLF", "UTF-8 with BOM"));
+
+    // Both are kept when the file is saved, and the other half of a split says the same.
+    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_input("three");
+    cx.simulate_keystrokes("enter cmd-s");
+    cx.run_until_parked();
+    let saved = std::fs::read_to_string(path("windows.txt")).unwrap();
+    assert_eq!(saved, "\u{feff}one\r\ntwo\r\nthree\r\n");
+    cx.simulate_keystrokes("cmd-\\");
+    assert_eq!(shown(cx), facts("CRLF", "UTF-8 with BOM"));
+}
+
+#[gpui::test]
 fn saving_writes_the_file_and_clears_the_modified_marker(cx: &mut TestAppContext) {
     let folder = TestFolder::new("save", &["notes.txt"]);
     let path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");
