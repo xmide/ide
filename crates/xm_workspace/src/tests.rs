@@ -4732,6 +4732,8 @@ fn a_language_server_is_told_of_the_documents_routed_to_it(cx: &mut TestAppConte
     // Opened with its text, once the server is ready.
     let mut expected = vec![("textDocument/didOpen".to_owned(), opened(&first, "héllo\n"))];
     assert_eq!(told(1, cx), expected);
+    let marks = workspace.read_with(cx, |workspace, cx| workspace.server_marks(cx));
+    assert_eq!(marks[0].state, Some(LanguageServerState::Ready));
 
     // Each edit is told as it is made, with where it is in the server's units (UTF-16:
     // é is one, 😀 two) and the next version.
@@ -10689,4 +10691,60 @@ fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut Tes
     assert_eq!(state(cx), mixed);
     click("compound-stop-0", cx);
     wait(&|cx| state(cx) == none, cx);
+}
+
+#[gpui::test]
+fn the_status_bar_shows_the_server_of_the_active_file(cx: &mut TestAppContext) {
+    let files = ["app/cards.toml", "app/a.card", "loose.card", "notes.txt"];
+    let folder = TestFolder::new("server-status", &files);
+    let (workspace, cx) = open_workspace(cx);
+    // This one answers the greeting and dies.
+    cx.update(|_, cx| declare_card_server(&["--crash".to_owned()], cx));
+    // The state of each server shown: `None` for one that is not for the active file.
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let marks = workspace.read_with(cx, |workspace, cx| workspace.server_marks(cx));
+        marks.iter().map(|mark| mark.state).collect::<Vec<_>>()
+    };
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(folder.0.join(name), window, cx)
+        });
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    open("app/a.card", cx);
+    assert_eq!(shown(cx), []);
+    assert!(cx.debug_bounds("language-servers").is_none());
+
+    // Started: shown at once, though it has not answered.
+    workspace.update(cx, |workspace, cx| {
+        workspace.refresh_language_servers(cx);
+        let marks = workspace.server_marks(cx);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].state, Some(LanguageServerState::Starting));
+    });
+
+    // It follows what becomes of the server.
+    let start = std::time::Instant::now();
+    while shown(cx) != [Some(LanguageServerState::Failed)] {
+        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        assert!(waited, "timed out waiting for the server to die");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let item = cx.debug_bounds("language-servers").expect("drawn");
+    let dot = cx.debug_bounds("language-server-dot").expect("drawn");
+    assert!(item.intersects(&dot));
+
+    // And the active tab: a file in no root of the server, one in no language, no file.
+    open("loose.card", cx);
+    assert_eq!(shown(cx), [None]);
+    open("notes.txt", cx);
+    assert_eq!(shown(cx), [None]);
+    cx.simulate_keystrokes("cmd-n");
+    assert_eq!(shown(cx), [None]);
+    open("app/a.card", cx);
+    assert_eq!(shown(cx), [Some(LanguageServerState::Failed)]);
 }

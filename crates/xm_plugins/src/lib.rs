@@ -52,9 +52,9 @@ use xm_workspace::{
     CustomEditorView, DebugArguments, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
     DeclaredDebugger, DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest,
     LanguageIdRegistry, LanguageServerRegistry, Notification, NotificationCenter,
-    NotificationLevel, OutputChannels, Progress, ProjectKindRegistry, RunConfigurations,
-    RunDiscovery, RunId, SavedView, SecondarySidePanelRegistry, SidePanelRegistry, TestRequest,
-    Tests, ViewTabRestorers, Workspace,
+    NotificationLevel, OutputChannels, OwnerIcon, OwnerIcons, Progress, ProjectKindRegistry,
+    RunConfigurations, RunDiscovery, RunId, SavedView, SecondarySidePanelRegistry,
+    SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -80,16 +80,6 @@ pub struct RunPluginCommand {
 pub struct ActivePlugin {
     pub manifest: Manifest,
     pub folder: PathBuf,
-    /// `None` for a plugin without one: the first letter of its name is shown instead
-    /// (decision-40).
-    pub icon: Option<Icon>,
-}
-
-/// The icon of a plugin, ready to draw with `gpui::img`, for each kind of theme.
-#[derive(Clone, Debug)]
-pub struct Icon {
-    pub light: Arc<RenderImage>,
-    pub dark: Arc<RenderImage>,
 }
 
 /// The picture as GPUI draws it, which wants blue first.
@@ -840,6 +830,14 @@ impl Plugins {
                 folder,
                 icon,
             } => {
+                if let Some(icon) = icon {
+                    let icon = OwnerIcon {
+                        light: render_image(icon.light),
+                        dark: render_image(icon.dark),
+                    };
+                    cx.default_global::<OwnerIcons>()
+                        .register(manifest.id.as_str(), icon);
+                }
                 register_commands(&manifest, cx);
                 register_views(&manifest, cx);
                 register_editors(&manifest, cx);
@@ -857,15 +855,7 @@ impl Plugins {
                     cx.update_global::<Plugins, _>(|plugins, _| plugins.restore_tab(saved, window));
                 });
                 let manifest = *manifest;
-                let icon = icon.map(|icon| Icon {
-                    light: render_image(icon.light),
-                    dark: render_image(icon.dark),
-                });
-                self.active.push(ActivePlugin {
-                    manifest,
-                    folder,
-                    icon,
-                });
+                self.active.push(ActivePlugin { manifest, folder });
             }
             PluginEvent::Problem { folder, error } => {
                 eprintln!("xmide: plugin in {} not started: {error}", folder.display());
@@ -1578,6 +1568,8 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
         let registry = cx.default_global::<CustomEditorRegistry>();
         registry.unregister(&format!("{}.{}", manifest.id, contributed.id));
     }
+    cx.default_global::<OwnerIcons>()
+        .unregister_owner(&manifest.id);
     if !manifest.projects.is_empty() {
         cx.default_global::<ProjectKindRegistry>()
             .unregister_owner(&manifest.id);

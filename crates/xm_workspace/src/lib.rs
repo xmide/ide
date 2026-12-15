@@ -52,6 +52,7 @@ mod file_tab;
 mod fuzzy;
 mod fuzzy_path;
 mod go_to_file;
+mod language_server_status;
 mod language_servers;
 mod languages;
 mod lsp_completion;
@@ -61,6 +62,7 @@ mod lsp_hover;
 mod lsp_rename;
 mod notifications;
 mod output;
+mod owner_icons;
 mod palette_host;
 mod pane;
 mod pane_drop;
@@ -131,6 +133,7 @@ pub use notifications::{
     notify_with_actions,
 };
 pub use output::{MAX_CHANNEL_SIZE, OutputChannels, OutputPanel};
+pub use owner_icons::{OwnerIcon, OwnerIcons};
 pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use placeholder_panel::PlaceholderPanel;

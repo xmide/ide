@@ -112,6 +112,7 @@ impl Workspace {
         let line_ending = self.line_ending_status(cx);
         let encoding = self.encoding_status(cx);
         let indentation = self.indentation_status(cx);
+        let language_servers = self.render_language_servers_item(cx);
 
         div()
             .h(STATUS_BAR_HEIGHT)
@@ -138,6 +139,7 @@ impl Workspace {
                     .children(line_ending)
                     .children(encoding)
                     .children(indentation)
+                    .children(language_servers)
                     .child(side(StatusAlignment::Right)),
             )
     }

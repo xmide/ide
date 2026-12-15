@@ -49,28 +49,31 @@ pub(crate) struct OpenDocument {
 impl Workspace {
     /// The open text files that are inside the open folder and in a known language.
     pub(crate) fn routed_files(&self, cx: &App) -> Vec<RoutedFile> {
-        let Some(project) = &self.project else {
-            return Vec::new();
-        };
-        let folder = project.entry(project.root()).path();
-        let routed = |file: &OpenFile| {
-            let inside = match file.path.strip_prefix(folder) {
-                Ok(inside) => inside.to_path_buf(),
-                Err(_) => {
-                    let real = std::fs::canonicalize(&file.path).ok()?;
-                    real.strip_prefix(folder).ok()?.to_path_buf()
-                }
-            };
-            let names = inside.iter().map(|name| name.to_string_lossy());
-            Some(RoutedFile {
-                path: file.path.clone(),
-                real_path: folder.join(&inside),
-                inside: names.collect::<Vec<_>>().join("/"),
-                language: language_id(&file.path, cx)?,
-                document: self.view_document(*file.views.first()?, cx)?,
-            })
-        };
+        let routed = |file| self.routed_file(file, cx);
         self.open_files.iter().filter_map(routed).collect()
+    }
+
+    /// `file` as servers are chosen for it. `None` if it is not in the open folder, has no
+    /// text or is in no known language.
+    pub(crate) fn routed_file(&self, file: &OpenFile, cx: &App) -> Option<RoutedFile> {
+        let project = self.project.as_ref()?;
+        let language = language_id(&file.path, cx)?;
+        let folder = project.entry(project.root()).path();
+        let inside = match file.path.strip_prefix(folder) {
+            Ok(inside) => inside.to_path_buf(),
+            Err(_) => {
+                let real = std::fs::canonicalize(&file.path).ok()?;
+                real.strip_prefix(folder).ok()?.to_path_buf()
+            }
+        };
+        let names = inside.iter().map(|name| name.to_string_lossy());
+        Some(RoutedFile {
+            path: file.path.clone(),
+            real_path: folder.join(&inside),
+            inside: names.collect::<Vec<_>>().join("/"),
+            language,
+            document: self.view_document(*file.views.first()?, cx)?,
+        })
     }
 
     /// Tells each ready server what changed among its documents since it was last told:
@@ -89,11 +92,7 @@ impl Workspace {
             else {
                 continue;
             };
-            let declared = &running.declared;
-            let is_its = |file: &&RoutedFile| {
-                let root = declared.root_for(&file.inside, &roots);
-                declared.serves(&file.language) && root == Some(running.root.as_str())
-            };
+            let is_its = |file: &&RoutedFile| running.is_for(file, &roots);
             let files: Vec<&RoutedFile> = files.iter().filter(is_its).collect();
 
             let mut documents = Vec::new();

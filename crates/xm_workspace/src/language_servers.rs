@@ -28,7 +28,7 @@ use xm_lsp::{
 };
 use xm_project::{FileChange, ProjectRoot};
 
-use crate::document_sync::OpenDocument;
+use crate::document_sync::{OpenDocument, RoutedFile};
 use crate::{Notification, NotificationLevel, OutputChannels, Workspace, notify};
 
 /// A language server, as someone declared it.
@@ -364,6 +364,12 @@ impl Workspace {
 }
 
 impl Running {
+    /// Whether `file` is one this server works on: in its language, in its root.
+    pub(crate) fn is_for(&self, file: &RoutedFile, roots: &[ProjectRoot]) -> bool {
+        let root = self.declared.root_for(&file.inside, roots);
+        self.declared.serves(&file.language) && root == Some(self.root.as_str())
+    }
+
     /// Whether it asked to be told of files that change on disk, for tests.
     #[cfg(test)]
     pub(crate) fn watches(&self) -> bool {

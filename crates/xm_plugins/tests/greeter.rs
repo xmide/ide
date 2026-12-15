@@ -22,8 +22,8 @@ use xm_plugins::{PluginViewPanel, Plugins};
 use xm_ui_tree::NodeKind;
 use xm_workspace::{
     BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest, LanguageServerState,
-    Notification, NotificationCenter, ProjectKindRegistry, SessionStore, SidePanelRegistry,
-    Workspace, breakpoints_allowed, language_id,
+    Notification, NotificationCenter, OwnerIcons, ProjectKindRegistry, SessionStore,
+    SidePanelRegistry, Workspace, breakpoints_allowed, language_id,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -146,7 +146,7 @@ fn a_plugin_is_installed_from_a_folder_and_reloaded(cx: &mut TestAppContext) {
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].folder, installed);
         // Ready to draw: GPUI wants blue, green, red, alpha.
-        let icon = active[0].icon.as_ref().unwrap();
+        let icon = cx.global::<OwnerIcons>().get("xmide.hello").unwrap();
         assert_eq!(icon.light.size(0), gpui::size(64.into(), 64.into()));
         let (light, dark) = (icon.light.as_bytes(0).unwrap(), icon.dark.as_bytes(0));
         assert_eq!(light[..4], [0, 0, 255, 255]);
