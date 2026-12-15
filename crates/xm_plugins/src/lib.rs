@@ -32,18 +32,19 @@
 //! reload the plugins while it runs.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui::{
     Action, AnyView, AnyWindowHandle, App, AppContext, BorrowAppContext, Context, Entity, Global,
-    SharedString, Subscription, Task, WeakEntity, Window,
+    RenderImage, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_editor::{Document, DocumentEvent};
 use xm_plugin_api::{DebugConfiguration, DebugRequest, EditorPriority, Manifest, ViewLocation};
 use xm_plugin_host::{
-    EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, MessageLevel,
-    NotificationId, OutputStream, PluginEvent, PluginRuntime, ProgressChange, SidecarId, TextEdit,
-    view,
+    EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, IconImage,
+    MessageLevel, NotificationId, OutputStream, PluginEvent, PluginRuntime, ProgressChange,
+    SidecarId, TextEdit, view,
 };
 use xm_ui_tree::TreeError;
 use xm_workspace::{
@@ -79,6 +80,29 @@ pub struct RunPluginCommand {
 pub struct ActivePlugin {
     pub manifest: Manifest,
     pub folder: PathBuf,
+    /// `None` for a plugin without one: the first letter of its name is shown instead
+    /// (decision-40).
+    pub icon: Option<Icon>,
+}
+
+/// The icon of a plugin, ready to draw with `gpui::img`, for each kind of theme.
+#[derive(Clone, Debug)]
+pub struct Icon {
+    pub light: Arc<RenderImage>,
+    pub dark: Arc<RenderImage>,
+}
+
+/// The picture as GPUI draws it, which wants blue first.
+fn render_image(icon: IconImage) -> Arc<RenderImage> {
+    let IconImage {
+        size,
+        rgba: mut pixels,
+    } = icon;
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(size, size, pixels).expect("the icon is complete");
+    Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
 }
 
 /// A plugin folder that could not be loaded or activated.
@@ -811,7 +835,11 @@ impl Plugins {
     /// Applies one message from the plugin thread.
     fn apply(&mut self, event: PluginEvent, cx: &mut App) {
         match event {
-            PluginEvent::Activated { manifest, folder } => {
+            PluginEvent::Activated {
+                manifest,
+                folder,
+                icon,
+            } => {
                 register_commands(&manifest, cx);
                 register_views(&manifest, cx);
                 register_editors(&manifest, cx);
@@ -829,7 +857,15 @@ impl Plugins {
                     cx.update_global::<Plugins, _>(|plugins, _| plugins.restore_tab(saved, window));
                 });
                 let manifest = *manifest;
-                self.active.push(ActivePlugin { manifest, folder });
+                let icon = icon.map(|icon| Icon {
+                    light: render_image(icon.light),
+                    dark: render_image(icon.dark),
+                });
+                self.active.push(ActivePlugin {
+                    manifest,
+                    folder,
+                    icon,
+                });
             }
             PluginEvent::Problem { folder, error } => {
                 eprintln!("xmide: plugin in {} not started: {error}", folder.display());
@@ -1969,7 +2005,14 @@ mod tests {
         let manifest = Manifest::parse(MANIFEST).unwrap();
         let folder = PathBuf::from("/plugins/hello");
         let manifest = Box::new(manifest);
-        apply(PluginEvent::Activated { manifest, folder }, cx);
+        apply(
+            PluginEvent::Activated {
+                manifest,
+                folder,
+                icon: None,
+            },
+            cx,
+        );
 
         // Every command is an action with its title; the free key is bound, the others are
         // reported and their commands kept.
@@ -2054,7 +2097,14 @@ mod tests {
         let manifest = Manifest::parse(MANIFEST).unwrap();
         let folder = PathBuf::from("/plugins/hello");
         let manifest = Box::new(manifest);
-        apply(PluginEvent::Activated { manifest, folder }, cx);
+        apply(
+            PluginEvent::Activated {
+                manifest,
+                folder,
+                icon: None,
+            },
+            cx,
+        );
         cx.update(|cx| {
             assert_eq!(cx.global::<ActionRegistry>().len(), 4);
             let keymap = cx.global::<Keymap>();
@@ -2132,7 +2182,14 @@ mod tests {
         let manifest = Manifest::parse(VIEW_MANIFEST).unwrap();
         let folder = PathBuf::from("/plugins/hello");
         let manifest = Box::new(manifest);
-        apply(PluginEvent::Activated { manifest, folder }, cx);
+        apply(
+            PluginEvent::Activated {
+                manifest,
+                folder,
+                icon: None,
+            },
+            cx,
+        );
 
         let build = cx.update(|cx| {
             let registry = cx.global::<SidePanelRegistry>();
@@ -2233,7 +2290,14 @@ mod tests {
         let manifest = Manifest::parse(VIEW_MANIFEST).unwrap();
         let folder = PathBuf::from("/plugins/hello");
         let manifest = Box::new(manifest);
-        apply(PluginEvent::Activated { manifest, folder }, cx);
+        apply(
+            PluginEvent::Activated {
+                manifest,
+                folder,
+                icon: None,
+            },
+            cx,
+        );
         apply(rendered(Ok(column(&[2], vec![text(2, "New")]))), cx);
         assert_eq!(tree(cx), shown);
         // Shown again, the view is a new panel that takes the new plugin's tree.
@@ -2284,7 +2348,14 @@ mod tests {
         let manifest = Manifest::parse(&manifest).unwrap();
         let folder = PathBuf::from("/plugins/hello");
         let manifest = Box::new(manifest);
-        apply(PluginEvent::Activated { manifest, folder }, cx);
+        apply(
+            PluginEvent::Activated {
+                manifest,
+                folder,
+                icon: None,
+            },
+            cx,
+        );
         let build = cx.update(|cx| {
             let registry = cx.global::<CustomEditorRegistry>();
             let editor = registry.get("acme.hello.table").expect("an editor");
@@ -2353,7 +2424,14 @@ mod tests {
         let activate = |manifest: &str, cx: &mut TestAppContext| {
             let manifest = Box::new(Manifest::parse(manifest).unwrap());
             let folder = PathBuf::from("/plugins/hello");
-            apply(PluginEvent::Activated { manifest, folder }, cx);
+            apply(
+                PluginEvent::Activated {
+                    manifest,
+                    folder,
+                    icon: None,
+                },
+                cx,
+            );
         };
         activate(MANIFEST, cx);
         assert!(owners(cx).is_empty());
@@ -2479,7 +2557,14 @@ mod tests {
         });
         let manifest = Box::new(Manifest::parse(TESTS_MANIFEST).unwrap());
         let folder = PathBuf::from("/plugins/hello");
-        apply(PluginEvent::Activated { manifest, folder }, cx);
+        apply(
+            PluginEvent::Activated {
+                manifest,
+                folder,
+                icon: None,
+            },
+            cx,
+        );
         let plugin_id = || "acme.hello".to_string();
         let cards = Path::new("/cards");
 
@@ -2610,7 +2695,14 @@ mod tests {
         });
         let manifest = Box::new(Manifest::parse(RUN_MANIFEST).unwrap());
         let folder = PathBuf::from("/plugins/hello");
-        apply(PluginEvent::Activated { manifest, folder }, cx);
+        apply(
+            PluginEvent::Activated {
+                manifest,
+                folder,
+                icon: None,
+            },
+            cx,
+        );
         let cards = Path::new("/cards");
 
         // The plugin is the provider: a workspace with such a root adds it.

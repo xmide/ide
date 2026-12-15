@@ -36,10 +36,12 @@ use wasmtime::{
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use xm_plugin_api::{Capability, MANIFEST_FILE, Manifest, ManifestError};
 
+mod icon;
 mod platform;
 mod runtime;
 mod sidecar;
 
+pub use icon::{IconImage, PluginIcon};
 pub use runtime::{PLUGINS_DIR_VARIABLE, PluginEvent, PluginRuntime, discover, plugins_dir};
 pub use sidecar::{OutputStream, SidecarError, SidecarEvent, SidecarId, SidecarSpec, Sidecars};
 
@@ -319,6 +321,8 @@ pub enum PluginError {
         path: PathBuf,
         source: ManifestError,
     },
+    /// An icon the manifest names is missing or is not an image the IDE can show.
+    Icon { path: PathBuf, reason: String },
     /// The entry file is missing, is not a component, or is not of the plugin world.
     Component { path: PathBuf, reason: String },
     /// The plugin's code failed while running: a panic, an out-of-bounds access, more memory
@@ -357,6 +361,9 @@ impl fmt::Display for PluginError {
                 write!(f, "cannot read {}: {source}", path.display())
             }
             Self::Manifest { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::Icon { path, reason } => {
+                write!(f, "cannot load plugin icon {}: {reason}", path.display())
+            }
             Self::Component { path, reason } => {
                 write!(
                     f,
@@ -724,8 +731,8 @@ impl PluginHost {
         }
     }
 
-    /// Loads the plugin in `folder`: reads its manifest, compiles its entry component and
-    /// instantiates it. Does not call `activate`.
+    /// Loads the plugin in `folder`: reads its manifest and its icons, compiles its entry
+    /// component and instantiates it. Does not call `activate`.
     ///
     /// # Errors
     /// See [`PluginError`]; load errors name the file that is wrong.
@@ -745,6 +752,8 @@ impl PluginHost {
             path: manifest_path,
             source,
         })?;
+
+        let icon = PluginIcon::load(&manifest, folder)?;
 
         let entry = manifest.entry_path(folder);
         let component_error = |error: wasmtime::Error| PluginError::Component {
@@ -782,6 +791,7 @@ impl PluginHost {
 
         Ok(Plugin {
             manifest,
+            icon,
             store,
             exports,
             budget,
@@ -804,6 +814,7 @@ fn ticks(budget: Duration) -> u64 {
 /// A loaded plugin: one instance of its component.
 pub struct Plugin {
     manifest: Manifest,
+    icon: Option<PluginIcon>,
     store: Store<State>,
     exports: bindings::Plugin,
     budget: Duration,
@@ -815,6 +826,12 @@ impl Plugin {
     #[must_use]
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// The plugin's icon, if its manifest names one.
+    #[must_use]
+    pub fn icon(&self) -> Option<&PluginIcon> {
+        self.icon.as_ref()
     }
 
     /// Whether a call crashed or overran. A failed plugin is not run again: every call returns

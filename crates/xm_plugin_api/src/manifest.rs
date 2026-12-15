@@ -8,6 +8,9 @@
 //! entry = "hello.wasm"         # the WebAssembly component, inside the plugin's folder
 //! capabilities = ["process"]   # optional: what it may do beyond the API ("fs", "process",
 //!                              # "network")
+//! icon = "icon.svg"            # optional: a square .svg or .png inside the plugin's folder
+//!                              # (decision-40)
+//! icon_dark = "icon-dark.svg"  # optional, only with an icon: the one for dark themes
 //!
 //! [[contributes.commands]]     # optional, any number
 //! id = "say-hello"             # unique in this plugin; the action id is "acme.hello.say-hello"
@@ -485,6 +488,11 @@ pub struct Manifest {
     pub api_version: String,
     /// The component's path, relative to the plugin's folder and inside it.
     pub entry: PathBuf,
+    /// The path of the plugin's icon, relative to its folder and inside it: a `.svg` or a
+    /// `.png`. Reading the manifest does not look at the file.
+    pub icon: Option<PathBuf>,
+    /// The icon for dark themes, if it is not the same one.
+    pub icon_dark: Option<PathBuf>,
     pub capabilities: Vec<Capability>,
     pub commands: Vec<CommandContribution>,
     pub views: Vec<ViewContribution>,
@@ -528,6 +536,8 @@ struct RawManifest {
     version: String,
     api_version: String,
     entry: String,
+    icon: Option<String>,
+    icon_dark: Option<String>,
     #[serde(default)]
     capabilities: Vec<String>,
     #[serde(default)]
@@ -740,6 +750,28 @@ fn check_references<'a>(
     Ok(())
 }
 
+/// `path` as the path of a file of the plugin: relative, and inside its folder.
+fn path_inside(field: &str, path: &str) -> Result<PathBuf, ManifestError> {
+    let inside = |component| matches!(component, Component::Normal(_));
+    if path.is_empty() || !Path::new(path).components().all(inside) {
+        let message = format!("'{path}' must be a path inside the plugin's folder");
+        return Err(invalid(field, message));
+    }
+    Ok(path.into())
+}
+
+/// `icon` must be the path of an image inside the plugin's folder.
+fn check_icon(field: &str, icon: &str) -> Result<PathBuf, ManifestError> {
+    let path = path_inside(field, icon)?;
+    match path.extension().and_then(|extension| extension.to_str()) {
+        Some("svg" | "png") => Ok(path),
+        _ => Err(invalid(
+            field,
+            format!("'{icon}' must be a .svg or .png file"),
+        )),
+    }
+}
+
 /// `program` must name a program: a name, an absolute path, or a path that stays inside
 /// the plugin's folder.
 fn check_program(field: String, program: &str) -> Result<(), ManifestError> {
@@ -818,19 +850,19 @@ impl Manifest {
             return Err(invalid("api_version", message));
         }
 
-        let entry = PathBuf::from(&raw.entry);
-        let inside = entry
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)));
-        if !inside || entry.as_os_str().is_empty() {
-            let message = format!("'{}' must be a path inside the plugin's folder", raw.entry);
-            return Err(invalid("entry", message));
-        }
+        let entry = path_inside("entry", &raw.entry)?;
         if entry.extension().and_then(|e| e.to_str()) != Some("wasm") {
             return Err(invalid(
                 "entry",
                 format!("'{}' must be a .wasm file", raw.entry),
             ));
+        }
+
+        let icon = raw.icon.map(|icon| check_icon("icon", &icon)).transpose()?;
+        let icon_dark = raw.icon_dark.map(|icon| check_icon("icon_dark", &icon));
+        let icon_dark = icon_dark.transpose()?;
+        if icon.is_none() && icon_dark.is_some() {
+            return Err(invalid("icon_dark", "needs an icon for light themes too"));
         }
 
         let mut capabilities = Vec::new();
@@ -1091,6 +1123,8 @@ impl Manifest {
             version: raw.version,
             api_version: raw.api_version,
             entry,
+            icon,
+            icon_dark,
             capabilities,
             commands,
             views,
@@ -1366,11 +1400,41 @@ api_version = "0.1"
 entry = "tiny.wasm"
 "#;
         let manifest = Manifest::parse(text).unwrap();
+        assert_eq!((manifest.icon, manifest.icon_dark), (None, None));
         assert!(manifest.capabilities.is_empty());
         assert!(manifest.commands.is_empty() && manifest.views.is_empty());
         assert!(manifest.editors.is_empty());
         assert!(manifest.projects.is_empty() && manifest.languages.is_empty());
         assert!(manifest.language_servers.is_empty() && manifest.debuggers.is_empty());
+    }
+
+    #[test]
+    fn a_plugin_can_have_an_icon_and_another_for_dark_themes() {
+        let with = |keys: &str| {
+            let entry = "entry = \"bin/hello.wasm\"\n";
+            Manifest::parse(&changed(entry, &format!("{entry}{keys}\n")))
+        };
+        let one = with("icon = \"images/icon.svg\"").unwrap();
+        assert_eq!(one.icon.as_deref(), Some(Path::new("images/icon.svg")));
+        assert_eq!(one.icon_dark, None);
+        let two = with("icon = \"a.png\"\nicon_dark = \"b.svg\"").unwrap();
+        assert_eq!(two.icon.as_deref(), Some(Path::new("a.png")));
+        assert_eq!(two.icon_dark.as_deref(), Some(Path::new("b.svg")));
+
+        for (keys, field) in [
+            ("icon = \"../icon.svg\"", "icon"),
+            ("icon = \"/tmp/icon.svg\"", "icon"),
+            ("icon = \"\"", "icon"),
+            ("icon = \"icon.jpeg\"", "icon"),
+            ("icon = \"a.svg\"\nicon_dark = \"../b.svg\"", "icon_dark"),
+            // Dark alone: a light theme would have none.
+            ("icon_dark = \"b.svg\"", "icon_dark"),
+        ] {
+            match with(keys) {
+                Err(ManifestError::Invalid { field: wrong, .. }) => assert_eq!(wrong, field),
+                other => panic!("{keys}: {other:?}"),
+            }
+        }
     }
 
     #[test]

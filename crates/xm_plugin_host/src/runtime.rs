@@ -13,8 +13,8 @@ use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
 use crate::{
     EditorInstanceId, EditorRequest, HostHandler, LogLevel, MessageLevel, NotificationId,
-    OutputStream, Plugin, PluginError, PluginHost, ProgressChange, SidecarEvent, SidecarId,
-    SidecarSpec, TextEdit,
+    OutputStream, Plugin, PluginError, PluginHost, PluginIcon, ProgressChange, SidecarEvent,
+    SidecarId, SidecarSpec, TextEdit,
     decorations::{DecorationSet, DocumentId},
     platform,
     run::RunConfiguration,
@@ -57,6 +57,7 @@ pub enum PluginEvent {
     Activated {
         manifest: Box<Manifest>,
         folder: PathBuf,
+        icon: Option<PluginIcon>,
     },
     /// The plugin in `folder` could not be loaded or activated, and is not running.
     Problem { folder: PathBuf, error: String },
@@ -1084,6 +1085,7 @@ impl Plugins {
         match result {
             Ok(()) => {
                 let manifest = plugin.manifest().clone();
+                let icon = plugin.icon().cloned();
                 let running = Running {
                     plugin,
                     folder: folder.clone(),
@@ -1091,7 +1093,11 @@ impl Plugins {
                 };
                 self.running.insert(manifest.id.clone(), running);
                 let manifest = Box::new(manifest);
-                (self.emit)(PluginEvent::Activated { manifest, folder });
+                (self.emit)(PluginEvent::Activated {
+                    manifest,
+                    folder,
+                    icon,
+                });
             }
             Err(error) => (self.emit)(PluginEvent::Problem { folder, error }),
         }

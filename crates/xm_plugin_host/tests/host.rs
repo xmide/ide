@@ -789,6 +789,27 @@ fn load_errors_name_the_file_and_the_reason() {
     assert!(matches!(load_error(&invalid), PluginError::Manifest { .. }));
 
     let manifest = fs::read_to_string(fixture_folder().join(MANIFEST_FILE)).unwrap();
+    // An icon that is not there, then one that is not an image. The component is not looked
+    // at yet.
+    let keys = "entry = \"hello_plugin.wasm\"\nicon = \"images/icon.svg\"";
+    let with_icon = manifest.replacen("entry = \"hello_plugin.wasm\"", keys, 1);
+    let no_icon = folder_with_manifest("no-icon", &with_icon);
+    let icon = no_icon.join("images/icon.svg");
+    let _ = fs::remove_file(&icon);
+    let refused = |reason: &str| match load_error(&no_icon) {
+        error @ PluginError::Icon { .. } => {
+            let start = format!("cannot load plugin icon {}: {reason}", icon.display());
+            assert!(error.to_string().starts_with(&start), "{error}");
+        }
+        other => panic!("expected an icon error, got {other:?}"),
+    };
+    refused("");
+    fs::create_dir_all(icon.parent().unwrap()).unwrap();
+    fs::write(&icon, "not an image").unwrap();
+    refused("it is not an SVG image: ");
+    fs::write(&icon, vec![b' '; 300 * 1024]).unwrap();
+    refused("it is 300 KB; the limit is 256 KB");
+
     let no_entry = folder_with_manifest("no-entry", &manifest);
     match load_error(&no_entry) {
         PluginError::Component { path, .. } => assert_eq!(path, no_entry.join("hello_plugin.wasm")),

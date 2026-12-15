@@ -106,8 +106,9 @@ pub fn install_from_folder(source: PathBuf, cx: &mut App) -> Task<()> {
 }
 
 /// Checks that `source` holds a plugin and copies it where it is installed: the folder the
-/// plugin with that id runs from, or `<plugins_dir>/<plugin id>`. Only the manifest and the
-/// component are copied: a plugin's folder is often its whole crate, build folder included.
+/// plugin with that id runs from, or `<plugins_dir>/<plugin id>`. Only the manifest, the
+/// component and the icons are copied: a plugin's folder is often its whole crate, build
+/// folder included.
 fn copy_plugin(
     source: &Path,
     plugins_dir: &Path,
@@ -128,6 +129,12 @@ fn copy_plugin(
         return Err(not_installed(reason));
     }
 
+    let icons = || manifest.icon.iter().chain(&manifest.icon_dark);
+    if let Some(icon) = icons().find(|icon| !source.join(icon).is_file()) {
+        let reason = format!("its icon {} does not exist", icon.display());
+        return Err(not_installed(reason));
+    }
+
     let installed = running.iter().find(|(id, _)| *id == manifest.id);
     let folder = installed.map_or_else(
         || plugins_dir.join(&manifest.id),
@@ -141,6 +148,11 @@ fn copy_plugin(
             let entry_copy = manifest.entry_path(&folder);
             fs::create_dir_all(entry_copy.parent().unwrap_or(&folder))?;
             fs::copy(&entry, entry_copy)?;
+            for icon in icons() {
+                let icon_copy = folder.join(icon);
+                fs::create_dir_all(icon_copy.parent().unwrap_or(&folder))?;
+                fs::copy(source.join(icon), icon_copy)?;
+            }
             fs::copy(&manifest_file, folder.join(MANIFEST_FILE))?;
             Ok(())
         };

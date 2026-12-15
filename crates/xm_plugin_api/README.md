@@ -134,6 +134,12 @@ id = "say-hello"
 title = "Hello: Say Hello"
 ```
 
+An icon is optional: `icon = "icon.svg"`, and `icon_dark` for another one in dark themes
+(decision-40). It is a square `.svg` or `.png` in the plugin's folder, of at most 256 KB. An SVG
+keeps its colours, but text in it must be outlines; a PNG is best at 64 x 64 pixels. A file that
+is missing or wrong keeps the plugin from loading. Without an icon, the IDE shows the first letter
+of the plugin's name.
+
 ### 3. Build
 
 ```sh

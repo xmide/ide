@@ -118,8 +118,24 @@ fn a_plugin_is_installed_from_a_folder_and_reloaded(cx: &mut TestAppContext) {
         "{refusal}"
     );
 
-    // The fixture is copied into the plugins folder under its id, and started.
-    let source = common::fixture_folder().to_owned();
+    // The fixture, here with icons: one half red, and a blue one for dark themes.
+    let source = plugins_dir.join("../xm-plugins-install-source");
+    let icon = |fill: &str, width: u32| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2">
+            <rect width="{width}" height="2" fill="{fill}"/></svg>"#
+        )
+    };
+    fs::create_dir_all(source.join("images")).unwrap();
+    fs::write(source.join("icon.svg"), icon("#ff0000", 1)).unwrap();
+    fs::write(source.join("images/dark.svg"), icon("#0000ff", 2)).unwrap();
+    let fixture = common::fixture_folder();
+    fs::copy(fixture.join(common::WASM), source.join(common::WASM)).unwrap();
+    let manifest = fs::read_to_string(fixture.join(MANIFEST_FILE)).unwrap();
+    let icons = "icon = \"icon.svg\"\nicon_dark = \"images/dark.svg\"\n";
+    fs::write(source.join(MANIFEST_FILE), format!("{icons}{manifest}")).unwrap();
+
+    // It is copied into the plugins folder under its id, and started.
     cx.update(|cx| xm_plugins::install_from_folder(source.clone(), cx))
         .detach();
     wait_for("the plugin", cx, |cx| greeter_panel(cx).is_some());
@@ -129,6 +145,13 @@ fn a_plugin_is_installed_from_a_folder_and_reloaded(cx: &mut TestAppContext) {
         let active = cx.global::<Plugins>().active();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].folder, installed);
+        // Ready to draw: GPUI wants blue, green, red, alpha.
+        let icon = active[0].icon.as_ref().unwrap();
+        assert_eq!(icon.light.size(0), gpui::size(64.into(), 64.into()));
+        let (light, dark) = (icon.light.as_bytes(0).unwrap(), icon.dark.as_bytes(0));
+        assert_eq!(light[..4], [0, 0, 255, 255]);
+        assert_eq!(light[63 * 4..64 * 4], [0, 0, 0, 0]);
+        assert_eq!(dark.unwrap()[..4], [255, 0, 0, 255]);
         let registry = cx.global::<ActionRegistry>();
         assert!(registry.get("xmide.hello.say-hello").is_some());
     });

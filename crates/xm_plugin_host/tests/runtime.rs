@@ -65,7 +65,9 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
     let mut logs = Vec::new();
     loop {
         match next(&events) {
-            PluginEvent::Activated { manifest, folder } => activated.push((manifest.id, folder)),
+            PluginEvent::Activated {
+                manifest, folder, ..
+            } => activated.push((manifest.id, folder)),
             PluginEvent::Problem { folder, error } => problems.push((folder, error)),
             PluginEvent::Log { message, .. } => logs.push(message),
             PluginEvent::Ready => break,
@@ -630,7 +632,9 @@ fn a_plugin_is_loaded_unloaded_and_loaded_again_while_the_others_run() {
     let mut problems = Vec::new();
     while problems.len() < 2 {
         match next(&events) {
-            PluginEvent::Activated { manifest, folder } => {
+            PluginEvent::Activated {
+                manifest, folder, ..
+            } => {
                 assert_eq!((manifest.id.as_str(), &folder), ("xmide.other", &other));
             }
             PluginEvent::Problem { folder, error } => problems.push((folder, error)),

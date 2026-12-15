@@ -5,6 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+image.workspace = true
+resvg.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 xm_plugin_api.workspace = true

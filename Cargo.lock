@@ -7947,6 +7947,8 @@ dependencies = [
 name = "xm_plugin_host"
 version = "0.1.0"
 dependencies = [
+ "image",
+ "resvg",
  "rustix 1.1.6",
  "wasmtime",
  "wasmtime-wasi",
@@ -7959,6 +7961,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
  "gpui",
+ "image",
  "serde_json",
  "xm_actions",
  "xm_editor",
