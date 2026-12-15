@@ -206,10 +206,15 @@ impl Editor {
         }
     }
 
-    /// Enter and Tab write the chosen item while the list shows; otherwise they are typed.
-    pub(crate) fn insert_or_complete(&mut self, text: &str, cx: &mut Context<Self>) {
+    /// Enter and Tab write the chosen item while the list shows; otherwise `insert` writes
+    /// what the key does.
+    pub(crate) fn complete_or(
+        &mut self,
+        insert: impl FnOnce(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
         match self.shown_completions().0.is_empty() {
-            true => self.insert(text, cx),
+            true => insert(self, cx),
             false => self.apply_completion(None, cx),
         }
     }

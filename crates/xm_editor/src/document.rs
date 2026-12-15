@@ -13,6 +13,7 @@ use xm_text::{Buffer, History, Indentation, Selection, Selections};
 
 use crate::decorations::Decorations;
 use crate::markers::GutterMarkers;
+use crate::settings::INDENTATION;
 
 /// One replacement of text: `range` of the old text became `new_len` bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +61,7 @@ pub struct Document {
     /// Goes up with every change, so an editor can tell whether it has seen the last one.
     version: u64,
     /// What [`Document::indentation`] answered last, and for which version.
-    indentation: Cell<Option<(u64, Option<Indentation>)>>,
+    indentation: Cell<Option<(u64, Indentation)>>,
     /// What features have put in the gutter, kept on its lines as the text changes.
     pub(crate) markers: GutterMarkers,
     /// How features have styled stretches of the text, kept on them as it changes.
@@ -90,15 +91,16 @@ impl Document {
         self.version
     }
 
-    /// How the text is indented, told from the text as it is now. `None` if nothing in it
-    /// tells. Reads the text once after each change, however often it is asked.
-    pub fn indentation(&self) -> Option<Indentation> {
+    /// How the text is indented, told from the text as it is now, or
+    /// [`INDENTATION`] if nothing in it tells. Reads the text once after each change,
+    /// however often it is asked.
+    pub fn indentation(&self) -> Indentation {
         if let Some((version, told)) = self.indentation.get()
             && version == self.version
         {
             return told;
         }
-        let told = Indentation::detect(&self.buffer);
+        let told = Indentation::detect(&self.buffer).unwrap_or(INDENTATION);
         self.indentation.set(Some((self.version, told)));
         told
     }

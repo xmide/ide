@@ -5170,12 +5170,13 @@ fn format_document_makes_the_changes_the_language_server_says(cx: &mut TestAppCo
             .any(|server| server.state == LanguageServerState::Ready)
     });
 
+    // The server is asked for the two spaces the text is indented with, and says so.
     // The changes are made, and the cursor, inside `three`, is still where it was in it.
     cx.simulate_keystrokes("cmd-up down down right right");
     assert_eq!(state(cx).1, 12);
     cx.simulate_keystrokes("shift-alt-f");
-    wait("the changes", cx, &|cx| state(cx).0.starts_with("// "));
-    assert_eq!(state(cx), ("// one\ntwo\nthree\n".to_string(), 13));
+    wait("the changes", cx, &|cx| state(cx).0.starts_with("//2 "));
+    assert_eq!(state(cx), ("//2 one\ntwo\nthree\n".to_string(), 14));
     // They are one step to undo.
     cx.simulate_keystrokes("cmd-z");
     assert_eq!(state(cx).0, "one\n  two\nthree\n");
@@ -5185,8 +5186,8 @@ fn format_document_makes_the_changes_the_language_server_says(cx: &mut TestAppCo
     cx.simulate_keystrokes("cmd-down shift-alt-f");
     cx.simulate_input("x");
     cx.simulate_keystrokes("shift-alt-f");
-    wait("the changes", cx, &|cx| state(cx).0.starts_with("// "));
-    assert_eq!(state(cx), ("// one\ntwo\nthree\nx".to_string(), 18));
+    wait("the changes", cx, &|cx| state(cx).0.starts_with("//2 "));
+    assert_eq!(state(cx), ("//2 one\ntwo\nthree\nx".to_string(), 19));
 }
 
 #[gpui::test]

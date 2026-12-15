@@ -25,8 +25,8 @@
 //! and one in `b.card`; on any other, none.
 //!
 //! It answers `textDocument/formatting`, a little late, with two changes, the second
-//! first: `// ` before the first line, and the first two characters of the second line
-//! taken away.
+//! first: `// ` before the first line, or `//2 ` if asked to indent with two spaces, and
+//! the first two characters of the second line taken away.
 //!
 //! It renames: asked to prepare it on the first line, the name is `one`, its first three
 //! characters; on the second, it refuses (`not yours to rename`); on any other, nothing.
@@ -263,7 +263,12 @@ fn main() {
                     let end = json!({"line": line, "character": characters});
                     json!({"range": {"start": start, "end": end}, "newText": text})
                 };
-                let result = json!([edit(1, 2, ""), edit(0, 0, "// ")]);
+                let options = &message["params"]["options"];
+                let comment = match options["insertSpaces"].as_bool() {
+                    Some(true) => format!("//{} ", options["tabSize"]),
+                    _ => "// ".to_owned(),
+                };
+                let result = json!([edit(1, 2, ""), edit(0, 0, &comment)]);
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
             Some("textDocument/prepareRename") => {

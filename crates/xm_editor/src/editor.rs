@@ -6,13 +6,13 @@ use gpui::{
     MouseUpEvent, Pixels, ScrollWheelEvent, SharedString, Size, StyledText, Subscription, Task,
     UnderlineStyle, Window, canvas, div, font, point, prelude::*, px, size,
 };
-use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection, Selections};
+use xm_text::{Buffer, HighlightSpan, Indentation, Movement, Point, Selection, Selections};
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
 use crate::decorations::{DecorationColor, RangeStyle};
 use crate::display::{
-    column_at, display_lines, drawn_offset, line_parts, line_runs, merged_runs, selected_columns,
-    stop_at, with_insertions,
+    column_at, display_column, display_lines, drawn_offset, line_parts, line_runs, merged_runs,
+    selected_columns, stop_at, with_insertions,
 };
 use crate::document::{Document, DocumentEvent};
 use crate::markers::GutterPlace;
@@ -785,6 +785,24 @@ impl Editor {
     pub(crate) fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
         let ranges = self.selections.iter().map(|selection| selection.range());
         self.replace_each(ranges.map(|range| (range, text)).collect(), cx);
+    }
+
+    /// What the tab key writes at every cursor, in place of what is selected: a tab, or in a
+    /// text indented with spaces those up to the next level.
+    pub(crate) fn insert_tab(&mut self, cx: &mut Context<Self>) {
+        let level = match self.document.read(cx).indentation() {
+            Indentation::Tab => return self.insert("\t", cx),
+            Indentation::Spaces(level) => level,
+        };
+        let level_text = " ".repeat(level);
+        let edit = |selection: Selection| {
+            let range = selection.range();
+            let start = self.buffer.offset_to_point(range.start).unwrap_or_default();
+            let line = self.buffer.line_text(start.line).unwrap_or_default();
+            let into_level = display_column(&line, start.column, TAB_SIZE) % level;
+            (range, &level_text[into_level..])
+        };
+        self.replace_each(self.selections.iter().map(edit).collect(), cx);
     }
 
     /// Deletes what is selected. Where nothing is selected, deletes from the cursor to where

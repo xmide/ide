@@ -2,7 +2,7 @@
 //! to say about the active editor.
 
 use gpui::{App, Context, Div, Entity, SharedString, div, prelude::*};
-use xm_editor::{Editor, settings};
+use xm_editor::Editor;
 use xm_project::LineEnding;
 use xm_text::{Buffer, Indentation, Point, Selection};
 
@@ -77,12 +77,10 @@ impl Workspace {
     /// How the text of the active editor is indented, or the default if it does not tell.
     pub(crate) fn indentation_status(&self, cx: &App) -> Option<SharedString> {
         let document = self.active_editor(cx)?.read(cx).document().read(cx);
-        Some(
-            match document.indentation().unwrap_or(settings::INDENTATION) {
-                Indentation::Tab => "Tab".into(),
-                Indentation::Spaces(count) => format!("{count} spaces").into(),
-            },
-        )
+        Some(match document.indentation() {
+            Indentation::Tab => "Tab".into(),
+            Indentation::Spaces(count) => format!("{count} spaces").into(),
+        })
     }
 
     /// Registered items: left ones from the left edge, right ones up to the right edge.

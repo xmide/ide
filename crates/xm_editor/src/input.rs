@@ -229,6 +229,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tab_writes_spaces_in_a_text_indented_with_them(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("a {\n    b\n}\n", cx);
+        click_in_the_editor(cx);
+        let mut after = |keys| {
+            cx.simulate_keystrokes(keys);
+            state(&editor, cx).0
+        };
+        // Up to the next level, from wherever the cursor is.
+        assert_eq!(after("cmd-down tab"), "a {\n    b\n}\n    ");
+        assert_eq!(after("cmd-z up right tab"), "a {\n    b\n}   \n");
+        assert_eq!(after("cmd-z up cmd-left tab"), "a {\n        b\n}\n");
+        // In place of what is selected, and at every cursor, each from its own column.
+        assert_eq!(after("cmd-z cmd-up shift-right tab"), "     {\n    b\n}\n");
+        let each = after("cmd-z cmd-up right cmd-alt-down tab");
+        assert_eq!(each, "a    {\n       b\n}\n");
+    }
+
+    #[gpui::test]
     fn a_windows_line_ending_is_deleted_as_one(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor("a\r\nb", cx);
         click_in_the_editor(cx);

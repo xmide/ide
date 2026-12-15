@@ -337,10 +337,10 @@ pub(crate) fn handle_actions(
         .on_action(
             cx.listener(|editor, _: &AddCursorBelow, _window, cx| editor.add_cursors(false, cx)),
         )
-        .on_action(
-            cx.listener(|editor, _: &Newline, _window, cx| editor.insert_or_complete("\n", cx)),
-        )
-        .on_action(
-            cx.listener(|editor, _: &InsertTab, _window, cx| editor.insert_or_complete("\t", cx)),
-        )
+        .on_action(cx.listener(|editor, _: &Newline, _window, cx| {
+            editor.complete_or(|editor, cx| editor.insert("\n", cx), cx)
+        }))
+        .on_action(cx.listener(|editor, _: &InsertTab, _window, cx| {
+            editor.complete_or(Editor::insert_tab, cx)
+        }))
 }

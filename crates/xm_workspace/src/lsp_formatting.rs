@@ -4,18 +4,25 @@
 use std::ops::Range;
 
 use gpui::{AnyView, Context};
-use serde_json::json;
+use serde_json::{Value, json};
+use xm_editor::settings::TAB_SIZE;
 use xm_lsp::{PositionEncoding, formatting_edits, provides_formatting};
+use xm_text::Indentation;
 
 use crate::Workspace;
 
-/// How wide the editor draws a tab, which is what its tab key writes.
-const TAB_SIZE: u32 = 4;
+/// The options of a formatting request for a text indented so.
+fn formatting_options(indentation: Indentation) -> Value {
+    match indentation {
+        Indentation::Tab => json!({"tabSize": TAB_SIZE, "insertSpaces": false}),
+        Indentation::Spaces(count) => json!({"tabSize": count, "insertSpaces": true}),
+    }
+}
 
 impl Workspace {
     /// Asks the first language server that has the file of the active tab open, and
-    /// formats, how the document should be laid out, and makes its changes as one undo
-    /// step, with the cursors kept where they were in the text. An answer that comes after
+    /// formats, how the document should be laid out, with the indentation it has, and makes
+    /// its changes as one undo step, with the cursors kept where they were in the text. An answer that comes after
     /// the document changed again is dropped: it is about another text. Nothing happens
     /// in a tab that is not a text editor, or without such a server.
     pub fn format_active_document(&mut self, cx: &mut Context<Self>) {
@@ -40,7 +47,8 @@ impl Workspace {
             return;
         };
         let encoding = PositionEncoding::chosen(capabilities);
-        let options = json!({"tabSize": TAB_SIZE, "insertSpaces": false});
+        let document = editor.read(cx).document().clone();
+        let options = formatting_options(document.read(cx).indentation());
         let params = json!({"textDocument": {"uri": open.synced.uri()}, "options": options});
         let text = open.synced.text().to_string();
         // The answer comes on a thread of the server's.
@@ -49,7 +57,6 @@ impl Workspace {
             let edits = answer.map(|answer| formatting_edits(answer, &text, encoding));
             let _ = sender.send_blocking(edits.unwrap_or_default());
         });
-        let document = editor.read(cx).document().clone();
         let asked = document.read(cx).version();
         let document = document.downgrade();
         cx.spawn(async move |_, cx| {
@@ -65,5 +72,18 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_is_asked_for_the_indentation_of_the_text() {
+        let tabs = json!({"tabSize": 4, "insertSpaces": false});
+        assert_eq!(formatting_options(Indentation::Tab), tabs);
+        let spaces = json!({"tabSize": 2, "insertSpaces": true});
+        assert_eq!(formatting_options(Indentation::Spaces(2)), spaces);
     }
 }
