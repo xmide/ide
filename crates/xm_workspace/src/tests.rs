@@ -1750,6 +1750,56 @@ fn active_tab(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -
 }
 
 #[gpui::test]
+fn the_status_bar_follows_the_cursor_of_the_active_editor(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("position", &["notes.txt", "other.txt", "image.bin"]);
+    let path = |name: &str| std::fs::canonicalize(&folder.0).unwrap().join(name);
+    std::fs::write(path("notes.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(path("image.bin"), [0, 159, 146, 150]).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path(name), window, cx)
+        });
+        cx.run_until_parked();
+    };
+    // What it says, and how wide it is drawn.
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let text = workspace.read_with(cx, |workspace, cx| workspace.position_status(cx))?;
+        let drawn = cx.debug_bounds("cursor-position").unwrap();
+        Some((text.to_string(), drawn.size.width))
+    };
+
+    open("notes.txt", cx);
+    let (text, short) = shown(cx).unwrap();
+    assert_eq!(text, "1:1");
+    cx.simulate_keystrokes("down right right");
+    assert_eq!(shown(cx).unwrap().0, "2:3");
+    // What is drawn changes with it.
+    cx.simulate_keystrokes("shift-down");
+    let (text, long) = shown(cx).unwrap();
+    assert_eq!(text, "3:3 (4 chars, 2 lines)");
+    assert!(long > short);
+
+    // Another tab has its own cursor, and one that is not an editor has none.
+    open("other.txt", cx);
+    assert_eq!(shown(cx).unwrap().0, "1:1");
+    open("image.bin", cx);
+    assert_eq!(shown(cx), None);
+    open("notes.txt", cx);
+    assert_eq!(shown(cx).unwrap().0, "3:3 (4 chars, 2 lines)");
+    // The other half of a split has a cursor of its own.
+    cx.simulate_keystrokes("cmd-\\");
+    cx.simulate_keystrokes("cmd-up");
+    assert_eq!(shown(cx).unwrap().0, "1:1");
+    cx.simulate_keystrokes("cmd-k cmd-left");
+    assert_eq!(shown(cx).unwrap().0, "3:3 (4 chars, 2 lines)");
+    // No tab, nothing.
+    cx.simulate_keystrokes("cmd-w cmd-w cmd-w cmd-w cmd-w cmd-w");
+    assert_eq!(shown(cx), None);
+}
+
+#[gpui::test]
 fn saving_writes_the_file_and_clears_the_modified_marker(cx: &mut TestAppContext) {
     let folder = TestFolder::new("save", &["notes.txt"]);
     let path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");

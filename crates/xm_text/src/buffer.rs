@@ -259,6 +259,14 @@ impl Buffer {
         self.rope.byte_slice(start..end).to_string()
     }
 
+    /// How many characters there are between two offsets, without copying the text. These
+    /// are Unicode characters, so an emoji made of several counts as several. The offsets
+    /// are brought to valid positions as in [`Buffer::text_in_range`].
+    pub fn char_count_in(&self, range: Range<usize>) -> usize {
+        let char_at = |offset| self.rope.byte_to_char(self.clip_offset(offset));
+        char_at(range.end).saturating_sub(char_at(range.start))
+    }
+
     /// The same position counted in UTF-16 code units instead of UTF-8 bytes. Operating
     /// systems address text this way when they talk to an application about typing: `é` is
     /// two bytes but one unit, `🙂` is four bytes and two units.
@@ -326,6 +334,17 @@ mod tests {
         let mut buffer = Buffer::from(text);
         buffer.edit(range, new_text).unwrap();
         buffer.text()
+    }
+
+    #[test]
+    fn the_characters_of_a_range_are_counted() {
+        let buffer = Buffer::from("aé\n🙂b");
+        assert_eq!(buffer.char_count_in(0..buffer.len()), 5);
+        assert_eq!(buffer.char_count_in(1..3), 1);
+        assert_eq!(buffer.char_count_in(3..3), 0);
+        // Past the end, and the wrong way round.
+        assert_eq!(buffer.char_count_in(4..99), 2);
+        assert_eq!(buffer.char_count_in(Range { start: 4, end: 1 }), 0);
     }
 
     #[test]
