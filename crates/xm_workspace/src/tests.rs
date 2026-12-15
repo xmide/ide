@@ -5862,6 +5862,134 @@ fn renaming_a_file_updates_what_refers_to_it_as_one_step(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn moves_are_undone_and_redone_in_the_explorer(cx: &mut TestAppContext) {
+    let files = ["docs/guide.md", "notes.txt", "todo.txt"];
+    let folder = TestFolder::new("explorer-undo", &files);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let rows = |cx: &mut gpui::VisualTestContext| explorer_rows(&explorer, cx);
+    let selected =
+        |cx: &mut gpui::VisualTestContext| explorer.read_with(cx, |e, cx| e.selected_label(cx));
+    // `todo.txt` is open, with something typed in it.
+    cx.simulate_click(explorer_row(2), Modifiers::default());
+    cx.run_until_parked();
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.open_files[0].views[0];
+        workspace.editor_of(view, cx).unwrap()
+    });
+    editor.update(cx, |editor, cx| {
+        let edit = [(0..0, "typed")];
+        editor
+            .document()
+            .clone()
+            .update(cx, |document, cx| document.replace(&edit, cx));
+    });
+
+    // `docs` is renamed, and then `notes.txt` moved into it.
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    cx.dispatch_action(RenameEntry);
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("texts");
+    cx.simulate_keystrokes("enter");
+    drag_explorer_row(2, explorer_row(0), cx);
+    let last = ["texts/", "  guide.md", "  notes.txt", "todo.txt"];
+    assert_eq!(rows(cx), last);
+
+    // The last first. The tree shows each where it goes, and it is selected.
+    cx.dispatch_action(xm_editor::Undo);
+    let renamed = ["texts/", "  guide.md", "notes.txt", "todo.txt"];
+    assert_eq!(rows(cx), renamed);
+    assert_eq!(selected(cx).as_deref(), Some("notes.txt"));
+    cx.dispatch_action(xm_editor::Undo);
+    let first = ["docs/", "  guide.md", "notes.txt", "todo.txt"];
+    assert_eq!(rows(cx), first);
+    // With no more to undo nothing is done, to the tab that is open neither.
+    cx.dispatch_action(xm_editor::Undo);
+    assert_eq!(rows(cx), first);
+    let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+    assert_eq!(text, "typed");
+    cx.dispatch_action(xm_editor::Redo);
+    assert_eq!(rows(cx), renamed);
+    cx.dispatch_action(xm_editor::Redo);
+    assert_eq!(rows(cx), last);
+    assert!(folder.0.join("texts/notes.txt").is_file());
+
+    // In a name being typed it is the name's. Another move ends what there was to redo.
+    cx.dispatch_action(xm_editor::Undo);
+    cx.dispatch_action(RenameEntry);
+    cx.simulate_input("n");
+    cx.dispatch_action(xm_editor::Undo);
+    assert_eq!(rows(cx)[2], "[notes.txt]");
+    cx.simulate_input("n");
+    cx.simulate_keystrokes("enter");
+    let other = ["texts/", "  guide.md", "n.txt", "todo.txt"];
+    assert_eq!(rows(cx), other);
+    cx.dispatch_action(xm_editor::Redo);
+    assert_eq!(rows(cx), other);
+
+    // Something is where it would go back to: nothing is done, and the user is told.
+    std::fs::write(folder.0.join("notes.txt"), "mine").unwrap();
+    cx.dispatch_action(xm_editor::Undo);
+    let said = told(cx);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].starts_with("Nothing was undone") && said[0].ends_with("is there already."));
+    let mine = std::fs::read_to_string(folder.0.join("notes.txt"));
+    assert_eq!(mine.unwrap(), "mine");
+    assert!(folder.0.join("n.txt").is_file());
+}
+
+#[gpui::test]
+fn a_move_is_undone_with_its_changes_though_no_file_is_open(cx: &mut TestAppContext) {
+    let (folder, workspace, _, cx) = open_cards("undo-closed", &["--file-operations"], cx);
+    let explorer = explorer_of(&workspace, cx);
+    let state = || {
+        let read = |name: &str| std::fs::read_to_string(folder.0.join("app").join(name)).ok();
+        ["a.card", "b.card", "c.card"].map(read)
+    };
+    let some = |text: &str| Some(text.to_string());
+    let before = [some("one\ntwo\n\n"), some("one more\n"), None];
+    let after = [some("new\ntwo\n\n"), None, some("new more\n")];
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    cx.simulate_keystrokes("down down");
+    cx.dispatch_action(RenameEntry);
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("c.card");
+    cx.simulate_keystrokes("enter");
+    wait_until(&workspace, "the preview", cx, &|cx| {
+        workspace.read_with(cx, |workspace, cx| workspace.preview_rows(cx).is_some())
+    });
+    cx.simulate_keystrokes("enter");
+    // The open file it changed is saved and closed.
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert_ne!(active_tab(&workspace, cx).0, "a.card");
+    assert_eq!(state(), after);
+
+    let focus = |cx: &mut gpui::VisualTestContext| {
+        explorer.update_in(cx, |explorer, window, _| explorer.focus_tree(window))
+    };
+    focus(cx);
+    cx.dispatch_action(xm_editor::Undo);
+    assert_eq!(state(), before);
+    cx.dispatch_action(xm_editor::Redo);
+    assert_eq!(state(), after);
+    assert_eq!(told(cx), [""; 0]);
+
+    // A file it changed is changed again: nothing is undone in any.
+    std::fs::write(folder.0.join("app/a.card"), "mine\n").unwrap();
+    cx.dispatch_action(xm_editor::Undo);
+    assert_eq!(state(), [some("mine\n"), None, some("new more\n")]);
+    let said = told(cx);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].contains("a.card changed since"), "{said:?}");
+}
+
+#[gpui::test]
 fn a_file_moves_though_the_server_does_not_say_what_to_change(cx: &mut TestAppContext) {
     let (folder, workspace, editor, cx) = open_cards("moves-alone", &["--file-operations"], cx);
     let explorer = explorer_of(&workspace, cx);

@@ -229,6 +229,11 @@ impl Explorer {
         self.selected.filter(|&id| shown(id))
     }
 
+    /// Whether the tree has the keyboard: the tree itself, not a name field in it.
+    pub(crate) fn is_tree_focused(&self, window: &Window) -> bool {
+        self.focus_handle.is_focused(window)
+    }
+
     /// Gives the tree the keyboard.
     pub(crate) fn focus_tree(&self, window: &mut Window) {
         self.focus_handle.focus(window);
@@ -381,7 +386,7 @@ impl Explorer {
     /// The entry `old` is renamed or moved, or will be: once it is, it is selected at its new
     /// place, whose directory opens. A directory that was open stays open. What was open
     /// inside it is not: its entries have new ids.
-    fn follow(&mut self, old: EntryId, moved: Moved, cx: &mut Context<Self>) {
+    pub(crate) fn follow(&mut self, old: EntryId, moved: Moved, cx: &mut Context<Self>) {
         let new = match moved {
             Moved::Done(Some(new)) => new,
             Moved::Done(None) => return,

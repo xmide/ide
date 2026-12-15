@@ -24,6 +24,7 @@ use xm_lsp::{
 };
 use xm_project::EntryId;
 
+use crate::workspace_edit::MadeEdit;
 use crate::{LanguageServerState, Notification, NotificationLevel, Workspace, notify};
 
 /// How long the servers are waited for.
@@ -37,6 +38,15 @@ pub(crate) enum Moved {
     /// Servers, and maybe the user, are being asked. The entry at its new place comes when it
     /// is done; nothing does if it is not going to be.
     Waiting(Receiver<EntryId>),
+}
+
+impl Moved {
+    /// It is done, but whoever hears it is only to act once the workspace is free.
+    pub(crate) fn later(entry: EntryId) -> Self {
+        let (sender, receiver) = async_channel::bounded(1);
+        let _ = sender.try_send(entry);
+        Self::Waiting(receiver)
+    }
 }
 
 /// A move that waits to be made.
@@ -236,6 +246,7 @@ impl Workspace {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
         }
         fs::rename(from, to)?;
+        self.remember(MadeEdit::of_move(from, to));
         self.refresh_project(cx);
         self.move_open_files(from, to, cx);
         self.tell_renamed(&[(from.to_path_buf(), to.to_path_buf())]);
@@ -262,7 +273,7 @@ impl Workspace {
     }
 
     /// The project's entry at `path`, its directories read on the way to it.
-    fn entry_at(&mut self, path: &Path) -> Option<EntryId> {
+    pub(crate) fn entry_at(&mut self, path: &Path) -> Option<EntryId> {
         let project = self.project.as_ref()?;
         let mut entry = project.root();
         let inside = path.strip_prefix(project.entry(entry).path()).ok()?;

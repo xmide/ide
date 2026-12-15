@@ -19,6 +19,9 @@
 //! Redo makes it again the same way. If one of its files was changed since, nothing is
 //! taken back, the user is told, and undo is again each document's own.
 //!
+//! With the keyboard in the Explorer, Undo takes back the last operation that created, renamed
+//! or moved a file, a plain move among them, and Redo makes it again.
+//!
 //! The workspace hears Undo and Redo before the focused editor does. Each undo step of a
 //! document has a number of its own, so an operation knows whether it is the next thing to
 //! undo or redo in a document by asking the document which step that is.
@@ -31,11 +34,11 @@ use std::path::{Path, PathBuf};
 use gpui::{AnyView, App, Context, Entity, Focusable, WeakEntity, Window};
 use xm_editor::Document;
 use xm_lsp::{FileOperation, PositionEncoding, WorkspaceEdit, file_path, text_edit_ranges};
-use xm_project::{LineEnding, read_text_file, write_text_file};
+use xm_project::{EntryId, LineEnding, read_text_file, write_text_file};
 
-use crate::file_moves::is_taken;
+use crate::file_moves::{Moved, is_taken};
 use crate::notifications::{Notification, NotificationLevel, notify};
-use crate::{LanguageServerState, Workspace};
+use crate::{Explorer, LanguageServerState, Workspace};
 
 /// What an edit does, checked and ready to be made.
 pub(crate) struct Plan {
@@ -184,14 +187,53 @@ const REMEMBERED: usize = 32;
 
 /// A workspace edit that was made, kept to take it back and make it again as one.
 pub(crate) struct MadeEdit {
+    /// Whether it is taken back now.
+    undone: bool,
     resources: Vec<Resource>,
     documents: Vec<DocumentPart>,
     files: Vec<FilePart>,
 }
 
+impl MadeEdit {
+    /// The move of a file, with no change to a text.
+    pub(crate) fn of_move(from: &Path, to: &Path) -> Self {
+        let (from, to) = (Some(from.to_path_buf()), to.to_path_buf());
+        Self {
+            undone: false,
+            resources: vec![Resource { from, to }],
+            documents: Vec::new(),
+            files: Vec::new(),
+        }
+    }
+
+    /// The documents that were closed since are, from now on, files on disk.
+    fn forget_closed_documents(&mut self) {
+        let closed = |part: &mut DocumentPart| part.document.upgrade().is_none();
+        for part in self.documents.extract_if(.., closed) {
+            let place = match self.undone {
+                true => &part.origin,
+                false => &part.path,
+            };
+            let line_ending = read_text_file(place).map(|now| now.line_ending);
+            self.files.push(FilePart {
+                origin: Some(part.origin),
+                path: part.path,
+                before: part.before,
+                after: part.after,
+                line_ending: line_ending.unwrap_or_default(),
+            });
+        }
+    }
+}
+
 /// What an operation did to a document that was open.
 struct DocumentPart {
+    /// Where its file is before the operation, and after it.
+    origin: PathBuf,
     path: PathBuf,
+    /// The text on each side of the operation, for when the document is closed.
+    before: String,
+    after: String,
     document: WeakEntity<Document>,
     /// Which undo step of the document it is.
     step: u64,
@@ -252,16 +294,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let made = plan.and_then(|plan| self.make_workspace_edit(plan, cx));
-        let done = made.map(|made| {
-            if self.made_edits.len() == REMEMBERED {
-                self.made_edits.remove(0);
-            }
-            self.made_edits.push(made);
-        });
+        let done = made.map(|made| self.remember(made));
         if let Err(why) = &done {
             self.tell_not_made(server, why, cx);
         }
         done
+    }
+
+    /// Keeps what was made, to undo it.
+    pub(crate) fn remember(&mut self, made: MadeEdit) {
+        if self.made_edits.len() == REMEMBERED {
+            self.made_edits.remove(0);
+        }
+        self.made_edits.push(made);
     }
 
     /// Tells the user why an edit the server asked for was not made.
@@ -484,13 +529,17 @@ impl Workspace {
                 edits.push((range.clone(), text));
             }
             let before = document.read(cx).next_undo();
+            let text = document.read(cx).buffer().text();
             // The ranges were made from this very text, so they fit it.
             document.update(cx, |document, cx| document.replace(&edits, cx));
             // Edits that change nothing are no step to undo.
             let step = document.read(cx).next_undo();
             if let Some(step) = step.filter(|step| Some(*step) != before) {
                 documents.push(DocumentPart {
+                    origin: file.origin.unwrap_or_else(|| file.path.clone()),
                     path: file.path,
+                    before: text,
+                    after: document.read(cx).buffer().text(),
                     document: document.downgrade(),
                     step,
                 });
@@ -499,6 +548,7 @@ impl Workspace {
         self.tell_renamed(&renames(&steps(&resources, false)));
         let files = parts;
         Ok(MadeEdit {
+            undone: false,
             resources,
             documents,
             files,
@@ -563,29 +613,38 @@ impl Workspace {
     /// whole of it is taken back (or made again) and `true` is returned: the editor is not
     /// to do anything more. If a file of the edit changed since, nothing is done to any, the
     /// user is told and the edit is forgotten.
+    ///
+    /// With the keyboard in the Explorer's tree it is the last operation on files instead,
+    /// and nothing more is ever to be done: not to the active tab, which is elsewhere.
     pub(crate) fn travel_workspace_edit(
         &mut self,
         undo: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A document is gone with its last tab: its file is then changed on disk.
+        self.forget_closed_tabs(cx);
+        let explorer = self.panel_view(Explorer::ID).cloned();
+        let explorer = explorer.and_then(|view| view.downcast::<Explorer>().ok());
+        let explorer = explorer.filter(|explorer| explorer.read(cx).is_tree_focused(window));
         let view = self.pane.read(cx).active_view().map(AnyView::entity_id);
-        let Some(editor) = view.and_then(|view| self.editor_of(view, cx)) else {
-            return false;
+        let editor = view.and_then(|view| self.editor_of(view, cx));
+        let editor = editor.filter(|it| it.focus_handle(cx).contains_focused(window, cx));
+        let active = editor.map(|editor| (editor.read(cx).document().clone(), editor));
+        let index = match &active {
+            Some((active, _)) => self.made_edits.iter().rposition(|made| {
+                let here = |part: &&DocumentPart| part.document.entity_id() == active.entity_id();
+                let part = made.documents.iter().find(here);
+                part.is_some_and(|part| part.is_next(undo, cx))
+            }),
+            None if explorer.is_some() => self.next_file_operation(undo),
+            None => None,
         };
-        if !editor.focus_handle(cx).contains_focused(window, cx) {
-            return false;
-        }
-        let active = editor.read(cx).document().clone();
-        let is_next = |made: &MadeEdit| {
-            let here = |part: &&DocumentPart| part.document.entity_id() == active.entity_id();
-            let part = made.documents.iter().find(here);
-            part.is_some_and(|part| part.is_next(undo, cx))
+        let Some(index) = index else {
+            return explorer.is_some();
         };
-        let Some(index) = self.made_edits.iter().rposition(is_next) else {
-            return false;
-        };
-        let made = self.made_edits.remove(index);
+        let mut made = self.made_edits.remove(index);
+        made.forget_closed_documents();
 
         // Nothing is done unless every file is as the operation left it.
         let other = |part: &&DocumentPart| !part.is_next(undo, cx);
@@ -635,15 +694,28 @@ impl Workspace {
                 true => ("Undo", "Nothing was undone"),
                 false => ("Redo", "Nothing was redone"),
             };
-            let text = format!("{nothing}: {why}. The changes are now each file's own to undo.");
+            let mut text = format!("{nothing}: {why}.");
+            if !made.documents.is_empty() || !made.files.is_empty() {
+                text.push_str(" The changes are now each file's own to undo.");
+            }
             let told = Notification::new(NotificationLevel::Warning, source, text);
             notify(told, cx);
             return true;
         }
         let renames = renames(&steps);
         if !made.resources.is_empty() {
+            // The tree still has them where they were.
+            let from = |(from, _): &(PathBuf, PathBuf)| self.entry_at(from);
+            let entries: Vec<Option<EntryId>> = renames.iter().map(from).collect();
             self.follow_resources(moves, cx);
             self.tell_renamed(&renames);
+            for ((_, to), old) in renames.iter().zip(entries) {
+                if let (Some(explorer), Some(old), Some(new)) = (&explorer, old, self.entry_at(to))
+                {
+                    let moved = Moved::later(new);
+                    explorer.update(cx, |explorer, cx| explorer.follow(old, moved, cx));
+                }
+            }
         }
 
         for part in &made.documents {
@@ -651,14 +723,30 @@ impl Workspace {
                 continue;
             };
             // The editor puts its cursors where the step says.
-            match (document == active, undo) {
-                (true, true) => editor.update(cx, |editor, cx| editor.undo(cx)),
-                (true, false) => editor.update(cx, |editor, cx| editor.redo(cx)),
-                (false, true) => drop(document.update(cx, |document, cx| document.undo(cx))),
-                (false, false) => drop(document.update(cx, |document, cx| document.redo(cx))),
+            let editor = active.as_ref().filter(|(active, _)| *active == document);
+            match (editor, undo) {
+                (Some((_, editor)), true) => editor.update(cx, |editor, cx| editor.undo(cx)),
+                (Some((_, editor)), false) => editor.update(cx, |editor, cx| editor.redo(cx)),
+                (None, true) => drop(document.update(cx, |document, cx| document.undo(cx))),
+                (None, false) => drop(document.update(cx, |document, cx| document.redo(cx))),
             }
         }
+        made.undone = undo;
         self.made_edits.insert(index, made);
         true
+    }
+
+    /// Which operation on files is the next to undo: the last that is not undone. Or to redo:
+    /// the first undone after that one, as a new operation ends what there was to redo.
+    fn next_file_operation(&self, undo: bool) -> Option<usize> {
+        let of_files = |made: &MadeEdit| !made.resources.is_empty();
+        let done = |made: &MadeEdit| of_files(made) && !made.undone;
+        let last = self.made_edits.iter().rposition(done);
+        if undo {
+            return last;
+        }
+        let after = last.map_or(0, |last| last + 1);
+        let next = self.made_edits[after..].iter().position(of_files);
+        next.map(|next| after + next)
     }
 }
