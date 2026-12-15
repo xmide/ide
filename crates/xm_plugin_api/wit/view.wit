@@ -89,6 +89,11 @@ interface view {
         table(table),
         /// A picture.
         image(image),
+        /// Markdown text, drawn with its format: CommonMark, with strikethrough and task
+        /// lists. HTML and tables are shown as they are written, and an image as its
+        /// alternative text. The user can select and copy the text. A click on a link to
+        /// `http`, `https` or `mailto` opens it; on any other, it reports `link-clicked`.
+        markdown(string),
     }
 
     record node {
@@ -157,6 +162,14 @@ interface view {
         text: string,
     }
 
+    /// A click on a link of a `markdown` that the IDE does not open.
+    record link-click {
+        node: node-id,
+        /// What the link names, as it is written: a path, an anchor, a scheme of the
+        /// plugin's own. It can come from wherever the text does.
+        target: string,
+    }
+
     /// Something the user did in a view, or something the IDE needs to show it.
     variant event {
         /// A `button` or a `list` item was clicked.
@@ -172,5 +185,6 @@ interface view {
         /// To follow it, set the node again with the `row-count` left and another
         /// `version`. Empty text asks for no filter on that column.
         filter-requested(filter-request),
+        link-clicked(link-click),
     }
 }

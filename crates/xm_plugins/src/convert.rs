@@ -47,6 +47,7 @@ fn node(node: wit::Node) -> ui::Node {
             data: image.data.into(),
             width: image.width,
         }),
+        wit::NodeKind::Markdown(text) => ui::NodeKind::Markdown(text),
     };
     ui::Node {
         id: node.id,
@@ -93,6 +94,9 @@ pub(crate) fn event(event: ui::Event) -> wit::Event {
         }
         ui::Event::FilterRequested { node, column, text } => {
             wit::Event::FilterRequested(wit::FilterRequest { node, column, text })
+        }
+        ui::Event::LinkClicked { node, target } => {
+            wit::Event::LinkClicked(wit::LinkClick { node, target })
         }
     }
 }

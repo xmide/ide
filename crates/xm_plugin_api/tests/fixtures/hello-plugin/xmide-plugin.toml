@@ -53,6 +53,11 @@ title = "Hello: Probe the Sandbox (test)"
 id = "open-pictures"
 title = "Hello: Open Pictures"
 
+# A markdown text, in a tab.
+[[contributes.commands]]
+id = "open-notes"
+title = "Hello: Open Notes"
+
 # A table of a million rows in a tab, given to the IDE a page at a time.
 [[contributes.commands]]
 id = "open-squares"

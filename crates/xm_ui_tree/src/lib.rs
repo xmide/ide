@@ -7,6 +7,8 @@
 //! [`TreeView`] draws a tree with GPUI and reports what the user does in it as [`Event`]s.
 
 mod image;
+mod markdown;
+mod markdown_view;
 mod table;
 mod tree;
 mod view;
@@ -97,6 +99,8 @@ pub enum NodeKind {
     /// A table with many rows, which are not in the tree: see [`UiTree::row`].
     Table(Table),
     Image(Image),
+    /// Markdown text, drawn with its format (decision-42).
+    Markdown(String),
 }
 
 impl NodeKind {
@@ -164,4 +168,6 @@ pub enum Event {
         column: u32,
         text: String,
     },
+    /// A click on a link of a markdown text that is not one for the system to open.
+    LinkClicked { node: NodeId, target: String },
 }

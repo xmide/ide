@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*,
-    px,
+    AnyElement, Context, Entity, EventEmitter, Font, Pixels, SharedString, Subscription, Window,
+    div, prelude::*, px,
 };
 use xm_editor::{Editor, EditorEvent};
 use xm_theme::ThemeColors;
@@ -12,6 +12,7 @@ use xm_theme::ThemeColors;
 #[cfg(test)]
 use crate::TableSort;
 use crate::image::ImageState;
+use crate::markdown_view::MarkdownState;
 use crate::table::TableState;
 use crate::{Event, Node, NodeId, NodeKind, Patch, TextInput, Tree, TreeError, UiTree};
 
@@ -38,6 +39,11 @@ pub struct TreeView {
     pub(crate) tables: HashMap<NodeId, TableState>,
     /// One per image node, by node id: its picture.
     pub(crate) images: HashMap<NodeId, ImageState>,
+    /// One per markdown node, by node id: its text as it was read, and its selection.
+    pub(crate) markdowns: HashMap<NodeId, MarkdownState>,
+    /// The font around the view, as of this draw.
+    pub(crate) font: Font,
+    pub(crate) font_size: Pixels,
 }
 
 impl EventEmitter<Event> for TreeView {}
@@ -51,11 +57,15 @@ impl TreeView {
             inputs: HashMap::new(),
             tables: HashMap::new(),
             images: HashMap::new(),
+            markdowns: HashMap::new(),
+            font: window.text_style().font(),
+            font_size: window.rem_size(),
         };
         cx.on_release(|view, cx| view.forget_images(cx)).detach();
         view.sync_inputs(window, cx);
         view.sync_tables(window, cx);
         view.sync_images(window, cx);
+        view.sync_markdowns(cx);
         Ok(view)
     }
 
@@ -85,6 +95,7 @@ impl TreeView {
         self.sync_inputs(window, cx);
         self.sync_tables(window, cx);
         self.sync_images(window, cx);
+        self.sync_markdowns(cx);
         cx.notify();
         Ok(())
     }
@@ -203,6 +214,7 @@ impl TreeView {
                 .into_any_element(),
             NodeKind::Table(table) => self.render_table(id, table, colors, cx),
             NodeKind::Image(_) => self.render_image(id, colors),
+            NodeKind::Markdown(_) => self.render_markdown(id, in_row, colors, cx),
             NodeKind::List => {
                 let hover = colors.list_selection_background;
                 let items = self.tree.children(id).map(|item| {
@@ -256,8 +268,11 @@ impl TreeView {
 }
 
 impl Render for TreeView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
+        let around = window.text_style();
+        self.font = around.font();
+        self.font_size = around.font_size.to_pixels(window.rem_size());
         div()
             .size_full()
             .flex()

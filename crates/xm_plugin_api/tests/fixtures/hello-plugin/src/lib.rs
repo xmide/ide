@@ -257,6 +257,15 @@ impl Plugin for Hello {
                 );
                 Ok(())
             }
+            "open-notes" => {
+                let text = NodeKind::Markdown(include_str!("../notes.md").into());
+                let tree = Tree {
+                    root: 1,
+                    nodes: vec![leaf(1, text)],
+                };
+                tab::open("Notes", &tree);
+                Ok(())
+            }
             "open-squares" => {
                 let shown = Squares {
                     step: 1,
@@ -317,6 +326,11 @@ impl Plugin for Hello {
     }
 
     fn handle_editor_event(instance: InstanceId, event: Event) {
+        // A link of the notes that is not for the system: the tab takes its name.
+        if let Event::LinkClicked(link) = &event {
+            tab::set_title(instance, &link.target);
+            return;
+        }
         let mut squares = SQUARES.lock().unwrap();
         if let Some((_, shown)) = squares.iter_mut().find(|(open, _)| *open == instance) {
             let node = match &event {

@@ -604,6 +604,18 @@ fn a_plugin_opens_retitles_focuses_and_closes_a_view_tab(cx: &mut TestAppContext
         pane.update(cx, |pane, cx| pane.request_close_active_tab(cx));
     });
 
+    // A link of a markdown text that is not for the system is the plugin's to follow.
+    run("open-notes", cx);
+    wait_for("the notes", cx, shows(1, "Untitled-1, Notes"));
+    let notes = cx.debug_bounds("ui-node-1").unwrap();
+    let on_link = notes.origin + gpui::point(gpui::px(4.0), gpui::px(8.0));
+    cx.simulate_click(on_link, gpui::Modifiers::default());
+    wait_for("the link", cx, shows(1, "Untitled-1, other.md"));
+    workspace.update(cx, |workspace, cx| {
+        let pane = workspace.pane().clone();
+        pane.update(cx, |pane, cx| pane.request_close_active_tab(cx));
+    });
+
     // The plugin's command opens a tab in the window, with the plugin's tree in it.
     run("open-card", cx);
     wait_for("the tab", cx, shows(1, "Untitled-1, Card"));

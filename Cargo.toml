@@ -45,6 +45,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 ] }
 # CC0-1.0: accepted for this crate by the user (backlog task 12.10).
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
+# MIT. The markdown in the views of plugins (xm_ui_tree).
+pulldown-cmark = { version = "0.13", default-features = false }
 # Without `unicode_lines`: only LF, CRLF and CR break lines, like LSP and other editors.
 regex = "1"
 # Apache-2.0 OR MIT. Already built for GPUI; draws the SVG icons of plugins (xm_plugin_host)

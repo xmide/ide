@@ -186,6 +186,7 @@ shown.
 | `List` | Its children as the items of a scrollable list | `Event::Click(item id)` |
 | `Table { columns, row_count, header, version }` | A table whose rows are fetched in pages (see below) | `Event::RowsNeeded { node, first, count }` |
 | `Image { data, width }` | A PNG, JPEG, GIF, WebP or SVG (see below) | |
+| `Markdown(text)` | Markdown text with its format (see below) | `Event::LinkClicked { node, target }` |
 
 Node ids are chosen by the plugin. Keep the same id for the same thing: the IDE keeps focus,
 scroll position and typed text by id.
@@ -212,6 +213,20 @@ NodeKind::Image(Image { data: png_bytes, width: Some(320) })
 Bytes that are no image, or too large a one (16 MB, 8192 pixels a side, 32 million pixels), show
 a box with the reason, and the rest of the view as it was. An SVG cannot bring in other files.
 The bytes cross to the IDE each time the node is set, so set it again only when it changes.
+
+### Markdown
+
+A `Markdown` node draws CommonMark text, with strikethrough and task lists, in the colours of the
+theme (decision-42). The user can select its text and copy it. HTML and tables are shown as they
+are written, and an image as its alternative text: use an `Image` node for one you have.
+
+A click on a link to `http`, `https` or `mailto` opens it in the system. Any other link is yours:
+
+```rust
+Event::LinkClicked(link) => open_note(&link.target), // [see this](notes/today.md)
+```
+
+The node is as tall as its text and does not scroll: put it in a `List` if it can be long.
 
 ### Tables with many rows
 
