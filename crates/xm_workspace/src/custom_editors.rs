@@ -570,7 +570,7 @@ impl Workspace {
         let loaded = file.zip(document).and_then(|(file, document)| {
             Some(LoadedText {
                 document,
-                line_ending: file.line_ending?,
+                format: file.format?,
                 disk: file.disk,
             })
         });

@@ -1832,6 +1832,21 @@ fn the_status_bar_tells_the_line_separator_and_encoding(cx: &mut TestAppContext)
     assert_eq!(open("image.bin", cx), None);
     assert_eq!(open("windows.txt", cx), facts("CRLF", "UTF-8 with BOM"));
 
+    // The mark is not of the text: one step to the right is after the `o`.
+    cx.simulate_keystrokes("right");
+    let position = workspace.read_with(cx, |workspace, cx| workspace.position_status(cx));
+    assert_eq!(position, Some("1:2".into()));
+    let text = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.pane.read(cx).active_view().unwrap().entity_id();
+        workspace
+            .editor_of(view, cx)
+            .unwrap()
+            .read(cx)
+            .buffer()
+            .text()
+    });
+    assert_eq!(text, "one\r\ntwo\r\n");
+
     // Both are kept when the file is saved, and the other half of a split says the same.
     cx.simulate_keystrokes("cmd-down");
     cx.simulate_input("three");
@@ -1841,6 +1856,13 @@ fn the_status_bar_tells_the_line_separator_and_encoding(cx: &mut TestAppContext)
     assert_eq!(saved, "\u{feff}one\r\ntwo\r\nthree\r\n");
     cx.simulate_keystrokes("cmd-\\");
     assert_eq!(shown(cx), facts("CRLF", "UTF-8 with BOM"));
+
+    // Another program writes it without: it is read again, and saved without.
+    std::fs::write(path("windows.txt"), "one\n").unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.check_open_files(window, cx)
+    });
+    assert_eq!(shown(cx), facts("LF", "UTF-8"));
 }
 
 #[gpui::test]
@@ -3311,7 +3333,7 @@ fn search_results_are_opened_and_walked_through(cx: &mut TestAppContext) {
 fn replace_in_files_changes_open_buffers_and_files_on_disk(cx: &mut TestAppContext) {
     let folder = TestFolder::new("replace-in-files", &["a.rs", "b.rs"]);
     std::fs::write(folder.0.join("a.rs"), "call f(1)\n").unwrap();
-    std::fs::write(folder.0.join("b.rs"), "g(2) h(3)\r\nend\r\n").unwrap();
+    std::fs::write(folder.0.join("b.rs"), "\u{feff}g(2) h(3)\r\nend\r\n").unwrap();
     let (workspace, cx) = open_workspace(cx);
     cx.simulate_keystrokes("cmd-w");
     workspace.update_in(cx, |workspace, window, cx| {
@@ -3366,12 +3388,12 @@ fn replace_in_files_changes_open_buffers_and_files_on_disk(cx: &mut TestAppConte
     assert_eq!(editors_state(&workspace, cx)[0].0, "call f(1)\n");
 
     // Replace All asks first; a file that is not open is changed on disk, keeping its
-    // line endings.
+    // line endings and byte order mark, which is not of the first line.
     panel.update_in(cx, |panel, window, cx| panel.replace_all(window, cx));
     cx.simulate_prompt_answer("Replace");
     cx.run_until_parked();
     let written = std::fs::read_to_string(folder.0.join("b.rs")).unwrap();
-    assert_eq!(written, "2_g 3_h\r\nend\r\n");
+    assert_eq!(written, "\u{feff}2_g 3_h\r\nend\r\n");
     let notice = panel.read_with(cx, |panel, _| panel.notice().map(str::to_string));
     let said = "Replaced 2 occurrences in 1 file; 1 file not open saved on disk.";
     assert_eq!(notice.as_deref(), Some(said));
@@ -5198,7 +5220,7 @@ fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContex
     let folder = TestFolder::new("workspace-edit", &files);
     let (open, closed) = (folder.0.join("app/a.card"), folder.0.join("app/b.card"));
     std::fs::write(&open, "one\ntwo\n").unwrap();
-    std::fs::write(&closed, "alpha\r\nbeta\r\n").unwrap();
+    std::fs::write(&closed, "\u{feff}alpha\r\nbeta\r\n").unwrap();
     let (workspace, cx) = open_workspace(cx);
     cx.update(|_, cx| declare_card_server(&[], cx));
     workspace.update_in(cx, |workspace, window, cx| {
@@ -5259,12 +5281,12 @@ fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContex
     };
     let fits = json!([{"range": range(1, 0, 4), "newText": "BETA"}]);
 
-    // The open file changes in its editor and the other on disk, with its line endings,
-    // without a tab.
+    // The open file changes in its editor and the other on disk, with its line endings and byte
+    // order mark, without a tab.
     assert_eq!(apply(edit(version, fits.clone()), cx), Ok(()));
     let changed = (
         "ONE\ntwo!\n".to_string(),
-        "alpha\r\nBETA\r\n".to_string(),
+        "\u{feff}alpha\r\nBETA\r\n".to_string(),
         1,
     );
     assert_eq!(state(cx), changed);
@@ -5272,7 +5294,11 @@ fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContex
     // one redo makes them again.
     assert_eq!(std::fs::read_to_string(&open).unwrap(), "one\ntwo\n");
     cx.simulate_keystrokes("cmd-z");
-    let undone = ("one\ntwo\n".to_string(), "alpha\r\nbeta\r\n".to_string(), 1);
+    let undone = (
+        "one\ntwo\n".to_string(),
+        "\u{feff}alpha\r\nbeta\r\n".to_string(),
+        1,
+    );
     assert_eq!(state(cx), undone);
     cx.simulate_keystrokes("cmd-z");
     assert_eq!(state(cx), undone);

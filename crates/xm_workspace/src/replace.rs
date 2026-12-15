@@ -141,8 +141,8 @@ fn replace_in_document(
     (replaced, skipped)
 }
 
-/// Replaces in a file that is not open: reads it, changes it and writes it back, with the
-/// line ending it had. Returns the matches replaced and skipped.
+/// Replaces in a file that is not open: reads it, changes it and writes it back, the way
+/// it was written. Returns the matches replaced and skipped.
 fn replace_on_disk(
     path: &Path,
     lines: &[(LineMatch, Vec<String>)],
@@ -177,6 +177,6 @@ fn replace_on_disk(
     for (range, replacement) in edits.iter().rev() {
         text.replace_range(range.clone(), replacement);
     }
-    write_text_file(path, &text, file.line_ending).map_err(|error| error.to_string())?;
+    write_text_file(path, &text, file.format).map_err(|error| error.to_string())?;
     Ok((edits.len(), skipped))
 }

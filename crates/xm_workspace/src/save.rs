@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{AnyView, Context, Entity, EntityId, PromptLevel, Task, Window};
 use xm_editor::{Document, Editor};
-use xm_project::{LineEnding, file_stamp, write_text_file};
+use xm_project::{FileFormat, file_stamp, write_text_file};
 
 use crate::file_tab::{OpenFile, language_of, tab_title};
 use crate::{EditorRequest, Workspace};
@@ -58,8 +58,8 @@ impl Workspace {
         let Some(document) = file.document.clone() else {
             return Task::ready(true);
         };
-        let (path, line_ending) = (file.path.clone(), file.line_ending.unwrap_or_default());
-        Task::ready(self.write_document(&document, &path, line_ending, window, cx))
+        let (path, format) = (file.path.clone(), file.format.unwrap_or_default());
+        Task::ready(self.write_document(&document, &path, format, window, cx))
     }
 
     /// Saves an editor that is in a tab, asking where if it has no file yet. The answer,
@@ -74,9 +74,9 @@ impl Workspace {
         let editor = editor.clone();
         let of_editor = |file: &&OpenFile| file.views.contains(&editor.entity_id());
         if let Some(file) = self.open_files.iter().find(of_editor) {
-            let (path, line_ending) = (file.path.clone(), file.line_ending.unwrap_or_default());
+            let (path, format) = (file.path.clone(), file.format.unwrap_or_default());
             let document = editor.read(cx).document().clone();
-            return Task::ready(self.write_document(&document, &path, line_ending, window, cx));
+            return Task::ready(self.write_document(&document, &path, format, window, cx));
         }
 
         let title = self.pane_of(editor.entity_id(), cx).and_then(|pane| {
@@ -92,9 +92,9 @@ impl Workspace {
             };
             workspace
                 .update_in(cx, |workspace, window, cx| {
-                    let line_ending = LineEnding::default();
+                    let format = FileFormat::default();
                     let document = editor.read(cx).document().clone();
-                    if !workspace.write_document(&document, &path, line_ending, window, cx) {
+                    if !workspace.write_document(&document, &path, format, window, cx) {
                         return false;
                     }
                     // The tab now belongs to that file, and so do the other tabs showing
@@ -117,7 +117,7 @@ impl Workspace {
                         disk: file_stamp(&path),
                         path,
                         views,
-                        line_ending: Some(line_ending),
+                        format: Some(format),
                         custom_editor: None,
                         // Written as text here: it stays in this editor.
                         as_text: true,
@@ -138,12 +138,12 @@ impl Workspace {
         &mut self,
         document: &Entity<Document>,
         path: &Path,
-        line_ending: LineEnding,
+        format: FileFormat,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let text = document.read(cx).buffer().text();
-        match write_text_file(path, &text, line_ending) {
+        match write_text_file(path, &text, format) {
             Ok(()) => {
                 document.update(cx, |document, cx| document.mark_saved(cx));
                 self.sync_saved_document(path, cx);

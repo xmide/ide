@@ -62,7 +62,7 @@ impl Workspace {
             return;
         };
         if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
-            file.line_ending = Some(read.line_ending);
+            file.format = Some(read.format);
         }
         document.update(cx, |document, cx| document.reload(&read.text, cx));
     }

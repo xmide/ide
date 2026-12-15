@@ -3,7 +3,7 @@
 
 use gpui::{App, Context, Div, Entity, SharedString, div, prelude::*};
 use xm_editor::Editor;
-use xm_project::LineEnding;
+use xm_project::{FileFormat, LineEnding};
 use xm_text::{Buffer, Indentation, Point, Selection};
 
 use crate::{STATUS_BAR_HEIGHT, StatusAlignment, StatusBarRegistry, Workspace};
@@ -50,27 +50,28 @@ impl Workspace {
         Some(position_text(editor.selection(), editor.buffer()).into())
     }
 
-    /// How the lines of the active editor's file end: what saving writes. A text that was
+    /// How the active editor's file is written, and will be when it is saved. A text that was
     /// never saved gets the default.
-    pub(crate) fn line_ending_status(&self, cx: &App) -> Option<SharedString> {
+    fn active_format(&self, cx: &App) -> Option<FileFormat> {
         let view = self.active_editor(cx)?.entity_id();
         let mut files = self.open_files.iter();
         let file = files.find(|file| file.views.contains(&view));
-        let ending = file.and_then(|file| file.line_ending).unwrap_or_default();
-        Some(match ending {
+        Some(file.and_then(|file| file.format).unwrap_or_default())
+    }
+
+    /// How the lines of the active editor's file end.
+    pub(crate) fn line_ending_status(&self, cx: &App) -> Option<SharedString> {
+        Some(match self.active_format(cx)?.line_ending {
             LineEnding::Lf => "LF".into(),
             LineEnding::CrLf => "CRLF".into(),
         })
     }
 
-    /// The encoding of the active editor's file. Only UTF-8 is opened; a byte order mark is
-    /// the first character of the text, and is saved with it.
+    /// The encoding of the active editor's file. Only UTF-8 is opened.
     pub(crate) fn encoding_status(&self, cx: &App) -> Option<SharedString> {
-        let buffer = self.active_editor(cx)?.read(cx).buffer();
-        let first = buffer.text_in_range(0..buffer.next_offset(0));
-        Some(match first.as_str() {
-            "\u{feff}" => "UTF-8 with BOM".into(),
-            _ => "UTF-8".into(),
+        Some(match self.active_format(cx)?.byte_order_mark {
+            true => "UTF-8 with BOM".into(),
+            false => "UTF-8".into(),
         })
     }
 

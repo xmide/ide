@@ -25,8 +25,8 @@ pub use breakpoints::{
     SavedBreakpoint,
 };
 pub use file::{
-    FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile, file_stamp, read_text_file,
-    write_text_file,
+    FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile, file_stamp,
+    read_text_file, write_text_file,
 };
 pub use index::{FileChange, FileIndex};
 pub use platform::move_to_trash;

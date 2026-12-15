@@ -8,7 +8,7 @@ use gpui::{
     prelude::*,
 };
 use xm_editor::{Document, DocumentEvent, Editor};
-use xm_project::{FileStamp, LineEnding, file_stamp, read_text_file};
+use xm_project::{FileFormat, FileStamp, LineEnding, file_stamp, read_text_file};
 use xm_syntax::{Language, LanguageRegistry, SyntaxTree};
 use xm_text::Buffer;
 
@@ -42,9 +42,9 @@ pub(crate) struct OpenFile {
     pub(crate) path: PathBuf,
     /// The views in its tabs, to find the tabs again.
     pub(crate) views: Vec<EntityId>,
-    /// How the file's lines ended when it was read, for writing it back the same way.
+    /// How the file was written when it was read, for writing it back the same way.
     /// `None` for a file that could not be shown.
-    pub(crate) line_ending: Option<LineEnding>,
+    pub(crate) format: Option<FileFormat>,
     /// How the file looked on disk when it was read or last saved here, to notice that
     /// another program changed it. See `disk_changes.rs`.
     pub(crate) disk: Option<FileStamp>,
@@ -67,7 +67,7 @@ pub(crate) struct OpenFile {
 /// The text of a file that is already open, for the tab that takes over from its tabs.
 pub(crate) struct LoadedText {
     pub(crate) document: Entity<Document>,
-    pub(crate) line_ending: LineEnding,
+    pub(crate) format: FileFormat,
     pub(crate) disk: Option<FileStamp>,
 }
 
@@ -171,7 +171,7 @@ impl Workspace {
         let mut file = OpenFile {
             path: path.to_path_buf(),
             views: Vec::new(),
-            line_ending: None,
+            format: None,
             disk,
             language: None,
             syntax: None,
@@ -191,7 +191,7 @@ impl Workspace {
         let loaded = loaded.map(Ok).unwrap_or_else(|| {
             read_text_file(path).map(|read| LoadedText {
                 document: cx.new(|_| Document::new(Buffer::from(read.text.as_str()))),
-                line_ending: read.line_ending,
+                format: read.format,
                 disk,
             })
         });
@@ -208,13 +208,13 @@ impl Workspace {
                 .detach();
                 file.views.push(view);
                 file.custom_editor = Some((editor.id, editor.registration));
-                (file.line_ending, file.disk) = (Some(loaded.line_ending), loaded.disk);
+                (file.format, file.disk) = (Some(loaded.format), loaded.disk);
                 file.document = Some(loaded.document);
             }
             (Ok(loaded), None) => {
                 let editor = self.open_document_tab(title, loaded.document, window, cx);
                 file.views.push(editor.entity_id());
-                (file.line_ending, file.disk) = (Some(loaded.line_ending), loaded.disk);
+                (file.format, file.disk) = (Some(loaded.format), loaded.disk);
                 file.language = language_of(path, cx);
             }
             (Err(error), _) => {
@@ -404,9 +404,7 @@ impl Workspace {
     /// The line ending remembered for an open file. `None` if the file has no editor tab.
     pub fn line_ending_of(&self, path: impl AsRef<Path>) -> Option<LineEnding> {
         let path = path.as_ref();
-        self.open_files
-            .iter()
-            .find(|file| file.path == path)?
-            .line_ending
+        let file = self.open_files.iter().find(|file| file.path == path)?;
+        file.format.map(|format| format.line_ending)
     }
 }

@@ -41,12 +41,25 @@ impl LineEnding {
     }
 }
 
+/// The character that some files in UTF-8 start with, only to say that they are.
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// How a text is written to its file, besides the text itself. The default is that of a new
+/// file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileFormat {
+    pub line_ending: LineEnding,
+    /// Whether the file starts with a byte order mark.
+    pub byte_order_mark: bool,
+}
+
 /// The content of a file, and how to write it back the way it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextFile {
-    /// The text exactly as it is in the file, line endings included.
+    /// The text exactly as it is in the file, line endings included, but without the byte
+    /// order mark: that is not of the text.
     pub text: String,
-    pub line_ending: LineEnding,
+    pub format: FileFormat,
 }
 
 /// How a file looks from outside, without reading it: enough to tell that someone wrote it
@@ -112,22 +125,30 @@ fn read_with_limit(path: &Path, limit: u64) -> Result<TextFile, OpenError> {
         return Err(OpenError::TooLarge { size, limit });
     }
     let bytes = fs::read(path).map_err(OpenError::Io)?;
-    let text = String::from_utf8(bytes).map_err(|_| OpenError::NotUtf8)?;
+    let mut text = String::from_utf8(bytes).map_err(|_| OpenError::NotUtf8)?;
+    let byte_order_mark = text.starts_with(BYTE_ORDER_MARK);
+    if byte_order_mark {
+        text.remove(0);
+    }
+    let line_ending = LineEnding::detect(&text);
     Ok(TextFile {
-        line_ending: LineEnding::detect(&text),
         text,
+        format: FileFormat {
+            line_ending,
+            byte_order_mark,
+        },
     })
 }
 
-/// Writes `text` to a file, replacing what it had. Every line break is written as
-/// `line_ending`, whichever way it is in `text`: lines typed into a `\r\n` file get `\r\n`
-/// too.
-pub fn write_text_file(
-    path: impl AsRef<Path>,
-    text: &str,
-    line_ending: LineEnding,
-) -> io::Result<()> {
-    fs::write(path, with_line_ending(text, line_ending))
+/// Writes `text` to a file as `format` says, replacing what it had. Every line break is
+/// written as its line ending, whichever way it is in `text`: lines typed into a `\r\n` file
+/// get `\r\n` too.
+pub fn write_text_file(path: impl AsRef<Path>, text: &str, format: FileFormat) -> io::Result<()> {
+    let mut text = with_line_ending(text, format.line_ending);
+    if format.byte_order_mark {
+        text.insert(0, BYTE_ORDER_MARK);
+    }
+    fs::write(path, text)
 }
 
 fn with_line_ending(text: &str, line_ending: LineEnding) -> String {
@@ -168,7 +189,29 @@ mod tests {
             read_text_file(path).unwrap()
         });
         assert_eq!(file.text, "héllo\r\nworld\r\n");
-        assert_eq!(file.line_ending, LineEnding::CrLf);
+        assert_eq!(file.format.line_ending, LineEnding::CrLf);
+        assert!(!file.format.byte_order_mark);
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_of_the_text_and_is_written_back() {
+        let bytes = "\u{feff}one\ntwo\n".as_bytes();
+        let (file, written) = with_file("bom", bytes, |path| {
+            let file = read_text_file(path).unwrap();
+            write_text_file(path, "ONE\ntwo\n", file.format).unwrap();
+            (file, fs::read(path).unwrap())
+        });
+        assert_eq!(file.text, "one\ntwo\n");
+        assert!(file.format.byte_order_mark);
+        assert_eq!(written, "\u{feff}ONE\ntwo\n".as_bytes());
+        // A file with nothing else is an empty text.
+        let empty = with_file("only-bom", "\u{feff}".as_bytes(), |path| {
+            read_text_file(path).unwrap()
+        });
+        assert_eq!(
+            (empty.text.as_str(), empty.format.byte_order_mark),
+            ("", true)
+        );
     }
 
     #[test]
@@ -178,13 +221,17 @@ mod tests {
         assert_eq!(with_line_ending(mixed, LineEnding::CrLf), "a\r\nb\r\nc");
 
         let written = with_file("write", b"old content", |path| {
-            write_text_file(path, "héllo\nworld\n", LineEnding::CrLf).unwrap();
+            let format = FileFormat {
+                line_ending: LineEnding::CrLf,
+                ..FileFormat::default()
+            };
+            write_text_file(path, "héllo\nworld\n", format).unwrap();
             fs::read(path).unwrap()
         });
         assert_eq!(written, "héllo\r\nworld\r\n".as_bytes());
 
         let no_such_folder = std::env::temp_dir().join("xm_project-no-such-folder/file.txt");
-        assert!(write_text_file(no_such_folder, "text", LineEnding::Lf).is_err());
+        assert!(write_text_file(no_such_folder, "text", FileFormat::default()).is_err());
     }
 
     #[test]

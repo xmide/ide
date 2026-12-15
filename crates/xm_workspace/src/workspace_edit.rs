@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use gpui::{AnyView, App, Context, Entity, Focusable, WeakEntity, Window};
 use xm_editor::Document;
 use xm_lsp::{FileOperation, PositionEncoding, WorkspaceEdit, file_path, text_edit_ranges};
-use xm_project::{EntryId, LineEnding, read_text_file, write_text_file};
+use xm_project::{EntryId, FileFormat, read_text_file, write_text_file};
 
 use crate::file_moves::{Moved, is_taken};
 use crate::notifications::{Notification, NotificationLevel, notify};
@@ -178,8 +178,8 @@ struct Planned {
 enum Target {
     /// Open in an editor.
     Document(Entity<Document>),
-    /// Not open: the text it has on disk, and how its lines end.
-    Disk(String, LineEnding),
+    /// Not open: the text it has on disk, and how it is written there.
+    Disk(String, FileFormat),
 }
 
 /// How many operations are remembered: the oldest is forgotten first.
@@ -214,13 +214,13 @@ impl MadeEdit {
                 true => &part.origin,
                 false => &part.path,
             };
-            let line_ending = read_text_file(place).map(|now| now.line_ending);
+            let format = read_text_file(place).map(|now| now.format);
             self.files.push(FilePart {
                 origin: Some(part.origin),
                 path: part.path,
                 before: part.before,
                 after: part.after,
-                line_ending: line_ending.unwrap_or_default(),
+                format: format.unwrap_or_default(),
             });
         }
     }
@@ -258,7 +258,7 @@ struct FilePart {
     path: PathBuf,
     before: String,
     after: String,
-    line_ending: LineEnding,
+    format: FileFormat,
 }
 
 impl FilePart {
@@ -402,7 +402,7 @@ impl Workspace {
                         None => planned.push(Planned {
                             origin: None,
                             path: to.clone(),
-                            target: Target::Disk(String::new(), LineEnding::default()),
+                            target: Target::Disk(String::new(), FileFormat::default()),
                             edits: Vec::new(),
                         }),
                     }
@@ -445,7 +445,7 @@ impl Workspace {
                 // A file the edit creates, still empty.
                 (Some(known), _) => {
                     planned.remove(known);
-                    Target::Disk(String::new(), LineEnding::default())
+                    Target::Disk(String::new(), FileFormat::default())
                 }
                 (None, Some(document)) => {
                     let known = told.map(|open| open.synced.version());
@@ -457,7 +457,7 @@ impl Workspace {
                 (None, None) => {
                     let file =
                         read_text_file(&origin).map_err(|error| format!("{name}: {error}"))?;
-                    Target::Disk(file.text, file.line_ending)
+                    Target::Disk(file.text, file.format)
                 }
             };
             let ranges = match &target {
@@ -492,7 +492,7 @@ impl Workspace {
         let Plan { resources, files } = plan;
         let (mut documents, mut parts) = (Vec::new(), Vec::new());
         for file in &files {
-            let Target::Disk(before, line_ending) = &file.target else {
+            let Target::Disk(before, format) = &file.target else {
                 continue;
             };
             let mut after = before.clone();
@@ -505,7 +505,7 @@ impl Workspace {
                 path: file.path.clone(),
                 before: before.clone(),
                 after,
-                line_ending: *line_ending,
+                format: *format,
             });
         }
         if !resources.is_empty() {
@@ -596,10 +596,10 @@ impl Workspace {
 /// those already written are put back as they were.
 fn write_files(files: &[FilePart], before: bool) -> Result<(), String> {
     for (index, file) in files.iter().enumerate() {
-        let written = write_text_file(&file.path, file.text(before), file.line_ending);
+        let written = write_text_file(&file.path, file.text(before), file.format);
         if let Err(error) = written {
             for file in &files[..index] {
-                let _ = write_text_file(&file.path, file.text(!before), file.line_ending);
+                let _ = write_text_file(&file.path, file.text(!before), file.format);
             }
             return Err(format!("{}: {error}", file.path.display()));
         }
