@@ -13,16 +13,20 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Context, Corner, MouseButton, MouseDownEvent, Window, anchored, deferred, div,
-    point, prelude::*, px,
+    AnyElement, Context, MouseButton, MouseDownEvent, Pixels, Window, deferred, div, prelude::*, px,
 };
 use xm_text::{Buffer, Movement, Selection};
 
 use crate::editor::{Editor, EditorEvent};
+use crate::popup::{Side, beside_line};
 use crate::settings::LINE_HEIGHT;
 
 /// The most items shown at once; the list moves to keep the chosen one in sight.
 const MAX_ROWS: usize = 8;
+
+/// The space over and under the items, and the border: what the list has besides them.
+const PADDING: Pixels = px(4.0);
+const BORDER: Pixels = px(1.0);
 
 /// Something that could be written at the cursor. Its ranges are offsets of the text as
 /// it was when completions were asked for; what is typed afterwards is accounted for.
@@ -250,7 +254,8 @@ impl Editor {
         self.close_undo_group(cx);
     }
 
-    /// The list, under the start of the word being completed.
+    /// The list, under the start of the word being completed, or above it if there is no
+    /// room below.
     pub(crate) fn render_completions(
         &self,
         window: &mut Window,
@@ -265,12 +270,18 @@ impl Editor {
         let line_text = self.buffer.line_text(place.line).ok()?;
         let measure = self.measure_line(place.line, &line_text, self.char_width, window, cx);
         let x = measure.x(place.column);
-        let top = LINE_HEIGHT * (place.line + 1) as f32 - px(self.scroll.y);
-        let position = self.text_origin + point(x - px(self.scroll.x), top);
+        // The side is the one for all the items, not only for those that match now: the
+        // list does not jump to the other while typing makes it shorter.
+        let around = (PADDING + BORDER) * 2.0;
+        let all = LINE_HEIGHT * session.items.len().min(MAX_ROWS) as f32 + around;
+        let place = self.line_place(place.line, x, Side::Below(all));
+        // No more rows than fit beside the line.
+        let room = place.max_height(window.viewport_size().height) - around;
+        let max_rows = ((room / LINE_HEIGHT) as usize).clamp(1, MAX_ROWS);
 
         let colors = xm_theme::colors(cx);
-        let first = (chosen + 1).saturating_sub(MAX_ROWS);
-        let rows = shown.iter().enumerate().skip(first).take(MAX_ROWS);
+        let first = (chosen + 1).saturating_sub(max_rows);
+        let rows = shown.iter().enumerate().skip(first).take(max_rows);
         let rows = rows.map(|(row, item)| {
             let detail = item
                 .detail
@@ -284,6 +295,7 @@ impl Editor {
                 .gap_4()
                 .justify_between()
                 .px_2()
+                .h(LINE_HEIGHT)
                 .cursor_pointer()
                 .when(row == chosen, |row| {
                     row.bg(colors.list_selection_background)
@@ -293,27 +305,24 @@ impl Editor {
                 .children(detail)
         });
         let popup = div()
+            .debug_selector(|| "completions".into())
             .occlude()
             .min_w(px(200.0))
             .max_w(px(480.0))
-            .py_1()
+            .py(PADDING)
             .flex()
             .flex_col()
             .overflow_hidden()
             .whitespace_nowrap()
             .rounded_md()
-            .border_1()
+            .border(BORDER)
             .border_color(colors.elevated_border)
             .bg(colors.elevated_background)
             .text_color(colors.text)
             .shadow_md()
             .children(rows);
-        let anchored = anchored()
-            .anchor(Corner::TopLeft)
-            .position(position)
-            .snap_to_window_with_margin(px(4.0))
-            .child(popup);
-        Some(deferred(anchored).with_priority(1).into_any_element())
+        let popup = beside_line(place, popup.into_any_element());
+        Some(deferred(popup).with_priority(1).into_any_element())
     }
 }
 
@@ -322,7 +331,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext, size};
 
     use super::*;
     use crate::editor::tests::{click_in_the_editor, open_editor};
@@ -431,6 +440,57 @@ mod tests {
         assert!(editor.read_with(cx, |editor, _| editor.completions_place().is_none()));
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_and_cursor(&editor, cx), ("p\nend".to_owned(), 1));
+    }
+
+    #[gpui::test]
+    fn the_list_is_under_its_line_or_above_it_with_no_room(cx: &mut TestAppContext) {
+        let (editor, _, cx) = open(&"\n".repeat(60), 0, cx);
+        // Asks at the start of an empty line, with ten answers. The list and its line.
+        let ask = |line: usize, height: f32, cx: &mut VisualTestContext| {
+            cx.simulate_resize(size(px(700.0), px(height)));
+            editor.update(cx, |editor, cx| {
+                editor.set_selections(Selection::cursor(line).into(), cx)
+            });
+            cx.simulate_keystrokes("ctrl-space");
+            let items = (0..10).map(|n| item(&format!("a{n}"), line..line));
+            let items = items.collect();
+            assert!(editor.update(cx, |editor, cx| editor.show_completions(line, items, cx)));
+        };
+        let drawn = |line: usize, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let list = cx.debug_bounds("completions").unwrap();
+            let line = editor.read_with(cx, |editor, _| {
+                editor.line_place(line, px(0.0), Side::Above).line
+            });
+            (list, line)
+        };
+        let rows = |rows: usize| LINE_HEIGHT * rows as f32 + (PADDING + BORDER) * 2.0;
+
+        ask(0, 500.0, cx);
+        let (list, line) = drawn(0, cx);
+        assert_eq!((list.top(), list.size.height), (line.end, rows(MAX_ROWS)));
+        cx.simulate_keystrokes("escape");
+
+        // Above the last line in sight, and still there, by the line, with one item left.
+        ask(20, 500.0, cx);
+        let (list, line) = drawn(20, cx);
+        assert!(line.end + rows(MAX_ROWS) > px(500.0));
+        assert_eq!((list.bottom(), list.size.height), (line.start, rows(8)));
+        cx.simulate_input("a");
+        cx.simulate_input("7");
+        let (list, line) = drawn(20, cx);
+        assert!(line.end + rows(1) < px(500.0));
+        assert_eq!((list.bottom(), list.size.height), (line.start, rows(1)));
+        cx.simulate_keystrokes("backspace backspace escape");
+
+        // In a low window, as many items as fit beside the line.
+        ask(0, 120.0, cx);
+        let (list, line) = drawn(0, cx);
+        assert!(
+            list.top() == line.end && list.bottom() <= px(120.0),
+            "{list:?}"
+        );
+        assert!(list.size.height < rows(MAX_ROWS) && list.size.height > rows(1));
     }
 
     #[gpui::test]

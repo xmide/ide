@@ -7,8 +7,20 @@ use gpui::{
     LayoutId, Pixels, Position, Style, Window, point, px,
 };
 
+use crate::editor::Editor;
+use crate::settings::LINE_HEIGHT;
+
 /// What is left free between a popup and the edges of the window.
 const MARGIN: Pixels = px(4.0);
+
+/// The side of its line a popup goes to if there is room.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Side {
+    Above,
+    /// Below, if a popup this tall has the room. One that changes its size gives the
+    /// largest, not to jump from one side to the other.
+    Below(Pixels),
+}
 
 /// The line a popup is about and the room around it, in the window.
 #[derive(Clone, Debug)]
@@ -19,6 +31,7 @@ pub(crate) struct LinePlace {
     pub(crate) line: Range<Pixels>,
     /// The top of the editor: over it is what is not the editor's.
     pub(crate) editor_top: Pixels,
+    pub(crate) side: Side,
 }
 
 impl LinePlace {
@@ -28,16 +41,33 @@ impl LinePlace {
         (above.max(below) - MARGIN).max(px(0.0))
     }
 
-    /// The top of a popup `popup` tall in a window `height` tall: above the line, if the
-    /// editor has the room, or else below it. Over what is above the editor only if it does
-    /// not fit below.
+    /// The top of a popup `popup` tall in a window `height` tall: on the side it prefers,
+    /// if there is room, or else on the other. Over what is above the editor only if it
+    /// does not fit below.
     fn top(&self, popup: Pixels, height: Pixels) -> Pixels {
         let above = self.line.start - popup;
-        let fits_below = self.line.end + popup <= height - MARGIN;
-        if above < self.editor_top && fits_below {
+        let fits_below = |popup| self.line.end + popup <= height - MARGIN;
+        let prefers_below = match self.side {
+            Side::Above => false,
+            Side::Below(tallest) => fits_below(popup.max(tallest)),
+        };
+        if prefers_below || (above < self.editor_top && fits_below(popup)) {
             return self.line.end;
         }
         above
+    }
+}
+
+impl Editor {
+    /// The place of a popup about what is `x` into the text of `line`.
+    pub(crate) fn line_place(&self, line: usize, x: Pixels, side: Side) -> LinePlace {
+        let top = self.text_origin.y + LINE_HEIGHT * line as f32 - px(self.scroll.y);
+        LinePlace {
+            x: self.text_origin.x + x - px(self.scroll.x),
+            line: top..top + LINE_HEIGHT,
+            editor_top: self.text_origin.y,
+            side,
+        }
     }
 }
 
@@ -134,6 +164,7 @@ mod tests {
             x: px(0.0),
             line: px(line)..px(line + 20.0),
             editor_top: px(60.0),
+            side: Side::Above,
         };
         let top = |line: f32, popup: f32| f32::from(place(line).top(px(popup), height));
         assert_eq!(top(300.0, 100.0), 200.0);
@@ -153,5 +184,21 @@ mod tests {
                 "{line}: {top}"
             );
         }
+
+        // One that prefers to be below, and can be 100 tall.
+        let top = |line: f32, popup: f32| {
+            let side = Side::Below(px(100.0));
+            let place = LinePlace {
+                side,
+                ..place(line)
+            };
+            f32::from(place.top(px(popup), height))
+        };
+        assert_eq!(top(300.0, 100.0), 320.0);
+        assert_eq!(top(476.0, 100.0), 496.0);
+        assert_eq!(top(477.0, 100.0), 377.0);
+        // It stays on that side of the line, and by it, when it is shorter.
+        assert_eq!(top(476.0, 30.0), 496.0);
+        assert_eq!(top(477.0, 30.0), 447.0);
     }
 }

@@ -24,7 +24,7 @@ use xm_text::Selection;
 use crate::decorations::{DecorationClicked, DecorationOwner};
 use crate::editor::{Editor, EditorEvent};
 use crate::measure::LineMeasure;
-use crate::popup::{LinePlace, beside_line};
+use crate::popup::{Side, beside_line};
 use crate::settings::{FONT_FAMILY, LINE_HEIGHT};
 
 /// How long the pointer rests on a word before hover is asked for.
@@ -296,13 +296,7 @@ impl Editor {
         let line_text = self.buffer.line_text(place.line).ok()?;
         let measure = self.measure_line(place.line, &line_text, self.char_width, window, cx);
         let x = measure.x(place.column);
-        let top = LINE_HEIGHT * place.line as f32 - px(self.scroll.y);
-        let top = self.text_origin.y + top;
-        let place = LinePlace {
-            x: self.text_origin.x + x - px(self.scroll.x),
-            line: top..top + LINE_HEIGHT,
-            editor_top: self.text_origin.y,
-        };
+        let place = self.line_place(place.line, x, Side::Above);
 
         let colors = xm_theme::colors(cx);
         let mut code = false;
