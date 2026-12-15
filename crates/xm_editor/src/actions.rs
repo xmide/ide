@@ -44,6 +44,7 @@ actions!(
         DeleteBackward,
         DeleteForward,
         InsertTab,
+        Outdent,
         AddCursorAbove,
         AddCursorBelow,
         RemoveSecondaryCursors,
@@ -127,6 +128,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     registry.register("editor.delete_backward", "Delete Left", DeleteBackward)?;
     registry.register("editor.delete_forward", "Delete Right", DeleteForward)?;
     registry.register("editor.insert_tab", "Insert Tab", InsertTab)?;
+    registry.register("editor.outdent", "Outdent Line", Outdent)?;
     registry.register(
         "editor.add_cursor_above",
         "Add Cursor Above",
@@ -199,6 +201,7 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("backspace", "editor.delete_backward"),
         ("delete", "editor.delete_forward"),
         ("tab", "editor.insert_tab"),
+        ("shift-tab", "editor.outdent"),
         ("cmd-alt-up", "editor.add_cursor_above"),
         ("cmd-alt-down", "editor.add_cursor_below"),
         ("escape", "editor.remove_secondary_cursors"),
@@ -246,6 +249,7 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
         AddCursorBelow,
         Newline,
         InsertTab,
+        Outdent,
         ShowHover,
         ShowCompletions,
         GoToDefinition,
@@ -343,4 +347,5 @@ pub(crate) fn handle_actions(
         .on_action(cx.listener(|editor, _: &InsertTab, _window, cx| {
             editor.complete_or(Editor::insert_tab, cx)
         }))
+        .on_action(cx.listener(|editor, _: &Outdent, _window, cx| editor.outdent(cx)))
 }

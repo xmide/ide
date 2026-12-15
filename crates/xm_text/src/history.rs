@@ -68,6 +68,8 @@ struct Group {
     last_step: usize,
     /// The selections just before the first edit, to put back on undo.
     selections_before: Selections,
+    /// The selections to show on redo, if they are not a cursor after each change.
+    selections_after: Option<Selections>,
 }
 
 impl Group {
@@ -213,6 +215,7 @@ impl History {
             Some(group) if self.group_open && group.is_continued_by(&step) => {
                 group.last_step = step.len();
                 group.edits.append(&mut step);
+                group.selections_after = None;
             }
             _ => {
                 self.started += 1;
@@ -221,11 +224,20 @@ impl History {
                     last_step: step.len(),
                     edits: step,
                     selections_before: selections,
+                    selections_after: None,
                 })
             }
         }
         self.group_open = true;
         Ok(after)
+    }
+
+    /// Says what is selected after the last edit, for whoever does not leave a cursor after
+    /// each change: redo gives it back.
+    pub fn select_after(&mut self, selections: Selections) {
+        if let Some(group) = self.undo.last_mut() {
+            group.selections_after = Some(selections);
+        }
     }
 
     /// Ends the current group: the next edit starts a new undo step even if it continues
@@ -250,8 +262,8 @@ impl History {
         Some(selections)
     }
 
-    /// Makes the last undone group of edits again. Returns the selections to show, a cursor
-    /// after each change of its last step, or `None` if there was nothing to redo.
+    /// Makes the last undone group of edits again. Returns the selections to show, those of
+    /// [`Self::select_after`] or a cursor after each change of its last step, or `None` if there was nothing to redo.
     pub fn redo(&mut self, buffer: &mut Buffer) -> Option<Selections> {
         let group = self.redo.pop()?;
         self.group_open = false;
@@ -265,8 +277,9 @@ impl History {
             .last_step()
             .map(|(offset, edit)| offset + edit.inserted.len());
         let cursors = Selections::cursors(cursors, group.selections_before.primary_index());
+        let selections = group.selections_after.clone().or(cursors);
         self.undo.push(group);
-        cursors
+        selections
     }
 
     /// The buffer is not what the history describes: nothing in it can be trusted any more.

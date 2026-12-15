@@ -60,8 +60,11 @@ pub struct Document {
     history: History,
     /// Goes up with every change, so an editor can tell whether it has seen the last one.
     version: u64,
-    /// What [`Document::indentation`] answered last, and for which version.
-    indentation: Cell<Option<(u64, Indentation)>>,
+    /// How the text was indented when it was opened, or when its indentation was first
+    /// changed as such. `None` while it has not told.
+    kept_indentation: Option<Indentation>,
+    /// What the text told last while there is none kept, and for which version.
+    read_indentation: Cell<Option<(u64, Option<Indentation>)>>,
     /// What features have put in the gutter, kept on its lines as the text changes.
     pub(crate) markers: GutterMarkers,
     /// How features have styled stretches of the text, kept on them as it changes.
@@ -74,10 +77,11 @@ impl Document {
     pub fn new(buffer: Buffer) -> Self {
         Self {
             saved: buffer.clone(),
+            kept_indentation: Indentation::detect(&buffer),
             buffer,
             history: History::new(),
             version: 0,
-            indentation: Cell::new(None),
+            read_indentation: Cell::new(None),
             markers: GutterMarkers::default(),
             decorations: Decorations::default(),
         }
@@ -91,18 +95,33 @@ impl Document {
         self.version
     }
 
-    /// How the text is indented, told from the text as it is now, or
-    /// [`INDENTATION`] if nothing in it tells. Reads the text once after each change,
-    /// however often it is asked.
+    /// How the text is indented, or [`INDENTATION`] if nothing in it tells.
+    ///
+    /// What the text told when it was opened stays: indenting a block must not change what a
+    /// level is. A text that did not tell, such as a new one, is read again after each
+    /// change (once, however often this is asked).
     pub fn indentation(&self) -> Indentation {
-        if let Some((version, told)) = self.indentation.get()
+        self.told_indentation().unwrap_or(INDENTATION)
+    }
+
+    fn told_indentation(&self) -> Option<Indentation> {
+        if self.kept_indentation.is_some() {
+            return self.kept_indentation;
+        }
+        if let Some((version, told)) = self.read_indentation.get()
             && version == self.version
         {
             return told;
         }
-        let told = Indentation::detect(&self.buffer).unwrap_or(INDENTATION);
-        self.indentation.set(Some((self.version, told)));
+        let told = Indentation::detect(&self.buffer);
+        self.read_indentation.set(Some((self.version, told)));
         told
+    }
+
+    /// Keeps what the text tells now, if it does, whatever it becomes: for whoever is about
+    /// to change the indentation itself.
+    pub(crate) fn keep_indentation(&mut self) {
+        self.kept_indentation = self.told_indentation();
     }
 
     /// Whether the text differs from what was opened or last saved. It compares the text,
@@ -134,6 +153,7 @@ impl Document {
         if let Some(change) = difference {
             self.history = History::new();
             self.version += 1;
+            self.kept_indentation = Indentation::detect(&self.buffer);
             let changes = vec![change];
             self.move_markers(before, Some(&changes));
             cx.emit(DocumentEvent::Changed(Some(changes)));
@@ -251,6 +271,12 @@ impl Document {
         self.move_markers(before, None);
         cx.emit(DocumentEvent::Changed(None));
         selections
+    }
+
+    /// The selections [`Document::redo`] gives for the step that was just made, instead of a
+    /// cursor after each change.
+    pub(crate) fn select_after(&mut self, selections: Selections) {
+        self.history.select_after(selections);
     }
 
     /// Ends the current undo step: what is typed next is another one.

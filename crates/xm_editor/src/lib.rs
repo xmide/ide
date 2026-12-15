@@ -12,6 +12,7 @@
 //! - `decorations`: colours and lines features give to stretches of the text, which follow it.
 //! - `completion`: asking what could be written at the cursor, and the list to choose from.
 //! - `hover`: asking about the place the pointer rests on, and the popup with the answer.
+//! - `indent`: what the tab key and shift-tab do.
 //! - `line_view`: a view some feature shows under a line.
 //! - `markers`: icons features put next to the line numbers, which follow the text.
 //! - `actions`: the editor's keyboard actions and their default keys.
@@ -25,6 +26,7 @@ mod display;
 mod document;
 mod editor;
 mod hover;
+mod indent;
 mod input;
 mod line_view;
 mod markers;
