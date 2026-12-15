@@ -30,6 +30,7 @@ mod line_view;
 mod markers;
 mod measure;
 mod platform;
+mod popup;
 mod scroll;
 pub mod settings;
 

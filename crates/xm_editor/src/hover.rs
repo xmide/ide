@@ -17,14 +17,14 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Corner, Pixels, SharedString, Task, Window, anchored, deferred, div,
-    point, prelude::*, px,
+    AnyElement, App, Context, Pixels, SharedString, Task, Window, deferred, div, prelude::*, px,
 };
 use xm_text::Selection;
 
 use crate::decorations::{DecorationClicked, DecorationOwner};
 use crate::editor::{Editor, EditorEvent};
 use crate::measure::LineMeasure;
+use crate::popup::{LinePlace, beside_line};
 use crate::settings::{FONT_FAMILY, LINE_HEIGHT};
 
 /// How long the pointer rests on a word before hover is asked for.
@@ -281,7 +281,8 @@ impl Editor {
         self.hover.place.is_some()
     }
 
-    /// The popup, just above the place it is about (below, if there is no room above).
+    /// The popup, just above the line of the place it is about, or below it if the editor has
+    /// no room above.
     pub(crate) fn render_hover(
         &self,
         window: &mut Window,
@@ -296,7 +297,12 @@ impl Editor {
         let measure = self.measure_line(place.line, &line_text, self.char_width, window, cx);
         let x = measure.x(place.column);
         let top = LINE_HEIGHT * place.line as f32 - px(self.scroll.y);
-        let position = self.text_origin + point(x - px(self.scroll.x), top);
+        let top = self.text_origin.y + top;
+        let place = LinePlace {
+            x: self.text_origin.x + x - px(self.scroll.x),
+            line: top..top + LINE_HEIGHT,
+            editor_top: self.text_origin.y,
+        };
 
         let colors = xm_theme::colors(cx);
         let mut code = false;
@@ -322,13 +328,20 @@ impl Editor {
                 false => row,
             });
         }
-        let popup = div()
-            .occlude()
-            .max_w(px(560.0))
+        // The lines have the height they need, and the popup cuts off what does not fit: a
+        // limit on the box they are laid out in would squeeze them.
+        let lines = div()
+            .debug_selector(|| "hover-lines".into())
             .px_2()
             .py_1()
             .flex()
             .flex_col()
+            .children(lines);
+        let popup = div()
+            .debug_selector(|| "hover-popup".into())
+            .occlude()
+            .max_w(px(560.0))
+            .max_h(place.max_height(window.viewport_size().height))
             .overflow_hidden()
             .rounded_md()
             .border_1()
@@ -336,13 +349,9 @@ impl Editor {
             .bg(colors.elevated_background)
             .text_color(colors.text)
             .shadow_md()
-            .children(lines);
-        let anchored = anchored()
-            .anchor(Corner::BottomLeft)
-            .position(position)
-            .snap_to_window_with_margin(px(4.0))
-            .child(popup);
-        Some(deferred(anchored).with_priority(1).into_any_element())
+            .child(lines);
+        let popup = beside_line(place, popup.into_any_element());
+        Some(deferred(popup).with_priority(1).into_any_element())
     }
 }
 
@@ -351,7 +360,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, size};
 
     use super::*;
     use crate::editor::tests::open_editor;
@@ -367,6 +376,48 @@ mod tests {
             let down = LINE_HEIGHT * (line as f32 + 0.5);
             editor.text_origin + point(editor.char_width * cells, down)
         })
+    }
+
+    #[gpui::test]
+    fn the_popup_is_beside_its_line_and_inside_the_window(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(&"a word\n".repeat(40), cx);
+        let window = size(px(700.0), px(500.0));
+        cx.simulate_resize(window);
+        // The popup about the second word of a line, and the top of that line.
+        let shown = |line: usize, text: &str, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                let place = line * "a word\n".len() + 2;
+                editor.ask_hover(place, cx);
+                assert!(editor.show_hover(place, text, cx));
+            });
+            cx.run_until_parked();
+            let top = at(line, 0.0, &editor, cx).y - LINE_HEIGHT * 0.5;
+            (cx.debug_bounds("hover-popup").unwrap(), top)
+        };
+
+        // Above, where there is room; below the first lines.
+        let (popup, line) = shown(10, "one\ntwo", cx);
+        assert_eq!(popup.bottom(), line);
+        for first in [0, 1] {
+            let (popup, line) = shown(first, "one\ntwo", cx);
+            assert_eq!(popup.top(), line + LINE_HEIGHT);
+        }
+        // However much it says, and however wide, it stays in the window, off the line.
+        let long = "many words that go on ".repeat(20);
+        let long = [long.as_str(); 30].join("\n");
+        for at in [0, 5, 12, 20] {
+            let (popup, line) = shown(at, &long, cx);
+            assert!(popup.bottom() <= line || popup.top() >= line + LINE_HEIGHT);
+            assert!(popup.top() >= px(0.0) && popup.bottom() <= window.height);
+            assert!(popup.left() >= px(0.0) && popup.right() <= window.width);
+            assert!(popup.size.height > px(200.0), "{popup:?}");
+        }
+        // What does not fit is cut off: the lines are as tall as with all the room.
+        let lines = cx.debug_bounds("hover-lines").unwrap().size;
+        cx.simulate_resize(size(px(700.0), px(20_000.0)));
+        let (popup, _) = shown(20, &long, cx);
+        assert!(popup.size.height >= lines.height && popup.size.height > px(500.0));
+        assert_eq!(cx.debug_bounds("hover-lines").unwrap().size, lines);
     }
 
     #[gpui::test]
