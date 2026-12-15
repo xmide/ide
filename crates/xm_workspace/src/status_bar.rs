@@ -86,6 +86,7 @@ impl Workspace {
 
     /// Registered items: left ones from the left edge, right ones up to the right edge.
     pub(crate) fn render_status_bar(&self, cx: &mut Context<Self>) -> Div {
+        let language_servers = self.render_language_servers_item(cx);
         let colors = xm_theme::colors(cx);
         let side = |alignment| {
             let items: Vec<SharedString> = cx
@@ -112,7 +113,6 @@ impl Workspace {
         let line_ending = self.line_ending_status(cx);
         let encoding = self.encoding_status(cx);
         let indentation = self.indentation_status(cx);
-        let language_servers = self.render_language_servers_item(cx);
 
         div()
             .h(STATUS_BAR_HEIGHT)

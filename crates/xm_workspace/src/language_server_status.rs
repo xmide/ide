@@ -3,11 +3,22 @@
 
 use std::sync::Arc;
 
-use gpui::{App, Div, Hsla, SharedString, div, prelude::*, px};
+use gpui::{App, Context, Div, Hsla, SharedString, Stateful, div, prelude::*, px};
+use xm_theme::ThemeColors;
 
 use crate::language_servers::Running;
 use crate::owner_icons::render_owner_icon;
 use crate::{LanguageServerState, Workspace};
+
+/// The colour of the dot that tells the state of a server.
+pub(crate) fn state_color(state: LanguageServerState, colors: &ThemeColors) -> Hsla {
+    match state {
+        LanguageServerState::Starting => colors.notification_warning,
+        LanguageServerState::Ready => colors.test_passed,
+        LanguageServerState::Stopped => colors.breakpoint_disabled,
+        LanguageServerState::Failed => colors.notification_error,
+    }
+}
 
 /// A language server as the status bar shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,22 +41,11 @@ impl Workspace {
             owner_name: running.declared.owner_name.clone(),
             state,
         };
-        let view = self
-            .pane
-            .read(cx)
-            .active_view()
-            .map(|view| view.entity_id());
-        let mut files = self.open_files.iter();
-        let file = view.and_then(|view| files.find(|file| file.views.contains(&view)));
-        let file = file.and_then(|file| self.routed_file(file, cx));
-        let roots = self.project_roots();
+        let active = self.servers_of_active_file(cx);
         let marks: Vec<_> = self
             .language_servers
             .iter()
-            .filter(|running| {
-                file.as_ref()
-                    .is_some_and(|file| running.is_for(file, &roots))
-            })
+            .filter(|running| active.contains(&running.serial))
             .map(|running| mark(running, Some(running.state)))
             .collect();
         match marks.is_empty() {
@@ -54,8 +54,29 @@ impl Workspace {
         }
     }
 
+    /// The servers that work on the file of the active tab, or would if they ran, by their
+    /// serial numbers.
+    pub(crate) fn servers_of_active_file(&self, cx: &App) -> Vec<u64> {
+        let pane = self.pane.read(cx);
+        let view = pane.active_view().map(|view| view.entity_id());
+        let mut files = self.open_files.iter();
+        let file = view.and_then(|view| files.find(|file| file.views.contains(&view)));
+        let Some(file) = file.and_then(|file| self.routed_file(file, cx)) else {
+            return Vec::new();
+        };
+        let roots = self.project_roots();
+        let servers = self.language_servers.iter();
+        servers
+            .filter(|running| running.is_for(&file, &roots))
+            .map(|running| running.serial)
+            .collect()
+    }
+
     /// The item: the icon of who declared each of those servers, with a dot for its state.
-    pub(crate) fn render_language_servers_item(&self, cx: &App) -> Option<Div> {
+    pub(crate) fn render_language_servers_item(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let marks = self.server_marks(cx);
         if marks.is_empty() {
             return None;
@@ -74,11 +95,7 @@ impl Workspace {
                 .bg(color)
         };
         let marks = marks.into_iter().map(|mark| {
-            let color = mark.state.map(|state| match state {
-                LanguageServerState::Starting => colors.notification_warning,
-                LanguageServerState::Ready => colors.test_passed,
-                LanguageServerState::Failed => colors.notification_error,
-            });
+            let color = mark.state.map(|state| state_color(state, &colors));
             let text = colors.status_bar_text;
             let icon = render_owner_icon(&mark.owner, &mark.owner_name, px(14.0), text, cx);
             div()
@@ -86,7 +103,12 @@ impl Workspace {
                 .child(icon.when(color.is_none(), |icon| icon.opacity(0.5)))
                 .children(color.map(dot))
         });
-        let item = div().debug_selector(|| "language-servers".into());
+        let marks: Vec<_> = marks.collect();
+        let item = div()
+            .id("language-servers")
+            .debug_selector(|| "language-servers".into())
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_servers_popup(window, cx)));
         Some(item.flex().items_center().gap_2().children(marks))
     }
 }

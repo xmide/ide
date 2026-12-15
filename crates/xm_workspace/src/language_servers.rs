@@ -10,7 +10,8 @@
 //! A server stays while its declaration and its root do, also after its files are closed;
 //! it is stopped when either goes, when another folder is opened, and when the window
 //! closes. One that cannot be started, or ends by itself, is reported once and not tried
-//! again while its declaration and root stay.
+//! again while its declaration and root stay. The user can also stop one, which then stays
+//! stopped, and start it again (see `language_servers_popup.rs`).
 //!
 //! Each server has an output channel ([`OutputChannels`]) for what it prints on its standard
 //! error, where servers log, and for how it ended. The channel goes when the workspace
@@ -18,7 +19,7 @@
 //! would have.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{Context, Global, SharedString, Task};
@@ -100,6 +101,8 @@ pub enum LanguageServerState {
     Starting,
     /// It can be asked things.
     Ready,
+    /// The user stopped it. It stays so until they start it again.
+    Stopped,
     /// It could not be started, or ended by itself. The user was told.
     Failed,
 }
@@ -129,7 +132,7 @@ pub(crate) struct Running {
     /// server for the same root.
     pub(crate) serial: u64,
     pub(crate) state: LanguageServerState,
-    /// `None` once it failed. Dropping it ends the process.
+    /// `None` once it failed or was stopped. Dropping it ends the process.
     pub(crate) server: Option<LanguageServer>,
     /// The documents it was told are open. See `document_sync.rs`.
     pub(crate) documents: Vec<OpenDocument>,
@@ -209,11 +212,8 @@ impl Workspace {
             }
         }
         for (declared, root) in wanted {
-            let working_folder = match root.is_empty() {
-                true => folder.clone(),
-                false => folder.join(&root),
-            };
-            self.start_language_server(declared, root, working_folder, cx);
+            let running = self.start_language_server(declared, root, &folder, cx);
+            self.language_servers.push(running);
             changed = true;
         }
         if changed {
@@ -222,13 +222,65 @@ impl Workspace {
         }
     }
 
+    /// Stops a server because the user wants to. It keeps its place among the servers, so
+    /// that it is not started again for the files that need it.
+    pub(crate) fn stop_language_server(&mut self, serial: u64, cx: &mut Context<Self>) {
+        let is_it = |running: &&mut Running| running.serial == serial;
+        let Some(running) = self.language_servers.iter_mut().find(is_it) else {
+            return;
+        };
+        let Some(server) = running.server.take() else {
+            return;
+        };
+        server.stop();
+        running.state = LanguageServerState::Stopped;
+        running.documents.clear();
+        running.problems.clear();
+        running._events = None;
+        cx.default_global::<OutputChannels>()
+            .append(&running.channel, "\n[The language server was stopped.]\n");
+        self.sync_documents(cx);
+        self.underline_diagnostics(cx);
+        cx.notify();
+    }
+
+    /// Starts a server again in its place, after stopping it if it runs. It is told of the
+    /// open documents when it is ready, like any other.
+    pub(crate) fn restart_language_server(&mut self, serial: u64, cx: &mut Context<Self>) {
+        self.stop_language_server(serial, cx);
+        let Some(project) = &self.project else {
+            return;
+        };
+        let folder = project.entry(project.root()).path().to_path_buf();
+        let mut servers = self.language_servers.iter();
+        let Some(index) = servers.position(|running| running.serial == serial) else {
+            return;
+        };
+        let old = &self.language_servers[index];
+        let (declared, root) = (old.declared.clone(), old.root.clone());
+        self.language_servers[index] = self.start_language_server(declared, root, &folder, cx);
+        cx.notify();
+    }
+
+    /// The id of the output channel of a server.
+    pub(crate) fn server_channel(&self, serial: u64) -> Option<SharedString> {
+        let mut servers = self.language_servers.iter();
+        let running = servers.find(|running| running.serial == serial)?;
+        Some(running.channel.clone())
+    }
+
+    /// Starts a server in `root`, a path from the open `folder`.
     fn start_language_server(
         &mut self,
         declared: DeclaredLanguageServer,
         root: String,
-        folder: PathBuf,
+        folder: &Path,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Running {
+        let folder = match root.is_empty() {
+            true => folder.to_path_buf(),
+            false => folder.join(&root),
+        };
         self.language_servers_started += 1;
         let serial = self.language_servers_started;
         // The same again for a server started again in the same place: its output goes on.
@@ -287,7 +339,7 @@ impl Workspace {
                 report(&running, &format!("was not started: {}", error.reason), cx);
             }
         }
-        self.language_servers.push(running);
+        running
     }
 
     /// Tells each ready server of the files that changed on disk since this was last called,

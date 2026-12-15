@@ -10748,3 +10748,135 @@ fn the_status_bar_shows_the_server_of_the_active_file(cx: &mut TestAppContext) {
     open("app/a.card", cx);
     assert_eq!(shown(cx), [Some(LanguageServerState::Failed)]);
 }
+
+#[gpui::test]
+fn the_servers_popup_stops_restarts_and_shows_the_output_of_a_server(cx: &mut TestAppContext) {
+    let files = [
+        "app/cards.toml",
+        "app/a.card",
+        "lib/cards.toml",
+        "lib/b.card",
+    ];
+    let folder = TestFolder::new("servers-popup", &files);
+    let log = TestFolder::new("servers-popup-log", &["log"]);
+    let log = log.0.join("log");
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        declare_card_server(&[format!("--log={}", log.display())], cx);
+        let panels = cx.default_global::<BottomPanelRegistry>();
+        panels
+            .register(OutputPanel::ID, "Output", "", OutputPanel::build())
+            .unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(folder.0.join("app/a.card"), window, cx);
+        workspace.open_file(folder.0.join("lib/b.card"), window, cx);
+    });
+    let roots = [("app", "cards/deck"), ("lib", "cards/deck")];
+    expect_project_roots(&workspace, &roots, cx);
+    // (about, state, whether it is for the active file), in the order of the popup, once
+    // the servers are as expected.
+    use LanguageServerState::{Ready, Stopped};
+    let expect = |expected: [(&str, LanguageServerState, bool); 2],
+                  cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| workspace.refresh_language_servers(cx));
+            cx.run_until_parked();
+            let rows = workspace.read_with(cx, |workspace, cx| workspace.server_rows(cx));
+            let short = rows
+                .iter()
+                .map(|row| (row.about.as_ref(), row.state, row.for_active_file));
+            if short.eq(expected) {
+                return rows.iter().map(|row| row.serial).collect::<Vec<_>>();
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "timed out: {rows:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    // How many times the server was told that the document is open.
+    let opened = |name: &str| {
+        let log = std::fs::read_to_string(&log).unwrap();
+        let of_it = |line: &&str| line.contains("didOpen") && line.contains(name);
+        log.lines().filter(of_it).count()
+    };
+    let is_open = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.servers_popup.is_some())
+    };
+    let click = |selector: String, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(Box::leak(selector.into_boxed_str()));
+        cx.simulate_click(bounds.expect("drawn").center(), Modifiers::default());
+    };
+
+    let serials = expect(
+        [("card · lib", Ready, true), ("card · app", Ready, false)],
+        cx,
+    );
+    let lib = serials[0];
+
+    // Escape and a click outside close it, and the keyboard goes back to the editor.
+    click("language-servers".into(), cx);
+    assert!(is_open(cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!is_open(cx));
+    click("language-servers".into(), cx);
+    cx.simulate_click(gpui::point(px(300.0), px(200.0)), Modifiers::default());
+    assert!(!is_open(cx));
+    click("language-servers".into(), cx);
+    // A click inside does not, nor does one on a button.
+    click("language-servers-popup".into(), cx);
+    assert!(is_open(cx));
+
+    // Stopped, it stays stopped.
+    click(format!("server-stop-{lib}"), cx);
+    let stopped = [("card · lib", Stopped, true), ("card · app", Ready, false)];
+    for _ in 0..3 {
+        assert_eq!(expect(stopped, cx), serials);
+    }
+    let marks = workspace.read_with(cx, |workspace, cx| workspace.server_marks(cx));
+    assert_eq!(marks[0].state, Some(Stopped));
+    assert!(is_open(cx));
+
+    // Restarted, it is another one in the same place, told of what is open.
+    assert_eq!(opened("b.card"), 1);
+    click(format!("server-restart-{lib}"), cx);
+    let again = expect(
+        [("card · lib", Ready, true), ("card · app", Ready, false)],
+        cx,
+    );
+    assert_ne!(again[0], lib);
+    assert_eq!(again[1], serials[1]);
+    let start = std::time::Instant::now();
+    while opened("b.card") < 2 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // One that runs is stopped first.
+    click(format!("server-restart-{}", again[0]), cx);
+    let third = expect(
+        [("card · lib", Ready, true), ("card · app", Ready, false)],
+        cx,
+    );
+    assert_ne!(third[0], again[0]);
+
+    // Its output, in the panel: the popup is in the way, so it closes.
+    click(format!("server-output-{}", third[0]), cx);
+    cx.run_until_parked();
+    assert!(!is_open(cx));
+    workspace.read_with(cx, |workspace, cx| {
+        let id = SharedString::from(OutputPanel::ID);
+        assert_eq!(workspace.active_bottom_panel(), Some(&id));
+        let (_, view) = &workspace.bottom_panel_views[&id];
+        let panel = view.clone().downcast::<OutputPanel>().ok().unwrap();
+        let shown = panel.read(cx).shown(cx);
+        assert_eq!(shown, workspace.server_channel(third[0]));
+        let text = cx.global::<OutputChannels>().text(&shown.unwrap()).unwrap();
+        assert_eq!(
+            text.matches("[The language server was stopped.]").count(),
+            2
+        );
+    });
+}
