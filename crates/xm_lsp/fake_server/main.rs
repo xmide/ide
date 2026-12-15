@@ -37,6 +37,8 @@
 //!   Asked before, it wants the first three characters of `a.card` and `b.card` beside the
 //!   file (by the names they have then) to be `new`; but for a folder nothing, to `bad.card`
 //!   it refuses, and to `late.card` it says nothing.
+//! - `--watch`: it registers to be told of the `.card` files that change on disk, and no
+//!   longer wants to be once `last.card` is created.
 //! - `--no-rename`: it does not say it renames.
 //! - `--no-prepare`: it does not say it answers `textDocument/prepareRename`.
 //! - `--log=<file>`: writes each `textDocument/` and `workspace/` notification it is sent to
@@ -184,6 +186,15 @@ fn main() {
                 }
             }
             Some("initialized") => {
+                if told("--watch") {
+                    let options = json!({"watchers": [{"globPattern": "**/*.card"}]});
+                    let method = "workspace/didChangeWatchedFiles";
+                    let cards =
+                        json!({"id": "cards", "method": method, "registerOptions": options});
+                    send(
+                        json!({"jsonrpc": "2.0", "id": "w1", "method": "client/registerCapability", "params": {"registrations": [cards]}}),
+                    );
+                }
                 let client = message["params"].clone();
                 send(
                     json!({"jsonrpc": "2.0", "method": "test/hello", "params": {"root": root, "initialized": client}}),
@@ -308,6 +319,15 @@ fn main() {
                     );
                 } else if !new.ends_with("/late.card") {
                     send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                }
+            }
+            Some("workspace/didChangeWatchedFiles") => {
+                let changes = message["params"]["changes"].to_string();
+                if changes.contains("last.card") {
+                    let cards = json!({"id": "cards", "method": "workspace/didChangeWatchedFiles"});
+                    send(
+                        json!({"jsonrpc": "2.0", "id": "w2", "method": "client/unregisterCapability", "params": {"unregisterations": [cards]}}),
+                    );
                 }
             }
             Some("test/echo") => {

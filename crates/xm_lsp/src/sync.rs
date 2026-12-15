@@ -10,11 +10,12 @@ use std::ops::Range;
 use std::path::Path;
 
 use lsp_types::{
-    ClientCapabilities, FailureHandlingKind, GeneralClientCapabilities,
-    PrepareSupportDefaultBehavior, RenameClientCapabilities, ResourceOperationKind,
-    ServerCapabilities, TextDocumentClientCapabilities, TextDocumentSyncCapability,
-    TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri, WorkspaceClientCapabilities,
-    WorkspaceEditClientCapabilities, WorkspaceFileOperationsClientCapabilities,
+    ClientCapabilities, DidChangeWatchedFilesClientCapabilities, FailureHandlingKind,
+    GeneralClientCapabilities, PrepareSupportDefaultBehavior, RenameClientCapabilities,
+    ResourceOperationKind, ServerCapabilities, TextDocumentClientCapabilities,
+    TextDocumentSyncCapability, TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri,
+    WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
+    WorkspaceFileOperationsClientCapabilities,
 };
 use serde_json::{Value, json};
 
@@ -49,6 +50,10 @@ pub fn client_capabilities() -> ClientCapabilities {
                 ]),
                 failure_handling: Some(FailureHandlingKind::Undo),
                 ..WorkspaceEditClientCapabilities::default()
+            }),
+            did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
+                dynamic_registration: Some(true),
+                relative_pattern_support: Some(true),
             }),
             file_operations: Some(WorkspaceFileOperationsClientCapabilities {
                 will_rename: Some(true),

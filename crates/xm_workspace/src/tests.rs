@@ -5467,6 +5467,7 @@ fn wait_until(
         workspace.update(cx, |workspace, cx| {
             workspace.refresh_language_servers(cx);
             workspace.sync_documents(cx);
+            workspace.tell_changed_files();
         });
         cx.run_until_parked();
         if done(cx) {
@@ -5743,6 +5744,63 @@ fn a_preview_lists_the_files_to_create_and_rename(cx: &mut TestAppContext) {
     assert_eq!(read("n.card").as_deref(), Some(""));
     assert_eq!(read("c.card").as_deref(), Some("one more\n"));
     assert_eq!(read("b.card"), None);
+}
+
+#[gpui::test]
+fn a_server_is_told_of_the_files_it_watches_that_change_on_disk(cx: &mut TestAppContext) {
+    use serde_json::Value;
+
+    let log = std::env::temp_dir().join(format!("xmide-watch-log-{}", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let args = ["--watch", &format!("--log={}", log.display()) as &str];
+    let (folder, workspace, _, cx) = open_cards("watched", &args, cx);
+    // Each change it was told of: the name of the file, and the protocol's number of what
+    // happened to it (created, changed, deleted).
+    let heard = || -> Vec<(String, u64)> {
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        let lines = log.lines().map(|line| serde_json::from_str(line).unwrap());
+        let of_files = |it: &Value| it["method"] == "workspace/didChangeWatchedFiles";
+        let changes = lines.filter(of_files).flat_map(|it| {
+            let changes = it["params"]["changes"].as_array().unwrap();
+            changes.clone()
+        });
+        let change = |it: Value| {
+            let uri = it["uri"].as_str().unwrap();
+            let name = uri.rsplit('/').next().unwrap().to_string();
+            (name, it["type"].as_u64().unwrap())
+        };
+        changes.map(change).collect()
+    };
+    let hears = |name: &str, kind: u64, cx: &mut gpui::VisualTestContext| {
+        wait_until(&workspace, &format!("{name} to be told"), cx, &|_| {
+            heard().contains(&(name.to_string(), kind))
+        });
+    };
+    let path = |name: &str| folder.0.join(name);
+    // It may register later than it opens a document.
+    wait_until(&workspace, "the registration", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| workspace.language_servers[0].watches())
+    });
+    std::fs::write(path("app/b.card"), "two\n").unwrap();
+    hears("b.card", 2, cx);
+    std::fs::rename(path("app/b.card"), path("app/c.card")).unwrap();
+    hears("b.card", 3, cx);
+    hears("c.card", 1, cx);
+    // Not of other files, nor of those outside its root. Nor of any once it does not want to.
+    std::fs::write(path("app/notes.txt"), "").unwrap();
+    std::fs::write(path("outside.card"), "").unwrap();
+    std::fs::write(path("app/last.card"), "").unwrap();
+    hears("last.card", 1, cx);
+    wait_until(&workspace, "the end of it", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| !workspace.language_servers[0].watches())
+    });
+    let others = ["notes.txt", "outside.card"];
+    assert!(
+        !heard()
+            .iter()
+            .any(|(name, _)| others.contains(&name.as_str()))
+    );
+    let _ = std::fs::remove_file(&log);
 }
 
 #[gpui::test]

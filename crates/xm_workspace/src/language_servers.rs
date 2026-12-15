@@ -22,8 +22,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{Context, Global, SharedString, Task};
-use xm_lsp::{LanguageServer, ResponseError, ServerEvent, ServerSpec, client_capabilities};
-use xm_project::ProjectRoot;
+use xm_lsp::lsp_types::FileChangeType;
+use xm_lsp::{
+    FileWatchers, LanguageServer, ResponseError, ServerEvent, ServerSpec, client_capabilities,
+};
+use xm_project::{FileChange, ProjectRoot};
 
 use crate::document_sync::OpenDocument;
 use crate::{Notification, NotificationLevel, OutputChannels, Workspace, notify};
@@ -130,6 +133,8 @@ pub(crate) struct Running {
     pub(crate) server: Option<LanguageServer>,
     /// The documents it was told are open. See `document_sync.rs`.
     pub(crate) documents: Vec<OpenDocument>,
+    /// The files it asked to be told of when they change on disk.
+    watchers: FileWatchers,
     /// Brings the server's events to this thread.
     _events: Option<Task<()>>,
 }
@@ -242,7 +247,7 @@ impl Workspace {
         let spec = ServerSpec {
             program: declared.program.clone(),
             args: declared.args.clone(),
-            root: folder,
+            root: folder.clone(),
             capabilities: client_capabilities(),
             ..ServerSpec::default()
         };
@@ -260,6 +265,7 @@ impl Workspace {
             server: None,
             documents: Vec::new(),
             problems: HashMap::new(),
+            watchers: FileWatchers::new(folder),
             _events: None,
         };
         match started {
@@ -284,6 +290,32 @@ impl Workspace {
         self.language_servers.push(running);
     }
 
+    /// Tells each ready server of the files that changed on disk since this was last called,
+    /// whoever changed them: those it asked to hear of.
+    pub(crate) fn tell_changed_files(&mut self) {
+        let Some(index) = &self.file_index else {
+            return;
+        };
+        let changes = index.take_changes();
+        for running in &self.language_servers {
+            let (LanguageServerState::Ready, Some(server)) = (running.state, &running.server)
+            else {
+                continue;
+            };
+            let changes = changes.iter().map(|(path, change)| {
+                let change = match change {
+                    FileChange::Created => FileChangeType::CREATED,
+                    FileChange::Changed => FileChangeType::CHANGED,
+                    FileChange::Deleted => FileChangeType::DELETED,
+                };
+                (path.as_path(), change)
+            });
+            if let Some(params) = running.watchers.params(changes) {
+                server.notify("workspace/didChangeWatchedFiles", params);
+            }
+        }
+    }
+
     /// What the server started as number `serial` did. Nothing, if it is no longer one of
     /// this workspace's: it was stopped.
     fn language_server_event(&mut self, serial: u64, event: ServerEvent, cx: &mut Context<Self>) {
@@ -296,10 +328,12 @@ impl Workspace {
                 running.state = LanguageServerState::Ready;
                 self.sync_documents(cx);
             }
-            // Nothing a server asks for is done yet.
-            ServerEvent::Request { id, method, .. } => {
+            // Nothing else a server asks for is done yet.
+            ServerEvent::Request { id, method, params } => {
+                let answer = running.watchers.answer(&method, &params);
+                let answer = answer.unwrap_or(Err(ResponseError::method_not_found(&method)));
                 if let Some(server) = &running.server {
-                    server.respond(&id, Err(ResponseError::method_not_found(&method)));
+                    server.respond(&id, answer);
                 }
                 return;
             }
@@ -330,6 +364,12 @@ impl Workspace {
 }
 
 impl Running {
+    /// Whether it asked to be told of files that change on disk, for tests.
+    #[cfg(test)]
+    pub(crate) fn watches(&self) -> bool {
+        !self.watchers.is_empty()
+    }
+
     /// Tells the server to stop, if it runs, and removes its output channel.
     fn stop(self, cx: &mut Context<Workspace>) {
         self.server.iter().for_each(LanguageServer::stop);

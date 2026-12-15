@@ -25,6 +25,7 @@ mod position;
 mod rename;
 mod server;
 mod sync;
+mod watched_files;
 mod workspace_edit;
 
 pub use completion::{Completed, completion_items, completion_triggers, provides_completion};
@@ -42,6 +43,7 @@ pub use server::{
     Exit, LanguageServer, STOP_TIMEOUT, ServerEvent, ServerSpec, StartError, file_uri,
 };
 pub use sync::{SyncedDocument, client_capabilities};
+pub use watched_files::FileWatchers;
 pub use workspace_edit::{FileOperation, WorkspaceEdit, text_edit_ranges, workspace_edit};
 
 use std::{fmt, io};

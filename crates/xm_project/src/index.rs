@@ -14,6 +14,10 @@
 //! inside the directories it left out does not concern it, so a build writing thousands of
 //! files there does not make it list anything.
 //!
+//! It also tells what changed ([`FileIndex::take_changes`]), for whoever keeps something about
+//! the files: what is in one list and not in the other was created or deleted, and what the
+//! system reports as written, and is in both, was changed.
+//!
 //! Besides the files to open, the index keeps the *entries*: every file and folder git does
 //! not ignore, whether the ignored files are listed or not. That is what the folder is made
 //! of as far as source goes, for whoever looks for something by name
@@ -33,6 +37,14 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 /// How long the folder must be quiet before it is listed again: a checkout or a build
 /// changes many files in a row, and one listing afterwards is enough.
 const SETTLE_TIME: Duration = Duration::from_millis(200);
+
+/// What happened to a file or a folder of the project. Only a file is ever changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileChange {
+    Created,
+    Changed,
+    Deleted,
+}
 
 /// The files of a folder, listed in the background and kept up to date.
 pub struct FileIndex {
@@ -54,6 +66,10 @@ struct State {
     entries: Mutex<Arc<Vec<String>>>,
     /// The directories that list was read from, as absolute paths.
     directories: Mutex<HashSet<PathBuf>>,
+    /// What the system said was changed in those directories since it was last looked at.
+    touched: Mutex<HashSet<PathBuf>>,
+    /// What happened to the entries since it was last asked.
+    changes: Mutex<Vec<(PathBuf, FileChange)>>,
     /// How many lists were made so far.
     version: AtomicU64,
     /// Something changed since the listing in progress started, or since the last one.
@@ -75,6 +91,8 @@ impl FileIndex {
             files: Mutex::default(),
             entries: Mutex::default(),
             directories: Mutex::default(),
+            touched: Mutex::default(),
+            changes: Mutex::default(),
             version: AtomicU64::new(0),
             dirty: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
@@ -103,6 +121,13 @@ impl FileIndex {
     /// A `.git` is among them, file or folder, though nothing inside it is.
     pub fn entries(&self) -> Arc<Vec<String>> {
         lock(&self.state.entries).clone()
+    }
+
+    /// What happened to the files and folders git does not ignore since this was last asked,
+    /// and since they were first listed: where each is, and what happened. Of a folder that
+    /// comes or goes, what is in it too.
+    pub fn take_changes(&self) -> Vec<(PathBuf, FileChange)> {
+        std::mem::take(&mut lock(&self.state.changes))
     }
 
     /// A number that grows every time [`Self::files`] and [`Self::entries`] have a new list
@@ -141,25 +166,61 @@ impl Drop for FileIndex {
 }
 
 impl State {
-    /// What the thread does: list, wait for a change, wait for things to settle, again.
+    /// What the thread does: list, if files may have come or gone, and note what changed;
+    /// wait for a change, wait for things to settle, again.
     fn keep_listing(&self) {
         let stopped = || self.stopped.load(Ordering::Acquire);
+        let mut listed = false;
         while !stopped() {
-            self.dirty.store(false, Ordering::Release);
-            let Some(listing) = self.list() else {
-                return;
-            };
-            *lock(&self.directories) = listing.directories;
-            *lock(&self.files) = Arc::new(listing.files);
-            *lock(&self.entries) = Arc::new(listing.entries);
-            self.version.fetch_add(1, Ordering::Release);
+            // Taken before the folder is read: what is touched from now on is for next time.
+            let touched = std::mem::take(&mut *lock(&self.touched));
+            let before = lock(&self.entries).clone();
+            if self.dirty.swap(false, Ordering::AcqRel) || !listed {
+                let Some(listing) = self.list() else {
+                    return;
+                };
+                *lock(&self.directories) = listing.directories;
+                *lock(&self.files) = Arc::new(listing.files);
+                *lock(&self.entries) = Arc::new(listing.entries);
+                self.version.fetch_add(1, Ordering::Release);
+            }
+            if listed {
+                self.note_changes(&before, touched);
+            }
+            listed = true;
 
             // `park` can return for no reason, so the flags are what counts.
-            while !self.dirty.load(Ordering::Acquire) && !stopped() {
+            let quiet = || !self.dirty.load(Ordering::Acquire) && lock(&self.touched).is_empty();
+            while quiet() && !stopped() {
                 thread::park();
             }
             thread::sleep(SETTLE_TIME);
         }
+    }
+
+    /// Notes what happened since the entries were `before`, for [`FileIndex::take_changes`].
+    fn note_changes(&self, before: &[String], touched: HashSet<PathBuf>) {
+        let now = lock(&self.entries).clone();
+        let is_in = |list: &[String], entry: &String| list.binary_search(entry).is_ok();
+        let mut changes = Vec::new();
+        for gone in before.iter().filter(|entry| !is_in(&now, entry)) {
+            let path = self.root.join(gone);
+            // Not one that only came to be ignored.
+            if path.symlink_metadata().is_err() {
+                changes.push((path, FileChange::Deleted));
+            }
+        }
+        let new = now.iter().filter(|entry| !is_in(before, entry));
+        changes.extend(new.map(|entry| (self.root.join(entry), FileChange::Created)));
+        for path in touched {
+            let relative = path.strip_prefix(&self.root).ok().and_then(Path::to_str);
+            let relative = relative.map(|path| path.replace(std::path::MAIN_SEPARATOR, "/"));
+            let stayed = relative.is_some_and(|entry| is_in(before, &entry) && is_in(&now, &entry));
+            if stayed && path.is_file() {
+                changes.push((path, FileChange::Changed));
+            }
+        }
+        lock(&self.changes).extend(changes);
     }
 
     /// Reads the folder. `None` if the index was dropped meanwhile.
@@ -231,19 +292,26 @@ impl State {
     fn watch(self: Arc<Self>, lister: Thread) -> Option<RecommendedWatcher> {
         let root = self.root.clone();
         let on_event = move |event: notify::Result<notify::Event>| {
-            let matters = match &event {
+            let matters = match event {
                 // Notifications may have been lost: better to look.
                 Err(_) => true,
-                Ok(event) if !changes_the_list(&event.kind) => false,
+                Ok(event) if !changes_a_file(&event.kind) => return,
                 Ok(event) => {
                     let directories = lock(&self.directories);
-                    event.paths.iter().any(|path| is_listed(&directories, path))
+                    let listed = |path: &PathBuf| is_listed(&directories, path);
+                    let touched: Vec<PathBuf> = event.paths.into_iter().filter(listed).collect();
+                    drop(directories);
+                    if touched.is_empty() {
+                        return;
+                    }
+                    lock(&self.touched).extend(touched);
+                    changes_the_list(&event.kind)
                 }
             };
             if matters {
                 self.dirty.store(true, Ordering::Release);
-                lister.unpark();
             }
+            lister.unpark();
         };
         let mut watcher = notify::recommended_watcher(on_event).ok()?;
         watcher.watch(&root, RecursiveMode::Recursive).ok()?;
@@ -266,6 +334,15 @@ struct Listing {
 fn is_git(path: Option<&Path>) -> bool {
     path.and_then(Path::file_name)
         .is_some_and(|name| name == ".git")
+}
+
+/// Whether this kind of change is to what there is, or to what a file says.
+fn changes_a_file(kind: &EventKind) -> bool {
+    let only_about = matches!(
+        kind,
+        EventKind::Access(_) | EventKind::Modify(ModifyKind::Metadata(_))
+    );
+    !only_about
 }
 
 /// Whether this kind of change can add a file to the list or take one off. Reading a file
@@ -448,6 +525,68 @@ mod tests {
         // New rules about what to ignore are followed too.
         folder.write(".gitignore", "library.rs\n");
         expect_files(&index, &[".gitignore", "src/main.rs"]);
+    }
+
+    #[test]
+    fn what_changed_since_it_was_last_asked_is_told() {
+        use FileChange::{Changed, Created, Deleted};
+
+        let folder = TestFolder::new("index-changes", PROJECT);
+        let index = FileIndex::new(&folder.0, false);
+        let files = [
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            "readme.md",
+            "src/main.rs",
+            "src/ui/.gitignore",
+            "src/ui/panel.rs",
+        ];
+        expect_files(&index, &files);
+        // What made the folder may still be on its way to us.
+        thread::sleep(Duration::from_millis(1000));
+        index.take_changes();
+
+        // Waits until everything of `expected` was told, and gives back all that was.
+        let told = |expected: &[(&str, FileChange)]| {
+            let start = Instant::now();
+            let mut told: Vec<(String, FileChange)> = Vec::new();
+            let is_told = |told: &[(String, FileChange)]| {
+                let mut expected = expected.iter();
+                expected.all(|(path, change)| told.contains(&(path.to_string(), *change)))
+            };
+            while !is_told(&told) {
+                assert!(start.elapsed() < Duration::from_secs(10), "told {told:?}");
+                thread::sleep(Duration::from_millis(20));
+                for (path, change) in index.take_changes() {
+                    let path = path.strip_prefix(index.root()).unwrap();
+                    told.push((path.to_str().unwrap().replace('\\', "/"), change));
+                }
+            }
+            told
+        };
+        // Written into, with one that git ignores, which is not told.
+        folder.write("target/debug/xmide", "new");
+        folder.write("readme.md", "new");
+        assert_eq!(
+            told(&[("readme.md", Changed)]),
+            [("readme.md".into(), Changed)]
+        );
+        folder.write("src/new.rs", "");
+        told(&[("src/new.rs", Created)]);
+        fs::remove_file(folder.0.join("src/new.rs")).unwrap();
+        told(&[("src/new.rs", Deleted)]);
+        // A folder goes with what is in it.
+        fs::rename(folder.0.join("src/ui"), folder.0.join("src/view")).unwrap();
+        told(&[
+            ("src/ui", Deleted),
+            ("src/ui/panel.rs", Deleted),
+            ("src/view", Created),
+            ("src/view/panel.rs", Created),
+        ]);
+        // Replaced by another, as many programs save.
+        folder.write("other.tmp", "newer");
+        fs::rename(folder.0.join("other.tmp"), folder.0.join("readme.md")).unwrap();
+        told(&[("readme.md", Changed)]);
     }
 
     #[test]
