@@ -1,4 +1,5 @@
-//! The tab key and shift-tab: levels of indentation, put in and taken away.
+//! The tab key and shift-tab: levels of indentation, put in and taken away. And Enter, which
+//! keeps the indentation of the line.
 //!
 //! What a level is comes from the text: see [`Document::indentation`](crate::Document).
 
@@ -13,6 +14,31 @@ use crate::editor::{Editor, EditorEvent};
 use crate::settings::TAB_SIZE;
 
 impl Editor {
+    /// What Enter writes at every cursor, in place of what is selected: a line break and the
+    /// indentation of the line, no more of it than is before the cursor. Where
+    /// nothing else is before the cursor, the line it leaves is empty, without spaces that
+    /// nobody sees.
+    pub(crate) fn insert_newline(&mut self, cx: &mut Context<Self>) {
+        let edit = |selection: Selection| {
+            let range = selection.range();
+            let start = self.buffer.offset_to_point(range.start).unwrap_or_default();
+            let line = self.buffer.line_text(start.line).unwrap_or_default();
+            let before = line.get(..start.column).unwrap_or_default();
+            let text = before.trim_start_matches([' ', '\t']);
+            let indentation = &before[..before.len() - text.len()];
+            let from = match text.is_empty() {
+                true => range.start - before.len(),
+                false => range.start,
+            };
+            (from..range.end, format!("\n{indentation}"))
+        };
+        let edits: Vec<_> = self.selections.iter().map(edit).collect();
+        let edits = edits
+            .iter()
+            .map(|(range, text)| (range.clone(), text.as_str()));
+        self.replace_each(edits.collect(), cx);
+    }
+
     /// What the tab key does. With a selection over several lines, one level more for the
     /// lines of every selection. Otherwise it writes at every cursor, in place of what is
     /// selected: a tab, or in a text indented with spaces those up to the next level.
@@ -198,6 +224,42 @@ mod tests {
         select(&editor, &[(13, 6)], cx);
         assert_eq!(after("tab", cx), "one {\n>    two\n\n[  three\n}\n");
         assert_eq!(after("shift-tab", cx), "one {\n>  two\n\n[  three\n}\n");
+    }
+
+    #[gpui::test]
+    fn enter_keeps_the_indentation_of_the_line(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("a\n    bc\n\t d\n", cx);
+        click_in_the_editor(cx);
+        let after = |keys, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(keys);
+            state(&editor, cx)
+        };
+        // In the text of a line, in its indentation, and before it.
+        select(&editor, &[(7, 7)], cx);
+        assert_eq!(after("enter", cx), "a\n    b\n    |c\n\t d\n");
+        assert_eq!(after("cmd-z", cx), "a\n    b|c\n\t d\n");
+        select(&editor, &[(4, 4)], cx);
+        assert_eq!(after("enter", cx), "a\n\n  |  bc\n\t d\n");
+        cx.simulate_keystrokes("cmd-z");
+        select(&editor, &[(2, 2)], cx);
+        assert_eq!(after("enter", cx), "a\n\n|    bc\n\t d\n");
+        cx.simulate_keystrokes("cmd-z");
+        // In place of what is selected, with the indentation of where that starts, and at
+        // every cursor, as one step.
+        select(&editor, &[(7, 10)], cx);
+        assert_eq!(after("enter", cx), "a\n    b\n    | d\n");
+        cx.simulate_keystrokes("cmd-z");
+        select(&editor, &[(1, 1), (8, 8), (12, 12)], cx);
+        let each = "a\n|\n    bc\n    |\n\t d\n\t |\n";
+        assert_eq!(after("enter", cx), each);
+        assert_eq!(after("cmd-z", cx), "a|\n    bc|\n\t d|\n");
+
+        // A line that was left with only its indentation is left empty.
+        select(&editor, &[(8, 8)], cx);
+        let twice = "a\n    bc\n\n    |\n\t d\n";
+        assert_eq!(after("enter enter", cx), twice);
+        assert_eq!(after("enter", cx), "a\n    bc\n\n\n    |\n\t d\n");
+        assert_eq!(after("cmd-z", cx), twice);
     }
 
     #[gpui::test]
