@@ -5,10 +5,11 @@
 //! to the view: cursor, scroll position, colours. Every change to the text goes through the
 //! document, which tells all its editors with a [`DocumentEvent`].
 
+use std::cell::Cell;
 use std::ops::Range;
 
 use gpui::{Context, EventEmitter};
-use xm_text::{Buffer, History, Selection, Selections};
+use xm_text::{Buffer, History, Indentation, Selection, Selections};
 
 use crate::decorations::Decorations;
 use crate::markers::GutterMarkers;
@@ -58,6 +59,8 @@ pub struct Document {
     history: History,
     /// Goes up with every change, so an editor can tell whether it has seen the last one.
     version: u64,
+    /// What [`Document::indentation`] answered last, and for which version.
+    indentation: Cell<Option<(u64, Option<Indentation>)>>,
     /// What features have put in the gutter, kept on its lines as the text changes.
     pub(crate) markers: GutterMarkers,
     /// How features have styled stretches of the text, kept on them as it changes.
@@ -73,6 +76,7 @@ impl Document {
             buffer,
             history: History::new(),
             version: 0,
+            indentation: Cell::new(None),
             markers: GutterMarkers::default(),
             decorations: Decorations::default(),
         }
@@ -84,6 +88,19 @@ impl Document {
 
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// How the text is indented, told from the text as it is now. `None` if nothing in it
+    /// tells. Reads the text once after each change, however often it is asked.
+    pub fn indentation(&self) -> Option<Indentation> {
+        if let Some((version, told)) = self.indentation.get()
+            && version == self.version
+        {
+            return told;
+        }
+        let told = Indentation::detect(&self.buffer);
+        self.indentation.set(Some((self.version, told)));
+        told
     }
 
     /// Whether the text differs from what was opened or last saved. It compares the text,

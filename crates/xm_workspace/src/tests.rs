@@ -1844,6 +1844,40 @@ fn the_status_bar_tells_the_line_separator_and_encoding(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_status_bar_tells_the_indentation(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("indentation", &["two.txt", "tabs.txt", "image.bin"]);
+    let path = |name: &str| std::fs::canonicalize(&folder.0).unwrap().join(name);
+    std::fs::write(path("two.txt"), "a\n  b\n").unwrap();
+    std::fs::write(path("tabs.txt"), "a\n\tb\n").unwrap();
+    std::fs::write(path("image.bin"), [0, 159, 146, 150]).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let text = workspace.read_with(cx, |workspace, cx| workspace.indentation_status(cx));
+        text.map(|text| text.to_string())
+    };
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path(name), window, cx)
+        });
+        shown(cx)
+    };
+
+    assert_eq!(open("two.txt", cx).as_deref(), Some("2 spaces"));
+    assert_eq!(open("tabs.txt", cx).as_deref(), Some("Tab"));
+    assert_eq!(open("image.bin", cx), None);
+    // A new text has the default until it tells, and goes on being read as it changes.
+    cx.simulate_keystrokes("cmd-n");
+    assert_eq!(shown(cx).as_deref(), Some("Tab"));
+    cx.simulate_input("a");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("    b");
+    assert_eq!(shown(cx).as_deref(), Some("4 spaces"));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(shown(cx).as_deref(), Some("Tab"));
+}
+
+#[gpui::test]
 fn saving_writes_the_file_and_clears_the_modified_marker(cx: &mut TestAppContext) {
     let folder = TestFolder::new("save", &["notes.txt"]);
     let path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");

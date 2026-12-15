@@ -2,9 +2,9 @@
 //! to say about the active editor.
 
 use gpui::{App, Context, Div, Entity, SharedString, div, prelude::*};
-use xm_editor::Editor;
+use xm_editor::{Editor, settings};
 use xm_project::LineEnding;
-use xm_text::{Buffer, Point, Selection};
+use xm_text::{Buffer, Indentation, Point, Selection};
 
 use crate::{STATUS_BAR_HEIGHT, StatusAlignment, StatusBarRegistry, Workspace};
 
@@ -74,6 +74,17 @@ impl Workspace {
         })
     }
 
+    /// How the text of the active editor is indented, or the default if it does not tell.
+    pub(crate) fn indentation_status(&self, cx: &App) -> Option<SharedString> {
+        let document = self.active_editor(cx)?.read(cx).document().read(cx);
+        Some(
+            match document.indentation().unwrap_or(settings::INDENTATION) {
+                Indentation::Tab => "Tab".into(),
+                Indentation::Spaces(count) => format!("{count} spaces").into(),
+            },
+        )
+    }
+
     /// Registered items: left ones from the left edge, right ones up to the right edge.
     pub(crate) fn render_status_bar(&self, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
@@ -101,6 +112,7 @@ impl Workspace {
         });
         let line_ending = self.line_ending_status(cx);
         let encoding = self.encoding_status(cx);
+        let indentation = self.indentation_status(cx);
 
         div()
             .h(STATUS_BAR_HEIGHT)
@@ -126,6 +138,7 @@ impl Workspace {
                     .children(position)
                     .children(line_ending)
                     .children(encoding)
+                    .children(indentation)
                     .child(side(StatusAlignment::Right)),
             )
     }

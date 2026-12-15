@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use gpui::{Pixels, px};
+use xm_text::Indentation;
 
 /// Font the code is drawn in. Must be monospace: the editor relies on every character having
 /// the same width.
@@ -19,3 +20,6 @@ pub const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Number of columns between tab stops.
 pub const TAB_SIZE: usize = 4;
+
+/// The indentation of a text that does not tell its own: what the tab key writes.
+pub const INDENTATION: Indentation = Indentation::Tab;

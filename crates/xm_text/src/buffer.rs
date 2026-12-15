@@ -297,6 +297,11 @@ impl Buffer {
         std::iter::from_fn(move || chars.prev())
     }
 
+    /// The characters of each line, with its line ending.
+    pub(crate) fn lines_chars(&self) -> impl Iterator<Item = impl Iterator<Item = char>> {
+        self.rope.lines().map(|line| line.chars())
+    }
+
     /// The line `offset` is on.
     pub(crate) fn line_of(&self, offset: usize) -> usize {
         self.rope.byte_to_line(self.clip_offset(offset))

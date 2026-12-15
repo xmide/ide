@@ -38,6 +38,10 @@
 //! A [`History`] records the edits made to a buffer, in groups, and can take them back or
 //! make them again, giving the selection to restore each time.
 //!
+//! # Indentation
+//!
+//! [`Indentation::detect`] tells what a level of indentation is in a text, from the text.
+//!
 //! # Highlighting
 //!
 //! A [`HighlightSpan`] says what a stretch of the buffer is (a [`SyntaxKind`]: keyword,
@@ -48,11 +52,13 @@ mod buffer;
 mod grapheme;
 mod highlight;
 mod history;
+mod indentation;
 mod selection;
 mod selections;
 
 pub use buffer::{Buffer, Point, PositionError};
 pub use highlight::{HighlightSpan, SyntaxKind};
 pub use history::History;
+pub use indentation::Indentation;
 pub use selection::{Movement, Selection};
 pub use selections::Selections;
