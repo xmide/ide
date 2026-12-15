@@ -6,9 +6,12 @@
 //! [`UiTree::apply`] changes them, refusing anything that would leave the tree malformed.
 //! [`TreeView`] draws a tree with GPUI and reports what the user does in it as [`Event`]s.
 
+mod image;
 mod table;
 mod tree;
 mod view;
+
+use std::sync::Arc;
 
 pub use tree::{TableRows, TreeError, UiTree};
 pub use view::TreeView;
@@ -59,6 +62,24 @@ pub struct Table {
     pub filterable: bool,
 }
 
+/// A picture: PNG, JPEG, GIF, WebP or SVG (decision-41).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    /// What a file of it would have. Shared, as a batch of patches copies the nodes.
+    pub data: Arc<[u8]>,
+    /// How wide it is shown, in points, if not at its own size.
+    pub width: Option<u32>,
+}
+
+impl Default for Image {
+    fn default() -> Self {
+        Self {
+            data: Arc::new([]),
+            width: None,
+        }
+    }
+}
+
 /// What a node is. Containers lay out the node's children; the other kinds are leaves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NodeKind {
@@ -75,6 +96,7 @@ pub enum NodeKind {
     List,
     /// A table with many rows, which are not in the tree: see [`UiTree::row`].
     Table(Table),
+    Image(Image),
 }
 
 impl NodeKind {

@@ -16,7 +16,8 @@ globset = "0.4"
 # Pinned exactly: GPUI is pre-1.0 and its API changes between patch releases.
 gpui = "=0.2.2"
 ignore = "0.4"
-# MIT OR Apache-2.0. Already built for GPUI; the icons of plugins (xm_plugin_host, xm_plugins).
+# MIT OR Apache-2.0. Already built for GPUI; the icons of plugins (xm_plugin_host,
+# xm_plugins) and the images in their views (xm_ui_tree).
 image = { version = "0.25", default-features = false, features = ["png"] }
 # MIT (and its fluent-uri: MIT). The typed messages of the Language Server Protocol (xm_lsp).
 lsp-types = "0.97"
@@ -46,7 +47,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 # Without `unicode_lines`: only LF, CRLF and CR break lines, like LSP and other editors.
 regex = "1"
-# Apache-2.0 OR MIT. Already built for GPUI; draws the SVG icons of plugins (xm_plugin_host).
+# Apache-2.0 OR MIT. Already built for GPUI; draws the SVG icons of plugins (xm_plugin_host)
+# and the SVG images in their views (xm_ui_tree).
 resvg = { version = "0.45", default-features = false }
 ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lines"] }
 # MIT OR Apache-2.0. Plugin manifests (xm_plugin_api).

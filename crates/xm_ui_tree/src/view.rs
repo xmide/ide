@@ -11,6 +11,7 @@ use xm_theme::ThemeColors;
 
 #[cfg(test)]
 use crate::TableSort;
+use crate::image::ImageState;
 use crate::table::TableState;
 use crate::{Event, Node, NodeId, NodeKind, Patch, TextInput, Tree, TreeError, UiTree};
 
@@ -35,6 +36,8 @@ pub struct TreeView {
     inputs: HashMap<NodeId, InputState>,
     /// One per table node, by node id: where it is scrolled to and what was asked for.
     pub(crate) tables: HashMap<NodeId, TableState>,
+    /// One per image node, by node id: its picture.
+    pub(crate) images: HashMap<NodeId, ImageState>,
 }
 
 impl EventEmitter<Event> for TreeView {}
@@ -47,9 +50,12 @@ impl TreeView {
             tree: UiTree::new(tree)?,
             inputs: HashMap::new(),
             tables: HashMap::new(),
+            images: HashMap::new(),
         };
+        cx.on_release(|view, cx| view.forget_images(cx)).detach();
         view.sync_inputs(window, cx);
         view.sync_tables(window, cx);
+        view.sync_images(window, cx);
         Ok(view)
     }
 
@@ -78,6 +84,7 @@ impl TreeView {
         self.tree.apply(patches)?;
         self.sync_inputs(window, cx);
         self.sync_tables(window, cx);
+        self.sync_images(window, cx);
         cx.notify();
         Ok(())
     }
@@ -195,6 +202,7 @@ impl TreeView {
                 .children(self.inputs.get(&id).map(|input| input.editor.clone()))
                 .into_any_element(),
             NodeKind::Table(table) => self.render_table(id, table, colors, cx),
+            NodeKind::Image(_) => self.render_image(id, colors),
             NodeKind::List => {
                 let hover = colors.list_selection_background;
                 let items = self.tree.children(id).map(|item| {

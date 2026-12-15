@@ -6,6 +6,13 @@ publish = false
 
 [dependencies]
 gpui.workspace = true
+image = { workspace = true, features = ["gif", "jpeg", "webp"] }
+resvg = { workspace = true, features = [
+    "memmap-fonts",
+    "raster-images",
+    "system-fonts",
+    "text",
+] }
 xm_editor.workspace = true
 xm_theme.workspace = true
 

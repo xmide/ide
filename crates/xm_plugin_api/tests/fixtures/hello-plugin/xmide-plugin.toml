@@ -48,6 +48,11 @@ title = "Hello: Take All the Memory (test)"
 id = "probe-sandbox"
 title = "Hello: Probe the Sandbox (test)"
 
+# A PNG, a JPEG, an SVG and something that is none of them, in a tab.
+[[contributes.commands]]
+id = "open-pictures"
+title = "Hello: Open Pictures"
+
 # A table of a million rows in a tab, given to the IDE a page at a time.
 [[contributes.commands]]
 id = "open-squares"

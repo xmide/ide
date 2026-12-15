@@ -43,6 +43,10 @@ fn node(node: wit::Node) -> ui::Node {
             }),
             filterable: table.filterable,
         }),
+        wit::NodeKind::Image(image) => ui::NodeKind::Image(ui::Image {
+            data: image.data.into(),
+            width: image.width,
+        }),
     };
     ui::Node {
         id: node.id,

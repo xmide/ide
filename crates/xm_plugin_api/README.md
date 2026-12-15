@@ -185,6 +185,7 @@ shown.
 | `TextInput { value, placeholder }` | A single-line text field | `Event::InputChanged { node, value }` |
 | `List` | Its children as the items of a scrollable list | `Event::Click(item id)` |
 | `Table { columns, row_count, header, version }` | A table whose rows are fetched in pages (see below) | `Event::RowsNeeded { node, first, count }` |
+| `Image { data, width }` | A PNG, JPEG, GIF, WebP or SVG (see below) | |
 
 Node ids are chosen by the plugin. Keep the same id for the same thing: the IDE keeps focus,
 scroll position and typed text by id.
@@ -197,6 +198,20 @@ patches with `guest::update_view(view_id, &[...])`:
 - `Patch::SetTree(tree)` replaces everything.
 
 The tree must be well formed once the whole batch is applied: children exist, one parent each.
+
+### Images
+
+An `Image` node has the bytes of the picture, as a file would (decision-41); the IDE tells the
+format from them. Without a `width` it is shown at its own size, and with one it is that wide and
+as high as its shape asks. It never takes more than the width there is.
+
+```rust
+NodeKind::Image(Image { data: png_bytes, width: Some(320) })
+```
+
+Bytes that are no image, or too large a one (16 MB, 8192 pixels a side, 32 million pixels), show
+a box with the reason, and the rest of the view as it was. An SVG cannot bring in other files.
+The bytes cross to the IDE each time the node is set, so set it again only when it changes.
 
 ### Tables with many rows
 

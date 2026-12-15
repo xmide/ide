@@ -581,6 +581,29 @@ fn a_plugin_opens_retitles_focuses_and_closes_a_view_tab(cx: &mut TestAppContext
         move |cx: &mut TestAppContext| tabs(cx) == (Some(active), titles.to_owned())
     };
 
+    // Pictures cross from the plugin as they are in its files, and are drawn at their size
+    // or at the width it asks for.
+    run("open-pictures", cx);
+    wait_for("the pictures", cx, shows(1, "Untitled-1, Pictures"));
+    for (selector, width, height) in [
+        ("ui-node-2", 120.0, 60.0),
+        ("ui-node-3", 240.0, 120.0),
+        ("ui-node-4", 240.0, 120.0),
+    ] {
+        let size = gpui::size(gpui::px(width), gpui::px(height));
+        let drawn = |cx: &mut VisualTestContext| cx.debug_bounds(selector).map(|it| it.size);
+        let start = Instant::now();
+        while drawn(cx) != Some(size) {
+            assert!(start.elapsed() < Duration::from_secs(60), "{:?}", drawn(cx));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    workspace.update(cx, |workspace, cx| {
+        let pane = workspace.pane().clone();
+        pane.update(cx, |pane, cx| pane.request_close_active_tab(cx));
+    });
+
     // The plugin's command opens a tab in the window, with the plugin's tree in it.
     run("open-card", cx);
     wait_for("the tab", cx, shows(1, "Untitled-1, Card"));

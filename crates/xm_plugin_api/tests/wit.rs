@@ -165,6 +165,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
         [
             "event",
             "filter-request",
+            "image",
             "input-change",
             "node",
             "node-id",

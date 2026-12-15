@@ -21,8 +21,8 @@ use xm_plugin_api::guest::{
     tab,
     tests::{self, TestItem, TestResult, TestState},
     view::{
-        Event, Node, NodeId, NodeKind, Patch, RowPage, Table, TableColumn, TableSort, TextInput,
-        Tree,
+        Event, Image, Node, NodeId, NodeKind, Patch, RowPage, Table, TableColumn, TableSort,
+        TextInput, Tree,
     },
 };
 
@@ -233,6 +233,30 @@ impl Plugin for Hello {
                 Ok(())
             }
             // A table too long to send whole: its rows are given as the IDE asks for them.
+            "open-pictures" => {
+                let picture = |data: &[u8], width| {
+                    let data = data.to_vec();
+                    NodeKind::Image(Image { data, width })
+                };
+                tab::open(
+                    "Pictures",
+                    &Tree {
+                        root: 1,
+                        nodes: vec![
+                            Node {
+                                id: 1,
+                                kind: NodeKind::Column,
+                                children: vec![2, 3, 4, 5],
+                            },
+                            leaf(2, picture(include_bytes!("../picture.png"), None)),
+                            leaf(3, picture(include_bytes!("../picture.jpg"), Some(240))),
+                            leaf(4, picture(include_bytes!("../picture.svg"), Some(240))),
+                            leaf(5, picture(b"not a picture", None)),
+                        ],
+                    },
+                );
+                Ok(())
+            }
             "open-squares" => {
                 let shown = Squares {
                     step: 1,

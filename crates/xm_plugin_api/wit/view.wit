@@ -58,6 +58,17 @@ interface view {
         filterable: bool,
     }
 
+    /// A picture: PNG, JPEG, GIF (its first frame), WebP or SVG, which the IDE tells from the
+    /// data. Something else, or more than 16 MB, 8192 pixels a side or 32 million pixels,
+    /// shows a box with the reason instead.
+    record image {
+        /// What a file of it would have.
+        data: list<u8>,
+        /// How wide it is shown, in pixels; its height follows. `none` shows it at its own
+        /// size. Either way it shrinks to the room there is.
+        width: option<u32>,
+    }
+
     /// What a node is. Containers (`column`, `row`, `list`) lay out the node's children; the
     /// other kinds are leaves and must have none.
     variant node-kind {
@@ -76,6 +87,8 @@ interface view {
         %list,
         /// A table with many rows, fetched in pages. Reports `rows-needed`.
         table(table),
+        /// A picture.
+        image(image),
     }
 
     record node {
