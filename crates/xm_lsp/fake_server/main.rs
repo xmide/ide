@@ -33,10 +33,14 @@
 //! A rename, answered a little late, replaces the first three characters of the document
 //! and of the `b.card` beside it, but to `bad` it refuses. To `many`, also of `many0.card`
 //! to `many9.card` there.
+//! - `--file-operations`: it wants to know of `.card` files and of folders that are renamed.
+//!   Asked before, it wants the first three characters of `a.card` and `b.card` beside the
+//!   file (by the names they have then) to be `new`; but for a folder nothing, to `bad.card`
+//!   it refuses, and to `late.card` it says nothing.
 //! - `--no-rename`: it does not say it renames.
 //! - `--no-prepare`: it does not say it answers `textDocument/prepareRename`.
-//! - `--log=<file>`: writes each `textDocument/` notification it is sent to the end of that
-//!   file, as a line of JSON.
+//! - `--log=<file>`: writes each `textDocument/` and `workspace/` notification it is sent to
+//!   the end of that file, as a line of JSON.
 
 use std::fs::OpenOptions;
 use std::io::{self, BufReader, Write};
@@ -120,7 +124,9 @@ fn main() {
         let id = message["id"].clone();
         let method = message["method"].as_str();
         // What it is told, not what it is asked: a question has an id.
-        let notified = id.is_null() && method.is_some_and(|m| m.starts_with("textDocument/"));
+        let about_files =
+            |method: &str| method.starts_with("textDocument/") || method.starts_with("workspace/");
+        let notified = id.is_null() && method.is_some_and(about_files);
         if let (Some(log), true) = (&mut log, notified) {
             // In one piece: whoever reads the log never finds half a line.
             let line = format!("{message}\n");
@@ -144,6 +150,14 @@ fn main() {
                     (false, true) => json!(true),
                     (false, false) => json!({"prepareProvider": true}),
                 };
+                let filters = json!({"filters": [
+                    {"scheme": "file", "pattern": {"glob": "**/*.card", "matches": "file"}},
+                    {"scheme": "file", "pattern": {"glob": "**", "matches": "folder"}},
+                ]});
+                let operations = match told("--file-operations") {
+                    true => json!({"willRename": filters, "didRename": filters}),
+                    false => json!({}),
+                };
                 let result = json!({
                     "capabilities": {
                         "completionProvider": {"triggerCharacters": ["."]},
@@ -152,6 +166,7 @@ fn main() {
                         "hoverProvider": true,
                         "renameProvider": rename,
                         "textDocumentSync": 2,
+                        "workspace": {"fileOperations": operations},
                     },
                     "serverInfo": {"name": "fake", "version": folder.to_string_lossy()},
                 });
@@ -273,6 +288,27 @@ fn main() {
                         json!({"jsonrpc": "2.0", "id": id, "result": {"changes": changes}})
                     }
                 });
+            }
+            Some("workspace/willRenameFiles") => {
+                let file = &message["params"]["files"][0];
+                let name = |uri: &Value| uri.as_str().unwrap_or_default().to_string();
+                let (old, new) = (name(&file["oldUri"]), name(&file["newUri"]));
+                let (folder, _) = old.rsplit_once('/').unwrap_or_default();
+                let range = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}});
+                let edits = json!([{"range": range, "newText": "new"}]);
+                let changes =
+                    json!({format!("{folder}/a.card"): edits, format!("{folder}/b.card"): edits});
+                let result = match old.ends_with(".card") {
+                    true => json!({"changes": changes}),
+                    false => Value::Null,
+                };
+                if new.ends_with("/bad.card") {
+                    send(
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "bad is not a name"}}),
+                    );
+                } else if !new.ends_with("/late.card") {
+                    send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                }
             }
             Some("test/echo") => {
                 send(json!({"jsonrpc": "2.0", "id": id, "result": message["params"]}));

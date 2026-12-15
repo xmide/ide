@@ -5718,9 +5718,12 @@ fn a_preview_lists_the_files_to_create_and_rename(cx: &mut TestAppContext) {
         write("c.card", &range),
     ]);
     let edit = xm_lsp::workspace_edit(json!({"documentChanges": changes})).unwrap();
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.preview_workspace_edit(server, edit, "Try", window, cx)
-    });
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            let edits = vec![(server, edit)];
+            workspace.preview_edits(edits, "Try", &mut None, window, cx)
+        })
+        .unwrap();
     let separator = std::path::MAIN_SEPARATOR;
     let rows = workspace.read_with(cx, |workspace, cx| workspace.preview_rows(cx));
     let expected = [
@@ -5740,6 +5743,171 @@ fn a_preview_lists_the_files_to_create_and_rename(cx: &mut TestAppContext) {
     assert_eq!(read("n.card").as_deref(), Some(""));
     assert_eq!(read("c.card").as_deref(), Some("one more\n"));
     assert_eq!(read("b.card"), None);
+}
+
+#[gpui::test]
+fn renaming_a_file_updates_what_refers_to_it_as_one_step(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+
+    let log = std::env::temp_dir().join(format!("xmide-moves-log-{}", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let args = [
+        "--file-operations",
+        &format!("--log={}", log.display()) as &str,
+    ];
+    let (folder, workspace, editor, cx) = open_cards("file-moves", &args, cx);
+    let explorer = explorer_of(&workspace, cx);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.preview_rows(cx))
+    };
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let read = |name: &str| std::fs::read_to_string(root.join("app").join(name)).ok();
+        let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+        (text, read("b.card"), read("c.card"))
+    };
+    let selected =
+        |cx: &mut gpui::VisualTestContext| explorer.read_with(cx, |e, cx| e.selected_label(cx));
+    // What it was told of files that were renamed, by their names.
+    let renamed = || -> Vec<(String, String)> {
+        let name = |uri: &Value| {
+            uri.as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        let lines = log.lines().map(|line| serde_json::from_str(line).unwrap());
+        let told = lines.filter(|it: &Value| it["method"] == json!("workspace/didRenameFiles"));
+        told.map(|it| {
+            let file = &it["params"]["files"][0];
+            (name(&file["oldUri"]), name(&file["newUri"]))
+        })
+        .collect()
+    };
+    let hears = |count: usize, cx: &mut gpui::VisualTestContext| {
+        wait_until(&workspace, "the server to hear", cx, &|_| {
+            renamed().len() == count
+        });
+    };
+    // The selected entry of the Explorer gets a new name, typed in its place.
+    let rename = |name: &str, cx: &mut gpui::VisualTestContext| {
+        explorer.update_in(cx, |explorer, window, _| explorer.focus_tree(window));
+        cx.dispatch_action(RenameEntry);
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("enter");
+    };
+    let one = |text: &str| Some(text.to_string());
+    let before = ("one\ntwo\n\n".to_string(), one("one more\n"), None);
+    let after = ("new\ntwo\n\n".to_string(), None, one("new more\n"));
+
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    cx.simulate_keystrokes("down down");
+    assert_eq!(selected(cx).as_deref(), Some("b.card"));
+
+    // What would change is shown first, the move with it; cancelled, nothing is done.
+    let separator = std::path::MAIN_SEPARATOR.to_string();
+    let expected = [
+        "Rename app/b.card to app/c.card",
+        "app/a.card",
+        "[x] 1: onenew",
+        "app/c.card",
+        "[x] 1: onenew more",
+    ];
+    let expected = expected.map(|row| row.replace('/', &separator)).to_vec();
+    rename("c.card", cx);
+    wait_until(&workspace, "the preview", cx, &|cx| rows(cx).is_some());
+    assert_eq!(rows(cx), Some(expected));
+    assert_eq!(state(cx), before);
+    cx.simulate_keystrokes("escape");
+    assert_eq!((rows(cx), state(cx)), (None, before.clone()));
+    assert_eq!(renamed(), []);
+
+    // Applied, the file moves and the texts change. The tree shows it, and the server hears.
+    rename("c.card", cx);
+    wait_until(&workspace, "the preview", cx, &|cx| rows(cx).is_some());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(state(cx), after);
+    assert_eq!(selected(cx).as_deref(), Some("c.card"));
+    hears(1, cx);
+    // It is one step to undo and to redo, which the server hears of too.
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+    hears(2, cx);
+    cx.simulate_keystrokes("shift-cmd-z");
+    assert_eq!(state(cx), after);
+    hears(3, cx);
+    let names = |from: &str, to: &str| (from.to_string(), to.to_string());
+    let (there, back) = (names("b.card", "c.card"), names("c.card", "b.card"));
+    assert_eq!(renamed(), [there.clone(), back, there]);
+    assert_eq!(told(cx), [""; 0]);
+
+    // A folder with nothing to change in other files is just moved, and stays open.
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    rename("deck", cx);
+    wait_until(&workspace, "the folder", cx, &|_| {
+        root.join("deck/c.card").is_file()
+    });
+    assert_eq!(rows(cx), None);
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["deck/", "  a.card", "  c.card", "  cards.toml"]
+    );
+    let _ = std::fs::remove_file(&log);
+}
+
+#[gpui::test]
+fn a_file_moves_though_the_server_does_not_say_what_to_change(cx: &mut TestAppContext) {
+    let (folder, workspace, editor, cx) = open_cards("moves-alone", &["--file-operations"], cx);
+    let explorer = explorer_of(&workspace, cx);
+    let there = |name: &str| folder.0.join("app").join(name).is_file();
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    cx.simulate_keystrokes("down down");
+    let rename = |name: &str, cx: &mut gpui::VisualTestContext| {
+        explorer.update_in(cx, |explorer, window, _| explorer.focus_tree(window));
+        cx.dispatch_action(RenameEntry);
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("enter");
+    };
+
+    // It refuses: the user is told why.
+    rename("bad.card", cx);
+    wait_until(&workspace, "the move", cx, &|_| there("bad.card"));
+    let said = told(cx);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].contains("bad is not a name"), "{said:?}");
+    // It says nothing: the file waits, but not for long.
+    rename("late.card", cx);
+    cx.run_until_parked();
+    assert!(there("bad.card") && !there("late.card"));
+    cx.executor().advance_clock(crate::file_moves::PATIENCE);
+    cx.run_until_parked();
+    assert!(there("late.card"));
+    assert!(told(cx).iter().any(|said| said.contains("in time")));
+    // Something is there by the time the wait is over: it is not written over.
+    rename("bad.card", cx);
+    wait_until(&workspace, "the move", cx, &|_| there("bad.card"));
+    rename("late.card", cx);
+    std::fs::write(folder.0.join("app/late.card"), "mine\n").unwrap();
+    cx.executor().advance_clock(crate::file_moves::PATIENCE);
+    cx.run_until_parked();
+    let said = told(cx);
+    assert!(
+        said.last().unwrap().contains("could not be moved"),
+        "{said:?}"
+    );
+    let mine = std::fs::read_to_string(folder.0.join("app/late.card"));
+    assert_eq!(mine.unwrap(), "mine\n");
+    assert!(there("bad.card"));
+    // None of it changed a text.
+    let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+    assert_eq!(text, "one\ntwo\n\n");
 }
 
 #[gpui::test]

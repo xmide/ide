@@ -11,6 +11,8 @@ edition = "2024"
 alacritty_terminal = { version = "0.26", default-features = false }
 # MIT OR Apache-2.0. Already built for GPUI; carries plugin events to the UI thread (xm_plugins).
 async-channel = "2"
+# Unlicense OR MIT. Already built for `ignore`; the file patterns of language servers (xm_lsp).
+globset = "0.4"
 # Pinned exactly: GPUI is pre-1.0 and its API changes between patch releases.
 gpui = "=0.2.2"
 ignore = "0.4"

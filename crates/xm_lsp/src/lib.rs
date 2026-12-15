@@ -15,6 +15,7 @@
 mod completion;
 mod connection;
 mod definition;
+mod file_operations;
 mod formatting;
 mod frame;
 mod hover;
@@ -29,6 +30,7 @@ mod workspace_edit;
 pub use completion::{Completed, completion_items, completion_triggers, provides_completion};
 pub use connection::{Connection, Incoming, RequestError};
 pub use definition::{definition_places, file_path, provides_definition};
+pub use file_operations::{asks_before_rename, hears_of_rename, rename_files_params};
 pub use formatting::{formatting_edits, provides_formatting};
 pub use frame::{MAX_BODY_SIZE, MAX_HEADER_SIZE, read_frame, write_frame};
 pub use hover::{hover_text, provides_hover};

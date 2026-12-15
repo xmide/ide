@@ -294,7 +294,11 @@ impl Workspace {
                     return tell(CHANGED, cx);
                 }
                 if preview || changes.operations.len() > MANY_FILES {
-                    return this.preview_workspace_edit(server, changes, title, window, cx);
+                    let edits = vec![(server, changes)];
+                    if let Err(why) = this.preview_edits(edits, title, &mut None, window, cx) {
+                        this.tell_not_made(server, &why, cx);
+                    }
+                    return;
                 }
                 // If it cannot be made, this tells the user.
                 let _ = this.apply_workspace_edit(server, &changes, cx);
@@ -304,7 +308,7 @@ impl Workspace {
     }
 
     /// The documents a server was told are open, each with its version.
-    fn texts_of_server(&self, server: u64) -> Vec<(PathBuf, i32)> {
+    pub(crate) fn texts_of_server(&self, server: u64) -> Vec<(PathBuf, i32)> {
         let running = self.language_servers.iter().find(|it| it.serial == server);
         let documents = running.into_iter().flat_map(|running| &running.documents);
         let text =

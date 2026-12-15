@@ -1,0 +1,277 @@
+//! Renaming and moving a file or folder of the project, with what refers to it.
+//!
+//! The language servers that say they want to know, and whose project root the file is in,
+//! are asked first which changes keep the references to it right. If there are any, they are
+//! shown with the move in the preview (`edit_preview.rs`), and applying it does both as one
+//! workspace edit; cancelling does neither. If there are none the file is just moved. So it
+//! is when a server refuses, or does not answer in a few seconds, but then the user is told
+//! that the references were not updated.
+//!
+//! Once files moved, by this or by any workspace edit, made, undone or redone, the servers
+//! that want to know are told.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use std::{fs, io};
+
+use async_channel::{Receiver, Sender};
+use gpui::{Context, Window, prelude::*};
+use serde_json::Value;
+use xm_lsp::lsp_types::ServerCapabilities;
+use xm_lsp::{
+    FileOperation, LanguageServer, RequestError, WorkspaceEdit, asks_before_rename,
+    hears_of_rename, rename_files_params, workspace_edit,
+};
+use xm_project::EntryId;
+
+use crate::{LanguageServerState, Notification, NotificationLevel, Workspace, notify};
+
+/// How long the servers are waited for.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+
+/// What became of a rename or a move that was asked for.
+pub(crate) enum Moved {
+    /// It is done: the entry at its new place, once the project has read it. `None` if there
+    /// was nothing to do.
+    Done(Option<EntryId>),
+    /// Servers, and maybe the user, are being asked. The entry at its new place comes when it
+    /// is done; nothing does if it is not going to be.
+    Waiting(Receiver<EntryId>),
+}
+
+/// A move that waits to be made.
+pub(crate) struct PendingMove {
+    from: PathBuf,
+    to: PathBuf,
+    moved: Sender<EntryId>,
+}
+
+fn name_of(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+/// Whether a file would go to a place that is taken. Not by itself: a change of case finds
+/// the same file there on a file system that ignores case.
+pub(crate) fn is_taken(from: &Path, to: &Path) -> bool {
+    let case_only =
+        from.parent() == to.parent() && name_of(from).eq_ignore_ascii_case(&name_of(to));
+    !case_only && to.symlink_metadata().is_ok()
+}
+
+impl Workspace {
+    /// The servers that are ready and for which `wants` a file at one of `paths`, inside
+    /// their project root.
+    fn servers_wanting(
+        &self,
+        paths: &[&Path],
+        directory: bool,
+        wants: fn(&ServerCapabilities, &Path, bool) -> bool,
+    ) -> Vec<(u64, &LanguageServer)> {
+        let Some(project) = &self.project else {
+            return Vec::new();
+        };
+        let folder = project.entry(project.root()).path();
+        let roots = self.project_roots();
+        let mut wanting = Vec::new();
+        for running in &self.language_servers {
+            let Some(server) = &running.server else {
+                continue;
+            };
+            let Some(capabilities) = server.capabilities() else {
+                continue;
+            };
+            let is_its = |path: &&Path| {
+                let inside = path.strip_prefix(folder).ok();
+                let names = inside
+                    .into_iter()
+                    .flatten()
+                    .map(|name| name.to_string_lossy());
+                let inside = names.collect::<Vec<_>>().join("/");
+                running.declared.root_for(&inside, &roots) == Some(running.root.as_str())
+            };
+            // The filters are about where it was, wherever it goes.
+            let wants = wants(capabilities, paths[0], directory) && paths.iter().any(is_its);
+            let ready = running.state == LanguageServerState::Ready;
+            if ready && wants {
+                wanting.push((running.serial, server));
+            }
+        }
+        wanting
+    }
+
+    /// Takes what is at `from` to `to`, where there is nothing, with what refers to it. An
+    /// error is why it cannot be moved, when that is known at once.
+    pub(crate) fn move_path(
+        &mut self,
+        from: PathBuf,
+        to: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<Moved> {
+        // The servers answer about the texts as they are now.
+        self.sync_documents(cx);
+        let asked = self.servers_wanting(&[&from], from.is_dir(), asks_before_rename);
+        let params = rename_files_params(&[(from.clone(), to.clone())]);
+        let (Some(params), false) = (params, asked.is_empty()) else {
+            return self.move_now(&from, &to, cx).map(Moved::Done);
+        };
+        // The answers come on threads of the servers'; nothing comes when the time is up.
+        let (sender, answers) = async_channel::unbounded();
+        let mut texts = Vec::new();
+        for (serial, server) in &asked {
+            let (serial, sender) = (*serial, sender.clone());
+            let send = move |answer| drop(sender.send_blocking(Some((serial, answer))));
+            server.request("workspace/willRenameFiles", params.clone(), send);
+            texts.push((serial, self.texts_of_server(serial)));
+        }
+        let (moved, receiver) = async_channel::bounded(1);
+        let pending = PendingMove { from, to, moved };
+        cx.spawn_in(window, async move |this, cx| {
+            let timer = cx.background_executor().timer(PATIENCE);
+            let _timeout = cx.background_spawn(async move {
+                timer.await;
+                drop(sender.send_blocking(None));
+            });
+            let (mut edits, mut problem) = (Vec::new(), None);
+            for _ in &texts {
+                match answers.recv().await {
+                    Ok(Some((_, Ok(Value::Null)))) => {}
+                    Ok(Some((serial, Ok(answer)))) => match workspace_edit(answer) {
+                        Some(edit) => edits.push((serial, edit)),
+                        None => problem = Some("the answer cannot be understood".into()),
+                    },
+                    Ok(Some((_, Err(RequestError::Response(error))))) => {
+                        problem = Some(error.message);
+                    }
+                    Ok(Some((_, Err(RequestError::Closed)))) => {
+                        problem = Some("the language server ended".into());
+                    }
+                    Ok(None) | Err(_) => {
+                        problem = Some("the language server did not answer in time".into());
+                        break;
+                    }
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.sync_documents(cx);
+                let same = |(serial, asked): &(u64, Vec<_>)| {
+                    let now = this.texts_of_server(*serial);
+                    asked.iter().all(|text| now.contains(text))
+                };
+                if !edits.is_empty() && !texts.iter().all(same) {
+                    edits.clear();
+                    problem = Some("a file changed meanwhile".into());
+                }
+                this.make_move(pending, edits, problem, window, cx);
+            });
+        })
+        .detach();
+        Ok(Moved::Waiting(receiver))
+    }
+
+    /// The servers answered: shows their edits with the move, or moves the file if there are
+    /// none. `problem` is why some are missing, for the user.
+    fn make_move(
+        &mut self,
+        pending: PendingMove,
+        mut edits: Vec<(u64, WorkspaceEdit)>,
+        mut problem: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changes = |operation: &FileOperation| match operation {
+            FileOperation::Edit { edits, .. } => !edits.is_empty(),
+            _ => true,
+        };
+        edits.retain(|(_, edit)| edit.operations.iter().any(changes));
+        let (from, to) = (pending.from.clone(), pending.to.clone());
+        let name = name_of(&from);
+        let verb = match from.parent() == to.parent() {
+            true => format!("Rename '{name}' to '{}'", name_of(&to)),
+            false => format!("Move '{name}'"),
+        };
+        let mut pending = Some(pending);
+        if let Some((_, last)) = edits.last_mut() {
+            // After the changes: they call the file by the name it has before.
+            last.operations.push(FileOperation::Rename {
+                from: from.clone(),
+                to: to.clone(),
+                overwrite: false,
+                ignore_if_exists: false,
+            });
+            if let Err(why) = self.preview_edits(edits, verb, &mut pending, window, cx) {
+                problem = Some(why);
+            }
+        }
+        // Still here if there is no preview.
+        if let Some(pending) = pending {
+            match self.move_now(&from, &to, cx) {
+                Ok(_) => self.tell_moved(pending),
+                Err(error) => {
+                    let text = format!("'{name}' could not be moved: {error}");
+                    let level = NotificationLevel::Error;
+                    return notify(Notification::new(level, "Explorer", text), cx);
+                }
+            }
+        }
+        if let Some(why) = problem {
+            let text = format!("The references to '{name}' may not all be updated: {why}.");
+            let level = NotificationLevel::Warning;
+            notify(Notification::new(level, "Explorer", text), cx);
+        }
+    }
+
+    /// Moves a file with nothing else; its open tabs follow. Returns its entry at its new
+    /// place.
+    fn move_now(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        cx: &mut Context<Self>,
+    ) -> io::Result<Option<EntryId>> {
+        // `fs::rename` replaces a file that is there: never do that.
+        if is_taken(from, to) {
+            let message = format!("there is something at {} already", to.display());
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
+        }
+        fs::rename(from, to)?;
+        self.refresh_project(cx);
+        self.move_open_files(from, to, cx);
+        self.tell_renamed(&[(from.to_path_buf(), to.to_path_buf())]);
+        Ok(self.entry_at(to))
+    }
+
+    /// Whoever asked for the move hears that it was made.
+    pub(crate) fn tell_moved(&mut self, pending: PendingMove) {
+        if let Some(entry) = self.entry_at(&pending.to) {
+            let _ = pending.moved.try_send(entry);
+        }
+    }
+
+    /// Tells the servers that want to know that files went from one path to another.
+    pub(crate) fn tell_renamed(&self, renames: &[(PathBuf, PathBuf)]) {
+        for (from, to) in renames {
+            let params = rename_files_params(&[(from.clone(), to.clone())]);
+            for (_, server) in self.servers_wanting(&[from, to], to.is_dir(), hears_of_rename) {
+                if let Some(params) = params.clone() {
+                    server.notify("workspace/didRenameFiles", params);
+                }
+            }
+        }
+    }
+
+    /// The project's entry at `path`, its directories read on the way to it.
+    fn entry_at(&mut self, path: &Path) -> Option<EntryId> {
+        let project = self.project.as_ref()?;
+        let mut entry = project.root();
+        let inside = path.strip_prefix(project.entry(entry).path()).ok()?;
+        for name in inside {
+            self.load_project_directory(entry);
+            let project = self.project.as_ref()?;
+            let named = |id: &&EntryId| name == project.entry(**id).name();
+            entry = *project.children(entry).iter().find(named)?;
+        }
+        Some(entry)
+    }
+}

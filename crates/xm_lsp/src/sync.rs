@@ -14,7 +14,7 @@ use lsp_types::{
     PrepareSupportDefaultBehavior, RenameClientCapabilities, ResourceOperationKind,
     ServerCapabilities, TextDocumentClientCapabilities, TextDocumentSyncCapability,
     TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri, WorkspaceClientCapabilities,
-    WorkspaceEditClientCapabilities,
+    WorkspaceEditClientCapabilities, WorkspaceFileOperationsClientCapabilities,
 };
 use serde_json::{Value, json};
 
@@ -49,6 +49,11 @@ pub fn client_capabilities() -> ClientCapabilities {
                 ]),
                 failure_handling: Some(FailureHandlingKind::Undo),
                 ..WorkspaceEditClientCapabilities::default()
+            }),
+            file_operations: Some(WorkspaceFileOperationsClientCapabilities {
+                will_rename: Some(true),
+                did_rename: Some(true),
+                ..WorkspaceFileOperationsClientCapabilities::default()
             }),
             ..WorkspaceClientCapabilities::default()
         }),

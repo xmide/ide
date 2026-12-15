@@ -8,6 +8,7 @@ use std::time::Duration;
 use gpui::{Context, PathPromptOptions, Task, Window};
 use xm_project::{EntryId, FileIndex, FolderWatcher, Worktree};
 
+use crate::file_moves::{Moved, is_taken};
 use crate::{Explorer, Workspace};
 
 /// How often the workspace looks whether the project's folder changed. Changes that come
@@ -84,57 +85,48 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Renames the entry `id` to `name`, in the same directory. Open files at that path, or
-    /// inside it for a directory, go on at the new path. Returns the entry under its new
-    /// name, once the project has read it.
+    /// Renames the entry `id` to `name`, in the same directory, with what refers to it: see
+    /// `file_moves.rs`. Open files at that path, or inside it for a directory, go on at the
+    /// new path.
     pub(crate) fn rename_entry(
         &mut self,
         id: EntryId,
         name: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> io::Result<Option<EntryId>> {
+    ) -> io::Result<Moved> {
         let Some(project) = &self.project else {
-            return Ok(None);
+            return Ok(Moved::Done(None));
         };
         let entry = project.entry(id);
         let Some(parent) = entry.parent() else {
-            return Ok(None);
+            return Ok(Moved::Done(None));
         };
         let from = entry.path().to_path_buf();
         let to = project.entry(parent).path().join(name);
-        // `fs::rename` replaces a file that is there: never do that. Only a change of case
-        // may find "itself" there, on a file system that ignores case.
-        let case_only = entry.name().eq_ignore_ascii_case(name);
-        if !case_only && to.symlink_metadata().is_ok() {
+        if is_taken(&from, &to) {
             let message = format!("A file or folder named '{name}' already exists here.");
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
         }
-        fs::rename(&from, &to)?;
-        self.refresh_project(cx);
-        self.move_open_files(&from, &to, cx);
-        let renamed = self.project.as_ref().and_then(|project| {
-            let named = |id: &&EntryId| project.entry(**id).name() == name;
-            project.children(parent).iter().find(named).copied()
-        });
-        Ok(renamed)
+        self.move_path(from, to, window, cx)
     }
 
-    /// Moves the entry `id` into the directory `into`; its open tabs follow. Returns the
-    /// entry at its new place, once the project has read it, or `None` if nothing moved:
-    /// `into` is where it already is. A directory cannot go into itself or one inside it,
-    /// and nothing is moved over an entry of the same name.
+    /// Moves the entry `id` into the directory `into`, with what refers to it; its open tabs
+    /// follow. Nothing moves if `into` is where it already is. A directory cannot go into
+    /// itself or one inside it, and nothing is moved over an entry of the same name.
     pub(crate) fn move_entry(
         &mut self,
         id: EntryId,
         into: EntryId,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> io::Result<Option<EntryId>> {
+    ) -> io::Result<Moved> {
         let Some(project) = &self.project else {
-            return Ok(None);
+            return Ok(Moved::Done(None));
         };
         let entry = project.entry(id);
         if entry.parent().is_none_or(|parent| parent == into) {
-            return Ok(None);
+            return Ok(Moved::Done(None));
         }
         let name = entry.name().to_string();
         let from = entry.path().to_path_buf();
@@ -144,22 +136,14 @@ impl Workspace {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
         }
         let to = target.path().join(&name);
-        if to.symlink_metadata().is_ok() {
+        if is_taken(&from, &to) {
             let message = format!(
                 "A file or folder named '{name}' already exists in '{}'.",
                 target.name()
             );
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
         }
-        fs::rename(&from, &to)?;
-        self.load_project_directory(into);
-        self.refresh_project(cx);
-        self.move_open_files(&from, &to, cx);
-        let moved = self.project.as_ref().and_then(|project| {
-            let named = |id: &&EntryId| project.entry(**id).name() == name;
-            project.children(into).iter().find(named).copied()
-        });
-        Ok(moved)
+        self.move_path(from, to, window, cx)
     }
 
     /// Creates the file or directory `name` in the directory `parent` and, for a file, opens

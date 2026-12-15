@@ -21,6 +21,7 @@ use xm_lsp::WorkspaceEdit;
 use xm_project::{LineMatch, line_starts};
 
 use crate::Workspace;
+use crate::file_moves::PendingMove;
 use crate::go_to_file::check_box;
 use crate::search_panel::{mark_style, preview};
 use crate::workspace_edit::Plan;
@@ -349,40 +350,41 @@ impl Render for EditPreview {
 
 /// A preview that is open, and the edit it is of.
 pub(crate) struct OpenPreview {
-    server: u64,
-    edit: WorkspaceEdit,
+    /// Each with the serial of the language server that asked for it.
+    edits: Vec<(u64, WorkspaceEdit)>,
+    /// The move of a file these are for, if they are.
+    pending: Option<PendingMove>,
     view: Entity<EditPreview>,
     _subscription: Subscription,
 }
 
 impl Workspace {
-    /// Shows what `edit`, asked for by the language server started as `server`, would
-    /// change, for the user to choose, in place of any preview that is open. If it cannot be
-    /// made the user is told why, and there is nothing to choose.
-    pub(crate) fn preview_workspace_edit(
+    /// Shows what `edits`, each asked for by the language server with that serial, would
+    /// change, for the user to choose, in place of any preview that is open. If they are for
+    /// the move of a file, that is taken from `pending` and hears when it is made. If they
+    /// cannot be made, says why, and there is nothing to choose.
+    pub(crate) fn preview_edits(
         &mut self,
-        server: u64,
-        edit: WorkspaceEdit,
+        edits: Vec<(u64, WorkspaceEdit)>,
         title: impl Into<SharedString>,
+        pending: &mut Option<PendingMove>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let plan = match self.plan_workspace_edit(server, &edit, cx) {
-            Ok(plan) => plan,
-            Err(why) => return self.tell_not_made(server, &why, cx),
-        };
+    ) -> Result<(), String> {
+        let plan = self.plan_workspace_edits(&edits, cx)?;
         let root = self.project.as_ref();
         let root = root.map(|project| project.entry(project.root()).path());
         let view = cx.new(|cx| EditPreview::new(title.into(), &plan, root, cx));
         let subscription = cx.subscribe_in(&view, window, Self::leave_preview);
         view.focus_handle(cx).focus(window);
         self.edit_preview = Some(OpenPreview {
-            server,
-            edit,
+            edits,
+            pending: pending.take(),
             view,
             _subscription: subscription,
         });
         cx.notify();
+        Ok(())
     }
 
     fn leave_preview(
@@ -400,7 +402,7 @@ impl Workspace {
         if matches!(event, PreviewEvent::Cancelled) {
             return;
         }
-        let plan = self.plan_workspace_edit(open.server, &open.edit, cx);
+        let plan = self.plan_workspace_edits(&open.edits, cx);
         let plan = plan.and_then(|mut plan| {
             let view = open.view.read(cx);
             if !view.is_of(&plan, cx) {
@@ -410,7 +412,11 @@ impl Workspace {
             Ok(plan)
         });
         // If it cannot be made, this tells the user.
-        let _ = self.carry_out(open.server, plan, cx);
+        let server = open.edits.first().map_or(0, |(server, _)| *server);
+        let done = self.carry_out(server, plan, cx);
+        if let (Ok(()), Some(pending)) = (done, open.pending) {
+            self.tell_moved(pending);
+        }
     }
 
     /// The preview, if one is open, `height` tall.

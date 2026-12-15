@@ -33,6 +33,7 @@ use xm_editor::Document;
 use xm_lsp::{FileOperation, PositionEncoding, WorkspaceEdit, file_path, text_edit_ranges};
 use xm_project::{LineEnding, read_text_file, write_text_file};
 
+use crate::file_moves::is_taken;
 use crate::notifications::{Notification, NotificationLevel, notify};
 use crate::{LanguageServerState, Workspace};
 
@@ -102,6 +103,13 @@ fn steps(resources: &[Resource], undo: bool) -> Vec<Step<'_>> {
     steps
 }
 
+/// What the steps rename.
+fn renames(steps: &[Step]) -> Vec<(PathBuf, PathBuf)> {
+    let renamed =
+        |(from, to): &Step| Some((from.as_ref()?.to_path_buf(), to.as_ref()?.to_path_buf()));
+    steps.iter().filter_map(renamed).collect()
+}
+
 /// Whether there is something at `path`, once the steps noted in `moved` are taken.
 fn is_there(moved: &HashMap<PathBuf, bool>, path: &Path) -> bool {
     let on_disk = || path.symlink_metadata().is_ok();
@@ -116,7 +124,8 @@ fn steps_fit(steps: &[Step]) -> Result<(), String> {
         if let Some(from) = from.filter(|from| !is_there(&moved, from)) {
             return Err(format!("{} is not there", from.display()));
         }
-        if let Some(to) = to.filter(|to| is_there(&moved, to)) {
+        let free = |to: &Path| from.is_some_and(|from| !is_taken(from, to));
+        if let Some(to) = to.filter(|to| is_there(&moved, to) && !free(to)) {
             return Err(format!("{} is there already", to.display()));
         }
         moved.extend(from.map(|from| (from.to_path_buf(), false)));
@@ -230,7 +239,7 @@ impl Workspace {
         edit: &WorkspaceEdit,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let plan = self.plan_workspace_edit(server, edit, cx);
+        let plan = self.plan_workspace_edits(&[(server, edit.clone())], cx);
         self.carry_out(server, plan, cx)
     }
 
@@ -268,31 +277,34 @@ impl Workspace {
         );
     }
 
-    /// Checks every file of `edit` and says what to do to each.
-    pub(crate) fn plan_workspace_edit(
+    /// Checks every file of `edits`, each asked for by the language server with that serial,
+    /// and says what to do to each, as one edit.
+    pub(crate) fn plan_workspace_edits(
         &mut self,
-        server: u64,
-        edit: &WorkspaceEdit,
+        edits: &[(u64, WorkspaceEdit)],
         cx: &mut Context<Self>,
     ) -> Result<Plan, String> {
         // The server's versions must be of the texts as they are now.
         self.forget_closed_tabs(cx);
         self.sync_documents(cx);
-        let ready = |running: &&crate::language_servers::Running| {
-            running.serial == server && running.state == LanguageServerState::Ready
-        };
-        let running = self.language_servers.iter().find(ready);
-        let capabilities = running
-            .and_then(|running| running.server.as_ref()?.capabilities())
-            .ok_or("the language server that asked for them is gone")?;
-        let encoding = PositionEncoding::chosen(capabilities);
-        let documents = running.map_or(&[][..], |running| &running.documents);
-
         let mut resources: Vec<Resource> = Vec::new();
         let mut planned: Vec<Planned> = Vec::new();
         // What the operations so far put somewhere, or took from somewhere.
         let mut moved: HashMap<PathBuf, bool> = HashMap::new();
-        for operation in &edit.operations {
+        let operations = edits.iter().flat_map(|(server, edit)| {
+            let operations = edit.operations.iter();
+            operations.map(move |operation| (*server, operation))
+        });
+        for (server, operation) in operations {
+            let ready = |running: &&crate::language_servers::Running| {
+                running.serial == server && running.state == LanguageServerState::Ready
+            };
+            let running = self.language_servers.iter().find(ready);
+            let capabilities = running
+                .and_then(|running| running.server.as_ref()?.capabilities())
+                .ok_or("the language server that asked for them is gone")?;
+            let encoding = PositionEncoding::chosen(capabilities);
+            let documents = running.map_or(&[][..], |running| &running.documents);
             let (path, version, edits) = match operation {
                 FileOperation::Edit {
                     path,
@@ -317,7 +329,7 @@ impl Workspace {
                     if let Some(from) = from.filter(|from| !is_there(&moved, from)) {
                         return Err(format!("{} is not there", from.display()));
                     }
-                    if is_there(&moved, to) {
+                    if is_there(&moved, to) && from.is_none_or(|from| is_taken(from, to)) {
                         match (overwrite, ignore_if_exists) {
                             (true, _) => {
                                 return Err("writing over a file is not supported yet".into());
@@ -484,6 +496,7 @@ impl Workspace {
                 });
             }
         }
+        self.tell_renamed(&renames(&steps(&resources, false)));
         let files = parts;
         Ok(MadeEdit {
             resources,
@@ -627,8 +640,10 @@ impl Workspace {
             notify(told, cx);
             return true;
         }
+        let renames = renames(&steps);
         if !made.resources.is_empty() {
             self.follow_resources(moves, cx);
+            self.tell_renamed(&renames);
         }
 
         for part in &made.documents {

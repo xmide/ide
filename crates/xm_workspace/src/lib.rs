@@ -47,6 +47,7 @@ mod dock_resize;
 mod document_sync;
 mod edit_preview;
 mod explorer;
+mod file_moves;
 mod file_tab;
 mod fuzzy;
 mod fuzzy_path;

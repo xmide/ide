@@ -36,6 +36,7 @@ use xm_editor::{Editor, EditorEvent};
 use xm_project::{EntryId, Listing, Worktree};
 use xm_text::Selection;
 
+use crate::file_moves::Moved;
 use crate::{
     ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder, RenameEntry,
     Workspace,
@@ -350,19 +351,19 @@ impl Explorer {
         let (parent, directory) = (name_edit.parent, name_edit.directory);
         let renaming = name_edit.renaming.as_ref().map(|(id, _)| *id);
         let done = self.workspace.update(cx, |workspace, cx| match renaming {
-            Some(id) => workspace.rename_entry(id, &name, cx),
-            None => workspace.create_entry(parent, &name, directory, window, cx),
+            Some(id) => workspace.rename_entry(id, &name, window, cx),
+            None => {
+                let created = workspace.create_entry(parent, &name, directory, window, cx);
+                created.map(Moved::Done)
+            }
         });
         match done {
-            Ok(Ok(id)) => {
+            Ok(Ok(moved)) => {
                 self.name_edit = None;
-                self.selected = id;
-                if let (Some(old), Some(new)) = (renaming, id)
-                    && self.expanded.remove(&old)
-                {
-                    // A renamed directory stays open. What was open inside it is not: its
-                    // entries have new ids.
-                    self.toggle(new, cx);
+                match (renaming, moved) {
+                    (Some(old), moved) => self.follow(old, moved, cx),
+                    (None, Moved::Done(id)) => self.selected = id,
+                    (None, Moved::Waiting(_)) => {}
                 }
                 if directory || renaming.is_some() {
                     self.focus_handle.focus(window);
@@ -373,6 +374,37 @@ impl Explorer {
                 name_edit.error = Some(error.to_string().into());
             }
             Err(_) => self.name_edit = None,
+        }
+        cx.notify();
+    }
+
+    /// The entry `old` is renamed or moved, or will be: once it is, it is selected at its new
+    /// place, whose directory opens. A directory that was open stays open. What was open
+    /// inside it is not: its entries have new ids.
+    fn follow(&mut self, old: EntryId, moved: Moved, cx: &mut Context<Self>) {
+        let new = match moved {
+            Moved::Done(Some(new)) => new,
+            Moved::Done(None) => return,
+            Moved::Waiting(moved) => {
+                cx.spawn(async move |this, cx| {
+                    if let Ok(new) = moved.recv().await {
+                        let done = Moved::Done(Some(new));
+                        let _ = this.update(cx, |this, cx| this.follow(old, done, cx));
+                    }
+                })
+                .detach();
+                return;
+            }
+        };
+        self.selected = Some(new);
+        let into = self.workspace.read_with(cx, |workspace, _| {
+            let project = workspace.project()?;
+            let parent = project.entry(new).parent();
+            parent.filter(|parent| *parent != project.root())
+        });
+        self.expanded.extend(into.ok().flatten());
+        if self.expanded.remove(&old) {
+            self.toggle(new, cx);
         }
         cx.notify();
     }
@@ -393,30 +425,12 @@ impl Explorer {
         let Some(into) = into.or_else(|| workspace.read(cx).project().map(Worktree::root)) else {
             return;
         };
-        let was_expanded = self.expanded.remove(&id);
-        let moved = workspace.update(cx, |workspace, cx| workspace.move_entry(id, into, cx));
+        let moved = workspace.update(cx, |workspace, cx| {
+            workspace.move_entry(id, into, window, cx)
+        });
         match moved {
-            Ok(Some(moved)) => {
-                let root = workspace.read(cx).project().map(Worktree::root);
-                if Some(into) != root {
-                    self.expanded.insert(into);
-                }
-                // A directory moved open stays open. What was open inside it is not: its
-                // entries have new ids.
-                if was_expanded {
-                    self.toggle(moved, cx);
-                }
-                self.selected = Some(moved);
-            }
-            Ok(None) => {
-                if was_expanded {
-                    self.expanded.insert(id);
-                }
-            }
+            Ok(moved) => self.follow(id, moved, cx),
             Err(error) => {
-                if was_expanded {
-                    self.expanded.insert(id);
-                }
                 // Nothing depends on the answer: the alert only has to be seen.
                 drop(window.prompt(
                     PromptLevel::Critical,
