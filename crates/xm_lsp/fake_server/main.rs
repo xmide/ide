@@ -31,7 +31,8 @@
 //! It renames: asked to prepare it on the first line, the name is `one`, its first three
 //! characters; on the second, it refuses (`not yours to rename`); on any other, nothing.
 //! A rename, answered a little late, replaces the first three characters of the document
-//! and of the `b.card` beside it, but to `bad` it refuses.
+//! and of the `b.card` beside it, but to `bad` it refuses. To `many`, also of `many0.card`
+//! to `many9.card` there.
 //! - `--no-rename`: it does not say it renames.
 //! - `--no-prepare`: it does not say it answers `textDocument/prepareRename`.
 //! - `--log=<file>`: writes each `textDocument/` notification it is sent to the end of that
@@ -257,7 +258,13 @@ fn main() {
                 let here = params["textDocument"]["uri"].as_str().unwrap_or_default();
                 let range = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}});
                 let edits = json!([{"range": range, "newText": params["newName"]}]);
-                let changes = json!({here: edits, here.replace("a.card", "b.card"): edits});
+                let mut changes = json!({here: edits, here.replace("a.card", "b.card"): edits});
+                if params["newName"] == "many" {
+                    for file in 0..10 {
+                        changes[here.replace("a.card", &format!("many{file}.card"))] =
+                            edits.clone();
+                    }
+                }
                 send(match params["newName"] == "bad" {
                     true => {
                         json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "bad is not a name"}})

@@ -5597,6 +5597,152 @@ fn rename_symbol_changes_a_name_in_every_file_as_one_step(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_rename_is_previewed_and_only_what_is_ticked_is_made(cx: &mut TestAppContext) {
+    let (folder, workspace, editor, cx) = open_cards("lsp-rename-preview", &[], cx);
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.preview_rows(cx))
+    };
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let other = std::fs::read_to_string(folder.0.join("app/b.card")).unwrap();
+        let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+        (text, other)
+    };
+    let texts = |a: &str, b: &str| (a.to_string(), b.to_string());
+    let before = texts("one\ntwo\n\n", "one more\n");
+    // Types a new name in the field and leaves it with `keys`.
+    let rename = |name: &str, keys: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("cmd-up f2");
+        wait_until(&workspace, "the field", cx, &|cx| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.rename_field_text(cx).is_some()
+            })
+        });
+        cx.simulate_input(name);
+        cx.simulate_keystrokes(keys);
+    };
+    let preview = |cx: &mut gpui::VisualTestContext| {
+        rename("uno", "shift-enter", cx);
+        wait_until(&workspace, "the preview", cx, &|cx| rows(cx).is_some());
+    };
+    let separator = std::path::MAIN_SEPARATOR;
+    let name = |file: &str| format!("app{separator}{file}");
+    let list = |first: &str, second: &str| {
+        let rows = [
+            name("a.card"),
+            format!("{first} 1: oneuno"),
+            name("b.card"),
+            format!("{second} 1: oneuno more"),
+        ];
+        Some(rows.to_vec())
+    };
+
+    // Shift+Enter shows the changes, all ticked, and makes none. Escape goes back to the
+    // editor.
+    preview(cx);
+    assert_eq!(rows(cx), list("[x]", "[x]"));
+    assert_eq!(state(cx), before);
+    cx.simulate_keystrokes("escape");
+    assert_eq!((rows(cx), state(cx)), (None, before.clone()));
+    assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)));
+
+    // Space unticks a change, or those of a file. With none ticked, Enter does nothing.
+    preview(cx);
+    cx.simulate_keystrokes("down space");
+    assert_eq!(rows(cx), list("[ ]", "[x]"));
+    cx.simulate_keystrokes("down space enter");
+    assert_eq!(rows(cx), list("[ ]", "[ ]"));
+    // Enter makes those that are ticked, here by the mouse, which one undo takes back.
+    let tick = cx.debug_bounds("preview-tick-1").unwrap().center();
+    cx.simulate_click(tick, gpui::Modifiers::default());
+    assert_eq!(rows(cx), list("[x]", "[ ]"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(rows(cx), None);
+    assert_eq!(state(cx), texts("uno\ntwo\n\n", "one more\n"));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+    // The button is the same as the key; all of it is one step too.
+    preview(cx);
+    let apply = cx.debug_bounds("preview-apply").unwrap().center();
+    cx.simulate_click(apply, gpui::Modifiers::default());
+    assert_eq!(state(cx), texts("uno\ntwo\n\n", "uno more\n"));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+    assert_eq!(told(cx), [""; 0]);
+
+    // A text that is not the one shown any more: nothing is made.
+    preview(cx);
+    std::fs::write(folder.0.join("app/b.card"), "one less\n").unwrap();
+    cx.simulate_keystrokes("enter");
+    assert_eq!(state(cx), texts("one\ntwo\n\n", "one less\n"));
+    let said = told(cx);
+    assert_eq!(said.len(), 1);
+    assert!(
+        said[0].contains("changed since they were shown"),
+        "{said:?}"
+    );
+
+    // Changes in many files are shown even if it was not asked for.
+    for file in 0..10 {
+        let path = folder.0.join(format!("app/many{file}.card"));
+        std::fs::write(path, "one\n").unwrap();
+    }
+    rename("many", "enter", cx);
+    wait_until(&workspace, "the preview", cx, &|cx| rows(cx).is_some());
+    assert_eq!(rows(cx).unwrap().len(), 24);
+    assert_eq!(state(cx).0, before.0);
+}
+
+#[gpui::test]
+fn a_preview_lists_the_files_to_create_and_rename(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (folder, workspace, _, cx) = open_cards("preview-files", &[], cx);
+    let (server, uri) = workspace.read_with(cx, |workspace, _| {
+        let running = &workspace.language_servers[0];
+        (
+            running.serial,
+            running.documents[0].synced.uri().to_string(),
+        )
+    });
+    let uri = |name: &str| uri.replace("a.card", name);
+    let range = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}});
+    let write = |name: &str, range: &serde_json::Value| {
+        let edits = json!([{"range": range, "newText": "x"}]);
+        json!({"textDocument": {"uri": uri(name), "version": null}, "edits": edits})
+    };
+    let start = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}});
+    let changes = json!([
+        {"kind": "create", "uri": uri("n.card")},
+        write("n.card", &start),
+        {"kind": "rename", "oldUri": uri("b.card"), "newUri": uri("c.card")},
+        write("c.card", &range),
+    ]);
+    let edit = xm_lsp::workspace_edit(json!({"documentChanges": changes})).unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.preview_workspace_edit(server, edit, "Try", window, cx)
+    });
+    let separator = std::path::MAIN_SEPARATOR;
+    let rows = workspace.read_with(cx, |workspace, cx| workspace.preview_rows(cx));
+    let expected = [
+        "Create app/n.card",
+        "Rename app/b.card to app/c.card",
+        "app/n.card",
+        "[x] 1: x",
+        "app/c.card",
+        "[x] 1: onex more",
+    ];
+    let expected = expected.map(|row| row.replace('/', &separator.to_string()));
+    assert_eq!(rows.unwrap(), expected);
+    // They are made though no change to a text is ticked: the files are then as they were,
+    // and the new one is empty.
+    cx.simulate_keystrokes("down down space down down space enter");
+    let read = |name: &str| std::fs::read_to_string(folder.0.join("app").join(name)).ok();
+    assert_eq!(read("n.card").as_deref(), Some(""));
+    assert_eq!(read("c.card").as_deref(), Some("one more\n"));
+    assert_eq!(read("b.card"), None);
+}
+
+#[gpui::test]
 fn rename_symbol_takes_the_word_at_the_cursor_if_the_server_names_none(cx: &mut TestAppContext) {
     let (_folder, workspace, _, cx) = open_cards("lsp-rename-word", &["--no-prepare"], cx);
     let field = |cx: &mut gpui::VisualTestContext| {

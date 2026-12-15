@@ -715,26 +715,6 @@ impl SearchPanel {
 
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let colors = xm_theme::colors(cx);
-        let style = |mark| match mark {
-            Mark::Matched => HighlightStyle {
-                color: Some(colors.accent),
-                font_weight: Some(FontWeight::BOLD),
-                ..HighlightStyle::default()
-            },
-            Mark::Removed => HighlightStyle {
-                color: Some(colors.text_muted),
-                strikethrough: Some(StrikethroughStyle {
-                    thickness: px(1.0),
-                    color: Some(colors.text_muted),
-                }),
-                ..HighlightStyle::default()
-            },
-            Mark::Added => HighlightStyle {
-                color: Some(colors.syntax.string),
-                font_weight: Some(FontWeight::BOLD),
-                ..HighlightStyle::default()
-            },
-        };
         let rows = self.rows();
         let selected = self.selected.map(|(row, _)| row);
         let replacing = self.replacer.is_some();
@@ -836,8 +816,9 @@ impl SearchPanel {
                         let found = &self.results[file].lines[line];
                         let replacements = self.shown_replacements(found, cx);
                         let (text, marks) = preview(found, replacements.as_deref());
-                        let highlights =
-                            marks.into_iter().map(|(range, mark)| (range, style(mark)));
+                        let highlights = marks
+                            .into_iter()
+                            .map(|(range, mark)| (range, mark_style(mark, cx)));
                         row_div
                             .pl(px(30.0))
                             .text_sm()
@@ -1190,7 +1171,7 @@ fn file_mask(include: &str, exclude: &str) -> String {
 
 /// How a part of a result's line is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mark {
+pub(crate) enum Mark {
     /// A match.
     Matched,
     /// A match that is to be replaced: struck through.
@@ -1199,10 +1180,35 @@ enum Mark {
     Added,
 }
 
+/// What a part marked so looks like.
+pub(crate) fn mark_style(mark: Mark, cx: &App) -> HighlightStyle {
+    let colors = xm_theme::colors(cx);
+    match mark {
+        Mark::Matched => HighlightStyle {
+            color: Some(colors.accent),
+            font_weight: Some(FontWeight::BOLD),
+            ..HighlightStyle::default()
+        },
+        Mark::Removed => HighlightStyle {
+            color: Some(colors.text_muted),
+            strikethrough: Some(StrikethroughStyle {
+                thickness: px(1.0),
+                color: Some(colors.text_muted),
+            }),
+            ..HighlightStyle::default()
+        },
+        Mark::Added => HighlightStyle {
+            color: Some(colors.syntax.string),
+            font_weight: Some(FontWeight::BOLD),
+            ..HighlightStyle::default()
+        },
+    }
+}
+
 /// What a result shows of its line: without the indentation, and at most [`MAX_PREVIEW`]
 /// bytes of it, with the matches marked. With `replacements` (one per match), each match is
 /// followed by what replaces it.
-fn preview(
+pub(crate) fn preview(
     line: &LineMatch,
     replacements: Option<&[String]>,
 ) -> (SharedString, Vec<(Range<usize>, Mark)>) {

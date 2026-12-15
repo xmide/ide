@@ -80,8 +80,8 @@ impl BreakpointOption {
 
 /// How the user left the field.
 pub(crate) enum FieldEvent {
-    /// Enter, with what is in it.
-    Entered(String),
+    /// Enter, with what is in it, and whether shift was down.
+    Entered { text: String, shift: bool },
     /// Escape.
     Cancelled,
     /// The keyboard went somewhere else.
@@ -95,6 +95,8 @@ pub(crate) const UNSUPPORTED: &str = "not supported by what is being debugged";
 /// option of a breakpoint, and for a symbol's new name (`lsp_rename.rs`).
 pub(crate) struct LineField {
     label: gpui::SharedString,
+    /// What its keys do, shown at its end.
+    keys: &'static str,
     input: Entity<Editor>,
     _blur: Subscription,
 }
@@ -134,9 +136,16 @@ impl LineField {
         let blur = cx.on_blur(&focus, window, |_, _, cx| cx.emit(FieldEvent::Left));
         Self {
             label: label.into(),
+            keys: "",
             input,
             _blur: blur,
         }
+    }
+
+    /// The same field, saying at its end what its keys do.
+    pub(crate) fn with_keys(mut self, keys: &'static str) -> Self {
+        self.keys = keys;
+        self
     }
 
     /// What is in it.
@@ -144,15 +153,16 @@ impl LineField {
         self.input.read(cx).buffer().text()
     }
 
-    fn enter(&mut self, cx: &mut Context<Self>) {
-        cx.emit(FieldEvent::Entered(self.text(cx)));
+    fn enter(&mut self, shift: bool, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        cx.emit(FieldEvent::Entered { text, shift });
     }
 
     /// Enter and Escape, which the text field does not use, when no key binding makes
     /// them one of the editor's actions (handled in `render`).
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
-            "enter" => self.enter(cx),
+            "enter" => self.enter(event.keystroke.modifiers.shift, cx),
             "escape" => cx.emit(FieldEvent::Cancelled),
             _ => return,
         }
@@ -166,7 +176,7 @@ impl Render for LineField {
         div()
             .on_key_down(cx.listener(Self::on_key_down))
             // The field is inside a code editor, whose enter and escape these are.
-            .on_action(cx.listener(|field, _: &xm_editor::Newline, _, cx| field.enter(cx)))
+            .on_action(cx.listener(|field, _: &xm_editor::Newline, _, cx| field.enter(false, cx)))
             .on_action(
                 cx.listener(|_, _: &xm_editor::ClosePopup, _, cx| cx.emit(FieldEvent::Cancelled)),
             )
@@ -190,6 +200,13 @@ impl Render for LineField {
                     .child(self.label.clone()),
             )
             .child(div().flex_1().min_w_0().child(self.input.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(colors.text_muted)
+                    .child(self.keys),
+            )
     }
 }
 
@@ -319,7 +336,7 @@ impl Workspace {
         let Some(edit) = self.close_breakpoint_field(cx) else {
             return;
         };
-        if let FieldEvent::Entered(text) = event {
+        if let FieldEvent::Entered { text, .. } = event {
             let id = self.breakpoints.shown_on_line(&edit.file, edit.line);
             let breakpoint = id.and_then(|id| self.breakpoints.get(id));
             let breakpoint = breakpoint.map(|(_, breakpoint)| breakpoint.clone());

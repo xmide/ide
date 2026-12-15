@@ -45,6 +45,7 @@ mod disk_changes;
 mod dock;
 mod dock_resize;
 mod document_sync;
+mod edit_preview;
 mod explorer;
 mod file_tab;
 mod fuzzy;
@@ -465,6 +466,8 @@ pub struct Workspace {
     breakpoint_edit: Option<breakpoint_edit::BreakpointEdit>,
     /// The field a symbol's new name is being typed in. See `lsp_rename.rs`.
     rename_edit: Option<lsp_rename::RenameEdit>,
+    /// Changes shown for the user to choose. See `edit_preview.rs`.
+    edit_preview: Option<edit_preview::OpenPreview>,
     /// While the files of the last time are being opened again: not the time to write down
     /// what is open.
     restoring_session: bool,
@@ -615,6 +618,7 @@ impl Workspace {
             breakpoint_menu: None,
             breakpoint_edit: None,
             rename_edit: None,
+            edit_preview: None,
             restoring_session: false,
             view_states: HashMap::new(),
             saved_views: Vec::new(),
@@ -752,7 +756,11 @@ impl Workspace {
         let docks = [
             (self.side_dock.is_visible(), &self.side_dock_focus),
             (self.is_secondary_dock_shown(), &self.secondary_dock_focus),
-            (self.bottom_dock.is_visible(), &self.bottom_dock_focus),
+            (
+                // A preview is drawn in its place.
+                self.bottom_dock.is_visible() && self.edit_preview.is_none(),
+                &self.bottom_dock_focus,
+            ),
         ];
         let mut hidden = docks.iter().filter(|(drawn, _)| !drawn);
         if hidden.any(|(_, focus)| focus.contains_focused(window, cx)) {
@@ -778,10 +786,12 @@ impl Render for Workspace {
             .child(self.render_panes(cx));
         // The handle of a dock is there even when the dock is hidden, to drag it back out.
         center = center.child(self.resize_handle(DockPosition::Bottom, cx));
-        if self.bottom_dock.is_visible() {
-            let available =
-                viewport.height - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT - EDITOR_AREA_MIN_HEIGHT;
-            let height = self.bottom_dock.size_within(available);
+        let available =
+            viewport.height - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT - EDITOR_AREA_MIN_HEIGHT;
+        let height = self.bottom_dock.size_within(available);
+        if let Some(preview) = self.render_preview(height, cx) {
+            center = center.child(preview);
+        } else if self.bottom_dock.is_visible() {
             // Its panels under their tabs, or an empty region while it has none.
             center = center.child(if self.has_bottom_panels(cx) {
                 self.render_bottom_dock(height, window, cx)

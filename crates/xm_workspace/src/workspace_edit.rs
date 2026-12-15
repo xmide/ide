@@ -28,7 +28,7 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyView, Context, Entity, Focusable, WeakEntity, Window};
+use gpui::{AnyView, App, Context, Entity, Focusable, WeakEntity, Window};
 use xm_editor::Document;
 use xm_lsp::{FileOperation, PositionEncoding, WorkspaceEdit, file_path, text_edit_ranges};
 use xm_project::{LineEnding, read_text_file, write_text_file};
@@ -37,9 +37,44 @@ use crate::notifications::{Notification, NotificationLevel, notify};
 use crate::{LanguageServerState, Workspace};
 
 /// What an edit does, checked and ready to be made.
-struct Plan {
+pub(crate) struct Plan {
     resources: Vec<Resource>,
     files: Vec<Planned>,
+}
+
+/// The changes to one text: ranges of it, each with what takes its place.
+type TextChanges = [(Range<usize>, String)];
+
+impl Plan {
+    /// The files it creates (from nowhere) and renames, in order.
+    pub(crate) fn operations(&self) -> impl Iterator<Item = (Option<&Path>, &Path)> {
+        let resources = self.resources.iter();
+        resources.map(|it| (it.from.as_deref(), it.to.as_path()))
+    }
+
+    /// The texts it changes: where each is after it, what it is now, and the changes.
+    pub(crate) fn texts(&self, cx: &App) -> Vec<(&Path, String, &TextChanges)> {
+        let text = |file: &Planned| match &file.target {
+            Target::Document(document) => document.read(cx).buffer().text(),
+            Target::Disk(text, _) => text.clone(),
+        };
+        let files = self.files.iter();
+        files
+            .map(|file| (file.path.as_path(), text(file), file.edits.as_slice()))
+            .collect()
+    }
+
+    /// Leaves out the changes to texts that are not ticked: `ticks` has one for each, in the
+    /// order of [`Plan::texts`].
+    pub(crate) fn keep(&mut self, ticks: &[Vec<bool>]) {
+        for (file, ticks) in self.files.iter_mut().zip(ticks) {
+            let mut ticks = ticks.iter();
+            file.edits.retain(|_| ticks.next() == Some(&true));
+        }
+        // A file that is created is there whatever is written in it.
+        self.files
+            .retain(|file| file.origin.is_none() || !file.edits.is_empty());
+    }
 }
 
 /// A file an operation creates (it comes from nowhere) or renames.
@@ -155,7 +190,7 @@ struct DocumentPart {
 
 impl DocumentPart {
     /// Whether the operation is the next thing to undo in its document, or to redo.
-    fn is_next(&self, undo: bool, cx: &gpui::App) -> bool {
+    fn is_next(&self, undo: bool, cx: &App) -> bool {
         let next = self.document.upgrade().and_then(|document| match undo {
             true => document.read(cx).next_undo(),
             false => document.read(cx).next_redo(),
@@ -195,9 +230,19 @@ impl Workspace {
         edit: &WorkspaceEdit,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let made = self
-            .plan_workspace_edit(server, edit, cx)
-            .and_then(|plan| self.make_workspace_edit(plan, cx));
+        let plan = self.plan_workspace_edit(server, edit, cx);
+        self.carry_out(server, plan, cx)
+    }
+
+    /// Makes what was planned, if it could be, and remembers it to undo it as one. If it was
+    /// not made the user is told why, which is also what is returned.
+    pub(crate) fn carry_out(
+        &mut self,
+        server: u64,
+        plan: Result<Plan, String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let made = plan.and_then(|plan| self.make_workspace_edit(plan, cx));
         let done = made.map(|made| {
             if self.made_edits.len() == REMEMBERED {
                 self.made_edits.remove(0);
@@ -205,21 +250,26 @@ impl Workspace {
             self.made_edits.push(made);
         });
         if let Err(why) = &done {
-            let text = format!("The changes were not made: {why}.");
-            let source = self.language_servers.iter().find(|it| it.serial == server);
-            let source = source.map_or("Language Server".into(), |running| {
-                running.declared.owner_name.clone()
-            });
-            notify(
-                Notification::new(NotificationLevel::Error, source, text),
-                cx,
-            );
+            self.tell_not_made(server, why, cx);
         }
         done
     }
 
+    /// Tells the user why an edit the server asked for was not made.
+    pub(crate) fn tell_not_made(&self, server: u64, why: &str, cx: &mut App) {
+        let text = format!("The changes were not made: {why}.");
+        let source = self.language_servers.iter().find(|it| it.serial == server);
+        let source = source.map_or("Language Server".into(), |running| {
+            running.declared.owner_name.clone()
+        });
+        notify(
+            Notification::new(NotificationLevel::Error, source, text),
+            cx,
+        );
+    }
+
     /// Checks every file of `edit` and says what to do to each.
-    fn plan_workspace_edit(
+    pub(crate) fn plan_workspace_edit(
         &mut self,
         server: u64,
         edit: &WorkspaceEdit,

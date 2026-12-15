@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    Context, Entity, EventEmitter, Focusable, FontWeight, HighlightStyle, KeyDownEvent,
+    App, Context, Div, Entity, EventEmitter, Focusable, FontWeight, HighlightStyle, KeyDownEvent,
     MouseButton, MouseDownEvent, SharedString, StyledText, Subscription, Task, Window, div,
     prelude::*, px,
 };
@@ -248,28 +248,34 @@ impl FileFinder {
     }
 }
 
+/// The box of a checkbox, with `mark` in it: nothing while it is not ticked.
+pub(crate) fn check_box(mark: &'static str, cx: &App) -> Div {
+    let colors = xm_theme::colors(cx);
+    let ticked = !mark.is_empty();
+    div()
+        .size(px(14.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .border_1()
+        .border_color(if ticked {
+            colors.accent
+        } else {
+            colors.text_muted
+        })
+        .when(ticked, |this| {
+            this.bg(colors.accent).text_color(colors.text)
+        })
+        .text_xs()
+        .child(mark)
+}
+
 impl FileFinder {
     /// The "Include ignored files" checkbox, ticked and unticked with a click.
     fn render_include_ignored(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
-        let ticked = self.include_ignored;
-        let check = div()
-            .size(px(14.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_sm()
-            .border_1()
-            .border_color(if ticked {
-                colors.accent
-            } else {
-                colors.text_muted
-            })
-            .when(ticked, |this| {
-                this.bg(colors.accent).text_color(colors.text)
-            })
-            .text_xs()
-            .child(if ticked { "✓" } else { "" });
+        let check = check_box(if self.include_ignored { "✓" } else { "" }, cx);
         div()
             .id("include-ignored")
             .mx_3()

@@ -4,7 +4,9 @@
 //! The server is first asked whether there is something to rename there, if it answers
 //! that. A field under the line then shows the name. Enter sends the server the new one,
 //! and what it answers is made as a workspace edit (`workspace_edit.rs`): in every file or
-//! in none, and undone as one. Escape, or leaving the field, changes nothing.
+//! in none, and undone as one. Shift+Enter shows the changes first, for the user to choose
+//! (`edit_preview.rs`), and so does Enter when they are in many files. Escape, or leaving
+//! the field, changes nothing.
 
 use std::path::PathBuf;
 
@@ -19,6 +21,12 @@ use xm_text::{Buffer, Selection};
 
 use crate::breakpoint_edit::{FieldEvent, LineField};
 use crate::{Notification, NotificationLevel, Workspace, notify};
+
+/// Changes in more files than this are shown before they are made.
+pub(crate) const MANY_FILES: usize = 10;
+
+/// What the keys of the field do.
+const KEYS: &str = "Enter to rename, Shift+Enter to preview";
 
 /// A rename being typed: of what, and the field it is typed in.
 pub(crate) struct RenameEdit {
@@ -190,7 +198,8 @@ impl Workspace {
         self.close_breakpoint_field(cx);
         self.close_rename_field(cx);
         let all = Selection::new(0, name.len());
-        let field = cx.new(|cx| LineField::new("Rename", "New name", &name, all, window, cx));
+        let field = cx
+            .new(|cx| LineField::new("Rename", "New name", &name, all, window, cx).with_keys(KEYS));
         let subscription = cx.subscribe_in(&field, window, Self::leave_rename_field);
         let line = buffer.offset_to_point(place).map_or(0, |point| point.line);
         editor.update(cx, |host, cx| host.show_under_line(line, field.clone(), cx));
@@ -231,18 +240,26 @@ impl Workspace {
         if !matches!(event, FieldEvent::Left) {
             edit.host.focus_handle(cx).focus(window);
         }
-        if let FieldEvent::Entered(text) = event {
+        if let FieldEvent::Entered { text, shift } = event {
             let name = text.trim();
             if !name.is_empty() && name != edit.name {
-                self.rename_symbol(&edit, name, cx);
+                self.rename_symbol(&edit, name, *shift, window, cx);
             }
         }
     }
 
-    /// Asks the server for the changes that give the symbol its new name, and makes them.
+    /// Asks the server for the changes that give the symbol its new name, and makes them, or
+    /// shows them first: if `preview`, or if they are in many files.
     /// An answer about texts that are no longer those is not used: a server need not say
     /// which versions its changes are for.
-    fn rename_symbol(&mut self, edit: &RenameEdit, name: &str, cx: &mut Context<Self>) {
+    fn rename_symbol(
+        &mut self,
+        edit: &RenameEdit,
+        name: &str,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         const CHANGED: &str = "Nothing was renamed: the text changed meanwhile.";
         self.sync_documents(cx);
         if edit.host.read(cx).document().read(cx).version() != edit.version {
@@ -259,9 +276,10 @@ impl Workspace {
         let send = move |answer| drop(sender.send_blocking(answer));
         question.server.request("textDocument/rename", params, send);
         let asked = self.texts_of_server(server);
-        cx.spawn(async move |this, cx| {
+        let title = format!("Rename '{}' to '{name}'", edit.name);
+        cx.spawn_in(window, async move |this, cx| {
             let answer = answer.recv().await.unwrap_or(Err(RequestError::Closed));
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 let changes = match answer {
                     Ok(Value::Null) => return tell("There is nothing to rename here.", cx),
                     Ok(changes) => workspace_edit(changes),
@@ -274,6 +292,9 @@ impl Workspace {
                 let now = this.texts_of_server(server);
                 if !asked.iter().all(|text| now.contains(text)) {
                     return tell(CHANGED, cx);
+                }
+                if preview || changes.operations.len() > MANY_FILES {
+                    return this.preview_workspace_edit(server, changes, title, window, cx);
                 }
                 // If it cannot be made, this tells the user.
                 let _ = this.apply_workspace_edit(server, &changes, cx);
