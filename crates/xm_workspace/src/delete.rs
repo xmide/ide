@@ -4,20 +4,22 @@
 //! Tabs of the files that went (the file, or those inside the directory) close, unless they
 //! have unsaved edits: those stay, marked as deleted, and saving puts the file back.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use gpui::{Context, EntityId, PromptLevel, Window};
+use xm_project::file_stamp;
 
 use crate::{Explorer, Workspace};
 
 /// Moves `path` to the Trash. In this crate's tests, deletes it instead: the tests must not
 /// fill the user's Trash.
 #[cfg(not(test))]
-fn trash(path: &Path) -> std::io::Result<()> {
+pub(crate) fn trash(path: &Path) -> std::io::Result<()> {
     xm_project::move_to_trash(path)
 }
 #[cfg(test)]
-fn trash(path: &Path) -> std::io::Result<()> {
+pub(crate) fn trash(path: &Path) -> std::io::Result<()> {
     match path.is_dir() {
         true => std::fs::remove_dir_all(path),
         false => std::fs::remove_file(path),
@@ -84,6 +86,17 @@ impl Workspace {
             return;
         }
         self.refresh_project(cx);
+        self.close_deleted(path, window, cx);
+    }
+
+    /// `path` was deleted: the tabs of the files that went close, but for those with unsaved
+    /// edits, which are marked.
+    pub(crate) fn close_deleted(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.forget_closed_tabs(cx);
         let gone: Vec<(PathBuf, Vec<EntityId>)> = self
             .open_files
@@ -117,5 +130,29 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// What was deleted at `path` is there again: tabs that were marked are not any more.
+    pub(crate) fn unmark_deleted(&mut self, path: &Path, cx: &mut Context<Self>) {
+        // A tab may spell its path another way, through a symbolic link.
+        let Ok(real) = fs::canonicalize(path) else {
+            return;
+        };
+        for index in 0..self.open_files.len() {
+            let file = &mut self.open_files[index];
+            let is_back = || fs::canonicalize(&file.path).is_ok_and(|it| it.starts_with(&real));
+            if file.disk.is_some() || !is_back() {
+                continue;
+            }
+            file.disk = file_stamp(&file.path);
+            for view in file.views.clone() {
+                if let Some(pane) = self.pane_of(view, cx) {
+                    pane.update(cx, |pane, cx| {
+                        pane.set_deleted(view, false);
+                        cx.notify();
+                    });
+                }
+            }
+        }
     }
 }

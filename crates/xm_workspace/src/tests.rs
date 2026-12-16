@@ -5383,8 +5383,8 @@ fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContex
         xm_lsp::workspace_edit(json!({"documentChanges": changes})).unwrap()
     };
     let apply = |edit: xm_lsp::WorkspaceEdit, cx: &mut gpui::VisualTestContext| {
-        workspace.update(cx, |workspace, cx| {
-            workspace.apply_workspace_edit(server, &edit, cx)
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.apply_workspace_edit(server, &edit, window, cx)
         })
     };
     // The text in the editor, the text on disk of the other file, and the open files.
@@ -5454,8 +5454,8 @@ fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContex
     // A file that cannot be read, and a server that is not there.
     std::fs::remove_file(&closed).unwrap();
     assert!(apply(edit(current, fits.clone()), cx).is_err());
-    let gone = workspace.update(cx, |workspace, cx| {
-        workspace.apply_workspace_edit(server + 1, &edit(current, fits), cx)
+    let gone = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.apply_workspace_edit(server + 1, &edit(current, fits), window, cx)
     });
     assert!(gone.unwrap_err().contains("is gone"));
     let text = editor.read_with(cx, |editor, _| editor.buffer().text());
@@ -5508,8 +5508,8 @@ fn workspace_edits_are_undone_and_redone_as_one(cx: &mut TestAppContext) {
             .map(|file| (format!("{folder_uri}/{file}"), edits.clone()))
             .collect();
         let edit = xm_lsp::workspace_edit(json!({"changes": changes})).unwrap();
-        let done = workspace.update(cx, |workspace, cx| {
-            workspace.apply_workspace_edit(server, &edit, cx)
+        let done = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.apply_workspace_edit(server, &edit, window, cx)
         });
         assert_eq!(done, Ok(()));
     };
@@ -5621,8 +5621,8 @@ fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestApp
         |from: &str, to: &str| json!({"kind": "rename", "oldUri": uri(from), "newUri": uri(to)});
     let apply = |changes: Value, cx: &mut gpui::VisualTestContext| {
         let edit = xm_lsp::workspace_edit(json!({"documentChanges": changes})).unwrap();
-        workspace.update(cx, |workspace, cx| {
-            workspace.apply_workspace_edit(server, &edit, cx)
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.apply_workspace_edit(server, &edit, window, cx)
         })
     };
     // What each file has on disk, where the open file is and what its editor shows.
@@ -5689,19 +5689,20 @@ fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestApp
     std::fs::remove_file(path("b2.card")).unwrap();
     assert_eq!(state(cx), before);
 
-    // What cannot be done, or is not done yet, refuses the whole edit: nothing of it is
-    // made.
+    // What cannot be done refuses the whole edit: nothing of it is made.
+    let delete = |name: &str, recursive: bool| json!({"kind": "delete", "uri": uri(name), "options": {"recursive": recursive}});
+    let project = folder_uri.rsplit_once('/').unwrap().0;
+    std::fs::create_dir_all(path("old/deep")).unwrap();
+    std::fs::write(path("old/deep/x.bin"), [0, 159, 146]).unwrap();
     let refused = [
         (create("b.card", json!({})), "b.card is there already"),
         (rename("a.card", "b.card"), "b.card is there already"),
         (rename("c.card", "d.card"), "c.card is not there"),
+        (delete("c.card", false), "c.card is not there"),
+        (delete("old", false), "old has files in it"),
         (
-            create("b.card", json!({"overwrite": true})),
-            "not supported yet",
-        ),
-        (
-            json!({"kind": "delete", "uri": uri("b.card")}),
-            "not supported yet",
+            json!({"kind": "delete", "uri": project, "options": {"recursive": true}}),
+            "has the project in it",
         ),
     ];
     for (operation, why) in refused {
@@ -5722,6 +5723,112 @@ fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestApp
             .contains("b.card is not there")
     );
     assert_eq!(state(cx), before);
+
+    // Files are deleted and written over, whatever is in them; the tab of one that another
+    // is created over shows that one.
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.pane.read(cx);
+            let tab = |at| (pane.title(at).unwrap().to_string(), pane.is_tab_deleted(at));
+            (0..pane.tab_count()).map(tab).collect::<Vec<_>>()
+        })
+    };
+    let tab = |title: &str, deleted| (title.to_string(), deleted);
+    let shown = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let document = workspace.document_of(&path(name), cx)?;
+            Some(document.read(cx).buffer().text())
+        })
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(path("b.card"), window, cx);
+        workspace.open_file(path("a.card"), window, cx);
+    });
+    let open = [
+        tab("Untitled-1", false),
+        tab("a.card", false),
+        tab("b.card", false),
+    ];
+    assert_eq!(tabs(cx), open);
+    let changes = json!([
+        write("a.card", "A-"),
+        write("b.card", "lost"),
+        create("b.card", json!({"overwrite": true})),
+        write("b.card", "new\n"),
+        delete("old", true),
+        json!({"kind": "delete", "uri": uri("c.card"), "options": {"ignoreIfNotExists": true}}),
+    ]);
+    assert_eq!(apply(changes, cx), Ok(()));
+    let over = (
+        vec![text("a.card", "one\n"), text("b.card", "new\n")],
+        ("a.card".to_string(), "A-one\n".to_string()),
+    );
+    for _ in 0..2 {
+        assert_eq!(state(cx), over);
+        assert_eq!(shown("b.card", cx).as_deref(), Some("new\n"));
+        assert_eq!(tabs(cx), open);
+        assert!(!path("old").exists());
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(state(cx), before);
+        assert_eq!(shown("b.card", cx).as_deref(), Some("two\n"));
+        let kept = std::fs::read(path("old/deep/x.bin")).unwrap();
+        assert_eq!(kept, [0, 159, 146]);
+        cx.simulate_keystrokes("cmd-shift-z");
+    }
+    cx.simulate_keystrokes("cmd-z");
+
+    // A file goes over another, whose tab closes, and takes its name.
+    let over = json!({"kind": "rename", "oldUri": uri("a.card"), "newUri": uri("b.card"), "options": {"overwrite": true}});
+    assert_eq!(apply(json!([over, write("b.card", "A-")]), cx), Ok(()));
+    let moved = (
+        vec![text("b.card", "one\n")],
+        ("b.card".to_string(), "A-one\n".to_string()),
+    );
+    assert_eq!(state(cx), moved);
+    assert_eq!(tabs(cx), [tab("Untitled-1", false), tab("b.card", false)]);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+
+    // One with unsaved changes is not written over. If it is deleted its tab stays, marked
+    // until the file is back.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(path("b.card"), window, cx);
+    });
+    cx.simulate_input("x");
+    let said = apply(json!([over]), cx).unwrap_err();
+    assert!(said.contains("b.card has unsaved changes"), "{said}");
+    assert_eq!(state(cx), before);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(path("a.card"), window, cx);
+    });
+    let changes = json!([write("a.card", "A-"), delete("b.card", false)]);
+    assert_eq!(apply(changes, cx), Ok(()));
+    assert!(!path("b.card").exists());
+    assert!(tabs(cx).contains(&tab("b.card", true)), "{:?}", tabs(cx));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+    assert!(tabs(cx).contains(&tab("b.card", false)), "{:?}", tabs(cx));
+    assert!(shown("b.card", cx).unwrap().contains('x'));
+
+    // What was deleted is held until the window closes, and then goes to the Trash (which
+    // in these tests is nowhere).
+    std::fs::write(path("held-until-closed.card"), "").unwrap();
+    let held = || {
+        let folder = std::env::temp_dir().join(format!("xmide-kept-{}", std::process::id()));
+        let places = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        let mut names = places.map(|place| place.path().join("held-until-closed.card"));
+        names.any(|name| name.exists())
+    };
+    let changes = json!([delete("held-until-closed.card", false)]);
+    assert_eq!(apply(changes, cx), Ok(()));
+    assert!(held() && !path("held-until-closed.card").exists());
+    workspace.update_in(cx, |workspace, window, cx| {
+        for view in workspace.modified_views(cx) {
+            workspace.close_view(view, window, cx);
+        }
+        assert!(workspace.window_should_close(window, cx));
+    });
+    assert!(!held());
 }
 
 /// Does what the workspace does every `WATCH_INTERVAL` until `done` says so.
@@ -5986,6 +6093,8 @@ fn a_preview_lists_the_files_to_create_and_rename(cx: &mut TestAppContext) {
         write("n.card", &start),
         {"kind": "rename", "oldUri": uri("b.card"), "newUri": uri("c.card")},
         write("c.card", &range),
+        {"kind": "create", "uri": uri("old.card")},
+        {"kind": "delete", "uri": uri("old.card")},
     ]);
     let edit = xm_lsp::workspace_edit(json!({"documentChanges": changes})).unwrap();
     workspace
@@ -5999,6 +6108,8 @@ fn a_preview_lists_the_files_to_create_and_rename(cx: &mut TestAppContext) {
     let expected = [
         "Create app/n.card",
         "Rename app/b.card to app/c.card",
+        "Create app/old.card",
+        "Delete app/old.card",
         "app/n.card",
         "[x] 1: x",
         "app/c.card",
@@ -6008,7 +6119,7 @@ fn a_preview_lists_the_files_to_create_and_rename(cx: &mut TestAppContext) {
     assert_eq!(rows.unwrap(), expected);
     // They are made though no change to a text is ticked: the files are then as they were,
     // and the new one is empty.
-    cx.simulate_keystrokes("down down space down down space enter");
+    cx.simulate_keystrokes("down down down down space down down space enter");
     let read = |name: &str| std::fs::read_to_string(folder.0.join("app").join(name)).ok();
     assert_eq!(read("n.card").as_deref(), Some(""));
     assert_eq!(read("c.card").as_deref(), Some("one more\n"));

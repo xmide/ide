@@ -23,6 +23,7 @@ use xm_project::{LineMatch, line_starts};
 use crate::Workspace;
 use crate::file_moves::PendingMove;
 use crate::go_to_file::check_box;
+use crate::kept::is_kept;
 use crate::search_panel::{mark_style, preview};
 use crate::workspace_edit::Plan;
 
@@ -109,6 +110,7 @@ impl EditPreview {
             inside.unwrap_or(path).display().to_string()
         };
         let operation = |(from, to): (Option<&Path>, &Path)| match from {
+            Some(from) if is_kept(to) => format!("Delete {}", name(from)).into(),
             Some(from) => format!("Rename {} to {}", name(from), name(to)).into(),
             None => format!("Create {}", name(to)).into(),
         };
@@ -413,7 +415,7 @@ impl Workspace {
         });
         // If it cannot be made, this tells the user.
         let server = open.edits.first().map_or(0, |(server, _)| *server);
-        let done = self.carry_out(server, plan, cx);
+        let done = self.carry_out(server, plan, window, cx);
         if let (Ok(()), Some(pending)) = (done, open.pending) {
             self.tell_moved(pending);
         }

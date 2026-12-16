@@ -40,13 +40,14 @@ pub fn client_capabilities() -> ClientCapabilities {
             }),
             ..TextDocumentClientCapabilities::default()
         }),
-        // What `apply_workspace_edit` of the workspace does. Deleting is not done yet.
+        // What `apply_workspace_edit` of the workspace does.
         workspace: Some(WorkspaceClientCapabilities {
             workspace_edit: Some(WorkspaceEditClientCapabilities {
                 document_changes: Some(true),
                 resource_operations: Some(vec![
                     ResourceOperationKind::Create,
                     ResourceOperationKind::Rename,
+                    ResourceOperationKind::Delete,
                 ]),
                 failure_handling: Some(FailureHandlingKind::Undo),
                 ..WorkspaceEditClientCapabilities::default()
@@ -222,7 +223,7 @@ mod tests {
         let said = serde_json::to_value(client_capabilities()).unwrap();
         let expected = json!({
             "documentChanges": true,
-            "resourceOperations": ["create", "rename"],
+            "resourceOperations": ["create", "rename", "delete"],
             "failureHandling": "undo",
         });
         assert_eq!(said["workspace"]["workspaceEdit"], expected);

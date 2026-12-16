@@ -301,7 +301,7 @@ impl Workspace {
                     return;
                 }
                 // If it cannot be made, this tells the user.
-                let _ = this.apply_workspace_edit(server, &changes, cx);
+                let _ = this.apply_workspace_edit(server, &changes, window, cx);
             });
         })
         .detach();

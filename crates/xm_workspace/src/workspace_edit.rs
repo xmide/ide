@@ -9,8 +9,12 @@
 //! An edit can also create files and rename them, among its changes to texts: what it says
 //! of a file after that is said by the name the file then has. The files are created and
 //! renamed first, in the order given, and then the texts are changed. Open tabs follow a
-//! renamed file. What would destroy something (deleting, or writing over a file that is
-//! there) is not done yet: such an edit is refused whole.
+//! renamed file.
+//!
+//! It can delete files and folders too, and create or rename over what is there. Nothing is
+//! destroyed for that: what goes is moved to where it is held (`kept.rs`), which is one more
+//! rename among the operations, and undo moves it back. Tabs of deleted files close as for
+//! Delete in the Explorer. A file with unsaved changes is not written over.
 //!
 //! What was made is remembered as one operation. Undo in the editor of a file it changed,
 //! while that is the last thing done to that file, takes it back in every file: the open
@@ -23,8 +27,8 @@
 //! not open, Undo and Redo also work from a file opened since: one that has no undo steps of
 //! its own.
 //!
-//! With the keyboard in the Explorer, Undo takes back the last operation that created, renamed
-//! or moved a file, a plain move among them, and Redo makes it again.
+//! With the keyboard in the Explorer, Undo takes back the last operation that created, renamed,
+//! moved or deleted a file, a plain move among them, and Redo makes it again.
 //!
 //! The workspace hears Undo and Redo before the focused editor does. Each undo step of a
 //! document has a number of its own, so an operation knows whether it is the next thing to
@@ -35,12 +39,13 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyView, App, Context, Entity, Focusable, WeakEntity, Window};
+use gpui::{AnyView, App, Context, Entity, EntityId, Focusable, WeakEntity, Window};
 use xm_editor::Document;
 use xm_lsp::{FileOperation, PositionEncoding, WorkspaceEdit, file_path, text_edit_ranges};
 use xm_project::{EntryId, FileFormat, read_text_file, write_text_file};
 
 use crate::file_moves::{Moved, is_taken};
+use crate::kept::{give_up, is_kept, place_for, relocate};
 use crate::notifications::{Notification, NotificationLevel, notify};
 use crate::{Explorer, LanguageServerState, Workspace};
 
@@ -54,7 +59,8 @@ pub(crate) struct Plan {
 type TextChanges = [(Range<usize>, String)];
 
 impl Plan {
-    /// The files it creates (from nowhere) and renames, in order.
+    /// The files it creates (from nowhere), renames and deletes (to where they are held), in
+    /// order.
     pub(crate) fn operations(&self) -> impl Iterator<Item = (Option<&Path>, &Path)> {
         let resources = self.resources.iter();
         resources.map(|it| (it.from.as_deref(), it.to.as_path()))
@@ -85,7 +91,8 @@ impl Plan {
     }
 }
 
-/// A file an operation creates (it comes from nowhere) or renames.
+/// A file an operation creates (it comes from nowhere), renames, or deletes: then it goes to
+/// where it is held.
 struct Resource {
     from: Option<PathBuf>,
     to: PathBuf,
@@ -110,17 +117,39 @@ fn steps(resources: &[Resource], undo: bool) -> Vec<Step<'_>> {
     steps
 }
 
-/// What the steps rename.
+/// What the steps rename. What they delete, or put back, is not that.
 fn renames(steps: &[Step]) -> Vec<(PathBuf, PathBuf)> {
     let renamed =
         |(from, to): &Step| Some((from.as_ref()?.to_path_buf(), to.as_ref()?.to_path_buf()));
-    steps.iter().filter_map(renamed).collect()
+    let renames = steps.iter().filter_map(renamed);
+    renames
+        .filter(|(from, to)| !is_kept(from) && !is_kept(to))
+        .collect()
 }
 
 /// Whether there is something at `path`, once the steps noted in `moved` are taken.
 fn is_there(moved: &HashMap<PathBuf, bool>, path: &Path) -> bool {
     let on_disk = || path.symlink_metadata().is_ok();
-    moved.get(path).copied().unwrap_or_else(on_disk)
+    let gone = |folder: &Path| moved.get(folder) == Some(&false);
+    let inside_gone = || path.ancestors().skip(1).any(gone);
+    let known = moved.get(path).copied();
+    known.unwrap_or_else(|| !inside_gone() && on_disk())
+}
+
+/// Where what is at `path` after the `resources` is before them: one of them may have renamed
+/// it, or a directory it is in.
+fn origin_of(resources: &[Resource], path: &Path) -> PathBuf {
+    let mut origin = path.to_path_buf();
+    for resource in resources.iter().rev() {
+        let inside = origin.strip_prefix(&resource.to).ok();
+        if let (Some(from), Some(inside)) = (&resource.from, inside) {
+            origin = match inside.as_os_str().is_empty() {
+                true => from.clone(),
+                false => from.join(inside),
+            };
+        }
+    }
+    origin
 }
 
 /// Whether the steps can be taken, one after the other: each finds what it takes, and
@@ -147,7 +176,7 @@ fn take_steps(steps: &[Step]) -> Result<(), String> {
         (from, Some(to)) => {
             fs::create_dir_all(to.parent().unwrap_or(to))?;
             match from {
-                Some(from) => fs::rename(from, to),
+                Some(from) => relocate(from, to),
                 // Never over a file that is there.
                 None => fs::File::create_new(to).map(drop),
             }
@@ -203,7 +232,19 @@ pub(crate) struct MadeEdit {
     files: Vec<FilePart>,
 }
 
+impl Drop for MadeEdit {
+    fn drop(&mut self) {
+        self.give_up_kept();
+    }
+}
+
 impl MadeEdit {
+    /// It will not be undone: what it deleted goes to the Trash. Whether anything did.
+    fn give_up_kept(&self) -> bool {
+        let kept = self.resources.iter().filter(|it| is_kept(&it.to));
+        kept.filter(|it| give_up(&it.to)).count() > 0
+    }
+
     /// The move of a file, with no change to a text.
     pub(crate) fn of_move(from: &Path, to: &Path) -> Self {
         let (from, to) = (Some(from.to_path_buf()), to.to_path_buf());
@@ -354,10 +395,11 @@ impl Workspace {
         &mut self,
         server: u64,
         edit: &WorkspaceEdit,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let plan = self.plan_workspace_edits(&[(server, edit.clone())], cx);
-        self.carry_out(server, plan, cx)
+        self.carry_out(server, plan, window, cx)
     }
 
     /// Makes what was planned, if it could be, and remembers it to undo it as one. If it was
@@ -366,9 +408,10 @@ impl Workspace {
         &mut self,
         server: u64,
         plan: Result<Plan, String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let made = plan.and_then(|plan| self.make_workspace_edit(plan, cx));
+        let made = plan.and_then(|plan| self.make_workspace_edit(plan, window, cx));
         let done = made.map(|made| self.remember(made));
         if let Err(why) = &done {
             self.tell_not_made(server, why, cx);
@@ -382,6 +425,12 @@ impl Workspace {
             self.made_edits.remove(0);
         }
         self.made_edits.push(made);
+    }
+
+    /// The window is closing, or the app quits: nothing will be undone any more, so what the
+    /// edits deleted goes to the Trash.
+    pub(crate) fn forget_made_edits(&mut self) {
+        self.made_edits.clear();
     }
 
     /// Tells the user why an edit the server asked for was not made.
@@ -452,7 +501,11 @@ impl Workspace {
                     if is_there(&moved, to) && from.is_none_or(|from| is_taken(from, to)) {
                         match (overwrite, ignore_if_exists) {
                             (true, _) => {
-                                return Err("writing over a file is not supported yet".into());
+                                self.can_delete(to)?;
+                                planned.retain(|file| !file.path.starts_with(to));
+                                moved.insert(to.clone(), false);
+                                let (from, to) = (Some(to.clone()), place_for(to));
+                                resources.push(Resource { from, to });
                             }
                             (false, true) => continue,
                             (false, false) => {
@@ -462,6 +515,10 @@ impl Workspace {
                     }
                     match from {
                         Some(from) => {
+                            // It may have been in what it goes over.
+                            if !is_there(&moved, from) {
+                                return Err(format!("{} is not there", from.display()));
+                            }
                             moved.insert(from.clone(), false);
                             // What was said of the file, or of a file inside it, goes with it.
                             for file in &mut planned {
@@ -486,8 +543,35 @@ impl Workspace {
                     resources.push(Resource { from, to });
                     continue;
                 }
-                FileOperation::Delete { .. } => {
-                    return Err("deleting files is not supported yet".into());
+                FileOperation::Delete {
+                    path,
+                    recursive,
+                    ignore_if_not_exists,
+                } => {
+                    let name = path.display();
+                    if !is_there(&moved, path) {
+                        match ignore_if_not_exists {
+                            true => continue,
+                            false => return Err(format!("{name} is not there")),
+                        }
+                    }
+                    self.can_delete(path)?;
+                    let origin = origin_of(&resources, path);
+                    let is_directory = origin.symlink_metadata().is_ok_and(|it| it.is_dir());
+                    if is_directory && !recursive {
+                        let inside = fs::read_dir(&origin).map_err(|it| format!("{name}: {it}"))?;
+                        let stays = |entry: fs::DirEntry| {
+                            moved.get(&path.join(entry.file_name())) != Some(&false)
+                        };
+                        if inside.flatten().any(stays) {
+                            return Err(format!("{name} has files in it"));
+                        }
+                    }
+                    planned.retain(|file| !file.path.starts_with(path));
+                    moved.insert(path.clone(), false);
+                    let (from, to) = (Some(path.clone()), place_for(path));
+                    resources.push(Resource { from, to });
+                    continue;
                 }
             };
             let name = path.display();
@@ -495,21 +579,13 @@ impl Workspace {
             if known.is_some_and(|known| !planned[known].edits.is_empty()) {
                 return Err(format!("{name} is changed more than once"));
             }
-            if moved.get(path) == Some(&false) {
+            let gone = |folder: &Path| moved.get(folder) == Some(&false);
+            if moved.get(path) != Some(&true) && path.ancestors().any(gone) {
                 return Err(format!("{name} is not there"));
             }
             // Where the file is now: the edit may name it as an earlier operation renamed
             // it, or a directory it is in.
-            let mut origin = path.clone();
-            for resource in resources.iter().rev() {
-                let inside = origin.strip_prefix(&resource.to).ok();
-                if let (Some(from), Some(inside)) = (&resource.from, inside) {
-                    origin = match inside.as_os_str().is_empty() {
-                        true => from.clone(),
-                        false => from.join(inside),
-                    };
-                }
-            }
+            let origin = origin_of(&resources, path);
             // The server names the file as it was told of it, which may not be how its tab
             // does.
             let told = documents
@@ -552,8 +628,49 @@ impl Workspace {
                 });
             }
         }
+        self.check_written_over(&steps(&resources, false), cx)?;
         let files = planned;
         Ok(Plan { resources, files })
+    }
+
+    /// Whether what is at `path` may go: not the folder of the project, or one it is in.
+    fn can_delete(&self, path: &Path) -> Result<(), String> {
+        let root = self.project.as_ref();
+        let root = root.map(|project| project.entry(project.root()).path());
+        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        match root.is_some_and(|root| real(root).starts_with(real(path))) {
+            true => Err(format!("{} has the project in it", path.display())),
+            false => Ok(()),
+        }
+    }
+
+    /// An error if the `steps` write over a file that is open with unsaved changes: they
+    /// would be nowhere.
+    fn check_written_over(&self, steps: &[Step], cx: &App) -> Result<(), String> {
+        for (gone, to) in steps {
+            let Some(gone) = gone.filter(|_| to.is_some_and(is_kept)) else {
+                continue;
+            };
+            if !steps.iter().any(|(_, to)| *to == Some(gone)) {
+                continue;
+            }
+            let real = fs::canonicalize(gone).ok();
+            let unsaved = self.open_files.iter().find(|file| {
+                let is_modified = |view: &EntityId| {
+                    let document = self.view_document(*view, cx);
+                    let data = self.editor_data.get(view);
+                    document.is_some_and(|it| it.read(cx).is_modified())
+                        || data.is_some_and(|it| it.read(cx).is_modified())
+                };
+                let inside = fs::canonicalize(&file.path).ok().zip(real.as_ref());
+                inside.is_some_and(|(path, real)| path.starts_with(real))
+                    && file.views.iter().any(is_modified)
+            });
+            if let Some(file) = unsaved {
+                return Err(format!("{} has unsaved changes", file.path.display()));
+            }
+        }
+        Ok(())
     }
 
     /// Makes the planned changes: the files are created and renamed, then the files on disk
@@ -562,6 +679,7 @@ impl Workspace {
     fn make_workspace_edit(
         &mut self,
         plan: Plan,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<MadeEdit, String> {
         let Plan { resources, files } = plan;
@@ -583,17 +701,16 @@ impl Workspace {
                 format: *format,
             });
         }
-        if !resources.is_empty() {
-            let steps = steps(&resources, false);
-            let moves = self.tab_moves(&steps);
-            take_steps(&steps)?;
-            self.follow_resources(moves, cx);
-        }
+        let moves = self.tab_moves(&steps(&resources, false));
+        take_steps(&steps(&resources, false))?;
         if let Err(why) = write_files(&parts, false) {
             let _ = take_steps(&steps(&resources, true));
-            let back = self.tab_moves(&steps(&resources, true));
-            self.follow_resources(back, cx);
             return Err(why);
+        }
+        if !resources.is_empty() {
+            self.follow_resources(moves, window, cx);
+            // The tab of a file that was created over shows the new one.
+            self.check_open_files(window, cx);
         }
         for file in files {
             let Target::Document(document) = &file.target else {
@@ -627,6 +744,10 @@ impl Workspace {
             let (Some(from), Some(to)) = *step else {
                 continue;
             };
+            // One with a new file created in its place keeps its tabs.
+            if is_kept(to) && steps.contains(&(None, Some(from))) {
+                continue;
+            }
             let real = fs::canonicalize(from).ok();
             for file in &self.open_files {
                 let path = fs::canonicalize(&file.path).ok();
@@ -645,12 +766,24 @@ impl Workspace {
         moves
     }
 
-    /// After files were created, renamed or put back: the tree shows them where they are,
-    /// and the tabs follow the renamed ones (see [`Workspace::tab_moves`]).
-    fn follow_resources(&mut self, moves: Vec<(PathBuf, PathBuf)>, cx: &mut Context<Self>) {
+    /// After files were created, renamed, deleted or put back: the tree shows them where they
+    /// are, and the tabs follow the renamed ones (see [`Workspace::tab_moves`]) and close with
+    /// the deleted ones.
+    fn follow_resources(
+        &mut self,
+        moves: Vec<(PathBuf, PathBuf)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.refresh_project(cx);
         for (from, to) in moves {
-            self.move_open_files(&from, &to, cx);
+            if is_kept(&to) {
+                self.close_deleted(&from, window, cx);
+            } else if is_kept(&from) {
+                self.unmark_deleted(&to, cx);
+            } else {
+                self.move_open_files(&from, &to, cx);
+            }
         }
     }
 }
@@ -739,7 +872,7 @@ impl Workspace {
         let moves = self.tab_moves(&steps);
         let done = match changed {
             Some(path) => Err(format!("{} changed since", path.display())),
-            None => steps_fit(&steps),
+            None => steps_fit(&steps).and_then(|()| self.check_written_over(&steps, cx)),
         };
         // The texts are changed where the edit leaves the files: before they go back to
         // where they were, or after they are there again.
@@ -770,6 +903,9 @@ impl Workspace {
             if !made.documents.is_empty() || !made.files.is_empty() {
                 text.push_str(" The changes are now each file's own to undo.");
             }
+            if made.give_up_kept() {
+                text.push_str(" What was deleted is in the Trash.");
+            }
             let told = Notification::new(NotificationLevel::Warning, source, text);
             notify(told, cx);
             return true;
@@ -779,7 +915,7 @@ impl Workspace {
             // The tree still has them where they were.
             let from = |(from, _): &(PathBuf, PathBuf)| self.entry_at(from);
             let entries: Vec<Option<EntryId>> = renames.iter().map(from).collect();
-            self.follow_resources(moves, cx);
+            self.follow_resources(moves, window, cx);
             self.tell_renamed(&renames);
             for ((_, to), old) in renames.iter().zip(entries) {
                 if let (Some(explorer), Some(old), Some(new)) = (&explorer, old, self.entry_at(to))

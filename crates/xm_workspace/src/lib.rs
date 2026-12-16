@@ -52,6 +52,7 @@ mod file_tab;
 mod fuzzy;
 mod fuzzy_path;
 mod go_to_file;
+mod kept;
 mod language_server_status;
 mod language_servers;
 mod language_servers_popup;

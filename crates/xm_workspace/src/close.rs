@@ -131,6 +131,7 @@ impl Workspace {
             self.forget_run_roots(cx);
             self.stop_runs(cx);
             self.close_decorated(cx);
+            self.forget_made_edits();
             return true;
         }
         let closing = self.close_modified_tabs(window, cx);
@@ -144,6 +145,7 @@ impl Workspace {
                         workspace.forget_run_roots(cx);
                         workspace.stop_runs(cx);
                         workspace.close_decorated(cx);
+                        workspace.forget_made_edits();
                         window.remove_window();
                     })
                     .ok();
@@ -178,7 +180,7 @@ pub fn quit(cx: &mut App) {
         .filter_map(|window| window.downcast::<Workspace>())
         .collect();
     cx.spawn(async move |cx| {
-        for window in windows {
+        for window in &windows {
             let Ok(closing) = window.update(cx, |workspace, window, cx| {
                 workspace.close_modified_tabs(window, cx)
             }) else {
@@ -188,6 +190,10 @@ pub fn quit(cx: &mut App) {
             if !closing.await {
                 return;
             }
+        }
+        // Only now that none of them stays.
+        for window in windows {
+            let _ = window.update(cx, |workspace, _, _| workspace.forget_made_edits());
         }
         cx.update(|cx| cx.quit()).ok();
     })
