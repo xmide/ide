@@ -3386,6 +3386,16 @@ fn replace_in_files_changes_open_buffers_and_files_on_disk(cx: &mut TestAppConte
     });
     cx.simulate_keystrokes("cmd-z");
     assert_eq!(editors_state(&workspace, cx)[0].0, "call f(1)\n");
+    // The results follow, and what was replaced is said no more. The same for Redo.
+    let notice = |cx: &mut gpui::VisualTestContext| {
+        panel.read_with(cx, |panel, _| panel.notice().map(str::to_string))
+    };
+    expect_search(&previews, Some("3 results in 2 files"), &workspace, cx);
+    assert_eq!(notice(cx), None);
+    cx.simulate_keystrokes("cmd-shift-z");
+    expect_search(&previews[2..], Some("2 results in 1 file"), &workspace, cx);
+    cx.simulate_keystrokes("cmd-z");
+    expect_search(&previews, Some("3 results in 2 files"), &workspace, cx);
 
     // Replace All asks first; a file that is not open is changed on disk, keeping its
     // line endings and byte order mark, which is not of the first line.
@@ -3394,10 +3404,30 @@ fn replace_in_files_changes_open_buffers_and_files_on_disk(cx: &mut TestAppConte
     cx.run_until_parked();
     let written = std::fs::read_to_string(folder.0.join("b.rs")).unwrap();
     assert_eq!(written, "\u{feff}2_g 3_h\r\nend\r\n");
-    let notice = panel.read_with(cx, |panel, _| panel.notice().map(str::to_string));
-    let said = "Replaced 2 occurrences in 1 file; 1 file not open saved on disk.";
-    assert_eq!(notice.as_deref(), Some(said));
+    let said = "Replaced 3 occurrences in 2 files; 1 file not open saved on disk.";
+    assert_eq!(notice(cx).as_deref(), Some(said));
     expect_search(&[], Some("No results found"), &workspace, cx);
+
+    // Undone as one: the matches of the file on disk are back too.
+    cx.simulate_keystrokes("cmd-z");
+    expect_search(&previews, Some("3 results in 2 files"), &workspace, cx);
+    assert_eq!(notice(cx), None);
+    cx.simulate_keystrokes("cmd-shift-z");
+    expect_search(&[], Some("No results found"), &workspace, cx);
+    cx.simulate_keystrokes("cmd-z");
+
+    // A replacement in a single open file is that tab's to undo: once the file is closed
+    // and opened again there is nothing to take back.
+    expect_search(&previews, Some("3 results in 2 files"), &workspace, cx);
+    replace_line(cx);
+    cx.simulate_keystrokes("cmd-s cmd-w");
+    workspace.update_in(cx, |workspace, window, cx| {
+        let project = workspace.project().unwrap();
+        let path = project.entry(project.root()).path().join("a.rs");
+        workspace.open_file(path, window, cx);
+    });
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(editors_state(&workspace, cx)[0].0, "call 1_f\n");
 }
 
 #[gpui::test]

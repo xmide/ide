@@ -1133,6 +1133,16 @@ impl Workspace {
         }
     }
 
+    /// A replacement was undone or redone: the Search panel searches again, so it shows the
+    /// files as they are and no longer says what was replaced.
+    pub(crate) fn refresh_search(&self, cx: &mut Context<Self>) {
+        let view = self.panel_view(SearchPanel::ID).cloned();
+        if let Some(panel) = view.and_then(|view| view.downcast::<SearchPanel>().ok()) {
+            // Later: the panel reads this workspace.
+            cx.defer(move |cx| panel.update(cx, |panel, cx| panel.refresh(cx)));
+        }
+    }
+
     /// The text of the files open with unsaved edits, by path, for searches to read
     /// instead of the disk.
     pub(crate) fn unsaved_texts(&self, cx: &App) -> HashMap<PathBuf, String> {

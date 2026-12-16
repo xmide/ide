@@ -6,7 +6,7 @@
 //! left alone and counted as skipped.
 //!
 //! All of it is remembered as one operation, as a workspace edit is, for one undo to take it
-//! back in every file. Unlike one, a file that cannot be changed does not stop the others.
+//! back in every file; the results of the panel follow. Unlike one, a file that cannot be changed does not stop the others.
 
 use std::fmt;
 use std::ops::Range;
@@ -114,7 +114,7 @@ impl Workspace {
             report.files += usize::from(replaced > 0);
             report.skipped += skipped;
         }
-        if let Some(made) = MadeEdit::of_texts(documents, written) {
+        if let Some(made) = MadeEdit::of_replacement(documents, written) {
             self.remember(made);
         }
         report

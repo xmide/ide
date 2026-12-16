@@ -227,6 +227,8 @@ const REMEMBERED: usize = 32;
 pub(crate) struct MadeEdit {
     /// Whether it is taken back now.
     undone: bool,
+    /// Whether it is a replacement of the Search panel, whose results follow it.
+    is_replacement: bool,
     resources: Vec<Resource>,
     documents: Vec<DocumentPart>,
     files: Vec<FilePart>,
@@ -250,17 +252,21 @@ impl MadeEdit {
         let (from, to) = (Some(from.to_path_buf()), to.to_path_buf());
         Self {
             undone: false,
+            is_replacement: false,
             resources: vec![Resource { from, to }],
             documents: Vec::new(),
             files: Vec::new(),
         }
     }
 
-    /// Changes to texts only. `None` if a single document is all that changed: that is its
-    /// own to undo.
-    pub(crate) fn of_texts(documents: Vec<DocumentPart>, files: Vec<FilePart>) -> Option<Self> {
-        (!files.is_empty() || documents.len() > 1).then_some(Self {
+    /// What a Replace in Files changed. `None` if it changed nothing.
+    pub(crate) fn of_replacement(
+        documents: Vec<DocumentPart>,
+        files: Vec<FilePart>,
+    ) -> Option<Self> {
+        (!files.is_empty() || !documents.is_empty()).then_some(Self {
             undone: false,
+            is_replacement: true,
             resources: Vec::new(),
             documents,
             files,
@@ -272,7 +278,13 @@ impl MadeEdit {
     /// now: if that is something else, the user is told. Otherwise the text must be the one
     /// it had: a closed document may never have been saved, and what was undone may be older
     /// than what the file has now.
+    ///
+    /// A replacement in a single open document is that document's own to undo, and goes with
+    /// it.
     fn changed_closed_file(&self, path: &Path, text: &str) -> bool {
+        if self.is_replacement && self.files.is_empty() && self.documents.len() == 1 {
+            return false;
+        }
         let is_text = |had: &str| lines(had) == lines(text);
         let written = |file: &FilePart| match self.undone {
             true => file.origin.as_deref() == Some(path) && is_text(&file.before),
@@ -729,6 +741,7 @@ impl Workspace {
         let files = parts;
         Ok(MadeEdit {
             undone: false,
+            is_replacement: false,
             resources,
             documents,
             files,
@@ -941,6 +954,9 @@ impl Workspace {
         }
         // The files written that are open since show what they have now.
         self.check_open_files(window, cx);
+        if made.is_replacement {
+            self.refresh_search(cx);
+        }
         made.undone = undo;
         self.made_edits.insert(index, made);
         true
