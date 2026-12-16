@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Corners, DispatchPhase, Edges,
     Font, FontWeight, Hitbox, HitboxBehavior, Hsla, Modifiers, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, Pixels, Point, SharedString,
-    Size, Task, TextRun, WeakEntity, Window, canvas, div, font, point, prelude::*, px, size,
-    transparent_black,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, Pixels, Point, ScrollWheelEvent,
+    SharedString, Size, Task, TextRun, WeakEntity, Window, canvas, div, font, point, prelude::*,
+    px, size, transparent_black,
 };
 use lyon::algorithms::measure::{PathMeasurements, SampleType};
 use lyon::tessellation::{
@@ -34,6 +34,16 @@ const TOO_COMPLEX: &str = "its paths are too complex";
 
 /// While a canvas changes its size, how often the plugin is told.
 const TELL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Curves are built for a zoom of 1: much closer, their corners would be seen.
+const MAX_ZOOM: f32 = 4.0;
+const MIN_ZOOM: f32 = 0.1;
+/// Scrolling this far zooms by a factor of e, about 2.7.
+const ZOOM_DISTANCE: f32 = 200.0;
+/// A line of a mouse wheel that does not count in points.
+const SCROLL_LINE: Pixels = px(20.0);
+/// What can be seen beyond a drawing that is larger than its canvas.
+const MARGIN: f32 = 20.0;
 
 /// How long a dash is, and the gap after it.
 const DASH: f32 = 5.0;
@@ -146,6 +156,8 @@ pub struct Canvas {
     pub commands: Arc<[Command]>,
     /// Whether what the pointer does on it is reported.
     pub pointer: bool,
+    /// Whether the user can pan and zoom it.
+    pub navigable: bool,
 }
 
 impl Command {
@@ -220,6 +232,70 @@ struct Drawing {
     commands: Arc<[Command]>,
     /// The fill and the stroke of each path, in the order of the commands.
     paths: Vec<[Triangles; 2]>,
+    /// The corners of what it covers. The size of its texts is only about right.
+    extent: [Position; 2],
+}
+
+/// How a drawing is placed: its commands are zoomed, then shifted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Camera {
+    shift: Point<Pixels>,
+    zoom: f32,
+}
+
+impl Camera {
+    /// As the commands say.
+    const STILL: Self = Self {
+        shift: Point {
+            x: px(0.0),
+            y: px(0.0),
+        },
+        zoom: 1.0,
+    };
+
+    /// Where a position of the commands is.
+    fn place(self, position: Position) -> Point<Pixels> {
+        self.shift + point(px(position.x), px(position.y)) * self.zoom
+    }
+
+    /// The position of the commands that is at a place.
+    fn position(self, place: Point<Pixels>) -> Position {
+        let from = place - self.shift;
+        Position {
+            x: f32::from(from.x) / self.zoom,
+            y: f32::from(from.y) / self.zoom,
+        }
+    }
+
+    /// Zooms with what is at a place staying there.
+    fn zoomed(self, by: f32, place: Point<Pixels>) -> Self {
+        let zoom = (self.zoom * by).clamp(MIN_ZOOM, MAX_ZOOM);
+        let from = place - self.shift;
+        Self {
+            shift: place - from * (zoom / self.zoom),
+            zoom,
+        }
+    }
+
+    /// The nearest that does not lose the drawing. What there is to see is the canvas as it
+    /// is without pan and zoom, and what the drawing has beyond it: the canvas stays inside
+    /// that or, when it is zoomed out to be the smaller one, that inside the canvas.
+    fn kept(self, canvas: Size<Pixels>, [from, to]: [Position; 2]) -> Self {
+        let keep = |shift: Pixels, canvas: Pixels, from: f32, to: f32| {
+            let canvas = f32::from(canvas);
+            let from = if from < 0.0 { from - MARGIN } else { 0.0 };
+            let to = if to > canvas { to + MARGIN } else { canvas };
+            let [start, end] = [-from * self.zoom, canvas - to * self.zoom];
+            px(f32::from(shift).clamp(start.min(end), start.max(end)))
+        };
+        Self {
+            shift: point(
+                keep(self.shift.x, canvas.width, from.x, to.x),
+                keep(self.shift.y, canvas.height, from.y, to.y),
+            ),
+            ..self
+        }
+    }
 }
 
 /// What a canvas node keeps while it exists.
@@ -238,18 +314,32 @@ pub(crate) struct CanvasState {
     hovered: bool,
     /// The button that went down on it and is not up yet.
     held: Option<MouseButton>,
+    camera: Camera,
+}
+
+impl CanvasState {
+    /// Takes the nearest camera that keeps the drawing in sight. Whether it is another one.
+    fn keep_camera(&mut self, camera: Camera) -> bool {
+        let extent = match &self.shown {
+            Some(Ok(drawing)) => drawing.extent,
+            _ => [Position { x: 0.0, y: 0.0 }; 2],
+        };
+        let before = self.camera;
+        self.camera = camera.kept(self.size, extent);
+        self.camera != before
+    }
 }
 
 impl TreeView {
     /// Makes `canvases` match the tree's canvas nodes, and builds the drawings that changed.
     pub(crate) fn sync_canvases(&mut self, cx: &mut Context<Self>) {
         let nodes = self.tree.nodes().filter_map(|node| match &node.kind {
-            NodeKind::Canvas(canvas) => Some((node.id, canvas.commands.clone())),
+            NodeKind::Canvas(canvas) => Some((node.id, canvas.clone())),
             _ => None,
         });
-        let nodes: HashMap<NodeId, Arc<[Command]>> = nodes.collect();
+        let nodes: HashMap<NodeId, Canvas> = nodes.collect();
         self.canvases.retain(|id, _| nodes.contains_key(id));
-        for (id, wanted) in nodes {
+        for (id, canvas) in nodes {
             let state = self.canvases.entry(id).or_insert_with(|| CanvasState {
                 wanted: Arc::new([]),
                 shown: None,
@@ -259,9 +349,13 @@ impl TreeView {
                 telling: None,
                 hovered: false,
                 held: None,
+                camera: Camera::STILL,
             });
-            if !Arc::ptr_eq(&state.wanted, &wanted) {
-                state.wanted = wanted;
+            if !canvas.navigable {
+                state.camera = Camera::STILL;
+            }
+            if !Arc::ptr_eq(&state.wanted, &canvas.commands) {
+                state.wanted = canvas.commands;
                 self.build_canvas(id, cx);
             }
         }
@@ -303,7 +397,12 @@ impl TreeView {
         let Some(state) = self.canvases.get_mut(&id) else {
             return;
         };
-        state.size = size;
+        if state.size != size {
+            state.size = size;
+            if state.keep_camera(state.camera) {
+                cx.notify();
+            }
+        }
         let is_empty = size.width <= px(0.0) || size.height <= px(0.0);
         if state.size == state.told || state.telling.is_some() || is_empty {
             return;
@@ -342,14 +441,9 @@ impl TreeView {
         let Some(state) = self.canvases.get_mut(&id) else {
             return;
         };
+        let at = state.camera.position(event.position - origin);
         let mut did = |action, button| {
-            cx.emit(pointer(
-                id,
-                action,
-                event.position - origin,
-                button,
-                event.modifiers,
-            ));
+            cx.emit(pointer(id, action, at, button, event.modifiers));
         };
         // It went up where the window could not see it.
         if event.pressed_button.is_none()
@@ -411,7 +505,7 @@ impl TreeView {
                     return;
                 };
                 (state.held, state.hovered) = (Some(event.button), true);
-                let at = event.position - origin;
+                let at = state.camera.position(event.position - origin);
                 let button = Some(event.button);
                 let mut pressed = pointer(id, PointerAction::Pressed, at, button, event.modifiers);
                 if let Event::CanvasPointer { click_count, .. } = &mut pressed {
@@ -430,10 +524,64 @@ impl TreeView {
                     && state.held == Some(event.button)
                 {
                     state.held = None;
-                    let (action, at) = (PointerAction::Released, event.position - origin);
+                    let at = state.camera.position(event.position - origin);
+                    let action = PointerAction::Released;
                     cx.emit(pointer(id, action, at, Some(event.button), event.modifiers));
                 }
             });
+        });
+    }
+
+    /// Scrolled over a navigable canvas. Whether that moved it: if not, it is for what the
+    /// canvas is in.
+    fn canvas_scrolled(
+        &mut self,
+        id: NodeId,
+        event: &ScrollWheelEvent,
+        origin: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(state) = self.canvases.get_mut(&id) else {
+            return false;
+        };
+        let delta = event.delta.pixel_delta(SCROLL_LINE);
+        let place = event.position - origin;
+        let mut camera = state.camera;
+        let zooms = event.modifiers.secondary();
+        if zooms {
+            camera = camera.zoomed((f32::from(delta.y) / ZOOM_DISTANCE).exp(), place);
+        } else {
+            camera.shift += delta;
+        }
+        let moved = state.keep_camera(camera);
+        if moved {
+            cx.notify();
+            // Another part of the drawing is under the pointer now.
+            if state.hovered {
+                let at = state.camera.position(place);
+                let action = PointerAction::Moved;
+                cx.emit(pointer(id, action, at, state.held, event.modifiers));
+            }
+        }
+        moved || zooms
+    }
+
+    fn listen_to_scrolling(
+        id: NodeId,
+        hitbox: &Hitbox,
+        view: &WeakEntity<Self>,
+        window: &mut Window,
+    ) {
+        let (over, view) = (hitbox.clone(), view.clone());
+        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || !over.should_handle_scroll(window) {
+                return;
+            }
+            let origin = over.bounds.origin;
+            let taken = view.update(cx, |view, cx| view.canvas_scrolled(id, event, origin, cx));
+            if taken.unwrap_or(false) {
+                cx.stop_propagation();
+            }
         });
     }
 
@@ -448,14 +596,17 @@ impl TreeView {
             .debug_selector(|| format!("ui-node-{id}"))
             .min_w_0()
             .min_h_0();
-        let shown = self.canvases.get(&id).and_then(|state| state.shown.clone());
+        let state = self.canvases.get(&id);
+        let camera = state.map_or(Camera::STILL, |state| state.camera);
+        let shown = state.and_then(|state| state.shown.clone());
         if let Some(Err(reason)) = shown {
             let text = format!("This drawing cannot be shown: {reason}.");
             return crate::image::problem(place, text, colors);
         }
         let shown = shown.and_then(Result::ok);
         let (colors, font, font_size) = (*colors, self.font.clone(), self.font_size);
-        let (view, wants_pointer) = (cx.entity().downgrade(), drawing.pointer);
+        let (wants_pointer, navigable) = (drawing.pointer, drawing.navigable);
+        let view = cx.entity().downgrade();
         let listener = view.clone();
         let drawn = canvas(
             move |bounds, window, cx| {
@@ -464,12 +615,22 @@ impl TreeView {
                 cx.defer(move |cx| {
                     let _ = view.update(cx, |view, cx| view.canvas_drawn(id, bounds.size, cx));
                 });
-                wants_pointer.then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal))
+                let listens = wants_pointer || navigable;
+                listens.then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal))
             },
             move |bounds, hitbox, window, cx| {
-                if let Some(hitbox) = hitbox {
-                    Self::listen_to_pointer(id, &hitbox, &listener, window);
+                if let Some(hitbox) = &hitbox {
+                    if wants_pointer {
+                        Self::listen_to_pointer(id, hitbox, &listener, window);
+                    }
+                    if navigable {
+                        Self::listen_to_scrolling(id, hitbox, &listener, window);
+                    }
                 }
+                let camera = Camera {
+                    shift: bounds.origin + camera.shift,
+                    ..camera
+                };
                 let Some(drawing) = shown else {
                     return;
                 };
@@ -482,11 +643,11 @@ impl TreeView {
                             let built = paths.next().into_iter().flatten();
                             for (triangles, color) in built.zip(colors_of) {
                                 if let Some(color) = color.filter(|_| !triangles.is_empty()) {
-                                    window.paint_path(placed(triangles, bounds.origin), color);
+                                    window.paint_path(placed(triangles, camera), color);
                                 }
                             }
                         } else {
-                            paint(command, bounds, &colors, &font, font_size, window, cx);
+                            paint(command, camera, &colors, &font, font_size, window, cx);
                         }
                     }
                 });
@@ -504,21 +665,18 @@ impl TreeView {
     }
 }
 
-/// What the pointer did, `at` a place from the corner of the canvas.
+/// What the pointer did, `at` a position of the commands.
 fn pointer(
     node: NodeId,
     action: PointerAction,
-    at: Point<Pixels>,
+    at: Position,
     button: Option<MouseButton>,
     modifiers: Modifiers,
 ) -> Event {
     Event::CanvasPointer {
         node,
         action,
-        position: Position {
-            x: at.x.into(),
-            y: at.y.into(),
-        },
+        position: at,
         button,
         click_count: 0,
         modifiers,
@@ -527,7 +685,7 @@ fn pointer(
 
 fn paint(
     command: &Command,
-    canvas: Bounds<Pixels>,
+    camera: Camera,
     colors: &ThemeColors,
     base: &Font,
     base_size: Pixels,
@@ -536,7 +694,7 @@ fn paint(
 ) {
     match command {
         Command::Rectangle { .. } => {
-            if let Some(quad) = quad(command, canvas, colors) {
+            if let Some(quad) = quad(command, camera, colors) {
                 window.paint_quad(quad);
             }
         }
@@ -551,7 +709,18 @@ fn paint(
             bold,
             monospace,
         } => {
-            let size = size.map_or(base_size, |size| px(size.max(1.0)));
+            let size = size.map_or(base_size, |size| px(size.max(1.0))) * camera.zoom;
+            // Each size has its own pictures of the letters, which are kept: not one for each
+            // step of a zoom.
+            let size = px((f32::from(size) * 4.0).round() / 4.0);
+            let height = size * 1.5;
+            let middle = camera.place(*at);
+            let seen = window.content_mask().bounds;
+            // Too small to be read, or out of sight.
+            if size < px(1.0) || middle.y + height < seen.top() || middle.y - height > seen.bottom()
+            {
+                return;
+            }
             let mut font = if *monospace {
                 font(FONT_FAMILY)
             } else {
@@ -576,8 +745,7 @@ fn paint(
                 TextAlign::Middle => line.width / 2.0,
                 TextAlign::End => line.width,
             };
-            let height = size * 1.5;
-            let origin = canvas.origin + point(px(at.x) - before, px(at.y) - height / 2.0);
+            let origin = middle - point(before, height / 2.0);
             // What cannot be drawn is left out.
             let _ = line.paint(origin, height, window, cx);
         }
@@ -586,7 +754,7 @@ fn paint(
 
 /// A rectangle as GPUI draws it, whose border is inside its bounds. `None` for one without
 /// a size.
-fn quad(command: &Command, canvas: Bounds<Pixels>, colors: &ThemeColors) -> Option<PaintQuad> {
+fn quad(command: &Command, camera: Camera, colors: &ThemeColors) -> Option<PaintQuad> {
     let Command::Rectangle {
         origin,
         width,
@@ -608,15 +776,21 @@ fn quad(command: &Command, canvas: Bounds<Pixels>, colors: &ThemeColors) -> Opti
         false => 0.0,
     };
     let bounds = Bounds {
-        origin: canvas.origin + point(px(origin.x - around), px(origin.y - around)),
-        size: size(px(width + line), px(height + line)),
+        origin: camera.place(Position {
+            x: origin.x - around,
+            y: origin.y - around,
+        }),
+        size: size(
+            px((width + line) * camera.zoom),
+            px((height + line) * camera.zoom),
+        ),
     };
     let fill = fill.map_or_else(transparent_black, |fill| fill.resolve(colors));
     Some(PaintQuad {
         bounds,
-        corner_radii: Corners::all(px(corner)),
+        corner_radii: Corners::all(px(corner * camera.zoom)),
         background: fill.into(),
-        border_widths: Edges::all(px(line)),
+        border_widths: Edges::all(px(line * camera.zoom)),
         border_color: stroke.map_or_else(transparent_black, |it| it.color.resolve(colors)),
         border_style: match stroke {
             Some(stroke) if stroke.dashed => BorderStyle::Dashed,
@@ -652,7 +826,61 @@ fn build(commands: Arc<[Command]>) -> Result<Drawing, &'static str> {
             return Err(TOO_COMPLEX);
         }
     }
-    Ok(Drawing { commands, paths })
+    let extent = extent(&commands, &paths);
+    Ok(Drawing {
+        commands,
+        paths,
+        extent,
+    })
+}
+
+fn extent(commands: &[Command], paths: &[[Triangles; 2]]) -> [Position; 2] {
+    let mut extent: Option<[Position; 2]> = None;
+    let mut cover = |position: Position| {
+        let [from, to] = extent.get_or_insert([position; 2]);
+        (from.x, from.y) = (from.x.min(position.x), from.y.min(position.y));
+        (to.x, to.y) = (to.x.max(position.x), to.y.max(position.y));
+    };
+    for command in commands {
+        let (x, y, width, height) = match command {
+            Command::Rectangle {
+                origin,
+                width,
+                height,
+                ..
+            } => (origin.x, origin.y, *width, *height),
+            Command::Text {
+                at,
+                content,
+                align,
+                size,
+                ..
+            } => {
+                let size = size.unwrap_or(13.0);
+                let width = content.chars().count() as f32 * size * 0.6;
+                let before = match align {
+                    TextAlign::Start => 0.0,
+                    TextAlign::Middle => width / 2.0,
+                    TextAlign::End => width,
+                };
+                (at.x - before, at.y - size / 2.0, width, size)
+            }
+            Command::Path { .. } => continue,
+        };
+        cover(Position { x, y });
+        cover(Position {
+            x: x + width,
+            y: y + height,
+        });
+    }
+    paths
+        .iter()
+        .flatten()
+        .flatten()
+        .flatten()
+        .copied()
+        .for_each(cover);
+    extent.unwrap_or([Position { x: 0.0, y: 0.0 }; 2])
 }
 
 fn outline(steps: &[PathStep]) -> lyon::path::Path {
@@ -737,9 +965,9 @@ fn triangles(buffers: &VertexBuffers<Position, u16>) -> Triangles {
         .collect()
 }
 
-/// The triangles of a path as GPUI draws them, with the corner of the canvas at `origin`.
-fn placed(triangles: &Triangles, origin: Point<Pixels>) -> Path<Pixels> {
-    let at = |position: Position| origin + point(px(position.x), px(position.y));
+/// The triangles of a path as GPUI draws them.
+fn placed(triangles: &Triangles, camera: Camera) -> Path<Pixels> {
+    let at = |position: Position| camera.place(position);
     let mut path = Path::new(at(triangles[0][0]));
     // All of each triangle is inside: the edges are not curves.
     let inside = (point(0.0, 1.0), point(0.0, 1.0), point(0.0, 1.0));
@@ -804,9 +1032,12 @@ mod tests {
 
     #[test]
     fn a_rectangle_has_its_stroke_centred_on_its_edge() {
-        let canvas = Bounds::new(point(px(100.0), px(100.0)), size(px(50.0), px(50.0)));
+        let camera = Camera {
+            shift: point(px(100.0), px(100.0)),
+            zoom: 1.0,
+        };
         let colors = xm_theme::Theme::dark().colors;
-        let drawn = quad(&rectangle(50.0, Some(STROKE)), canvas, &colors).unwrap();
+        let drawn = quad(&rectangle(50.0, Some(STROKE)), camera, &colors).unwrap();
         let expected = Bounds::new(point(px(109.0), px(119.0)), size(px(32.0), px(22.0)));
         assert_eq!(drawn.bounds, expected);
         // As round as it can be.
@@ -814,9 +1045,19 @@ mod tests {
         assert_eq!(drawn.border_color, colors.border);
         assert_eq!(drawn.background, colors.elevated_background.into());
         let light = xm_theme::Theme::light().colors;
-        let drawn = quad(&rectangle(0.0, None), canvas, &light).unwrap();
+        let drawn = quad(&rectangle(0.0, None), camera, &light).unwrap();
         assert_eq!(drawn.bounds.size, size(px(30.0), px(20.0)));
         assert_eq!(drawn.background, light.elevated_background.into());
+        // All of it is zoomed, its edge too.
+        let twice = Camera {
+            zoom: 2.0,
+            ..camera
+        };
+        let drawn = quad(&rectangle(50.0, Some(STROKE)), twice, &colors).unwrap();
+        let expected = Bounds::new(point(px(118.0), px(138.0)), size(px(64.0), px(44.0)));
+        assert_eq!(drawn.bounds, expected);
+        assert_eq!(drawn.corner_radii, Corners::all(px(22.0)));
+        assert_eq!(drawn.border_widths, Edges::all(px(4.0)));
     }
 
     #[test]
@@ -907,6 +1148,7 @@ mod tests {
                     height: None,
                     commands: commands.into(),
                     pointer: false,
+                    navigable: false,
                 }),
                 children: Vec::new(),
             }],
@@ -976,6 +1218,7 @@ mod tests {
                 height: Some(50),
                 commands: Arc::new([]),
                 pointer,
+                navigable: false,
             }),
             children: Vec::new(),
         };
@@ -1053,6 +1296,99 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_navigable_canvas_is_panned_and_zoomed(cx: &mut TestAppContext) {
+        cx.update(xm_theme::init);
+        // A canvas of 100 by 50 in the corner, with a drawing of 300 by 40.
+        let tree = |navigable, width| Tree {
+            root: 1,
+            nodes: vec![Node {
+                id: 1,
+                kind: NodeKind::Canvas(Canvas {
+                    width: Some(100),
+                    height: Some(50),
+                    commands: Arc::new([Command::Rectangle {
+                        origin: Position { x: 0.0, y: 0.0 },
+                        width,
+                        height: 40.0,
+                        radius: 0.0,
+                        fill: Some(Color::Text),
+                        stroke: None,
+                    }]),
+                    pointer: true,
+                    navigable,
+                }),
+                children: Vec::new(),
+            }],
+        };
+        let moves = Rc::new(RefCell::new(Vec::new()));
+        let seen = moves.clone();
+        let first = tree(true, 300.0);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            cx.subscribe(&cx.entity(), move |_, _, event: &Event, _| {
+                if let Event::CanvasPointer { position, .. } = event {
+                    let rounded = |it: f32| (it * 10.0).round() / 10.0;
+                    seen.borrow_mut()
+                        .push((rounded(position.x), rounded(position.y)));
+                }
+            })
+            .detach();
+            TreeView::new(first, window, cx).unwrap()
+        });
+        cx.run_until_parked();
+        let corner = cx.debug_bounds("ui-node-1").unwrap().origin;
+        let at = corner + point(px(60.0), px(20.0));
+        let scroll = |cx: &mut gpui::VisualTestContext, x, y, modifiers| {
+            cx.simulate_event(ScrollWheelEvent {
+                position: at,
+                delta: gpui::ScrollDelta::Pixels(point(px(x), px(y))),
+                modifiers,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        let (none, zoom) = (Modifiers::default(), Modifiers::secondary_key());
+        cx.simulate_mouse_move(at, None, none);
+        assert_eq!(moves.take(), [(60.0, 20.0)]);
+
+        // To the right, and no further than its edge and the margin; down there is nothing.
+        scroll(cx, -50.0, -30.0, none);
+        assert_eq!(moves.take(), [(110.0, 20.0)]);
+        scroll(cx, -5000.0, 0.0, none);
+        assert_eq!(moves.take(), [(280.0, 20.0)]);
+        scroll(cx, -10.0, -10.0, none);
+        assert!(moves.take().is_empty());
+
+        // What is under the pointer stays there while zooming in, up to the limit, and a
+        // scroll then moves the drawing by less.
+        scroll(cx, 0.0, 100.0, zoom);
+        scroll(cx, 0.0, 5000.0, zoom);
+        assert_eq!(moves.take(), [(280.0, 20.0); 2]);
+        scroll(cx, 40.0, 0.0, none);
+        cx.simulate_click(at + point(px(8.0), px(4.0)), none);
+        assert_eq!(moves.take(), [(270.0, 20.0), (272.0, 21.0), (272.0, 21.0)]);
+
+        // Zoomed out as far as it goes, all of it is inside the canvas: 32 by 5.
+        scroll(cx, 0.0, -5000.0, zoom);
+        view.read_with(cx, |view, _| {
+            let camera = view.canvases[&1].camera;
+            assert!((camera.zoom - MIN_ZOOM).abs() < 1e-6);
+            let (x, y) = (f32::from(camera.shift.x), f32::from(camera.shift.y));
+            assert!((0.0..=68.0).contains(&x) && (0.0..=45.0).contains(&y));
+        });
+
+        // One that is not navigable is as its commands say.
+        view.update_in(cx, |view, window, cx| {
+            let still = [Patch::SetTree(tree(false, 300.0))];
+            view.apply(still, window, cx).unwrap();
+        });
+        cx.run_until_parked();
+        moves.take();
+        scroll(cx, -50.0, 0.0, none);
+        cx.simulate_mouse_move(at, None, none);
+        assert_eq!(moves.take(), [(60.0, 20.0)]);
+    }
+
+    #[gpui::test]
     fn a_canvas_has_the_size_it_says_or_the_room_there_is(cx: &mut TestAppContext) {
         cx.update(xm_theme::init);
         let node = |id, kind, children: &[NodeId]| Node {
@@ -1066,6 +1402,7 @@ mod tests {
                 height,
                 commands: commands.into(),
                 pointer: false,
+                navigable: false,
             })
         };
         let all = [

@@ -178,6 +178,7 @@ fn drawing(shown: &Shown) -> Canvas {
         height: None,
         commands,
         pointer: true,
+        navigable: true,
     }
 }
 

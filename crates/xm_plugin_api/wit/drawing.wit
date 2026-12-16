@@ -110,5 +110,9 @@ interface drawing {
         /// Whether the plugin wants `canvas-pointer` events. Without them, the pointer is
         /// for what the canvas is in, such as an item of a `list`.
         pointer: bool,
+        /// Whether the user can move around the drawing: scrolling pans it, as far as it goes
+        /// beyond the canvas, and scrolling with the key of commands zooms, from a tenth to
+        /// four times its size. The IDE does both; the commands stay as they are.
+        navigable: bool,
     }
 }

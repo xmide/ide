@@ -227,6 +227,7 @@ NodeKind::Canvas(Canvas {
     height: Some(200),
     commands: vec![Command::Line(Line { points, stroke })],
     pointer: false,
+    navigable: false,
 })
 ```
 
@@ -247,6 +248,11 @@ With `pointer: true` the canvas reports what the pointer does on it, as `Event::
 (decision-44): `Moved`, `Left`, `Pressed` and `Released`, with the position in the coordinates of
 the commands. What is at that position is yours to find. After a press, moves and the release
 arrive wherever the pointer goes, with the `button` that is down: that is a drag.
+
+With `navigable: true` the user can scroll to what of the drawing is outside the canvas, and zoom
+with the command key (control outside macOS) and scrolling. The IDE does it without asking the
+plugin: the commands do not change, and the positions of `Event::CanvasPointer` are in their
+coordinates at any zoom. `Moved` is also sent when the drawing moves under the pointer.
 
 ### Markdown
 

@@ -52,6 +52,7 @@ fn node(node: wit::Node) -> ui::Node {
             height: canvas.height,
             commands: canvas.commands.into_iter().map(command).collect(),
             pointer: canvas.pointer,
+            navigable: canvas.navigable,
         }),
         wit::NodeKind::Markdown(text) => ui::NodeKind::Markdown(text),
     };
