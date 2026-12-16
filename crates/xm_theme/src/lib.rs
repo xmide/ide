@@ -5,17 +5,21 @@
 //! for the role and any theme can answer.
 //!
 //! The application has one active theme, stored as a GPUI global. Views read it while
-//! rendering with [`colors`]; changing it with [`set_theme`] redraws every window.
+//! rendering with [`colors`]; changing it with [`set_theme`] redraws every window. What is kept
+//! to be drawn later holds a [`Color`] instead, which names the role.
 //!
 //! Only the two built-in themes exist for now. Loading and creating user themes comes later.
 
 mod builtin;
+mod color;
 
 use std::sync::Arc;
 
 use gpui::{App, Global, Hsla, SharedString, actions};
 use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_text::SyntaxKind;
+
+pub use color::Color;
 
 actions!(theme, [ToggleTheme]);
 

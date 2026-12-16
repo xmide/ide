@@ -23,9 +23,9 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use gpui::{Context, Hsla, SharedString};
-use xm_text::{Buffer, SyntaxKind};
-use xm_theme::ThemeColors;
+use gpui::{Context, SharedString};
+use xm_text::Buffer;
+use xm_theme::Color;
 
 use crate::display::{line_parts, merged_runs};
 use crate::document::{Change, Document, DocumentEvent};
@@ -39,32 +39,16 @@ pub struct DecorationOwner {
     pub name: SharedString,
 }
 
-/// A colour of a decoration: one the theme has, which changes with the theme, or one given.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum DecorationColor {
-    /// The colour the theme gives a kind of code.
-    Syntax(SyntaxKind),
-    Color(Hsla),
-}
-
-impl DecorationColor {
-    pub(crate) fn resolve(self, colors: &ThemeColors) -> Hsla {
-        match self {
-            Self::Syntax(kind) => colors.syntax.color(kind),
-            Self::Color(color) => color,
-        }
-    }
-}
-
-/// How decorated text looks. What is `None` is left as it is.
+/// How decorated text looks, in colours that follow the theme. What is `None` is left as it
+/// is.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RangeStyle {
     /// The colour of the text.
-    pub foreground: Option<DecorationColor>,
+    pub foreground: Option<Color>,
     /// The colour behind the text. Selected text shows the selection instead.
-    pub background: Option<DecorationColor>,
+    pub background: Option<Color>,
     /// A straight line under the text.
-    pub underline: Option<DecorationColor>,
+    pub underline: Option<Color>,
 }
 
 impl RangeStyle {
@@ -95,7 +79,7 @@ pub struct LineText {
     pub line: usize,
     pub text: SharedString,
     /// Its colour; without one it is drawn muted.
-    pub color: Option<DecorationColor>,
+    pub color: Option<Color>,
     /// Shown while the pointer rests on the text.
     pub hover: Option<SharedString>,
     /// Makes the text something to click: see [`DecorationClicked`].
@@ -109,7 +93,7 @@ pub struct InlineText {
     pub offset: usize,
     pub text: SharedString,
     /// Its colour; without one it is drawn muted.
-    pub color: Option<DecorationColor>,
+    pub color: Option<Color>,
     /// Shown while the pointer rests on the text.
     pub hover: Option<SharedString>,
     /// Makes the text something to click: see [`DecorationClicked`].
@@ -365,8 +349,8 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Focusable, TestAppContext, UnderlineStyle, VisualTestContext, px, rgb};
-    use xm_text::Selection;
+    use gpui::{Focusable, Hsla, TestAppContext, UnderlineStyle, VisualTestContext, px, rgb};
+    use xm_text::{Selection, SyntaxKind};
 
     use super::*;
     use crate::Editor;
@@ -379,8 +363,8 @@ mod tests {
         }
     }
 
-    fn colour(hex: u32) -> Option<DecorationColor> {
-        Some(DecorationColor::Color(rgb(hex).into()))
+    fn colour(hex: u32) -> Option<Color> {
+        Some(Color::Rgba(hex << 8 | 0xff))
     }
 
     fn decoration(range: Range<usize>, style: RangeStyle) -> RangeDecoration {
@@ -447,7 +431,7 @@ mod tests {
         };
         let green_lined = RangeStyle {
             foreground: colour(0x00ff00),
-            underline: Some(DecorationColor::Syntax(SyntaxKind::Comment)),
+            underline: Some(Color::Syntax(SyntaxKind::Comment)),
             ..RangeStyle::default()
         };
         let mut decorations = Decorations::default();
@@ -495,17 +479,17 @@ mod tests {
         let document = editor.read_with(cx, |editor, _| editor.document().clone());
         let (red, blue): (Hsla, Hsla) = (rgb(0xff0000).into(), rgb(0x0000ff).into());
         let marks = owner(0, "marks");
-        // `two` red on blue, `four` in the colour of comments, underlined.
+        // `two` red on blue, `four` in the colour of comments, underlined in that of warnings.
         let on_blue = RangeStyle {
             foreground: colour(0xff0000),
             background: colour(0x0000ff),
             underline: None,
         };
-        let comment = Some(DecorationColor::Syntax(SyntaxKind::Comment));
+        let comment = Some(Color::Syntax(SyntaxKind::Comment));
         let as_comment = RangeStyle {
             foreground: comment,
             background: None,
-            underline: comment,
+            underline: Some(Color::Warning),
         };
         document.update(cx, |document, cx| {
             let set = vec![
@@ -519,7 +503,7 @@ mod tests {
             let kept: Vec<_> = kept.map(|decoration| decoration.range.clone()).collect();
             assert_eq!(kept, [4..7, 14..18]);
         });
-        let comment_colour = cx.update(|_, cx| xm_theme::colors(cx).syntax.comment);
+        let dark = xm_theme::Theme::dark().colors;
         let line = |color| UnderlineStyle {
             thickness: px(1.0),
             color: Some(color),
@@ -530,17 +514,20 @@ mod tests {
             drawn(&editor, 1, cx),
             [(
                 6..10,
-                Some(comment_colour),
+                Some(dark.syntax.comment),
                 None,
-                Some(line(comment_colour))
+                Some(line(dark.notification_warning))
             )]
         );
 
-        // A theme's colour follows the theme.
+        // The theme's colours follow the theme.
         cx.update(|_, cx| xm_theme::set_theme(xm_theme::Theme::light(), cx));
-        let light = xm_theme::Theme::light().colors.syntax.comment;
-        assert_ne!(light, comment_colour);
-        assert_eq!(drawn(&editor, 1, cx)[0].1, Some(light));
+        let light = xm_theme::Theme::light().colors;
+        assert_ne!(light.syntax.comment, dark.syntax.comment);
+        assert_ne!(light.notification_warning, dark.notification_warning);
+        let (_, text, _, underline) = drawn(&editor, 1, cx)[0].clone();
+        assert_eq!(text, Some(light.syntax.comment));
+        assert_eq!(underline, Some(line(light.notification_warning)));
 
         // Text put in before moves them; undo and redo too, though they do not say what changed.
         document.update(cx, |document, cx| document.replace(&[(0..0, "a ")], cx));

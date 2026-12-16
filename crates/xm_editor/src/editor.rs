@@ -7,9 +7,10 @@ use gpui::{
     UnderlineStyle, Window, canvas, div, font, point, prelude::*, px, size,
 };
 use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection, Selections};
+use xm_theme::Color;
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
-use crate::decorations::{DecorationColor, RangeStyle};
+use crate::decorations::RangeStyle;
 use crate::display::{
     column_at, display_lines, drawn_offset, line_parts, line_runs, merged_runs, selected_columns,
     stop_at, with_insertions,
@@ -997,7 +998,7 @@ impl Render for Editor {
                 let runs = runs.map(|(range, code, decoration)| {
                     let (kind, wavy) = code.unwrap_or_default();
                     let decoration = decoration.unwrap_or_default();
-                    let resolve = |color: DecorationColor| color.resolve(&colors);
+                    let resolve = |color: Color| color.resolve(&colors);
                     let line = |(color, wavy): (Hsla, bool)| UnderlineStyle {
                         thickness: px(1.0),
                         color: Some(color),

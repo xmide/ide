@@ -1004,7 +1004,7 @@ impl Plugins {
                 name,
                 decorations,
             } => {
-                let decorations = convert::decorations(decorations, cx);
+                let decorations = convert::decorations(decorations);
                 xm_workspace::set_decorations(
                     &plugin_id,
                     document,
@@ -2397,8 +2397,8 @@ mod tests {
     fn a_plugin_that_decorates_is_a_decorator_and_its_sets_are_taken_as_the_editor_draws_them(
         cx: &mut TestAppContext,
     ) {
-        use xm_editor::DecorationColor;
         use xm_plugin_host::decorations as wit;
+        use xm_ui_tree::Color;
 
         cx.update(|cx| {
             xm_theme::init(cx);
@@ -2489,39 +2489,33 @@ mod tests {
                 action: Some("open".into()),
             }],
         };
-        cx.update(|cx| {
-            let colors = xm_theme::colors(cx);
-            let taken = convert::decorations(set, cx);
-            let range = &taken.ranges[0];
-            assert_eq!(
-                (range.range.clone(), range.hover.clone()),
-                (2..5, Some("a word".into()))
-            );
-            let keyword = DecorationColor::Syntax(xm_text::SyntaxKind::Keyword);
-            assert_eq!(range.style.foreground, Some(keyword));
-            let red = DecorationColor::Color(gpui::rgb(0xff0000).into());
-            assert_eq!(range.style.background, Some(red));
-            let error = DecorationColor::Color(colors.notification_error);
-            assert_eq!(range.style.underline, Some(error));
-            let after = &taken.line_texts[0];
-            assert_eq!(
-                (after.line, after.text.as_ref(), after.color),
-                (3, "Ana", None)
-            );
-            assert_eq!(after.action, Some("who".into()));
-            let inline = &taken.inline_texts[0];
-            assert_eq!((inline.offset, inline.text.as_ref()), (7, ": i32"));
-            assert_eq!(
-                inline.color,
-                Some(DecorationColor::Color(colors.text_muted))
-            );
-            assert_eq!(inline.hover, Some("its type".into()));
-            let (marker, action) = &taken.markers[0];
-            assert_eq!((marker.line, action.clone()), (4, Some("open".into())));
-            assert_eq!(marker.look.icon, xm_editor::MarkerIcon::Glyph("a".into()));
-            assert_eq!(marker.look.color, colors.syntax.keyword);
-            assert_eq!(marker.look.tooltip, Some("covered".into()));
-        });
+        let taken = convert::decorations(set);
+        let range = &taken.ranges[0];
+        assert_eq!(
+            (range.range.clone(), range.hover.clone()),
+            (2..5, Some("a word".into()))
+        );
+        let keyword = Color::Syntax(xm_text::SyntaxKind::Keyword);
+        assert_eq!(range.style.foreground, Some(keyword));
+        let red = Color::Rgba(0xff00_00ff);
+        assert_eq!(range.style.background, Some(red));
+        // By their role, so they are those of whichever theme is in use.
+        assert_eq!(range.style.underline, Some(Color::Error));
+        let after = &taken.line_texts[0];
+        assert_eq!(
+            (after.line, after.text.as_ref(), after.color),
+            (3, "Ana", None)
+        );
+        assert_eq!(after.action, Some("who".into()));
+        let inline = &taken.inline_texts[0];
+        assert_eq!((inline.offset, inline.text.as_ref()), (7, ": i32"));
+        assert_eq!(inline.color, Some(Color::Muted));
+        assert_eq!(inline.hover, Some("its type".into()));
+        let (marker, action) = &taken.markers[0];
+        assert_eq!((marker.line, action.clone()), (4, Some("open".into())));
+        assert_eq!(marker.look.icon, xm_editor::MarkerIcon::Glyph("a".into()));
+        assert_eq!(marker.look.color, keyword);
+        assert_eq!(marker.look.tooltip, Some("covered".into()));
     }
 
     #[gpui::test]

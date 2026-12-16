@@ -39,8 +39,7 @@ pub mod settings;
 pub use actions::*;
 pub use completion::Completion;
 pub use decorations::{
-    DecorationClicked, DecorationColor, DecorationOwner, InlineText, LineText, RangeDecoration,
-    RangeStyle,
+    DecorationClicked, DecorationOwner, InlineText, LineText, RangeDecoration, RangeStyle,
 };
 pub use document::{Change, Document, DocumentEvent};
 pub use editor::{Editor, EditorEvent, Underline, ViewPosition};

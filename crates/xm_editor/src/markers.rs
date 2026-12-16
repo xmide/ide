@@ -16,9 +16,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use gpui::{Context, Div, Hsla, MouseDownEvent, MouseMoveEvent, Pixels, SharedString, Stateful};
+use gpui::{Context, Div, MouseDownEvent, MouseMoveEvent, Pixels, SharedString, Stateful};
 use gpui::{MouseButton, Window, div, prelude::*, px};
 use xm_text::{Buffer, Point};
+use xm_theme::{Color, ThemeColors};
 
 use crate::document::{Change, Document, DocumentEvent};
 use crate::editor::{Editor, EditorEvent};
@@ -44,11 +45,11 @@ pub enum MarkerIcon {
     Glyph(SharedString),
 }
 
-/// How a marker looks. The colour is the owner's to choose, from the theme.
+/// How a marker looks. The colour is the owner's to choose, and follows the theme.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarkerLook {
     pub icon: MarkerIcon,
-    pub color: Hsla,
+    pub color: Color,
     /// Shown next to the marker while the pointer is on it.
     pub tooltip: Option<SharedString>,
 }
@@ -171,12 +172,9 @@ impl Document {
     }
 }
 
-fn icon(look: &MarkerLook, ghost: bool) -> Div {
-    let color = if ghost {
-        look.color.opacity(0.4)
-    } else {
-        look.color
-    };
+fn icon(look: &MarkerLook, ghost: bool, colors: &ThemeColors) -> Div {
+    let color = look.color.resolve(colors);
+    let color = if ghost { color.opacity(0.4) } else { color };
     let shape = div().size(px(9.0)).rounded_full();
     match &look.icon {
         MarkerIcon::Dot => shape.bg(color),
@@ -225,6 +223,7 @@ impl Editor {
         rows: std::ops::Range<usize>,
         cx: &mut Context<Self>,
     ) -> (Stateful<Div>, Option<(usize, SharedString)>) {
+        let colors = xm_theme::colors(cx);
         let mut tooltip = None;
         let mut column = div().flex();
         for (owner, lane) in &self.document().read(cx).markers.lanes {
@@ -248,7 +247,7 @@ impl Editor {
                     tooltip = Some((line - rows.start, text));
                 }
                 let cell = div().h(LINE_HEIGHT).flex().items_center().justify_center();
-                cell.children(shown.map(|look| icon(look, marker.is_none())))
+                cell.children(shown.map(|look| icon(look, marker.is_none(), &colors)))
             });
             column = column.child(div().w(LANE_WIDTH).flex_none().children(cells));
         }
@@ -287,7 +286,6 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::black;
 
     const OWNER: MarkerOwner = MarkerOwner {
         order: 0,
@@ -303,7 +301,7 @@ mod tests {
     ) -> Vec<usize> {
         let look = MarkerLook {
             icon: MarkerIcon::Dot,
-            color: black(),
+            color: Color::Text,
             tooltip: None,
         };
         let marker = |&line| GutterMarker {
@@ -328,6 +326,24 @@ mod tests {
 
     // Lines start at 0, 4, 8 and 12.
     const TEXT: &str = "one\ntwo\ntri\nfor";
+
+    #[test]
+    fn a_marker_is_drawn_in_the_colour_its_role_has_in_the_theme() {
+        let ring = MarkerLook {
+            icon: MarkerIcon::Ring,
+            color: Color::Warning,
+            tooltip: None,
+        };
+        let themes = [xm_theme::Theme::dark(), xm_theme::Theme::light()];
+        let [dark, light] = themes.map(|theme| {
+            let color = theme.colors.notification_warning;
+            let drawn = |ghost| icon(&ring, ghost, &theme.colors).style().border_color;
+            assert_eq!(drawn(false), Some(color));
+            assert_eq!(drawn(true), Some(color.opacity(0.4)));
+            color
+        });
+        assert_ne!(dark, light);
+    }
 
     #[test]
     fn markers_follow_lines_put_in_and_taken_out_above() {
@@ -377,7 +393,7 @@ mod tests {
         });
         let look = |icon| MarkerLook {
             icon,
-            color: black(),
+            color: Color::Text,
             tooltip: Some("a marker".into()),
         };
         let second = MarkerOwner {
@@ -451,7 +467,7 @@ mod tests {
     fn a_lane_is_there_while_it_has_markers_or_a_ghost() {
         let look = MarkerLook {
             icon: MarkerIcon::Ring,
-            color: black(),
+            color: Color::Text,
             tooltip: None,
         };
         let mut markers = GutterMarkers::default();

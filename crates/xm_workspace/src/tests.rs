@@ -6741,13 +6741,12 @@ fn breakpoints_are_toggled_in_the_gutter_and_with_a_key_where_a_debugger_allows(
     let shown = |file: &Path, cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| {
             let document = workspace.document_of(file, cx).unwrap();
-            let color = xm_theme::colors(cx).breakpoint;
             let markers = document.read(cx).gutter_markers(BREAKPOINT_MARKERS);
             let marker = |marker: &xm_editor::GutterMarker| {
                 (
                     marker.line,
                     marker.look.icon.clone(),
-                    marker.look.color == color,
+                    marker.look.color == xm_theme::Color::Breakpoint,
                 )
             };
             markers.iter().map(marker).collect::<Vec<_>>()
@@ -7429,7 +7428,7 @@ fn a_decorators_markers_share_a_lane_and_its_documents_close_with_the_window(
         let marker = |&(line, action): &(usize, &'static str)| {
             let look = MarkerLook {
                 icon: MarkerIcon::Dot,
-                color: gpui::black(),
+                color: xm_theme::Color::Text,
                 tooltip: None,
             };
             let action = (!action.is_empty()).then(|| action.into());

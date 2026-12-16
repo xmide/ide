@@ -2,10 +2,9 @@
 //! (`xm_plugin_host::view`) and the ones `xm_ui_tree` holds and draws. The two sets say the
 //! same thing; they are separate so `xm_ui_tree` does not need the runtime.
 
-use gpui::{App, MouseButton};
+use gpui::MouseButton;
 use xm_editor::{
-    DecorationColor, GutterMarker, InlineText, LineText, MarkerIcon, MarkerLook, RangeDecoration,
-    RangeStyle,
+    GutterMarker, InlineText, LineText, MarkerIcon, MarkerLook, RangeDecoration, RangeStyle,
 };
 use xm_plugin_host::view as wit;
 use xm_plugin_host::{decorations, drawing, run, tests};
@@ -186,15 +185,6 @@ fn role(color: decorations::Color) -> ui::Color {
     ui::Color::Syntax(kind)
 }
 
-/// A colour as the editor takes it. The colours of syntax highlighting follow the theme; the
-/// others are those of the theme as it is now.
-fn color(color: decorations::Color, cx: &App) -> DecorationColor {
-    match role(color) {
-        ui::Color::Syntax(kind) => DecorationColor::Syntax(kind),
-        color => DecorationColor::Color(color.resolve(&xm_theme::colors(cx))),
-    }
-}
-
 fn position(point: drawing::Point) -> ui::Position {
     let drawing::Point { x, y } = point;
     ui::Position { x, y }
@@ -277,28 +267,27 @@ fn command(command: drawing::Command) -> ui::Command {
 }
 
 /// A set of decorations of the plugin API as the workspace takes it.
-pub(crate) fn decorations(set: decorations::DecorationSet, cx: &App) -> DocumentDecorations {
-    let color = |given: Option<decorations::Color>| given.map(|given| color(given, cx));
+pub(crate) fn decorations(set: decorations::DecorationSet) -> DocumentDecorations {
     let range = |range: decorations::RangeDecoration| RangeDecoration {
         range: range.start as usize..range.end as usize,
         style: RangeStyle {
-            foreground: color(range.style.foreground),
-            background: color(range.style.background),
-            underline: color(range.style.underline),
+            foreground: range.style.foreground.map(role),
+            background: range.style.background.map(role),
+            underline: range.style.underline.map(role),
         },
         hover: range.hover.map(Into::into),
     };
     let line_text = |text: decorations::LineText| LineText {
         line: text.line as usize,
         text: text.text.into(),
-        color: color(text.color),
+        color: text.color.map(role),
         hover: text.hover.map(Into::into),
         action: text.action.map(Into::into),
     };
     let inline_text = |text: decorations::InlineText| InlineText {
         offset: text.offset as usize,
         text: text.text.into(),
-        color: color(text.color),
+        color: text.color.map(role),
         hover: text.hover.map(Into::into),
         action: text.action.map(Into::into),
     };
@@ -311,13 +300,9 @@ pub(crate) fn decorations(set: decorations::DecorationSet, cx: &App) -> Document
                 MarkerIcon::Glyph(glyph.chars().take(1).collect::<String>().into())
             }
         };
-        let color = match self::color(marker.color, cx) {
-            DecorationColor::Color(color) => color,
-            DecorationColor::Syntax(kind) => xm_theme::colors(cx).syntax.color(kind),
-        };
         let look = MarkerLook {
             icon,
-            color,
+            color: role(marker.color),
             tooltip: marker.hover.map(Into::into),
         };
         let line = marker.line as usize;

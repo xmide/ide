@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use gpui::{Context, EntityId, SharedString};
 use xm_editor::{GutterMarker, GutterPlace, MarkerIcon, MarkerLook, MarkerOwner};
 use xm_tests::TestState;
+use xm_theme::Color;
 
 use crate::{Tests, Workspace, run_tests};
 
@@ -40,7 +41,6 @@ impl Workspace {
     /// what a failed one said. While the tests of a file are the same, on the same lines
     /// of the model, the markers stay on the lines the edits took them to.
     pub(crate) fn sync_test_markers(&mut self, cx: &mut Context<Self>) {
-        let colors = xm_theme::colors(cx);
         let mut found: HashMap<PathBuf, Vec<(MarkedTest, MarkerLook)>> = HashMap::new();
         let tests = cx.try_global::<Tests>().map(Tests::explorer);
         let roots = self.test_roots();
@@ -56,18 +56,18 @@ impl Workspace {
                 let name = &item.label;
                 let state = root.state(&item.id);
                 let (glyph, color, tooltip) = match state {
-                    None => ("\u{25b7}", colors.text_muted, format!("Run {name}")),
+                    None => ("\u{25b7}", Color::Muted, format!("Run {name}")),
                     Some(TestState::Running) => {
                         let says = format!("{name} is running");
-                        ("\u{25d4}", colors.notification_info, says)
+                        ("\u{25d4}", Color::Info, says)
                     }
                     Some(TestState::Passed) => {
                         let says = format!("{name} passed. Click to run it again");
-                        ("\u{2713}", colors.test_passed, says)
+                        ("\u{2713}", Color::TestPassed, says)
                     }
                     Some(TestState::Skipped) => {
                         let says = format!("{name} was skipped. Click to run it");
-                        ("\u{2298}", colors.text_muted, says)
+                        ("\u{2298}", Color::Muted, says)
                     }
                     Some(TestState::Failed) => {
                         let result = root.result(&item.id);
@@ -76,7 +76,7 @@ impl Workspace {
                             Some(message) => format!("{name} failed: {message}"),
                             None => format!("{name} failed. Click to run it again"),
                         };
-                        ("\u{2717}", colors.test_failed, says)
+                        ("\u{2717}", Color::TestFailed, says)
                     }
                 };
                 let look = MarkerLook {

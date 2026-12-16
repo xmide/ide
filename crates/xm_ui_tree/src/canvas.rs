@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Corners, DispatchPhase, Edges,
-    Font, FontWeight, Hitbox, HitboxBehavior, Hsla, Modifiers, MouseButton, MouseDownEvent,
+    Font, FontWeight, Hitbox, HitboxBehavior, Modifiers, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, Pixels, Point, ScrollWheelEvent,
     SharedString, Size, Task, TextRun, WeakEntity, Window, canvas, div, font, point, prelude::*,
     px, size, transparent_black,
@@ -17,8 +17,7 @@ use lyon::tessellation::{
     StrokeVertex, VertexBuffers,
 };
 use xm_editor::settings::FONT_FAMILY;
-use xm_text::SyntaxKind;
-use xm_theme::ThemeColors;
+use xm_theme::{Color, ThemeColors};
 
 use crate::{Event, NodeId, NodeKind, PointerAction, TreeView};
 
@@ -47,41 +46,6 @@ const MARGIN: f32 = 20.0;
 
 /// How long a dash is, and the gap after it.
 const DASH: f32 = 5.0;
-
-/// A colour of the theme by its role, or a fixed one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Color {
-    Text,
-    Muted,
-    Accent,
-    Info,
-    Warning,
-    Error,
-    Border,
-    /// Behind something that stands out from what is around it.
-    Surface,
-    Syntax(SyntaxKind),
-    /// As `0xRRGGBBAA`.
-    Rgba(u32),
-}
-
-impl Color {
-    #[must_use]
-    pub fn resolve(self, colors: &ThemeColors) -> Hsla {
-        match self {
-            Self::Text => colors.text,
-            Self::Muted => colors.text_muted,
-            Self::Accent => colors.accent,
-            Self::Info => colors.notification_info,
-            Self::Warning => colors.notification_warning,
-            Self::Error => colors.notification_error,
-            Self::Border => colors.border,
-            Self::Surface => colors.elevated_background,
-            Self::Syntax(kind) => colors.syntax.color(kind),
-            Self::Rgba(rgba) => gpui::rgba(rgba).into(),
-        }
-    }
-}
 
 /// In points, from the top left corner of the canvas.
 #[derive(Clone, Copy, Debug, PartialEq)]

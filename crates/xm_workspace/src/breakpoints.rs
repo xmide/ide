@@ -23,6 +23,7 @@ use xm_editor::{
 };
 use xm_project::{Breakpoint, BreakpointId, BreakpointShown, Breakpoints};
 use xm_text::Selection;
+use xm_theme::Color;
 
 use crate::breakpoint_edit::{BreakpointOption, UNSUPPORTED};
 use crate::{Notification, NotificationLevel, Workspace, language_id, notify};
@@ -270,7 +271,6 @@ impl Workspace {
         let Some(document) = self.document_of(file, cx) else {
             return;
         };
-        let colors = xm_theme::colors(cx);
         let unsupported = self.unsupported_breakpoint_options(file, cx);
         let look = |shown: BreakpointShown, breakpoint: &Breakpoint| {
             let hollow = shown == BreakpointShown::Unverified;
@@ -288,8 +288,8 @@ impl Workspace {
                 (false, false, true) => MarkerIcon::Ring,
             };
             let color = match shown {
-                BreakpointShown::Disabled => colors.breakpoint_disabled,
-                _ => colors.breakpoint,
+                BreakpointShown::Disabled => Color::BreakpointDisabled,
+                _ => Color::Breakpoint,
             };
             let says = breakpoint_says(breakpoint, &unsupported);
             let tooltip = (!says.is_empty()).then(|| SharedString::from(says));

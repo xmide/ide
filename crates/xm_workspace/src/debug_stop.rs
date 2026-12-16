@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use xm_editor::{Editor, GutterMarker, MarkerIcon, MarkerLook, MarkerOwner};
 use xm_project::DebugSessionId;
 use xm_text::{Point, Selection};
+use xm_theme::Color;
 
 use crate::Workspace;
 use crate::debug_sessions::{DebugSession, DebugSessionState, SessionNews};
@@ -342,7 +343,7 @@ impl Workspace {
             line,
             look: MarkerLook {
                 icon: MarkerIcon::Glyph("▷".into()),
-                color: xm_theme::colors(cx).debug_chosen_frame_line,
+                color: Color::DebugChosenFrameLine,
                 tooltip: Some("The chosen frame of the call stack is here".into()),
             },
         };
@@ -407,7 +408,7 @@ impl Workspace {
             line,
             look: MarkerLook {
                 icon: MarkerIcon::Glyph("▶".into()),
-                color: xm_theme::colors(cx).debug_stopped_line,
+                color: Color::DebugStoppedLine,
                 tooltip: Some("The program is stopped here".into()),
             },
         };
