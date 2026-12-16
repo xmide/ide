@@ -309,6 +309,17 @@ mod tests {
             write_frame(writer, body.to_string().as_bytes()).unwrap();
         }
 
+        /// Several messages in one write: the connection may close on any of them, and a
+        /// write after that fails.
+        fn send_together(&mut self, bodies: &[Value]) {
+            let mut frames = Vec::new();
+            for body in bodies {
+                write_frame(&mut frames, body.to_string().as_bytes()).unwrap();
+            }
+            let writer = self.to_connection.as_mut().unwrap();
+            writer.write_all(&frames).unwrap();
+        }
+
         /// The next message the connection wrote. `None` once it has closed its side.
         fn receive(&mut self) -> Option<Value> {
             let body = read_frame(&mut self.from_connection).unwrap()?;
@@ -460,8 +471,10 @@ mod tests {
         let (connection, mut peer) = connect();
         let waiting = request(&connection, "launch", Value::Null);
         peer.send(json!({"seq": 1, "type": "event", "event": "initialized"}));
-        peer.send(json!(["not", "a", "message"]));
-        peer.send(json!({"seq": 2, "type": "event", "event": "never read"}));
+        peer.send_together(&[
+            json!(["not", "a", "message"]),
+            json!({"seq": 2, "type": "event", "event": "never read"}),
+        ]);
         assert!(matches!(peer.incoming(), Incoming::Event { .. }));
         let Incoming::Closed(Some(reason)) = peer.incoming() else {
             panic!("not closed with a reason");
