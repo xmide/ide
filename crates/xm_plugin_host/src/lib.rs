@@ -103,6 +103,13 @@ pub mod decorations {
 }
 use decorations::{DecorationSet, DocumentId};
 
+/// What a canvas node of a view shows (decision-43): the types of the `drawing` interface.
+pub mod drawing {
+    pub use super::bindings::xmide::plugin::drawing::{
+        Command, PathStep, Point, Stroke, TextAlign,
+    };
+}
+
 /// The tests a plugin finds in a project, and what running them says (decision-35): the
 /// types of the `tests` interface.
 pub mod tests {
@@ -445,6 +452,7 @@ impl WasiView for State {
 }
 
 impl bindings::xmide::plugin::view::Host for State {}
+impl bindings::xmide::plugin::drawing::Host for State {}
 
 impl bindings::xmide::plugin::host::Host for State {
     fn log(&mut self, level: LogLevel, message: String) {

@@ -8,7 +8,7 @@ use xm_editor::{
     RangeStyle,
 };
 use xm_plugin_host::view as wit;
-use xm_plugin_host::{decorations, run, tests};
+use xm_plugin_host::{decorations, drawing, run, tests};
 use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
 use xm_workspace::{DocumentDecorations, TestState};
@@ -46,6 +46,11 @@ fn node(node: wit::Node) -> ui::Node {
         wit::NodeKind::Image(image) => ui::NodeKind::Image(ui::Image {
             data: image.data.into(),
             width: image.width,
+        }),
+        wit::NodeKind::Canvas(canvas) => ui::NodeKind::Canvas(ui::Canvas {
+            width: canvas.width,
+            height: canvas.height,
+            commands: canvas.commands.into_iter().map(command).collect(),
         }),
         wit::NodeKind::Markdown(text) => ui::NodeKind::Markdown(text),
     };
@@ -101,20 +106,20 @@ pub(crate) fn event(event: ui::Event) -> wit::Event {
     }
 }
 
-/// A colour of the plugin API as the editor takes it. The colours of syntax highlighting
-/// follow the theme; the others are those of the theme as it is now.
-fn color(color: decorations::Color, cx: &App) -> DecorationColor {
+/// A colour of the plugin API, by its role in the theme.
+fn role(color: decorations::Color) -> ui::Color {
     use decorations::ThemeColor as Theme;
-    let colors = xm_theme::colors(cx);
     let kind = match color {
-        decorations::Color::Rgba(rgba) => return DecorationColor::Color(gpui::rgba(rgba).into()),
+        decorations::Color::Rgba(rgba) => return ui::Color::Rgba(rgba),
         decorations::Color::Theme(theme) => match theme {
-            Theme::Text => return DecorationColor::Color(colors.text),
-            Theme::Muted => return DecorationColor::Color(colors.text_muted),
-            Theme::Accent => return DecorationColor::Color(colors.accent),
-            Theme::Info => return DecorationColor::Color(colors.notification_info),
-            Theme::Warning => return DecorationColor::Color(colors.notification_warning),
-            Theme::Error => return DecorationColor::Color(colors.notification_error),
+            Theme::Text => return ui::Color::Text,
+            Theme::Muted => return ui::Color::Muted,
+            Theme::Accent => return ui::Color::Accent,
+            Theme::Info => return ui::Color::Info,
+            Theme::Warning => return ui::Color::Warning,
+            Theme::Error => return ui::Color::Error,
+            Theme::Border => return ui::Color::Border,
+            Theme::Surface => return ui::Color::Surface,
             Theme::Comment => SyntaxKind::Comment,
             Theme::Keyword => SyntaxKind::Keyword,
             Theme::String => SyntaxKind::String,
@@ -129,7 +134,97 @@ fn color(color: decorations::Color, cx: &App) -> DecorationColor {
             Theme::Attribute => SyntaxKind::Attribute,
         },
     };
-    DecorationColor::Syntax(kind)
+    ui::Color::Syntax(kind)
+}
+
+/// A colour as the editor takes it. The colours of syntax highlighting follow the theme; the
+/// others are those of the theme as it is now.
+fn color(color: decorations::Color, cx: &App) -> DecorationColor {
+    match role(color) {
+        ui::Color::Syntax(kind) => DecorationColor::Syntax(kind),
+        color => DecorationColor::Color(color.resolve(&xm_theme::colors(cx))),
+    }
+}
+
+fn position(point: drawing::Point) -> ui::Position {
+    let drawing::Point { x, y } = point;
+    ui::Position { x, y }
+}
+
+fn stroke(stroke: drawing::Stroke) -> ui::Stroke {
+    ui::Stroke {
+        color: role(stroke.color),
+        width: stroke.width,
+        dashed: stroke.dashed,
+    }
+}
+
+fn path_step(step: drawing::PathStep) -> ui::PathStep {
+    match step {
+        drawing::PathStep::MoveTo(to) => ui::PathStep::MoveTo(position(to)),
+        drawing::PathStep::LineTo(to) => ui::PathStep::LineTo(position(to)),
+        drawing::PathStep::QuadraticTo(curve) => ui::PathStep::QuadraticTo {
+            control: position(curve.control),
+            to: position(curve.to),
+        },
+        drawing::PathStep::CubicTo(curve) => ui::PathStep::CubicTo {
+            controls: [curve.first_control, curve.second_control].map(position),
+            to: position(curve.to),
+        },
+        drawing::PathStep::Close => ui::PathStep::Close,
+    }
+}
+
+fn command(command: drawing::Command) -> ui::Command {
+    match command {
+        drawing::Command::Line(line) => {
+            let mut points = line.points.into_iter().map(position);
+            let first = points.next().map(ui::PathStep::MoveTo);
+            let rest = points.map(ui::PathStep::LineTo);
+            ui::Command::Path {
+                steps: first.into_iter().chain(rest).collect(),
+                fill: None,
+                stroke: Some(stroke(line.stroke)),
+            }
+        }
+        drawing::Command::Rectangle(it) => ui::Command::Rectangle {
+            origin: position(it.origin),
+            width: it.width,
+            height: it.height,
+            radius: it.radius,
+            fill: it.fill.map(role),
+            stroke: it.stroke.map(stroke),
+        },
+        drawing::Command::Circle(it) => ui::Command::Rectangle {
+            origin: ui::Position {
+                x: it.center.x - it.radius,
+                y: it.center.y - it.radius,
+            },
+            width: it.radius * 2.0,
+            height: it.radius * 2.0,
+            radius: it.radius,
+            fill: it.fill.map(role),
+            stroke: it.stroke.map(stroke),
+        },
+        drawing::Command::Path(it) => ui::Command::Path {
+            steps: it.steps.into_iter().map(path_step).collect(),
+            fill: it.fill.map(role),
+            stroke: it.stroke.map(stroke),
+        },
+        drawing::Command::Text(it) => ui::Command::Text {
+            at: position(it.at),
+            content: it.content,
+            align: match it.align {
+                drawing::TextAlign::Start => ui::TextAlign::Start,
+                drawing::TextAlign::Middle => ui::TextAlign::Middle,
+                drawing::TextAlign::End => ui::TextAlign::End,
+            },
+            size: it.size,
+            color: role(it.color),
+            bold: it.bold,
+            monospace: it.monospace,
+        },
+    }
 }
 
 /// A set of decorations of the plugin API as the workspace takes it.

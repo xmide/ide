@@ -175,9 +175,9 @@ impl TreeView {
                 .gap(px(6.0))
                 .min_w_0()
                 .min_h_0()
-                // A table has no height of its own: the column takes the room there is,
+                // A table, or a canvas without one, has no height of its own: the column takes the room there is,
                 // and the table what the column's other children leave.
-                .when(in_row || self.has_table(node), |this| this.flex_1())
+                .when(in_row || self.has_filling(node), |this| this.flex_1())
                 .children(self.render_children(node, false, colors, cx))
                 .into_any_element(),
             NodeKind::Row => div()
@@ -214,6 +214,7 @@ impl TreeView {
                 .into_any_element(),
             NodeKind::Table(table) => self.render_table(id, table, colors, cx),
             NodeKind::Image(_) => self.render_image(id, colors),
+            NodeKind::Canvas(canvas) => self.render_canvas(id, canvas, colors),
             NodeKind::Markdown(_) => self.render_markdown(id, in_row, colors, cx),
             NodeKind::List => {
                 let hover = colors.list_selection_background;
@@ -247,10 +248,14 @@ impl TreeView {
         }
     }
 
-    /// Whether one of the node's children is a table.
-    fn has_table(&self, node: &Node) -> bool {
+    /// Whether one of the node's children takes the height there is.
+    fn has_filling(&self, node: &Node) -> bool {
         let mut children = self.tree.children(node.id);
-        children.any(|child| matches!(child.kind, NodeKind::Table(_)))
+        children.any(|child| match &child.kind {
+            NodeKind::Table(_) => true,
+            NodeKind::Canvas(canvas) => canvas.height.is_none(),
+            _ => false,
+        })
     }
 
     fn render_children(

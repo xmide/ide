@@ -58,6 +58,11 @@ title = "Hello: Open Pictures"
 id = "open-notes"
 title = "Hello: Open Notes"
 
+# A chart and a diagram on a canvas, in a tab.
+[[contributes.commands]]
+id = "open-drawing"
+title = "Hello: Open Drawing"
+
 # A table of a million rows in a tab, given to the IDE a page at a time.
 [[contributes.commands]]
 id = "open-squares"

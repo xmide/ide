@@ -118,6 +118,14 @@ pub mod tab {
     pub use super::bindings::xmide::plugin::tab::{close, focus, open, set_state, set_title};
 }
 
+/// What a canvas node of a view shows: the `drawing` interface.
+pub mod drawing {
+    pub use super::bindings::xmide::plugin::drawing::{
+        Canvas, Circle, Color, Command, CubicCurve, Line, Path, PathStep, Point, QuadraticCurve,
+        Rectangle, Stroke, Text, TextAlign,
+    };
+}
+
 /// Decorations on the text of the files the plugin decorates: the `decorations` interface.
 pub mod decorations {
     pub use super::bindings::xmide::plugin::decorations::{

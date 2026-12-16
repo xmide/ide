@@ -15,6 +15,10 @@ use xm_plugin_api::guest::{
         self, Color, DecorationSet, DocumentId, GutterMarker, LineText, MarkerIcon,
         RangeDecoration, RangeStyle, ThemeColor,
     },
+    drawing::{
+        Canvas, Circle, Command, CubicCurve, Line, Path, PathStep, Point, Rectangle, Stroke, Text,
+        TextAlign,
+    },
     editor::{self, InstanceId, Request, TextEdit},
     process::{self, OutputStream, ProcessId, SpawnOptions},
         run::{self, DebugRequest, RunConfiguration, RunDebug},
@@ -36,6 +40,82 @@ const GREETING: NodeId = 4;
 /// that table has unfiltered.
 static SQUARES: Mutex<Vec<(InstanceId, Squares)>> = Mutex::new(Vec::new());
 const SQUARES_ROWS: u64 = 1_000_000;
+
+/// A chart with a dashed line at its middle, and two boxes joined by a curve.
+fn drawing() -> Canvas {
+    let at = |x, y| Point { x, y };
+    let stroke = |color, width, dashed| Stroke {
+        color: Color::Theme(color),
+        width,
+        dashed,
+    };
+    let text = |x, y, content: &str, monospace: bool| {
+        Command::Text(Text {
+            at: at(x, y),
+            content: content.into(),
+            align: TextAlign::Middle,
+            size: None,
+            color: Color::Theme(ThemeColor::Text),
+            bold: !monospace,
+            monospace,
+        })
+    };
+    let wave = |x: f32| at(20.0 + x * 4.0, 110.0 - 60.0 * (x / 8.0).sin());
+    let points: Vec<Point> = (0..=100u8).map(|x| wave(x.into())).collect();
+    let mut area = vec![PathStep::MoveTo(at(20.0, 110.0))];
+    area.extend(points.iter().copied().map(PathStep::LineTo));
+    area.extend([PathStep::LineTo(at(420.0, 110.0)), PathStep::Close]);
+    let mut commands = vec![
+        text(220.0, 24.0, "A chart", false),
+        Command::Path(Path {
+            steps: area,
+            fill: Some(Color::Rgba(0x3a8f_d040)),
+            stroke: None,
+        }),
+        Command::Line(Line {
+            points: vec![at(20.0, 110.0), at(420.0, 110.0)],
+            stroke: stroke(ThemeColor::Muted, 1.0, true),
+        }),
+        Command::Line(Line {
+            points,
+            stroke: stroke(ThemeColor::Accent, 2.0, false),
+        }),
+        Command::Circle(Circle {
+            center: wave(12.0),
+            radius: 5.0,
+            fill: Some(Color::Theme(ThemeColor::Surface)),
+            stroke: Some(stroke(ThemeColor::Error, 2.0, false)),
+        }),
+        Command::Path(Path {
+            steps: vec![
+                PathStep::MoveTo(at(140.0, 250.0)),
+                PathStep::CubicTo(CubicCurve {
+                    first_control: at(220.0, 250.0),
+                    second_control: at(220.0, 310.0),
+                    to: at(300.0, 310.0),
+                }),
+            ],
+            fill: None,
+            stroke: Some(stroke(ThemeColor::Muted, 1.5, false)),
+        }),
+    ];
+    for (x, y, name) in [(40.0, 230.0, "orders"), (300.0, 290.0, "customers")] {
+        commands.push(Command::Rectangle(Rectangle {
+            origin: at(x, y),
+            width: 100.0,
+            height: 40.0,
+            radius: 6.0,
+            fill: Some(Color::Theme(ThemeColor::Surface)),
+            stroke: Some(stroke(ThemeColor::Border, 1.0, false)),
+        }));
+        commands.push(text(x + 50.0, y + 20.0, name, true));
+    }
+    Canvas {
+        width: None,
+        height: None,
+        commands,
+    }
+}
 
 /// What a tab shows of the table of squares: the multiples of `step` (the filter of the
 /// first column), in the order asked for.
@@ -264,6 +344,14 @@ impl Plugin for Hello {
                     nodes: vec![leaf(1, text)],
                 };
                 tab::open("Notes", &tree);
+                Ok(())
+            }
+            "open-drawing" => {
+                let tree = Tree {
+                    root: 1,
+                    nodes: vec![leaf(1, NodeKind::Canvas(drawing()))],
+                };
+                tab::open("Drawing", &tree);
                 Ok(())
             }
             "open-squares" => {

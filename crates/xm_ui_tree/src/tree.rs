@@ -63,7 +63,7 @@ impl std::error::Error for TreeError {}
 
 /// The tree a view shows now. Always well formed: the root exists, every child exists and has
 /// one parent, only containers have children, and every node is reachable from the root.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UiTree {
     root: NodeId,
     nodes: HashMap<NodeId, Node>,

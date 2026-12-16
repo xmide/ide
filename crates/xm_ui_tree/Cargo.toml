@@ -15,6 +15,7 @@ resvg = { workspace = true, features = [
     "text",
 ] }
 xm_editor.workspace = true
+xm_text.workspace = true
 xm_theme.workspace = true
 
 [dev-dependencies]

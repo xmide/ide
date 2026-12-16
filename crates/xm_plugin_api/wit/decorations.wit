@@ -27,6 +27,11 @@ interface decorations {
         info,
         warning,
         error,
+        /// Lines between things.
+        border,
+        /// Behind something that stands out from what is around it, such as a box of a
+        /// diagram.
+        surface,
         /// The colours of syntax highlighting.
         comment,
         keyword,

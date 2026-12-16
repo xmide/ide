@@ -5,7 +5,7 @@ use std::io::Cursor;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    AnyElement, App, Context, ObjectFit, RenderImage, Task, Window, div, img, prelude::*, px,
+    AnyElement, App, Context, Div, ObjectFit, RenderImage, Task, Window, div, img, prelude::*, px,
 };
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage};
 use resvg::{tiny_skia, usvg};
@@ -131,15 +131,11 @@ impl TreeView {
                     .child(image.object_fit(ObjectFit::Fill))
                     .into_any_element()
             }
-            Some(Err(reason)) => place
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .border_1()
-                .border_color(colors.border)
-                .text_color(colors.text_muted)
-                .child(format!("This image cannot be shown: {reason}."))
-                .into_any_element(),
+            Some(Err(reason)) => problem(
+                place,
+                format!("This image cannot be shown: {reason}."),
+                colors,
+            ),
         }
     }
 
@@ -153,6 +149,19 @@ impl TreeView {
             [picture.width, picture.height, width, height]
         }))
     }
+}
+
+/// The box shown in place of what cannot be.
+pub(crate) fn problem(place: Div, text: String, colors: &ThemeColors) -> AnyElement {
+    place
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(colors.border)
+        .text_color(colors.text_muted)
+        .child(text)
+        .into_any_element()
 }
 
 fn decode(image: &Image) -> Result<Picture, String> {

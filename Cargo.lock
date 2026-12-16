@@ -8063,6 +8063,7 @@ dependencies = [
  "resvg",
  "xm_actions",
  "xm_editor",
+ "xm_text",
  "xm_theme",
 ]
 

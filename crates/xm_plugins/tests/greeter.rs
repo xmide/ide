@@ -604,6 +604,16 @@ fn a_plugin_opens_retitles_focuses_and_closes_a_view_tab(cx: &mut TestAppContext
         pane.update(cx, |pane, cx| pane.request_close_active_tab(cx));
     });
 
+    // A canvas of the plugin takes the whole tab.
+    run("open-drawing", cx);
+    wait_for("the drawing", cx, shows(1, "Untitled-1, Drawing"));
+    let drawing = cx.debug_bounds("ui-node-1").unwrap().size;
+    assert!(drawing.height > gpui::px(100.0), "{drawing:?}");
+    workspace.update(cx, |workspace, cx| {
+        let pane = workspace.pane().clone();
+        pane.update(cx, |pane, cx| pane.request_close_active_tab(cx));
+    });
+
     // A link of a markdown text that is not for the system is the plugin's to follow.
     run("open-notes", cx);
     wait_for("the notes", cx, shows(1, "Untitled-1, Notes"));

@@ -6,6 +6,7 @@
 //! [`UiTree::apply`] changes them, refusing anything that would leave the tree malformed.
 //! [`TreeView`] draws a tree with GPUI and reports what the user does in it as [`Event`]s.
 
+mod canvas;
 mod image;
 mod markdown;
 mod markdown_view;
@@ -15,6 +16,7 @@ mod view;
 
 use std::sync::Arc;
 
+pub use canvas::{Canvas, Color, Command, PathStep, Position, Stroke, TextAlign};
 pub use tree::{TableRows, TreeError, UiTree};
 pub use view::TreeView;
 
@@ -83,7 +85,7 @@ impl Default for Image {
 }
 
 /// What a node is. Containers lay out the node's children; the other kinds are leaves.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum NodeKind {
     /// Children stacked top to bottom.
     Column,
@@ -101,6 +103,7 @@ pub enum NodeKind {
     Image(Image),
     /// Markdown text, drawn with its format (decision-42).
     Markdown(String),
+    Canvas(Canvas),
 }
 
 impl NodeKind {
@@ -111,7 +114,7 @@ impl NodeKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub id: NodeId,
     pub kind: NodeKind,
@@ -120,14 +123,14 @@ pub struct Node {
 }
 
 /// A whole view as a plugin sends it: `nodes` holds `root` and everything reachable from it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tree {
     pub root: NodeId,
     pub nodes: Vec<Node>,
 }
 
 /// One change to a view's tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Patch {
     /// Replaces the whole tree.
     SetTree(Tree),

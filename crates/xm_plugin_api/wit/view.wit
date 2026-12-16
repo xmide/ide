@@ -4,6 +4,8 @@
 /// WIT has no recursive types, so a tree is a flat list of nodes that name their children by
 /// id. The node set is part of the plugin API: adding a node kind needs a recorded decision.
 interface view {
+    use drawing.{canvas};
+
     /// Identifies a node inside one view. Chosen by the plugin and stable for as long as the
     /// node means the same thing: the IDE keeps focus, scroll position and typed text by id.
     type node-id = u32;
@@ -94,6 +96,8 @@ interface view {
         /// alternative text. The user can select and copy the text. A click on a link to
         /// `http`, `https` or `mailto` opens it; on any other, it reports `link-clicked`.
         markdown(string),
+        /// A drawing made of commands.
+        canvas(canvas),
     }
 
     record node {

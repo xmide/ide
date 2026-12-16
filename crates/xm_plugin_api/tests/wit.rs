@@ -163,6 +163,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     assert_eq!(
         types,
         [
+            "canvas",
             "event",
             "filter-request",
             "image",

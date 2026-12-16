@@ -1,0 +1,110 @@
+/// What a `canvas` node of a view shows: a drawing made of commands.
+///
+/// Coordinates and sizes are in points on screen, from the top left corner of the canvas, with
+/// `y` down. Commands are drawn in order, each over the ones before, and what falls outside
+/// the canvas is cut.
+interface drawing {
+    use decorations.{color};
+
+    record point {
+        x: f32,
+        y: f32,
+    }
+
+    /// The line around a shape, or along a path. It is centred on the edge.
+    record stroke {
+        color: color,
+        width: f32,
+        dashed: bool,
+    }
+
+    /// Straight pieces from each point to the next.
+    record line {
+        points: list<point>,
+        stroke: stroke,
+    }
+
+    record rectangle {
+        /// Its top left corner.
+        origin: point,
+        width: f32,
+        height: f32,
+        /// How round its corners are. 0 for square ones.
+        radius: f32,
+        fill: option<color>,
+        stroke: option<stroke>,
+    }
+
+    record circle {
+        center: point,
+        radius: f32,
+        fill: option<color>,
+        stroke: option<stroke>,
+    }
+
+    record quadratic-curve {
+        control: point,
+        to: point,
+    }
+
+    record cubic-curve {
+        first-control: point,
+        second-control: point,
+        to: point,
+    }
+
+    /// Each step starts where the one before ended.
+    variant path-step {
+        /// Starts another piece of the path there.
+        move-to(point),
+        line-to(point),
+        quadratic-to(quadratic-curve),
+        cubic-to(cubic-curve),
+        /// Back to where this piece started.
+        close,
+    }
+
+    record path {
+        steps: list<path-step>,
+        fill: option<color>,
+        stroke: option<stroke>,
+    }
+
+    enum text-align {
+        start,
+        middle,
+        end,
+    }
+
+    /// One line of text.
+    record text {
+        /// The point `align` says: the start, middle or end of the text, at half its height.
+        at: point,
+        content: string,
+        align: text-align,
+        /// The size of the font. `none` for the one of the interface.
+        size: option<f32>,
+        color: color,
+        bold: bool,
+        /// In the font of code, whose characters are all as wide, instead of the interface's.
+        monospace: bool,
+    }
+
+    variant command {
+        line(line),
+        rectangle(rectangle),
+        circle(circle),
+        path(path),
+        text(text),
+    }
+
+    /// At most 50 000 elements, and 10 000 in one command, where each point, step of a path,
+    /// dash, character and command counts as one; and no number further than 100 000 from
+    /// zero. A canvas over a limit shows a box with the reason instead.
+    record canvas {
+        /// `none` takes the room there is. For the height, that is in a `column`, or as root.
+        width: option<u32>,
+        height: option<u32>,
+        commands: list<command>,
+    }
+}

@@ -186,6 +186,7 @@ shown.
 | `List` | Its children as the items of a scrollable list | `Event::Click(item id)` |
 | `Table { columns, row_count, header, version }` | A table whose rows are fetched in pages (see below) | `Event::RowsNeeded { node, first, count }` |
 | `Image { data, width }` | A PNG, JPEG, GIF, WebP or SVG (see below) | |
+| `Canvas { width, height, commands }` | A drawing: lines, shapes and text (see below) | |
 | `Markdown(text)` | Markdown text with its format (see below) | `Event::LinkClicked { node, target }` |
 
 Node ids are chosen by the plugin. Keep the same id for the same thing: the IDE keeps focus,
@@ -213,6 +214,25 @@ NodeKind::Image(Image { data: png_bytes, width: Some(320) })
 Bytes that are no image, or too large a one (16 MB, 8192 pixels a side, 32 million pixels), show
 a box with the reason, and the rest of the view as it was. An SVG cannot bring in other files.
 The bytes cross to the IDE each time the node is set, so set it again only when it changes.
+
+### Drawings
+
+A `Canvas` node shows what no other node does, such as a chart or a diagram (decision-43). It is a
+list of commands from `guest::drawing`, drawn in order, in points from its top left corner:
+
+```rust
+let stroke = Stroke { color: Color::Theme(ThemeColor::Accent), width: 2.0, dashed: false };
+NodeKind::Canvas(Canvas {
+    width: None, // the room there is
+    height: Some(200),
+    commands: vec![Command::Line(Line { points, stroke })],
+})
+```
+
+`Color::Theme` colours follow the theme by themselves. Set the node again to change the drawing. A
+canvas holds 50 000 elements, and each command 10 000 (a point, a step of a path, a dash, a
+character and a command are one each); over that it shows a box with the reason. Not there yet:
+the size the canvas has, and what the user does in it.
 
 ### Markdown
 
