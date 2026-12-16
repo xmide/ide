@@ -186,7 +186,7 @@ shown.
 | `List` | Its children as the items of a scrollable list | `Event::Click(item id)` |
 | `Table { columns, row_count, header, version }` | A table whose rows are fetched in pages (see below) | `Event::RowsNeeded { node, first, count }` |
 | `Image { data, width }` | A PNG, JPEG, GIF, WebP or SVG (see below) | |
-| `Canvas { width, height, commands }` | A drawing: lines, shapes and text (see below) | |
+| `Canvas { width, height, commands }` | A drawing: lines, shapes and text (see below) | `Event::CanvasResized(size)` |
 | `Markdown(text)` | Markdown text with its format (see below) | `Event::LinkClicked { node, target }` |
 
 Node ids are chosen by the plugin. Keep the same id for the same thing: the IDE keeps focus,
@@ -230,9 +230,18 @@ NodeKind::Canvas(Canvas {
 ```
 
 `Color::Theme` colours follow the theme by themselves. Set the node again to change the drawing. A
-canvas holds 50 000 elements, and each command 10 000 (a point, a step of a path, a dash, a
-character and a command are one each); over that it shows a box with the reason. Not there yet:
-the size the canvas has, and what the user does in it.
+canvas holds 10 000 commands and 50 000 elements, and each command 10 000 (a point, a step of a path, a dash, a
+character and a command are one each); over that, or with paths too tangled to build, it shows a
+box with the reason.
+
+`Event::CanvasResized(size)` says how large the canvas is when it is first shown and each time that
+changes: set the node again with a drawing for that size. It also has the `character_width` of the
+code font at a size of 1, to make room for a `monospace` text:
+`text.chars().count() as f32 * font_size * size.character_width`.
+
+A drawing can change many times a second: the IDE builds it in the background, shows the one before
+until it is ready, and skips those that come while it builds one. Not there yet: what the user does
+in a canvas.
 
 ### Markdown
 

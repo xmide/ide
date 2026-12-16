@@ -147,7 +147,7 @@ pub enum Patch {
 }
 
 /// Something the user did in a view.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// A button or a list item was clicked.
     Click(NodeId),
@@ -173,4 +173,12 @@ pub enum Event {
     },
     /// A click on a link of a markdown text that is not one for the system to open.
     LinkClicked { node: NodeId, target: String },
+    /// A canvas is shown for the first time, or has another size.
+    CanvasResized {
+        node: NodeId,
+        width: f32,
+        height: f32,
+        /// How wide a character of the font of code is, at a size of 1.
+        character_width: f32,
+    },
 }

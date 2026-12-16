@@ -45,6 +45,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 ] }
 # CC0-1.0: accepted for this crate by the user (backlog task 12.10).
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
+# MIT OR Apache-2.0. Already built for GPUI; the paths of drawings (xm_ui_tree).
+lyon = "1.0"
 # MIT. The markdown in the views of plugins (xm_ui_tree).
 pulldown-cmark = { version = "0.13", default-features = false }
 # Without `unicode_lines`: only LF, CRLF and CR break lines, like LSP and other editors.

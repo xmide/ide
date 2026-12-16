@@ -11,6 +11,7 @@ use xm_theme::ThemeColors;
 
 #[cfg(test)]
 use crate::TableSort;
+use crate::canvas::CanvasState;
 use crate::image::ImageState;
 use crate::markdown_view::MarkdownState;
 use crate::table::TableState;
@@ -41,6 +42,8 @@ pub struct TreeView {
     pub(crate) images: HashMap<NodeId, ImageState>,
     /// One per markdown node, by node id: its text as it was read, and its selection.
     pub(crate) markdowns: HashMap<NodeId, MarkdownState>,
+    /// One per canvas node, by node id: what was built of its drawing.
+    pub(crate) canvases: HashMap<NodeId, CanvasState>,
     /// The font around the view, as of this draw.
     pub(crate) font: Font,
     pub(crate) font_size: Pixels,
@@ -58,6 +61,7 @@ impl TreeView {
             tables: HashMap::new(),
             images: HashMap::new(),
             markdowns: HashMap::new(),
+            canvases: HashMap::new(),
             font: window.text_style().font(),
             font_size: window.rem_size(),
         };
@@ -66,6 +70,7 @@ impl TreeView {
         view.sync_tables(window, cx);
         view.sync_images(window, cx);
         view.sync_markdowns(cx);
+        view.sync_canvases(cx);
         Ok(view)
     }
 
@@ -96,6 +101,7 @@ impl TreeView {
         self.sync_tables(window, cx);
         self.sync_images(window, cx);
         self.sync_markdowns(cx);
+        self.sync_canvases(cx);
         cx.notify();
         Ok(())
     }
@@ -214,7 +220,7 @@ impl TreeView {
                 .into_any_element(),
             NodeKind::Table(table) => self.render_table(id, table, colors, cx),
             NodeKind::Image(_) => self.render_image(id, colors),
-            NodeKind::Canvas(canvas) => self.render_canvas(id, canvas, colors),
+            NodeKind::Canvas(canvas) => self.render_canvas(id, canvas, colors, cx),
             NodeKind::Markdown(_) => self.render_markdown(id, in_row, colors, cx),
             NodeKind::List => {
                 let hover = colors.list_selection_background;

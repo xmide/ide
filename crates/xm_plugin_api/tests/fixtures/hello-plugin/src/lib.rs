@@ -41,8 +41,11 @@ const GREETING: NodeId = 4;
 static SQUARES: Mutex<Vec<(InstanceId, Squares)>> = Mutex::new(Vec::new());
 const SQUARES_ROWS: u64 = 1_000_000;
 
-/// A chart with a dashed line at its middle, and two boxes joined by a curve.
-fn drawing() -> Canvas {
+/// A chart as wide as the canvas with a dashed line at its middle, and two boxes as wide as
+/// their names joined by a curve.
+fn drawing(width: f32, character_width: f32) -> Canvas {
+    const FONT_SIZE: f32 = 13.0;
+    let right = width - 20.0;
     let at = |x, y| Point { x, y };
     let stroke = |color, width, dashed| Stroke {
         color: Color::Theme(color),
@@ -54,26 +57,26 @@ fn drawing() -> Canvas {
             at: at(x, y),
             content: content.into(),
             align: TextAlign::Middle,
-            size: None,
+            size: Some(FONT_SIZE),
             color: Color::Theme(ThemeColor::Text),
             bold: !monospace,
             monospace,
         })
     };
-    let wave = |x: f32| at(20.0 + x * 4.0, 110.0 - 60.0 * (x / 8.0).sin());
+    let wave = |x: f32| at(20.0 + x / 100.0 * (right - 20.0), 110.0 - 60.0 * (x / 8.0).sin());
     let points: Vec<Point> = (0..=100u8).map(|x| wave(x.into())).collect();
     let mut area = vec![PathStep::MoveTo(at(20.0, 110.0))];
     area.extend(points.iter().copied().map(PathStep::LineTo));
-    area.extend([PathStep::LineTo(at(420.0, 110.0)), PathStep::Close]);
+    area.extend([PathStep::LineTo(at(right, 110.0)), PathStep::Close]);
     let mut commands = vec![
-        text(220.0, 24.0, "A chart", false),
+        text(width / 2.0, 24.0, "A chart", false),
         Command::Path(Path {
             steps: area,
             fill: Some(Color::Rgba(0x3a8f_d040)),
             stroke: None,
         }),
         Command::Line(Line {
-            points: vec![at(20.0, 110.0), at(420.0, 110.0)],
+            points: vec![at(20.0, 110.0), at(right, 110.0)],
             stroke: stroke(ThemeColor::Muted, 1.0, true),
         }),
         Command::Line(Line {
@@ -88,7 +91,7 @@ fn drawing() -> Canvas {
         }),
         Command::Path(Path {
             steps: vec![
-                PathStep::MoveTo(at(140.0, 250.0)),
+                PathStep::MoveTo(at(90.0, 250.0)),
                 PathStep::CubicTo(CubicCurve {
                     first_control: at(220.0, 250.0),
                     second_control: at(220.0, 310.0),
@@ -100,15 +103,16 @@ fn drawing() -> Canvas {
         }),
     ];
     for (x, y, name) in [(40.0, 230.0, "orders"), (300.0, 290.0, "customers")] {
+        let width = name.len() as f32 * FONT_SIZE * character_width + 24.0;
         commands.push(Command::Rectangle(Rectangle {
             origin: at(x, y),
-            width: 100.0,
+            width,
             height: 40.0,
             radius: 6.0,
             fill: Some(Color::Theme(ThemeColor::Surface)),
             stroke: Some(stroke(ThemeColor::Border, 1.0, false)),
         }));
-        commands.push(text(x + 50.0, y + 20.0, name, true));
+        commands.push(text(x + width / 2.0, y + 20.0, name, true));
     }
     Canvas {
         width: None,
@@ -349,7 +353,7 @@ impl Plugin for Hello {
             "open-drawing" => {
                 let tree = Tree {
                     root: 1,
-                    nodes: vec![leaf(1, NodeKind::Canvas(drawing()))],
+                    nodes: vec![leaf(1, NodeKind::Canvas(drawing(400.0, 0.6)))],
                 };
                 tab::open("Drawing", &tree);
                 Ok(())
@@ -414,6 +418,11 @@ impl Plugin for Hello {
     }
 
     fn handle_editor_event(instance: InstanceId, event: Event) {
+        if let Event::CanvasResized(size) = &event {
+            let canvas = NodeKind::Canvas(drawing(size.width, size.character_width));
+            editor::update(instance, &[Patch::SetNode(leaf(size.node, canvas))]);
+            return;
+        }
         // A link of the notes that is not for the system: the tab takes its name.
         if let Event::LinkClicked(link) = &event {
             tab::set_title(instance, &link.target);

@@ -103,6 +103,17 @@ pub(crate) fn event(event: ui::Event) -> wit::Event {
         ui::Event::LinkClicked { node, target } => {
             wit::Event::LinkClicked(wit::LinkClick { node, target })
         }
+        ui::Event::CanvasResized {
+            node,
+            width,
+            height,
+            character_width,
+        } => wit::Event::CanvasResized(wit::CanvasSize {
+            node,
+            width,
+            height,
+            character_width,
+        }),
     }
 }
 

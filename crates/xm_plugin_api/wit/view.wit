@@ -174,6 +174,16 @@ interface view {
         target: string,
     }
 
+    /// The size of a `canvas`, in points.
+    record canvas-size {
+        node: node-id,
+        width: f32,
+        height: f32,
+        /// How wide each character of a `monospace` text is at a size of 1: a text is as
+        /// wide as its characters, by its size, by this.
+        character-width: f32,
+    }
+
     /// Something the user did in a view, or something the IDE needs to show it.
     variant event {
         /// A `button` or a `list` item was clicked.
@@ -190,5 +200,9 @@ interface view {
         /// `version`. Empty text asks for no filter on that column.
         filter-requested(filter-request),
         link-clicked(link-click),
+        /// A `canvas` is shown for the first time, or has another size: at most twenty times
+        /// a second while it changes. A plugin that draws for its size answers by setting
+        /// the node again.
+        canvas-resized(canvas-size),
     }
 }

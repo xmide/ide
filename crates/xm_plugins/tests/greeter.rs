@@ -609,6 +609,28 @@ fn a_plugin_opens_retitles_focuses_and_closes_a_view_tab(cx: &mut TestAppContext
     wait_for("the drawing", cx, shows(1, "Untitled-1, Drawing"));
     let drawing = cx.debug_bounds("ui-node-1").unwrap().size;
     assert!(drawing.height > gpui::px(100.0), "{drawing:?}");
+    // The plugin is told that size, and draws again for it: its first line, the one across
+    // the chart, ends 20 points before the right edge.
+    let end = f32::from(drawing.width) - 20.0;
+    wait_for("the drawing for its size", cx, |cx| {
+        let view = workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.pane().read(cx).active_view().unwrap().clone();
+            view.downcast::<PluginViewPanel>().ok().unwrap()
+        });
+        view.read_with(cx, |view, cx| {
+            let NodeKind::Canvas(canvas) = &view.tree(cx).unwrap().node(1).unwrap().kind else {
+                return false;
+            };
+            let mut lines = canvas.commands.iter().filter_map(|command| match command {
+                xm_ui_tree::Command::Path {
+                    steps, fill: None, ..
+                } => steps.last(),
+                _ => None,
+            });
+            let last = lines.next();
+            matches!(last, Some(xm_ui_tree::PathStep::LineTo(to)) if (to.x - end).abs() < 0.1)
+        })
+    });
     workspace.update(cx, |workspace, cx| {
         let pane = workspace.pane().clone();
         pane.update(cx, |pane, cx| pane.request_close_active_tab(cx));

@@ -8059,6 +8059,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "image",
+ "lyon",
  "pulldown-cmark",
  "resvg",
  "xm_actions",
