@@ -19,6 +19,10 @@
 //! Redo makes it again the same way. If one of its files was changed since, nothing is
 //! taken back, the user is told, and undo is again each document's own.
 //!
+//! A Replace in Files is remembered the same way. As it may have changed only files that were
+//! not open, Undo and Redo also work from a file opened since: one that has no undo steps of
+//! its own.
+//!
 //! With the keyboard in the Explorer, Undo takes back the last operation that created, renamed
 //! or moved a file, a plain move among them, and Redo makes it again.
 //!
@@ -182,6 +186,11 @@ enum Target {
     Disk(String, FileFormat),
 }
 
+/// A text to compare with another, however the lines of each end.
+fn lines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
 /// How many operations are remembered: the oldest is forgotten first.
 const REMEMBERED: usize = 32;
 
@@ -206,6 +215,38 @@ impl MadeEdit {
         }
     }
 
+    /// Changes to texts only. `None` if a single document is all that changed: that is its
+    /// own to undo.
+    pub(crate) fn of_texts(documents: Vec<DocumentPart>, files: Vec<FilePart>) -> Option<Self> {
+        (!files.is_empty() || documents.len() > 1).then_some(Self {
+            undone: false,
+            resources: Vec::new(),
+            documents,
+            files,
+        })
+    }
+
+    /// Whether it changed the file now at `path`, which has this text, when the file was not
+    /// open or in a document closed since. A file it wrote counts for undo whatever it has
+    /// now: if that is something else, the user is told. Otherwise the text must be the one
+    /// it had: a closed document may never have been saved, and what was undone may be older
+    /// than what the file has now.
+    fn changed_closed_file(&self, path: &Path, text: &str) -> bool {
+        let is_text = |had: &str| lines(had) == lines(text);
+        let written = |file: &FilePart| match self.undone {
+            true => file.origin.as_deref() == Some(path) && is_text(&file.before),
+            false => file.path == path,
+        };
+        let closed = |part: &DocumentPart| {
+            let (place, had) = match self.undone {
+                true => (&part.origin, &part.before),
+                false => (&part.path, &part.after),
+            };
+            part.document.upgrade().is_none() && place == path && is_text(had)
+        };
+        self.files.iter().any(written) || self.documents.iter().any(closed)
+    }
+
     /// The documents that were closed since are, from now on, files on disk.
     fn forget_closed_documents(&mut self) {
         let closed = |part: &mut DocumentPart| part.document.upgrade().is_none();
@@ -227,7 +268,7 @@ impl MadeEdit {
 }
 
 /// What an operation did to a document that was open.
-struct DocumentPart {
+pub(crate) struct DocumentPart {
     /// Where its file is before the operation, and after it.
     origin: PathBuf,
     path: PathBuf,
@@ -240,6 +281,29 @@ struct DocumentPart {
 }
 
 impl DocumentPart {
+    /// Makes changes to the text of a document, whose file goes from `origin` to `path`:
+    /// ranges in the order of the text, without overlapping. `None` if they change nothing,
+    /// which is no step to undo.
+    pub(crate) fn make(
+        document: &Entity<Document>,
+        (origin, path): (PathBuf, PathBuf),
+        edits: &[(Range<usize>, &str)],
+        cx: &mut App,
+    ) -> Option<Self> {
+        let last = document.read(cx).next_undo();
+        let before = document.read(cx).buffer().text();
+        document.update(cx, |document, cx| document.replace(edits, cx));
+        let step = document.read(cx).next_undo();
+        Some(Self {
+            origin,
+            path,
+            before,
+            after: document.read(cx).buffer().text(),
+            document: document.downgrade(),
+            step: step.filter(|step| Some(*step) != last)?,
+        })
+    }
+
     /// Whether the operation is the next thing to undo in its document, or to redo.
     fn is_next(&self, undo: bool, cx: &App) -> bool {
         let next = self.document.upgrade().and_then(|document| match undo {
@@ -251,7 +315,7 @@ impl DocumentPart {
 }
 
 /// What an operation did to a file that was not open.
-struct FilePart {
+pub(crate) struct FilePart {
     /// Where the file is before the operation; `None` for one it creates.
     origin: Option<PathBuf>,
     /// Where it is after it.
@@ -262,6 +326,17 @@ struct FilePart {
 }
 
 impl FilePart {
+    /// A file at `path` that was written with another text.
+    pub(crate) fn written(path: &Path, before: String, after: String, format: FileFormat) -> Self {
+        Self {
+            origin: Some(path.to_path_buf()),
+            path: path.to_path_buf(),
+            before,
+            after,
+            format,
+        }
+    }
+
     /// The text the file has on one side of the operation.
     fn text(&self, before: bool) -> &str {
         match before {
@@ -528,22 +603,10 @@ impl Workspace {
             for (range, text) in &file.edits {
                 edits.push((range.clone(), text));
             }
-            let before = document.read(cx).next_undo();
-            let text = document.read(cx).buffer().text();
             // The ranges were made from this very text, so they fit it.
-            document.update(cx, |document, cx| document.replace(&edits, cx));
-            // Edits that change nothing are no step to undo.
-            let step = document.read(cx).next_undo();
-            if let Some(step) = step.filter(|step| Some(*step) != before) {
-                documents.push(DocumentPart {
-                    origin: file.origin.unwrap_or_else(|| file.path.clone()),
-                    path: file.path,
-                    before: text,
-                    after: document.read(cx).buffer().text(),
-                    document: document.downgrade(),
-                    step,
-                });
-            }
+            let origin = file.origin.unwrap_or_else(|| file.path.clone());
+            let places = (origin, file.path);
+            documents.extend(DocumentPart::make(document, places, &edits, cx));
         }
         self.tell_renamed(&renames(&steps(&resources, false)));
         let files = parts;
@@ -611,7 +674,8 @@ impl Workspace {
     /// Undo or Redo, before the focused editor takes it. If the last thing done to the
     /// document of that editor is a workspace edit (or, for Redo, the last taken back), the
     /// whole of it is taken back (or made again) and `true` is returned: the editor is not
-    /// to do anything more. If a file of the edit changed since, nothing is done to any, the
+    /// to do anything more. The same if the file of that editor was not open when the edit
+    /// changed it, and nothing was done to it since. If a file of the edit changed since, nothing is done to any, the
     /// user is told and the edit is forgotten.
     ///
     /// With the keyboard in the Explorer's tree it is the last operation on files instead,
@@ -619,7 +683,7 @@ impl Workspace {
     pub(crate) fn travel_workspace_edit(
         &mut self,
         undo: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         // A document is gone with its last tab: its file is then changed on disk.
@@ -632,12 +696,18 @@ impl Workspace {
         let editor = editor.filter(|it| it.focus_handle(cx).contains_focused(window, cx));
         let active = editor.map(|editor| (editor.read(cx).document().clone(), editor));
         let index = match &active {
-            Some((active, _)) => self.made_edits.iter().rposition(|made| {
-                let here = |part: &&DocumentPart| part.document.entity_id() == active.entity_id();
-                let part = made.documents.iter().find(here);
-                part.is_some_and(|part| part.is_next(undo, cx))
-            }),
-            None if explorer.is_some() => self.next_file_operation(undo),
+            Some((active, _)) => {
+                let changed = self.made_edits.iter().rposition(|made| {
+                    let here =
+                        |part: &&DocumentPart| part.document.entity_id() == active.entity_id();
+                    let part = made.documents.iter().find(here);
+                    part.is_some_and(|part| part.is_next(undo, cx))
+                });
+                changed.or_else(|| self.next_in_opened_file(active, undo, cx))
+            }
+            None if explorer.is_some() => {
+                self.next_operation(undo, |made| !made.resources.is_empty())
+            }
             None => None,
         };
         let Some(index) = index else {
@@ -655,11 +725,13 @@ impl Workspace {
                 true => Some(&file.path),
                 false => file.origin.as_ref(),
             };
-            // However its lines end.
-            let lines = |text: &str| text.replace("\r\n", "\n");
             place.is_some_and(|place| {
+                let expected = lines(file.text(!undo));
                 let now = read_text_file(place).map(|now| lines(&now.text));
-                now.ok() != Some(lines(file.text(!undo)))
+                // It may be open since, with changes that are not saved.
+                let open = self.document_of(place, cx);
+                let shown = open.map(|open| lines(&open.read(cx).buffer().text()));
+                now.ok().as_ref() != Some(&expected) || shown.is_some_and(|it| it != expected)
             })
         };
         changed = changed.or(made.files.iter().find(differs).map(|file| &file.path));
@@ -731,22 +803,44 @@ impl Workspace {
                 (None, false) => drop(document.update(cx, |document, cx| document.redo(cx))),
             }
         }
+        // The files written that are open since show what they have now.
+        self.check_open_files(window, cx);
         made.undone = undo;
         self.made_edits.insert(index, made);
         true
     }
 
-    /// Which operation on files is the next to undo: the last that is not undone. Or to redo:
-    /// the first undone after that one, as a new operation ends what there was to redo.
-    fn next_file_operation(&self, undo: bool) -> Option<usize> {
-        let of_files = |made: &MadeEdit| !made.resources.is_empty();
-        let done = |made: &MadeEdit| of_files(made) && !made.undone;
+    /// Which operation is the next to undo or redo from a document that has no steps of its
+    /// own: one that changed its file before it was opened.
+    fn next_in_opened_file(
+        &self,
+        document: &Entity<Document>,
+        undo: bool,
+        cx: &App,
+    ) -> Option<usize> {
+        let path = self.open_files.iter().map(|file| &file.path);
+        let path = path
+            .into_iter()
+            .find(|path| self.document_of(path, cx).as_ref() == Some(document))?;
+        let document = document.read(cx);
+        if document.next_undo().is_some() || document.next_redo().is_some() {
+            return None;
+        }
+        let text = document.buffer().text();
+        self.next_operation(undo, |made| made.changed_closed_file(path, &text))
+    }
+
+    /// Which of the operations that `concern` something is the next to undo: the last that is
+    /// not undone. Or to redo: the first undone after that one, as a new operation ends what
+    /// there was to redo.
+    fn next_operation(&self, undo: bool, concern: impl Fn(&MadeEdit) -> bool) -> Option<usize> {
+        let done = |made: &MadeEdit| concern(made) && !made.undone;
         let last = self.made_edits.iter().rposition(done);
         if undo {
             return last;
         }
         let after = last.map_or(0, |last| last + 1);
-        let next = self.made_edits[after..].iter().position(of_files);
+        let next = self.made_edits[after..].iter().position(concern);
         next.map(|next| after + next)
     }
 }

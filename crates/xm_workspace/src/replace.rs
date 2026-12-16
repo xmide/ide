@@ -4,6 +4,9 @@
 //! unsaved like any edit. A file that is not open is read, changed and written back. Either
 //! way a line is only changed if it still is what the search found: lines changed since are
 //! left alone and counted as skipped.
+//!
+//! All of it is remembered as one operation, as a workspace edit is, for one undo to take it
+//! back in every file. Unlike one, a file that cannot be changed does not stop the others.
 
 use std::fmt;
 use std::ops::Range;
@@ -15,6 +18,7 @@ use xm_project::{LineMatch, line_starts, read_text_file, write_text_file};
 use xm_text::Point;
 
 use crate::Workspace;
+use crate::workspace_edit::{DocumentPart, FilePart, MadeEdit};
 
 /// The replacements to make in one file.
 pub(crate) struct FileReplacement {
@@ -72,7 +76,7 @@ impl fmt::Display for ReplaceReport {
 }
 
 impl Workspace {
-    /// Makes the replacements, file by file.
+    /// Makes the replacements, file by file, and remembers them to undo them as one.
     pub(crate) fn apply_replacements(
         &mut self,
         files: Vec<FileReplacement>,
@@ -84,13 +88,20 @@ impl Workspace {
         };
         let root = project.entry(project.root()).path().to_path_buf();
         self.forget_closed_tabs(cx);
+        let (mut documents, mut written) = (Vec::new(), Vec::new());
         for file in files {
             let path = root.join(&file.path);
             let (replaced, skipped) = match self.document_of(&path, cx) {
-                Some(document) => replace_in_document(&document, &file.lines, cx),
+                Some(document) => {
+                    let (part, replaced, skipped) =
+                        replace_in_document(&document, &path, &file.lines, cx);
+                    documents.extend(part);
+                    (replaced, skipped)
+                }
                 None => match replace_on_disk(&path, &file.lines) {
-                    Ok((replaced, skipped)) => {
+                    Ok((part, replaced, skipped)) => {
                         report.written += usize::from(replaced > 0);
+                        written.extend(part);
                         (replaced, skipped)
                     }
                     Err(error) => {
@@ -103,6 +114,9 @@ impl Workspace {
             report.files += usize::from(replaced > 0);
             report.skipped += skipped;
         }
+        if let Some(made) = MadeEdit::of_texts(documents, written) {
+            self.remember(made);
+        }
         report
     }
 
@@ -113,12 +127,14 @@ impl Workspace {
     }
 }
 
-/// Replaces in an open file, as one undo step. Returns the matches replaced and skipped.
+/// Replaces in an open file, as one undo step. Returns what was done, and the matches
+/// replaced and skipped.
 fn replace_in_document(
     document: &Entity<Document>,
+    path: &Path,
     lines: &[(LineMatch, Vec<String>)],
     cx: &mut App,
-) -> (usize, usize) {
+) -> (Option<DocumentPart>, usize, usize) {
     let buffer = document.read(cx).buffer();
     let mut edits = Vec::new();
     let mut skipped = 0;
@@ -134,19 +150,20 @@ fn replace_in_document(
             }
         }
     }
-    let replaced = edits.len();
-    if replaced > 0 {
-        document.update(cx, |document, cx| document.replace(&edits, cx));
+    if edits.is_empty() {
+        return (None, 0, skipped);
     }
-    (replaced, skipped)
+    let places = (path.to_path_buf(), path.to_path_buf());
+    let part = DocumentPart::make(document, places, &edits, cx);
+    (part, edits.len(), skipped)
 }
 
 /// Replaces in a file that is not open: reads it, changes it and writes it back, the way
-/// it was written. Returns the matches replaced and skipped.
+/// it was written. Returns what was done, and the matches replaced and skipped.
 fn replace_on_disk(
     path: &Path,
     lines: &[(LineMatch, Vec<String>)],
-) -> Result<(usize, usize), String> {
+) -> Result<(Option<FilePart>, usize, usize), String> {
     let file = read_text_file(path).map_err(|error| error.to_string())?;
     let starts = line_starts(&file.text);
     let mut edits: Vec<(Range<usize>, &str)> = Vec::new();
@@ -170,7 +187,7 @@ fn replace_on_disk(
         edits.extend(ranges.zip(replacements.iter().map(String::as_str)));
     }
     if edits.is_empty() {
-        return Ok((0, skipped));
+        return Ok((None, 0, skipped));
     }
     let mut text = file.text.clone();
     // From the last: each leaves the ones before it where they were.
@@ -178,5 +195,7 @@ fn replace_on_disk(
         text.replace_range(range.clone(), replacement);
     }
     write_text_file(path, &text, file.format).map_err(|error| error.to_string())?;
-    Ok((edits.len(), skipped))
+    let replaced = edits.len();
+    let part = FilePart::written(path, file.text, text, file.format);
+    Ok((Some(part), replaced, skipped))
 }

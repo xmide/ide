@@ -611,7 +611,8 @@ impl SearchPanel {
             if matches == 1 { "" } else { "s" },
             if files == 1 { "" } else { "s" },
         );
-        let detail = "Files that are not open are changed on disk.";
+        let detail = "Files that are not open are changed on disk. \
+                      Undo in any of the changed files takes all of it back.";
         let answer = window.prompt(
             PromptLevel::Warning,
             &message,

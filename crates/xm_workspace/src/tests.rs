@@ -3401,6 +3401,118 @@ fn replace_in_files_changes_open_buffers_and_files_on_disk(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_replace_in_files_is_undone_and_redone_as_one(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("replace-undo", &["a.rs", "b.rs", "c.rs"]);
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let root = workspace.read_with(cx, |workspace, _| {
+        let project = workspace.project().unwrap();
+        project.entry(project.root()).path().to_path_buf()
+    });
+    let path = |name: &str| root.join(name);
+    for (name, text) in [
+        ("a.rs", "one a\n"),
+        ("b.rs", "one b\r\n"),
+        ("c.rs", "c\none\n"),
+    ] {
+        std::fs::write(path(name), text).unwrap();
+    }
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path(name), window, cx);
+        });
+        cx.run_until_parked();
+    };
+    // Replaces `from` with `to` at the start of a line of each file.
+    let replace = |files: &[(&str, usize)], from: &str, to: &str, rest: [&str; 3], cx: &mut _| {
+        let files = files.iter().zip(rest).map(|((name, line), rest)| {
+            let found = xm_project::LineMatch {
+                line: *line,
+                text: format!("{from}{rest}"),
+                ranges: std::iter::once(0..from.len()).collect(),
+            };
+            crate::replace::FileReplacement {
+                path: name.to_string(),
+                lines: vec![(found, vec![to.to_string()])],
+            }
+        });
+        let files = files.collect();
+        let cx: &mut gpui::VisualTestContext = cx;
+        workspace.update(cx, |workspace, cx| workspace.apply_replacements(files, cx))
+    };
+    let all = [("a.rs", 0), ("b.rs", 0), ("c.rs", 1)];
+    // The text of each file: in its tab if it is open, else on disk.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        ["a.rs", "b.rs", "c.rs"].map(|name| {
+            let document = workspace.read_with(cx, |it, cx| it.document_of(&path(name), cx));
+            let text = document.map(|it| it.read_with(cx, |it, _| it.buffer().text()));
+            text.unwrap_or_else(|| std::fs::read_to_string(path(name)).unwrap())
+        })
+    };
+    let center = cx.update(|_, cx| NotificationCenter::global(cx));
+    let said = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        center.read_with(cx, |center, _| {
+            let texts = center.shown().map(|(_, shown)| shown.text.to_string());
+            texts.collect()
+        })
+    };
+    let before = ["one a\n", "one b\r\n", "c\none\n"];
+    let after = ["two a\n", "two b\r\n", "c\ntwo\n"];
+
+    // From a file that was open: its document and the files on disk go back together.
+    open("a.rs", cx);
+    let report = replace(&all, "one", "two", [" a", " b", ""], cx);
+    assert_eq!((report.replaced, report.written), (3, 2));
+    assert_eq!(state(cx), after);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(state(cx), after);
+    cx.simulate_keystrokes("cmd-z");
+
+    // With no file open: from one that is opened afterwards, whose tab shows it, and back.
+    cx.simulate_keystrokes("cmd-w");
+    replace(&all, "one", "two", [" a", " b", ""], cx);
+    replace(&[("c.rs", 1)], "two", "three", ["", "", ""], cx);
+    open("b.rs", cx);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx)[..2], after[..2], "c.rs changed since");
+    assert_eq!(said(cx).len(), 1);
+    open("c.rs", cx);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), after);
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(state(cx), ["two a\n", "two b\r\n", "c\nthree\n"]);
+    cx.simulate_keystrokes("cmd-z");
+    let on_disk = std::fs::read_to_string(path("c.rs")).unwrap();
+    assert_eq!(on_disk, "c\ntwo\n");
+
+    // A file opened since with changes that are not saved stops it, and keeps them.
+    replace(
+        &[("a.rs", 0), ("c.rs", 1)],
+        "two",
+        "one",
+        [" a", "", ""],
+        cx,
+    );
+    open("a.rs", cx);
+    cx.simulate_input("x");
+    open("c.rs", cx);
+    let changed = ["xone a\n", "two b\r\n", "c\none\n"];
+    assert_eq!(state(cx), changed);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), changed);
+    let said = said(cx);
+    assert!(
+        said.last().unwrap().contains("a.rs changed since"),
+        "{said:?}"
+    );
+}
+
+#[gpui::test]
 fn notifications_stack_and_are_dismissed_by_a_click_or_by_time(cx: &mut TestAppContext) {
     let (_workspace, cx) = open_workspace(cx);
     let center = cx.update(|_, cx| NotificationCenter::global(cx));
