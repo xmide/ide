@@ -2,9 +2,9 @@ use std::ops::Range;
 
 use gpui::{
     App, ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EventEmitter,
-    FocusHandle, Focusable, HighlightStyle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, ScrollWheelEvent, SharedString, Size, StyledText, Subscription, Task,
-    UnderlineStyle, Window, canvas, div, font, point, prelude::*, px, size,
+    FocusHandle, Focusable, HighlightStyle, HitboxBehavior, Hsla, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent, SharedString, Size, StyledText,
+    Subscription, Task, UnderlineStyle, Window, canvas, div, font, point, prelude::*, px, size,
 };
 use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection, Selections};
 use xm_theme::Color;
@@ -1168,7 +1168,7 @@ impl Render for Editor {
         // The pointer over the text of a code editor: resting on a word asks about it.
         let hover_target = (!self.single_line).then(|| cx.entity());
         let measure = canvas(
-            move |bounds, _window, cx| {
+            move |bounds, window, cx| {
                 editor.update(cx, |editor, cx| {
                     let first_measure = editor.text_area.height <= px(0.0);
                     editor.text_area = bounds.size;
@@ -1180,17 +1180,23 @@ impl Render for Editor {
                         cx.defer(move |cx| cx.notify(id));
                     }
                 });
+                window.insert_hitbox(bounds, HitboxBehavior::Normal)
             },
-            move |bounds, _, window, cx| {
+            move |bounds, hitbox, window, cx| {
                 let input_handler = ElementInputHandler::new(bounds, input_target);
                 window.handle_input(&focus_handle, input_handler, cx);
                 if let Some(editor) = hover_target {
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble {
-                            let over = bounds.contains(&event.position);
+                            // Not if something is drawn over the text there.
+                            let over = hitbox.is_hovered(window);
                             let at =
                                 (over && event.pressed_button.is_none()).then_some(event.position);
-                            editor.update(cx, |editor, cx| editor.pointer_moved(at, window, cx));
+                            editor.update(cx, |editor, cx| {
+                                if !editor.on_hover_popup(event.position) {
+                                    editor.pointer_moved(at, window, cx);
+                                }
+                            });
                         }
                     });
                 }

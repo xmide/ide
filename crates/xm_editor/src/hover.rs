@@ -5,8 +5,9 @@
 //! the cursor, and says so with [`EditorEvent::HoverRequested`]. Whoever knows answers with
 //! [`Editor::show_hover`], and the answer is shown only if that place is still the one in
 //! question: an answer that comes late is dropped. The popup goes away when the pointer
-//! moves off the word, when the cursor moves or something is typed, on a scroll, and on
-//! Escape.
+//! moves off the word, unless it goes to the popup, when the cursor moves or something is
+//! typed, when the text is scrolled, and on Escape. An answer longer than the popup is
+//! scrolled in it.
 //!
 //! What the decorations of the text say about themselves (see `decorations`) is shown the
 //! same way, and that the editor does know: the hover of a styled range is added to the
@@ -17,7 +18,8 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Pixels, SharedString, Task, Window, deferred, div, prelude::*, px,
+    AnyElement, App, Context, Pixels, ScrollHandle, SharedString, Task, Window, deferred, div,
+    prelude::*, px,
 };
 use xm_text::Selection;
 
@@ -30,8 +32,12 @@ use crate::settings::{FONT_FAMILY, LINE_HEIGHT};
 /// How long the pointer rests on a word before hover is asked for.
 pub const HOVER_DELAY: Duration = Duration::from_millis(400);
 
-/// The most lines of an answer that are shown.
-const MAX_LINES: usize = 30;
+/// The tallest the popup is, even with more room. What does not fit is scrolled.
+const MAX_HEIGHT: Pixels = px(400.0);
+
+/// The most lines of an answer that are shown: all are laid out each time the editor is
+/// drawn, so one without an end would stop it.
+const MAX_LINES: usize = 1000;
 
 /// What the pointer is on that hover can be about.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,9 +73,16 @@ pub(crate) struct Hover {
     place: Option<usize>,
     /// What is shown for that place, once it is known.
     text: Option<SharedString>,
+    /// How far the popup is scrolled, and where it was last drawn.
+    scroll: ScrollHandle,
 }
 
 impl Editor {
+    /// Whether a point of the window is on the hover popup.
+    pub(crate) fn on_hover_popup(&self, position: gpui::Point<Pixels>) -> bool {
+        self.hover.text.is_some() && self.hover.scroll.bounds().contains(&position)
+    }
+
     /// The word under a point of the window and the offset of the character there. `None`
     /// off the text: past the end of a line or of the text, on blank space, in the gutter.
     fn word_under(
@@ -224,6 +237,7 @@ impl Editor {
         self.hover.rest = None;
         self.hover.place = Some(place);
         self.hover.text = None;
+        self.hover.scroll = ScrollHandle::new();
         cx.emit(EditorEvent::HoverRequested(place));
         // What the decorations of that place say is known here.
         let decorations = &self.document().read(cx).decorations;
@@ -271,6 +285,7 @@ impl Editor {
     pub(crate) fn hide_hover(&mut self, cx: &mut Context<Self>) {
         let hover = &mut self.hover;
         (hover.rest, hover.own) = (None, false);
+        hover.scroll = ScrollHandle::new();
         if hover.place.take().is_some() | hover.text.take().is_some() {
             cx.notify();
         }
@@ -289,6 +304,12 @@ impl Editor {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let (place, text) = (self.hover.place?, self.hover.text.as_ref()?);
+        // By the start of the word, not the letter the pointer is on: the pointer gets to
+        // the popup straight from any of them.
+        let place = match &self.hover.target {
+            Some(Target::Word(word)) if word.contains(&place) => word.start,
+            _ => place,
+        };
         let place = self
             .buffer
             .offset_to_point(self.buffer.clip_offset(place))
@@ -322,7 +343,7 @@ impl Editor {
                 false => row,
             });
         }
-        // The lines have the height they need, and the popup cuts off what does not fit: a
+        // The lines have the height they need, and the popup scrolls what does not fit: a
         // limit on the box they are laid out in would squeeze them.
         let lines = div()
             .debug_selector(|| "hover-lines".into())
@@ -331,12 +352,16 @@ impl Editor {
             .flex()
             .flex_col()
             .children(lines);
+        let room = place.max_height(window.viewport_size().height);
         let popup = div()
+            .id("hover-popup")
             .debug_selector(|| "hover-popup".into())
             .occlude()
             .max_w(px(560.0))
-            .max_h(place.max_height(window.viewport_size().height))
-            .overflow_hidden()
+            .max_h(room.min(MAX_HEIGHT))
+            .overflow_x_hidden()
+            .overflow_y_scroll()
+            .track_scroll(&self.hover.scroll)
             .rounded_md()
             .border_1()
             .border_color(colors.elevated_border)
@@ -354,7 +379,10 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, size};
+    use gpui::{
+        Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point,
+        size,
+    };
 
     use super::*;
     use crate::editor::tests::open_editor;
@@ -406,12 +434,89 @@ mod tests {
             assert!(popup.left() >= px(0.0) && popup.right() <= window.width);
             assert!(popup.size.height > px(200.0), "{popup:?}");
         }
-        // What does not fit is cut off: the lines are as tall as with all the room.
+        // The lines are as tall as they need, in a popup that is not, with any room.
         let lines = cx.debug_bounds("hover-lines").unwrap().size;
         cx.simulate_resize(size(px(700.0), px(20_000.0)));
         let (popup, _) = shown(20, &long, cx);
-        assert!(popup.size.height >= lines.height && popup.size.height > px(500.0));
+        assert_eq!(popup.size.height, MAX_HEIGHT);
+        assert!(lines.height > MAX_HEIGHT * 2.0);
         assert_eq!(cx.debug_bounds("hover-lines").unwrap().size, lines);
+    }
+
+    #[gpui::test]
+    fn a_long_answer_is_scrolled_with_the_pointer_on_the_popup(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(&"first second\n".repeat(60), cx);
+        cx.simulate_resize(size(px(700.0), px(500.0)));
+        let asked = Rc::new(RefCell::new(0));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&editor, move |_, event: &EditorEvent, _| {
+                *asked.borrow_mut() += matches!(event, EditorEvent::HoverRequested(_)) as usize;
+            })
+            .detach();
+        });
+        let go = |position, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(position, None, Modifiers::default());
+            cx.executor().advance_clock(HOVER_DELAY * 2);
+            cx.run_until_parked();
+        };
+        let wheel = |position, down: f32, cx: &mut VisualTestContext| {
+            cx.simulate_event(ScrollWheelEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-down))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.hover_text().is_some())
+        };
+        let text_scroll = |cx: &mut VisualTestContext| editor.read_with(cx, |it, _| it.scroll.y);
+
+        // Resting on the last letter of the second word; the popup starts by the first.
+        let word = at(3, 11.5, &editor, cx);
+        go(word, cx);
+        let place = editor.read_with(cx, |editor, _| editor.hover_place().unwrap());
+        let long = ["line"; 100].join("\n");
+        editor.update(cx, |editor, cx| {
+            assert!(editor.show_hover(place, &long, cx))
+        });
+        cx.run_until_parked();
+        let popup = cx.debug_bounds("hover-popup").unwrap();
+        let start = at(3, 6.0, &editor, cx);
+        assert!((popup.left() - start.x).abs() <= px(1.0), "{popup:?}");
+        let lines = |cx: &mut VisualTestContext| cx.debug_bounds("hover-lines").unwrap();
+        let before = lines(cx);
+        assert!(before.bottom() > popup.bottom() + px(500.0));
+
+        // On the popup it stays, and nothing is asked about the text behind it.
+        let on_popup = popup.origin + point(px(20.0), px(50.0));
+        go(on_popup, cx);
+        assert!(shown(cx));
+        assert_eq!(*asked.borrow(), 1);
+        // The wheel moves what it says, not the text, as far as its last line.
+        wheel(on_popup, 100.0, cx);
+        assert_eq!(lines(cx).top(), before.top() - px(100.0));
+        wheel(on_popup, 100_000.0, cx);
+        // The last line ends above the padding, which the border may cover a little of.
+        let last = lines(cx).bottom() - px(4.0);
+        assert!(last < popup.bottom() && last > popup.bottom() - px(8.0));
+        assert_eq!(cx.debug_bounds("hover-popup"), Some(popup));
+        assert_eq!(text_scroll(cx), 0.0);
+
+        // Off it, it goes; the next one starts at its first line.
+        go(at(1, 30.0, &editor, cx), cx);
+        assert!(!shown(cx));
+        go(word, cx);
+        editor.update(cx, |editor, cx| {
+            assert!(editor.show_hover(place, &long, cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(lines(cx), before);
+        // Over the text the wheel scrolls the text, and the popup goes.
+        wheel(word, 40.0, cx);
+        assert!(!shown(cx));
+        assert_eq!(text_scroll(cx), 40.0);
     }
 
     #[gpui::test]
