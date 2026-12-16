@@ -110,6 +110,10 @@ impl EntityInputHandler for Editor {
             return;
         }
         let range = self.replacement_range(range_utf16);
+        // Typed where the cursors are, not in place of a composition.
+        if range == self.selection().range() && self.type_closing_bracket(text, cx) {
+            return;
+        }
         self.replace(range, text, cx);
     }
 

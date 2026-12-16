@@ -1,5 +1,6 @@
 //! The tab key and shift-tab: levels of indentation, put in and taken away. And Enter, which
-//! keeps the indentation of the line, with a level more after an opening bracket.
+//! keeps the indentation of the line, with a level more after an opening bracket,
+//! and a closing bracket, which goes back to the indentation of its opening one.
 //!
 //! What a level is comes from the text: see [`Document::indentation`](crate::Document).
 
@@ -15,6 +16,10 @@ use crate::settings::TAB_SIZE;
 
 /// What opens a block in the text of any language, and what closes it.
 const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+
+/// How far back the opening bracket of one that is typed is looked for: a key must not wait
+/// for the whole of a very long text.
+const MAX_LINES_BACK: usize = 10_000;
 
 impl Editor {
     /// What Enter writes at every cursor, in place of what is selected: a line break and the
@@ -94,6 +99,75 @@ impl Editor {
         let to = range.end + (after.len() - next.len());
         let below = format!("\n{indentation}");
         (from..to, format!("{inside}{below}"), below.len())
+    }
+
+    /// Types `text` at every cursor if it is a closing bracket and goes on a line with
+    /// nothing but indentation, which becomes that of the line of its opening bracket.
+    /// Returns `false`, with nothing typed, if there is no such line.
+    pub(crate) fn type_closing_bracket(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let pair = BRACKETS.iter().find(|(_, close)| text.chars().eq([*close]));
+        let Some(pair) = pair.filter(|_| !self.read_only && !self.single_line) else {
+            return false;
+        };
+        let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(self.selections.len());
+        let mut moved = false;
+        for selection in self.selections.iter() {
+            let range = selection.range();
+            let typed_before = edits.last().map_or(0, |(range, _)| range.end);
+            let closed = self.closing_line(range.clone(), *pair);
+            // Of two cursors on one line, the first has the indentation.
+            match closed.filter(|(range, _)| range.start >= typed_before) {
+                Some((range, indentation)) => {
+                    moved = true;
+                    edits.push((range, indentation + text));
+                }
+                None => edits.push((range, text.to_owned())),
+            }
+        }
+        if moved {
+            let edits = edits
+                .iter()
+                .map(|(range, text)| (range.clone(), text.as_str()));
+            self.replace_each(edits.collect(), cx);
+        }
+        moved
+    }
+
+    /// Where the closing bracket of `pair` would be alone on its line in place of `range`:
+    /// that range with the indentation before it, and the indentation to put there. `None`
+    /// if the line has something else, no bracket is open, or the indentation is right.
+    fn closing_line(
+        &self,
+        range: Range<usize>,
+        (open, close): (char, char),
+    ) -> Option<(Range<usize>, String)> {
+        let blank = |text: &str| text.chars().all(|it| it == ' ' || it == '\t');
+        let start = self.buffer.offset_to_point(range.start).ok()?;
+        let end = self.buffer.offset_to_point(range.end).ok()?;
+        let line = self.buffer.line_text(start.line).ok()?;
+        let before = line.get(..start.column).filter(|it| blank(it))?;
+        let last = self.buffer.line_text(end.line).ok()?;
+        last.get(end.column..).filter(|it| blank(it))?;
+
+        // How many are closed, going back, that were not opened yet.
+        let mut closed = 0;
+        let first = start.line.saturating_sub(MAX_LINES_BACK);
+        for line in (first..start.line).rev() {
+            let line = self.buffer.line_text(line).ok()?;
+            for bracket in line.chars().rev() {
+                if bracket == close {
+                    closed += 1;
+                } else if bracket == open && closed > 0 {
+                    closed -= 1;
+                } else if bracket == open {
+                    let text = line.trim_start_matches([' ', '\t']);
+                    let indentation = &line[..line.len() - text.len()];
+                    let range = range.start - before.len()..range.end;
+                    return (indentation != before).then(|| (range, indentation.to_owned()));
+                }
+            }
+        }
+        None
     }
 
     /// A level of indentation, as this text writes it.
@@ -381,6 +455,57 @@ mod tests {
         let typed = split.replace('|', "y|");
         assert_eq!(state(&editor, cx), typed);
         assert_eq!(after("cmd-z", cx), split);
+    }
+
+    #[gpui::test]
+    fn a_closing_bracket_goes_back_to_the_line_of_its_opening_one(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("", cx);
+        click_in_the_editor(cx);
+        let after = |keys, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(keys);
+            state(&editor, cx)
+        };
+        // Written from nothing, as one step to undo and redo.
+        cx.simulate_input("  a (b) {");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("c");
+        assert_eq!(after("enter", cx), "  a (b) {\n    c\n    |");
+        cx.simulate_input("}");
+        assert_eq!(state(&editor, cx), "  a (b) {\n    c\n  }|");
+        assert_eq!(after("cmd-z", cx), "  a (b) {\n    c\n    |");
+        assert_eq!(after("cmd-shift-z", cx), "  a (b) {\n    c\n  }|");
+
+        // What typing a bracket makes of a text with cursors at each `|`.
+        let typed = |text: &str, bracket: &str, cx: &mut VisualTestContext| {
+            let cursors = text.match_indices('|').enumerate();
+            let cursors: Vec<_> = cursors.map(|(i, (at, _))| (at - i, at - i)).collect();
+            let document = editor.read_with(cx, |editor, _| editor.document().clone());
+            document.update(cx, |document, cx| {
+                document.reload(&text.replace('|', ""), cx)
+            });
+            select(&editor, &cursors, cx);
+            cx.simulate_input(bracket);
+            state(&editor, cx)
+        };
+        // Past those that are closed, and those of another kind. It can also go deeper.
+        assert_eq!(
+            typed("\ta(\n\t\t{ (b) }\n\t\t[\n\t\t|", ")", cx),
+            "\ta(\n\t\t{ (b) }\n\t\t[\n\t)|"
+        );
+        assert_eq!(typed("  a [\n|\nb", "]", cx), "  a [\n  ]|\nb");
+        // Nothing to line up with, or a line with more in it.
+        assert_eq!(typed("a {}\n\t|", "}", cx), "a {}\n\t}|");
+        assert_eq!(typed("a {\n\tb|", "}", cx), "a {\n\tb}|");
+        assert_eq!(typed("a {\n\t|b", "}", cx), "a {\n\t}|b");
+        // Only a bracket that closes, not any text.
+        assert_eq!(typed("a {\n\t|", "{", cx), "a {\n\t{|");
+
+        // Every cursor for itself; of two on a line, the first takes the indentation.
+        assert_eq!(
+            typed("a {\n\t|\n\tb {\n\t\t|\nc|", "}", cx),
+            "a {\n}|\n\tb {\n\t}|\nc}|"
+        );
+        assert_eq!(typed("a {\n\t|\t|", "}", cx), "a {\n}|\t}|");
     }
 
     #[gpui::test]
