@@ -1,42 +1,107 @@
 //! The tab key and shift-tab: levels of indentation, put in and taken away. And Enter, which
-//! keeps the indentation of the line.
+//! keeps the indentation of the line, with a level more after an opening bracket.
 //!
 //! What a level is comes from the text: see [`Document::indentation`](crate::Document).
 
 use std::ops::Range;
 
 use gpui::Context;
-use xm_text::{Indentation, Point, Selection};
+use xm_text::{Indentation, Point, Selection, Selections};
 
 use crate::display::display_column;
 use crate::document::Change;
 use crate::editor::{Editor, EditorEvent};
 use crate::settings::TAB_SIZE;
 
+/// What opens a block in the text of any language, and what closes it.
+const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+
 impl Editor {
     /// What Enter writes at every cursor, in place of what is selected: a line break and the
     /// indentation of the line, no more of it than is before the cursor. Where
     /// nothing else is before the cursor, the line it leaves is empty, without spaces that
     /// nobody sees.
+    ///
+    /// After an opening bracket the new line has a level more. If the one that closes it is
+    /// next, that one goes to a line of its own below, indented as the first line.
     pub(crate) fn insert_newline(&mut self, cx: &mut Context<Self>) {
-        let edit = |selection: Selection| {
-            let range = selection.range();
-            let start = self.buffer.offset_to_point(range.start).unwrap_or_default();
-            let line = self.buffer.line_text(start.line).unwrap_or_default();
-            let before = line.get(..start.column).unwrap_or_default();
-            let text = before.trim_start_matches([' ', '\t']);
-            let indentation = &before[..before.len() - text.len()];
-            let from = match text.is_empty() {
-                true => range.start - before.len(),
-                false => range.start,
-            };
-            (from..range.end, format!("\n{indentation}"))
-        };
-        let edits: Vec<_> = self.selections.iter().map(edit).collect();
+        if self.read_only {
+            return;
+        }
+        let level = self.level_text(cx);
+        let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(self.selections.len());
+        // How much of each text is after the cursor.
+        let mut below = Vec::with_capacity(self.selections.len());
+        for selection in self.selections.iter() {
+            let (range, text, after_cursor) = self.line_break(selection.range(), &level);
+            match edits.last_mut() {
+                // Two cursors between the same brackets, or in the same indentation.
+                Some((last, _)) if range.start < last.end => last.end = last.end.max(range.end),
+                _ => {
+                    edits.push((range, text));
+                    below.push(after_cursor);
+                }
+            }
+        }
         let edits = edits
             .iter()
             .map(|(range, text)| (range.clone(), text.as_str()));
         self.replace_each(edits.collect(), cx);
+        if below.iter().all(|it| *it == 0) {
+            return;
+        }
+        let cursors = self.selections.iter().zip(below);
+        let cursors = cursors.map(|(cursor, below)| cursor.head() - below);
+        let Some(after) = Selections::cursors(cursors, self.selections.primary_index()) else {
+            return;
+        };
+        self.update_document(cx, |document, _| document.select_after(after.clone()));
+        self.selections = after;
+        self.show_cursor(cx);
+    }
+
+    /// What Enter replaces where `range` is selected, the text it puts there, and how many
+    /// bytes of that text are after the cursor.
+    fn line_break(&self, range: Range<usize>, level: &str) -> (Range<usize>, String, usize) {
+        let line_at = |offset| {
+            let point = self.buffer.offset_to_point(offset).unwrap_or_default();
+            let line = self.buffer.line_text(point.line).unwrap_or_default();
+            (line, point.column)
+        };
+        let blank = [' ', '\t'];
+        let (line, column) = line_at(range.start);
+        let before = line.get(..column).unwrap_or_default();
+        let text = before.trim_start_matches(blank);
+        let indentation = &before[..before.len() - text.len()];
+        if text.is_empty() {
+            let from = range.start - before.len();
+            return (from..range.end, format!("\n{indentation}"), 0);
+        }
+        let text = text.trim_end_matches(blank);
+        let Some((_, closing)) = BRACKETS.iter().find(|(open, _)| text.ends_with(*open)) else {
+            return (range, format!("\n{indentation}"), 0);
+        };
+        let inside = format!("\n{indentation}{level}");
+        let (line, column) = line_at(range.end);
+        let after = line.get(column..).unwrap_or_default();
+        let next = after.trim_start_matches(blank);
+        if !next.starts_with(*closing) {
+            return (range, inside, 0);
+        }
+        // The spaces between the brackets would be left at the end of one line and the start
+        // of the other.
+        let from = range.start - (before.len() - before.trim_end_matches(blank).len());
+        let to = range.end + (after.len() - next.len());
+        let below = format!("\n{indentation}");
+        (from..to, format!("{inside}{below}"), below.len())
+    }
+
+    /// A level of indentation, as this text writes it.
+    fn level_text(&self, cx: &Context<Self>) -> String {
+        match self.document().read(cx).indentation() {
+            Indentation::Tab => "\t".to_owned(),
+            Indentation::Spaces(level) => " ".repeat(level),
+        }
     }
 
     /// What the tab key does. With a selection over several lines, one level more for the
@@ -63,10 +128,7 @@ impl Editor {
 
     /// Puts a level before each selected line. An empty line stays empty.
     fn indent_lines(&mut self, cx: &mut Context<Self>) {
-        let level = match self.document().read(cx).indentation() {
-            Indentation::Tab => "\t".to_owned(),
-            Indentation::Spaces(level) => " ".repeat(level),
-        };
+        let level = self.level_text(cx);
         let edits = self.edit_lines(|line| (!line.is_empty()).then_some(0));
         let edits = edits.into_iter().map(|range| (range, level.as_str()));
         self.shift_lines(edits.collect(), cx);
@@ -260,6 +322,65 @@ mod tests {
         assert_eq!(after("enter enter", cx), twice);
         assert_eq!(after("enter", cx), "a\n    bc\n\n\n    |\n\t d\n");
         assert_eq!(after("cmd-z", cx), twice);
+    }
+
+    #[gpui::test]
+    fn enter_after_an_opening_bracket_adds_a_level(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("", cx);
+        click_in_the_editor(cx);
+        // What Enter makes of a text with one cursor, at the `|`.
+        let enter = |text: &str, cx: &mut VisualTestContext| {
+            let at = text.find('|').unwrap();
+            let document = editor.read_with(cx, |editor, _| editor.document().clone());
+            document.update(cx, |document, cx| {
+                document.reload(&text.replace('|', ""), cx)
+            });
+            select(&editor, &[(at, at)], cx);
+            cx.simulate_keystrokes("enter");
+            state(&editor, cx)
+        };
+        // A level as the text has them, or a tab if it does not tell.
+        assert_eq!(enter("a {|", cx), "a {\n\t|");
+        assert_eq!(enter("a\n  b(|c, d)\n", cx), "a\n  b(\n    |c, d)\n");
+        assert_eq!(enter("a\n\tb = [ |\n", cx), "a\n\tb = [ \n\t\t|\n");
+        // Not after one that closes, nor one with something after it, nor before one.
+        assert_eq!(enter("\ta {}|", cx), "\ta {}\n\t|");
+        assert_eq!(enter("\ta { b|", cx), "\ta { b\n\t|");
+        assert_eq!(enter("\ta |{", cx), "\ta \n\t|{");
+
+        // The one that closes it goes to its own line, without the spaces between them.
+        assert_eq!(enter("\ta {|}", cx), "\ta {\n\t\t|\n\t}");
+        assert_eq!(enter("a\n  b( | );", cx), "a\n  b(\n    |\n  );");
+        assert_eq!(enter("[|]", cx), "[\n\t|\n]");
+        // Only the one of its kind.
+        assert_eq!(enter("(|]", cx), "(\n\t|]");
+    }
+
+    #[gpui::test]
+    fn enter_between_brackets_is_one_step_at_every_cursor(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("a {}\n\tb (x)\nc\n{  }\n", cx);
+        click_in_the_editor(cx);
+        let after = |keys, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(keys);
+            state(&editor, cx)
+        };
+        // Two cursors between the same brackets are one; what is selected is replaced.
+        select(
+            &editor,
+            &[(3, 3), (9, 10), (13, 13), (15, 15), (16, 16)],
+            cx,
+        );
+        let start = "a {|}\n\tb ([x>)\nc|\n{| | }\n";
+        assert_eq!(state(&editor, cx), start);
+        let split = "a {\n\t|\n}\n\tb (\n\t\t|\n\t)\nc\n|\n{\n\t|\n}\n";
+        assert_eq!(after("enter", cx), split);
+        assert_eq!(after("cmd-z", cx), start);
+        assert_eq!(after("cmd-shift-z", cx), split);
+        // What is typed next goes between them.
+        cx.simulate_input("y");
+        let typed = split.replace('|', "y|");
+        assert_eq!(state(&editor, cx), typed);
+        assert_eq!(after("cmd-z", cx), split);
     }
 
     #[gpui::test]
