@@ -656,13 +656,54 @@ enum Request {
     Stop,
 }
 
+/// Where a canvas is: in a view, or in an editor or tab.
+#[derive(PartialEq, Eq)]
+enum Place<'a> {
+    View(&'a str),
+    Editor(EditorInstanceId),
+}
+
+/// A canvas: its plugin, where it is, and its node.
+type PointerTarget<'a> = (&'a str, Place<'a>, view::NodeId);
+
 impl Request {
+    /// What the pointer did on a canvas, and which one that is, if this tells the plugin so.
+    fn pointer(&self) -> Option<(PointerTarget<'_>, view::PointerAction)> {
+        let (plugin_id, place, event) = match self {
+            Request::SendEvent {
+                plugin_id,
+                view_id,
+                event,
+            } => (plugin_id, Place::View(view_id), event),
+            Request::SendEditorEvent {
+                plugin_id,
+                instance,
+                event,
+            } => (plugin_id, Place::Editor(*instance), event),
+            _ => return None,
+        };
+        match event {
+            view::Event::CanvasPointer(event) => {
+                Some(((plugin_id, place, event.node), event.action))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether this is the text or the visible lines of a document while a newer one for
     /// the same document is among `waiting`: the plugin is busy or the user types faster
     /// than it works, and only the last one matters (decision-33). The same for a question
     /// about the tests of a root while a later one for that root waits (decision-35), or
-    /// about what can be run in it (decision-36).
+    /// about what can be run in it (decision-36). And for a move of the pointer followed by
+    /// another one on the same canvas, with nothing else the pointer did between them
+    /// (decision-44).
     fn is_outdated_by(&self, waiting: &VecDeque<Request>) -> bool {
+        if let Some((canvas, action)) = self.pointer() {
+            let mut later = waiting.iter().filter_map(Request::pointer);
+            let next = later.find(|(its, _)| *its == canvas);
+            let moved = view::PointerAction::Moved;
+            return action == moved && next.is_some_and(|(_, next)| next == moved);
+        }
         if let Request::DiscoverRun {
             plugin_id, root, ..
         } = self

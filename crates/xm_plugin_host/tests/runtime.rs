@@ -13,7 +13,8 @@ use std::{
 use common::{WASM, fixture_folder};
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::{
-    EditorRequest, FIRST_TAB_INSTANCE, PluginEvent, PluginRuntime, discover, tests::TestState, view,
+    EditorRequest, FIRST_TAB_INSTANCE, PluginEvent, PluginRuntime, discover, drawing,
+    tests::TestState, view,
 };
 
 /// Installs the fixture plugin as `name`, with its id replaced when `id` is given and without
@@ -759,6 +760,26 @@ fn only_the_last_text_and_lines_waiting_for_a_busy_plugin_are_delivered() {
     // And only the last one about what can be run in it.
     runtime.discover_run_configurations("xmide.hello", cards.clone(), "cards".into());
     runtime.discover_run_configurations("xmide.hello", cards.clone(), "cards".into());
+    // Of the moves of the pointer in a row on a canvas, the last; what else it did, always.
+    let pointer = |view: &str, node, action, x| {
+        let event = view::PointerEvent {
+            node,
+            action,
+            position: drawing::Point { x, y: 0.0 },
+            button: None,
+            click_count: 0,
+            modifiers: view::Modifiers::empty(),
+        };
+        runtime.send_event("xmide.hello", view, view::Event::CanvasPointer(event));
+    };
+    let (moved, pressed) = (view::PointerAction::Moved, view::PointerAction::Pressed);
+    pointer("greeter", 9, moved, 1.0);
+    pointer("greeter", 9, moved, 2.0);
+    pointer("greeter", 9, pressed, 3.0);
+    pointer("greeter", 9, moved, 4.0);
+    pointer("greeter", 8, moved, 5.0);
+    pointer("companion", 9, moved, 6.0);
+    pointer("greeter", 9, moved, 7.0);
     release.send(()).unwrap();
     assert!(matches!(
         next(&events),
@@ -786,6 +807,19 @@ fn only_the_last_text_and_lines_waiting_for_a_busy_plugin_are_delivered() {
         next(&events),
         PluginEvent::RunConfigurationsSet { .. }
     ));
+    for expected in [
+        "Moved at 2",
+        "Pressed at 3",
+        "Moved at 5",
+        "Moved at 6",
+        "Moved at 7",
+    ] {
+        let event = next(&events);
+        let PluginEvent::Log { message, .. } = event else {
+            panic!("{event:?}, not {expected}");
+        };
+        assert!(message.contains(expected), "{message}, not {expected}");
+    }
 
     // Nothing is behind: what is sent now is taken at once.
     runtime.send_document_text("xmide.hello", 3, 4, "Hi".into());

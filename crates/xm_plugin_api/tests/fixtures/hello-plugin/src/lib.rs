@@ -25,6 +25,7 @@ use xm_plugin_api::guest::{
     tab,
     tests::{self, TestItem, TestResult, TestState},
     view::{
+        PointerAction, PointerEvent,
         Event, Image, Node, NodeId, NodeKind, Patch, RowPage, Table, TableColumn, TableSort,
         TextInput, Tree,
     },
@@ -41,9 +42,67 @@ const GREETING: NodeId = 4;
 static SQUARES: Mutex<Vec<(InstanceId, Squares)>> = Mutex::new(Vec::new());
 const SQUARES_ROWS: u64 = 1_000_000;
 
+/// What the canvas of the drawing shows now.
+struct Shown {
+    width: f32,
+    character_width: f32,
+    /// Where along the chart its point is, from 0 to 1: it follows the pointer.
+    marked: f32,
+    /// The corner of the first box, and how far in it is held while it is dragged.
+    orders: Point,
+    held: Option<Point>,
+}
+
+static SHOWN: Mutex<Shown> = Mutex::new(Shown {
+    width: 400.0,
+    character_width: 0.6,
+    marked: 0.12,
+    orders: Point { x: 40.0, y: 230.0 },
+    held: None,
+});
+
+impl Shown {
+    /// Takes what the pointer did: a box of the diagram is dragged, or the chart read.
+    fn point(&mut self, event: &PointerEvent) {
+        let Point { x, y } = event.position;
+        let inside = Point {
+            x: x - self.orders.x,
+            y: y - self.orders.y,
+        };
+        match event.action {
+            PointerAction::Pressed
+                if (0.0..70.0).contains(&inside.x) && (0.0..40.0).contains(&inside.y) =>
+            {
+                self.held = Some(inside);
+            }
+            PointerAction::Released => self.held = None,
+            PointerAction::Moved => match self.held {
+                Some(held) => {
+                    self.orders = Point {
+                        x: x - held.x,
+                        y: y - held.y,
+                    };
+                }
+                None if y < 200.0 => {
+                    self.marked = ((x - 20.0) / (self.width - 40.0)).clamp(0.0, 1.0);
+                }
+                None => {}
+            },
+            _ => {}
+        }
+    }
+}
+
 /// A chart as wide as the canvas with a dashed line at its middle, and two boxes as wide as
 /// their names joined by a curve.
-fn drawing(width: f32, character_width: f32) -> Canvas {
+fn drawing(shown: &Shown) -> Canvas {
+    let &Shown {
+        width,
+        character_width,
+        marked,
+        orders,
+        ..
+    } = shown;
     const FONT_SIZE: f32 = 13.0;
     let right = width - 20.0;
     let at = |x, y| Point { x, y };
@@ -84,14 +143,14 @@ fn drawing(width: f32, character_width: f32) -> Canvas {
             stroke: stroke(ThemeColor::Accent, 2.0, false),
         }),
         Command::Circle(Circle {
-            center: wave(12.0),
+            center: wave(marked * 100.0),
             radius: 5.0,
             fill: Some(Color::Theme(ThemeColor::Surface)),
             stroke: Some(stroke(ThemeColor::Error, 2.0, false)),
         }),
         Command::Path(Path {
             steps: vec![
-                PathStep::MoveTo(at(90.0, 250.0)),
+                PathStep::MoveTo(at(orders.x + 50.0, orders.y + 20.0)),
                 PathStep::CubicTo(CubicCurve {
                     first_control: at(220.0, 250.0),
                     second_control: at(220.0, 310.0),
@@ -102,7 +161,7 @@ fn drawing(width: f32, character_width: f32) -> Canvas {
             stroke: Some(stroke(ThemeColor::Muted, 1.5, false)),
         }),
     ];
-    for (x, y, name) in [(40.0, 230.0, "orders"), (300.0, 290.0, "customers")] {
+    for (x, y, name) in [(orders.x, orders.y, "orders"), (300.0, 290.0, "customers")] {
         let width = name.len() as f32 * FONT_SIZE * character_width + 24.0;
         commands.push(Command::Rectangle(Rectangle {
             origin: at(x, y),
@@ -118,6 +177,7 @@ fn drawing(width: f32, character_width: f32) -> Canvas {
         width: None,
         height: None,
         commands,
+        pointer: true,
     }
 }
 
@@ -353,7 +413,7 @@ impl Plugin for Hello {
             "open-drawing" => {
                 let tree = Tree {
                     root: 1,
-                    nodes: vec![leaf(1, NodeKind::Canvas(drawing(400.0, 0.6)))],
+                    nodes: vec![leaf(1, NodeKind::Canvas(drawing(&SHOWN.lock().unwrap())))],
                 };
                 tab::open("Drawing", &tree);
                 Ok(())
@@ -407,6 +467,10 @@ impl Plugin for Hello {
                 // Both views show the same tree; the one that was clicked is answered.
                 guest::update_view(&view_id, &[patch]);
             }
+            Event::CanvasPointer(event) => {
+                let Point { x, y } = event.position;
+                guest::log(LogLevel::Info, &format!("{:?} at {x}, {y}", event.action));
+            }
             _ => {}
         }
     }
@@ -418,11 +482,24 @@ impl Plugin for Hello {
     }
 
     fn handle_editor_event(instance: InstanceId, event: Event) {
-        if let Event::CanvasResized(size) = &event {
-            let canvas = NodeKind::Canvas(drawing(size.width, size.character_width));
-            editor::update(instance, &[Patch::SetNode(leaf(size.node, canvas))]);
+        let mut shown = SHOWN.lock().unwrap();
+        let canvas = match &event {
+            Event::CanvasResized(size) => {
+                (shown.width, shown.character_width) = (size.width, size.character_width);
+                Some(size.node)
+            }
+            Event::CanvasPointer(event) => {
+                shown.point(event);
+                Some(event.node)
+            }
+            _ => None,
+        };
+        if let Some(node) = canvas {
+            let canvas = leaf(node, NodeKind::Canvas(drawing(&shown)));
+            editor::update(instance, &[Patch::SetNode(canvas)]);
             return;
         }
+        drop(shown);
         // A link of the notes that is not for the system: the tab takes its name.
         if let Event::LinkClicked(link) = &event {
             tab::set_title(instance, &link.target);

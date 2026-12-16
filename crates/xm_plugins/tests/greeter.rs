@@ -631,6 +631,30 @@ fn a_plugin_opens_retitles_focuses_and_closes_a_view_tab(cx: &mut TestAppContext
             matches!(last, Some(xm_ui_tree::PathStep::LineTo(to)) if (to.x - end).abs() < 0.1)
         })
     });
+    // A box of it is dragged 60 points to the right and 30 down.
+    let corner = cx.debug_bounds("ui-node-1").unwrap().origin;
+    let at = |x, y| corner + gpui::point(gpui::px(x), gpui::px(y));
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(at(50.0, 240.0), left, none);
+    cx.simulate_mouse_move(at(80.0, 250.0), Some(left), none);
+    cx.simulate_mouse_move(at(110.0, 270.0), Some(left), none);
+    cx.simulate_mouse_up(at(110.0, 270.0), left, none);
+    wait_for("the box where it was dropped", cx, |cx| {
+        let view = workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.pane().read(cx).active_view().unwrap().clone();
+            view.downcast::<PluginViewPanel>().ok().unwrap()
+        });
+        view.read_with(cx, |view, cx| {
+            let NodeKind::Canvas(canvas) = &view.tree(cx).unwrap().node(1).unwrap().kind else {
+                return false;
+            };
+            let dropped = xm_ui_tree::Position { x: 100.0, y: 260.0 };
+            canvas.commands.iter().any(|command| {
+                matches!(command, xm_ui_tree::Command::Rectangle { origin, .. }
+                    if *origin == dropped)
+            })
+        })
+    });
     workspace.update(cx, |workspace, cx| {
         let pane = workspace.pane().clone();
         pane.update(cx, |pane, cx| pane.request_close_active_tab(cx));

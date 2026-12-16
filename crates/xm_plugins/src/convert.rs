@@ -2,7 +2,7 @@
 //! (`xm_plugin_host::view`) and the ones `xm_ui_tree` holds and draws. The two sets say the
 //! same thing; they are separate so `xm_ui_tree` does not need the runtime.
 
-use gpui::App;
+use gpui::{App, MouseButton};
 use xm_editor::{
     DecorationColor, GutterMarker, InlineText, LineText, MarkerIcon, MarkerLook, RangeDecoration,
     RangeStyle,
@@ -51,6 +51,7 @@ fn node(node: wit::Node) -> ui::Node {
             width: canvas.width,
             height: canvas.height,
             commands: canvas.commands.into_iter().map(command).collect(),
+            pointer: canvas.pointer,
         }),
         wit::NodeKind::Markdown(text) => ui::NodeKind::Markdown(text),
     };
@@ -114,6 +115,42 @@ pub(crate) fn event(event: ui::Event) -> wit::Event {
             height,
             character_width,
         }),
+        ui::Event::CanvasPointer {
+            node,
+            action,
+            position: ui::Position { x, y },
+            button,
+            click_count,
+            modifiers,
+        } => {
+            let mut held = wit::Modifiers::empty();
+            for (down, modifier) in [
+                (modifiers.shift, wit::Modifiers::SHIFT),
+                (modifiers.alt, wit::Modifiers::ALT),
+                (modifiers.secondary(), wit::Modifiers::PRIMARY),
+            ] {
+                if down {
+                    held |= modifier;
+                }
+            }
+            wit::Event::CanvasPointer(wit::PointerEvent {
+                node,
+                action: match action {
+                    ui::PointerAction::Moved => wit::PointerAction::Moved,
+                    ui::PointerAction::Left => wit::PointerAction::Left,
+                    ui::PointerAction::Pressed => wit::PointerAction::Pressed,
+                    ui::PointerAction::Released => wit::PointerAction::Released,
+                },
+                position: drawing::Point { x, y },
+                button: button.map(|button| match button {
+                    MouseButton::Right => wit::PointerButton::Secondary,
+                    MouseButton::Middle => wit::PointerButton::Middle,
+                    _ => wit::PointerButton::Primary,
+                }),
+                click_count: u32::try_from(click_count).unwrap_or(u32::MAX),
+                modifiers: held,
+            })
+        }
     }
 }
 

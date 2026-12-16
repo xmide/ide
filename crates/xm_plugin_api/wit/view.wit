@@ -4,7 +4,7 @@
 /// WIT has no recursive types, so a tree is a flat list of nodes that name their children by
 /// id. The node set is part of the plugin API: adding a node kind needs a recorded decision.
 interface view {
-    use drawing.{canvas};
+    use drawing.{canvas, point};
 
     /// Identifies a node inside one view. Chosen by the plugin and stable for as long as the
     /// node means the same thing: the IDE keeps focus, scroll position and typed text by id.
@@ -184,6 +184,43 @@ interface view {
         character-width: f32,
     }
 
+    enum pointer-action {
+        /// The pointer moved over the canvas or, with a button that went down on it, anywhere.
+        moved,
+        /// The pointer left the canvas, with no button down.
+        left,
+        pressed,
+        /// The button that went down on the canvas went up, wherever the pointer is.
+        released,
+    }
+
+    enum pointer-button {
+        primary,
+        middle,
+        secondary,
+    }
+
+    flags modifiers {
+        shift,
+        alt,
+        /// The key of commands: command on macOS, control elsewhere.
+        primary,
+    }
+
+    /// What the pointer did on a `canvas` that asks for it with `pointer`.
+    record pointer-event {
+        node: node-id,
+        action: pointer-action,
+        /// In the coordinates of the canvas's commands. Outside of it during a drag, and
+        /// when the pointer left.
+        position: point,
+        /// The one that was pressed or released, or is down since it was pressed there.
+        button: option<pointer-button>,
+        /// For `pressed`: 1, or 2 for a double click, and so on. Otherwise 0.
+        click-count: u32,
+        modifiers: modifiers,
+    }
+
     /// Something the user did in a view, or something the IDE needs to show it.
     variant event {
         /// A `button` or a `list` item was clicked.
@@ -204,5 +241,7 @@ interface view {
         /// a second while it changes. A plugin that draws for its size answers by setting
         /// the node again.
         canvas-resized(canvas-size),
+        /// While the plugin is busy, only the last of several `moved` in a row is kept.
+        canvas-pointer(pointer-event),
     }
 }

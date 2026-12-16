@@ -186,7 +186,7 @@ shown.
 | `List` | Its children as the items of a scrollable list | `Event::Click(item id)` |
 | `Table { columns, row_count, header, version }` | A table whose rows are fetched in pages (see below) | `Event::RowsNeeded { node, first, count }` |
 | `Image { data, width }` | A PNG, JPEG, GIF, WebP or SVG (see below) | |
-| `Canvas { width, height, commands }` | A drawing: lines, shapes and text (see below) | `Event::CanvasResized(size)` |
+| `Canvas { width, height, commands }` | A drawing: lines, shapes and text (see below) | `Event::CanvasResized(size)`, `Event::CanvasPointer(event)` |
 | `Markdown(text)` | Markdown text with its format (see below) | `Event::LinkClicked { node, target }` |
 
 Node ids are chosen by the plugin. Keep the same id for the same thing: the IDE keeps focus,
@@ -226,6 +226,7 @@ NodeKind::Canvas(Canvas {
     width: None, // the room there is
     height: Some(200),
     commands: vec![Command::Line(Line { points, stroke })],
+    pointer: false,
 })
 ```
 
@@ -240,8 +241,12 @@ code font at a size of 1, to make room for a `monospace` text:
 `text.chars().count() as f32 * font_size * size.character_width`.
 
 A drawing can change many times a second: the IDE builds it in the background, shows the one before
-until it is ready, and skips those that come while it builds one. Not there yet: what the user does
-in a canvas.
+until it is ready, and skips those that come while it builds one.
+
+With `pointer: true` the canvas reports what the pointer does on it, as `Event::CanvasPointer`
+(decision-44): `Moved`, `Left`, `Pressed` and `Released`, with the position in the coordinates of
+the commands. What is at that position is yours to find. After a press, moves and the release
+arrive wherever the pointer goes, with the `button` that is down: that is a drag.
 
 ### Markdown
 

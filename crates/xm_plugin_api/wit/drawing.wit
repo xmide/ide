@@ -107,5 +107,8 @@ interface drawing {
         width: option<u32>,
         height: option<u32>,
         commands: list<command>,
+        /// Whether the plugin wants `canvas-pointer` events. Without them, the pointer is
+        /// for what the canvas is in, such as an item of a `list`.
+        pointer: bool,
     }
 }

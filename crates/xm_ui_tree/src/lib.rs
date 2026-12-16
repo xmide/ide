@@ -16,6 +16,8 @@ mod view;
 
 use std::sync::Arc;
 
+use gpui::{Modifiers, MouseButton};
+
 pub use canvas::{Canvas, Color, Command, PathStep, Position, Stroke, TextAlign};
 pub use tree::{TableRows, TreeError, UiTree};
 pub use view::TreeView;
@@ -146,6 +148,15 @@ pub enum Patch {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerAction {
+    Moved,
+    /// Out of the canvas, with no button down.
+    Left,
+    Pressed,
+    Released,
+}
+
 /// Something the user did in a view.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -180,5 +191,15 @@ pub enum Event {
         height: f32,
         /// How wide a character of the font of code is, at a size of 1.
         character_width: f32,
+    },
+    /// The pointer did something on a canvas that asks for it.
+    CanvasPointer {
+        node: NodeId,
+        action: PointerAction,
+        /// In the coordinates of the canvas's commands.
+        position: Position,
+        button: Option<MouseButton>,
+        click_count: usize,
+        modifiers: Modifiers,
     },
 }

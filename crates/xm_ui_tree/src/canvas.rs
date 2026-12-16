@@ -5,9 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Corners, Edges, Font, FontWeight,
-    Hsla, PaintQuad, Path, Pixels, Point, SharedString, Size, Task, TextRun, Window, canvas, div,
-    font, point, prelude::*, px, size, transparent_black,
+    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Corners, DispatchPhase, Edges,
+    Font, FontWeight, Hitbox, HitboxBehavior, Hsla, Modifiers, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, Pixels, Point, SharedString,
+    Size, Task, TextRun, WeakEntity, Window, canvas, div, font, point, prelude::*, px, size,
+    transparent_black,
 };
 use lyon::algorithms::measure::{PathMeasurements, SampleType};
 use lyon::tessellation::{
@@ -18,7 +20,7 @@ use xm_editor::settings::FONT_FAMILY;
 use xm_text::SyntaxKind;
 use xm_theme::ThemeColors;
 
-use crate::{Event, NodeId, NodeKind, TreeView};
+use crate::{Event, NodeId, NodeKind, PointerAction, TreeView};
 
 const MAX_ELEMENTS: usize = 50_000;
 /// A command takes longer to draw than a point of a path.
@@ -142,6 +144,8 @@ pub struct Canvas {
     pub height: Option<u32>,
     /// Shared, as a batch of patches copies the nodes.
     pub commands: Arc<[Command]>,
+    /// Whether what the pointer does on it is reported.
+    pub pointer: bool,
 }
 
 impl Command {
@@ -230,6 +234,10 @@ pub(crate) struct CanvasState {
     size: Size<Pixels>,
     told: Size<Pixels>,
     telling: Option<Task<()>>,
+    /// Whether the pointer is over it, as reported last.
+    hovered: bool,
+    /// The button that went down on it and is not up yet.
+    held: Option<MouseButton>,
 }
 
 impl TreeView {
@@ -249,6 +257,8 @@ impl TreeView {
                 size: Size::default(),
                 told: Size::default(),
                 telling: None,
+                hovered: false,
+                held: None,
             });
             if !Arc::ptr_eq(&state.wanted, &wanted) {
                 state.wanted = wanted;
@@ -320,6 +330,113 @@ impl TreeView {
         });
     }
 
+    /// The pointer moved, over the canvas or not.
+    fn canvas_moved(
+        &mut self,
+        id: NodeId,
+        event: &MouseMoveEvent,
+        origin: Point<Pixels>,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.canvases.get_mut(&id) else {
+            return;
+        };
+        let mut did = |action, button| {
+            cx.emit(pointer(
+                id,
+                action,
+                event.position - origin,
+                button,
+                event.modifiers,
+            ));
+        };
+        // It went up where the window could not see it.
+        if event.pressed_button.is_none()
+            && let Some(button) = state.held.take()
+        {
+            did(PointerAction::Released, Some(button));
+        }
+        let was_hovered = std::mem::replace(&mut state.hovered, hovered || state.held.is_some());
+        if state.hovered {
+            did(PointerAction::Moved, state.held);
+        } else if was_hovered {
+            did(PointerAction::Left, None);
+        }
+    }
+
+    /// Listens to the pointer for as long as this frame is on screen: in the whole window, as
+    /// a drag goes on outside the canvas.
+    fn listen_to_pointer(
+        id: NodeId,
+        hitbox: &Hitbox,
+        view: &WeakEntity<Self>,
+        window: &mut Window,
+    ) {
+        let origin = hitbox.bounds.origin;
+        let (over, this) = (hitbox.clone(), view.clone());
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            // Before anything else can keep it.
+            if phase == DispatchPhase::Capture {
+                let hovered = over.is_hovered(window);
+                let _ = this.update(cx, |view, cx| {
+                    view.canvas_moved(id, event, origin, hovered, cx);
+                });
+            }
+        });
+        let this = view.clone();
+        window.on_mouse_event(move |event: &MouseExitEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                let event = MouseMoveEvent {
+                    position: event.position,
+                    pressed_button: event.pressed_button,
+                    modifiers: event.modifiers,
+                };
+                let _ = this.update(cx, |view, cx| {
+                    view.canvas_moved(id, &event, origin, false, cx);
+                });
+            }
+        });
+        let (over, this) = (hitbox.clone(), view.clone());
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            let known = !matches!(event.button, MouseButton::Navigate(_));
+            if phase != DispatchPhase::Bubble || !known || !over.is_hovered(window) {
+                return;
+            }
+            // Not one on what the canvas is in.
+            cx.stop_propagation();
+            let _ = this.update(cx, |view, cx| {
+                let state = view.canvases.get_mut(&id);
+                let Some(state) = state.filter(|state| state.held.is_none()) else {
+                    return;
+                };
+                (state.held, state.hovered) = (Some(event.button), true);
+                let at = event.position - origin;
+                let button = Some(event.button);
+                let mut pressed = pointer(id, PointerAction::Pressed, at, button, event.modifiers);
+                if let Event::CanvasPointer { click_count, .. } = &mut pressed {
+                    *click_count = event.click_count;
+                }
+                cx.emit(pressed);
+            });
+        });
+        let this = view.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            let _ = this.update(cx, |view, cx| {
+                if let Some(state) = view.canvases.get_mut(&id)
+                    && state.held == Some(event.button)
+                {
+                    state.held = None;
+                    let (action, at) = (PointerAction::Released, event.position - origin);
+                    cx.emit(pointer(id, action, at, Some(event.button), event.modifiers));
+                }
+            });
+        });
+    }
+
     pub(crate) fn render_canvas(
         &self,
         id: NodeId,
@@ -338,15 +455,21 @@ impl TreeView {
         }
         let shown = shown.and_then(Result::ok);
         let (colors, font, font_size) = (*colors, self.font.clone(), self.font_size);
-        let view = cx.entity().downgrade();
+        let (view, wants_pointer) = (cx.entity().downgrade(), drawing.pointer);
+        let listener = view.clone();
         let drawn = canvas(
-            move |bounds, _, cx| {
+            move |bounds, window, cx| {
+                let view = view.clone();
                 // After the draw, which the event could otherwise change half way.
                 cx.defer(move |cx| {
                     let _ = view.update(cx, |view, cx| view.canvas_drawn(id, bounds.size, cx));
                 });
+                wants_pointer.then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal))
             },
-            move |bounds, (), window, cx| {
+            move |bounds, hitbox, window, cx| {
+                if let Some(hitbox) = hitbox {
+                    Self::listen_to_pointer(id, &hitbox, &listener, window);
+                }
                 let Some(drawing) = shown else {
                     return;
                 };
@@ -378,6 +501,27 @@ impl TreeView {
             None => place.flex_1(),
         };
         place.child(drawn.size_full()).into_any_element()
+    }
+}
+
+/// What the pointer did, `at` a place from the corner of the canvas.
+fn pointer(
+    node: NodeId,
+    action: PointerAction,
+    at: Point<Pixels>,
+    button: Option<MouseButton>,
+    modifiers: Modifiers,
+) -> Event {
+    Event::CanvasPointer {
+        node,
+        action,
+        position: Position {
+            x: at.x.into(),
+            y: at.y.into(),
+        },
+        button,
+        click_count: 0,
+        modifiers,
     }
 }
 
@@ -762,6 +906,7 @@ mod tests {
                     width: None,
                     height: None,
                     commands: commands.into(),
+                    pointer: false,
                 }),
                 children: Vec::new(),
             }],
@@ -822,6 +967,92 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_pointer_is_reported_to_a_canvas_that_asks_for_it(cx: &mut TestAppContext) {
+        cx.update(xm_theme::init);
+        let canvas = |id, pointer| Node {
+            id,
+            kind: NodeKind::Canvas(Canvas {
+                width: Some(100),
+                height: Some(50),
+                commands: Arc::new([]),
+                pointer,
+            }),
+            children: Vec::new(),
+        };
+        let list = Node {
+            id: 1,
+            kind: NodeKind::List,
+            children: vec![2, 3],
+        };
+        let tree = Tree {
+            root: 1,
+            nodes: vec![list, canvas(2, true), canvas(3, false)],
+        };
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let (_view, cx) = cx.add_window_view(|window, cx| {
+            cx.subscribe(&cx.entity(), move |_, _, event: &Event, _| {
+                seen.borrow_mut().push(match event {
+                    Event::CanvasPointer {
+                        node: 2,
+                        action,
+                        position,
+                        button,
+                        click_count,
+                        modifiers,
+                    } => {
+                        let button = button.map_or("-".into(), |button| format!("{button:?}"));
+                        let shift = if modifiers.shift { " shift" } else { "" };
+                        let Position { x, y } = position;
+                        format!("{action:?} {x},{y} {button} {click_count}{shift}")
+                    }
+                    Event::CanvasResized { .. } => return,
+                    other => format!("{other:?}"),
+                });
+            })
+            .detach();
+            TreeView::new(tree, window, cx).unwrap()
+        });
+        cx.run_until_parked();
+        let [asks, other] = ["ui-node-2", "ui-node-3"].map(|it| {
+            // The last one with this name is the canvas, inside its item of the list.
+            cx.debug_bounds(it).unwrap().origin
+        });
+        let at = |x, y| asks + point(px(x), px(y));
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+
+        // Hovered, pressed, dragged out of it and released there.
+        cx.simulate_mouse_move(at(10.0, 20.0), None, none);
+        cx.simulate_mouse_down(at(10.0, 20.0), left, Modifiers::shift());
+        cx.simulate_mouse_move(at(-5.0, 300.0), Some(left), none);
+        cx.simulate_mouse_up(at(-5.0, 300.0), left, none);
+        cx.simulate_mouse_move(at(-5.0, 300.0), None, none);
+        cx.simulate_mouse_move(at(-6.0, 300.0), None, none);
+        let expected = [
+            "Moved 10,20 - 0",
+            "Pressed 10,20 Left 1 shift",
+            "Moved -5,300 Left 0",
+            "Released -5,300 Left 0",
+            "Left -5,300 - 0",
+        ];
+        assert_eq!(events.take(), expected);
+
+        // Released where the window did not see it: the next move says so.
+        cx.simulate_mouse_down(at(1.0, 1.0), MouseButton::Right, none);
+        cx.simulate_mouse_move(at(2.0, 2.0), None, none);
+        let expected = [
+            "Pressed 1,1 Right 1",
+            "Released 2,2 Right 0",
+            "Moved 2,2 - 0",
+        ];
+        assert_eq!(events.take(), expected);
+
+        // One that does not ask is part of its item of the list.
+        cx.simulate_click(other + point(px(5.0), px(5.0)), none);
+        assert_eq!(events.take().last().unwrap(), "Click(3)");
+    }
+
+    #[gpui::test]
     fn a_canvas_has_the_size_it_says_or_the_room_there_is(cx: &mut TestAppContext) {
         cx.update(xm_theme::init);
         let node = |id, kind, children: &[NodeId]| Node {
@@ -834,6 +1065,7 @@ mod tests {
                 width,
                 height,
                 commands: commands.into(),
+                pointer: false,
             })
         };
         let all = [

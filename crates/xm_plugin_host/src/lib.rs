@@ -84,8 +84,9 @@ static NEXT_NOTIFICATION: AtomicU64 = AtomicU64::new(1);
 /// The types of a view's UI tree, its patches and its events, as the host sees them.
 pub mod view {
     pub use super::bindings::xmide::plugin::view::{
-        CanvasSize, Event, FilterRequest, InputChange, LinkClick, Node, NodeId, NodeKind, Patch,
-        RowPage, RowRange, SortRequest, Table, TableColumn, TableSort, TextInput, Tree,
+        CanvasSize, Event, FilterRequest, InputChange, LinkClick, Modifiers, Node, NodeId,
+        NodeKind, Patch, PointerAction, PointerButton, PointerEvent, RowPage, RowRange,
+        SortRequest, Table, TableColumn, TableSort, TextInput, Tree,
     };
 }
 

@@ -100,8 +100,9 @@ pub use bindings::xmide::plugin::host::{
 /// The types of a view's UI tree, its patches and its events: the `view` interface.
 pub mod view {
     pub use super::bindings::xmide::plugin::view::{
-        CanvasSize, Event, FilterRequest, Image, InputChange, LinkClick, Node, NodeId, NodeKind,
-        Patch, RowPage, RowRange, SortRequest, Table, TableColumn, TableSort, TextInput, Tree,
+        CanvasSize, Event, FilterRequest, Image, InputChange, LinkClick, Modifiers, Node, NodeId,
+        NodeKind, Patch, PointerAction, PointerButton, PointerEvent, RowPage, RowRange,
+        SortRequest, Table, TableColumn, TableSort, TextInput, Tree,
     };
 }
 
