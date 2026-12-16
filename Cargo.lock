@@ -7932,9 +7932,9 @@ dependencies = [
 name = "xm_dap"
 version = "0.1.0"
 dependencies = [
- "rustix 1.1.6",
  "serde_json",
  "xm_lsp",
+ "xm_process",
 ]
 
 [[package]]
@@ -7953,8 +7953,8 @@ version = "0.1.0"
 dependencies = [
  "globset",
  "lsp-types",
- "rustix 1.1.6",
  "serde_json",
+ "xm_process",
 ]
 
 [[package]]
@@ -7973,10 +7973,10 @@ version = "0.1.0"
 dependencies = [
  "image",
  "resvg",
- "rustix 1.1.6",
  "wasmtime",
  "wasmtime-wasi",
  "xm_plugin_api",
+ "xm_process",
 ]
 
 [[package]]
@@ -7998,6 +7998,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_process"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "xm_project"
 version = "0.1.0"
 dependencies = [
@@ -8013,7 +8020,7 @@ dependencies = [
 name = "xm_run"
 version = "0.1.0"
 dependencies = [
- "rustix 1.1.6",
+ "xm_process",
 ]
 
 [[package]]

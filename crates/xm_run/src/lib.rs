@@ -7,8 +7,6 @@
 //! This crate only runs the process. What there is to run, and where its output is shown,
 //! is decided by its users.
 
-mod platform;
-
 use std::{
     fmt,
     io::Read,
@@ -107,7 +105,7 @@ impl Running {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        platform::own_group(&mut command);
+        xm_process::own_group(&mut command);
         let mut child = command.spawn().map_err(|error| StartError {
             program: spec.program.clone(),
             reason: error.to_string(),
@@ -136,7 +134,7 @@ impl Running {
     pub fn kill(&self) {
         let mut process = lock(&self.process);
         if !process.ended {
-            platform::kill_tree(&mut process.child);
+            xm_process::kill_tree(&mut process.child);
         }
     }
 }

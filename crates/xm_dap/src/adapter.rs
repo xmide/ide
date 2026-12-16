@@ -30,7 +30,7 @@ use std::{fmt, thread};
 
 use serde_json::{Value, json};
 
-use crate::{Connection, Incoming, RequestError, RequestId, ResponseError, platform};
+use crate::{Connection, Incoming, RequestError, RequestId, ResponseError};
 
 /// How long an adapter has to end after it was told to ([`DebugAdapter::stop`]) before it
 /// is ended by force.
@@ -197,7 +197,7 @@ impl DebugAdapter {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        platform::own_group(&mut command);
+        xm_process::own_group(&mut command);
         let mut child = command.spawn().map_err(|error| StartError {
             program: spec.program.clone(),
             reason: error.to_string(),
@@ -461,7 +461,7 @@ impl Inner {
                 let status = match process.child.try_wait() {
                     Ok(None) if Instant::now() < deadline => None,
                     Ok(None) => {
-                        platform::kill_tree(&mut process.child);
+                        xm_process::kill_tree(&mut process.child);
                         Some(process.child.wait().ok())
                     }
                     Ok(Some(status)) => Some(Some(status)),
@@ -482,7 +482,7 @@ impl Inner {
     fn kill(&self) {
         let mut process = lock(&self.process);
         if !process.exited {
-            platform::kill_tree(&mut process.child);
+            xm_process::kill_tree(&mut process.child);
         }
     }
 

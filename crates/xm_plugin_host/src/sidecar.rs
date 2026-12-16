@@ -7,7 +7,6 @@
 //! This module only runs processes. Which plugin may ask for one, and how the events reach
 //! it, is decided by its users.
 
-use crate::platform;
 use std::{
     collections::HashMap,
     fmt,
@@ -136,7 +135,7 @@ impl Sidecars {
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
         }
-        platform::own_group(&mut command);
+        xm_process::own_group(&mut command);
         let mut child = command.spawn().map_err(|error| SidecarError::Start {
             program: spec.program.clone(),
             reason: error.to_string(),
@@ -228,7 +227,7 @@ impl Sidecars {
     /// happens if it already ended.
     pub fn kill(&self, id: SidecarId) {
         if let Some(running) = lock(&self.running).get_mut(&id) {
-            platform::kill_tree(&mut running.child);
+            xm_process::kill_tree(&mut running.child);
         }
     }
 
@@ -236,7 +235,7 @@ impl Sidecars {
     /// are still reported.
     pub fn kill_all(&self) {
         for running in lock(&self.running).values_mut() {
-            platform::kill_tree(&mut running.child);
+            xm_process::kill_tree(&mut running.child);
         }
     }
 }

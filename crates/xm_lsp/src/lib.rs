@@ -10,7 +10,6 @@
 //!   those questions.
 //! - `workspace_edit`: reading the changes a server wants made to several files.
 //! - `server`: a language server as a process, greeted, and ended.
-//! - `platform`: what of that depends on the operating system.
 
 mod completion;
 mod connection;
@@ -20,7 +19,6 @@ mod formatting;
 mod frame;
 mod hover;
 mod message;
-mod platform;
 mod position;
 mod rename;
 mod server;

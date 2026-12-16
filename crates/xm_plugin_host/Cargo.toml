@@ -10,9 +10,7 @@ resvg.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 xm_plugin_api.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+xm_process.workspace = true
 
 [lints]
 workspace = true

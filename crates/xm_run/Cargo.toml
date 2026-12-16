@@ -5,9 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-
-[target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+xm_process.workspace = true
 
 [lints]
 workspace = true

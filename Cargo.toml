@@ -22,7 +22,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # MIT (and its fluent-uri: MIT). The typed messages of the Language Server Protocol (xm_lsp).
 lsp-types = "0.97"
 # Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT. Already built for wasmtime; signals a
-# sidecar's process group without unsafe code (xm_plugin_host, Unix only).
+# process group without unsafe code (xm_process, Unix only).
 rustix = { version = "1", features = ["process"] }
 # MIT. Already built for GPUI; used directly to move files to the Trash on macOS.
 objc2-foundation = { version = "0.3", default-features = false, features = [
@@ -83,6 +83,7 @@ xm_lsp = { path = "crates/xm_lsp" }
 xm_plugin_api = { path = "crates/xm_plugin_api" }
 xm_plugin_host = { path = "crates/xm_plugin_host" }
 xm_plugins = { path = "crates/xm_plugins" }
+xm_process = { path = "crates/xm_process" }
 xm_project = { path = "crates/xm_project" }
 xm_run = { path = "crates/xm_run" }
 xm_tests = { path = "crates/xm_tests" }
