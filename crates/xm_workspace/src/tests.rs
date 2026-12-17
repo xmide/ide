@@ -7913,19 +7913,24 @@ fn a_debug_session_is_sent_the_breakpoints_and_what_it_answers_is_shown(cx: &mut
 }
 
 #[gpui::test]
-fn a_debug_session_is_sent_the_breakpoints_of_the_files_of_its_root_only(cx: &mut TestAppContext) {
+fn a_debug_session_is_sent_the_breakpoints_of_the_files_inside_its_folder_only(
+    cx: &mut TestAppContext,
+) {
     use xm_project::{Breakpoint, BreakpointShown, BreakpointState, DebugSessionId};
 
     let files = [
         "app/cards.toml",
         "app/a.card",
+        "app/inner/cards.toml",
+        "app/inner/d.card",
         "lib/cards.toml",
         "lib/b.card",
         "c.card",
     ];
     let folder = TestFolder::new("debug-breakpoints-by-root", &files);
     let real = folder.0.canonicalize().unwrap();
-    let [a, b, c] = ["app/a.card", "lib/b.card", "c.card"].map(|file| real.join(file));
+    let [a, d, b, c] =
+        ["app/a.card", "app/inner/d.card", "lib/b.card", "c.card"].map(|file| real.join(file));
     // What the adapters are sent about breakpoints, a line each. Not in the project.
     let record = TestFolder::new("debug-breakpoints-by-root-record", &["record"]);
     let record = record.0.join("record");
@@ -7957,11 +7962,8 @@ fn a_debug_session_is_sent_the_breakpoints_of_the_files_of_its_root_only(cx: &mu
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_folder(&real, window, cx).unwrap();
     });
-    expect_project_roots(
-        &workspace,
-        &[("app", "cards/deck"), ("lib", "cards/deck")],
-        cx,
-    );
+    let roots = ["app", "app/inner", "lib"].map(|root| (root, "cards/deck"));
+    expect_project_roots(&workspace, &roots, cx);
     let set = |file: &std::path::Path, line: usize, cx: &mut gpui::VisualTestContext| {
         workspace.update(cx, |workspace, cx| {
             workspace.set_breakpoint(file, Breakpoint::at(line), cx)
@@ -8010,45 +8012,54 @@ fn a_debug_session_is_sent_the_breakpoints_of_the_files_of_its_root_only(cx: &mu
         };
         lines.lines().map(file).collect::<Vec<_>>()
     };
-    let (in_a, in_b, in_c) = (set(&a, 0, cx), set(&b, 0, cx), set(&c, 0, cx));
+    let all = [&a, &d, &b, &c].map(|file| set(file, 0, cx));
+    let [in_a, in_d, in_b, in_c] = all;
     let (verified, unverified) = (BreakpointShown::Verified, BreakpointShown::Unverified);
 
-    // A session in a root: only the breakpoints of that root's files wait for it, and
-    // only those are sent to it.
+    // A session in a root: the breakpoints of the files inside it wait for it and are sent
+    // to it, those in a root nested in it included; no others.
     start_on(&a, cx);
     assert_eq!(
-        [in_a, in_b, in_c].map(|id| shown(id, cx)),
-        [unverified, verified, verified]
+        all.map(|id| shown(id, cx)),
+        [unverified, unverified, verified, verified]
     );
-    wait(&|cx| took(1, in_a, cx), cx);
-    assert_eq!(sent(), ["app/a.card"]);
+    wait(&|cx| took(1, in_a, cx) && took(1, in_d, cx), cx);
+    assert_eq!(sent(), ["app/a.card", "app/inner/d.card"]);
     assert!(!took(1, in_b, cx) && !took(1, in_c, cx));
-    assert_eq!([in_a, in_b, in_c].map(|id| shown(id, cx)), [verified; 3]);
+    assert_eq!(all.map(|id| shown(id, cx)), [verified; 4]);
 
-    // One outside every root: the files outside every root are its.
-    start_on(&c, cx);
-    assert_eq!(
-        [in_a, in_b, in_c].map(|id| shown(id, cx)),
-        [verified, verified, unverified]
-    );
-    wait(&|cx| took(2, in_c, cx), cx);
-    assert_eq!(sent(), ["app/a.card", "c.card"]);
-    assert!(!took(2, in_a, cx) && !took(2, in_b, cx));
+    // One in the nested root, at the same time: not those of the root around it.
+    start_on(&d, cx);
+    wait(&|cx| took(2, in_d, cx), cx);
+    assert_eq!(sent()[2..], ["app/inner/d.card"]);
+    assert!(![in_a, in_b, in_c].iter().any(|id| took(2, *id, cx)));
 
-    // A change is sent to the session that stops in the file, if one does.
-    let more_b = set(&b, 1, cx);
+    // A change is sent to every session that stops in the file, and waits for one of them.
+    let more_d = set(&d, 1, cx);
+    assert_eq!(shown(more_d, cx), unverified);
+    wait(&|cx| took(1, more_d, cx) && took(2, more_d, cx), cx);
+    assert_eq!(shown(more_d, cx), verified);
+    assert_eq!(sent()[3..], ["app/inner/d.card"; 2]);
     let more_a = set(&a, 1, cx);
+    let more_b = set(&b, 1, cx);
     assert_eq!(
-        (shown(more_b, cx), shown(more_a, cx)),
-        (verified, unverified)
+        (shown(more_a, cx), shown(more_b, cx)),
+        (unverified, verified)
     );
     wait(&|cx| took(1, more_a, cx), cx);
     assert!(!took(2, more_a, cx) && !took(1, more_b, cx) && !took(2, more_b, cx));
-    assert_eq!(sent(), ["app/a.card", "c.card", "app/a.card"]);
+    assert_eq!(sent()[5..], ["app/a.card"]);
+
+    // One started outside every root runs in the open folder: every file in it is its.
+    start_on(&c, cx);
+    wait(&|cx| all.iter().all(|id| took(3, *id, cx)), cx);
+    let every = ["app/a.card", "app/inner/d.card", "c.card", "lib/b.card"];
+    assert_eq!(sent()[6..], every);
 
     workspace.update(cx, |workspace, _| {
-        workspace.stop_debug_session(DebugSessionId(1));
-        workspace.stop_debug_session(DebugSessionId(2));
+        for session in 1..=3 {
+            workspace.stop_debug_session(DebugSessionId(session));
+        }
     });
     wait(
         &|cx| workspace.read_with(cx, |workspace, _| workspace.debug_sessions().is_empty()),

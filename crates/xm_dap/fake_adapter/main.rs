@@ -144,7 +144,10 @@ fn main() {
                 if let Some(file) = record {
                     let mut file = OpenOptions::new().create(true).append(true).open(file);
                     let file = file.as_mut().expect("the record can be written");
-                    writeln!(file, "{arguments}").expect("the record can be written");
+                    // Written at once: other adapters may be adding to the file too.
+                    let line = format!("{arguments}\n");
+                    file.write_all(line.as_bytes())
+                        .expect("the record can be written");
                 }
                 // What is said of each afterwards, by what its condition is.
                 let mut changes = Vec::new();

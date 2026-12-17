@@ -29,9 +29,9 @@
 //! A session is told where to stop: once its adapter is ready to be configured it is sent
 //! the enabled breakpoints of every file it stops in, file by file (`setBreakpoints`), and
 //! those of a file again each time they change. It stops in the files written in a
-//! language of its debugger that are of the folder it runs in: those whose nearest
-//! project root it is, or for a session started outside every root, those outside every
-//! root. Only the sessions that stop in a file are waited for to confirm its breakpoints. What the
+//! language of its debugger that are inside the folder it runs in, at any depth: also
+//! those of a project root nested in it, which may have a session of its own. Only the
+//! sessions that stop in a file are waited for to confirm its breakpoints. What the
 //! adapter answers about each is kept with the breakpoints, which are drawn by it. An
 //! adapter may change its mind later, as when the code a breakpoint is in gets loaded: it
 //! says so (a `breakpoint` event) by the id its answer gave the breakpoint. A condition,
@@ -760,10 +760,10 @@ impl Workspace {
 }
 
 impl DebugSession {
-    /// Whether it stops in the files written in `language` whose place is `root` (see
-    /// `Workspace::debug_place`): a language of its debugger, in the folder it runs in.
-    fn stops_in(&self, language: &str, root: &Path) -> bool {
-        self.root == root && self.languages.iter().any(|id| id == language)
+    /// Whether it stops in `file`, named as by `Workspace::debug_place` and written in
+    /// `language`: a language of its debugger, and a file inside the folder it runs in.
+    fn stops_in(&self, language: &str, file: &Path) -> bool {
+        file.starts_with(&self.root) && self.languages.iter().any(|id| id == language)
     }
 }
 
@@ -781,10 +781,10 @@ impl Workspace {
         let Some(language) = language_id(file, cx) else {
             return Vec::new();
         };
-        let (_, root) = self.debug_place(file);
+        let (path, _) = self.debug_place(file);
         let sessions = self.debug_sessions.iter().filter(|session| {
             // Before that, what the adapter can do is not known.
-            session.configurable && session.stops_in(&language, &root)
+            session.configurable && session.stops_in(&language, &path)
         });
         let adapters: Vec<&DebugAdapter> = sessions.map(|session| &session.adapter).collect();
         let unsupported = |option: &BreakpointOption| {
@@ -818,9 +818,9 @@ impl Workspace {
             return;
         };
         // The file is named as it was to the adapter when the session started.
-        let (path, root) = self.debug_place(file);
+        let (path, _) = self.debug_place(file);
         let stops_in = |session: &DebugSession| {
-            only.is_none_or(|only| only == session.id) && session.stops_in(&language, &root)
+            only.is_none_or(|only| only == session.id) && session.stops_in(&language, &path)
         };
         for session in self
             .debug_sessions
