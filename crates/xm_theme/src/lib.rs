@@ -15,6 +15,7 @@
 
 mod builtin;
 mod color;
+mod popup;
 
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_text::SyntaxKind;
 
 pub use color::Color;
+pub use popup::{POPUP_BORDER, POPUP_PADDING, POPUP_ROW_RADIUS, popup, popup_row, tooltip};
 
 actions!(theme, [ToggleTheme]);
 

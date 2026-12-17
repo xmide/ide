@@ -118,7 +118,7 @@ impl Workspace {
                 .debug_selector(move || format!("{name}-{serial}"))
                 .flex_none()
                 .px_2()
-                .rounded_sm()
+                .rounded(xm_theme::POPUP_ROW_RADIUS)
                 .cursor_pointer()
                 .hover(|button| button.bg(colors.list_selection_background))
                 .child(label)
@@ -179,7 +179,7 @@ impl Workspace {
         if lines.is_empty() {
             lines.push(div().px_2().py_1().child("No language servers."));
         }
-        let list = div()
+        let list = xm_theme::popup(cx)
             .id("language-servers-popup")
             .debug_selector(|| "language-servers-popup".into())
             .track_focus(&popup.focus_handle)
@@ -198,13 +198,8 @@ impl Workspace {
             .w(px(400.0))
             .max_h(window.viewport_size().height - xm_theme::sizes(cx).status_bar_height - px(60.0))
             .overflow_y_scroll()
-            .p_1()
-            .rounded_md()
-            .border_1()
-            .border_color(colors.elevated_border)
-            .bg(colors.elevated_background)
+            .p(xm_theme::POPUP_PADDING)
             .text_xs()
-            .shadow_md()
             .children(lines);
         let behind = div().absolute().inset_0().occlude();
         let close = cx.listener(|this, _, window, cx| this.close_servers_popup(window, cx));

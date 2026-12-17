@@ -1121,15 +1121,10 @@ impl Render for Editor {
             false => (div().id("gutter-markers"), None),
         };
         let marker_tooltip = marker_tooltip.map(|(row, text)| {
-            div()
+            xm_theme::tooltip(cx)
                 .absolute()
                 .left(marker_width)
                 .top(LINE_HEIGHT * row as f32 + shift_up)
-                .px_2()
-                .rounded_sm()
-                .border_1()
-                .border_color(colors.elevated_border)
-                .bg(colors.elevated_background)
                 .child(text)
         });
         let gutter = div()

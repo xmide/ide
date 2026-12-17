@@ -9,8 +9,10 @@
 use gpui::{
     Action, AnyElement, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     KeyDownEvent, MouseButton, Pixels, Point, ScrollHandle, SharedString, Window, anchored,
-    deferred, div, prelude::*, px,
+    deferred, prelude::*, px,
 };
+
+const ROW_HEIGHT: Pixels = px(30.0);
 
 /// One line of a [`ContextMenu`].
 pub struct ContextMenuItem {
@@ -122,18 +124,11 @@ impl ContextMenu {
 
 impl Render for ContextMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = xm_theme::colors(cx);
         let items = self.items.iter().enumerate().map(|(index, item)| {
-            div()
+            xm_theme::popup_row(self.highlighted == Some(index), cx)
                 .id(index)
-                .px_3()
-                .py_0p5()
-                .rounded_sm()
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .when(self.highlighted == Some(index), |row| {
-                    row.bg(colors.list_selection_background)
-                })
+                .h(ROW_HEIGHT)
+                .flex_none()
                 .on_hover(cx.listener(move |menu, hovered: &bool, _, cx| {
                     if *hovered {
                         menu.highlighted = Some(index);
@@ -143,7 +138,8 @@ impl Render for ContextMenu {
                 .on_click(cx.listener(move |menu, _, window, cx| menu.choose(index, window, cx)))
                 .child(item.label.clone())
         });
-        div()
+        let items: Vec<_> = items.collect();
+        xm_theme::popup(cx)
             .id("context-menu")
             .max_h(window.viewport_size().height * 0.7)
             .overflow_y_scroll()
@@ -153,16 +149,10 @@ impl Render for ContextMenu {
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             // A press inside the menu is the menu's: not a focus change of what is below.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .min_w(px(160.0))
-            .p_1()
+            .min_w(px(200.0))
+            .p(xm_theme::POPUP_PADDING)
             .flex()
             .flex_col()
-            .rounded_md()
-            .border_1()
-            .border_color(colors.elevated_border)
-            .bg(colors.elevated_background)
-            .text_color(colors.text)
-            .shadow_md()
             .children(items)
     }
 }

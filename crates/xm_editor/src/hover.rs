@@ -388,13 +388,13 @@ impl Editor {
         // limit on the box they are laid out in would squeeze them.
         let lines = div()
             .debug_selector(|| "hover-lines".into())
-            .px_2()
-            .py_1()
+            .px(px(12.0))
+            .py(px(8.0))
             .flex()
             .flex_col()
             .children(lines);
         let room = place.max_height(window.viewport_size().height);
-        let popup = div()
+        let popup = xm_theme::popup(cx)
             .id("hover-popup")
             .debug_selector(|| "hover-popup".into())
             .occlude()
@@ -403,12 +403,6 @@ impl Editor {
             .overflow_x_hidden()
             .overflow_y_scroll()
             .track_scroll(&self.hover.scroll)
-            .rounded_md()
-            .border_1()
-            .border_color(colors.elevated_border)
-            .bg(colors.elevated_background)
-            .text_color(colors.text)
-            .shadow_md()
             .when_some(self.hover.link.clone(), |this, link| {
                 this.cursor_pointer().tooltip(link_tooltip(link))
             })

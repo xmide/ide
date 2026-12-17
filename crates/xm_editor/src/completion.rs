@@ -19,14 +19,14 @@ use xm_text::{Buffer, Movement, Selection};
 
 use crate::editor::{Editor, EditorEvent};
 use crate::popup::{Side, beside_line};
-use crate::settings::LINE_HEIGHT;
 
 /// The most items shown at once; the list moves to keep the chosen one in sight.
 const MAX_ROWS: usize = 8;
 
 /// The space over and under the items, and the border: what the list has besides them.
-const PADDING: Pixels = px(4.0);
-const BORDER: Pixels = px(1.0);
+const PADDING: Pixels = xm_theme::POPUP_PADDING;
+const BORDER: Pixels = xm_theme::POPUP_BORDER;
+const ROW_HEIGHT: Pixels = px(26.0);
 
 /// Something that could be written at the cursor. Its ranges are offsets of the text as
 /// it was when completions were asked for; what is typed afterwards is accounted for.
@@ -278,11 +278,11 @@ impl Editor {
         // The side is the one for all the items, not only for those that match now: the
         // list does not jump to the other while typing makes it shorter.
         let around = (PADDING + BORDER) * 2.0;
-        let all = LINE_HEIGHT * session.items.len().min(MAX_ROWS) as f32 + around;
+        let all = ROW_HEIGHT * session.items.len().min(MAX_ROWS) as f32 + around;
         let place = self.line_place(place.line, x, Side::Below(all));
         // No more rows than fit beside the line.
         let room = place.max_height(window.viewport_size().height) - around;
-        let max_rows = ((room / LINE_HEIGHT) as usize).clamp(1, MAX_ROWS);
+        let max_rows = ((room / ROW_HEIGHT) as usize).clamp(1, MAX_ROWS);
 
         let colors = xm_theme::colors(cx);
         let first = (chosen + 1).saturating_sub(max_rows);
@@ -295,36 +295,25 @@ impl Editor {
             let choose = cx.listener(move |editor, _: &MouseDownEvent, _window, cx| {
                 editor.apply_completion(Some(row), cx)
             });
-            div()
-                .flex()
+            xm_theme::popup_row(row == chosen, cx)
                 .gap_4()
                 .justify_between()
-                .px_2()
-                .h(LINE_HEIGHT)
-                .cursor_pointer()
-                .when(row == chosen, |row| {
-                    row.bg(colors.list_selection_background)
-                })
+                .h(ROW_HEIGHT)
+                .flex_none()
                 .on_mouse_down(MouseButton::Left, choose)
                 .child(div().flex_none().child(item.label.clone()))
                 .children(detail)
         });
-        let popup = div()
+        let rows: Vec<_> = rows.collect();
+        let popup = xm_theme::popup(cx)
             .debug_selector(|| "completions".into())
             .occlude()
             .min_w(px(200.0))
             .max_w(px(480.0))
-            .py(PADDING)
+            .p(PADDING)
             .flex()
             .flex_col()
             .overflow_hidden()
-            .whitespace_nowrap()
-            .rounded_md()
-            .border(BORDER)
-            .border_color(colors.elevated_border)
-            .bg(colors.elevated_background)
-            .text_color(colors.text)
-            .shadow_md()
             .children(rows);
         let popup = beside_line(place, popup.into_any_element());
         Some(deferred(popup).with_priority(1).into_any_element())
@@ -469,7 +458,7 @@ mod tests {
             });
             (list, line)
         };
-        let rows = |rows: usize| LINE_HEIGHT * rows as f32 + (PADDING + BORDER) * 2.0;
+        let rows = |rows: usize| ROW_HEIGHT * rows as f32 + (PADDING + BORDER) * 2.0;
 
         ask(0, 500.0, cx);
         let (list, line) = drawn(0, cx);

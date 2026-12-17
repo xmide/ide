@@ -13,7 +13,7 @@
 
 use gpui::{
     Context, Entity, EventEmitter, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
-    SharedString, Subscription, Window, div, prelude::*,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use xm_actions::{ActionRegistry, Keymap, display_keystrokes};
 use xm_editor::{Editor, EditorEvent};
@@ -166,10 +166,10 @@ impl Render for CommandPalette {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
         let input = div()
-            .m_2()
-            .px_2()
-            .py_1()
-            .rounded_sm()
+            .mb(px(4.0))
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(xm_theme::POPUP_ROW_RADIUS)
             .bg(colors.input_background)
             .child(self.query_editor.clone());
 
@@ -183,15 +183,9 @@ impl Render for CommandPalette {
             .take(MAX_VISIBLE_ROWS)
             .map(|(row, &command)| {
                 let command = &self.commands[command];
-                div()
-                    .flex()
+                xm_theme::popup_row(row == self.selected, cx)
                     .justify_between()
-                    .px_3()
                     .py_1()
-                    .cursor_pointer()
-                    .when(row == self.selected, |this| {
-                        this.bg(colors.list_selection_background)
-                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
@@ -208,22 +202,17 @@ impl Render for CommandPalette {
             })
             .collect::<Vec<_>>();
 
-        div()
+        xm_theme::popup(cx)
             .on_key_down(cx.listener(Self::on_key_down))
             .w_full()
             .flex()
             .flex_col()
-            .pb_1()
-            .bg(colors.elevated_background)
-            .border_1()
-            .border_color(colors.elevated_border)
-            .rounded_md()
-            .shadow_lg()
+            .p(xm_theme::POPUP_PADDING)
             .child(input)
             .when(self.matches.is_empty(), |this| {
                 this.child(
                     div()
-                        .px_3()
+                        .px(px(10.0))
                         .py_1()
                         .text_color(colors.text_muted)
                         .child(self.nothing_matches),

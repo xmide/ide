@@ -30,16 +30,8 @@ struct Tooltip(SharedString);
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = xm_theme::colors(cx);
-        div()
+        xm_theme::tooltip(cx)
             .debug_selector(|| "tooltip".into())
-            .px_2()
-            .py_0p5()
-            .rounded_sm()
-            .border_1()
-            .border_color(colors.elevated_border)
-            .bg(colors.elevated_background)
-            .text_color(colors.text)
             .text_xs()
             .child(self.0.clone())
     }

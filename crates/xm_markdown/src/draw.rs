@@ -183,7 +183,17 @@ fn draw_in_levels(
         .min_w_0()
         .text_size(look.size * size)
         .children(levels)
-        .child(div().flex_1().min_w_0().pb(space).child(content))
+        // A column, so that the content is as wide as the row: as a plain child it was laid
+        // out wider in a popup, whose width comes from its longest line.
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .pb(space)
+                .child(content),
+        )
         .into_any_element()
 }
 
@@ -260,16 +270,8 @@ struct LinkTarget(SharedString);
 
 impl Render for LinkTarget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = xm_theme::colors(cx);
-        div()
+        xm_theme::tooltip(cx)
             .max_w(px(480.0))
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .border_1()
-            .border_color(colors.elevated_border)
-            .bg(colors.elevated_background)
-            .text_color(colors.text)
             .text_sm()
             .child(self.0.clone())
     }

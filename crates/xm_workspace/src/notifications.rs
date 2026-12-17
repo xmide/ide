@@ -16,9 +16,11 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, App, Context, Div, Entity, Global, Hsla, SharedString, div,
-    prelude::*, px, relative,
+    Animation, AnimationExt, App, Context, Div, Entity, FontWeight, Global, SharedString, Stateful,
+    div, prelude::*, px, relative,
 };
+
+use xm_icons::{Icon, icon};
 
 use crate::Workspace;
 
@@ -274,10 +276,12 @@ impl Workspace {
             .shown()
             .skip(hidden)
             .map(|(id, notification)| {
-                let stripe: Hsla = match notification.level {
-                    NotificationLevel::Info => colors.notification_info,
-                    NotificationLevel::Warning => colors.notification_warning,
-                    NotificationLevel::Error => colors.notification_error,
+                let (sign, color) = match notification.level {
+                    NotificationLevel::Info => (Icon::Info, colors.notification_info),
+                    NotificationLevel::Warning => {
+                        (Icon::TriangleAlert, colors.notification_warning)
+                    }
+                    NotificationLevel::Error => (Icon::CircleX, colors.notification_error),
                 };
                 let element_id =
                     |name: &'static str| (name, usize::try_from(id).unwrap_or(usize::MAX));
@@ -288,8 +292,11 @@ impl Workspace {
                         .id(element_id("notification-close"))
                         .debug_selector(|| format!("notification-close-{id}"))
                         .flex_none()
-                        .px(px(4.0))
-                        .rounded_sm()
+                        .size(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(xm_theme::POPUP_ROW_RADIUS)
                         .cursor_pointer()
                         .hover(|this| this.bg(colors.list_selection_background))
                         .on_click({
@@ -298,7 +305,7 @@ impl Workspace {
                                 center.update(cx, |center, cx| center.dismiss(id, cx))
                             }
                         })
-                        .child("×")
+                        .child(icon(Icon::X, px(15.0), colors.text_muted))
                 });
                 // A message that does not fit shows its start; a click on it shows it
                 // all, scrolling if it is very long, and another click its start again.
@@ -320,26 +327,15 @@ impl Workspace {
                         Some(short) if !expanded => short.into(),
                         _ => notification.text.clone(),
                     });
-                let button = |name: String, label: SharedString| {
-                    div()
-                        .id(SharedString::from(name.clone()))
-                        .debug_selector(move || name)
-                        .px(px(8.0))
-                        .py(px(2.0))
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .bg(colors.button_background)
-                        .text_color(colors.button_foreground)
-                        .hover(|this| this.opacity(0.85))
-                        .child(label)
-                };
                 let mut actions: Vec<_> = notification
                     .actions
                     .iter()
                     .enumerate()
                     .map(|(index, label)| {
                         let center = center.clone();
-                        button(format!("notification-action-{id}-{index}"), label.clone()).on_click(
+                        let name = format!("notification-action-{id}-{index}");
+                        // The first answer is the main one.
+                        answer_button(name, label.clone(), index == 0, &colors).on_click(
                             move |_, _window, cx| {
                                 center.update(cx, |center, cx| center.answer(id, index, cx));
                             },
@@ -348,10 +344,12 @@ impl Workspace {
                     .collect();
                 if progress.is_some_and(|progress| progress.cancellable) {
                     let center = center.clone();
-                    let cancel = button(format!("notification-cancel-{id}"), "Cancel".into())
-                        .on_click(move |_, _window, cx| {
+                    let name = format!("notification-cancel-{id}");
+                    let cancel = answer_button(name, "Cancel".into(), false, &colors).on_click(
+                        move |_, _window, cx| {
                             center.update(cx, |center, cx| center.dismiss(id, cx));
-                        });
+                        },
+                    );
                     actions.push(cancel);
                 }
                 let progress = progress.map(|progress| {
@@ -360,7 +358,7 @@ impl Workspace {
                         .absolute()
                         .top_0()
                         .h_full()
-                        .bg(stripe);
+                        .bg(color);
                     let fill = match progress.percentage {
                         Some(percentage) => fill
                             .left_0()
@@ -393,12 +391,11 @@ impl Workspace {
                 });
                 let buttons = (!actions.is_empty()).then(|| {
                     div()
-                        .pt(px(4.0))
+                        .pt(px(8.0))
                         .flex()
                         .flex_row()
-                        .justify_end()
-                        .gap(px(6.0))
-                        .text_sm()
+                        .flex_wrap()
+                        .gap(px(7.0))
                         .children(actions)
                 });
                 let source = div()
@@ -407,31 +404,28 @@ impl Workspace {
                     .text_xs()
                     .text_color(colors.text_muted)
                     .child(notification.source.clone());
-                div()
+                xm_theme::popup(cx)
                     .w(px(TOAST_WIDTH))
+                    .p(px(12.0))
                     .flex()
                     .flex_row()
-                    .overflow_hidden()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(colors.elevated_border)
-                    .bg(colors.elevated_background)
+                    .gap(px(11.0))
                     // Clicks stop here instead of reaching the editor behind.
                     .occlude()
-                    .child(div().w(px(4.0)).flex_none().bg(stripe))
+                    .child(icon(sign, px(18.0), color))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .p(px(8.0))
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
-                            .child(div().flex().flex_row().child(source).children(close))
+                            .child(source)
                             .child(text)
                             .children(progress)
                             .children(buttons),
                     )
+                    .children(close)
             })
             .collect();
         if toasts.is_empty() {
@@ -454,16 +448,60 @@ impl Workspace {
                 .bottom(xm_theme::sizes(cx).status_bar_height + px(10.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(10.0))
                 .children(more)
                 .children(toasts),
         )
     }
 }
 
+/// A button of a notification: the main one in the accent colour, any other quiet.
+fn answer_button(
+    name: String,
+    label: SharedString,
+    main: bool,
+    colors: &xm_theme::ThemeColors,
+) -> Stateful<Div> {
+    let (background, text) = match main {
+        true => (colors.button_background, colors.button_foreground),
+        false => (colors.list_selection_background, colors.text),
+    };
+    div()
+        .id(SharedString::from(name.clone()))
+        .debug_selector(move || name)
+        .h(px(28.0))
+        .px(px(12.0))
+        .flex()
+        .items_center()
+        .rounded(xm_theme::POPUP_ROW_RADIUS)
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(background)
+        .text_color(text)
+        .hover(|this| this.opacity(0.85))
+        .child(label)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::shortened;
+    use gpui::Styled;
+
+    use super::{answer_button, shortened};
+
+    #[test]
+    fn only_the_main_button_is_in_the_accent_colour() {
+        let colors = xm_theme::Theme::dark().colors;
+        let background = |main| {
+            let mut button = answer_button("yes".into(), "Yes".into(), main, &colors);
+            button.style().background.clone()
+        };
+        assert_eq!(background(true), Some(colors.button_background.into()));
+        assert_eq!(
+            background(false),
+            Some(colors.list_selection_background.into())
+        );
+    }
 
     #[test]
     fn a_long_message_is_shortened_to_its_first_lines() {
