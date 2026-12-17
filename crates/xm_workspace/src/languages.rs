@@ -10,8 +10,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{App, Global};
+use xm_text::HighlightSpan;
 
-use crate::file_tab::language_of;
+use crate::file_tab::{Languages, language_of};
 
 /// Says whether a file with a given name is written in a language, and how closely the name
 /// is described: a greater number is a closer description.
@@ -81,12 +82,20 @@ pub fn language_id(path: &Path, cx: &App) -> Option<Arc<str>> {
     registered.or_else(|| language_of(path, cx).map(|language| language.id().into()))
 }
 
+/// What the pieces of `code` are, written in the language people call `language` (`rust`,
+/// `rs`). `None` if it is not one the IDE can highlight.
+pub fn highlight_code(language: &str, code: &str, cx: &App) -> Option<Vec<HighlightSpan>> {
+    let language = cx.try_global::<Languages>()?.0.for_name(language)?;
+    Some(xm_syntax::highlight(&language, code))
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
 
+    use xm_text::SyntaxKind;
+
     use super::*;
-    use crate::Languages;
 
     /// A matcher for one name ending, as close as the ending is long.
     fn ending(ending: &'static str) -> impl Fn(&str) -> Option<usize> + Send + Sync {
@@ -123,12 +132,19 @@ mod tests {
         };
         // Nothing is known at first.
         assert_eq!(language("/p/src/main.rs", cx), None);
+        let highlighted = |language: &str, cx: &mut TestAppContext| {
+            cx.update(|cx| highlight_code(language, "fn f() {}", cx))
+        };
+        assert_eq!(highlighted("rust", cx), None);
         cx.update(|cx| {
             let builtin = xm_syntax::LanguageRegistry::with_builtin_languages();
             cx.set_global(Languages(builtin));
         });
         assert_eq!(language("/p/src/main.rs", cx).unwrap(), "rust");
         assert_eq!(language("/p/notes.txt", cx), None);
+        let keyword = HighlightSpan::new(0..2, SyntaxKind::Keyword);
+        assert_eq!(highlighted("rs", cx).unwrap()[0], keyword);
+        assert_eq!(highlighted("text", cx), None);
 
         // What is registered comes before what is built in, and goes by the name alone.
         cx.update(|cx| {

@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::SharedString;
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use xm_text::{HighlightSpan, SyntaxKind};
 
 /// How a piece of the text of a block looks, and where it leads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -15,6 +16,8 @@ pub(crate) struct Style {
     pub strikethrough: bool,
     pub code: bool,
     pub link: Option<Arc<str>>,
+    /// What it is in the language of a block of code.
+    pub syntax: Option<SyntaxKind>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +48,45 @@ pub(crate) struct Block {
     pub text: SharedString,
     /// Pieces that follow each other and cover the text.
     pub pieces: Vec<(Range<usize>, Style)>,
+    /// What a block of code says it is written in.
+    pub language: Option<SharedString>,
+}
+
+impl Block {
+    /// Makes the pieces of a block of code those of its `spans`, which are in order and do
+    /// not overlap, and what is between them.
+    pub(crate) fn highlight(&mut self, spans: &[HighlightSpan]) {
+        self.pieces.clear();
+        let mut at = 0;
+        let end = (self.text.len()..self.text.len(), None);
+        let spans = spans
+            .iter()
+            .map(|span| (span.range.clone(), Some(span.kind)));
+        for (range, syntax) in spans.chain([end]) {
+            if at < range.start {
+                self.pieces.push((at..range.start, Style::default()));
+            }
+            at = range.end;
+            if !range.is_empty() {
+                let style = Style {
+                    syntax,
+                    ..Style::default()
+                };
+                self.pieces.push((range, style));
+            }
+        }
+    }
+}
+
+/// The language named after the fence of a block of code: the first word, up to what some
+/// tools write after it (`rust,ignore`, `python {cmd=true}`).
+fn language_of(kind: &CodeBlockKind) -> Option<SharedString> {
+    let CodeBlockKind::Fenced(info) = kind else {
+        return None;
+    };
+    let ends = |c: char| c.is_whitespace() || c == ',' || c == '{';
+    let name = info.trim_start().split(ends).next()?;
+    (!name.is_empty()).then(|| name.to_owned().into())
 }
 
 /// A place in the text: a block, and a byte of its text.
@@ -58,6 +100,7 @@ struct Reader {
     lists: Vec<Option<u64>>,
     /// The block being read.
     kind: Option<BlockKind>,
+    language: Option<SharedString>,
     text: String,
     pieces: Vec<(Range<usize>, Style)>,
     /// How the text read next looks: one for each mark it is inside of, the last in force.
@@ -69,6 +112,7 @@ impl Reader {
     fn end_block(&mut self) {
         let text = std::mem::take(&mut self.text);
         let mut pieces = std::mem::take(&mut self.pieces);
+        let language = self.language.take();
         let Some(kind) = self.kind.take() else {
             return;
         };
@@ -83,6 +127,7 @@ impl Reader {
             levels: self.levels.clone(),
             text: SharedString::from(text.to_owned()),
             pieces,
+            language,
         });
         for level in &mut self.levels {
             if let Level::Item(marker) = level {
@@ -131,7 +176,10 @@ impl Reader {
                 HeadingLevel::H5 => 5,
                 HeadingLevel::H6 => 6,
             })),
-            Tag::CodeBlock(_) => self.start_block(BlockKind::Code),
+            Tag::CodeBlock(kind) => {
+                self.start_block(BlockKind::Code);
+                self.language = language_of(&kind);
+            }
             Tag::BlockQuote(_) => {
                 self.end_block();
                 self.levels.push(Level::Quote);
@@ -326,6 +374,7 @@ mod tests {
                 strikethrough,
                 code,
                 link,
+                syntax: _,
             } = style;
             let marks = [
                 (*strong, 's'),
@@ -348,6 +397,45 @@ mod tests {
                 "g|s|x.md"
             ]
         );
+    }
+
+    #[test]
+    fn a_block_of_code_says_its_language_and_is_cut_in_its_spans() {
+        let language = |source: &str| read(source)[0].language.as_ref().map(ToString::to_string);
+        for source in ["```rust\na\n```", "~~~ rust,ignore\na", "```rust {x=1}\na"] {
+            assert_eq!(language(source).as_deref(), Some("rust"), "{source}");
+        }
+        for source in ["```\na\n```", "    a", "```{x=1}\na", "rust", "|a|\n|-|"] {
+            assert_eq!(language(source), None, "{source}");
+        }
+        // It is not that of the next block.
+        assert_eq!(read("```rust\n```\na")[1].language, None);
+
+        let mut block = read("```rust\nlet a = 1;\n```").remove(0);
+        let cut = |block: &Block| {
+            let piece = |(range, style): &(Range<usize>, Style)| {
+                (block.text[range.clone()].to_owned(), style.syntax)
+            };
+            block.pieces.iter().map(piece).collect::<Vec<_>>()
+        };
+        let piece = |text: &str, syntax| (text.to_owned(), syntax);
+        let (keyword, number) = (SyntaxKind::Keyword, SyntaxKind::Number);
+        let spans = [
+            HighlightSpan::new(0..3, keyword),
+            HighlightSpan::new(8..9, number),
+        ];
+        block.highlight(&spans);
+        assert_eq!(
+            cut(&block),
+            [
+                piece("let", Some(keyword)),
+                piece(" a = ", None),
+                piece("1", Some(number)),
+                piece(";", None)
+            ]
+        );
+        block.highlight(&[]);
+        assert_eq!(cut(&block), [piece("let a = 1;", None)]);
     }
 
     #[test]

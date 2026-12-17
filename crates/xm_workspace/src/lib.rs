@@ -129,7 +129,7 @@ pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
 pub use language_servers::{
     DeclaredLanguageServer, LanguageServerRegistry, LanguageServerState, RunningLanguageServer,
 };
-pub use languages::{LanguageIdRegistry, language_id};
+pub use languages::{LanguageIdRegistry, highlight_code, language_id};
 pub use notifications::{
     INFO_LIFETIME, Notification, NotificationCenter, NotificationLevel, Progress, notify,
     notify_with_actions,

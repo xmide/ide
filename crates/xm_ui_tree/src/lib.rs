@@ -19,6 +19,7 @@ use std::sync::Arc;
 use gpui::{Modifiers, MouseButton};
 
 pub use canvas::{Canvas, Command, PathStep, Position, Stroke, TextAlign};
+pub use markdown_view::CodeHighlighter;
 pub use tree::{TableRows, TreeError, UiTree};
 pub use view::TreeView;
 pub use xm_theme::Color;

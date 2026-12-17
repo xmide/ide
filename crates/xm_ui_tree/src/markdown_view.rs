@@ -6,12 +6,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, CursorStyle, FocusHandle, Font, FontStyle, FontWeight,
-    Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, StrikethroughStyle, StyledText, TextLayout, TextRun, UnderlineStyle, Window, div,
-    font, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, CursorStyle, FocusHandle, Font, FontStyle, FontWeight,
+    Global, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, SharedString, StrikethroughStyle, StyledText, TextLayout, TextRun, UnderlineStyle,
+    Window, div, font, prelude::*, px,
 };
 use xm_editor::settings::FONT_FAMILY;
+use xm_text::HighlightSpan;
 use xm_theme::ThemeColors;
 
 use crate::markdown::{Block, BlockKind, Level, Place, Style, read, text_between};
@@ -23,6 +24,27 @@ const HEADING_SIZES: [f32; 6] = [1.7, 1.4, 1.2, 1.1, 1.0, 1.0];
 const ITEM_INDENT: Pixels = px(22.0);
 /// Lists and quotes further in than this are drawn as deep as this.
 const MAX_LEVELS: usize = 12;
+
+/// Says what the pieces of a code are, given the name of its language and the code, or `None`
+/// if it does not know the language. A GPUI global, set by whoever knows languages: without
+/// it, blocks of code have one colour.
+pub struct CodeHighlighter(pub fn(&str, &str, &App) -> Option<Vec<HighlightSpan>>);
+
+impl Global for CodeHighlighter {}
+
+/// The blocks of a text, with those of code highlighted if their language is known.
+fn read_highlighted(source: &str, cx: &App) -> Vec<Block> {
+    let mut blocks = read(source);
+    if let Some(CodeHighlighter(highlight)) = cx.try_global() {
+        for block in &mut blocks {
+            let language = block.language.as_ref();
+            if let Some(spans) = language.and_then(|it| highlight(it, &block.text, cx)) {
+                block.highlight(&spans);
+            }
+        }
+    }
+    blocks
+}
 
 /// What a markdown node keeps while it exists.
 pub(crate) struct MarkdownState {
@@ -81,7 +103,7 @@ impl TreeView {
                 Some(state) if state.source == *source => state,
                 state => MarkdownState {
                     source: source.clone(),
-                    blocks: read(source).into(),
+                    blocks: read_highlighted(source, cx).into(),
                     focus: state.map_or_else(|| cx.focus_handle(), |state| state.focus),
                     selection: None,
                     selecting: false,
@@ -420,11 +442,13 @@ fn runs(
             strikethrough,
             code,
             link,
+            syntax,
         } = style;
-        let color = match link {
-            Some(_) => colors.accent,
-            None if is_quote => colors.text_muted,
-            None => colors.text,
+        let color = match (link, syntax) {
+            (Some(_), _) => colors.accent,
+            (None, Some(kind)) => colors.syntax.color(*kind),
+            (None, None) if is_quote => colors.text_muted,
+            (None, None) => colors.text,
         };
         let mut font = match is_code || *code {
             true => font(FONT_FAMILY),
@@ -475,6 +499,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
+    use xm_text::SyntaxKind;
 
     use super::*;
     use crate::{Node, Patch, Tree};
@@ -624,6 +649,27 @@ mod tests {
         assert_eq!(code.font.family, FONT_FAMILY);
         assert_eq!(code.background_color, Some(code_background(&colors)));
         assert_eq!(drawn("```\na\n```", None)[0].font.family, FONT_FAMILY);
+        // Code in a language that is known, in the colours of the editor.
+        cx.update(|cx| {
+            cx.set_global(CodeHighlighter(|language, code, _| {
+                let keyword = HighlightSpan::new(0..code.len() - 1, SyntaxKind::Keyword);
+                (language == "known").then(|| vec![keyword])
+            }));
+        });
+        let code = |language: &str| {
+            let source = format!("> ```{language}\n> abc\n> ```");
+            let blocks = cx.update(|cx| read_highlighted(&source, cx));
+            let runs = runs(&blocks[0], Some(0..1), &font("Base"), &colors);
+            let part = |run: &TextRun| (run.len, run.color, run.background_color.is_some());
+            assert!(runs.iter().all(|run| run.font.family == FONT_FAMILY));
+            runs.iter().map(part).collect::<Vec<_>>()
+        };
+        let (keyword, rest) = (colors.syntax.color(SyntaxKind::Keyword), colors.text_muted);
+        let expected = [(1, keyword, true), (1, keyword, false), (1, rest, false)];
+        assert_eq!(code("known"), expected);
+        for other in ["other", ""] {
+            assert_eq!(code(other), [(1, rest, true), (2, rest, false)]);
+        }
         // What is selected, across two pieces.
         let parts = drawn("ab*cd*", Some(1..3));
         let parts = parts.iter().map(|run| (run.len, run.background_color));

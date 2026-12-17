@@ -76,10 +76,12 @@ fn kind_of_capture(name: &str) -> Option<SyntaxKind> {
     })
 }
 
-/// The languages xmide knows, found by file extension.
+/// The languages xmide knows, found by file extension or by name.
 #[derive(Default)]
 pub struct LanguageRegistry {
     by_extension: HashMap<String, Arc<Language>>,
+    /// By its id and by what it is called for the user, in lower case.
+    by_name: HashMap<String, Arc<Language>>,
 }
 
 impl LanguageRegistry {
@@ -89,9 +91,12 @@ impl LanguageRegistry {
 
     /// Makes `language` the one for files with these extensions, written without the dot
     /// (`"rs"`). Upper and lower case are the same. An extension registered twice belongs
-    /// to the last language.
+    /// to the last language, and so does a name.
     pub fn register(&mut self, extensions: &[&str], language: Language) {
         let language = Arc::new(language);
+        for name in [language.id(), language.name()] {
+            self.by_name.insert(name.to_lowercase(), language.clone());
+        }
         for extension in extensions {
             self.by_extension
                 .insert(extension.to_lowercase(), language.clone());
@@ -102,6 +107,15 @@ impl LanguageRegistry {
     pub fn for_path(&self, path: impl AsRef<Path>) -> Option<Arc<Language>> {
         let extension = path.as_ref().extension()?.to_str()?.to_lowercase();
         self.by_extension.get(&extension).cloned()
+    }
+
+    /// The language people call `name`, as after the fence of a block of code in markdown:
+    /// its id, its name, or an extension of its files (`rust`, `Rust`, `rs`). `None` if no
+    /// language is called so.
+    pub fn for_name(&self, name: &str) -> Option<Arc<Language>> {
+        let name = name.to_lowercase();
+        let named = self.by_name.get(&name);
+        named.or_else(|| self.by_extension.get(&name)).cloned()
     }
 }
 
@@ -120,6 +134,23 @@ mod tests {
             assert!(registry.for_path(path).is_none(), "{path}");
         }
         assert!(LanguageRegistry::new().for_path("main.rs").is_none());
+    }
+
+    #[test]
+    fn a_language_is_found_by_what_people_call_it() {
+        let mut registry = LanguageRegistry::with_builtin_languages();
+        for name in ["rust", "Rust", "RS"] {
+            assert_eq!(registry.for_name(name).unwrap().id(), "rust", "{name}");
+        }
+        for name in ["", "text", "main.rs", ".rs"] {
+            assert!(registry.for_name(name).is_none(), "{name}");
+        }
+        // A name comes before an extension.
+        let grammar: tree_sitter::Language = tree_sitter_rust::LANGUAGE.into();
+        let other = Language::new("rs", "Other", grammar, "").unwrap();
+        registry.register(&["other"], other);
+        assert_eq!(registry.for_name("rs").unwrap().id(), "rs");
+        assert_eq!(registry.for_path("main.rs").unwrap().id(), "rust");
     }
 
     #[test]
