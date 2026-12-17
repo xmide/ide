@@ -89,7 +89,7 @@ pub struct DeclaredDebugger {
     /// The adapter: a path, or a name looked up in `PATH`.
     pub program: String,
     pub args: Vec<String>,
-    /// At least one.
+    /// What Start Debugging starts it on; without any, only run configurations do.
     pub configurations: Vec<DeclaredDebugConfiguration>,
 }
 
@@ -336,13 +336,18 @@ impl Workspace {
             let language = language.as_deref();
             language.is_some_and(|language| debugger.languages.iter().any(|id| id == language))
         });
-        let candidates = debuggers.flat_map(|debugger| {
+        let debuggers: Vec<&DeclaredDebugger> = debuggers.collect();
+        let candidates = debuggers.iter().flat_map(|debugger| {
             let configurations = debugger.configurations.iter();
-            configurations.map(|configuration| (debugger.clone(), configuration.clone()))
+            configurations.map(|configuration| ((*debugger).clone(), configuration.clone()))
         });
         let mut candidates: Vec<DebugCandidate> = candidates.collect();
         if candidates.is_empty() {
             return Err(match language {
+                Some(language) if !debuggers.is_empty() => format!(
+                    "A {language} file is not debugged by itself: \
+                     debug something that can be run, from the Debug panel."
+                ),
                 Some(language) => {
                     format!("No installed debugger can be started on {language} files.")
                 }

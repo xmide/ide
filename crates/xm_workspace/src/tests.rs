@@ -8698,6 +8698,33 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
     assert_eq!(said(cx).as_deref(), Some(refusal));
     assert!(sessions(cx).is_empty() && status(cx).is_none());
 
+    // One that is only for run configurations is not started on a file.
+    let compiled = DeclaredDebugger {
+        owner: "compiled".into(),
+        owner_name: "Compiled".into(),
+        id: "compiled-debug".into(),
+        languages: vec!["compiled".into()],
+        program: fake_debug_adapter().to_string_lossy().into_owned(),
+        args: Vec::new(),
+        configurations: Vec::new(),
+    };
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("compiled", "compiled", |name| {
+            (name == "notes.txt").then_some(9)
+        });
+        cx.default_global::<DebuggerRegistry>().register(compiled);
+    });
+    start(cx);
+    let refusal = "A compiled file is not debugged by itself: \
+                   debug something that can be run, from the Debug panel.";
+    assert_eq!(said(cx).as_deref(), Some(refusal));
+    assert!(sessions(cx).is_empty());
+    cx.update(|_, cx| {
+        cx.default_global::<DebuggerRegistry>()
+            .unregister_owner("compiled");
+    });
+
     // A breakpoint counts until something is debugged; then, only once confirmed.
     let breakpoint = workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_file(&card, window, cx);

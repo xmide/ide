@@ -68,8 +68,9 @@
 //!                              # needs the capability "process"
 //! args = []                    # optional, only with a program
 //!
-//! [[contributes.debuggers.configurations]]  # with a program, at least one: something
-//!                              # the debugger above can be started on
+//! [[contributes.debuggers.configurations]]  # optional, only with a program: something
+//!                              # the debugger above can be started on, for the file being
+//!                              # edited; without any, only run configurations start it
 //! name = "Debug this file"     # shown to the user; unique in this debugger
 //! request = "launch"           # optional: "launch" (the default) or "attach"
 //! [contributes.debuggers.configurations.arguments]  # optional: what the adapter is told
@@ -365,7 +366,8 @@ pub struct DebugAdapterContribution {
     /// ([`LanguageServerContribution::program`]).
     pub program: String,
     pub args: Vec<String>,
-    /// What the debugger can be started on, at least one.
+    /// What the debugger can be started on for the file being edited. Without any, it is
+    /// started only for the run configurations that name it (decision-51).
     pub configurations: Vec<DebugConfiguration>,
 }
 
@@ -1161,10 +1163,6 @@ impl Manifest {
                         return Err(invalid("capabilities", message));
                     }
                     check_program(field("program"), &program)?;
-                    if debugger.configurations.is_empty() {
-                        let message = "a debugger with a program needs at least one";
-                        return Err(invalid(field("configurations"), message));
-                    }
                     let mut names = HashSet::new();
                     let mut configurations = Vec::new();
                     for (at, configuration) in debugger.configurations.into_iter().enumerate() {
@@ -1882,14 +1880,10 @@ entry = "tiny.wasm"
                 changed("stopOnEntry = true", "stopOnEntry = 1979-05-27"),
                 "contributes.debuggers[0].configurations[0].arguments.stopOnEntry",
             ),
-            // Only a debugger with an adapter can be started, and then on something.
+            // Only a debugger with an adapter can be started.
             (
                 changed("id = \"scripts\"", "id = \"scripts\"\nargs = []"),
                 "contributes.debuggers[1].args",
-            ),
-            (
-                changed("id = \"scripts\"", "id = \"scripts\"\nprogram = \"dap\""),
-                "contributes.debuggers[1].configurations",
             ),
             (
                 changed("program = \"bin/lldb-dap\"\nargs = [\"--quiet\"]", ""),
@@ -2056,6 +2050,15 @@ name = "Debug"
             Path::new("lldb-dap")
         );
         assert!(adapter.args.is_empty());
+
+        // It can be one for run configurations only, with nothing to start by itself.
+        let alone = allowed.replace(
+            "[[contributes.debuggers.configurations]]\nname = \"Debug\"\n",
+            "",
+        );
+        let manifest = Manifest::parse(&alone).unwrap();
+        let adapter = manifest.debuggers[0].adapter.as_ref().unwrap();
+        assert!(adapter.configurations.is_empty());
     }
 
     #[test]
