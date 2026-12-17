@@ -6,8 +6,8 @@ mod platform;
 use std::path::PathBuf;
 
 use gpui::{
-    App, Application, Bounds, Menu, MenuItem, OsAction, WindowBounds, WindowOptions, actions,
-    prelude::*, px, size,
+    App, Application, Bounds, Menu, MenuItem, OsAction, WindowBounds, WindowHandle, WindowOptions,
+    actions, prelude::*, px, size,
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_icons::{Icon, IconAssets};
@@ -154,8 +154,39 @@ fn folder_argument() -> Option<PathBuf> {
     (!argument.to_string_lossy().starts_with('-')).then(|| PathBuf::from(argument))
 }
 
+fn open_main_window(cx: &mut App) -> WindowHandle<Workspace> {
+    let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(xm_workspace::title_bar_options("xmide")),
+        window_min_size: Some(size(px(480.0), px(320.0))),
+        ..Default::default()
+    };
+    cx.open_window(options, |window, cx| {
+        cx.new(|cx| Workspace::new(window, cx))
+    })
+    .expect("failed to open the main window")
+}
+
+/// The application was opened again while running, as by a click on its Dock icon. Closing
+/// the last window leaves it running, so there may be none to show.
+fn reopen(cx: &mut App) {
+    match cx.windows().first() {
+        // A minimised window: macOS does not count it as open.
+        Some(window) => {
+            // Fails only for a window that is closing, which needs no showing.
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        }
+        None => {
+            open_main_window(cx);
+        }
+    }
+    cx.activate(true);
+}
+
 fn main() {
     let application = Application::new().with_assets(IconAssets);
+    application.on_reopen(reopen);
     application.run(|cx: &mut App| {
         platform::set_app_icon();
         xm_theme::init(cx);
@@ -207,18 +238,7 @@ fn main() {
             },
         ]);
 
-        let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(xm_workspace::title_bar_options("xmide")),
-            window_min_size: Some(size(px(480.0), px(320.0))),
-            ..Default::default()
-        };
-        let window = cx
-            .open_window(options, |window, cx| {
-                cx.new(|cx| Workspace::new(window, cx))
-            })
-            .expect("failed to open the main window");
+        let window = open_main_window(cx);
         if let Some(folder) = folder_argument() {
             window
                 .update(cx, |workspace, window, cx| {
