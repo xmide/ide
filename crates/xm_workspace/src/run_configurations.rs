@@ -175,7 +175,8 @@ pub(crate) struct RunRoots {
     /// By the owner of each and its folder.
     roots: Vec<(Arc<str>, PathBuf)>,
     /// What they were last worked out from: the project roots, and the versions of the
-    /// providers and of the file index. `None`: not yet in this folder.
+    /// providers, and how many changes the files of the folder had. `None`: not yet in this
+    /// folder.
     seen: Option<(Arc<Vec<ProjectRoot>>, u64, u64)>,
     /// Whether what can be run may have changed since the providers were last asked.
     stale: bool,
@@ -212,21 +213,22 @@ impl Workspace {
         let project = self.project.as_ref();
         let folder = project.map(|project| project.entry(project.root()).path().to_path_buf());
         let found = self.project_roots();
-        let index = self.file_index.as_ref().map_or(0, |index| index.version());
+        let changed = self.file_index.as_ref();
+        let changed = changed.map_or(0, |index| index.changed());
         // Read only, for nothing to be told of a change when there is none.
         let providers = cx.try_global::<RunConfigurations>();
         let providers = providers.map_or(0, |all| all.version);
         let last = self.run_roots.seen.as_ref();
         let same = |last: &(Arc<Vec<ProjectRoot>>, u64, u64)| {
-            Arc::ptr_eq(&last.0, &found) && (last.1, last.2) == (providers, index)
+            Arc::ptr_eq(&last.0, &found) && (last.1, last.2) == (providers, changed)
         };
         if last.is_some_and(same) && !self.run_roots.stale {
             return;
         }
-        // A new list of files: a binary or a script may have come or gone with them.
-        let again = self.run_roots.stale || last.is_some_and(|last| last.2 != index);
+        // Files changed, whoever changed them: a binary or a script may have come or gone.
+        let again = self.run_roots.stale || last.is_some_and(|last| last.2 != changed);
         self.run_roots.stale = false;
-        self.run_roots.seen = Some((found.clone(), providers, index));
+        self.run_roots.seen = Some((found.clone(), providers, changed));
 
         let user = folder.as_deref().and_then(read_user_runs);
         let all = cx.default_global::<RunConfigurations>();

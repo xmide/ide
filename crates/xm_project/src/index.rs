@@ -70,6 +70,8 @@ struct State {
     touched: Mutex<HashSet<PathBuf>>,
     /// What happened to the entries since it was last asked.
     changes: Mutex<Vec<(PathBuf, FileChange)>>,
+    /// How many times something was added to `changes`.
+    changed: AtomicU64,
     /// How many lists were made so far.
     version: AtomicU64,
     /// Something changed since the listing in progress started, or since the last one.
@@ -93,6 +95,7 @@ impl FileIndex {
             directories: Mutex::default(),
             touched: Mutex::default(),
             changes: Mutex::default(),
+            changed: AtomicU64::new(0),
             version: AtomicU64::new(0),
             dirty: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
@@ -128,6 +131,13 @@ impl FileIndex {
     /// comes or goes, what is in it too.
     pub fn take_changes(&self) -> Vec<(PathBuf, FileChange)> {
         std::mem::take(&mut lock(&self.state.changes))
+    }
+
+    /// A number that grows every time [`Self::take_changes`] has more to tell: what is in the
+    /// project may be another. Not when a build writes files git ignores, nor when there is
+    /// a new list of the same files. Zero until the first change after the first list.
+    pub fn changed(&self) -> u64 {
+        self.state.changed.load(Ordering::Acquire)
     }
 
     /// A number that grows every time [`Self::files`] and [`Self::entries`] have a new list
@@ -220,7 +230,10 @@ impl State {
                 changes.push((path, FileChange::Changed));
             }
         }
-        lock(&self.changes).extend(changes);
+        if !changes.is_empty() {
+            lock(&self.changes).extend(changes);
+            self.changed.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// Reads the folder. `None` if the index was dropped meanwhile.
@@ -587,6 +600,34 @@ mod tests {
         folder.write("other.tmp", "newer");
         fs::rename(folder.0.join("other.tmp"), folder.0.join("readme.md")).unwrap();
         told(&[("readme.md", Changed)]);
+    }
+
+    #[test]
+    fn changes_are_counted_without_those_git_ignores() {
+        let folder = TestFolder::new(
+            "index-changed",
+            &[(".gitignore", "target/\n"), ("a.rs", "")],
+        );
+        let index = FileIndex::new(&folder.0, false);
+        expect_files(&index, &[".gitignore", "a.rs"]);
+        // What made the folder may still be on its way to us.
+        thread::sleep(Duration::from_millis(1000));
+
+        // A build, the first of which makes its folder, and another list of the same.
+        let before = index.changed();
+        folder.write("target/debug/a", "built");
+        folder.write("target/debug/a", "built again");
+        index.set_include_ignored(true);
+        expect_files(&index, &[".gitignore", "a.rs", "target/debug/a"]);
+        thread::sleep(Duration::from_millis(1000));
+        assert_eq!(index.changed(), before);
+
+        folder.write("a.rs", "changed in place");
+        let start = Instant::now();
+        while index.changed() == before {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

@@ -10770,6 +10770,11 @@ fn the_tests_of_the_project_roots_are_asked_of_their_providers(cx: &mut TestAppC
     assert_eq!(settle(cx, &|asked, _| !asked.is_empty())[..2], both);
     std::fs::write(home.join("box/more.toml"), "").unwrap();
     assert_eq!(settle(cx, &|asked, _| !asked.is_empty())[..2], both);
+    // Also one that another program writes into.
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    settle(cx, &|_, _| true);
+    std::fs::write(home.join("docs/readme.md"), "more").unwrap();
+    assert_eq!(settle(cx, &|asked, _| !asked.is_empty())[..2], both);
 
     // A run is asked of the provider of its root, and so is its end while it is going.
     let boxed = home.join("box");
@@ -11314,6 +11319,11 @@ fn what_can_be_run_in_the_project_roots_is_asked_of_its_providers_and_kept(
     workspace.update(cx, |workspace, cx| workspace.refresh_run_configurations(cx));
     assert_eq!(settle(cx, &|asked, _| !asked.is_empty())[..2], both);
     std::fs::write(home.join("box/more.toml"), "").unwrap();
+    assert_eq!(settle(cx, &|asked, _| !asked.is_empty())[..2], both);
+    // Also one that another program writes into.
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    settle(cx, &|_, _| true);
+    std::fs::write(home.join("docs/readme.md"), "more").unwrap();
     assert_eq!(settle(cx, &|asked, _| !asked.is_empty())[..2], both);
 
     // What it says is kept for the root, whole, without a repeated id; not for a root

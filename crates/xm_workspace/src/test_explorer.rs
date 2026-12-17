@@ -196,7 +196,8 @@ pub(crate) struct TestRoots {
     /// By the owner of each and its folder.
     roots: Vec<(Arc<str>, PathBuf)>,
     /// What they were last worked out from: the project roots, and the versions of the
-    /// providers and of the file index. `None`: not yet in this folder.
+    /// providers, and how many changes the files of the folder had. `None`: not yet in this
+    /// folder.
     seen: Option<(Arc<Vec<ProjectRoot>>, u64, u64)>,
     /// Whether the tests may have changed since the providers were last asked.
     stale: bool,
@@ -230,21 +231,22 @@ impl Workspace {
         let project = self.project.as_ref();
         let folder = project.map(|project| project.entry(project.root()).path().to_path_buf());
         let found = self.project_roots();
-        let index = self.file_index.as_ref().map_or(0, |index| index.version());
+        let changed = self.file_index.as_ref();
+        let changed = changed.map_or(0, |index| index.changed());
         // Read only, for nothing to be told that the tests changed when they did not.
         let providers = cx.try_global::<Tests>().map_or(0, |all| all.version);
         let last = self.test_roots.seen.as_ref();
         let same = |last: &(Arc<Vec<ProjectRoot>>, u64, u64)| {
-            Arc::ptr_eq(&last.0, &found) && (last.1, last.2) == (providers, index)
+            Arc::ptr_eq(&last.0, &found) && (last.1, last.2) == (providers, changed)
         };
         if last.is_some_and(same) && !self.test_roots.stale {
             return;
         }
         let all = cx.default_global::<Tests>();
-        // A new list of files: tests may have come or gone with them.
-        let again = self.test_roots.stale || last.is_some_and(|last| last.2 != index);
+        // Files changed, whoever changed them: tests may have come or gone with them.
+        let again = self.test_roots.stale || last.is_some_and(|last| last.2 != changed);
         self.test_roots.stale = false;
-        self.test_roots.seen = Some((found.clone(), all.version, index));
+        self.test_roots.seen = Some((found.clone(), all.version, changed));
 
         let mut wanted: Vec<(Arc<str>, PathBuf)> = Vec::new();
         let mut asks: Vec<(Ask, TestRequest)> = Vec::new();
