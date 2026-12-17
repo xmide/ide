@@ -87,6 +87,7 @@ mod terminal_panel;
 mod test_explorer;
 mod test_markers;
 mod tests_panel;
+mod text_matches;
 mod title_bar;
 mod user_run_configurations;
 mod workspace_edit;

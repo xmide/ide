@@ -6,6 +6,10 @@
 //! file with all its changes. The files to create and to rename come first, without a
 //! checkbox: the changes to texts depend on them.
 //!
+//! After the changes of the servers can come others, found by a search (`text_matches.rs`):
+//! nobody knows that they belong to the edit, so they are not ticked. They are in groups,
+//! each with an option to leave it out.
+//!
 //! The editors can be used meanwhile, so on Apply the edit is planned again: if one of its
 //! texts is no longer what was shown, nothing is made and the user is told.
 
@@ -15,7 +19,7 @@ use std::path::{Path, PathBuf};
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
     MouseButton, MouseDownEvent, Pixels, ScrollStrategy, SharedString, StyledText, Subscription,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use xm_lsp::WorkspaceEdit;
 use xm_project::{LineMatch, line_starts};
@@ -25,7 +29,7 @@ use crate::file_moves::PendingMove;
 use crate::go_to_file::check_box;
 use crate::kept::is_kept;
 use crate::search_panel::{mark_style, preview};
-use crate::workspace_edit::Plan;
+use crate::workspace_edit::{CHANGED_SINCE, ChosenChanges, Plan};
 
 const ROW_HEIGHT: Pixels = px(22.0);
 
@@ -34,6 +38,7 @@ const MAX_BEFORE: usize = 80;
 
 /// One replacement in a text.
 struct PreviewChange {
+    range: Range<usize>,
     /// The line it starts in, with what of that line it takes away.
     line: LineMatch,
     new: String,
@@ -41,6 +46,10 @@ struct PreviewChange {
 }
 
 struct PreviewFile {
+    group: Group,
+    /// Where it really is before the edit; `None` for one the edit creates.
+    origin: Option<PathBuf>,
+    /// Where it is after the changes of the servers.
     path: PathBuf,
     /// As it is shown: from the project's folder.
     name: SharedString,
@@ -49,10 +58,44 @@ struct PreviewFile {
     changes: Vec<PreviewChange>,
 }
 
+/// Who says that something is to be changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Group {
+    Servers,
+    /// A search, in the comments and strings of code.
+    Comments,
+    /// A search, in files whose language the IDE cannot read.
+    Text,
+}
+
+impl Group {
+    /// Those a search finds, in the order they are listed.
+    const FOUND: [Self; 2] = [Self::Comments, Self::Text];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Servers => "",
+            Self::Comments => "Comments and strings",
+            Self::Text => "Text occurrences",
+        }
+    }
+}
+
+/// What a search for more changes has come to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Search {
+    Running,
+    Done,
+    /// It found too many, and the rest is not listed.
+    Cut,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     /// A file to create or rename.
     Operation(usize),
+    /// The start of a group that a search found.
+    Group(Group),
     File(usize),
     Change(usize, usize),
 }
@@ -67,6 +110,10 @@ pub(crate) struct EditPreview {
     title: SharedString,
     operations: Vec<SharedString>,
     files: Vec<PreviewFile>,
+    /// The search for more changes, if there is one.
+    search: Option<Search>,
+    /// The groups that the user left out.
+    left_out: Vec<Group>,
     selected: usize,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -93,6 +140,7 @@ fn change(text: &str, starts: &[usize], range: &Range<usize>, new: &str) -> Prev
     }
     let taken = range.start.min(end) - from..range.end.min(end) - from;
     PreviewChange {
+        range: range.clone(),
         line: LineMatch {
             line,
             text: text[from..end].to_string(),
@@ -100,6 +148,21 @@ fn change(text: &str, starts: &[usize], range: &Range<usize>, new: &str) -> Prev
         },
         new: new.replace("\r\n", "\n").replace('\n', "\u{21b5}"),
         ticked: true,
+    }
+}
+
+/// How many of `changes` are ticked, and how many there are.
+fn tick_count(changes: &[PreviewChange]) -> (usize, usize) {
+    let ticked = changes.iter().filter(|change| change.ticked);
+    (ticked.count(), changes.len())
+}
+
+/// What the checkbox of several changes shows.
+fn mark_of(ticked: usize, all: usize) -> &'static str {
+    match ticked {
+        0 => "",
+        _ if ticked == all => "\u{2713}",
+        _ => "\u{2013}",
     }
 }
 
@@ -114,12 +177,16 @@ impl EditPreview {
             Some(from) => format!("Rename {} to {}", name(from), name(to)).into(),
             None => format!("Create {}", name(to)).into(),
         };
-        let files = plan.texts(cx).into_iter().map(|(path, text, edits)| {
+        let files = plan.texts(cx).into_iter().zip(plan.origins());
+        let files = files.map(|((path, text, edits), origin)| {
             let starts = line_starts(&text);
             let changes = edits
                 .iter()
                 .map(|(range, new)| change(&text, &starts, range, new));
+            let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
             PreviewFile {
+                group: Group::Servers,
+                origin: origin.map(real),
                 path: path.to_path_buf(),
                 name: name(path).into(),
                 changes: changes.collect(),
@@ -130,30 +197,125 @@ impl EditPreview {
             title,
             operations: plan.operations().map(operation).collect(),
             files: files.collect(),
+            search: None,
+            left_out: Vec::new(),
             selected: 0,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
         }
     }
 
-    /// Which changes are ticked, file by file.
+    /// A search for more changes began, or came to an end.
+    pub(crate) fn set_search(&mut self, search: Search, cx: &mut Context<Self>) {
+        self.search = Some(search);
+        cx.notify();
+    }
+
+    /// A search found `ranges` of the `text` of the file that really is at `path`, called
+    /// `name` in the project, each to be replaced with `new`. Those the servers change already
+    /// are left out. Returns how many are listed.
+    pub(crate) fn add_found(
+        &mut self,
+        group: Group,
+        (path, name): (PathBuf, String),
+        text: String,
+        ranges: &[Range<usize>],
+        new: &str,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let is_it = |file: &&PreviewFile| file.origin.as_ref() == Some(&path);
+        let known = self.of_servers().find(is_it);
+        let known = known.map_or(&[][..], |file| &file.changes);
+        let is_known = |range: &Range<usize>| {
+            let over =
+                |it: &PreviewChange| it.range.start < range.end && range.start < it.range.end;
+            known.iter().any(over)
+        };
+        let starts = line_starts(&text);
+        let found = ranges.iter().filter(|range| !is_known(range));
+        let changes: Vec<_> = found
+            .map(|range| PreviewChange {
+                ticked: false,
+                ..change(&text, &starts, range, new)
+            })
+            .collect();
+        let count = changes.len();
+        if count > 0 {
+            self.files.push(PreviewFile {
+                group,
+                origin: Some(path.clone()),
+                path,
+                name: name.into(),
+                text,
+                changes,
+            });
+            cx.notify();
+        }
+        count
+    }
+
+    /// The files the servers change.
+    fn of_servers(&self) -> impl Iterator<Item = &PreviewFile> {
+        let files = self.files.iter();
+        files.filter(|file| file.group == Group::Servers)
+    }
+
+    /// The files that are listed, with their places in `files`.
+    fn listed(&self, group: Group) -> impl Iterator<Item = (usize, &PreviewFile)> {
+        let shown = !self.left_out.contains(&group);
+        let files = self.files.iter().enumerate();
+        // One only created has nothing more to say.
+        files.filter(move |(_, file)| shown && file.group == group && !file.changes.is_empty())
+    }
+
+    /// Which changes of the servers are ticked, file by file.
     fn ticks(&self) -> Vec<Vec<bool>> {
         let of_file = |file: &PreviewFile| file.changes.iter().map(|it| it.ticked).collect();
-        self.files.iter().map(of_file).collect()
+        self.of_servers().map(of_file).collect()
+    }
+
+    /// The ticked changes that a search found.
+    fn chosen(&self) -> Vec<ChosenChanges> {
+        let files = Group::FOUND
+            .into_iter()
+            .flat_map(|group| self.listed(group));
+        let chosen = files.map(|(_, file)| {
+            let ticked = file.changes.iter().filter(|change| change.ticked);
+            ChosenChanges {
+                path: file.path.clone(),
+                text: file.text.clone(),
+                edits: ticked
+                    .map(|change| (change.range.clone(), change.new.clone()))
+                    .collect(),
+            }
+        });
+        chosen.filter(|file| !file.edits.is_empty()).collect()
+    }
+
+    /// Lists a group again, or leaves it out, with what is ticked in it.
+    fn toggle_group(&mut self, group: Group, cx: &mut Context<Self>) {
+        match self.left_out.iter().position(|left| *left == group) {
+            Some(index) => drop(self.left_out.remove(index)),
+            None => self.left_out.push(group),
+        }
+        self.selected = self.selected.min(self.rows().len().saturating_sub(1));
+        cx.notify();
     }
 
     /// Whether `plan` changes the texts this shows, as they are shown.
     fn is_of(&self, plan: &Plan, cx: &App) -> bool {
-        let shown = self.files.iter().map(|file| (&*file.path, &*file.text));
+        let shown = self.of_servers().map(|file| (&*file.path, &*file.text));
         let texts = plan.texts(cx);
         shown.eq(texts.iter().map(|(path, text, _)| (*path, &**text)))
     }
 
     fn rows(&self) -> Vec<Row> {
         let mut rows: Vec<Row> = (0..self.operations.len()).map(Row::Operation).collect();
-        for (index, file) in self.files.iter().enumerate() {
-            // One only created has nothing more to say.
-            if !file.changes.is_empty() {
+        for group in [Group::Servers, Group::Comments, Group::Text] {
+            for (at, (index, file)) in self.listed(group).enumerate() {
+                if at == 0 && group != Group::Servers {
+                    rows.push(Row::Group(group));
+                }
                 rows.push(Row::File(index));
                 rows.extend((0..file.changes.len()).map(|change| Row::Change(index, change)));
             }
@@ -161,19 +323,24 @@ impl EditPreview {
         rows
     }
 
-    /// Ticks or unticks a change, or all those of a file: ticked unless they all are.
+    /// Ticks or unticks a change, or all those of a file or a group: ticked unless they all
+    /// are.
     fn toggle(&mut self, row: Row, cx: &mut Context<Self>) {
-        match row {
+        let files = match row {
             Row::Operation(_) => return,
-            Row::File(file) => {
-                let changes = &mut self.files[file].changes;
-                let ticked = !changes.iter().all(|change| change.ticked);
-                changes.iter_mut().for_each(|it| it.ticked = ticked);
-            }
-            Row::Change(file, change) => {
-                let change = &mut self.files[file].changes[change];
-                change.ticked = !change.ticked;
-            }
+            Row::Group(group) => self.listed(group).map(|(index, _)| index).collect(),
+            Row::File(file) => vec![file],
+            Row::Change(..) => Vec::new(),
+        };
+        let is_ticked = |file: &usize| self.files[*file].changes.iter().all(|it| it.ticked);
+        let ticked = !files.iter().all(is_ticked);
+        for file in files {
+            let changes = &mut self.files[file].changes;
+            changes.iter_mut().for_each(|it| it.ticked = ticked);
+        }
+        if let Row::Change(file, change) = row {
+            let change = &mut self.files[file].changes[change];
+            change.ticked = !change.ticked;
         }
         cx.notify();
     }
@@ -186,9 +353,10 @@ impl EditPreview {
 
     /// The changes ticked, and all there are.
     fn count(&self) -> (usize, usize) {
-        let changes = self.files.iter().flat_map(|file| &file.changes);
-        let ticked = changes.clone().filter(|change| change.ticked).count();
-        (ticked, changes.count())
+        let groups = [Group::Servers, Group::Comments, Group::Text].into_iter();
+        let files = groups.flat_map(|group| self.listed(group));
+        let changes = files.map(|(_, file)| tick_count(&file.changes));
+        changes.fold((0, 0), |(ticked, all), it| (ticked + it.0, all + it.1))
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
@@ -220,6 +388,7 @@ impl EditPreview {
         let tick = |ticked| if ticked { "[x]" } else { "[ ]" };
         let text = |row: Row| match row {
             Row::Operation(index) => self.operations[index].to_string(),
+            Row::Group(group) => format!("-- {}", group.label()),
             Row::File(index) => self.files[index].name.to_string(),
             Row::Change(file, change) => {
                 let change = &self.files[file].changes[change];
@@ -266,17 +435,30 @@ impl EditPreview {
             };
             let element = match row {
                 Row::Operation(operation) => element.child(self.operations[operation].clone()),
+                Row::Group(group) => {
+                    let counts = self
+                        .listed(group)
+                        .map(|(_, file)| tick_count(&file.changes));
+                    let (ticked, all) = counts.fold((0, 0), |(a, b), it| (a + it.0, b + it.1));
+                    let label = format!("{} ({all})", group.label());
+                    element
+                        .text_color(colors.text_muted)
+                        .child(check(mark_of(ticked, all)))
+                        .child(label)
+                }
                 Row::File(file) => {
                     let file = &self.files[file];
-                    let ticked = file.changes.iter().filter(|change| change.ticked).count();
-                    let mark = match ticked {
-                        0 => "",
-                        _ if ticked == file.changes.len() => "\u{2713}",
-                        _ => "\u{2013}",
-                    };
-                    element.child(check(mark)).child(file.name.clone())
+                    let (ticked, all) = tick_count(&file.changes);
+                    element
+                        .when(file.group != Group::Servers, |row| row.pl(px(34.0)))
+                        .child(check(mark_of(ticked, all)))
+                        .child(file.name.clone())
                 }
                 Row::Change(file, change) => {
+                    let indent = match self.files[file].group {
+                        Group::Servers => px(34.0),
+                        _ => px(56.0),
+                    };
                     let change = &self.files[file].changes[change];
                     let (text, marks) =
                         preview(&change.line, Some(std::slice::from_ref(&change.new)));
@@ -285,7 +467,7 @@ impl EditPreview {
                     let marks = marks.map(|(range, mark)| (range, mark_style(mark, cx)));
                     let number = (change.line.line + 1).to_string();
                     element
-                        .pl(px(34.0))
+                        .pl(indent)
                         .child(check(if change.ticked { "\u{2713}" } else { "" }))
                         .child(div().text_color(colors.text_muted).child(number))
                         .child(StyledText::new(text).with_highlights(marks))
@@ -314,7 +496,28 @@ impl Render for EditPreview {
                 .child(label)
         };
         let (ticked, all) = self.count();
-        let summary = format!("{ticked} of {all} changes");
+        let summary = match self.search {
+            Some(Search::Running) => format!("{ticked} of {all} changes, searching for more"),
+            Some(Search::Cut) => format!("{ticked} of {all} changes, too many to list them all"),
+            _ => format!("{ticked} of {all} changes"),
+        };
+        let options = Group::FOUND.map(|group| {
+            let mark = match self.left_out.contains(&group) {
+                true => "",
+                false => "\u{2713}",
+            };
+            div()
+                .id(group.label())
+                .debug_selector(move || format!("preview-option-{group:?}"))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .child(check_box(mark, cx))
+                .child(group.label())
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(group, cx)))
+        });
         let header = div()
             .flex_none()
             .h(px(32.0))
@@ -323,9 +526,18 @@ impl Render for EditPreview {
             .items_center()
             .gap_2()
             .text_sm()
-            .child(self.title.clone())
-            .child(div().text_color(colors.text_muted).child(summary))
-            .child(div().flex_1())
+            // Where there is no room for all, the buttons stay.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .gap_2()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(self.title.clone())
+                    .child(div().text_color(colors.text_muted).child(summary)),
+            )
             .child(
                 button("preview-apply", "Apply")
                     .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
@@ -334,6 +546,21 @@ impl Render for EditPreview {
                 button("preview-cancel", "Cancel")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Cancelled))),
             );
+        // In a line of their own: there may be no room beside the buttons.
+        let options = self.search.is_some().then(|| {
+            let line = div()
+                .flex_none()
+                .min_h(ROW_HEIGHT)
+                .px_3()
+                .flex()
+                .flex_wrap();
+            let line = line
+                .items_center()
+                .gap_x_4()
+                .text_sm()
+                .text_color(colors.text_muted);
+            line.child("Also look in:").children(options)
+        });
         let rows = cx.processor(|this, range, _window, cx| this.render_rows(range, cx));
         let list = uniform_list("preview-rows", self.rows().len(), rows)
             .track_scroll(self.scroll.clone())
@@ -346,6 +573,7 @@ impl Render for EditPreview {
             .flex_col()
             .bg(colors.bottom_dock_background)
             .child(header)
+            .children(options)
             .child(div().flex_1().min_h_0().child(list))
     }
 }
@@ -356,8 +584,10 @@ pub(crate) struct OpenPreview {
     edits: Vec<(u64, WorkspaceEdit)>,
     /// The move of a file these are for, if they are.
     pending: Option<PendingMove>,
-    view: Entity<EditPreview>,
+    pub(crate) view: Entity<EditPreview>,
     _subscription: Subscription,
+    /// What looks for more changes: it ends with the preview.
+    pub(crate) search: Option<Task<()>>,
 }
 
 impl Workspace {
@@ -384,6 +614,7 @@ impl Workspace {
             pending: pending.take(),
             view,
             _subscription: subscription,
+            search: None,
         });
         cx.notify();
         Ok(())
@@ -408,9 +639,10 @@ impl Workspace {
         let plan = plan.and_then(|mut plan| {
             let view = open.view.read(cx);
             if !view.is_of(&plan, cx) {
-                return Err("a file changed since they were shown".into());
+                return Err(CHANGED_SINCE.into());
             }
             plan.keep(&view.ticks());
+            self.add_chosen(&mut plan, view.chosen(), cx)?;
             Ok(plan)
         });
         // If it cannot be made, this tells the user.
@@ -428,6 +660,13 @@ impl Workspace {
         let frame = div().h(height).flex_none().overflow_hidden();
         let frame = frame.border_t_1().border_color(colors.border);
         Some(frame.child(open.view.clone()))
+    }
+
+    /// Whether the preview that is open has all that a search found, for tests.
+    #[cfg(test)]
+    pub(crate) fn preview_search_ended(&self, cx: &App) -> bool {
+        let open = self.edit_preview.as_ref();
+        open.is_some_and(|open| open.view.read(cx).search == Some(Search::Done))
     }
 
     /// The preview that is open, for tests.

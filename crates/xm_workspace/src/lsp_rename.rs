@@ -5,8 +5,9 @@
 //! that. A field under the line then shows the name. Enter sends the server the new one,
 //! and what it answers is made as a workspace edit (`workspace_edit.rs`): in every file or
 //! in none, and undone as one. Shift+Enter shows the changes first, for the user to choose
-//! (`edit_preview.rs`), and so does Enter when they are in many files. Escape, or leaving
-//! the field, changes nothing.
+//! (`edit_preview.rs`), and so does Enter when they are in many files. The old name is then
+//! also looked for where the server does not rename it (`text_matches.rs`). Escape, or
+//! leaving the field, changes nothing.
 
 use std::path::PathBuf;
 
@@ -277,6 +278,7 @@ impl Workspace {
         question.server.request("textDocument/rename", params, send);
         let asked = self.texts_of_server(server);
         let title = format!("Rename '{}' to '{name}'", edit.name);
+        let (old, new) = (edit.name.clone(), name.to_string());
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.recv().await.unwrap_or(Err(RequestError::Closed));
             let _ = this.update_in(cx, |this, window, cx| {
@@ -295,8 +297,9 @@ impl Workspace {
                 }
                 if preview || changes.operations.len() > MANY_FILES {
                     let edits = vec![(server, changes)];
-                    if let Err(why) = this.preview_edits(edits, title, &mut None, window, cx) {
-                        this.tell_not_made(server, &why, cx);
+                    match this.preview_edits(edits, title, &mut None, window, cx) {
+                        Ok(()) => this.find_text_matches(server, old, new, cx),
+                        Err(why) => this.tell_not_made(server, &why, cx),
                     }
                     return;
                 }

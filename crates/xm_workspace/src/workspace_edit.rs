@@ -45,9 +45,13 @@ use xm_lsp::{FileOperation, PositionEncoding, WorkspaceEdit, file_path, text_edi
 use xm_project::{EntryId, FileFormat, read_text_file, write_text_file};
 
 use crate::file_moves::{Moved, is_taken};
+use crate::file_tab::same_file;
 use crate::kept::{give_up, is_kept, place_for, relocate};
 use crate::notifications::{Notification, NotificationLevel, notify};
 use crate::{Explorer, LanguageServerState, Workspace};
+
+/// Why changes that were shown are not made.
+pub(crate) const CHANGED_SINCE: &str = "a file changed since they were shown";
 
 /// What an edit does, checked and ready to be made.
 pub(crate) struct Plan {
@@ -76,6 +80,11 @@ impl Plan {
         files
             .map(|file| (file.path.as_path(), text(file), file.edits.as_slice()))
             .collect()
+    }
+
+    /// Where each of the files of [`Plan::texts`] is before it; `None` for one it creates.
+    pub(crate) fn origins(&self) -> impl Iterator<Item = Option<&Path>> {
+        self.files.iter().map(|file| file.origin.as_deref())
     }
 
     /// Leaves out the changes to texts that are not ticked: `ticks` has one for each, in the
@@ -218,6 +227,32 @@ enum Target {
 /// A text to compare with another, however the lines of each end.
 fn lines(text: &str) -> String {
     text.replace("\r\n", "\n")
+}
+
+/// Changes to a file that no server asked for: the user chose them from what a search found.
+pub(crate) struct ChosenChanges {
+    /// Where the file really is, before anything is made.
+    pub(crate) path: PathBuf,
+    /// The text they are to.
+    pub(crate) text: String,
+    /// In the order of the text, none over one of the plan they are added to.
+    pub(crate) edits: Vec<(Range<usize>, String)>,
+}
+
+/// Where what is at `path` before the `resources` is after them.
+fn place_after(resources: &[Resource], path: &Path) -> PathBuf {
+    let mut place = path.to_path_buf();
+    for resource in resources {
+        let inside = resource.from.as_ref();
+        let inside = inside.and_then(|from| place.strip_prefix(from).ok());
+        if let Some(inside) = inside {
+            place = match inside.as_os_str().is_empty() {
+                true => resource.to.clone(),
+                false => resource.to.join(inside),
+            };
+        }
+    }
+    place
 }
 
 /// How many operations are remembered: the oldest is forgotten first.
@@ -643,6 +678,62 @@ impl Workspace {
         self.check_written_over(&steps(&resources, false), cx)?;
         let files = planned;
         Ok(Plan { resources, files })
+    }
+
+    /// Adds to `plan` what the user chose besides what the servers asked for. An error if a
+    /// text is no longer the one it was chosen in.
+    pub(crate) fn add_chosen(
+        &self,
+        plan: &mut Plan,
+        chosen: Vec<ChosenChanges>,
+        cx: &App,
+    ) -> Result<(), String> {
+        for ChosenChanges { path, text, edits } in chosen {
+            let is_it = |other: &Path| same_file(other, &path);
+            let planned = plan.files.iter().position(|file| {
+                let origin = file.origin.as_deref();
+                origin.is_some_and(is_it)
+            });
+            let index = match planned {
+                Some(index) => index,
+                None => {
+                    let place = place_after(&plan.resources, &path);
+                    // The servers delete the file: there is nothing to change.
+                    if is_kept(&place) {
+                        continue;
+                    }
+                    let mut open = self.open_files.iter();
+                    let open = open.find(|file| is_it(&file.path));
+                    let target = match open.and_then(|file| self.document_of(&file.path, cx)) {
+                        Some(document) => Target::Document(document),
+                        None => {
+                            let name = path.display();
+                            let file = read_text_file(&path).map_err(|it| format!("{name}: {it}"));
+                            let file = file?;
+                            Target::Disk(file.text, file.format)
+                        }
+                    };
+                    plan.files.push(Planned {
+                        origin: Some(path),
+                        path: place,
+                        target,
+                        edits: Vec::new(),
+                    });
+                    plan.files.len() - 1
+                }
+            };
+            let file = &mut plan.files[index];
+            let now = match &file.target {
+                Target::Document(document) => &document.read(cx).buffer().text(),
+                Target::Disk(text, _) => text,
+            };
+            if *now != text {
+                return Err(CHANGED_SINCE.into());
+            }
+            file.edits.extend(edits);
+            file.edits.sort_by_key(|(range, _)| range.start);
+        }
+        Ok(())
     }
 
     /// Whether what is at `path` may go: not the folder of the project, or one it is in.

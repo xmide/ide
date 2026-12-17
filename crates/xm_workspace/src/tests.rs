@@ -6158,6 +6158,135 @@ fn a_rename_is_previewed_and_only_what_is_ticked_is_made(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_renames_preview_offers_the_name_where_the_server_does_not_know_it(cx: &mut TestAppContext) {
+    let (folder, workspace, editor, cx) = open_cards("rename-text-matches", &[], cx);
+    cx.update(|_, cx| {
+        let builtin = xm_syntax::LanguageRegistry::with_builtin_languages();
+        cx.set_global(Languages(builtin));
+    });
+    let code = "// one or two\nfn one() { \"not someone, one\"; }\n";
+    let before = [
+        ("app/b.card", "one more\nand one\n"),
+        ("app/code.rs", code),
+        ("app/notes.md", "One, one and one_two\n"),
+        // Not in the project the server is for.
+        ("other.md", "one\n"),
+    ];
+    for (name, text) in before {
+        std::fs::write(folder.0.join(name), text).unwrap();
+    }
+    let state = || before.map(|(name, _)| std::fs::read_to_string(folder.0.join(name)).unwrap());
+    let before = before.map(|(_, text)| text.to_string());
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        let rows = workspace.read_with(cx, |workspace, cx| workspace.preview_rows(cx));
+        rows.unwrap_or_default()
+    };
+    let preview = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("cmd-up f2");
+        wait_until(&workspace, "the field", cx, &|cx| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.rename_field_text(cx).is_some()
+            })
+        });
+        cx.simulate_input("uno");
+        cx.simulate_keystrokes("shift-enter");
+        wait_until(&workspace, "the matches", cx, &|cx| {
+            workspace.read_with(cx, |workspace, cx| workspace.preview_search_ended(cx))
+        });
+    };
+    let name = |row: &str| row.replace('/', std::path::MAIN_SEPARATOR_STR);
+    let servers = [
+        "app/a.card",
+        "[x] 1: oneuno",
+        "app/b.card",
+        "[x] 1: oneuno more",
+    ]
+    .map(name);
+    let comments = [
+        "-- Comments and strings",
+        "app/code.rs",
+        "[ ] 1: // oneuno or two",
+        "[ ] 2: fn one() { \"not someone, oneuno\"; }",
+    ]
+    .map(name);
+    let text = [
+        "-- Text occurrences",
+        "app/b.card",
+        "[ ] 2: and oneuno",
+        "app/notes.md",
+        "[ ] 1: One, oneuno and one_two",
+    ]
+    .map(name);
+
+    // After the server's changes come the matches, unticked: they are not made.
+    preview(cx);
+    assert_eq!(rows(cx), [&servers[..], &comments, &text].concat());
+    cx.simulate_keystrokes("enter");
+    let renamed = "uno more\nand one\n".to_string();
+    assert_eq!(state()[0], renamed);
+    assert_eq!(state()[1..], before[1..]);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(), before);
+
+    // In a narrow window there is room for the buttons, with the options under them.
+    preview(cx);
+    let before_resize = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(gpui::size(gpui::px(560.0), gpui::px(700.0)));
+    cx.run_until_parked();
+    let bounds = |selector, cx: &mut gpui::VisualTestContext| cx.debug_bounds(selector).unwrap();
+    let (apply, cancel) = (bounds("preview-apply", cx), bounds("preview-cancel", cx));
+    let option = bounds("preview-option-Text", cx);
+    assert!(apply.right() <= cancel.left() && cancel.right() <= gpui::px(560.0));
+    assert!(option.top() >= cancel.bottom() && option.right() <= gpui::px(560.0));
+    cx.simulate_resize(before_resize);
+    cx.simulate_keystrokes("escape");
+
+    // An option leaves its group out, with what is ticked in it.
+    preview(cx);
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let place = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(place, gpui::Modifiers::default());
+    };
+    click("preview-tick-4", cx);
+    assert_eq!(rows(cx)[6..8].join(" ").matches("[x]").count(), 2);
+    click("preview-option-Comments", cx);
+    assert_eq!(rows(cx), [&servers[..], &text].concat());
+    // Those of a file the server changes too, and of one that it does not.
+    click("preview-tick-4", cx);
+    cx.simulate_keystrokes("enter");
+    let chosen = [
+        "uno more\nand uno\n",
+        code,
+        "One, uno and one_two\n",
+        "one\n",
+    ];
+    assert_eq!(state(), chosen);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.buffer().text(), "uno\ntwo\n\n")
+    });
+    // All of it is one step.
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(), before);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.buffer().text(), "one\ntwo\n\n")
+    });
+    assert_eq!(told(cx), [""; 0]);
+
+    // A file that changed since it was searched: nothing is made.
+    preview(cx);
+    click("preview-option-Comments", cx);
+    click("preview-tick-4", cx);
+    std::fs::write(folder.0.join("app/notes.md"), "not one\n").unwrap();
+    cx.simulate_keystrokes("enter");
+    assert_eq!(state()[0], before[0]);
+    let said = told(cx);
+    assert!(
+        said.len() == 1 && said[0].contains("changed since they were shown"),
+        "{said:?}"
+    );
+}
+
+#[gpui::test]
 fn a_preview_lists_the_files_to_create_and_rename(cx: &mut TestAppContext) {
     use serde_json::json;
 
