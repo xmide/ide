@@ -9,14 +9,22 @@
 use gpui::{
     Action, AnyElement, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     KeyDownEvent, MouseButton, Pixels, Point, ScrollHandle, SharedString, Window, anchored,
-    deferred, prelude::*, px,
+    deferred, div, prelude::*, px,
 };
 
+use crate::PanelIcon;
+use crate::rail::render_panel_icon;
+
 const ROW_HEIGHT: Pixels = px(30.0);
+/// Of a row with an icon, which says more: see [`ContextMenuItem::with_icon`].
+const ICON_ROW_HEIGHT: Pixels = px(40.0);
+const ICON_ROW_WIDTH: Pixels = px(276.0);
 
 /// One line of a [`ContextMenu`].
 pub struct ContextMenuItem {
     label: SharedString,
+    /// What is before the label, and the few dimmed words at the end of the row.
+    icon: Option<(PanelIcon, SharedString)>,
     action: Box<dyn Action>,
 }
 
@@ -24,8 +32,16 @@ impl ContextMenuItem {
     pub fn new(label: impl Into<SharedString>, action: impl Action) -> Self {
         Self {
             label: label.into(),
+            icon: None,
             action: Box::new(action),
         }
+    }
+
+    /// With an icon before the label and, at the end of the row, what it comes from, which
+    /// may be empty.
+    pub(crate) fn with_icon(mut self, icon: PanelIcon, from: SharedString) -> Self {
+        self.icon = Some((icon, from));
+        self
     }
 }
 
@@ -72,6 +88,13 @@ impl ContextMenu {
     pub(crate) fn labels(&self) -> Vec<String> {
         let label = |item: &ContextMenuItem| item.label.to_string();
         self.items.iter().map(label).collect()
+    }
+
+    /// The end of each row with an icon, for tests.
+    #[cfg(test)]
+    pub(crate) fn origins(&self) -> Vec<String> {
+        let icons = self.items.iter().filter_map(|item| item.icon.as_ref());
+        icons.map(|(_, from)| from.to_string()).collect()
     }
 
     /// Closes the menu, then runs the item's action. The owner gives the keyboard back on
@@ -124,6 +147,7 @@ impl ContextMenu {
 
 impl Render for ContextMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = xm_theme::colors(cx);
         let items = self.items.iter().enumerate().map(|(index, item)| {
             xm_theme::popup_row(self.highlighted == Some(index), cx)
                 .id(index)
@@ -136,7 +160,37 @@ impl Render for ContextMenu {
                     }
                 }))
                 .on_click(cx.listener(move |menu, _, window, cx| menu.choose(index, window, cx)))
-                .child(item.label.clone())
+                .map(|row| match &item.icon {
+                    None => row.child(item.label.clone()),
+                    Some((icon, from)) => row
+                        .debug_selector(|| format!("menu-row-{index}"))
+                        .h(ICON_ROW_HEIGHT)
+                        .w(ICON_ROW_WIDTH)
+                        .gap(px(10.0))
+                        .child(render_panel_icon(icon, px(19.0), colors.text, cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                // One line of text that may wrap: GPUI only puts the
+                                // ellipsis in one that may not if its width is fixed.
+                                .whitespace_normal()
+                                .line_clamp(1)
+                                .text_ellipsis()
+                                .child(item.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(px(120.0))
+                                .whitespace_normal()
+                                .line_clamp(1)
+                                .text_ellipsis()
+                                .text_xs()
+                                .text_color(colors.text_muted)
+                                .child(from.clone()),
+                        ),
+                })
         });
         let items: Vec<_> = items.collect();
         xm_theme::popup(cx)

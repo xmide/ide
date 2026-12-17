@@ -166,8 +166,8 @@ impl Workspace {
             .child(icon(Icon::ChevronDown, px(14.0), colors.text))
     }
 
-    /// Opens a menu under something at the top of the window: the project switcher, or the
-    /// configuration to run.
+    /// Opens a menu by what was pressed: the project switcher, the configuration to run, or
+    /// the More of the rail.
     pub(crate) fn open_header_menu(
         &mut self,
         items: Vec<ContextMenuItem>,

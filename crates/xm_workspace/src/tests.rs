@@ -1033,6 +1033,82 @@ fn the_rail_has_the_panels_of_plugins_after_a_divider(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_panels_that_do_not_fit_in_the_rail_are_under_more(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let panels = cx.default_global::<SidePanelRegistry>();
+        let build = |_, _: &mut Window, cx: &mut App| cx.new(|_| gpui::Empty).into();
+        for (id, title) in [("acme.one", "One"), ("acme.two", "Two")] {
+            let icon = PanelIcon::Owner {
+                id: "acme".into(),
+                name: "Acme Tools".into(),
+            };
+            panels.register(id, title, icon, build).unwrap();
+        }
+    });
+    let width = px(1200.0);
+    let menu = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let menu = workspace.header_menu.as_ref()?.0.read(cx);
+            Some((menu.labels(), menu.origins()))
+        })
+    };
+    let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    let press = |what: &'static str, cx: &mut gpui::VisualTestContext| {
+        let at = cx.debug_bounds(what).expect(what).center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+    };
+
+    // With enough height there is no More.
+    cx.simulate_resize(gpui::size(width, px(900.0)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("rail-entry-more").is_none());
+
+    // Room for the IDE's four and More.
+    cx.simulate_resize(gpui::size(width, px(480.0)));
+    cx.run_until_parked();
+    let more = cx.debug_bounds("rail-entry-more").unwrap();
+    let entries = cx.debug_bounds("rail-entries").unwrap();
+    assert!(more.bottom() <= entries.bottom(), "{more:?} {entries:?}");
+    let tests = cx.debug_bounds("rail-entry-tests").unwrap();
+    assert_eq!(tests.bottom(), more.top());
+
+    press("rail-entry-more", cx);
+    let listed: (Vec<_>, Vec<_>) = (names(&["One", "Two"]), names(&["Acme Tools", "Acme Tools"]));
+    assert_eq!(menu(cx), Some(listed));
+    // The menu is beside the entry, and is closed by escape, by a click elsewhere and by
+    // another one on More.
+    let row = cx.debug_bounds("menu-row-0").unwrap();
+    assert!(
+        row.left() > more.right() && row.top() >= more.top(),
+        "{row:?}"
+    );
+    cx.simulate_keystrokes("escape");
+    assert_eq!(menu(cx), None);
+    press("rail-entry-more", cx);
+    cx.simulate_click(point(px(800.0), px(200.0)), Modifiers::default());
+    assert_eq!(menu(cx), None);
+    press("rail-entry-more", cx);
+    press("rail-entry-more", cx);
+    assert_eq!(menu(cx), None);
+
+    // The one chosen is shown, and is on the rail, where it can be hidden as any other.
+    press("rail-entry-more", cx);
+    press("menu-row-1", cx);
+    assert_eq!(menu(cx), None);
+    let is_shown = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.is_panel_on_screen(&"acme.two".into()))
+    };
+    assert!(is_shown(cx));
+    press("rail-entry-acme.two", cx);
+    assert!(!is_shown(cx));
+    press("rail-entry-more", cx);
+    let (labels, _) = menu(cx).unwrap();
+    assert_eq!(labels, ["Tests", "One"]);
+}
+
+#[gpui::test]
 fn a_panel_sets_a_badge_and_removes_it(cx: &mut TestAppContext) {
     let (_workspace, cx) = open_workspace(cx);
     let set = |id: &str, count, cx: &mut gpui::VisualTestContext| {

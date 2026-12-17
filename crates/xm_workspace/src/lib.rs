@@ -522,9 +522,12 @@ pub struct Workspace {
     secondary_dock_focus: FocusHandle,
     /// The menu of the bottom dock's tab strip while it is open. See `bottom_dock.rs`.
     bottom_dock_menu: Option<(Entity<ContextMenu>, Subscription)>,
-    /// The menu of the project switcher, or of the configurations to run, while it is open,
+    /// The menu of the project switcher, of the configurations to run or of the rail's More,
+    /// while it is open,
     /// kept in the same way.
     header_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// Which menu the More of the rail opened last. See `rail.rs`.
+    more_menu: Option<EntityId>,
 }
 
 impl Workspace {
@@ -642,6 +645,7 @@ impl Workspace {
             secondary_dock_focus: cx.focus_handle(),
             bottom_dock_menu: None,
             header_menu: None,
+            more_menu: None,
             open_files: Vec::new(),
             editor_data: HashMap::new(),
             editor_moves: HashMap::new(),
@@ -882,7 +886,7 @@ impl Render for Workspace {
             .flex()
             .flex_1()
             .min_h_0()
-            .child(self.render_rail(cx))
+            .child(self.render_rail(viewport.height, cx))
             .child(surface(xm_theme::theme(cx), body));
         let status_bar = self.render_status_bar(cx);
 
@@ -903,6 +907,11 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ToggleSecondarySideDock, _window, cx| {
                     this.toggle_secondary_side_dock(cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, action: &rail::ShowSidePanel, _window, cx| {
+                    this.select_panel(&action.id, cx)
                 }),
             )
             .on_action(cx.listener(|this, action: &ShowBottomPanel, window, cx| {
