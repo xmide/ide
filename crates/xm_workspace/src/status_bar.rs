@@ -123,7 +123,6 @@ impl Workspace {
             .px_3()
             .overflow_hidden()
             .text_xs()
-            .bg(colors.status_bar_background)
             .text_color(colors.frame_text)
             .child(
                 side(StatusAlignment::Left)

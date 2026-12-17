@@ -226,7 +226,7 @@ impl Workspace {
                 .border_color(if is_active {
                     colors.accent
                 } else {
-                    colors.activity_bar_background
+                    gpui::transparent_black()
                 })
                 // The icon lights up with the pointer anywhere on the entry.
                 .group("activity-bar-entry")
@@ -257,7 +257,6 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(colors.activity_bar_background)
             .children(entries)
     }
 }

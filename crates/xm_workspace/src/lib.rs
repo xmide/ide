@@ -90,6 +90,7 @@ mod tests_panel;
 mod text_matches;
 mod title_bar;
 mod user_run_configurations;
+mod window_frame;
 mod workspace_edit;
 
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
@@ -175,6 +176,7 @@ use xm_project::{Breakpoints, FileIndex, Session, Worktree};
 use xm_text::Buffer;
 
 use dock_resize::DockPosition;
+use window_frame::{SURFACE_BORDER, frame_background, surface};
 
 actions!(
     workspace,
@@ -799,9 +801,10 @@ impl Render for Workspace {
         // The handle of a dock is there even when the dock is hidden, to drag it back out.
         center = center.child(self.resize_handle(DockPosition::Bottom, cx));
         let bars = sizes.title_bar_height + sizes.status_bar_height;
-        let available = viewport.height - bars - EDITOR_AREA_MIN_HEIGHT;
+        let around = bars + SURFACE_BORDER * 2.0;
+        let available = viewport.height - around - EDITOR_AREA_MIN_HEIGHT;
         let height = self.bottom_dock.size_within(available);
-        if let Some(preview) = self.render_preview(height, cx) {
+        if let Some(preview) = self.render_preview(height) {
             center = center.child(preview);
         } else if self.bottom_dock.is_visible() {
             // Its panels under their tabs, or an empty region while it has none.
@@ -814,15 +817,11 @@ impl Render for Workspace {
             });
         }
 
-        // Everything above the status bar, left to right.
-        let mut body = div()
-            .flex()
-            .flex_row()
-            .flex_1()
-            .min_h_0()
-            .child(self.render_activity_bar(cx));
+        // The docks and the editor area, left to right.
+        let mut body = div().flex().flex_row();
         // What is left for the docks at the sides, the left one first.
-        let mut available = viewport.width - sizes.activity_bar_width - EDITOR_AREA_MIN_WIDTH;
+        let around = sizes.activity_bar_width + sizes.surface_margin + SURFACE_BORDER * 2.0;
+        let mut available = viewport.width - around - EDITOR_AREA_MIN_WIDTH;
         if self.side_dock.is_visible() {
             let width = self.side_dock.size_within(available);
             available -= width;
@@ -852,6 +851,13 @@ impl Render for Workspace {
             }
         }
 
+        // Everything above the status bar.
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(self.render_activity_bar(cx))
+            .child(surface(xm_theme::theme(cx), body));
         let status_bar = self.render_status_bar(cx);
 
         // Mouse moves and releases are handled on the root, so a drag keeps working when the
@@ -1032,8 +1038,7 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
-            // Behind the side dock, which lets it through.
-            .bg(colors.frame_start)
+            .bg(frame_background(&colors))
             .text_color(colors.text)
             .text_sm()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {

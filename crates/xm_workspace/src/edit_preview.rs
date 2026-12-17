@@ -652,11 +652,9 @@ impl Workspace {
     }
 
     /// The preview, if one is open, `height` tall.
-    pub(crate) fn render_preview(&self, height: Pixels, cx: &App) -> Option<Div> {
+    pub(crate) fn render_preview(&self, height: Pixels) -> Option<Div> {
         let open = self.edit_preview.as_ref()?;
-        let colors = xm_theme::colors(cx);
         let frame = div().h(height).flex_none().overflow_hidden();
-        let frame = frame.border_t_1().border_color(colors.border);
         Some(frame.child(open.view.clone()))
     }
 

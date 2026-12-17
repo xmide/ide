@@ -52,9 +52,9 @@ pub struct ThemeColors {
     /// Text on the frame (title bar, activity bar, status bar), and less important text there.
     pub frame_text: Hsla,
     pub frame_text_muted: Hsla,
+    /// The line around the surface that docks and editor area make on the frame.
+    pub surface_border: Hsla,
 
-    pub title_bar_background: Hsla,
-    pub activity_bar_background: Hsla,
     /// The side dock's. It lets the frame through: to be drawn over it.
     pub side_dock_background: Hsla,
     pub editor_background: Hsla,
@@ -70,7 +70,6 @@ pub struct ThemeColors {
     pub tab_active_background: Hsla,
     /// The bottom dock's, and the secondary side dock's.
     pub bottom_dock_background: Hsla,
-    pub status_bar_background: Hsla,
 
     /// Surfaces floating above the window content, such as the command palette.
     pub elevated_background: Hsla,
@@ -111,6 +110,8 @@ pub struct ThemeColors {
 pub struct ThemeSizes {
     /// Of the surface that docks and editor area make, and of what floats over the window.
     pub corner_radius: Pixels,
+    /// Of the frame, at the right of that surface.
+    pub surface_margin: Pixels,
     pub title_bar_height: Pixels,
     pub activity_bar_width: Pixels,
     pub status_bar_height: Pixels,
@@ -256,11 +257,6 @@ mod tests {
             );
             let (text, muted) = (colors.text, colors.text_muted);
             let editor = colors.editor_background;
-            let bars = [
-                colors.title_bar_background,
-                colors.activity_bar_background,
-                colors.status_bar_background,
-            ];
             let mut pairs = vec![
                 ("button", colors.button_foreground, colors.button_background),
                 ("code", colors.editor_foreground, editor),
@@ -276,7 +272,7 @@ mod tests {
             for back in lists.into_iter().chain(selected).chain(inputs) {
                 pairs.extend([("text", text, back), ("muted text", muted, back)]);
             }
-            for back in frame.into_iter().chain(bars) {
+            for back in frame {
                 pairs.push(("frame text", colors.frame_text, back));
                 pairs.push(("muted frame text", colors.frame_text_muted, back));
             }

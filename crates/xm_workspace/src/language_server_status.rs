@@ -91,7 +91,8 @@ impl Workspace {
                 .size(px(8.0))
                 .rounded_full()
                 .border_1()
-                .border_color(colors.status_bar_background)
+                // The end of the frame, where the status bar is.
+                .border_color(colors.frame_end)
                 .bg(color)
         };
         let marks = marks.into_iter().map(|mark| {

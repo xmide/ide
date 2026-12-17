@@ -31,7 +31,6 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .bg(colors.title_bar_background)
             .text_color(colors.frame_text)
             // Lets the platform treat the strip as the place to grab the window by.
             .window_control_area(WindowControlArea::Drag)

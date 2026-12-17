@@ -284,7 +284,8 @@ fn dragging_a_dock_past_its_minimum_hides_it_and_dragging_its_edge_shows_it(
 
     // The side dock's handle is on its right edge. Dragged to the left it follows, stops
     // at its minimum, and then goes.
-    let side = |width: f32| point(sizes().activity_bar_width + px(width), px(300.0));
+    let left = sizes().activity_bar_width + SURFACE_BORDER;
+    let side = |width: f32| point(left + px(width), px(300.0));
     drag(side(262.0), &[side(200.0)], cx);
     assert_eq!(docks(cx).0, (true, px(200.0)));
     drag(side(202.0), &[side(100.0)], cx);
@@ -307,7 +308,7 @@ fn dragging_a_dock_past_its_minimum_hides_it_and_dragging_its_edge_shows_it(
     let bottom = |height: f32| {
         point(
             px(700.0),
-            viewport.height - sizes().status_bar_height - px(height),
+            viewport.height - sizes().status_bar_height - SURFACE_BORDER - px(height),
         )
     };
     assert_eq!(docks(cx).1, (true, BOTTOM_DOCK_HEIGHT));
@@ -315,6 +316,39 @@ fn dragging_a_dock_past_its_minimum_hides_it_and_dragging_its_edge_shows_it(
     assert_eq!(docks(cx).1, (false, BOTTOM_DOCK_HEIGHT));
     drag(bottom(2.0), &[bottom(150.0)], cx);
     assert_eq!(docks(cx).1, (true, px(150.0)));
+}
+
+#[gpui::test]
+fn docks_and_editor_area_are_one_surface_in_the_frame(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let sizes = sizes();
+    let place = gpui::Bounds::from_corners(
+        point(sizes.activity_bar_width, sizes.title_bar_height),
+        point(
+            viewport.width - sizes.surface_margin,
+            viewport.height - sizes.status_bar_height,
+        ),
+    );
+    // Its place is the same with the docks and without them, and it is always filled: the
+    // editor area takes what they leave.
+    for keys in ["", "cmd-b", "cmd-j", "cmd-b"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("surface").unwrap(), place, "after {keys:?}");
+        workspace.read_with(cx, |workspace, _| {
+            let (side, bottom) = (&workspace.side_dock, &workspace.bottom_dock);
+            let taken = |dock: &Dock| match dock.is_visible() {
+                true => dock.size_within(px(2000.0)) + RESIZE_HANDLE_SIZE,
+                false => RESIZE_HANDLE_SIZE,
+            };
+            let (border, area) = (SURFACE_BORDER, workspace.editor_area);
+            assert_eq!(area.left(), place.left() + border + taken(side));
+            assert_eq!(area.right(), place.right() - border);
+            assert_eq!(area.top(), place.top() + border);
+            assert_eq!(area.bottom(), place.bottom() - border - taken(bottom));
+        });
+    }
 }
 
 #[gpui::test]
@@ -641,7 +675,8 @@ fn the_secondary_side_dock_is_there_only_while_it_has_panels(cx: &mut TestAppCon
             workspace.secondary_dock.size_within(px(2000.0))
         })
     };
-    let edge = |width: f32| point(viewport.width - px(width), px(300.0));
+    let right = viewport.width - sizes().surface_margin - SURFACE_BORDER;
+    let edge = |width: f32| point(right - px(width), px(300.0));
     let none = Modifiers::default();
     let drag = |from: f32, to: f32, cx: &mut gpui::VisualTestContext| {
         cx.simulate_mouse_down(edge(from), MouseButton::Left, none);

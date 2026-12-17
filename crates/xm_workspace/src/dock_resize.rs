@@ -9,6 +9,7 @@
 
 use gpui::{Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, prelude::*};
 
+use crate::window_frame::SURFACE_BORDER;
 use crate::{RESIZE_HANDLE_SIZE, Workspace};
 
 /// Which dock a resize handle belongs to.
@@ -49,19 +50,21 @@ impl Workspace {
             return;
         }
         let sizes = xm_theme::sizes(cx);
+        let viewport = window.viewport_size();
         match position {
             // The side dock starts right after the activity bar.
-            DockPosition::Side => self
-                .side_dock
-                .drag_to(event.position.x - sizes.activity_bar_width),
+            DockPosition::Side => {
+                let dock_left = sizes.activity_bar_width + SURFACE_BORDER;
+                self.side_dock.drag_to(event.position.x - dock_left);
+            }
             // The bottom dock ends where the status bar begins.
             DockPosition::Bottom => {
-                let dock_bottom = window.viewport_size().height - sizes.status_bar_height;
+                let dock_bottom = viewport.height - sizes.status_bar_height - SURFACE_BORDER;
                 self.bottom_dock.drag_to(dock_bottom - event.position.y);
             }
-            // The secondary side dock ends at the right edge of the window.
+            // The secondary side dock ends at the margin, at the right of the window.
             DockPosition::Secondary => {
-                let dock_right = window.viewport_size().width;
+                let dock_right = viewport.width - sizes.surface_margin - SURFACE_BORDER;
                 self.secondary_dock.drag_to(dock_right - event.position.x);
             }
         }
@@ -73,10 +76,29 @@ impl Workspace {
     pub(crate) fn resize_handle(&self, position: DockPosition, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
         let active = self.resizing == Some(position);
+        // It looks like what is beside it, with a thin line at the editor area while the dock
+        // is there. Without it, the surface's own border is the line.
+        let (shown, background) = match position {
+            DockPosition::Side => (self.side_dock.is_visible(), colors.side_dock_background),
+            DockPosition::Bottom => (
+                self.bottom_dock.is_visible() || self.edit_preview.is_some(),
+                colors.bottom_dock_background,
+            ),
+            DockPosition::Secondary => (
+                self.secondary_dock.is_visible(),
+                colors.bottom_dock_background,
+            ),
+        };
+        let (background, line) = match (active, shown) {
+            (true, _) => (colors.accent, colors.accent),
+            (false, true) => (background, colors.border),
+            (false, false) => (colors.editor_background, colors.editor_background),
+        };
         let handle = div()
             .flex_none()
-            .bg(if active { colors.accent } else { colors.border })
-            .hover(|style| style.bg(colors.accent))
+            .bg(background)
+            .border_color(line)
+            .hover(|style| style.bg(colors.accent).border_color(colors.accent))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
@@ -89,11 +111,15 @@ impl Workspace {
                     cx.notify();
                 }),
             );
+        let across = |handle: Div| handle.w(RESIZE_HANDLE_SIZE).h_full().cursor_col_resize();
         match position {
-            DockPosition::Side | DockPosition::Secondary => {
-                handle.w(RESIZE_HANDLE_SIZE).h_full().cursor_col_resize()
-            }
-            DockPosition::Bottom => handle.h(RESIZE_HANDLE_SIZE).w_full().cursor_row_resize(),
+            DockPosition::Side => across(handle).border_r_1(),
+            DockPosition::Secondary => across(handle).border_l_1(),
+            DockPosition::Bottom => handle
+                .h(RESIZE_HANDLE_SIZE)
+                .w_full()
+                .border_t_1()
+                .cursor_row_resize(),
         }
     }
 }
