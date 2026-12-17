@@ -324,7 +324,10 @@ impl Workspace {
                     .top(relative(area.top))
                     .w(relative(area.right - area.left))
                     .h(relative(area.bottom - area.top))
-                    .child(pane.clone());
+                    .map(|place| match self.is_start_screen_shown(cx) {
+                        true => place.child(self.render_start_screen(cx)),
+                        false => place.child(pane.clone()),
+                    });
                 Some(self.pane_drop_target(element, id, cx))
             })
             .collect::<Vec<_>>();

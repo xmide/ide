@@ -92,6 +92,10 @@ impl Workspace {
         let (background, line) = match (active, shown) {
             (true, _) => (colors.accent, colors.accent),
             (false, true) => (background, colors.border),
+            // Part of the start screen, which lets the frame through.
+            (false, false) if self.is_start_screen_shown(cx) => {
+                (colors.side_dock_background, gpui::transparent_black())
+            }
             (false, false) => (colors.editor_background, colors.editor_background),
         };
         let handle = div()

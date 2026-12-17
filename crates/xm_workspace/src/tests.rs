@@ -10,7 +10,19 @@ fn sizes() -> xm_theme::ThemeSizes {
 }
 
 /// Sets up actions and keys the way the binary does, and opens a workspace window.
+/// A window as it is once something was opened: with a tab, Untitled-1, and the docks.
 fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
+    let (workspace, cx) = open_new_window(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_untitled_tab(window, cx);
+        workspace.docks().into_iter().for_each(Dock::show);
+        workspace.docks_await_folder = false;
+    });
+    (workspace, cx)
+}
+
+/// A window as it starts.
+fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
     cx.update(|cx| {
         xm_theme::init(cx);
         let mut registry = ActionRegistry::new();
@@ -1030,6 +1042,94 @@ fn the_rail_has_the_panels_of_plugins_after_a_divider(cx: &mut TestAppContext) {
             assert!(!workspace.is_panel_on_screen(&Explorer::ID.into()));
         });
     }
+}
+
+#[gpui::test]
+fn a_window_with_no_folder_and_no_tab_has_a_start_screen(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("start-screen", &["readme.md"]);
+    let (workspace, cx) = open_new_window(cx);
+    cx.update(|_, cx| {
+        let build = |_, _: &mut Window, cx: &mut App| cx.new(|_| gpui::Empty).into();
+        let bottom = cx.default_global::<BottomPanelRegistry>();
+        let drawing = xm_icons::Icon::Terminal;
+        bottom
+            .register(TerminalPanel::ID, "Terminal", drawing, build)
+            .unwrap();
+    });
+    let is_shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| workspace.is_start_screen_shown(cx))
+    };
+    let docks = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let (side, bottom) = (&workspace.side_dock, &workspace.bottom_dock);
+            (side.is_visible(), bottom.is_visible())
+        })
+    };
+    let click = |id: &str, cx: &mut gpui::VisualTestContext| {
+        let entry = format!("start-{id}");
+        let at = cx.debug_bounds(entry.leak()).expect(id).center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+    };
+
+    // It has the whole surface, inside its border, and says the shortcuts there are.
+    assert!(is_shown(cx));
+    assert_eq!(docks(cx), (false, false));
+    let screen = cx.debug_bounds("start-screen").unwrap().size;
+    let surface = cx.debug_bounds("surface").unwrap().size;
+    let handle = RESIZE_HANDLE_SIZE;
+    assert_eq!(
+        screen.height,
+        surface.height - SURFACE_BORDER * 2.0 - handle
+    );
+    assert!(cx.debug_bounds("start-workspace.open_folder").is_some());
+    assert!(
+        cx.debug_bounds("start-keys-workspace.new_tab").is_some(),
+        "bound to cmd-n here"
+    );
+    let unbound = "start-keys-workspace.new_terminal";
+    assert!(cx.debug_bounds(unbound).is_none());
+
+    // In a window as small as they get it starts from the top, to scroll, and is not cut.
+    let normal = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(gpui::size(px(480.0), px(320.0)));
+    cx.run_until_parked();
+    let surface = cx.debug_bounds("surface").unwrap();
+    let first = cx.debug_bounds("start-workspace.open_folder").unwrap();
+    // Under the name and the text, 91 pixels tall or more if that wraps, and the padding.
+    assert!(first.top() >= surface.top() + SURFACE_BORDER + px(99.0));
+    assert!(first.left() > surface.left() && first.right() < surface.right());
+    cx.simulate_resize(normal);
+    cx.run_until_parked();
+
+    // It goes with a tab, by a click or the shortcut, and is back when that is closed.
+    click("workspace.new_tab", cx);
+    assert!(!is_shown(cx));
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+    cx.simulate_keystrokes("cmd-w");
+    assert!(is_shown(cx));
+    cx.simulate_keystrokes("cmd-n");
+    assert!(!is_shown(cx));
+    cx.simulate_keystrokes("cmd-w");
+
+    click("workspace.toggle_command_palette", cx);
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.command_palette.is_some())
+    });
+    cx.simulate_keystrokes("escape");
+
+    // A terminal is under it, in the bottom dock.
+    click("workspace.new_terminal", cx);
+    assert!(is_shown(cx));
+    assert_eq!(docks(cx), (false, true));
+
+    // With a folder there is none, also without a tab, and the docks are there.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    assert!(!is_shown(cx));
+    assert_eq!(docks(cx), (true, true));
 }
 
 #[gpui::test]
@@ -5105,14 +5205,11 @@ fn the_files_open_in_a_folder_are_opened_again_with_it(cx: &mut TestAppContext) 
     std::fs::remove_file(folder.0.join("a.txt")).unwrap();
     let (again, cx) = cx.add_window_view(Workspace::new);
     open_folder(&again, cx);
-    assert_eq!(
-        tabs(&again, cx),
-        ("Untitled-1, b.txt, c.txt".into(), Some(1))
-    );
+    assert_eq!(tabs(&again, cx), ("b.txt, c.txt".into(), Some(0)));
 
     // What changes there is written down in turn.
     again.update_in(cx, |workspace, window, cx| {
-        let view = workspace.pane().read(cx).view(2).unwrap().entity_id();
+        let view = workspace.pane().read(cx).view(1).unwrap().entity_id();
         workspace.close_view(view, window, cx);
     });
     cx.run_until_parked();

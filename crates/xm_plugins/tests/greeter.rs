@@ -56,6 +56,16 @@ fn wait_for(
     }
 }
 
+/// A window's workspace with a tab and the docks, as after something was opened in it.
+fn workspace_with_docks(window: &mut Window, cx: &mut Context<Workspace>) -> Workspace {
+    let mut workspace = Workspace::new(window, cx);
+    workspace.open_untitled_tab(window, cx);
+    workspace.toggle_side_dock(cx);
+    workspace.toggle_secondary_side_dock(cx);
+    workspace.toggle_bottom_dock(cx);
+    workspace
+}
+
 fn click(selector: &'static str, cx: &mut VisualTestContext) {
     let bounds = cx.debug_bounds(selector).expect("the node is drawn");
     cx.simulate_click(bounds.center(), Modifiers::default());
@@ -294,7 +304,7 @@ fn the_buttons_of_a_view_are_in_its_panels_header_and_run_their_commands(cx: &mu
     });
     // Its own title, and that of the command.
     assert_eq!(titles, ["Add One to the Badges", "Hello: Clear the Badges"]);
-    let (_workspace, cx) = cx.add_window_view(Workspace::new);
+    let (_workspace, cx) = cx.add_window_view(workspace_with_docks);
     cx.run_until_parked();
     click("xmide.hello.greeter.count-badges", cx);
     wait_for("the badge", cx, |cx| badge(cx) == Some(1));
@@ -313,7 +323,7 @@ fn a_view_for_the_bottom_panel_is_a_tab_of_the_bottom_dock(cx: &mut TestAppConte
         fs::copy(common::fixture_folder().join(file), folder.join(file)).unwrap();
     }
     start(&plugins_dir, cx);
-    let (workspace, cx) = cx.add_window_view(Workspace::new);
+    let (workspace, cx) = cx.add_window_view(workspace_with_docks);
     // Only the bottom dock stays: the plugin's other views have nodes with the same ids.
     workspace.update(cx, |workspace, cx| {
         workspace.toggle_secondary_side_dock(cx);
@@ -608,7 +618,7 @@ fn a_plugin_opens_retitles_focuses_and_closes_a_view_tab(cx: &mut TestAppContext
         fs::copy(common::fixture_folder().join(file), folder.join(file)).unwrap();
     }
     start(&plugins_dir, cx);
-    let (workspace, cx) = cx.add_window_view(Workspace::new);
+    let (workspace, cx) = cx.add_window_view(workspace_with_docks);
     // The docks on the right and at the bottom go: the plugin's panels there have nodes
     // with the ids of the card's.
     workspace.update(cx, |workspace, cx| {
@@ -819,11 +829,12 @@ fn a_view_tab_with_a_state_comes_back_when_its_folder_is_opened_again(cx: &mut T
     start(&plugins_dir, cx);
     // A window on the folder, without the docks that have nodes with the card's ids.
     let open = |cx: &mut TestAppContext| {
-        let (workspace, cx) = cx.add_window_view(Workspace::new);
+        let (workspace, cx) = cx.add_window_view(workspace_with_docks);
         workspace.update_in(cx, |workspace, window, cx| {
+            // Opening a folder in a new window shows them.
+            workspace.open_folder(&project, window, cx).unwrap();
             workspace.toggle_secondary_side_dock(cx);
             workspace.toggle_bottom_dock(cx);
-            workspace.open_folder(&project, window, cx).unwrap();
         });
         (workspace, cx.window_handle())
     };
@@ -947,7 +958,7 @@ fn the_project_kinds_of_the_installed_plugins_have_their_roots_found(cx: &mut Te
     };
     assert_eq!(kinds(cx), ["xmide.hello/cards", "xmide.other/cards"]);
 
-    let (workspace, cx) = cx.add_window_view(Workspace::new);
+    let (workspace, cx) = cx.add_window_view(workspace_with_docks);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_folder(&project, window, cx).unwrap();
     });
@@ -1136,7 +1147,7 @@ fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut Tes
     }
 
     start(&plugins_dir, cx);
-    let (workspace, cx) = cx.add_window_view(Workspace::new);
+    let (workspace, cx) = cx.add_window_view(workspace_with_docks);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_folder(&project, window, cx).unwrap();
     });

@@ -23,6 +23,9 @@
 //! bottom-right corner. A secondary side dock, on the right, appears while something is
 //! registered in [`SecondarySidePanelRegistry`]; [`ToggleSecondarySideDock`] hides it. The
 //! bottom dock shows the panels of [`BottomPanelRegistry`], one tab each.
+//!
+//! A window with no folder and no tab has a start screen in the place of the editor area. One
+//! starts so, with the docks hidden: opening a folder shows them.
 
 mod activity_bar;
 mod bottom_dock;
@@ -86,6 +89,7 @@ mod save;
 mod search_panel;
 mod secondary_dock;
 mod session;
+mod start_screen;
 mod status_bar;
 mod tabs;
 mod terminal_keys;
@@ -393,6 +397,8 @@ pub struct Workspace {
     side_dock: Dock,
     /// On the right. Drawn only while it has a panel: see `secondary_dock.rs`.
     secondary_dock: Dock,
+    /// Whether the docks are still hidden because no folder was opened in this window.
+    docks_await_folder: bool,
     bottom_dock: Dock,
     /// The dock being resized, from mouse down on its handle until the button is released.
     resizing: Option<DockPosition>,
@@ -595,6 +601,7 @@ impl Workspace {
         let mut workspace = Self {
             focus_handle,
             side_dock: Dock::new(SIDE_DOCK_WIDTH, SIDE_DOCK_LIMITS),
+            docks_await_folder: true,
             secondary_dock: Dock::new(SECONDARY_DOCK_WIDTH, SIDE_DOCK_LIMITS),
             bottom_dock: Dock::new(BOTTOM_DOCK_HEIGHT, BOTTOM_DOCK_LIMITS),
             resizing: None,
@@ -663,9 +670,21 @@ impl Workspace {
             saved_views: Vec::new(),
             untitled_count: 0,
         };
-        // Start with one tab so the window is not empty.
-        workspace.open_untitled_tab(window, cx);
+        for dock in workspace.docks() {
+            dock.hide();
+        }
+        // The start screen has the keyboard for the pane.
+        workspace.focus_active_tab(window, cx);
         workspace
+    }
+
+    /// The docks around the editor area.
+    pub(crate) fn docks(&mut self) -> [&mut Dock; 3] {
+        [
+            &mut self.side_dock,
+            &mut self.secondary_dock,
+            &mut self.bottom_dock,
+        ]
     }
 
     /// The pane the user is working in. Other crates open their own tabs through it, with

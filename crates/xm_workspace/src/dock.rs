@@ -54,6 +54,11 @@ impl Dock {
         self.visible = true;
     }
 
+    /// Hides the dock. The size is kept, as in [`Self::toggle`].
+    pub fn hide(&mut self) {
+        self.visible = false;
+    }
+
     /// Sets the size the user asked for, kept within the dock's limits.
     pub fn resize(&mut self, requested: Pixels) {
         self.size = clamp(requested, self.limits.min, self.limits.max);

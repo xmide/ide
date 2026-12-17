@@ -9,7 +9,7 @@ use gpui::{Context, PathPromptOptions, Task, Window};
 use xm_project::{EntryId, FileIndex, FolderWatcher, Worktree};
 
 use crate::file_moves::{Moved, is_taken};
-use crate::{Explorer, Workspace};
+use crate::{Dock, Explorer, Workspace};
 
 /// How often the workspace looks whether the project's folder changed. Changes that come
 /// together (a build writing a hundred files) are then one refresh, not a hundred.
@@ -254,6 +254,9 @@ impl Workspace {
         // Listing every file starts now, in the background, so Go to File has them.
         self.file_index = Some(FileIndex::new(project.entry(project.root()).path(), false));
         self.project = Some(project);
+        if std::mem::take(&mut self.docks_await_folder) {
+            self.docks().into_iter().for_each(Dock::show);
+        }
         self.forget_project_roots();
         self.forget_test_roots(cx);
         self.forget_run_roots(cx);
