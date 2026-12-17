@@ -71,6 +71,7 @@ mod pane_drop;
 mod pane_group;
 mod panes;
 mod placeholder_panel;
+mod platform;
 mod project;
 mod project_roots;
 mod rail;
@@ -1058,11 +1059,11 @@ impl Render for Workspace {
                     cx.notify();
                 }),
             )
-            .child(self.render_title_bar(cx))
+            .child(self.render_title_bar(window, cx))
             .child(body)
             .child(status_bar)
             .children(self.render_notifications(cx))
-            .children(self.render_palette_overlay(cx))
+            .children(self.render_palette_overlay(window, cx))
             .children(self.render_bottom_dock_menu(cx))
             .children(self.render_servers_popup(window, cx))
             .children(

@@ -345,7 +345,7 @@ impl Render for FileFinder {
 
         div()
             .on_key_down(cx.listener(Self::on_key_down))
-            .w(px(620.0))
+            .w_full()
             .flex()
             .flex_col()
             .pb_1()

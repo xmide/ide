@@ -1094,6 +1094,68 @@ fn the_tabs_of_the_other_docks_show_the_badges_of_their_panels(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_search_field_of_the_title_bar_opens_the_palette_in_its_place(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    cx.run_until_parked();
+    let field = cx.debug_bounds("title-search").unwrap();
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert!((field.center().x - viewport.width / 2.0).abs() <= px(1.0));
+    assert!((field.center().y - sizes().title_bar_height / 2.0).abs() <= px(1.0));
+
+    cx.simulate_click(field.center(), Modifiers::default());
+    cx.run_until_parked();
+    let palette = cx.debug_bounds("palette").unwrap();
+    assert_eq!(palette.top(), field.top());
+    assert!(palette.left() <= field.left() && palette.right() >= field.right());
+    // It has the keyboard, and is over the field: a click outside closes it.
+    cx.simulate_input("panel");
+    workspace.read_with(cx, |workspace, cx| {
+        let (palette, _) = workspace.command_palette.as_ref().unwrap();
+        let query = palette.read(cx).query_editor().read(cx);
+        assert_eq!(query.buffer().text(), "panel");
+    });
+    cx.simulate_click(point(px(5.0), px(300.0)), Modifiers::default());
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.command_palette.is_none())
+    });
+}
+
+#[gpui::test]
+fn the_buttons_of_the_title_bar_show_and_hide_the_side_docks(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    let click = |button: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(button).expect(button);
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        workspace.read_with(cx, |workspace, _| {
+            let side = workspace.side_dock.is_visible();
+            (side, workspace.is_secondary_dock_shown())
+        })
+    };
+    // Without a panel for the secondary side dock there is nothing to show, and no button.
+    assert_eq!(click("title-side-dock", cx), (false, false));
+    assert_eq!(click("title-side-dock", cx), (true, false));
+    assert!(cx.debug_bounds("title-secondary-dock").is_none());
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<SecondarySidePanelRegistry>();
+        let build = PlaceholderPanel::build("chat");
+        let info = xm_icons::Icon::Info;
+        registry.register("chat", "Chat", info, build).unwrap();
+        cx.refresh_windows();
+    });
+    assert_eq!(click("title-secondary-dock", cx), (true, false));
+    assert_eq!(click("title-secondary-dock", cx), (true, true));
+    assert_eq!(click("title-side-dock", cx), (false, true));
+
+    // A press on the rest of the bar is for moving the window: nothing changes.
+    let empty = point(px(200.0), px(40.0));
+    cx.simulate_click(empty, Modifiers::default());
+    workspace.read_with(cx, |workspace, _| {
+        assert!(!workspace.side_dock.is_visible() && workspace.command_palette.is_none());
+    });
+}
+
+#[gpui::test]
 fn the_button_of_the_rail_switches_between_light_and_dark(cx: &mut TestAppContext) {
     use xm_theme::Appearance;
     let (_workspace, cx) = open_workspace(cx);

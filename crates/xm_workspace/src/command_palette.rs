@@ -13,7 +13,7 @@
 
 use gpui::{
     Context, Entity, EventEmitter, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    SharedString, Subscription, Window, div, prelude::*,
 };
 use xm_actions::{ActionRegistry, Keymap, display_keystrokes};
 use xm_editor::{Editor, EditorEvent};
@@ -210,7 +210,7 @@ impl Render for CommandPalette {
 
         div()
             .on_key_down(cx.listener(Self::on_key_down))
-            .w(px(520.0))
+            .w_full()
             .flex()
             .flex_col()
             .pb_1()

@@ -18,7 +18,7 @@ fn hexa(color: u32) -> Hsla {
 const SIZES: ThemeSizes = ThemeSizes {
     corner_radius: px(12.0),
     surface_margin: px(8.0),
-    title_bar_height: px(30.0),
+    title_bar_height: px(44.0),
     rail_width: px(76.0),
     status_bar_height: px(24.0),
     row_height: px(22.0),

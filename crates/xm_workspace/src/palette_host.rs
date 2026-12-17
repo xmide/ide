@@ -5,18 +5,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, Context, Div, Entity, MouseButton, MouseDownEvent, Window, div, prelude::*, px,
+    AnyView, Context, Div, Entity, MouseButton, MouseDownEvent, Pixels, Window, div, prelude::*, px,
 };
 use xm_actions::ActionRegistry;
 use xm_editor::Editor;
 use xm_text::{Point, Selection};
 
+use crate::title_bar::{search_field_top, search_field_width};
 use crate::{
     ChosenFile, CommandPalette, Direction, FileFinder, FinderEvent, PaletteEvent, Workspace,
 };
 
 /// How many recently opened files the workspace remembers for Go to File.
 const MAX_RECENT_FILES: usize = 50;
+
+/// How wide the popups are when the search field is narrower, if the window has room.
+const MIN_WIDTH: Pixels = px(520.0);
 
 impl Workspace {
     pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -171,12 +175,20 @@ impl Workspace {
     }
 
     /// The popup that is open, if any, on a layer over the whole window.
-    pub(crate) fn render_palette_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// It is where the search field of the title bar is, over it.
+    pub(crate) fn render_palette_overlay(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let palette = self.command_palette.as_ref();
         let palette = palette.map(|(palette, _)| AnyView::from(palette.clone()));
         let finder = self.file_finder.as_ref();
         let finder = finder.map(|(finder, _)| AnyView::from(finder.clone()));
         let popup = palette.or(finder)?;
+        let available = window.viewport_size().width;
+        let width = search_field_width(available).max(MIN_WIDTH.min(available - px(16.0)));
+        let top = search_field_top(xm_theme::sizes(cx).title_bar_height);
         Some(
             // A layer over the whole window: it keeps clicks away from what is behind,
             // and a click outside the popup closes it.
@@ -188,7 +200,7 @@ impl Workspace {
                 .flex()
                 .justify_center()
                 .items_start()
-                .pt(px(60.0))
+                .pt(top)
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -198,6 +210,8 @@ impl Workspace {
                 )
                 .child(
                     div()
+                        .debug_selector(|| "palette".into())
+                        .w(width)
                         .on_mouse_down(MouseButton::Left, |_, _window, cx| cx.stop_propagation())
                         .child(popup),
                 ),

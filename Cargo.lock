@@ -8099,6 +8099,8 @@ dependencies = [
  "async-channel 2.5.0",
  "gpui",
  "image",
+ "objc2",
+ "objc2-app-kit",
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",
