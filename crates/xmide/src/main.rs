@@ -107,18 +107,11 @@ fn init_contributions(cx: &mut App) {
                 SearchPanel::build(),
             )
         })
-        .and_then(|()| {
-            panels.register(
-                DebugPanel::ID,
-                "Run and Debug",
-                Icon::Bug,
-                DebugPanel::build(),
-            )
-        })
+        .and_then(|()| panels.register(DebugPanel::ID, "Debug", Icon::Bug, DebugPanel::build()))
         .and_then(|()| {
             panels.register(
                 TestsPanel::ID,
-                "Testing",
+                "Tests",
                 Icon::FlaskConical,
                 TestsPanel::build(),
             )

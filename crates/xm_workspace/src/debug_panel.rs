@@ -1,4 +1,4 @@
-//! The Run and Debug side panel: what can be run in the project, what is being debugged,
+//! The Debug side panel: what can be run in the project, what is being debugged,
 //! the call stack of the program of the selected debug session, while it is stopped, and
 //! the project's breakpoints.
 //!

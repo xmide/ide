@@ -1,4 +1,5 @@
-//! The activity bar: one entry per registered side panel, and what selecting one does.
+//! The panels of each dock: which one is active, the views built for them, and the tabs that
+//! choose one. Those of the side dock are chosen in the rail: see `rail.rs`.
 
 use std::collections::HashMap;
 
@@ -7,16 +8,10 @@ use gpui::{
     prelude::*, px,
 };
 
-use xm_icons::icon;
-
-use crate::owner_icons::render_owner_icon;
 use crate::{
-    BottomPanelRegistry, PanelIcon, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry,
-    Workspace,
+    BottomPanelRegistry, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry, Workspace,
 };
 
-/// The side of an icon in the activity bar.
-const ICON_SIZE: Pixels = px(22.0);
 const DOCK_TABS_HEIGHT: Pixels = px(28.0);
 
 /// The docks that show registered panels.
@@ -44,10 +39,15 @@ impl Workspace {
         self.active_panel.as_ref()
     }
 
-    /// What a click on an activity bar entry does: show that panel, or, if it is already the
+    /// Whether the side dock is there and shows this panel.
+    pub(crate) fn is_panel_on_screen(&self, id: &SharedString) -> bool {
+        self.side_dock.is_visible() && self.active_panel.as_ref() == Some(id)
+    }
+
+    /// What a click on an entry of the rail does: show that panel, or, if it is already the
     /// one on screen, hide the side dock.
     pub fn select_panel(&mut self, id: &SharedString, cx: &mut Context<Self>) {
-        if self.side_dock.is_visible() && self.active_panel.as_ref() == Some(id) {
+        if self.is_panel_on_screen(id) {
             self.side_dock.toggle();
         } else {
             self.active_panel = Some(id.clone());
@@ -196,67 +196,5 @@ impl Workspace {
     /// The view built for a panel in this window, if it has been shown.
     pub(crate) fn panel_view(&self, id: &str) -> Option<&AnyView> {
         self.panel_views.get(id).map(|(_, view)| view)
-    }
-
-    /// One square per registered panel, top to bottom.
-    pub(crate) fn render_activity_bar(&self, cx: &mut Context<Self>) -> Div {
-        let colors = xm_theme::colors(cx);
-        let width = xm_theme::sizes(cx).activity_bar_width;
-        let text = |is_active| match is_active {
-            true => colors.frame_text,
-            false => colors.frame_text_muted,
-        };
-        let panels: Vec<SidePanel> = cx
-            .try_global::<SidePanelRegistry>()
-            .map(|registry| registry.iter().cloned().collect())
-            .unwrap_or_default();
-
-        let entries = panels.into_iter().map(|panel| {
-            // An entry looks active only while its panel is actually on screen.
-            let selector = format!("activity-bar-icon-{}", panel.id);
-            let is_active =
-                self.side_dock.is_visible() && self.active_panel.as_ref() == Some(&panel.id);
-            div()
-                .size(width)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .border_l_2()
-                .border_color(if is_active {
-                    colors.accent
-                } else {
-                    gpui::transparent_black()
-                })
-                // The icon lights up with the pointer anywhere on the entry.
-                .group("activity-bar-entry")
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                        this.select_panel(&panel.id, cx)
-                    }),
-                )
-                .child(
-                    div().debug_selector(|| selector).child(match panel.icon {
-                        PanelIcon::Drawing(drawing) => icon(drawing, ICON_SIZE, text(is_active))
-                            .group_hover("activity-bar-entry", |style| {
-                                style.text_color(colors.frame_text)
-                            })
-                            .into_any_element(),
-                        PanelIcon::Owner { id, name } => {
-                            render_owner_icon(&id, &name, ICON_SIZE, text(is_active), cx)
-                                .into_any_element()
-                        }
-                    }),
-                )
-        });
-
-        div()
-            .w(width)
-            .flex_none()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .children(entries)
     }
 }

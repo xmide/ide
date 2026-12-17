@@ -36,7 +36,7 @@ pub type BuildPanelView = Rc<dyn Fn(WeakEntity<Workspace>, &mut Window, &mut App
 /// Gives the keyboard to the view a panel's [`BuildPanelView`] made.
 pub type FocusPanelView = Rc<dyn Fn(&AnyView, &mut Window, &mut App)>;
 
-/// What stands for a panel in the activity bar.
+/// What stands for a panel in the rail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PanelIcon {
     /// A drawing of the IDE's own.
@@ -55,26 +55,29 @@ impl From<Icon> for PanelIcon {
     }
 }
 
-/// A panel the side dock can show, with its entry in the activity bar.
+/// A panel the side dock can show, with its entry in the rail.
 #[derive(Clone)]
 pub struct SidePanel {
     /// Stable identifier, for example `explorer`.
     pub id: SharedString,
     /// Name shown to the user, for example "Explorer".
     pub title: SharedString,
-    /// What the activity bar draws for this panel.
+    /// What the rail draws for this panel.
     pub icon: PanelIcon,
     /// Builds what the side dock shows for this panel.
     pub build_view: BuildPanelView,
     /// How the view takes the keyboard, for a panel that has a place for it: see
     /// [`SidePanelRegistry::set_focus`].
     pub focus_view: Option<FocusPanelView>,
+    /// The count shown on its icon: see [`SidePanelRegistry::set_badge`].
+    pub badge: Option<usize>,
     /// Different for every registration, also of the same id again: how a workspace knows
     /// that a view it built belongs to a panel that has since been removed or replaced.
     pub(crate) registration: u64,
 }
 
-/// The side panels, in registration order, which is also their order in the activity bar.
+/// The side panels, in registration order. The rail has them in that order too, but those
+/// with an icon of the IDE's own before those of plugins.
 #[derive(Default)]
 pub struct SidePanelRegistry {
     panels: Vec<SidePanel>,
@@ -103,6 +106,7 @@ impl SidePanelRegistry {
             icon: icon.into(),
             build_view: Rc::new(build_view),
             focus_view: None,
+            badge: None,
             registration: self.registered,
         });
         Ok(())
@@ -129,6 +133,14 @@ impl SidePanelRegistry {
         panel
             .map(|panel| panel.focus_view = Some(Rc::new(focus_view)))
             .is_some()
+    }
+
+    /// Shows `count` on the icon of a registered panel in the rail, or nothing without one.
+    /// It goes with the panel when that is removed. Returns whether that changed what is
+    /// shown: then `cx.refresh_windows()` draws it. The other docks do not show it.
+    pub fn set_badge(&mut self, id: &str, count: Option<usize>) -> bool {
+        let panel = self.panels.iter_mut().find(|panel| panel.id.as_ref() == id);
+        panel.is_some_and(|panel| std::mem::replace(&mut panel.badge, count) != count)
     }
 
     pub fn get(&self, id: &str) -> Option<&SidePanel> {

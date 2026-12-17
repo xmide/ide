@@ -165,7 +165,7 @@ The manifest says where each view is shown, with `location`:
 
 | `location` | Where |
 | --- | --- |
-| `side-panel` | The side dock, with an entry in the activity bar |
+| `side-panel` | The side dock, with an entry in the rail |
 | `secondary-side-panel` | The secondary side dock, on the other side of the editor area |
 | `bottom-panel` | The bottom dock, under the editor area, as one of its tabs |
 

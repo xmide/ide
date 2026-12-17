@@ -1234,9 +1234,9 @@ fn panel_registry(location: ViewLocation, cx: &mut App) -> &mut SidePanelRegistr
 
 /// Makes the views of a plugin that was just activated into panels named
 /// `<plugin id>.<view id>`, in the dock their location says: the side dock, where they are
-/// listed in the activity bar with the plugin's icon, the secondary side dock, or the bottom dock, where each is a tab. A view that cannot be
-/// registered is reported to the user; the
-/// plugin stays active.
+/// listed in the rail with the plugin's icon, the secondary side dock, or the bottom dock,
+/// where each is a tab. A view that cannot be registered is reported to the user; the plugin
+/// stays active.
 fn register_views(manifest: &Manifest, cx: &mut App) {
     for contributed in &manifest.views {
         let panel_id = format!("{}.{}", manifest.id, contributed.id);
@@ -1265,7 +1265,7 @@ fn register_views(manifest: &Manifest, cx: &mut App) {
             xm_workspace::notify(notification, cx);
         }
     }
-    // The activity bar is drawn from the registry, which windows do not observe.
+    // The rail is drawn from the registry, which windows do not observe.
     cx.refresh_windows();
 }
 

@@ -52,9 +52,9 @@ impl Workspace {
         let sizes = xm_theme::sizes(cx);
         let viewport = window.viewport_size();
         match position {
-            // The side dock starts right after the activity bar.
+            // The side dock starts right after the rail.
             DockPosition::Side => {
-                let dock_left = sizes.activity_bar_width + SURFACE_BORDER;
+                let dock_left = sizes.rail_width + SURFACE_BORDER;
                 self.side_dock.drag_to(event.position.x - dock_left);
             }
             // The bottom dock ends where the status bar begins.

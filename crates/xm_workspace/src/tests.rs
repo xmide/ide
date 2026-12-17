@@ -73,7 +73,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
         panels
             .register(
                 DebugPanel::ID,
-                "Run and Debug",
+                "Debug",
                 xm_icons::Icon::Bug,
                 DebugPanel::build(),
             )
@@ -81,7 +81,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
         panels
             .register(
                 TestsPanel::ID,
-                "Testing",
+                "Tests",
                 xm_icons::Icon::FlaskConical,
                 TestsPanel::build(),
             )
@@ -284,7 +284,7 @@ fn dragging_a_dock_past_its_minimum_hides_it_and_dragging_its_edge_shows_it(
 
     // The side dock's handle is on its right edge. Dragged to the left it follows, stops
     // at its minimum, and then goes.
-    let left = sizes().activity_bar_width + SURFACE_BORDER;
+    let left = sizes().rail_width + SURFACE_BORDER;
     let side = |width: f32| point(left + px(width), px(300.0));
     drag(side(262.0), &[side(200.0)], cx);
     assert_eq!(docks(cx).0, (true, px(200.0)));
@@ -324,7 +324,7 @@ fn docks_and_editor_area_are_one_surface_in_the_frame(cx: &mut TestAppContext) {
     let viewport = cx.update(|window, _| window.viewport_size());
     let sizes = sizes();
     let place = gpui::Bounds::from_corners(
-        point(sizes.activity_bar_width, sizes.title_bar_height),
+        point(sizes.rail_width, sizes.title_bar_height),
         point(
             viewport.width - sizes.surface_margin,
             viewport.height - sizes.status_bar_height,
@@ -967,19 +967,22 @@ fn a_panel_view_is_built_when_first_shown_and_kept(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_activity_bar_shows_the_icon_of_each_panel(cx: &mut TestAppContext) {
-    let (_workspace, cx) = open_workspace(cx);
+fn the_rail_has_the_panels_of_plugins_after_a_divider(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
     cx.update(|_, cx| {
         let panels = cx.default_global::<SidePanelRegistry>();
         let build = |_, _: &mut Window, cx: &mut App| cx.new(|_| gpui::Empty).into();
-        // The first are drawings of the IDE's. Of these, one has an icon, and the other a letter.
-        for plugin in ["acme.one", "acme.two"] {
+        // Of the plugins', one has an icon, and the other a letter and a long name.
+        for (plugin, title) in [("acme.one", "One"), ("acme.two", "A name with no room")] {
             let icon = PanelIcon::Owner {
                 id: plugin.into(),
                 name: plugin.into(),
             };
-            panels.register(plugin, plugin, icon, build).unwrap();
+            panels.register(plugin, title, icon, build).unwrap();
         }
+        // One of the IDE's that comes later still goes before them.
+        let late = xm_icons::Icon::Logs;
+        panels.register("late", "Late", late, build).unwrap();
         let frame = || image::Frame::new(image::RgbaImage::new(1, 1));
         let image = || std::sync::Arc::new(gpui::RenderImage::new(vec![frame()]));
         let (light, dark) = (image(), image());
@@ -988,30 +991,86 @@ fn the_activity_bar_shows_the_icon_of_each_panel(cx: &mut TestAppContext) {
         cx.refresh_windows();
     });
     cx.run_until_parked();
-    // All in the middle of their entries, which are squares.
-    let side = sizes().activity_bar_width;
-    for (index, panel) in [
+    let width = sizes().rail_width;
+    let mut bottom = sizes().title_bar_height;
+    let mut below = |what: String, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(what.clone().leak()).expect(&what);
+        assert!(bounds.top() >= bottom, "{what} at {bounds:?}");
+        bottom = bounds.bottom();
+        // In the middle of the rail, and inside it.
+        assert!((bounds.center().x - width / 2.0).abs() <= px(1.0), "{what}");
+        assert!(
+            bounds.left() >= px(0.0) && bounds.right() <= width,
+            "{what}"
+        );
+    };
+    let built_in = [
         Explorer::ID,
         SearchPanel::ID,
         DebugPanel::ID,
         TestsPanel::ID,
-        "acme.one",
-        "acme.two",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let selector: &'static str = format!("activity-bar-icon-{panel}").leak();
-        let center = cx.debug_bounds(selector).unwrap().center();
-        let expected = sizes().title_bar_height + side * (index as f32 + 0.5);
-        assert!(
-            (center.y - expected).abs() <= px(1.0),
-            "{panel}: {center:?}"
-        );
-        assert!(
-            (center.x - side / 2.0).abs() <= px(2.0),
-            "{panel}: {center:?}"
-        );
+    ];
+    for panel in built_in.into_iter().chain(["late"]) {
+        below(format!("rail-icon-{panel}"), cx);
+        below(format!("rail-label-{panel}"), cx);
+    }
+    below("rail-divider".into(), cx);
+    for panel in ["acme.one", "acme.two"] {
+        below(format!("rail-icon-{panel}"), cx);
+        below(format!("rail-label-{panel}"), cx);
+    }
+
+    // A click shows a panel and, while it is on screen, hides it: only then it looks active.
+    let entry = cx.debug_bounds("rail-entry-acme.one").unwrap().center();
+    for shown in [true, false, true] {
+        cx.simulate_click(entry, Modifiers::default());
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.is_panel_on_screen(&"acme.one".into()), shown);
+            assert!(!workspace.is_panel_on_screen(&Explorer::ID.into()));
+        });
+    }
+}
+
+#[gpui::test]
+fn a_panel_sets_a_badge_and_removes_it(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open_workspace(cx);
+    let set = |id: &str, count, cx: &mut gpui::VisualTestContext| {
+        let set = cx.update(|_, cx| {
+            let panels = cx.global_mut::<SidePanelRegistry>();
+            let changed = panels.set_badge(id, count);
+            let badge = panels.get("search").unwrap().badge;
+            cx.refresh_windows();
+            (changed, badge)
+        });
+        cx.run_until_parked();
+        set
+    };
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("rail-badge-search").is_none());
+    assert_eq!(set("search", Some(3), cx), (true, Some(3)));
+    assert!(cx.debug_bounds("rail-badge-search").is_some());
+    assert_eq!(set("search", Some(3), cx), (false, Some(3)));
+    // The widest one is still inside the rail.
+    assert_eq!(set("search", Some(1234), cx), (true, Some(1234)));
+    let badge = cx.debug_bounds("rail-badge-search").unwrap();
+    assert!(badge.right() <= sizes().rail_width, "{badge:?}");
+    assert_eq!(set("nobody", Some(3), cx), (false, Some(1234)));
+    assert_eq!(set("search", None, cx), (true, None));
+}
+
+#[gpui::test]
+fn the_button_of_the_rail_switches_between_light_and_dark(cx: &mut TestAppContext) {
+    use xm_theme::Appearance;
+    let (_workspace, cx) = open_workspace(cx);
+    cx.run_until_parked();
+    let button = cx.debug_bounds("rail-theme").unwrap();
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert!(button.bottom() <= viewport.height - sizes().status_bar_height);
+    for expected in [Appearance::Light, Appearance::Dark] {
+        cx.simulate_click(button.center(), Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(xm_theme::theme(cx).appearance, expected));
     }
 }
 
@@ -1097,7 +1156,7 @@ fn explorer_rows(explorer: &Entity<Explorer>, cx: &mut gpui::VisualTestContext) 
 }
 
 /// The middle of the Explorer's row `index`: below the title bar and the panel's header,
-/// to the right of the activity bar.
+/// to the right of the rail.
 fn explorer_row(index: usize) -> gpui::Point<Pixels> {
     gpui::point(
         px(120.0),
@@ -10208,6 +10267,15 @@ fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestApp
     cx.update(|_, cx| assert!(finish_test_run("acme", run, cx)));
     let after = tree(Some(failed), Some(failed), Some(passed), Some(failed));
     assert_eq!(rows(cx), after);
+    // The rail has how many failed, until they are run again.
+    let badge = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let panels = cx.global::<SidePanelRegistry>();
+            panels.get(TestsPanel::ID).unwrap().badge
+        })
+    };
+    assert_eq!(badge(cx), Some(1));
     assert!(cx.debug_bounds("test-failed-3").is_some());
     assert!(cx.debug_bounds("test-run-0").is_some());
 
@@ -10254,6 +10322,7 @@ fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestApp
         assert!(tests.report("acme", run, "deck::king", result(TestState::Skipped)));
     });
     assert_eq!(summary(cx)[0].as_deref(), Some("1 passed, 1 skipped"));
+    assert_eq!(badge(cx), None);
     cx.update(|_, cx| {
         assert!(test_output("acme", run, "dealt", cx));
         assert!(finish_test_run("acme", run, cx));

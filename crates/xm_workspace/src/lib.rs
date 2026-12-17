@@ -14,7 +14,7 @@
 //! +--------------------------------------------+
 //! ```
 //!
-//! The bottom dock is still a placeholder with a label. The activity bar, the side dock and
+//! The bottom dock is still a placeholder with a label. The rail, the side dock and
 //! the status bar draw what is registered in [`SidePanelRegistry`] and [`StatusBarRegistry`].
 //! All colours come from the active theme (`xm_theme`). The two docks can be resized by
 //! dragging the thin handle on their inner edge, and hidden or shown again with the
@@ -73,6 +73,7 @@ mod panes;
 mod placeholder_panel;
 mod project;
 mod project_roots;
+mod rail;
 mod replace;
 mod run_compounds;
 mod run_configurations;
@@ -564,6 +565,8 @@ impl Workspace {
         .detach();
         // How the tests stand is shown in the gutter of their files.
         cx.observe_global::<Tests>(Self::sync_test_markers).detach();
+        cx.observe_global::<Tests>(|_, cx| tests_panel::count_failed_tests(cx))
+            .detach();
         // The owner of view tabs that were open the last time may register after them.
         cx.observe_global_in::<ViewTabRestorers>(window, |workspace, window, cx| {
             workspace.restore_saved_views(window, cx);
@@ -820,7 +823,7 @@ impl Render for Workspace {
         // The docks and the editor area, left to right.
         let mut body = div().flex().flex_row();
         // What is left for the docks at the sides, the left one first.
-        let around = sizes.activity_bar_width + sizes.surface_margin + SURFACE_BORDER * 2.0;
+        let around = sizes.rail_width + sizes.surface_margin + SURFACE_BORDER * 2.0;
         let mut available = viewport.width - around - EDITOR_AREA_MIN_WIDTH;
         if self.side_dock.is_visible() {
             let width = self.side_dock.size_within(available);
@@ -856,7 +859,7 @@ impl Render for Workspace {
             .flex()
             .flex_1()
             .min_h_0()
-            .child(self.render_activity_bar(cx))
+            .child(self.render_rail(cx))
             .child(surface(xm_theme::theme(cx), body));
         let status_bar = self.render_status_bar(cx);
 

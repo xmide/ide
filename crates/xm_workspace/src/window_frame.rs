@@ -1,6 +1,6 @@
 //! The frame of the window, and the surface in it (decision-39).
 //!
-//! The frame is a gradient over the whole window: title bar, activity bar and status bar are
+//! The frame is a gradient over the whole window: title bar, rail and status bar are
 //! drawn straight on it. The docks and the editor area make one surface, with a thin border
 //! and rounded corners.
 //!

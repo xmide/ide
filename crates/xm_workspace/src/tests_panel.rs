@@ -1,4 +1,4 @@
-//! The Testing side panel: the tests of the workspace's project roots, as a tree with how
+//! The Tests side panel: the tests of the workspace's project roots, as a tree with how
 //! each last went, to run them from.
 //!
 //! What it lists is the model the workspace keeps in step with its roots (see
@@ -16,7 +16,7 @@ use gpui::{
 };
 use xm_tests::{RunId, TestRoot, TestState};
 
-use crate::{Tests, Workspace, cancel_test_run, run_tests};
+use crate::{SidePanelRegistry, Tests, Workspace, cancel_test_run, run_tests};
 
 /// A root or one of its tests as the panel lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -304,6 +304,25 @@ fn worst(states: impl Iterator<Item = TestState>) -> Option<TestState> {
         TestState::Skipped,
     ];
     order.into_iter().find(|state| states.contains(state))
+}
+
+/// Shows on the panel's icon how many tests failed the last time they were run.
+pub(crate) fn count_failed_tests(cx: &mut App) {
+    let failed = |root: &TestRoot| {
+        let failed = root.items().filter(|item| {
+            let result = root.result(&item.id);
+            result.is_some_and(|result| result.state == TestState::Failed)
+                // A group is not one more test.
+                && root.children(Some(&item.id)).next().is_none()
+        });
+        failed.count()
+    };
+    let tests = cx.global::<Tests>().explorer();
+    let count = Some(tests.roots().map(failed).sum()).filter(|count| *count > 0);
+    let panels = cx.default_global::<SidePanelRegistry>();
+    if panels.set_badge(TestsPanel::ID, count) {
+        cx.refresh_windows();
+    }
 }
 
 impl Workspace {

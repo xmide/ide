@@ -49,9 +49,12 @@ pub struct ThemeColors {
     /// left of the window, to the other.
     pub frame_start: Hsla,
     pub frame_end: Hsla,
-    /// Text on the frame (title bar, activity bar, status bar), and less important text there.
+    /// Text on the frame (title bar, rail, status bar), and less important text there.
     pub frame_text: Hsla,
     pub frame_text_muted: Hsla,
+    /// Behind what is chosen on the frame, and behind a round button there.
+    pub frame_selection_background: Hsla,
+    pub frame_button_background: Hsla,
     /// The line around the surface that docks and editor area make on the frame.
     pub surface_border: Hsla,
 
@@ -113,7 +116,7 @@ pub struct ThemeSizes {
     /// Of the frame, at the right of that surface.
     pub surface_margin: Pixels,
     pub title_bar_height: Pixels,
-    pub activity_bar_width: Pixels,
+    pub rail_width: Pixels,
     pub status_bar_height: Pixels,
     /// A row of a list, a tree or a table.
     pub row_height: Pixels,
@@ -275,6 +278,10 @@ mod tests {
             }
             for back in frame {
                 pairs.push(("frame text", colors.frame_text, back));
+                let chosen = back.blend(colors.frame_selection_background);
+                pairs.push(("chosen on the frame", colors.frame_text, chosen));
+                let button = back.blend(colors.frame_button_background);
+                pairs.push(("button on the frame", colors.frame_text, button));
                 pairs.push(("muted frame text", colors.frame_text_muted, back));
             }
             for back in lists {

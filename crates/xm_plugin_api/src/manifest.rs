@@ -135,7 +135,7 @@ pub struct CommandContribution {
 /// Where a plugin's view is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewLocation {
-    /// A panel of the side dock, with an entry in the activity bar.
+    /// A panel of the side dock, with an entry in the rail.
     SidePanel,
     /// A panel of the secondary side dock, on the other side of the editor area. That dock
     /// is only there while a plugin has a view in it (decision-11).

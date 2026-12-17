@@ -9,7 +9,7 @@
 //! with what is open in the folder, until Start Debugging With... is used to choose again.
 //!
 //! A run configuration that says what it is debugged with (see `run_configurations.rs`)
-//! is debugged from its row of the Run and Debug panel: the debugger it names is started
+//! is debugged from its row of the Debug panel: the debugger it names is started
 //! in the configuration's root, with the arguments the configuration gives its adapter.
 //!
 //! A session lasts while its adapter runs: it begins in the project's breakpoints when the
