@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AnyView, App, Context, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ScrollStrategy, SharedString, StyledText,
+    KeyDownEvent, MouseButton, MouseDownEvent, ScrollStrategy, SharedString, StyledText,
     Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px,
     uniform_list,
 };
@@ -41,8 +41,6 @@ use xm_text::{Point, Selection};
 
 use crate::Workspace;
 use crate::replace::FileReplacement;
-
-const ROW_HEIGHT: Pixels = px(22.0);
 
 /// How long the user must stop typing before the search starts.
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -764,7 +762,7 @@ impl SearchPanel {
                 let row_div = div()
                     .group("result")
                     .w_full()
-                    .h(ROW_HEIGHT)
+                    .h(xm_theme::sizes(cx).row_height)
                     .flex()
                     .items_center()
                     .gap_1()
@@ -1007,7 +1005,7 @@ impl Render for SearchPanel {
             .child(results);
         let all_collapsed = self.results.iter().all(|file| file.collapsed);
         let header = div()
-            .h(ROW_HEIGHT)
+            .h(xm_theme::sizes(cx).row_height)
             .flex_none()
             .flex()
             .items_center()

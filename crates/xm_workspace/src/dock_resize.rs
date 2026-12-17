@@ -9,7 +9,7 @@
 
 use gpui::{Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, prelude::*};
 
-use crate::{ACTIVITY_BAR_WIDTH, RESIZE_HANDLE_SIZE, STATUS_BAR_HEIGHT, Workspace};
+use crate::{RESIZE_HANDLE_SIZE, Workspace};
 
 /// Which dock a resize handle belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,14 +48,15 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let sizes = xm_theme::sizes(cx);
         match position {
             // The side dock starts right after the activity bar.
             DockPosition::Side => self
                 .side_dock
-                .drag_to(event.position.x - ACTIVITY_BAR_WIDTH),
+                .drag_to(event.position.x - sizes.activity_bar_width),
             // The bottom dock ends where the status bar begins.
             DockPosition::Bottom => {
-                let dock_bottom = window.viewport_size().height - STATUS_BAR_HEIGHT;
+                let dock_bottom = window.viewport_size().height - sizes.status_bar_height;
                 self.bottom_dock.drag_to(dock_bottom - event.position.y);
             }
             // The secondary side dock ends at the right edge of the window.

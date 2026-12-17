@@ -6,7 +6,7 @@ use xm_editor::Editor;
 use xm_project::{FileFormat, LineEnding};
 use xm_text::{Buffer, Indentation, Point, Selection};
 
-use crate::{STATUS_BAR_HEIGHT, StatusAlignment, StatusBarRegistry, Workspace};
+use crate::{StatusAlignment, StatusBarRegistry, Workspace};
 
 /// Where the cursor of `selection` is, with line and column counted from 1, and how much is
 /// selected: `68:39 (11 chars)`, `70:1 (40 chars, 3 lines)`.
@@ -115,7 +115,7 @@ impl Workspace {
         let indentation = self.indentation_status(cx);
 
         div()
-            .h(STATUS_BAR_HEIGHT)
+            .h(xm_theme::sizes(cx).status_bar_height)
             .flex_none()
             .flex()
             .items_center()
@@ -124,7 +124,7 @@ impl Workspace {
             .overflow_hidden()
             .text_xs()
             .bg(colors.status_bar_background)
-            .text_color(colors.status_bar_text)
+            .text_color(colors.frame_text)
             .child(
                 side(StatusAlignment::Left)
                     .children(problems)

@@ -8,8 +8,7 @@ use gpui::{
 };
 
 use crate::{
-    ACTIVITY_BAR_WIDTH, BottomPanelRegistry, SecondarySidePanelRegistry, SidePanel,
-    SidePanelRegistry, Workspace,
+    BottomPanelRegistry, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry, Workspace,
 };
 
 const DOCK_TABS_HEIGHT: Pixels = px(28.0);
@@ -129,7 +128,7 @@ impl Workspace {
         let colors = xm_theme::colors(cx);
         let (active, background) = match dock {
             PanelDock::Bottom => (&self.active_bottom_panel, colors.bottom_dock_background),
-            PanelDock::Secondary => (&self.active_secondary_panel, colors.side_dock_background),
+            PanelDock::Secondary => (&self.active_secondary_panel, colors.bottom_dock_background),
             PanelDock::Side => (&self.active_panel, colors.side_dock_background),
         };
         let registry = panel_registry(dock, cx);
@@ -196,6 +195,7 @@ impl Workspace {
     /// One square per registered panel, top to bottom.
     pub(crate) fn render_activity_bar(&self, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
+        let width = xm_theme::sizes(cx).activity_bar_width;
         let panels: Vec<SidePanel> = cx
             .try_global::<SidePanelRegistry>()
             .map(|registry| registry.iter().cloned().collect())
@@ -206,7 +206,7 @@ impl Workspace {
             let is_active =
                 self.side_dock.is_visible() && self.active_panel.as_ref() == Some(&panel.id);
             div()
-                .size(ACTIVITY_BAR_WIDTH)
+                .size(width)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -218,8 +218,8 @@ impl Workspace {
                     colors.activity_bar_background
                 })
                 .when(!is_active, |this| {
-                    this.text_color(colors.text_muted)
-                        .hover(|style| style.text_color(colors.text))
+                    this.text_color(colors.frame_text_muted)
+                        .hover(|style| style.text_color(colors.frame_text))
                 })
                 .on_mouse_down(
                     MouseButton::Left,
@@ -231,12 +231,13 @@ impl Workspace {
         });
 
         div()
-            .w(ACTIVITY_BAR_WIDTH)
+            .w(width)
             .flex_none()
             .flex()
             .flex_col()
             .overflow_hidden()
             .bg(colors.activity_bar_background)
+            .text_color(colors.frame_text)
             .children(entries)
     }
 }

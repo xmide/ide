@@ -96,7 +96,7 @@ impl Workspace {
         };
         let marks = marks.into_iter().map(|mark| {
             let color = mark.state.map(|state| state_color(state, &colors));
-            let text = colors.status_bar_text;
+            let text = colors.frame_text;
             let icon = render_owner_icon(&mark.owner, &mark.owner_name, px(14.0), text, cx);
             div()
                 .relative()

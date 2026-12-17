@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::language_server_status::state_color;
 use crate::language_servers::Running;
-use crate::{LanguageServerState, OutputPanel, STATUS_BAR_HEIGHT, Workspace};
+use crate::{LanguageServerState, OutputPanel, Workspace};
 
 /// The popup while it is open.
 pub(crate) struct ServersPopup {
@@ -194,9 +194,9 @@ impl Workspace {
             .occlude()
             .absolute()
             .right(px(8.0))
-            .bottom(STATUS_BAR_HEIGHT + px(4.0))
+            .bottom(xm_theme::sizes(cx).status_bar_height + px(4.0))
             .w(px(400.0))
-            .max_h(window.viewport_size().height - STATUS_BAR_HEIGHT - px(60.0))
+            .max_h(window.viewport_size().height - xm_theme::sizes(cx).status_bar_height - px(60.0))
             .overflow_y_scroll()
             .p_1()
             .rounded_md()

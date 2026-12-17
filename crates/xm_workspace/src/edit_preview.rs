@@ -31,8 +31,6 @@ use crate::kept::is_kept;
 use crate::search_panel::{mark_style, preview};
 use crate::workspace_edit::{CHANGED_SINCE, ChosenChanges, NO_SERVER, Plan};
 
-const ROW_HEIGHT: Pixels = px(22.0);
-
 /// How much of a long line is shown before its change, in bytes.
 const MAX_BEFORE: usize = 80;
 
@@ -408,7 +406,7 @@ impl EditPreview {
             }
             let element = div()
                 .w_full()
-                .h(ROW_HEIGHT)
+                .h(xm_theme::sizes(cx).row_height)
                 .flex()
                 .items_center()
                 .gap_2()
@@ -550,7 +548,7 @@ impl Render for EditPreview {
         let options = self.search.is_some().then(|| {
             let line = div()
                 .flex_none()
-                .min_h(ROW_HEIGHT)
+                .min_h(xm_theme::sizes(cx).row_height)
                 .px_3()
                 .flex()
                 .flex_wrap();

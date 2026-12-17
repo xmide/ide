@@ -42,7 +42,6 @@ use crate::{
     Workspace,
 };
 
-const ROW_HEIGHT: Pixels = px(22.0);
 /// How far each level of the tree is pushed to the right.
 const INDENT: Pixels = px(12.0);
 
@@ -679,7 +678,7 @@ impl Explorer {
                         .px_1()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .text_color(gpui::red())
+                        .text_color(colors.notification_error)
                         .child(message)
                         .into_any_element(),
                 };
@@ -688,7 +687,7 @@ impl Explorer {
                     .id(("explorer-row", first + index))
                     // The whole width of the panel, so a click anywhere on the line counts.
                     .w_full()
-                    .h(ROW_HEIGHT)
+                    .h(xm_theme::sizes(cx).row_height)
                     .flex()
                     .items_center()
                     .pl(px(8.0) + INDENT * depth as f32)
@@ -864,7 +863,7 @@ impl Render for Explorer {
                 .child(label)
         };
         let header = div()
-            .h(ROW_HEIGHT)
+            .h(xm_theme::sizes(cx).row_height)
             .flex_none()
             .flex()
             .items_center()

@@ -33,7 +33,6 @@ use xm_theme::ThemeColors;
 
 use crate::{Event, NodeId, NodeKind, Table, TableSort, TreeView};
 
-const ROW_HEIGHT: Pixels = px(22.0);
 const FILTER_HEIGHT: Pixels = px(28.0);
 /// How wide the part of a column title that resizes its column is, at its right edge.
 const EDGE: Pixels = px(6.0);
@@ -546,7 +545,7 @@ impl TreeView {
                 })
                 .child(SharedString::from(format!("{}{arrow}", column.title)))
         });
-        let header = row()
+        let header = row(cx)
             .border_b_1()
             .border_color(colors.border)
             .text_color(colors.text_muted)
@@ -564,7 +563,7 @@ impl TreeView {
                     .debug_selector(|| format!("ui-table-{id}-filter-{place}"))
                     .children(field)
             });
-            row().h(FILTER_HEIGHT).children(fields)
+            row(cx).h(FILTER_HEIGHT).children(fields)
         });
         let row_count = usize::try_from(table.row_count).unwrap_or(usize::MAX);
         let rows = uniform_list(
@@ -598,7 +597,7 @@ impl TreeView {
             .children(filters)
             .child(rows.track_scroll(scroll))
             .children(state.status.clone().map(|status| {
-                row()
+                row(cx)
                     .px_2()
                     .border_t_1()
                     .border_color(colors.border)
@@ -663,7 +662,7 @@ impl TreeView {
                     let text = cells.get(place).cloned().unwrap_or_default();
                     cell_at(index, column, width).child(SharedString::from(text))
                 });
-                row()
+                row(cx)
                     .debug_selector(|| format!("ui-table-{id}-row-{index}"))
                     .children(cells)
             }
@@ -671,7 +670,7 @@ impl TreeView {
                 let cells = shown
                     .clone()
                     .map(|(column, &(_, width))| cell_at(index, column, width).child("…"));
-                row()
+                row(cx)
                     .debug_selector(|| format!("ui-table-{id}-missing-{index}"))
                     .text_color(colors.text_muted)
                     .children(cells)
@@ -720,8 +719,13 @@ impl TreeView {
 }
 
 /// A row of the table, or its header: cells side by side.
-fn row() -> Div {
-    div().flex().w_full().h(ROW_HEIGHT).items_center().min_w_0()
+fn row(cx: &gpui::App) -> Div {
+    div()
+        .flex()
+        .w_full()
+        .h(xm_theme::sizes(cx).row_height)
+        .items_center()
+        .min_w_0()
 }
 
 /// A cell of a column: as wide as the column if it has a width, else a share of the rest.

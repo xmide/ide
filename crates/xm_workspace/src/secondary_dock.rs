@@ -55,7 +55,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(colors.side_dock_background)
+            .bg(colors.bottom_dock_background)
             .children(tabs)
             .child(div().flex_1().min_h_0().children(view))
     }

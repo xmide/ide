@@ -5,13 +5,11 @@
 //! dragged, but the strip itself is ours.
 
 use gpui::{
-    ClickEvent, Context, Pixels, SharedString, Stateful, TitlebarOptions, WindowControlArea, div,
-    point, prelude::*, px,
+    ClickEvent, Context, SharedString, Stateful, TitlebarOptions, WindowControlArea, div, point,
+    prelude::*, px,
 };
 
 use crate::Workspace;
-
-pub(crate) const TITLE_BAR_HEIGHT: Pixels = px(30.0);
 
 /// How the binary must open a window for [`Workspace`] to draw its title bar.
 pub fn title_bar_options(title: impl Into<SharedString>) -> TitlebarOptions {
@@ -28,13 +26,13 @@ impl Workspace {
         let colors = xm_theme::colors(cx);
         div()
             .id("title-bar")
-            .h(TITLE_BAR_HEIGHT)
+            .h(xm_theme::sizes(cx).title_bar_height)
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .bg(colors.title_bar_background)
-            .text_color(colors.text_muted)
+            .text_color(colors.frame_text)
             // Lets the platform treat the strip as the place to grab the window by.
             .window_control_area(WindowControlArea::Drag)
             // What the system does on a title bar double click (zoom or minimise, by user

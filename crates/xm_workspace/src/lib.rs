@@ -174,7 +174,6 @@ use xm_project::{Breakpoints, FileIndex, Session, Worktree};
 use xm_text::Buffer;
 
 use dock_resize::DockPosition;
-use title_bar::TITLE_BAR_HEIGHT;
 
 actions!(
     workspace,
@@ -360,8 +359,6 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     )
 }
 
-const ACTIVITY_BAR_WIDTH: Pixels = px(48.0);
-const STATUS_BAR_HEIGHT: Pixels = px(24.0);
 /// Thickness of the strip the user grabs to resize a dock.
 const RESIZE_HANDLE_SIZE: Pixels = px(4.0);
 /// Space always left to the editor area, whatever the docks ask for.
@@ -788,6 +785,7 @@ impl Render for Workspace {
         self.leave_hidden_docks(window, cx);
         let viewport = window.viewport_size();
         let colors = xm_theme::colors(cx);
+        let sizes = xm_theme::sizes(cx);
 
         // Right-hand column: the editor area takes the space the bottom dock leaves.
         let mut center = div()
@@ -799,8 +797,8 @@ impl Render for Workspace {
             .child(self.render_panes(cx));
         // The handle of a dock is there even when the dock is hidden, to drag it back out.
         center = center.child(self.resize_handle(DockPosition::Bottom, cx));
-        let available =
-            viewport.height - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT - EDITOR_AREA_MIN_HEIGHT;
+        let bars = sizes.title_bar_height + sizes.status_bar_height;
+        let available = viewport.height - bars - EDITOR_AREA_MIN_HEIGHT;
         let height = self.bottom_dock.size_within(available);
         if let Some(preview) = self.render_preview(height, cx) {
             center = center.child(preview);
@@ -823,7 +821,7 @@ impl Render for Workspace {
             .min_h_0()
             .child(self.render_activity_bar(cx));
         // What is left for the docks at the sides, the left one first.
-        let mut available = viewport.width - ACTIVITY_BAR_WIDTH - EDITOR_AREA_MIN_WIDTH;
+        let mut available = viewport.width - sizes.activity_bar_width - EDITOR_AREA_MIN_WIDTH;
         if self.side_dock.is_visible() {
             let width = self.side_dock.size_within(available);
             available -= width;
@@ -1033,6 +1031,8 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
+            // Behind the side dock, which lets it through.
+            .bg(colors.frame_start)
             .text_color(colors.text)
             .text_sm()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {

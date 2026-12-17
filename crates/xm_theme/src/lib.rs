@@ -1,4 +1,4 @@
-//! Colours of the user interface.
+//! Colours and sizes of the user interface.
 //!
 //! A [`Theme`] gives a colour to every *token* in [`ThemeColors`]. A token names a role in the
 //! interface ("status bar background", "muted text"), never a colour ("blue"), so views ask
@@ -8,6 +8,9 @@
 //! rendering with [`colors`]; changing it with [`set_theme`] redraws every window. What is kept
 //! to be drawn later holds a [`Color`] instead, which names the role.
 //!
+//! The sizes that several parts of the window share are the theme's too ([`ThemeSizes`], read
+//! with [`sizes`]).
+//!
 //! Only the two built-in themes exist for now. Loading and creating user themes comes later.
 
 mod builtin;
@@ -15,7 +18,7 @@ mod color;
 
 use std::sync::Arc;
 
-use gpui::{App, Global, Hsla, SharedString, actions};
+use gpui::{App, Global, Hsla, Pixels, SharedString, actions};
 use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_text::SyntaxKind;
 
@@ -42,8 +45,17 @@ pub struct ThemeColors {
     /// Highlight for the thing being interacted with, such as a resize handle being dragged.
     pub accent: Hsla,
 
+    /// The frame around the docks and the editor area: a gradient from the one, at the top
+    /// left of the window, to the other.
+    pub frame_start: Hsla,
+    pub frame_end: Hsla,
+    /// Text on the frame (title bar, activity bar, status bar), and less important text there.
+    pub frame_text: Hsla,
+    pub frame_text_muted: Hsla,
+
     pub title_bar_background: Hsla,
     pub activity_bar_background: Hsla,
+    /// The side dock's. It lets the frame through: to be drawn over it.
     pub side_dock_background: Hsla,
     pub editor_background: Hsla,
     /// Code in the editor, where syntax highlighting gives it no other colour.
@@ -56,16 +68,18 @@ pub struct ThemeColors {
     /// The strip holding the tabs, and the tabs that are not active.
     pub tab_bar_background: Hsla,
     pub tab_active_background: Hsla,
+    /// The bottom dock's, and the secondary side dock's.
     pub bottom_dock_background: Hsla,
     pub status_bar_background: Hsla,
-    pub status_bar_text: Hsla,
 
     /// Surfaces floating above the window content, such as the command palette.
     pub elevated_background: Hsla,
     pub elevated_border: Hsla,
-    /// Text fields.
+    /// The shadow around them.
+    pub elevated_shadow: Hsla,
+    /// Text fields, over any of the backgrounds.
     pub input_background: Hsla,
-    /// The selected row of a list.
+    /// The selected row of a list, over the background of the list.
     pub list_selection_background: Hsla,
     /// Push buttons.
     pub button_background: Hsla,
@@ -90,6 +104,18 @@ pub struct ThemeColors {
 
     /// Code in the editor, by what it is.
     pub syntax: SyntaxColors,
+}
+
+/// The sizes that more than one part of the window needs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThemeSizes {
+    /// Of the surface that docks and editor area make, and of what floats over the window.
+    pub corner_radius: Pixels,
+    pub title_bar_height: Pixels,
+    pub activity_bar_width: Pixels,
+    pub status_bar_height: Pixels,
+    /// A row of a list, a tree or a table.
+    pub row_height: Pixels,
 }
 
 /// One colour per [`SyntaxKind`].
@@ -133,6 +159,7 @@ pub struct Theme {
     pub name: SharedString,
     pub appearance: Appearance,
     pub colors: ThemeColors,
+    pub sizes: ThemeSizes,
 }
 
 /// The theme in use, as a GPUI global: what has to know when it changes observes it.
@@ -169,6 +196,11 @@ pub fn colors(cx: &App) -> ThemeColors {
     theme(cx).colors
 }
 
+/// The sizes of the active theme. Panics if [`init`] was not called.
+pub fn sizes(cx: &App) -> ThemeSizes {
+    theme(cx).sizes
+}
+
 /// Changes the active theme and redraws every window with it.
 pub fn set_theme(theme: Theme, cx: &mut App) {
     cx.set_global(ActiveTheme(Arc::new(theme)));
@@ -189,14 +221,85 @@ mod tests {
         assert_ne!(dark.colors, light.colors);
     }
 
+    /// How far apart two colours are in luminance, as WCAG counts it: from 1 to 21.
+    fn contrast(one: Hsla, other: Hsla) -> f32 {
+        let luminance = |color: Hsla| {
+            let color = color.to_rgb();
+            let linear = |part: f32| match part <= 0.04045 {
+                true => part / 12.92,
+                false => ((part + 0.055) / 1.055).powf(2.4),
+            };
+            0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+        };
+        let (one, other) = (luminance(one) + 0.05, luminance(other) + 0.05);
+        one.max(other) / one.min(other)
+    }
+
     #[test]
     fn text_is_readable_on_its_background() {
-        // A coarse check that nobody swaps two tokens: dark themes have light text on a
-        // dark editor, light themes the opposite. `l` is lightness, from 0 to 1.
-        let dark = Theme::dark().colors;
-        assert!(dark.text.l > dark.editor_background.l + 0.4);
-        let light = Theme::light().colors;
-        assert!(light.text.l + 0.4 < light.editor_background.l);
+        assert!((contrast(gpui::black(), gpui::white()) - 21.0).abs() < 0.01);
+        for theme in [Theme::dark(), Theme::light()] {
+            let colors = theme.colors;
+            let frame = [colors.frame_start, colors.frame_end];
+            // What lets its background through is seen over it.
+            let side = frame.map(|frame| frame.blend(colors.side_dock_background));
+            let lists = [
+                side[0],
+                side[1],
+                colors.bottom_dock_background,
+                colors.elevated_background,
+            ];
+            let over = |color: Hsla| lists.map(|list| list.blend(color));
+            let (selected, inputs) = (
+                over(colors.list_selection_background),
+                over(colors.input_background),
+            );
+            let (text, muted) = (colors.text, colors.text_muted);
+            let editor = colors.editor_background;
+            let bars = [
+                colors.title_bar_background,
+                colors.activity_bar_background,
+                colors.status_bar_background,
+            ];
+            let mut pairs = vec![
+                ("button", colors.button_foreground, colors.button_background),
+                ("code", colors.editor_foreground, editor),
+                (
+                    "selected code",
+                    colors.editor_foreground,
+                    colors.editor_selection,
+                ),
+                ("line number", colors.editor_line_number, editor),
+                ("tab", text, colors.tab_active_background),
+                ("other tab", muted, colors.tab_bar_background),
+            ];
+            for back in lists.into_iter().chain(selected).chain(inputs) {
+                pairs.extend([("text", text, back), ("muted text", muted, back)]);
+            }
+            for back in frame.into_iter().chain(bars) {
+                pairs.push(("frame text", colors.frame_text, back));
+                pairs.push(("muted frame text", colors.frame_text_muted, back));
+            }
+            for back in lists {
+                pairs.extend([
+                    ("accent", colors.accent, back),
+                    ("info", colors.notification_info, back),
+                    ("warning", colors.notification_warning, back),
+                    ("error", colors.notification_error, back),
+                    ("passed", colors.test_passed, back),
+                    ("failed", colors.test_failed, back),
+                ]);
+            }
+            for kind in SyntaxKind::ALL {
+                pairs.push(("syntax", colors.syntax.color(kind), editor));
+            }
+            let poor = |(what, text, back): &(&str, Hsla, Hsla)| {
+                let contrast = contrast(*text, *back);
+                (contrast < 4.5).then(|| format!("{what} on {:?}: {contrast:.2}", back.to_rgb()))
+            };
+            let poor: Vec<_> = pairs.iter().filter_map(poor).collect();
+            assert!(poor.is_empty(), "{}: {poor:#?}", theme.name);
+        }
     }
 
     #[test]

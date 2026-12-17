@@ -4,6 +4,11 @@ use super::*;
 use gpui::{Focusable, Modifiers, MouseButton, TestAppContext, point};
 use xm_actions::Keymap;
 
+/// The sizes of the theme the tests run with.
+fn sizes() -> xm_theme::ThemeSizes {
+    xm_theme::Theme::dark().sizes
+}
+
 /// Sets up actions and keys the way the binary does, and opens a workspace window.
 fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
     cx.update(|cx| {
@@ -259,7 +264,7 @@ fn dragging_a_dock_past_its_minimum_hides_it_and_dragging_its_edge_shows_it(
 
     // The side dock's handle is on its right edge. Dragged to the left it follows, stops
     // at its minimum, and then goes.
-    let side = |width: f32| point(ACTIVITY_BAR_WIDTH + px(width), px(300.0));
+    let side = |width: f32| point(sizes().activity_bar_width + px(width), px(300.0));
     drag(side(262.0), &[side(200.0)], cx);
     assert_eq!(docks(cx).0, (true, px(200.0)));
     drag(side(202.0), &[side(100.0)], cx);
@@ -279,7 +284,12 @@ fn dragging_a_dock_past_its_minimum_hides_it_and_dragging_its_edge_shows_it(
 
     // The bottom dock ends where the status bar begins; its handle is on its top edge.
     let viewport = cx.update(|window, _| window.viewport_size());
-    let bottom = |height: f32| point(px(700.0), viewport.height - STATUS_BAR_HEIGHT - px(height));
+    let bottom = |height: f32| {
+        point(
+            px(700.0),
+            viewport.height - sizes().status_bar_height - px(height),
+        )
+    };
     assert_eq!(docks(cx).1, (true, BOTTOM_DOCK_HEIGHT));
     drag(bottom(202.0), &[bottom(30.0)], cx);
     assert_eq!(docks(cx).1, (false, BOTTOM_DOCK_HEIGHT));
@@ -977,7 +987,7 @@ fn explorer_rows(explorer: &Entity<Explorer>, cx: &mut gpui::VisualTestContext) 
 fn explorer_row(index: usize) -> gpui::Point<Pixels> {
     gpui::point(
         px(120.0),
-        TITLE_BAR_HEIGHT + px(22.0) * (index as f32 + 1.5),
+        sizes().title_bar_height + sizes().row_height * (index as f32 + 1.5),
     )
 }
 

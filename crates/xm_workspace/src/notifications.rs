@@ -20,7 +20,7 @@ use gpui::{
     prelude::*, px, relative,
 };
 
-use crate::{STATUS_BAR_HEIGHT, Workspace};
+use crate::Workspace;
 
 /// How long an [`Info`](NotificationLevel::Info) notification stays before it goes away by
 /// itself. Warnings and errors stay until the user dismisses them.
@@ -451,7 +451,7 @@ impl Workspace {
             div()
                 .absolute()
                 .right(px(10.0))
-                .bottom(STATUS_BAR_HEIGHT + px(10.0))
+                .bottom(xm_theme::sizes(cx).status_bar_height + px(10.0))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
