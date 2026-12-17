@@ -10,7 +10,7 @@ use std::rc::Rc;
 use gpui::{AnyView, App, Global, SharedString, WeakEntity, Window};
 use xm_icons::Icon;
 
-use crate::Workspace;
+use crate::{PanelButton, Workspace};
 
 /// Returned when registering an id that is already taken.
 #[derive(Debug, PartialEq, Eq)]
@@ -69,6 +69,8 @@ pub struct SidePanel {
     /// How the view takes the keyboard, for a panel that has a place for it: see
     /// [`SidePanelRegistry::set_focus`].
     pub focus_view: Option<FocusPanelView>,
+    /// Its buttons in the header: see [`SidePanelRegistry::set_buttons`].
+    pub buttons: Vec<PanelButton>,
     /// The count shown on its icon or its tab: see [`SidePanelRegistry::set_badge`].
     pub badge: Option<usize>,
     /// Different for every registration, also of the same id again: how a workspace knows
@@ -106,6 +108,7 @@ impl SidePanelRegistry {
             icon: icon.into(),
             build_view: Rc::new(build_view),
             focus_view: None,
+            buttons: Vec::new(),
             badge: None,
             registration: self.registered,
         });
@@ -133,6 +136,14 @@ impl SidePanelRegistry {
         panel
             .map(|panel| panel.focus_view = Some(Rc::new(focus_view)))
             .is_some()
+    }
+
+    /// Gives a registered panel of the side dock its buttons, for the header that is over its
+    /// view, from left to right. The other docks have no such header. Returns whether the
+    /// panel is registered.
+    pub fn set_buttons(&mut self, id: &str, buttons: Vec<PanelButton>) -> bool {
+        let panel = self.panels.iter_mut().find(|panel| panel.id.as_ref() == id);
+        panel.map(|panel| panel.buttons = buttons).is_some()
     }
 
     /// Shows `count` on the icon of a registered panel in the rail, or in its tab for the

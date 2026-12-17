@@ -10,7 +10,7 @@
 //!
 //! A result is opened with a click or Enter, the match selected in its editor; Up and Down
 //! move through the tree, and Next/Previous Search Result (F4 / Shift+F4) walk through every
-//! match from anywhere. The header has Refresh, Clear and Collapse/Expand All, and a result
+//! match from anywhere. Its buttons are Refresh, Clear and Collapse/Expand All, and a result
 //! or a file can be dismissed from the list with the `×` shown on its row.
 //!
 //! With the replace field shown (the arrow, or Replace in Files: Cmd+Shift+H), each match
@@ -36,11 +36,12 @@ use gpui::{
 };
 use gpui::{PromptLevel, StrikethroughStyle};
 use xm_editor::{Editor, EditorEvent};
+use xm_icons::Icon;
 use xm_project::{FileMatches, LineMatch, Replacer, SearchQuery, SearchScope, TextSearch};
 use xm_text::{Point, Selection};
 
-use crate::Workspace;
 use crate::replace::FileReplacement;
+use crate::{PanelButton, Workspace};
 
 /// How long the user must stop typing before the search starts.
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -314,6 +315,25 @@ impl SearchPanel {
     #[cfg(test)]
     pub(crate) fn open_parts(&self) -> (bool, bool) {
         (self.replace_open, self.details_open)
+    }
+
+    /// What to give [`SidePanelRegistry::set_buttons`](crate::SidePanelRegistry::set_buttons).
+    pub fn buttons() -> Vec<PanelButton> {
+        let button = |id, title, icon, on_click: fn(&mut Self, &mut Context<Self>)| {
+            PanelButton::new(id, title, icon, move |panel: &mut Self, _, cx| {
+                on_click(panel, cx)
+            })
+        };
+        vec![
+            button("search-refresh", "Refresh", Icon::RotateCw, Self::refresh),
+            button("search-clear", "Clear", Icon::X, Self::clear),
+            button(
+                "search-collapse-all",
+                "Collapse or Expand All",
+                Icon::ChevronsDownUp,
+                Self::toggle_all,
+            ),
+        ]
     }
 
     /// Collapses a file of the results, or expands it.
@@ -1003,30 +1023,10 @@ impl Render for SearchPanel {
             .flex_1()
             .min_h_0()
             .child(results);
-        let all_collapsed = self.results.iter().all(|file| file.collapsed);
-        let header = div()
-            .h(xm_theme::sizes(cx).row_height)
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_3()
-            .text_xs()
-            .text_color(colors.text_muted)
-            .child(div().flex_1().child("SEARCH"))
-            .child(self.render_button("refresh", "↻", Self::refresh, cx))
-            .child(self.render_button("clear", "✕", Self::clear, cx))
-            .child(self.render_button(
-                "collapse-all",
-                if all_collapsed { "⊞" } else { "⊟" },
-                Self::toggle_all,
-                cx,
-            ));
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(header)
             .child(
                 div()
                     .flex()

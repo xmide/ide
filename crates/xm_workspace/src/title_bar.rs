@@ -1,9 +1,10 @@
 //! The title bar, drawn by xmide instead of the system so that it follows the theme.
 //!
 //! The window is opened with a transparent native title bar ([`title_bar_options`]): the
-//! system still draws the window buttons, but the strip itself is ours. In it are the name
-//! of the project, a field that opens the command palette, and buttons for the docks at the
-//! sides. The window is moved by the rest of it.
+//! system still draws the window buttons, but the strip itself is ours. In it are a
+//! field that opens the command palette, and buttons for the docks at the
+//! sides; and the project switcher while the side panel, where it belongs, is hidden. The
+//! window is moved by the rest of it.
 
 use gpui::{
     Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, TitlebarOptions,
@@ -54,8 +55,11 @@ impl Workspace {
             true => px(0.0),
             false => platform::WINDOW_BUTTONS_WIDTH,
         };
-        // The name of the open folder, as in VS Code; the application's without one.
-        let name = self.project_name().unwrap_or("xmide").to_string();
+        // The side panel has the project switcher while it is on screen.
+        let start = buttons + px(8.0);
+        let under = point(start, px(38.0));
+        let switcher =
+            (!self.side_dock.is_visible()).then(|| self.render_project_switcher(under, cx));
         // The secondary side dock is there only while something has a panel in it.
         let secondary = self.active_secondary_panel().is_some().then(|| {
             let shown = self.is_secondary_dock_shown();
@@ -87,10 +91,10 @@ impl Workspace {
                 div()
                     .w(side)
                     .flex_none()
-                    .pl(buttons + px(8.0))
+                    .pl(start)
                     .pr_2()
-                    .truncate()
-                    .child(SharedString::from(name)),
+                    .flex()
+                    .children(switcher),
             )
             .child(self.render_search_field(field, cx))
             .child(

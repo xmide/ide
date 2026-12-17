@@ -117,6 +117,9 @@ fn init_contributions(cx: &mut App) {
             )
         })
         .expect("built-in panel ids are unique");
+    panels.set_buttons(Explorer::ID, Explorer::buttons());
+    panels.set_buttons(SearchPanel::ID, SearchPanel::buttons());
+    panels.set_buttons(TestsPanel::ID, TestsPanel::buttons());
     cx.set_global(panels);
 
     // Not set: plugins that loaded first may have put theirs there.

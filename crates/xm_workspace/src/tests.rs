@@ -86,6 +86,9 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
                 TestsPanel::build(),
             )
             .unwrap();
+        panels.set_buttons(Explorer::ID, Explorer::buttons());
+        panels.set_buttons(SearchPanel::ID, SearchPanel::buttons());
+        panels.set_buttons(TestsPanel::ID, TestsPanel::buttons());
         cx.set_global(panels);
         cx.set_global(Languages(
             xm_syntax::LanguageRegistry::with_builtin_languages(),
@@ -1156,6 +1159,92 @@ fn the_buttons_of_the_title_bar_show_and_hide_the_side_docks(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_side_panel_has_a_header_with_the_project_and_the_buttons_of_the_panel(
+    cx: &mut TestAppContext,
+) {
+    let folder = TestFolder::new("panel-header", &["src/deep/main.rs", "readme.md"]);
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let panels = cx.default_global::<SidePanelRegistry>();
+        let icon = PanelIcon::Owner {
+            id: "acme.one".into(),
+            name: "One".into(),
+        };
+        let build = PlaceholderPanel::build("one");
+        panels.register("acme.one", "One", icon, build).unwrap();
+        assert!(!panels.set_buttons("nobody", Vec::new()));
+    });
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let click = |what: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(what).expect(what);
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+
+    // The Explorer's: New File, whose field has the keyboard, and Collapse All, which gives
+    // up the name being typed.
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_click(explorer_row(1), Modifiers::default());
+    cx.run_until_parked();
+    let open = ["src/", "  deep/", "    main.rs", "readme.md"];
+    assert_eq!(explorer_rows(&explorer, cx), open);
+    click("explorer-new-file", cx);
+    cx.simulate_input("new.rs");
+    let rows = explorer_rows(&explorer, cx);
+    assert!(rows.contains(&"    [new.rs]".to_string()), "{rows:?}");
+    click("explorer-collapse-all", cx);
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "readme.md"]);
+    explorer.update_in(cx, |explorer, window, _| {
+        assert!(explorer.is_tree_focused(window));
+    });
+
+    // What a button does is said after a moment with the pointer over it.
+    let button = cx.debug_bounds("explorer-new-file").unwrap().center();
+    cx.simulate_mouse_move(button, None, Modifiers::default());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tooltip").is_some());
+
+    // The project's name has a menu, under it; escape closes it.
+    let menu = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (menu, _) = workspace.project_menu.as_ref()?;
+            Some(menu.read(cx).labels())
+        })
+    };
+    let in_panel = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("project-switcher").unwrap().top() > sizes().title_bar_height
+    };
+    assert!(in_panel(cx));
+    click("project-switcher", cx);
+    assert_eq!(menu(cx), Some(vec!["Open Folder...".to_string()]));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(menu(cx), None);
+
+    // The panel of a plugin has the same header.
+    workspace.update(cx, |workspace, cx| {
+        workspace.select_panel(&"acme.one".into(), cx)
+    });
+    assert!(in_panel(cx));
+    click("project-switcher", cx);
+    assert!(menu(cx).is_some());
+    cx.simulate_keystrokes("escape");
+
+    // Without the side panel it is in the title bar.
+    workspace.update(cx, |workspace, cx| workspace.toggle_side_dock(cx));
+    assert!(!in_panel(cx));
+    click("project-switcher", cx);
+    assert!(menu(cx).is_some());
+}
+
+#[gpui::test]
 fn the_button_of_the_rail_switches_between_light_and_dark(cx: &mut TestAppContext) {
     use xm_theme::Appearance;
     let (_workspace, cx) = open_workspace(cx);
@@ -1256,7 +1345,10 @@ fn explorer_rows(explorer: &Entity<Explorer>, cx: &mut gpui::VisualTestContext) 
 fn explorer_row(index: usize) -> gpui::Point<Pixels> {
     gpui::point(
         px(120.0),
-        sizes().title_bar_height + sizes().row_height * (index as f32 + 1.5),
+        sizes().title_bar_height
+            + SURFACE_BORDER
+            + crate::panel_header::HEADER_HEIGHT
+            + sizes().row_height * (index as f32 + 0.5),
     )
 }
 

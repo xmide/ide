@@ -14,9 +14,10 @@ use gpui::{
     AnyElement, AnyView, App, Context, SharedString, Subscription, WeakEntity, Window, div,
     prelude::*, px,
 };
+use xm_icons::Icon;
 use xm_tests::{RunId, TestRoot, TestState};
 
-use crate::{SidePanelRegistry, Tests, Workspace, cancel_test_run, run_tests};
+use crate::{PanelButton, SidePanelRegistry, Tests, Workspace, cancel_test_run, run_tests};
 
 /// A root or one of its tests as the panel lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,6 +187,19 @@ impl TestsPanel {
         }
     }
 
+    /// What to give [`SidePanelRegistry::set_buttons`](crate::SidePanelRegistry::set_buttons).
+    pub fn buttons() -> Vec<PanelButton> {
+        let run_all = |panel: &mut Self, _: &mut Window, cx: &mut Context<Self>| panel.run_all(cx);
+        let refresh = |panel: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            let workspace = &panel.workspace;
+            let _ = workspace.update(cx, |workspace, cx| workspace.refresh_tests(cx));
+        };
+        vec![
+            PanelButton::new("tests-run-all", "Run All Tests", Icon::Play, run_all),
+            PanelButton::new("tests-refresh", "Refresh", Icon::RotateCw, refresh),
+        ]
+    }
+
     /// Runs every test of every root that has no run going.
     fn run_all(&self, cx: &mut App) {
         for row in self.rows(cx) {
@@ -350,30 +364,6 @@ impl Render for TestsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
         let rows = self.rows(cx);
-        let action = |name: &'static str, label: &'static str| {
-            div()
-                .id(name)
-                .debug_selector(move || name.into())
-                .px_1()
-                .rounded_sm()
-                .hover(|button| button.bg(colors.list_selection_background))
-                .child(label)
-        };
-        let actions = div()
-            .flex()
-            .gap_1()
-            .text_color(colors.text_muted)
-            .child(
-                action("tests-run-all", "Run All")
-                    .on_click(cx.listener(|this, _, _, cx| this.run_all(cx))),
-            )
-            .child(
-                action("tests-refresh", "Refresh").on_click(cx.listener(|this, _, _, cx| {
-                    let _ = this
-                        .workspace
-                        .update(cx, |workspace, cx| workspace.refresh_tests(cx));
-                })),
-            );
         let mut list: Vec<AnyElement> = Vec::new();
         for (index, row) in rows.iter().enumerate() {
             list.push(self.render_row(index, row, cx));
@@ -387,18 +377,6 @@ impl Render for TestsPanel {
             .size_full()
             .overflow_y_scroll()
             .text_sm()
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap_1()
-                    .text_xs()
-                    .child("TESTS")
-                    .child(actions),
-            )
             .children(list)
     }
 }

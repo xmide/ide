@@ -69,6 +69,7 @@ mod palette_host;
 mod pane;
 mod pane_drop;
 mod pane_group;
+mod panel_header;
 mod panes;
 mod placeholder_panel;
 mod platform;
@@ -143,6 +144,7 @@ pub use output::{MAX_CHANNEL_SIZE, OutputChannels, OutputPanel};
 pub use owner_icons::{OwnerIcon, OwnerIcons};
 pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
+pub use panel_header::{PanelButton, PanelButtonAction};
 pub use placeholder_panel::PlaceholderPanel;
 pub use project_roots::ProjectKindRegistry;
 pub use run_compounds::{CompoundMember, RunCompound};
@@ -512,6 +514,8 @@ pub struct Workspace {
     secondary_dock_focus: FocusHandle,
     /// The menu of the bottom dock's tab strip while it is open. See `bottom_dock.rs`.
     bottom_dock_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// The menu of the project switcher while it is open, kept in the same way.
+    project_menu: Option<(Entity<ContextMenu>, Subscription)>,
 }
 
 impl Workspace {
@@ -624,6 +628,7 @@ impl Workspace {
             side_dock_focus: cx.focus_handle(),
             secondary_dock_focus: cx.focus_handle(),
             bottom_dock_menu: None,
+            project_menu: None,
             open_files: Vec::new(),
             editor_data: HashMap::new(),
             editor_moves: HashMap::new(),
@@ -836,7 +841,11 @@ impl Render for Workspace {
                 .overflow_hidden()
                 .bg(colors.side_dock_background);
             body = body.child(match self.active_panel_view(window, cx) {
-                Some(view) => side_dock.child(view),
+                Some(view) => side_dock
+                    .flex()
+                    .flex_col()
+                    .child(self.render_panel_header(&view, cx))
+                    .child(div().flex_1().min_h_0().child(view)),
                 None => side_dock
                     .flex()
                     .items_center()
@@ -1065,6 +1074,7 @@ impl Render for Workspace {
             .children(self.render_notifications(cx))
             .children(self.render_palette_overlay(window, cx))
             .children(self.render_bottom_dock_menu(cx))
+            .children(self.render_project_menu(cx))
             .children(self.render_servers_popup(window, cx))
             .children(
                 self.breakpoint_menu

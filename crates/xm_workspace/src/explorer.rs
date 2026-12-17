@@ -27,19 +27,20 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Action, AnyElement, AnyView, App, ClickEvent, Context, DismissEvent, Entity, FocusHandle,
-    Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, PromptLevel,
-    ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, WeakEntity, Window, div,
-    prelude::*, px, uniform_list,
+    AnyElement, AnyView, App, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, PromptLevel, ScrollStrategy,
+    SharedString, Subscription, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px,
+    uniform_list,
 };
 use xm_editor::{Editor, EditorEvent};
+use xm_icons::Icon;
 use xm_project::{EntryId, Listing, Worktree};
 use xm_text::Selection;
 
 use crate::file_moves::Moved;
 use crate::{
-    ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder, RenameEntry,
-    Workspace,
+    ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder, PanelButton,
+    RenameEntry, Workspace,
 };
 
 /// How far each level of the tree is pushed to the right.
@@ -198,6 +199,31 @@ impl Explorer {
             context_menu: None,
             _workspace_subscription: subscription,
         }
+    }
+
+    /// What to give [`SidePanelRegistry::set_buttons`](crate::SidePanelRegistry::set_buttons).
+    pub fn buttons() -> Vec<PanelButton> {
+        let new_file = |_: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            window.dispatch_action(Box::new(NewFile), cx)
+        };
+        vec![
+            PanelButton::new("explorer-new-file", "New File", Icon::FilePlus, new_file),
+            PanelButton::new(
+                "explorer-collapse-all",
+                "Collapse All",
+                Icon::ChevronsDownUp,
+                Self::collapse_all,
+            ),
+        ]
+    }
+
+    /// Collapses every directory. A name being typed is given up: its place may be gone.
+    fn collapse_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.expanded.clear();
+        if self.name_edit.take().is_some() {
+            self.focus_tree(window);
+        }
+        cx.notify();
     }
 
     /// Expands a collapsed directory or collapses an expanded one. Its content is read from
@@ -798,7 +824,6 @@ impl Explorer {
 
 impl Render for Explorer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = xm_theme::colors(cx);
         let project = self.workspace.upgrade().and_then(|workspace| {
             let project = workspace.read(cx).project()?;
             let root = project.entry(project.root());
@@ -810,12 +835,9 @@ impl Render for Explorer {
                 self.name_edit = None;
                 self.project_path = Some(path);
             }
-            Some((
-                root.name().to_uppercase(),
-                visible_rows(project, &self.expanded),
-            ))
+            Some(visible_rows(project, &self.expanded))
         });
-        let Some((title, rows)) = project else {
+        let Some(rows) = project else {
             self.rows.clear();
             self.expanded.clear();
             self.selected = None;
@@ -848,34 +870,6 @@ impl Render for Explorer {
             }
         }
 
-        let button = |id: &'static str, label: &'static str, action: fn() -> Box<dyn Action>| {
-            div()
-                .id(id)
-                .px_1()
-                .rounded_sm()
-                .cursor_pointer()
-                .hover(|style| style.bg(colors.border))
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    // Not the workspace's own focus-on-click: the name field takes it.
-                    cx.stop_propagation();
-                    window.dispatch_action(action(), cx)
-                })
-                .child(label)
-        };
-        let header = div()
-            .h(xm_theme::sizes(cx).row_height)
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_1()
-            .pl_3()
-            .pr_1()
-            .text_xs()
-            .text_color(colors.text_muted)
-            .whitespace_nowrap()
-            .child(div().flex_1().overflow_hidden().child(title))
-            .child(button("explorer-new-file", "+F", || Box::new(NewFile)))
-            .child(button("explorer-new-folder", "+D", || Box::new(NewFolder)));
         let tree = uniform_list(
             "explorer-tree",
             self.rows.len(),
@@ -902,7 +896,6 @@ impl Render for Explorer {
             .on_drop(cx.listener(|this, dragged: &DraggedEntry, window, cx| {
                 this.drop_entry(dragged.id, None, window, cx)
             }))
-            .child(header)
             .child(tree)
             .children(
                 self.context_menu
