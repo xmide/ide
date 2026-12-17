@@ -155,6 +155,7 @@ pub mod run {
 /// `process` capability.
 pub mod process {
     pub use super::bindings::xmide::plugin::process::{
-        OutputStream, ProcessId, SpawnOptions, close_stdin, kill, spawn, write_stdin,
+        OutputStream, ProcessId, SpawnOptions, close_stdin, kill, spawn, spawn_background,
+        write_stdin,
     };
 }

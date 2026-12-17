@@ -33,6 +33,10 @@ id = "run-echo"
 title = "Hello: Run echo"
 
 [[contributes.commands]]
+id = "run-background-echo"
+title = "Hello: Run echo in the background"
+
+[[contributes.commands]]
 id = "run-cat"
 title = "Hello: Run cat"
 

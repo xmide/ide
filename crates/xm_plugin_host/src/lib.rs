@@ -284,7 +284,8 @@ pub trait HostHandler: Send + 'static {
 
     /// The plugin started the process `process` of its own, as `spec` says. Called on the
     /// plugin's thread, before anything the process does is handed to what
-    /// [`Self::sidecar_events`] gave. By default nothing is done.
+    /// [`Self::sidecar_events`] gave. Not called for one it started in the background
+    /// (decision-48), whose events are handed over all the same. By default nothing is done.
     fn process_started(&mut self, _plugin_id: &str, _process: SidecarId, _spec: &SidecarSpec) {}
 
     /// Where what the plugin's sidecars do is reported. Asked once, when the plugin is
@@ -661,11 +662,12 @@ impl State {
     }
 }
 
-impl bindings::xmide::plugin::process::Host for State {
-    fn spawn(
+impl State {
+    /// Starts a process for the plugin, if its manifest lets it.
+    fn start_sidecar(
         &mut self,
         options: bindings::xmide::plugin::process::SpawnOptions,
-    ) -> Result<u64, String> {
+    ) -> Result<(SidecarId, SidecarSpec), String> {
         if !self.may_spawn {
             let capability = "the plugin's manifest does not declare the process capability";
             return Err(format!("cannot start {}: {capability}", options.program));
@@ -678,9 +680,26 @@ impl bindings::xmide::plugin::process::Host for State {
         };
         let started = self.sidecars.start(&spec);
         let process = started.map_err(|error| error.to_string())?;
+        Ok((process, spec))
+    }
+}
+
+impl bindings::xmide::plugin::process::Host for State {
+    fn spawn(
+        &mut self,
+        options: bindings::xmide::plugin::process::SpawnOptions,
+    ) -> Result<u64, String> {
+        let (process, spec) = self.start_sidecar(options)?;
         self.handler
             .process_started(&self.plugin_id, process, &spec);
         Ok(process)
+    }
+
+    fn spawn_background(
+        &mut self,
+        options: bindings::xmide::plugin::process::SpawnOptions,
+    ) -> Result<u64, String> {
+        self.start_sidecar(options).map(|(process, _)| process)
     }
 
     fn write_stdin(&mut self, process: u64, bytes: Vec<u8>) -> Result<(), String> {

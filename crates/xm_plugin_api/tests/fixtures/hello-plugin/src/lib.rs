@@ -251,12 +251,16 @@ static PRINTED: Mutex<Vec<(ProcessId, Vec<u8>)>> = Mutex::new(Vec::new());
 
 /// Starts a program found in `PATH`, with nothing else set.
 fn spawn(program: &str, args: &[&str]) -> Result<ProcessId, String> {
-    process::spawn(&SpawnOptions {
+    process::spawn(&options(program, args))
+}
+
+fn options(program: &str, args: &[&str]) -> SpawnOptions {
+    SpawnOptions {
         program: program.into(),
         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         cwd: None,
         env: Vec::new(),
-    })
+    }
 }
 
 fn leaf(id: NodeId, kind: NodeKind) -> Node {
@@ -355,6 +359,10 @@ impl Plugin for Hello {
             }
             // A process that prints and ends by itself.
             "run-echo" => spawn("echo", &["hello from a sidecar"]).map(|_| ()),
+            "run-background-echo" => {
+                let options = options("echo", &["hello from the background"]);
+                process::spawn_background(&options).map(|_| ())
+            }
             // A process that is given input, and ends when the input does.
             "run-cat" => {
                 let cat = spawn("cat", &[])?;

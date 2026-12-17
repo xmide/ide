@@ -559,6 +559,22 @@ fn sidecar_output_reaches_the_plugin_and_sidecars_stop_with_their_plugin() {
     ];
     assert_eq!(reported, expected);
 
+    // One in the background is the same for the plugin, but is not announced to the IDE.
+    runtime.run_command("xmide.hello", "run-background-echo");
+    loop {
+        match next(&events) {
+            PluginEvent::ProcessStarted { program, .. } => panic!("{program} is announced"),
+            PluginEvent::Message { message, .. } => {
+                assert_eq!(
+                    message,
+                    "The process printed \"hello from the background\" and ended with Some(0)"
+                );
+                break;
+            }
+            _ => {}
+        }
+    }
+
     // A plugin that fails loses its processes, and is told nothing more about them.
     runtime.run_command("xmide.hello", "crash");
     wait_until_gone(&pid);

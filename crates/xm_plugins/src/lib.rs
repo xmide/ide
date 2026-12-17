@@ -1998,7 +1998,9 @@ mod tests {
         printed(1, OutputStream::Stdout, b"caf\xc3", cx);
         printed(1, OutputStream::Stderr, b"warning\n", cx);
         printed(1, OutputStream::Stdout, b"\xa9\n", cx);
-        printed(7, OutputStream::Stdout, b"of no process", cx);
+        // Of one started in the background, which was not announced.
+        printed(7, OutputStream::Stdout, b"not shown", cx);
+        exited(7, Some(0), cx);
         let first = "acme.hello: cargo build --release";
         let all = [
             channel(first, "cafwarning\n\u{e9}\n"),

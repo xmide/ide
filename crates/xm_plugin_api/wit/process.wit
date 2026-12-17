@@ -26,8 +26,15 @@ interface process {
     }
 
     /// Starts a process. Returns at once; an error says why it could not be started (the
-    /// capability is missing, the program was not found...).
+    /// capability is missing, the program was not found...). The user can read what it prints
+    /// in a channel of the Output panel.
     spawn: func(options: spawn-options) -> result<process-id, string>;
+
+    /// Starts a process as `spawn` does, without a channel in the Output panel (decision-48):
+    /// for what the plugin asks for itself, such as a tool that lists what is in a project.
+    /// All it prints and its exit are given to the plugin, which says to the user what they
+    /// have to know of it.
+    spawn-background: func(options: spawn-options) -> result<process-id, string>;
 
     /// Writes to the standard input of a process. Returns at once, also when the process is
     /// not reading: the IDE keeps the bytes and delivers them, in order, as it reads. An

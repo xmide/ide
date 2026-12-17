@@ -87,14 +87,16 @@ fn deliver_until_exit(plugin: &mut Plugin, events: &Receiver<SidecarEvent>) {
 #[test]
 fn a_plugin_without_the_process_capability_is_refused() {
     let (mut plugin, _shown, events) = load(false);
-    let error = plugin.run_command("run-echo").unwrap_err();
-    let PluginError::Command { message, .. } = &error else {
-        panic!("{error:?}");
-    };
-    assert_eq!(
-        message,
-        "cannot start echo: the plugin's manifest does not declare the process capability"
-    );
+    for command in ["run-echo", "run-background-echo"] {
+        let error = plugin.run_command(command).unwrap_err();
+        let PluginError::Command { message, .. } = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(
+            message,
+            "cannot start echo: the plugin's manifest does not declare the process capability"
+        );
+    }
     assert!(!plugin.is_failed());
     // Nothing was started.
     assert!(events.recv_timeout(Duration::from_millis(200)).is_err());

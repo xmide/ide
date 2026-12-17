@@ -280,7 +280,8 @@ pub enum PluginEvent {
         error: String,
     },
     /// A plugin started a process, which is `process` among its own. What it prints and its
-    /// end follow, unless the plugin is unloaded first.
+    /// end follow, unless the plugin is unloaded first. One started in the background is not
+    /// announced, but its output and its end are reported too: they are for nobody to show.
     ProcessStarted {
         plugin_id: String,
         process: SidecarId,

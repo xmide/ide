@@ -80,7 +80,16 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
 
     let process = &resolve.interfaces[package.interfaces["process"]];
     let functions: Vec<&str> = process.functions.keys().map(String::as_str).collect();
-    assert_eq!(functions, ["spawn", "write-stdin", "close-stdin", "kill"]);
+    assert_eq!(
+        functions,
+        [
+            "spawn",
+            "spawn-background",
+            "write-stdin",
+            "close-stdin",
+            "kill"
+        ]
+    );
 
     let editor = &resolve.interfaces[package.interfaces["editor"]];
     let functions: Vec<&str> = editor.functions.keys().map(String::as_str).collect();

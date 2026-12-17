@@ -464,6 +464,11 @@ for a process; `exit_code` is `None` if it was killed. `process::close_stdin(id)
 process its input is over and `process::kill(id)` stops it. The IDE stops the processes of a
 plugin when the plugin stops.
 
+The user can read what a process prints in a channel of its own in the Output panel. For one
+that is of no use to them, such as a tool the plugin asks what is in the project, start it with
+`process::spawn_background`, which is the same without the channel. If it fails, it is up to
+the plugin to say so.
+
 ## Projects
 
 A folder the user opens can hold several projects, of different languages: `backend/` with
@@ -527,6 +532,7 @@ a comment.
 | `tab::focus(instance)` | Brings it to the front |
 | `tab::close(instance)` | Closes it |
 | `process::spawn(options)` | Starts a process; needs the `process` capability |
+| `process::spawn_background(options)` | The same, without a channel in the Output panel |
 | `process::write_stdin(id, bytes)` | Writes to its standard input |
 | `process::close_stdin(id)` | Closes its standard input |
 | `process::kill(id)` | Stops it |
