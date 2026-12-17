@@ -515,13 +515,10 @@ fn each_bottom_panel_has_a_command_and_can_be_hidden(cx: &mut TestAppContext) {
         menu(cx),
         Some(vec!["Hide Output".into(), "Hide Terminal".into()])
     );
+    let first = cx.debug_bounds("dock-tab-output").unwrap().left();
     cx.simulate_keystrokes("down enter");
     assert_eq!(state(cx), shown(true, Some("terminal"), &["output"]));
-    let strip = cx.debug_bounds("bottom-dock-tabs").unwrap();
-    assert_eq!(
-        cx.debug_bounds("dock-tab-terminal").unwrap().left(),
-        strip.left()
-    );
+    assert_eq!(cx.debug_bounds("dock-tab-terminal").unwrap().left(), first);
     // The last one hidden: the dock stays, empty, and its menu brings them back.
     assert_eq!(
         menu(cx),
@@ -1094,6 +1091,92 @@ fn the_tabs_of_the_other_docks_show_the_badges_of_their_panels(cx: &mut TestAppC
         let selector: &'static str = format!("dock-tab-badge-{id}").leak();
         assert!(cx.debug_bounds(selector).is_none());
     }
+}
+
+#[gpui::test]
+fn the_active_tab_is_underlined_in_the_panes_and_in_the_docks(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let info = xm_icons::Icon::Info;
+        for id in ["log", "other-log"] {
+            let build = PlaceholderPanel::build(id);
+            let bottom = cx.default_global::<BottomPanelRegistry>();
+            bottom.register(id, id, info, build).unwrap();
+        }
+        for id in ["chat", "outline"] {
+            let build = PlaceholderPanel::build(id);
+            let secondary = cx.default_global::<SecondarySidePanelRegistry>();
+            secondary.register(id, id, info, build).unwrap();
+        }
+    });
+    cx.simulate_keystrokes("cmd-n cmd-n");
+    workspace.update(cx, |workspace, cx| {
+        workspace.pane().update(cx, |pane, cx| {
+            pane.activate_tab(0);
+            cx.notify();
+        });
+        workspace.bottom_dock.show();
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    for (active, height) in [
+        ("tab-Untitled-1", crate::tabs::EDITOR_TABS_HEIGHT),
+        ("dock-tab-log", crate::tabs::DOCK_TABS_HEIGHT),
+        ("dock-tab-chat", crate::tabs::EDITOR_TABS_HEIGHT),
+    ] {
+        let tab = cx.debug_bounds(active).expect(active);
+        let line: &'static str = format!("{active}-underline").leak();
+        let line = cx.debug_bounds(line).expect(active);
+        assert_eq!((line.left(), line.right()), (tab.left(), tab.right()));
+        // Down to the line under the strip.
+        assert_eq!(
+            (line.bottom(), tab.size.height),
+            (tab.bottom(), height - px(1.0))
+        );
+    }
+    for other in ["dock-tab-other-log", "dock-tab-outline"] {
+        assert!(cx.debug_bounds(other).is_some(), "{other}");
+        let line: &'static str = format!("{other}-underline").leak();
+        assert!(cx.debug_bounds(line).is_none(), "{other}");
+    }
+}
+
+#[gpui::test]
+fn an_unsaved_tab_has_a_dot_and_any_tab_is_closed_with_its_cross(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-n cmd-n");
+    let titles = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.pane().read(cx);
+            (0..pane.tab_count())
+                .map(|index| pane.title(index).unwrap().to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(titles(cx), ["Untitled-1", "Untitled-2", "Untitled-3"]);
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    let inside = |outer: &'static str, inner: &'static str, cx: &mut gpui::VisualTestContext| {
+        let (outer, inner) = (
+            cx.debug_bounds(outer).unwrap(),
+            cx.debug_bounds(inner).unwrap(),
+        );
+        assert!(outer.contains(&inner.origin) && outer.contains(&inner.bottom_right()));
+    };
+    inside("tab-Untitled-3", "tab-close-Untitled-3", cx);
+    inside("tab-close-Untitled-3", "tab-dot-Untitled-3", cx);
+    assert!(cx.debug_bounds("tab-dot-Untitled-1").is_none());
+
+    // A tab that is not active: its cross closes it without showing it first.
+    let close = cx.debug_bounds("tab-close-Untitled-1").unwrap().center();
+    cx.simulate_mouse_move(close, None, Modifiers::default());
+    cx.simulate_click(close, Modifiers::default());
+    assert_eq!(titles(cx), ["Untitled-2", "Untitled-3"]);
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.pane().read(cx).active_index(), Some(1));
+    });
 }
 
 #[gpui::test]

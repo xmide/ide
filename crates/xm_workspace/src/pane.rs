@@ -14,13 +14,13 @@
 
 use gpui::{
     AnyView, App, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    MouseButton, MouseDownEvent, Pixels, SharedString, Window, div, prelude::*, px,
+    MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*, px,
 };
 use xm_actions::{Keymap, display_keystrokes};
+use xm_icons::{Icon, icon};
 
+use crate::tabs::{EDITOR_TABS_HEIGHT, TabState, tab, tab_strip};
 use crate::{ActivateNextTab, ActivatePreviousTab, CloseActiveTab, NewTab};
-
-const TAB_BAR_HEIGHT: Pixels = px(34.0);
 
 struct Tab {
     title: SharedString,
@@ -339,15 +339,58 @@ impl Pane {
 
     fn render_tab(&self, index: usize, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
-        let is_active = self.active == Some(index);
-        // A modified tab shows a dot where the cross is, as in VS Code. It still closes.
-        let is_modified = self.tabs[index].modified;
-        let view = self.tabs[index].view.entity_id();
+        let Tab {
+            title,
+            view,
+            modified,
+            deleted,
+            ..
+        } = &self.tabs[index];
+        let state = match self.active == Some(index) {
+            true if self.is_active => TabState::Active,
+            true => TabState::ActiveElsewhere,
+            false => TabState::Inactive,
+        };
+        let view = view.entity_id();
+
+        // The active tab has a cross, the others while the pointer is over them. An unsaved
+        // one has a dot, which is a cross with the pointer on it, as in VS Code.
+        const TAB: &str = "tab";
+        const CLOSE: &str = "tab-close";
+        let place = || {
+            div()
+                .absolute()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+        };
+        let cross = place().child(icon(Icon::X, px(13.0), colors.text_muted));
+        let cross = match (modified, state) {
+            (true, _) => cross
+                .invisible()
+                .group_hover(CLOSE, |style| style.visible()),
+            (false, TabState::Inactive) => {
+                cross.invisible().group_hover(TAB, |style| style.visible())
+            }
+            (false, _) => cross,
+        };
+        let dot = modified.then(|| {
+            let selector = format!("tab-dot-{title}");
+            let dot = div().size(px(8.0)).rounded_full().bg(colors.text);
+            place()
+                .group_hover(CLOSE, |style| style.invisible())
+                .child(dot.debug_selector(|| selector))
+        });
+        let selector = format!("tab-close-{title}");
         let close_button = div()
-            .px_1()
+            .debug_selector(|| selector)
+            .group(CLOSE)
+            .relative()
+            .size(px(18.0))
+            .flex_none()
             .rounded_sm()
-            .text_color(colors.text_muted)
-            .hover(|style| style.bg(colors.border).text_color(colors.text))
+            .hover(|style| style.bg(colors.border))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |_, _: &MouseDownEvent, _window, cx| {
@@ -356,35 +399,11 @@ impl Pane {
                     cx.emit(PaneEvent::CloseRequested(view));
                 }),
             )
-            .child(if is_modified { "●" } else { "×" });
+            .children(dot)
+            .child(cross);
 
-        div()
-            .h_full()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .pl_3()
-            .pr_1()
-            .border_r_1()
-            .border_color(colors.border)
-            .cursor_pointer()
-            .when(is_active, |this| this.bg(colors.tab_active_background))
-            .when(!is_active, |this| this.text_color(colors.text_muted))
-            // A line under the active tab of the active pane. Not along its top, where the
-            // divider of a pane above would cover it.
-            .relative()
-            .when(is_active && self.is_active, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .w_full()
-                        .h(px(2.0))
-                        .bg(colors.accent),
-                )
-            })
+        tab(format!("tab-{title}"), state, &colors)
+            .group(TAB)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
@@ -395,8 +414,8 @@ impl Pane {
             )
             .child(
                 div()
-                    .when(self.tabs[index].deleted, |title| title.line_through())
-                    .child(self.tabs[index].title.clone()),
+                    .when(*deleted, |title| title.line_through())
+                    .child(title.clone()),
             )
             .child(close_button)
     }
@@ -407,25 +426,23 @@ impl Render for Pane {
         let colors = xm_theme::colors(cx);
 
         let new_tab_button = div()
-            .h_full()
-            .px_3()
+            .size(px(26.0))
+            .flex_none()
             .flex()
             .items_center()
+            .justify_center()
+            .rounded(px(7.0))
             .cursor_pointer()
-            .text_color(colors.text_muted)
-            .hover(|style| style.text_color(colors.text))
+            .hover(|style| style.bg(colors.border))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| this.request_new_tab(cx)),
             )
-            .child("+");
+            .child(icon(Icon::Plus, px(16.0), colors.text_muted));
 
-        // Tabs that do not fit are clipped for now; scrolling the tab bar comes later.
-        let tab_bar = div()
-            .h(TAB_BAR_HEIGHT)
-            .flex_none()
-            .flex()
-            .overflow_hidden()
+        let tab_bar = tab_strip(EDITOR_TABS_HEIGHT, &colors)
+            // Each has room for its cross at the right.
+            .gap(px(6.0))
             .bg(colors.tab_bar_background)
             .children((0..self.tabs.len()).map(|index| self.render_tab(index, cx)))
             .child(new_tab_button);

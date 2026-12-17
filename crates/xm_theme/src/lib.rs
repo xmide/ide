@@ -68,9 +68,8 @@ pub struct ThemeColors {
     pub editor_cursor: Hsla,
     /// Behind selected text.
     pub editor_selection: Hsla,
-    /// The strip holding the tabs, and the tabs that are not active.
+    /// The strip holding the tabs of a pane.
     pub tab_bar_background: Hsla,
-    pub tab_active_background: Hsla,
     /// The bottom dock's, and the secondary side dock's.
     pub bottom_dock_background: Hsla,
 
@@ -270,7 +269,7 @@ mod tests {
                     colors.editor_selection,
                 ),
                 ("line number", colors.editor_line_number, editor),
-                ("tab", text, colors.tab_active_background),
+                ("tab", text, colors.tab_bar_background),
                 ("other tab", muted, colors.tab_bar_background),
             ];
             for back in lists.into_iter().chain(selected).chain(inputs) {

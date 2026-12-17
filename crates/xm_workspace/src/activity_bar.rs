@@ -4,16 +4,14 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyView, App, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Window, div,
-    prelude::*, px,
+    AnyView, App, Context, Div, MouseButton, MouseDownEvent, SharedString, Window, prelude::*, px,
 };
 
 use crate::rail::render_badge;
+use crate::tabs::{DOCK_TABS_HEIGHT, EDITOR_TABS_HEIGHT, TabState, tab, tab_strip};
 use crate::{
     BottomPanelRegistry, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry, Workspace,
 };
-
-const DOCK_TABS_HEIGHT: Pixels = px(28.0);
 
 /// The docks that show registered panels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,10 +131,10 @@ impl Workspace {
     /// panel. The bottom dock's has no tab for a hidden panel, and a menu on a right-click.
     pub(crate) fn render_dock_tabs(&self, dock: PanelDock, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
-        let (active, background) = match dock {
-            PanelDock::Bottom => (&self.active_bottom_panel, colors.bottom_dock_background),
-            PanelDock::Secondary => (&self.active_secondary_panel, colors.bottom_dock_background),
-            PanelDock::Side => (&self.active_panel, colors.side_dock_background),
+        let active = match dock {
+            PanelDock::Bottom => &self.active_bottom_panel,
+            PanelDock::Secondary => &self.active_secondary_panel,
+            PanelDock::Side => &self.active_panel,
         };
         let registry = panel_registry(dock, cx);
         let panels: Vec<SidePanel> = registry
@@ -145,25 +143,16 @@ impl Workspace {
             .filter(|panel| dock != PanelDock::Bottom || !self.is_bottom_panel_hidden(&panel.id))
             .collect();
         let tabs = panels.into_iter().map(|panel| {
-            let is_active = active.as_ref() == Some(&panel.id);
+            let state = match active.as_ref() == Some(&panel.id) {
+                true => TabState::Active,
+                false => TabState::Inactive,
+            };
             let selector = format!("dock-tab-{}", panel.id);
             let badge = panel.badge.map(|count| {
                 let selector = format!("dock-tab-badge-{}", panel.id);
                 render_badge(count, &colors).debug_selector(|| selector)
             });
-            div()
-                .debug_selector(|| selector)
-                .h_full()
-                .px(px(10.0))
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .border_b_2()
-                .border_color(if is_active { colors.accent } else { background })
-                .when(!is_active, |this| {
-                    this.text_color(colors.text_muted)
-                        .hover(|style| style.text_color(colors.text))
-                })
+            tab(selector, state, &colors)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, _window, cx| match dock {
@@ -172,18 +161,17 @@ impl Workspace {
                         PanelDock::Bottom => this.select_bottom_panel(&panel.id, cx),
                     }),
                 )
-                .gap(px(6.0))
                 .child(panel.title)
                 .children(badge)
         });
-        div()
-            .h(DOCK_TABS_HEIGHT)
-            .flex_none()
-            .flex()
-            .flex_row()
-            .overflow_hidden()
-            .border_b_1()
-            .border_color(colors.border)
+        let height = match dock {
+            PanelDock::Bottom => DOCK_TABS_HEIGHT,
+            // Beside the tabs of the panes: the lines under them are one.
+            PanelDock::Secondary | PanelDock::Side => EDITOR_TABS_HEIGHT,
+        };
+        tab_strip(height, &colors)
+            .gap(px(16.0))
+            .text_size(px(12.5))
             .when(dock == PanelDock::Bottom, |strip| {
                 strip
                     .debug_selector(|| "bottom-dock-tabs".into())

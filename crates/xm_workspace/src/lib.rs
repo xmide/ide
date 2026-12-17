@@ -85,6 +85,7 @@ mod search_panel;
 mod secondary_dock;
 mod session;
 mod status_bar;
+mod tabs;
 mod terminal_keys;
 mod terminal_panel;
 mod test_explorer;
