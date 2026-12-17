@@ -1,5 +1,5 @@
 //! Reads markdown into what is drawn of it (decision-42): a flat list of blocks of text, each
-//! with the lists and quotes it is in. [`crate::markdown_view`] draws them.
+//! with the lists and quotes it is in. [`crate::draw`] draws them.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -90,7 +90,7 @@ fn language_of(kind: &CodeBlockKind) -> Option<SharedString> {
 }
 
 /// A place in the text: a block, and a byte of its text.
-pub(crate) type Place = (usize, usize);
+pub type Place = (usize, usize);
 
 #[derive(Default)]
 struct Reader {

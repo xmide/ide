@@ -8,7 +8,6 @@
 
 mod canvas;
 mod image;
-mod markdown;
 mod markdown_view;
 mod table;
 mod tree;
@@ -19,9 +18,9 @@ use std::sync::Arc;
 use gpui::{Modifiers, MouseButton};
 
 pub use canvas::{Canvas, Command, PathStep, Position, Stroke, TextAlign};
-pub use markdown_view::CodeHighlighter;
 pub use tree::{TableRows, TreeError, UiTree};
 pub use view::TreeView;
+pub use xm_markdown::CodeHighlighter;
 pub use xm_theme::Color;
 
 /// Identifies a node inside one view. Chosen by the plugin and stable for as long as the node

@@ -1,0 +1,17 @@
+[package]
+name = "xm_markdown"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+gpui.workspace = true
+pulldown-cmark.workspace = true
+xm_text.workspace = true
+xm_theme.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

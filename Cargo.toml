@@ -47,7 +47,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 # MIT OR Apache-2.0. Already built for GPUI; the paths of drawings (xm_ui_tree).
 lyon = "1.0"
-# MIT. The markdown in the views of plugins (xm_ui_tree).
+# MIT. Reads markdown (xm_markdown).
 pulldown-cmark = { version = "0.13", default-features = false }
 # Without `unicode_lines`: only LF, CRLF and CR break lines, like LSP and other editors.
 regex = "1"
@@ -80,6 +80,7 @@ xm_actions = { path = "crates/xm_actions" }
 xm_editor = { path = "crates/xm_editor" }
 xm_dap = { path = "crates/xm_dap" }
 xm_lsp = { path = "crates/xm_lsp" }
+xm_markdown = { path = "crates/xm_markdown" }
 xm_plugin_api = { path = "crates/xm_plugin_api" }
 xm_plugin_host = { path = "crates/xm_plugin_host" }
 xm_plugins = { path = "crates/xm_plugins" }

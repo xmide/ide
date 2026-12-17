@@ -1,0 +1,347 @@
+//! Draws the blocks of a text, and finds what is under a point of them.
+
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, App, Font, FontStyle, FontWeight, Global, Hsla, Pixels, Point, StrikethroughStyle,
+    StyledText, TextLayout, TextRun, UnderlineStyle, div, font, prelude::*, px,
+};
+use xm_text::HighlightSpan;
+use xm_theme::ThemeColors;
+
+use crate::read::{Block, BlockKind, Level, Place, Style, read, text_between};
+
+/// How much larger than the text around them headings are, by their level.
+const HEADING_SIZES: [f32; 6] = [1.7, 1.4, 1.2, 1.1, 1.0, 1.0];
+/// How far in the text of a list item starts.
+const ITEM_INDENT: Pixels = px(22.0);
+/// Lists and quotes further in than this are drawn as deep as this.
+const MAX_LEVELS: usize = 12;
+
+/// Says what the pieces of a code are, given the name of its language and the code, or `None`
+/// if it does not know the language. A GPUI global, set by whoever knows languages: without
+/// it, blocks of code have one colour.
+pub struct CodeHighlighter(pub fn(&str, &str, &App) -> Option<Vec<HighlightSpan>>);
+
+impl Global for CodeHighlighter {}
+
+/// What a text is drawn with.
+pub struct Look<'a> {
+    /// The font of the text around it.
+    pub font: &'a Font,
+    /// The family of the font of code.
+    pub code_font: &'static str,
+    /// The size of a paragraph. Headings are larger.
+    pub size: Pixels,
+    pub colors: &'a ThemeColors,
+}
+
+/// A text that was read, to be drawn as many times as needed. Cheap to clone.
+#[derive(Clone)]
+pub struct Markdown {
+    blocks: Rc<[Block]>,
+}
+
+impl Markdown {
+    /// Reads `source`. Its blocks of code are highlighted if [`CodeHighlighter`] knows their
+    /// language.
+    pub fn new(source: &str, cx: &App) -> Self {
+        let blocks = read_highlighted(source, cx).into();
+        Self { blocks }
+    }
+
+    /// The end of the text; it starts at `(0, 0)`. `None` if there is no text.
+    pub fn end(&self) -> Option<Place> {
+        let last = self.blocks.last()?;
+        Some((self.blocks.len() - 1, last.text.len()))
+    }
+
+    /// The text between two places, the first one first, as it is copied: plain, with the
+    /// bullets of the items that start in it, if there is more than one block.
+    pub fn text_between(&self, from: Place, to: Place) -> String {
+        text_between(&self.blocks, from, to)
+    }
+
+    /// The blocks, to go one under the other, with the text between two places marked as
+    /// selected, the first one first. And what finds the text under a point, once they have
+    /// been drawn.
+    pub fn draw(&self, selected: Option<(Place, Place)>, look: &Look) -> (Vec<AnyElement>, Shown) {
+        let mut layouts = Vec::with_capacity(self.blocks.len());
+        let mut drawn = Vec::with_capacity(self.blocks.len());
+        for (index, block) in self.blocks.iter().enumerate() {
+            let selected = selected.and_then(|(from, to)| {
+                let start = if index == from.0 { from.1 } else { 0 };
+                let end = if index == to.0 {
+                    to.1
+                } else {
+                    block.text.len()
+                };
+                (from.0 <= index && index <= to.0).then_some(start..end)
+            });
+            let text = StyledText::new(block.text.clone()).with_runs(runs(block, selected, look));
+            layouts.push(text.layout().clone());
+            let next = self.blocks.get(index + 1).map(|next| next.kind);
+            let is_close = (block.kind, next) == (BlockKind::Tight, Some(BlockKind::Tight));
+            let space = if is_close { px(3.0) } else { px(9.0) };
+            drawn.push(draw_block(block, text, space, look));
+        }
+        let blocks = self.blocks.clone();
+        (drawn, Shown { blocks, layouts })
+    }
+}
+
+/// The blocks of a text, with those of code highlighted if their language is known.
+fn read_highlighted(source: &str, cx: &App) -> Vec<Block> {
+    let mut blocks = read(source);
+    if let Some(CodeHighlighter(highlight)) = cx.try_global() {
+        for block in &mut blocks {
+            let language = block.language.as_ref();
+            if let Some(spans) = language.and_then(|it| highlight(it, &block.text, cx)) {
+                block.highlight(&spans);
+            }
+        }
+    }
+    blocks
+}
+
+/// A block with the bars of the quotes and the bullets of the lists it is in. The `space`
+/// after it is inside it, so the bar of a quote has no gaps.
+fn draw_block(block: &Block, text: StyledText, space: Pixels, look: &Look) -> AnyElement {
+    let colors = look.colors;
+    let size = match block.kind {
+        BlockKind::Heading(level) => HEADING_SIZES[usize::from(level) - 1],
+        _ => 1.0,
+    };
+    let content = div().flex_1().min_w_0().pb(space);
+    let content = match block.kind {
+        BlockKind::Rule => {
+            // Its text, which is empty, keeps the place of the block in the selection.
+            let line = div().absolute().top_1_2().left_0().right_0().h(px(1.0));
+            let place = div().relative().child(text);
+            content.child(place.child(line.bg(colors.border)))
+        }
+        BlockKind::Code => content.child(
+            div()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(code_background(colors))
+                .child(text),
+        ),
+        _ => content.child(text),
+    };
+    let levels = block.levels.iter().take(MAX_LEVELS).map(|level| {
+        let level_of = div().flex_none();
+        match level {
+            Level::Quote => level_of.w(px(3.0)).mr(px(10.0)).bg(colors.border),
+            Level::Item(marker) => level_of
+                .min_w(ITEM_INDENT)
+                .pr(px(6.0))
+                .text_color(colors.text_muted)
+                .children(marker.clone()),
+        }
+    });
+    div()
+        .flex()
+        .flex_row()
+        .min_w_0()
+        .text_size(look.size * size)
+        .children(levels)
+        .child(content)
+        .into_any_element()
+}
+
+/// A text as it is on screen, to find what is under the pointer.
+pub struct Shown {
+    blocks: Rc<[Block]>,
+    layouts: Vec<TextLayout>,
+}
+
+impl Shown {
+    /// The place in the text nearest to a point.
+    pub fn place_at(&self, point: Point<Pixels>) -> Option<Place> {
+        let below = |layout: &TextLayout| point.y < layout.bounds().bottom();
+        let Some(index) = self.layouts.iter().position(below) else {
+            let last = self.blocks.len().checked_sub(1)?;
+            return Some((last, self.blocks[last].text.len()));
+        };
+        let (layout, text) = (&self.layouts[index], &self.blocks[index].text);
+        let at = match layout.index_for_position(point) {
+            Err(nearest) => nearest.min(text.len()),
+            // The side of the character that is nearer.
+            Ok(at) => {
+                let next = at + text[at..].chars().next().map_or(0, char::len_utf8);
+                let sides = [at, next].map(|side| layout.position_for_index(side));
+                match sides {
+                    [Some(left), Some(right)]
+                        if left.y == right.y && point.x > (left.x + right.x) / 2.0 =>
+                    {
+                        next
+                    }
+                    _ => at,
+                }
+            }
+        };
+        Some((index, at))
+    }
+
+    /// The link whose text is at a point.
+    pub fn link_at(&self, point: Point<Pixels>) -> Option<Arc<str>> {
+        let mut blocks = self.blocks.iter().zip(&self.layouts);
+        let (block, layout) = blocks.find(|(_, layout)| layout.bounds().contains(&point))?;
+        let at = layout.index_for_position(point).ok()?;
+        let mut pieces = block.pieces.iter();
+        pieces
+            .find(|(range, _)| range.contains(&at))?
+            .1
+            .link
+            .clone()
+    }
+}
+
+/// Whether a link is one the system opens. Any other is for whoever shows the text: it may
+/// come from anywhere, and other schemes can start other programs.
+pub fn is_for_the_system(target: &str) -> bool {
+    let scheme = target.split_once(':').map(|(scheme, _)| scheme);
+    let known = ["http", "https", "mailto"];
+    scheme.is_some_and(|scheme| known.iter().any(|known| scheme.eq_ignore_ascii_case(known)))
+}
+
+/// Behind code. Seen on any background of the theme, which a view can be on several of.
+fn code_background(colors: &ThemeColors) -> Hsla {
+    colors.text.opacity(0.1)
+}
+
+/// How each piece of a block's text is drawn, with the selected part marked.
+fn runs(block: &Block, selected: Option<Range<usize>>, look: &Look) -> Vec<TextRun> {
+    let colors = look.colors;
+    let is_code = block.kind == BlockKind::Code;
+    let is_quote = block.levels.contains(&Level::Quote);
+    let selected = selected.unwrap_or(0..0);
+    let mut runs = Vec::new();
+    for (range, style) in &block.pieces {
+        let Style {
+            strong,
+            emphasis,
+            strikethrough,
+            code,
+            link,
+            syntax,
+        } = style;
+        let color = match (link, syntax) {
+            (Some(_), _) => colors.accent,
+            (None, Some(kind)) => colors.syntax.color(*kind),
+            (None, None) if is_quote => colors.text_muted,
+            (None, None) => colors.text,
+        };
+        let mut font = match is_code || *code {
+            true => font(look.code_font),
+            false => look.font.clone(),
+        };
+        if *strong || matches!(block.kind, BlockKind::Heading(_)) {
+            font.weight = FontWeight::BOLD;
+        }
+        if *emphasis {
+            font.style = FontStyle::Italic;
+        }
+        let cut = |at: usize| at.clamp(range.start, range.end);
+        let (from, to) = (cut(selected.start), cut(selected.end));
+        for (part, is_selected) in [
+            (range.start..from, false),
+            (from..to, true),
+            (to..range.end, false),
+        ] {
+            if part.is_empty() {
+                continue;
+            }
+            let background = code.then_some(code_background(colors));
+            runs.push(TextRun {
+                len: part.len(),
+                font: font.clone(),
+                color,
+                background_color: match is_selected {
+                    true => Some(colors.editor_selection),
+                    false => background,
+                },
+                underline: link.is_some().then_some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(color),
+                    wavy: false,
+                }),
+                strikethrough: strikethrough.then_some(StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: Some(color),
+                }),
+            });
+        }
+    }
+    runs
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use xm_text::SyntaxKind;
+
+    use super::*;
+
+    fn look<'a>(font: &'a Font, colors: &'a ThemeColors) -> Look<'a> {
+        Look {
+            font,
+            code_font: "Code",
+            size: px(16.0),
+            colors,
+        }
+    }
+
+    #[gpui::test]
+    fn pieces_are_drawn_in_the_colours_of_the_theme(cx: &mut TestAppContext) {
+        cx.update(xm_theme::init);
+        let colors = cx.update(|cx| xm_theme::colors(cx));
+        let drawn = |source: &str, selected| {
+            runs(&read(source)[0], selected, &look(&font("Base"), &colors))
+        };
+        let heading = drawn("# Title", None);
+        assert_eq!(heading[0].font.weight, FontWeight::BOLD);
+        assert_eq!(heading[0].color, colors.text);
+        let link = &drawn("[a](b)", None)[0];
+        assert_eq!(
+            (link.color, link.underline.is_some()),
+            (colors.accent, true)
+        );
+        assert_eq!(drawn("> said", None)[0].color, colors.text_muted);
+        let code = &drawn("`a`", None)[0];
+        assert_eq!(code.font.family, "Code");
+        assert_eq!(code.background_color, Some(code_background(&colors)));
+        assert_eq!(drawn("```\na\n```", None)[0].font.family, "Code");
+        // Code in a language that is known, in the colours of the editor.
+        cx.update(|cx| {
+            cx.set_global(CodeHighlighter(|language, code, _| {
+                let keyword = HighlightSpan::new(0..code.len() - 1, SyntaxKind::Keyword);
+                (language == "known").then(|| vec![keyword])
+            }));
+        });
+        let code = |language: &str| {
+            let source = format!("> ```{language}\n> abc\n> ```");
+            let blocks = cx.update(|cx| read_highlighted(&source, cx));
+            let runs = runs(&blocks[0], Some(0..1), &look(&font("Base"), &colors));
+            let part = |run: &TextRun| (run.len, run.color, run.background_color.is_some());
+            assert!(runs.iter().all(|run| run.font.family == "Code"));
+            runs.iter().map(part).collect::<Vec<_>>()
+        };
+        let (keyword, rest) = (colors.syntax.color(SyntaxKind::Keyword), colors.text_muted);
+        let expected = [(1, keyword, true), (1, keyword, false), (1, rest, false)];
+        assert_eq!(code("known"), expected);
+        for other in ["other", ""] {
+            assert_eq!(code(other), [(1, rest, true), (2, rest, false)]);
+        }
+        // What is selected, across two pieces.
+        let parts = drawn("ab*cd*", Some(1..3));
+        let parts = parts.iter().map(|run| (run.len, run.background_color));
+        let marked = Some(colors.editor_selection);
+        let expected = [(1, None), (1, marked), (1, marked), (1, None)];
+        assert_eq!(parts.collect::<Vec<_>>(), expected);
+    }
+}

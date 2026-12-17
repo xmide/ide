@@ -8,7 +8,6 @@ publish = false
 gpui.workspace = true
 image = { workspace = true, features = ["gif", "jpeg", "webp"] }
 lyon.workspace = true
-pulldown-cmark.workspace = true
 resvg = { workspace = true, features = [
     "memmap-fonts",
     "raster-images",
@@ -16,7 +15,7 @@ resvg = { workspace = true, features = [
     "text",
 ] }
 xm_editor.workspace = true
-xm_text.workspace = true
+xm_markdown.workspace = true
 xm_theme.workspace = true
 
 [dev-dependencies]

@@ -7958,6 +7958,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_markdown"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "pulldown-cmark",
+ "xm_text",
+ "xm_theme",
+]
+
+[[package]]
 name = "xm_plugin_api"
 version = "0.1.0"
 dependencies = [
@@ -8067,11 +8077,10 @@ dependencies = [
  "gpui",
  "image",
  "lyon",
- "pulldown-cmark",
  "resvg",
  "xm_actions",
  "xm_editor",
- "xm_text",
+ "xm_markdown",
  "xm_theme",
 ]
 
