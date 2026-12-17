@@ -169,7 +169,7 @@ impl Render for CommandPalette {
             .mb(px(4.0))
             .px(px(10.0))
             .py(px(5.0))
-            .rounded(xm_theme::POPUP_ROW_RADIUS)
+            .rounded(xm_theme::CONTROL_RADIUS)
             .bg(colors.input_background)
             .child(self.query_editor.clone());
 

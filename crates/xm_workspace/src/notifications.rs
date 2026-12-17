@@ -16,8 +16,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, App, Context, Div, Entity, FontWeight, Global, SharedString, Stateful,
-    div, prelude::*, px, relative,
+    Animation, AnimationExt, App, Context, Div, Entity, Global, SharedString, Stateful, div,
+    prelude::*, px, relative,
 };
 
 use xm_icons::{Icon, icon};
@@ -296,7 +296,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(xm_theme::POPUP_ROW_RADIUS)
+                        .rounded(xm_theme::CONTROL_RADIUS)
                         .cursor_pointer()
                         .hover(|this| this.bg(colors.list_selection_background))
                         .on_click({
@@ -335,7 +335,7 @@ impl Workspace {
                         let center = center.clone();
                         let name = format!("notification-action-{id}-{index}");
                         // The first answer is the main one.
-                        answer_button(name, label.clone(), index == 0, &colors).on_click(
+                        answer_button(name, label.clone(), index == 0, cx).on_click(
                             move |_, _window, cx| {
                                 center.update(cx, |center, cx| center.answer(id, index, cx));
                             },
@@ -345,7 +345,7 @@ impl Workspace {
                 if progress.is_some_and(|progress| progress.cancellable) {
                     let center = center.clone();
                     let name = format!("notification-cancel-{id}");
-                    let cancel = answer_button(name, "Cancel".into(), false, &colors).on_click(
+                    let cancel = answer_button(name, "Cancel".into(), false, cx).on_click(
                         move |_, _window, cx| {
                             center.update(cx, |center, cx| center.dismiss(id, cx));
                         },
@@ -455,53 +455,18 @@ impl Workspace {
     }
 }
 
-/// A button of a notification: the main one in the accent colour, any other quiet.
-fn answer_button(
-    name: String,
-    label: SharedString,
-    main: bool,
-    colors: &xm_theme::ThemeColors,
-) -> Stateful<Div> {
-    let (background, text) = match main {
-        true => (colors.button_background, colors.button_foreground),
-        false => (colors.list_selection_background, colors.text),
-    };
-    div()
+/// A button of a notification, the main one or any other.
+fn answer_button(name: String, label: SharedString, main: bool, cx: &App) -> Stateful<Div> {
+    xm_theme::button(main, cx)
         .id(SharedString::from(name.clone()))
         .debug_selector(move || name)
-        .h(px(28.0))
-        .px(px(12.0))
-        .flex()
-        .items_center()
-        .rounded(xm_theme::POPUP_ROW_RADIUS)
-        .cursor_pointer()
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .bg(background)
-        .text_color(text)
         .hover(|this| this.opacity(0.85))
         .child(label)
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::Styled;
-
-    use super::{answer_button, shortened};
-
-    #[test]
-    fn only_the_main_button_is_in_the_accent_colour() {
-        let colors = xm_theme::Theme::dark().colors;
-        let background = |main| {
-            let mut button = answer_button("yes".into(), "Yes".into(), main, &colors);
-            button.style().background.clone()
-        };
-        assert_eq!(background(true), Some(colors.button_background.into()));
-        assert_eq!(
-            background(false),
-            Some(colors.list_selection_background.into())
-        );
-    }
+    use super::shortened;
 
     #[test]
     fn a_long_message_is_shortened_to_its_first_lines() {

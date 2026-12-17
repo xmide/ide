@@ -178,7 +178,7 @@ impl TreeView {
             NodeKind::Column => div()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .min_w_0()
                 .min_h_0()
                 // A table, or a canvas without one, has no height of its own: the column takes the room there is,
@@ -190,33 +190,25 @@ impl TreeView {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .min_w_0()
                 .children(self.render_children(node, true, colors, cx))
                 .into_any_element(),
             NodeKind::Text(text) => div().child(SharedString::from(text)).into_any_element(),
-            NodeKind::Button(label) => div()
+            NodeKind::Button(label) => xm_theme::button(true, cx)
                 .id(element_id("ui-button"))
                 .debug_selector(|| format!("ui-node-{id}"))
-                .flex_none()
-                .px(px(10.0))
-                .py(px(3.0))
-                .rounded_sm()
-                .bg(colors.button_background)
-                .text_color(colors.button_foreground)
-                .cursor_pointer()
                 .hover(|this| this.opacity(0.85))
                 .on_click(cx.listener(move |_, _, _window, cx| cx.emit(Event::Click(id))))
                 .child(SharedString::from(label))
                 .into_any_element(),
-            NodeKind::TextInput(_) => div()
+            NodeKind::TextInput(_) => xm_theme::field(cx)
                 .debug_selector(|| format!("ui-node-{id}"))
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .bg(colors.input_background)
                 .when(in_row, |this| this.flex_1().min_w(px(40.0)))
-                .children(self.inputs.get(&id).map(|input| input.editor.clone()))
+                .children(self.inputs.get(&id).map(|input| {
+                    let editor = input.editor.clone();
+                    div().flex_1().min_w_0().child(editor)
+                }))
                 .into_any_element(),
             NodeKind::Table(table) => self.render_table(id, table, colors, cx),
             NodeKind::Image(_) => self.render_image(id, colors),
@@ -230,8 +222,8 @@ impl TreeView {
                         .id(("ui-list-item", item_id as usize))
                         .debug_selector(|| format!("ui-node-{item_id}"))
                         .px_2()
-                        .py(px(2.0))
-                        .rounded_sm()
+                        .py(px(3.0))
+                        .rounded(xm_theme::CONTROL_RADIUS)
                         .cursor_pointer()
                         .hover(move |this| this.bg(hover))
                         .on_click(
@@ -386,6 +378,22 @@ mod tests {
 
     fn input_text(view: &Entity<TreeView>, cx: &mut VisualTestContext) -> Option<String> {
         view.read_with(cx, |view, _| view.input_text(2).map(str::to_owned))
+    }
+
+    #[gpui::test]
+    fn a_field_and_a_button_side_by_side_line_up(cx: &mut TestAppContext) {
+        cx.update(xm_theme::init);
+        let build = |window: &mut Window, cx: &mut Context<TreeView>| {
+            TreeView::new(sample(), window, cx).unwrap()
+        };
+        let (_view, cx) = cx.add_window_view(build);
+        cx.run_until_parked();
+        let [field, button] = ["ui-node-2", "ui-node-3"].map(|it| cx.debug_bounds(it).unwrap());
+        assert_eq!(
+            (field.top(), field.bottom()),
+            (button.top(), button.bottom())
+        );
+        assert!(field.size.width > px(0.0) && field.right() <= button.left());
     }
 
     #[gpui::test]

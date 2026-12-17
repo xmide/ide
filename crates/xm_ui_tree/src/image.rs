@@ -156,7 +156,7 @@ pub(crate) fn problem(place: Div, text: String, colors: &ThemeColors) -> AnyElem
     place
         .px_2()
         .py_1()
-        .rounded_sm()
+        .rounded(xm_theme::CONTROL_RADIUS)
         .border_1()
         .border_color(colors.border)
         .text_color(colors.text_muted)

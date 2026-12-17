@@ -1392,7 +1392,7 @@ mod tests {
         assert_eq!(fixed, size(px(80.0), px(40.0)));
         assert_eq!(filling.width, px(400.0));
         // All the height but what the others and the two gaps take.
-        let gaps = px(12.0);
+        let gaps = px(16.0);
         assert_eq!(
             filling.height + fixed.height + wrong.height + gaps,
             px(600.0)

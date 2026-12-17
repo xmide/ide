@@ -145,7 +145,7 @@ fn draw_block(block: &Block, text: StyledText, space: Pixels, look: &Look) -> An
         BlockKind::Code => div()
             .px_2()
             .py_1()
-            .rounded_sm()
+            .rounded(xm_theme::CONTROL_RADIUS)
             .bg(code_background(colors))
             .child(text),
         _ => div().child(text),

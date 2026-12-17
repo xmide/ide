@@ -33,7 +33,7 @@ use xm_theme::ThemeColors;
 
 use crate::{Event, NodeId, NodeKind, Table, TableSort, TreeView};
 
-const FILTER_HEIGHT: Pixels = px(28.0);
+const FILTER_HEIGHT: Pixels = px(34.0);
 /// How wide the part of a column title that resizes its column is, at its right edge.
 const EDGE: Pixels = px(6.0);
 /// The narrowest a column can be made.
@@ -119,13 +119,7 @@ struct DraggedColumn {
 
 impl Render for DraggedColumn {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = xm_theme::colors(cx);
-        div()
-            .px_2()
-            .rounded_sm()
-            .bg(colors.list_selection_background)
-            .text_color(colors.text)
-            .child(self.title.clone())
+        xm_theme::tooltip(cx).child(self.title.clone())
     }
 }
 
@@ -553,11 +547,8 @@ impl TreeView {
         let filters = (!state.filters.is_empty()).then(|| {
             let fields = columns.iter().map(|&(place, width)| {
                 let field = state.filters.get(place).map(|field| {
-                    div()
-                        .px_1()
-                        .rounded_sm()
-                        .bg(colors.input_background)
-                        .child(field.editor.clone())
+                    let editor = field.editor.clone();
+                    xm_theme::field(cx).child(div().flex_1().min_w_0().child(editor))
                 });
                 cell(width)
                     .debug_selector(|| format!("ui-table-{id}-filter-{place}"))

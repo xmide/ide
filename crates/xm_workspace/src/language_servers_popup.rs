@@ -118,7 +118,7 @@ impl Workspace {
                 .debug_selector(move || format!("{name}-{serial}"))
                 .flex_none()
                 .px_2()
-                .rounded(xm_theme::POPUP_ROW_RADIUS)
+                .rounded(xm_theme::CONTROL_RADIUS)
                 .cursor_pointer()
                 .hover(|button| button.bg(colors.list_selection_background))
                 .child(label)

@@ -1,14 +1,13 @@
 //! How what floats over the window looks (decision-39): menus, lists to choose from, hover,
 //! notifications, tooltips. Who draws one adds its place, its size and what is in it.
 
+use crate::CONTROL_RADIUS;
 use gpui::{App, BoxShadow, Div, Pixels, Styled, div, point, prelude::*, px};
 
 /// What a popup with rows leaves around them.
 pub const POPUP_PADDING: Pixels = px(6.0);
 /// The line around a popup.
 pub const POPUP_BORDER: Pixels = px(1.0);
-/// Of a row in a popup, and of the buttons and fields in it.
-pub const POPUP_ROW_RADIUS: Pixels = px(7.0);
 
 /// The surface of a popup: background, border, corners and shadow.
 #[must_use]
@@ -37,7 +36,7 @@ pub fn popup_row(chosen: bool, cx: &App) -> Div {
         .flex()
         .items_center()
         .whitespace_nowrap()
-        .rounded(POPUP_ROW_RADIUS)
+        .rounded(CONTROL_RADIUS)
         .cursor_pointer()
         .when(chosen, |row| row.bg(colors.list_selection_background))
 }
@@ -45,7 +44,7 @@ pub fn popup_row(chosen: bool, cx: &App) -> Div {
 /// A few words by the pointer: a popup with smaller corners.
 #[must_use]
 pub fn tooltip(cx: &App) -> Div {
-    popup(cx).px_2().py_0p5().rounded(POPUP_ROW_RADIUS)
+    popup(cx).px_2().py_0p5().rounded(CONTROL_RADIUS)
 }
 
 #[cfg(test)]
