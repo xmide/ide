@@ -99,8 +99,9 @@ pub use close::quit;
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use context_menu::{ContextMenu, ContextMenuItem};
 pub use contributions::{
-    BottomPanelRegistry, BuildPanelView, DuplicateId, FocusPanelView, SecondarySidePanelRegistry,
-    SidePanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry, StatusItem,
+    BottomPanelRegistry, BuildPanelView, DuplicateId, FocusPanelView, PanelIcon,
+    SecondarySidePanelRegistry, SidePanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
+    StatusItem,
 };
 pub use custom_editors::{
     AnswerEditorRequest, BuildEditorView, CustomEditor, CustomEditorData, CustomEditorRegistry,

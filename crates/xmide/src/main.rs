@@ -10,6 +10,7 @@ use gpui::{
     prelude::*, px, size,
 };
 use xm_actions::{ActionRegistry, Keymap};
+use xm_icons::{Icon, IconAssets};
 use xm_workspace::{
     BottomPanelRegistry, DebugPanel, Explorer, OpenFolder, OutputPanel, Save, SearchPanel,
     SidePanelRegistry, StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel,
@@ -97,18 +98,46 @@ fn init_actions(cx: &mut App) {
 fn init_contributions(cx: &mut App) {
     let mut panels = SidePanelRegistry::default();
     panels
-        .register(Explorer::ID, "Explorer", "E", Explorer::build())
-        .and_then(|()| panels.register(SearchPanel::ID, "Search", "S", SearchPanel::build()))
-        .and_then(|()| panels.register(DebugPanel::ID, "Run and Debug", "D", DebugPanel::build()))
-        .and_then(|()| panels.register(TestsPanel::ID, "Testing", "T", TestsPanel::build()))
+        .register(Explorer::ID, "Explorer", Icon::Files, Explorer::build())
+        .and_then(|()| {
+            panels.register(
+                SearchPanel::ID,
+                "Search",
+                Icon::Search,
+                SearchPanel::build(),
+            )
+        })
+        .and_then(|()| {
+            panels.register(
+                DebugPanel::ID,
+                "Run and Debug",
+                Icon::Bug,
+                DebugPanel::build(),
+            )
+        })
+        .and_then(|()| {
+            panels.register(
+                TestsPanel::ID,
+                "Testing",
+                Icon::FlaskConical,
+                TestsPanel::build(),
+            )
+        })
         .expect("built-in panel ids are unique");
     cx.set_global(panels);
 
     // Not set: plugins that loaded first may have put theirs there.
     let bottom = cx.default_global::<BottomPanelRegistry>();
     bottom
-        .register(OutputPanel::ID, "Output", "", OutputPanel::build())
-        .and_then(|()| bottom.register(TerminalPanel::ID, "Terminal", "", TerminalPanel::build()))
+        .register(OutputPanel::ID, "Output", Icon::Logs, OutputPanel::build())
+        .and_then(|()| {
+            bottom.register(
+                TerminalPanel::ID,
+                "Terminal",
+                Icon::Terminal,
+                TerminalPanel::build(),
+            )
+        })
         .expect("built-in panel ids are unique");
     bottom.set_focus(TerminalPanel::ID, TerminalPanel::focus());
 
@@ -130,7 +159,8 @@ fn folder_argument() -> Option<PathBuf> {
 }
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
+    let application = Application::new().with_assets(IconAssets);
+    application.run(|cx: &mut App| {
         platform::set_app_icon();
         xm_theme::init(cx);
         init_actions(cx);

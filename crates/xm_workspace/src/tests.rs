@@ -55,16 +55,36 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
 
         let mut panels = SidePanelRegistry::default();
         panels
-            .register(Explorer::ID, "Explorer", "E", Explorer::build())
+            .register(
+                Explorer::ID,
+                "Explorer",
+                xm_icons::Icon::Files,
+                Explorer::build(),
+            )
             .unwrap();
         panels
-            .register(SearchPanel::ID, "Search", "S", SearchPanel::build())
+            .register(
+                SearchPanel::ID,
+                "Search",
+                xm_icons::Icon::Search,
+                SearchPanel::build(),
+            )
             .unwrap();
         panels
-            .register(DebugPanel::ID, "Run and Debug", "D", DebugPanel::build())
+            .register(
+                DebugPanel::ID,
+                "Run and Debug",
+                xm_icons::Icon::Bug,
+                DebugPanel::build(),
+            )
             .unwrap();
         panels
-            .register(TestsPanel::ID, "Testing", "T", TestsPanel::build())
+            .register(
+                TestsPanel::ID,
+                "Testing",
+                xm_icons::Icon::FlaskConical,
+                TestsPanel::build(),
+            )
             .unwrap();
         cx.set_global(panels);
         cx.set_global(Languages(
@@ -319,7 +339,9 @@ fn the_bottom_dock_shows_its_panels_under_tabs(cx: &mut TestAppContext) {
             let registry = cx.default_global::<BottomPanelRegistry>();
             if add {
                 let build = PlaceholderPanel::build(id);
-                registry.register(id, id, "", build).unwrap();
+                registry
+                    .register(id, id, xm_icons::Icon::Info, build)
+                    .unwrap();
             } else {
                 assert!(registry.unregister(id));
             }
@@ -384,7 +406,9 @@ fn each_bottom_panel_has_a_command_and_can_be_hidden(cx: &mut TestAppContext) {
         let registry = cx.default_global::<BottomPanelRegistry>();
         for (id, title) in [("output", "Output"), ("terminal", "Terminal")] {
             let build = PlaceholderPanel::build(title);
-            registry.register(id, title, "", build).unwrap();
+            registry
+                .register(id, title, xm_icons::Icon::Info, build)
+                .unwrap();
         }
         assert!(registry.set_focus("terminal", move |_, _, _| focused.set(focused.get() + 1)));
         assert!(!registry.set_focus("problems", |_, _, _| {}));
@@ -518,7 +542,9 @@ fn a_hidden_side_dock_does_not_keep_the_keyboard(cx: &mut TestAppContext) {
             cx.new(|cx| KeyboardPanel(cx.focus_handle())).into()
         };
         let registry = cx.default_global::<SecondarySidePanelRegistry>();
-        registry.register("chat", "Chat", "C", build).unwrap();
+        registry
+            .register("chat", "Chat", xm_icons::Icon::Info, build)
+            .unwrap();
         cx.refresh_windows();
     });
     // (the side dock is visible, the secondary one is, the active tab has the keyboard)
@@ -579,7 +605,9 @@ fn the_secondary_side_dock_is_there_only_while_it_has_panels(cx: &mut TestAppCon
             let registry = cx.default_global::<SecondarySidePanelRegistry>();
             if add {
                 let build = PlaceholderPanel::build(id);
-                registry.register(id, id, "P", build).unwrap();
+                registry
+                    .register(id, id, xm_icons::Icon::Info, build)
+                    .unwrap();
             } else {
                 assert!(registry.unregister(id));
             }
@@ -904,6 +932,55 @@ fn a_panel_view_is_built_when_first_shown_and_kept(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_activity_bar_shows_the_icon_of_each_panel(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let panels = cx.default_global::<SidePanelRegistry>();
+        let build = |_, _: &mut Window, cx: &mut App| cx.new(|_| gpui::Empty).into();
+        // The first are drawings of the IDE's. Of these, one has an icon, and the other a letter.
+        for plugin in ["acme.one", "acme.two"] {
+            let icon = PanelIcon::Owner {
+                id: plugin.into(),
+                name: plugin.into(),
+            };
+            panels.register(plugin, plugin, icon, build).unwrap();
+        }
+        let frame = || image::Frame::new(image::RgbaImage::new(1, 1));
+        let image = || std::sync::Arc::new(gpui::RenderImage::new(vec![frame()]));
+        let (light, dark) = (image(), image());
+        let icons = cx.default_global::<OwnerIcons>();
+        icons.register("acme.one", OwnerIcon { light, dark });
+        cx.refresh_windows();
+    });
+    cx.run_until_parked();
+    // All in the middle of their entries, which are squares.
+    let side = sizes().activity_bar_width;
+    for (index, panel) in [
+        Explorer::ID,
+        SearchPanel::ID,
+        DebugPanel::ID,
+        TestsPanel::ID,
+        "acme.one",
+        "acme.two",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let selector: &'static str = format!("activity-bar-icon-{panel}").leak();
+        let center = cx.debug_bounds(selector).unwrap().center();
+        let expected = sizes().title_bar_height + side * (index as f32 + 0.5);
+        assert!(
+            (center.y - expected).abs() <= px(1.0),
+            "{panel}: {center:?}"
+        );
+        assert!(
+            (center.x - side / 2.0).abs() <= px(2.0),
+            "{panel}: {center:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn a_removed_panel_loses_its_view_and_its_place_on_screen(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);
     let state = |cx: &mut gpui::VisualTestContext| {
@@ -919,7 +996,9 @@ fn a_removed_panel_loses_its_view_and_its_place_on_screen(cx: &mut TestAppContex
             assert!(!remove || registry.unregister("search"));
             if add {
                 let build = SearchPanel::build();
-                registry.register("search", "Search", "S", build).unwrap();
+                registry
+                    .register("search", "Search", xm_icons::Icon::Search, build)
+                    .unwrap();
             }
             cx.refresh_windows();
         });
@@ -4573,7 +4652,9 @@ fn the_bottom_panels_hidden_and_the_one_shown_are_remembered(cx: &mut TestAppCon
             let registry = cx.default_global::<BottomPanelRegistry>();
             for id in ids {
                 let build = PlaceholderPanel::build(*id);
-                registry.register(*id, *id, "", build).unwrap();
+                registry
+                    .register(*id, *id, xm_icons::Icon::Info, build)
+                    .unwrap();
             }
             cx.refresh_windows();
         });
@@ -7429,7 +7510,7 @@ fn the_new_terminal_command_opens_terminals_in_the_open_folder(cx: &mut TestAppC
             view.into()
         };
         registry
-            .register("terminal", "Terminal", "", build)
+            .register("terminal", "Terminal", xm_icons::Icon::Info, build)
             .unwrap();
         cx.refresh_windows();
     });
@@ -11408,7 +11489,12 @@ fn the_servers_popup_stops_restarts_and_shows_the_output_of_a_server(cx: &mut Te
         declare_card_server(&[format!("--log={}", log.display())], cx);
         let panels = cx.default_global::<BottomPanelRegistry>();
         panels
-            .register(OutputPanel::ID, "Output", "", OutputPanel::build())
+            .register(
+                OutputPanel::ID,
+                "Output",
+                xm_icons::Icon::Logs,
+                OutputPanel::build(),
+            )
             .unwrap();
     });
     workspace.update_in(cx, |workspace, window, cx| {

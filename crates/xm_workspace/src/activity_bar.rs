@@ -7,10 +7,16 @@ use gpui::{
     prelude::*, px,
 };
 
+use xm_icons::icon;
+
+use crate::owner_icons::render_owner_icon;
 use crate::{
-    BottomPanelRegistry, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry, Workspace,
+    BottomPanelRegistry, PanelIcon, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry,
+    Workspace,
 };
 
+/// The side of an icon in the activity bar.
+const ICON_SIZE: Pixels = px(22.0);
 const DOCK_TABS_HEIGHT: Pixels = px(28.0);
 
 /// The docks that show registered panels.
@@ -196,6 +202,10 @@ impl Workspace {
     pub(crate) fn render_activity_bar(&self, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
         let width = xm_theme::sizes(cx).activity_bar_width;
+        let text = |is_active| match is_active {
+            true => colors.frame_text,
+            false => colors.frame_text_muted,
+        };
         let panels: Vec<SidePanel> = cx
             .try_global::<SidePanelRegistry>()
             .map(|registry| registry.iter().cloned().collect())
@@ -203,6 +213,7 @@ impl Workspace {
 
         let entries = panels.into_iter().map(|panel| {
             // An entry looks active only while its panel is actually on screen.
+            let selector = format!("activity-bar-icon-{}", panel.id);
             let is_active =
                 self.side_dock.is_visible() && self.active_panel.as_ref() == Some(&panel.id);
             div()
@@ -217,17 +228,27 @@ impl Workspace {
                 } else {
                     colors.activity_bar_background
                 })
-                .when(!is_active, |this| {
-                    this.text_color(colors.frame_text_muted)
-                        .hover(|style| style.text_color(colors.frame_text))
-                })
+                // The icon lights up with the pointer anywhere on the entry.
+                .group("activity-bar-entry")
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
                         this.select_panel(&panel.id, cx)
                     }),
                 )
-                .child(panel.icon)
+                .child(
+                    div().debug_selector(|| selector).child(match panel.icon {
+                        PanelIcon::Drawing(drawing) => icon(drawing, ICON_SIZE, text(is_active))
+                            .group_hover("activity-bar-entry", |style| {
+                                style.text_color(colors.frame_text)
+                            })
+                            .into_any_element(),
+                        PanelIcon::Owner { id, name } => {
+                            render_owner_icon(&id, &name, ICON_SIZE, text(is_active), cx)
+                                .into_any_element()
+                        }
+                    }),
+                )
         });
 
         div()
@@ -237,7 +258,6 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .bg(colors.activity_bar_background)
-            .text_color(colors.frame_text)
             .children(entries)
     }
 }

@@ -79,6 +79,7 @@ wit-parser = "0.264"
 xm_actions = { path = "crates/xm_actions" }
 xm_editor = { path = "crates/xm_editor" }
 xm_dap = { path = "crates/xm_dap" }
+xm_icons = { path = "crates/xm_icons" }
 xm_lsp = { path = "crates/xm_lsp" }
 xm_markdown = { path = "crates/xm_markdown" }
 xm_plugin_api = { path = "crates/xm_plugin_api" }

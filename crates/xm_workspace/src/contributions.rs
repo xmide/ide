@@ -8,6 +8,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use gpui::{AnyView, App, Global, SharedString, WeakEntity, Window};
+use xm_icons::Icon;
 
 use crate::Workspace;
 
@@ -35,6 +36,25 @@ pub type BuildPanelView = Rc<dyn Fn(WeakEntity<Workspace>, &mut Window, &mut App
 /// Gives the keyboard to the view a panel's [`BuildPanelView`] made.
 pub type FocusPanelView = Rc<dyn Fn(&AnyView, &mut Window, &mut App)>;
 
+/// What stands for a panel in the activity bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PanelIcon {
+    /// A drawing of the IDE's own.
+    Drawing(Icon),
+    /// The icon of who contributes the panel, or the first letter of its name without one:
+    /// see [`crate::OwnerIcons`].
+    Owner {
+        id: SharedString,
+        name: SharedString,
+    },
+}
+
+impl From<Icon> for PanelIcon {
+    fn from(icon: Icon) -> Self {
+        Self::Drawing(icon)
+    }
+}
+
 /// A panel the side dock can show, with its entry in the activity bar.
 #[derive(Clone)]
 pub struct SidePanel {
@@ -42,8 +62,8 @@ pub struct SidePanel {
     pub id: SharedString,
     /// Name shown to the user, for example "Explorer".
     pub title: SharedString,
-    /// What the activity bar draws for this panel. A short text until icon themes exist.
-    pub icon: SharedString,
+    /// What the activity bar draws for this panel.
+    pub icon: PanelIcon,
     /// Builds what the side dock shows for this panel.
     pub build_view: BuildPanelView,
     /// How the view takes the keyboard, for a panel that has a place for it: see
@@ -69,7 +89,7 @@ impl SidePanelRegistry {
         &mut self,
         id: impl Into<SharedString>,
         title: impl Into<SharedString>,
-        icon: impl Into<SharedString>,
+        icon: impl Into<PanelIcon>,
         build_view: impl Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> AnyView + 'static,
     ) -> Result<(), DuplicateId> {
         let id = id.into();
@@ -237,9 +257,11 @@ mod tests {
     fn side_panels_keep_registration_order_and_are_found_by_id() {
         let mut registry = SidePanelRegistry::default();
         registry
-            .register("explorer", "Explorer", "E", no_view)
+            .register("explorer", "Explorer", Icon::Files, no_view)
             .unwrap();
-        registry.register("search", "Search", "S", no_view).unwrap();
+        registry
+            .register("search", "Search", Icon::Search, no_view)
+            .unwrap();
 
         let ids: Vec<&str> = registry.iter().map(|panel| panel.id.as_ref()).collect();
         assert_eq!(ids, ["explorer", "search"]);
@@ -251,7 +273,7 @@ mod tests {
         assert!(registry.unregister("explorer"));
         assert!(!registry.unregister("explorer"));
         registry
-            .register("explorer", "Explorer", "E", no_view)
+            .register("explorer", "Explorer", Icon::Files, no_view)
             .unwrap();
         let ids: Vec<&str> = registry.iter().map(|panel| panel.id.as_ref()).collect();
         assert_eq!(ids, ["search", "explorer"]);
@@ -262,11 +284,11 @@ mod tests {
     fn duplicate_side_panel_id_is_rejected() {
         let mut registry = SidePanelRegistry::default();
         registry
-            .register("explorer", "Explorer", "E", no_view)
+            .register("explorer", "Explorer", Icon::Files, no_view)
             .unwrap();
 
         let error = registry
-            .register("explorer", "Other", "O", no_view)
+            .register("explorer", "Other", Icon::Info, no_view)
             .unwrap_err();
         assert_eq!(error, DuplicateId("explorer".into()));
         assert_eq!(registry.iter().count(), 1);
