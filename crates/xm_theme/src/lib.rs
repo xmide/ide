@@ -259,6 +259,7 @@ mod tests {
             let editor = colors.editor_background;
             let mut pairs = vec![
                 ("button", colors.button_foreground, colors.button_background),
+                ("tick", colors.button_foreground, colors.accent),
                 ("code", colors.editor_foreground, editor),
                 (
                     "selected code",

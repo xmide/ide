@@ -265,7 +265,7 @@ pub(crate) fn check_box(mark: &'static str, cx: &App) -> Div {
             colors.text_muted
         })
         .when(ticked, |this| {
-            this.bg(colors.accent).text_color(colors.text)
+            this.bg(colors.accent).text_color(colors.button_foreground)
         })
         .text_xs()
         .child(mark)
@@ -369,7 +369,23 @@ impl Render for FileFinder {
 
 #[cfg(test)]
 mod tests {
-    use super::split_line;
+    use super::*;
+
+    #[gpui::test]
+    fn the_tick_of_a_checkbox_has_the_colour_for_what_is_on_the_accent(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // xm_theme's own tests check that the two can be told apart.
+        cx.update(|cx| {
+            xm_theme::init(cx);
+            let colors = xm_theme::colors(cx);
+            let mut ticked = check_box("✓", cx);
+            let style = ticked.style();
+            assert_eq!(style.background, Some(colors.accent.into()));
+            let text = style.text.as_ref().and_then(|text| text.color);
+            assert_eq!(text, Some(colors.button_foreground));
+        });
+    }
 
     #[test]
     fn a_line_number_is_split_off_the_query() {
