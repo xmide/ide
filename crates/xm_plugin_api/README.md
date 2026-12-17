@@ -469,6 +469,27 @@ that is of no use to them, such as a tool the plugin asks what is in the project
 `process::spawn_background`, which is the same without the channel. If it fails, it is up to
 the plugin to say so.
 
+## Files
+
+A plugin has no access to the disk, but it can read the files of the projects it works on with
+`guest::files`, from [`wit/files.wit`](wit/files.wit). It needs no capability:
+
+```rust,ignore
+for file in files::list_files(&root, &["*.rs".into()])? {
+    let source = files::read_file(&root, &file.path)?;
+}
+```
+
+`root` is the folder of a project the IDE asked the plugin about, in `discover_tests` or
+`discover_run_configurations`, as it was given. The paths are from there, always with `/`. A
+pattern is for the name of a file; without patterns the list has all the files, but not what
+git ignores. Nothing outside the root can be read, also through a link.
+
+The IDE asks again often, so keep what you found in each file, and read only those whose
+`size` or `modified` changed. A file can be 8 MiB at most and a list 100 000 files. The time
+these functions take does not count in the five seconds of a call, but they can take ten
+seconds in all in one call. Past a limit they return an error.
+
 ## Projects
 
 A folder the user opens can hold several projects, of different languages: `backend/` with
@@ -531,6 +552,8 @@ a comment.
 | `tab::set_title(instance, title)` | Changes its title |
 | `tab::focus(instance)` | Brings it to the front |
 | `tab::close(instance)` | Closes it |
+| `files::list_files(root, patterns)` | The files of a project the IDE asked about |
+| `files::read_file(root, path)` | Reads one of them |
 | `process::spawn(options)` | Starts a process; needs the `process` capability |
 | `process::spawn_background(options)` | The same, without a channel in the Output panel |
 | `process::write_stdin(id, bytes)` | Writes to its standard input |

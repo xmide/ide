@@ -87,6 +87,7 @@ world plugin {
         import decorations;
         import tests;
     import run;
+    import files;
 
     /// Called once, after the component is loaded and before anything else.
     export activate: func();

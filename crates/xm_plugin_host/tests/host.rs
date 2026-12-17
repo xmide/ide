@@ -4,7 +4,7 @@ mod common;
 
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -198,6 +198,7 @@ fn load_fixture() -> (Plugin, Recorder) {
 fn load_fixture_with_tight_limits() -> Plugin {
     let limits = Limits {
         call_timeout: Duration::from_millis(200),
+        files_timeout: Duration::from_secs(60),
         max_memory: 32 * 1024 * 1024,
     };
     PluginHost::with_limits(limits)
@@ -723,6 +724,66 @@ fn a_command_error_and_a_crash_are_different_errors() {
         other => panic!("expected a trap, got {other:?}"),
     }
     assert_stopped(&mut plugin);
+}
+
+/// A project with a hundred files, beside one that is not of it.
+fn cards_folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let root = folder.join("root");
+    fs::create_dir_all(root.join("more")).unwrap();
+    fs::write(folder.join("secret"), "secret").unwrap();
+    fs::write(root.join("cards.toml"), "ace").unwrap();
+    fs::write(root.join("more/jokers.toml"), "").unwrap();
+    for index in 0..100 {
+        fs::write(root.join(format!("more/{index}.txt")), "").unwrap();
+    }
+    root
+}
+
+#[test]
+fn a_plugin_reads_the_files_of_the_projects_it_is_asked_about_and_no_others() {
+    let root = cards_folder("files-of-a-project");
+    let (mut plugin, recorder) = load_fixture();
+    let read = |plugin: &mut Plugin| plugin.run_command("read-cards").unwrap_err().to_string();
+
+    // Not yet asked about any.
+    let refused = " is not a project the plugin was asked about";
+    assert!(read(&mut plugin).ends_with(refused));
+
+    plugin.discover_tests(&root, "cards").unwrap();
+    let outside = "../secret is not inside the project";
+    assert!(read(&mut plugin).ends_with(outside));
+    let shown = recorder.calls().pop().unwrap();
+    assert!(
+        shown.ends_with("cards.toml, more/jokers.toml: ace"),
+        "{shown}"
+    );
+    assert!(!plugin.is_failed());
+}
+
+#[test]
+fn the_time_to_read_files_has_its_own_budget() {
+    let root = cards_folder("time-to-read-files");
+    // Half a second in all, of which the plugin's own is a small part of its 200 ms.
+    let mut plugin = load_fixture_with_tight_limits();
+    plugin.discover_tests(&root, "cards").unwrap();
+    plugin.run_command("read-for-long").unwrap();
+    plugin.run_command("read-for-long").unwrap();
+
+    // Past the budget of the files, they are refused and the plugin goes on.
+    let limits = Limits {
+        files_timeout: Duration::from_millis(100),
+        ..Limits::default()
+    };
+    let mut plugin = PluginHost::with_limits(limits)
+        .load(fixture_folder(), Box::new(Recorder::default()))
+        .unwrap();
+    plugin.discover_tests(&root, "cards").unwrap();
+    for _ in 0..2 {
+        let error = plugin.run_command("read-for-long").unwrap_err();
+        assert!(error.to_string().ends_with("reading files takes too long"));
+    }
+    assert!(!plugin.is_failed());
 }
 
 #[test]

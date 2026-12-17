@@ -151,6 +151,12 @@ pub mod run {
     };
 }
 
+/// The files of the projects the IDE asked the plugin about, to list and read: the `files`
+/// interface.
+pub mod files {
+    pub use super::bindings::xmide::plugin::files::{FileInfo, list_files, read_file};
+}
+
 /// Sidecars, the processes the IDE runs for a plugin: the `process` interface. Needs the
 /// `process` capability.
 pub mod process {

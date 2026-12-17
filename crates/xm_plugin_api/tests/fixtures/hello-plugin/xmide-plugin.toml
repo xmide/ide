@@ -29,6 +29,14 @@ id = "clear-badges"
 title = "Hello: Clear the Badges"
 
 [[contributes.commands]]
+id = "read-cards"
+title = "Hello: Read the cards"
+
+[[contributes.commands]]
+id = "read-for-long"
+title = "Hello: Read the cards for a long time"
+
+[[contributes.commands]]
 id = "run-echo"
 title = "Hello: Run echo"
 

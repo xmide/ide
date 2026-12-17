@@ -7,7 +7,8 @@
 //!
 //! A plugin is isolated. It gets an empty WASI context, so it has no files, environment,
 //! arguments, network or standard streams, whatever capabilities its manifest declares:
-//! capabilities only gate functions of the plugin API. Each call has a time budget and the
+//! capabilities only gate functions of the plugin API. Those of the `files` interface read the
+//! files of the projects the IDE asked the plugin about, and no others. Each call has a time budget and the
 //! instance a memory cap ([`Limits`]); a plugin that crashes or overruns is marked failed and
 //! not run again.
 //!
@@ -26,16 +27,17 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use wasmtime::{
-    Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap,
+    Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap, UpdateDeadline,
     component::{Component, HasSelf, Linker, ResourceTable},
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use xm_plugin_api::{Capability, MANIFEST_FILE, Manifest, ManifestError};
 
+mod files;
 mod icon;
 mod platform;
 mod runtime;
@@ -304,18 +306,21 @@ const TICK: Duration = Duration::from_millis(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// How long one call into the plugin may run. Time spent inside the host's own functions
-    /// is not interrupted.
+    /// is not interrupted, and that of the `files` interface does not count.
     pub call_timeout: Duration,
+    /// How long the functions of the `files` interface may take, together, in one call.
+    pub files_timeout: Duration,
     /// The most memory, in bytes, the plugin's instance may hold.
     pub max_memory: usize,
 }
 
 impl Default for Limits {
-    /// Five seconds per call and 256 MiB: generous for glue code, which is what a plugin is
+    /// Five seconds per call, ten more to read files, and 256 MiB: generous for glue code, which is what a plugin is
     /// (heavy work belongs in sidecar processes).
     fn default() -> Self {
         Self {
             call_timeout: Duration::from_secs(5),
+            files_timeout: Duration::from_secs(10),
             max_memory: 256 * 1024 * 1024,
         }
     }
@@ -443,9 +448,18 @@ struct State {
     run_roots: HashSet<String>,
     /// The runs of tests the plugin was asked for and has not finished.
     test_runs: HashSet<RunId>,
+    files_time: FilesTime,
     wasi: WasiCtx,
     table: ResourceTable,
     limits: StoreLimits,
+}
+
+/// How long the functions of the `files` interface took.
+struct FilesTime {
+    /// What is left for them in the call that is running.
+    left: Duration,
+    /// What they took and its deadline was not yet moved for.
+    owed: Duration,
 }
 
 impl WasiView for State {
@@ -553,6 +567,46 @@ impl bindings::xmide::plugin::editor::Host for State {
     fn write_file(&mut self, instance: EditorInstanceId, bytes: Vec<u8>) -> Result<(), String> {
         let path = self.editor_file(instance)?;
         fs::write(path, bytes).map_err(|error| format!("cannot write {}: {error}", path.display()))
+    }
+}
+
+impl State {
+    /// Does something with the files of `root`, if the plugin was asked about it and has time
+    /// left for that: until when is given to `work`.
+    fn with_files<T>(
+        &mut self,
+        root: &str,
+        work: impl FnOnce(&Path, Instant) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if !self.test_roots.contains(root) && !self.run_roots.contains(root) {
+            return Err(format!(
+                "{root} is not a project the plugin was asked about"
+            ));
+        }
+        let time = &mut self.files_time;
+        if time.left.is_zero() {
+            return Err(files::OUT_OF_TIME.into());
+        }
+        let start = Instant::now();
+        let result = work(Path::new(root), start + time.left);
+        let spent = start.elapsed();
+        time.left = time.left.saturating_sub(spent);
+        time.owed += spent;
+        result
+    }
+}
+
+impl bindings::xmide::plugin::files::Host for State {
+    fn list_files(
+        &mut self,
+        root: String,
+        patterns: Vec<String>,
+    ) -> Result<Vec<bindings::xmide::plugin::files::FileInfo>, String> {
+        self.with_files(&root, |root, until| files::list(root, &patterns, until))
+    }
+
+    fn read_file(&mut self, root: String, path: String) -> Result<Vec<u8>, String> {
+        self.with_files(&root, |root, _| files::read(root, &path))
     }
 }
 
@@ -809,6 +863,10 @@ impl PluginHost {
             test_runs: HashSet::new(),
             may_spawn: manifest.capabilities.contains(&Capability::Process),
             handler,
+            files_time: FilesTime {
+                left: self.limits.files_timeout,
+                owed: Duration::ZERO,
+            },
             // Nothing granted: no preopened folders, environment, arguments, network or stdio.
             // The manifest's capabilities do not change this: they gate functions of the plugin
             // API, never direct access to the machine.
@@ -821,6 +879,14 @@ impl PluginHost {
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.limits);
+        // A call is over its budget only if it is without the time it spent on files.
+        store.epoch_deadline_callback(|mut store| {
+            let owed = std::mem::take(&mut store.data_mut().files_time.owed);
+            Ok(match owed.is_zero() {
+                true => UpdateDeadline::Interrupt,
+                false => UpdateDeadline::Continue(ticks(owed)),
+            })
+        });
         let budget = self.limits.call_timeout;
         store.set_epoch_deadline(ticks(budget));
         let exports = bindings::Plugin::instantiate(&mut store, &component, &self.linker)
@@ -832,6 +898,7 @@ impl PluginHost {
             store,
             exports,
             budget,
+            files_timeout: self.limits.files_timeout,
             failure: None,
         })
     }
@@ -855,6 +922,7 @@ pub struct Plugin {
     store: Store<State>,
     exports: bindings::Plugin,
     budget: Duration,
+    files_timeout: Duration,
     /// Why the plugin is no longer run, once a call crashed or overran.
     failure: Option<String>,
 }
@@ -1300,6 +1368,10 @@ impl Plugin {
             });
         }
 
+        self.store.data_mut().files_time = FilesTime {
+            left: self.files_timeout,
+            owed: Duration::ZERO,
+        };
         self.store.set_epoch_deadline(ticks(self.budget));
         call(&self.exports, &mut self.store).map_err(|error| {
             let error = if error.downcast_ref::<Trap>() == Some(&Trap::Interrupt) {

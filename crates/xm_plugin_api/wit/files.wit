@@ -1,0 +1,32 @@
+/// The files of the projects the plugin works on, to read (decision-49). A plugin has no other
+/// access to files but through its own editors.
+///
+/// `root` is in both functions the folder of a project the IDE asked the plugin about, with
+/// `discover-tests` or `discover-run-configurations`, as it was given there: for any other
+/// they return an error. They need no capability. They are of what is on disk, not of text
+/// being edited.
+///
+/// The time they take does not count in the budget of the call they are made in, but together
+/// they may take ten seconds in one call; after that they return an error.
+interface files {
+    record file-info {
+        /// Where it is from the root, with `/` between folders on every system.
+        path: string,
+        /// In bytes.
+        size: u64,
+        /// When it was last written, in milliseconds since 1970, if the system says: with the
+        /// size, it tells whether the file has to be read again.
+        modified: option<u64>,
+    }
+
+    /// The files under `root` whose name matches one of `patterns`, or all of them without
+    /// any, sorted by path. A pattern is for the name alone, without folders, as those of a
+    /// language in the manifest: `*.rs`, `Cargo.toml`. What git ignores is left out, and so
+    /// are links. Returns an error if there are more than 100 000.
+    list-files: func(root: string, patterns: list<string>) -> result<list<file-info>, string>;
+
+    /// What is in the file at `path`, from the root as in `file-info`; it need not be in the
+    /// list. Returns an error if it is not there, is outside the root, also through a link, or
+    /// is larger than 8 MiB.
+    read-file: func(root: string, path: string) -> result<list<u8>, string>;
+}

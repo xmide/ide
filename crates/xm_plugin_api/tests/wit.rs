@@ -91,6 +91,10 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
         ]
     );
 
+    let files = &resolve.interfaces[package.interfaces["files"]];
+    let functions: Vec<&str> = files.functions.keys().map(String::as_str).collect();
+    assert_eq!(functions, ["list-files", "read-file"]);
+
     let editor = &resolve.interfaces[package.interfaces["editor"]];
     let functions: Vec<&str> = editor.functions.keys().map(String::as_str).collect();
     assert_eq!(

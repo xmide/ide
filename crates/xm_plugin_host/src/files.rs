@@ -1,0 +1,232 @@
+//! The files of a project, as a plugin sees them: the `files` interface (decision-49).
+
+use std::{
+    fs::{self, File},
+    io::Read,
+    path::{Component, Path, PathBuf},
+    time::{Instant, UNIX_EPOCH},
+};
+
+use globset::{GlobBuilder, GlobSetBuilder};
+use ignore::WalkBuilder;
+
+use crate::bindings::xmide::plugin::files::FileInfo;
+
+/// The most files a list has.
+const MAX_FILES: usize = 100_000;
+
+/// The largest file that is read, in bytes.
+const MAX_FILE_SIZE: u64 = 8 * 1024 * 1024;
+
+/// What is said to a plugin that used up [`crate::Limits::files_timeout`].
+pub(crate) const OUT_OF_TIME: &str = "reading files takes too long";
+
+/// The files under `root` whose name matches one of `patterns`, or all without any, sorted.
+/// Gives up at `deadline`.
+pub(crate) fn list(
+    root: &Path,
+    patterns: &[String],
+    deadline: Instant,
+) -> Result<Vec<FileInfo>, String> {
+    let mut names = GlobSetBuilder::new();
+    for pattern in patterns {
+        let glob = GlobBuilder::new(pattern).literal_separator(true).build();
+        names.add(glob.map_err(|error| error.to_string())?);
+    }
+    let names = names.build().map_err(|error| error.to_string())?;
+
+    // As the IDE lists the files of a folder (`xm_project`).
+    let walk = WalkBuilder::new(root)
+        .hidden(false)
+        .require_git(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build();
+    let mut files = Vec::new();
+    for entry in walk {
+        if Instant::now() >= deadline {
+            return Err(OUT_OF_TIME.into());
+        }
+        // What cannot be read is left out, unless it is the root.
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if error.depth() == Some(0) => {
+                return Err(format!("cannot list {}: {error}", root.display()));
+            }
+            Err(_) => continue,
+        };
+        let is_file = entry.file_type().is_some_and(|kind| kind.is_file());
+        if !is_file || !(patterns.is_empty() || names.is_match(entry.file_name())) {
+            continue;
+        }
+        let (Some(path), Ok(metadata)) = (relative(root, entry.path()), entry.metadata()) else {
+            continue;
+        };
+        if files.len() == MAX_FILES {
+            return Err(format!("there are more than {MAX_FILES} files"));
+        }
+        let modified = metadata.modified().ok();
+        let modified = modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+        files.push(FileInfo {
+            path,
+            size: metadata.len(),
+            modified: modified.and_then(|time| time.as_millis().try_into().ok()),
+        });
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+/// `path` from `root`, with `/` between folders. `None` if it is not all text.
+fn relative(root: &Path, path: &Path) -> Option<String> {
+    let parts = path.strip_prefix(root).ok()?.iter();
+    let parts: Option<Vec<&str>> = parts.map(|part| part.to_str()).collect();
+    Some(parts?.join("/"))
+}
+
+/// What is in the file at `path` of `root`.
+pub(crate) fn read(root: &Path, path: &str) -> Result<Vec<u8>, String> {
+    let error = |error: std::io::Error| format!("cannot read {path}: {error}");
+    let file = inside(root, path).map_err(error)?;
+    let file = file.ok_or_else(|| format!("{path} is not inside the project"))?;
+    // Asked before it is opened: opening a pipe would wait for someone to write to it.
+    if !fs::metadata(&file).map_err(error)?.is_file() {
+        return Err(format!("{path} is not a file"));
+    }
+    let mut bytes = Vec::new();
+    // It may have grown since its size was asked.
+    let mut start = File::open(file).map_err(error)?.take(MAX_FILE_SIZE + 1);
+    start.read_to_end(&mut bytes).map_err(error)?;
+    match bytes.len() as u64 > MAX_FILE_SIZE {
+        true => Err(format!("{path} is larger than {MAX_FILE_SIZE} bytes")),
+        false => Ok(bytes),
+    }
+}
+
+/// Where the `path` of a plugin leads, with no links left in it. `None` if that is not under
+/// `root`.
+fn inside(root: &Path, path: &str) -> std::io::Result<Option<PathBuf>> {
+    let mut parts = Path::new(path).components();
+    if !parts.all(|part| matches!(part, Component::Normal(_))) {
+        return Ok(None);
+    }
+    let file = fs::canonicalize(root.join(path))?;
+    Ok(file.starts_with(fs::canonicalize(root)?).then_some(file))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// An empty folder for the test `name`.
+    fn folder(name: &str) -> PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("xmide-files-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    fn write(folder: &Path, path: &str, text: &str) {
+        let path = folder.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(60)
+    }
+
+    fn paths(root: &Path, patterns: &[&str]) -> Vec<String> {
+        let patterns: Vec<_> = patterns.iter().map(|it| (*it).to_owned()).collect();
+        let files = list(root, &patterns, soon()).unwrap();
+        files.into_iter().map(|file| file.path).collect()
+    }
+
+    #[test]
+    fn the_list_has_the_files_git_does_not_ignore() {
+        let root = folder("list");
+        write(&root, ".gitignore", "target\n");
+        write(&root, ".git/config", "");
+        write(&root, "target/built.rs", "");
+        write(&root, "src/main.rs", "fn main() {}");
+        write(&root, "src/data/cards.toml", "");
+        write(&root, "Cargo.toml", "");
+
+        let all = [
+            ".gitignore",
+            "Cargo.toml",
+            "src/data/cards.toml",
+            "src/main.rs",
+        ];
+        assert_eq!(paths(&root, &[]), all);
+        assert_eq!(paths(&root, &["*.rs"]), ["src/main.rs"]);
+        assert_eq!(
+            paths(&root, &["*.rs", "Cargo.toml"]),
+            ["Cargo.toml", "src/main.rs"]
+        );
+
+        let files = list(&root, &["*.rs".into()], soon()).unwrap();
+        assert_eq!(files[0].size, 12);
+        assert!(files[0].modified.is_some());
+
+        assert!(list(&root, &["[".into()], soon()).is_err());
+        assert!(list(&root.join("gone"), &[], soon()).is_err());
+        let late = list(&root, &[], Instant::now()).unwrap_err();
+        assert_eq!(late, OUT_OF_TIME);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_files_inside_the_root_are_read() {
+        let folder = folder("read");
+        write(&folder, "secret", "secret");
+        write(&folder, "root/src/main.rs", "fn main() {}");
+        let root = folder.join("root");
+
+        assert_eq!(read(&root, "src/main.rs").unwrap(), b"fn main() {}");
+        let absolute = folder.join("secret");
+        for path in ["../secret", "src/../../secret", absolute.to_str().unwrap()] {
+            let error = read(&root, path).unwrap_err();
+            assert_eq!(error, format!("{path} is not inside the project"));
+        }
+        assert_eq!(read(&root, "src").unwrap_err(), "src is not a file");
+        assert!(
+            read(&root, "gone.rs")
+                .unwrap_err()
+                .starts_with("cannot read gone.rs")
+        );
+
+        let large = File::create(root.join("large")).unwrap();
+        large.set_len(MAX_FILE_SIZE).unwrap();
+        assert!(read(&root, "large").is_ok());
+        large.set_len(MAX_FILE_SIZE + 1).unwrap();
+        assert!(read(&root, "large").unwrap_err().contains("larger"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_does_not_lead_out_of_the_root() {
+        use std::os::unix::fs::symlink;
+
+        let folder = folder("links");
+        write(&folder, "secrets/key", "secret");
+        write(&folder, "root/main.rs", "fn main() {}");
+        let root = folder.join("root");
+        symlink(folder.join("secrets"), root.join("out")).unwrap();
+        symlink(folder.join("secrets/key"), root.join("key")).unwrap();
+        symlink("main.rs", root.join("same.rs")).unwrap();
+
+        assert_eq!(paths(&root, &[]), ["main.rs"]);
+        for path in ["key", "out/key"] {
+            let error = read(&root, path).unwrap_err();
+            assert_eq!(error, format!("{path} is not inside the project"));
+        }
+        assert!(read(&root, "same.rs").is_ok());
+        // The root itself may be reached through one.
+        symlink(&root, folder.join("project")).unwrap();
+        assert!(read(&folder.join("project"), "main.rs").is_ok());
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

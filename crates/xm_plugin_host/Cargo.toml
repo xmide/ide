@@ -5,6 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+globset.workspace = true
+ignore.workspace = true
 image.workspace = true
 resvg.workspace = true
 wasmtime.workspace = true

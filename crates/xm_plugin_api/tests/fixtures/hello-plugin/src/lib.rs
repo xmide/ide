@@ -20,6 +20,7 @@ use xm_plugin_api::guest::{
         TextAlign,
     },
     editor::{self, InstanceId, Request, TextEdit},
+    files,
     process::{self, OutputStream, ProcessId, SpawnOptions},
     run::{self, DebugRequest, RunConfiguration, RunDebug},
     tab,
@@ -246,6 +247,9 @@ static TABS: Mutex<Vec<InstanceId>> = Mutex::new(Vec::new());
 /// The open cards that were given their text: its version and how long it is.
 static TEXTS: Mutex<Vec<(InstanceId, u64, u32)>> = Mutex::new(Vec::new());
 
+/// The last project the IDE asked the tests of.
+static PROJECT: Mutex<String> = Mutex::new(String::new());
+
 /// What the processes started so far have printed, both outputs together.
 static PRINTED: Mutex<Vec<(ProcessId, Vec<u8>)>> = Mutex::new(Vec::new());
 
@@ -354,6 +358,26 @@ impl Plugin for Hello {
                     let percentage = u16::from(*done) * 100 / u16::from(WORK_STEPS);
                     let percentage = u8::try_from(percentage).ok();
                     guest::update_progress(*id, Some(&message), percentage);
+                }
+                Ok(())
+            }
+            // The files of the last project its tests were asked of, and what is in one.
+            "read-cards" => {
+                let root = PROJECT.lock().unwrap().clone();
+                let names = files::list_files(&root, &["*.toml".into()])?;
+                let names: Vec<_> = names.into_iter().map(|file| file.path).collect();
+                let text = files::read_file(&root, "cards.toml")?;
+                let text = String::from_utf8_lossy(&text);
+                let message = format!("{}: {text}", names.join(", "));
+                guest::show_message(MessageLevel::Info, &message);
+                files::read_file(&root, "../secret").map(|_| ())
+            }
+            // For the host's tests: lists them again and again, for half a second.
+            "read-for-long" => {
+                let root = PROJECT.lock().unwrap().clone();
+                let start = std::time::Instant::now();
+                while start.elapsed().as_millis() < 500 {
+                    files::list_files(&root, &["*.toml".into()])?;
                 }
                 Ok(())
             }
@@ -752,6 +776,7 @@ impl Plugin for Hello {
 
     /// A project of cards has a deck with two tests, written in its `cards.toml`.
     fn discover_tests(root: String, project: String) {
+        PROJECT.lock().unwrap().clone_from(&root);
         guest::log(LogLevel::Debug, &format!("tests of {project} in {root}"));
         let item = |id: &str, parent: Option<&str>, label: &str, line| TestItem {
             id: id.into(),
