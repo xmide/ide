@@ -14,13 +14,16 @@
 
 use gpui::{
     AnyView, App, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*, px,
+    MouseButton, MouseDownEvent, Pixels, SharedString, Window, div, prelude::*, px,
 };
 use xm_actions::{Keymap, display_keystrokes};
 use xm_icons::{Icon, icon};
 
 use crate::tabs::{EDITOR_TABS_HEIGHT, TabState, tab, tab_strip};
 use crate::{ActivateNextTab, ActivatePreviousTab, CloseActiveTab, NewTab};
+
+/// What the controls at the right leave to the tabs, if they can.
+const TABS_WIDTH: Pixels = px(100.0);
 
 struct Tab {
     title: SharedString,
@@ -53,6 +56,8 @@ pub enum PaneEvent {
 }
 
 pub struct Pane {
+    /// Drawn at the right of the tabs. A press on it does not make this the active pane.
+    controls: Option<AnyView>,
     /// Holds the keyboard focus while there is no tab to hold it.
     focus_handle: FocusHandle,
     tabs: Vec<Tab>,
@@ -77,6 +82,7 @@ impl Pane {
             focus_handle: cx.focus_handle(),
             tabs: Vec::new(),
             active: None,
+            controls: None,
             is_active: false,
         }
     }
@@ -331,6 +337,16 @@ impl Pane {
         });
     }
 
+    /// What is drawn at the right of the tabs, if anything.
+    pub(crate) fn set_controls(&mut self, controls: Option<AnyView>) {
+        self.controls = controls;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_controls(&self) -> bool {
+        self.controls.is_some()
+    }
+
     pub fn close_active_tab(&mut self) {
         if let Some(active) = self.active {
             self.close_tab(active);
@@ -440,18 +456,38 @@ impl Render for Pane {
             )
             .child(icon(Icon::Plus, px(16.0), colors.text_muted));
 
-        let tab_bar = tab_strip(EDITOR_TABS_HEIGHT, &colors)
+        // Heard before whatever is under the mouse handles the press.
+        let activate = cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(PaneEvent::Activated));
+        let activate = std::rc::Rc::new(activate);
+        let tabs = div()
+            .flex_grow()
+            .flex_shrink()
+            .flex_basis(TABS_WIDTH)
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .overflow_hidden()
             // Each has room for its cross at the right.
             .gap(px(6.0))
-            .bg(colors.tab_bar_background)
+            .capture_any_mouse_down({
+                let activate = activate.clone();
+                move |event, window, cx| activate(event, window, cx)
+            })
             .children((0..self.tabs.len()).map(|index| self.render_tab(index, cx)))
             .child(new_tab_button);
+        let tab_bar = tab_strip(EDITOR_TABS_HEIGHT, &colors)
+            .pr_0()
+            .bg(colors.tab_bar_background)
+            .child(tabs)
+            .children(self.controls.clone());
 
         let content = div()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .bg(colors.editor_background);
+            .bg(colors.editor_background)
+            .capture_any_mouse_down(move |event, window, cx| activate(event, window, cx));
         let content = match self.active {
             // The view gets the whole area and lays itself out.
             Some(active) => content.child(self.tabs[active].view.clone()),
@@ -496,8 +532,6 @@ impl Render for Pane {
             .size_full()
             .flex()
             .flex_col()
-            // Heard before whatever is under the mouse handles the press.
-            .capture_any_mouse_down(cx.listener(|_, _, _window, cx| cx.emit(PaneEvent::Activated)))
             .child(tab_bar)
             .child(content)
     }

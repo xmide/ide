@@ -1297,7 +1297,7 @@ fn the_side_panel_has_a_header_with_the_project_and_the_buttons_of_the_panel(
     // The project's name has a menu, under it; escape closes it.
     let menu = |cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| {
-            let (menu, _) = workspace.project_menu.as_ref()?;
+            let (menu, _) = workspace.header_menu.as_ref()?;
             Some(menu.read(cx).labels())
         })
     };
@@ -9715,7 +9715,7 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
 }
 
 #[gpui::test]
-fn the_stopped_program_continues_steps_and_is_paused_from_the_debug_toolbar(
+fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_tabs(
     cx: &mut TestAppContext,
 ) {
     let folder = TestFolder::new("debug-controls", &["a.card"]);
@@ -9781,8 +9781,14 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_debug_toolbar(
     };
     let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
-        let bounds = cx.debug_bounds(selector).expect("the toolbar shows it");
+        let bounds = cx.debug_bounds(selector).expect("the controls show it");
         cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    };
+
+    let says = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.debug_state_text().map(|text| text.to_string())
+        })
     };
 
     // Nothing debugged: nothing applies, and asking does nothing.
@@ -9798,8 +9804,10 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_debug_toolbar(
     wait(&stopped_at("breakpoint", 0), cx);
     assert_eq!(applying(cx), [true, false, true, true, true]);
     control(DebugControl::Pause, cx);
+    assert_eq!(says(cx).as_deref(), Some("Paused on breakpoint"));
     click("debug-step-over", cx);
     wait(&stopped_at("step", 1), cx);
+    assert_eq!(says(cx).as_deref(), Some("Paused after a step"));
     click("debug-step-into", cx);
     wait(&stopped_at("step", 3), cx);
     control(DebugControl::StepOut, cx);
@@ -9813,16 +9821,217 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_debug_toolbar(
     wait(&|cx| state(cx) == Some(DebugSessionState::Running), cx);
     assert_eq!(stopped(cx), None);
     assert_eq!(applying(cx), [false, true, false, false, false]);
+    assert_eq!(says(cx), None);
     control(DebugControl::StepOver, cx);
     click("debug-pause", cx);
     wait(&stopped_at("pause", 2), cx);
     click("debug-continue", cx);
     wait(&|cx| state(cx) == Some(DebugSessionState::Running), cx);
 
-    // Stop is on the toolbar too.
+    // Restarted, it is another session, stopped where the program starts.
+    let id = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.selected_debug_session())
+    };
+    let before = id(cx);
+    click("debug-restart", cx);
+    wait(&stopped_at("breakpoint", 0), cx);
+    assert!(id(cx).is_some() && id(cx) != before);
+
+    // With several sessions it says which one it is, and they act on that one.
+    let second = DeclaredDebugConfiguration {
+        name: "Another".into(),
+        start: DebugStart::Launch,
+        arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+    };
+    let first = id(cx).unwrap();
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<DebuggerRegistry>();
+        let mut debugger = registry.debuggers()[0].clone();
+        registry.unregister_owner("cards");
+        debugger.configurations = vec![second];
+        registry.register(debugger);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging_with(window, cx)
+    });
+    let both = |cx: &mut gpui::VisualTestContext| {
+        says(cx).as_deref() == Some("Another: Paused on breakpoint")
+    };
+    wait(&both, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.select_debug_session(first, window, cx)
+    });
+    assert_eq!(
+        says(cx).as_deref(),
+        Some("Debug card: Paused on breakpoint")
+    );
+    click("debug-stop", cx);
+    wait(
+        &|cx| says(cx).as_deref() == Some("Paused on breakpoint"),
+        cx,
+    );
+    let left = workspace.read_with(cx, |workspace, _| workspace.debug_sessions());
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].configuration, "Another");
     click("debug-stop", cx);
     wait(&|cx| state(cx).is_none(), cx);
     assert_eq!(applying(cx), [false; 5]);
+}
+
+#[gpui::test]
+fn what_is_chosen_beside_the_tabs_is_run_stopped_and_debugged(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("run-controls", &["cards.toml", "a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let file = real.join(USER_RUN_FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let text = "[[compound]]\nname = \"All\"\nruns = [\"Deal\", \"Wait\"]\n";
+    std::fs::write(&file, text).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        kinds.register("cards", "deck", cards).unwrap();
+        let all = cx.default_global::<RunConfigurations>();
+        all.register("cards", vec!["deck".into()], |_, _| {})
+            .unwrap();
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: Vec::new(),
+            configurations: Vec::new(),
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("run-start").is_none(), "nothing to run");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+    });
+    // Waits for the roots to be found, and for the programs, real processes, until `done`.
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_project_roots(cx);
+                workspace.sync_run_roots(cx);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    let found = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.run_roots().any(|(owner, _)| owner == "cards")
+        })
+    };
+    wait(&found, cx);
+    cx.update(|_, cx| {
+        let it = |id: &str, label: &str, debug| RunConfiguration {
+            id: id.into(),
+            label: label.into(),
+            program: "sleep".into(),
+            args: vec!["30".into()],
+            cwd: None,
+            env: Vec::new(),
+            debug,
+        };
+        let debug = RunDebug {
+            debugger: "card-debug".into(),
+            start: DebugStart::Launch,
+            arguments: serde_json::Value::Null,
+        };
+        let said = vec![it("deal", "Deal", Some(debug)), it("wait", "Wait", None)];
+        assert!(
+            cx.global_mut::<RunConfigurations>()
+                .set("cards", &real, said)
+        );
+    });
+    let chosen = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| workspace.chosen_run(cx).unwrap().1)
+    };
+    let running = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let running = |run: &&RunState| run.status == RunStatus::Running;
+            let runs = workspace.runs().filter(running);
+            runs.map(|run| run.label.clone()).collect::<Vec<_>>()
+        })
+    };
+    let click = |what: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(what).expect(what);
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+
+    // The first there is, until another is chosen in the menu.
+    assert_eq!(chosen(cx), "All");
+    click("run-choice", cx);
+    let labels = workspace.read_with(cx, |workspace, cx| {
+        let (menu, _) = workspace.header_menu.as_ref().unwrap();
+        menu.read(cx).labels()
+    });
+    assert_eq!(labels, ["All", "Deal", "Wait"]);
+    cx.simulate_keystrokes("down down down enter");
+    assert_eq!(chosen(cx), "Wait");
+
+    // It is run, and stopped with the same button. It does not say how it is debugged.
+    click("run-start", cx);
+    assert_eq!(running(cx), ["Wait"]);
+    click("run-debug", cx);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.debug_sessions().is_empty()));
+    click("run-stop", cx);
+    wait(&|cx| running(cx).is_empty(), cx);
+
+    // In a split they are once, at the top right, and the pane in use stays the same.
+    let left = workspace.read_with(cx, |workspace, _| workspace.pane().clone());
+    cx.simulate_keystrokes("cmd-\\");
+    cx.run_until_parked();
+    let right = workspace.read_with(cx, |workspace, _| workspace.pane().clone());
+    assert_ne!(left, right);
+    workspace.update(cx, |workspace, cx| workspace.activate_pane(&left, cx));
+    let controls = |pane: &gpui::Entity<crate::Pane>, cx: &mut gpui::VisualTestContext| {
+        pane.read_with(cx, |pane, _| pane.has_controls())
+    };
+    assert_eq!((controls(&left, cx), controls(&right, cx)), (false, true));
+    click("run-choice", cx);
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(chosen(cx), "Deal");
+    click("run-debug", cx);
+    let debugged = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let sessions = workspace.debug_sessions();
+            let running = |it: &&RunningDebugSession| it.state == DebugSessionState::Running;
+            sessions.iter().filter(running).count()
+        })
+    };
+    wait(&|cx| debugged(cx) == 1, cx);
+    let active = workspace.read_with(cx, |workspace, _| workspace.pane().clone());
+    assert_eq!(active, left);
+    click("debug-stop", cx);
+    wait(&|cx| debugged(cx) == 0, cx);
+
+    // In a narrow pane the name gives way, and the tabs after it.
+    cx.update(|_, cx| {
+        let all = cx.global_mut::<RunConfigurations>();
+        let mut said = all.of("cards", &real).unwrap().to_vec();
+        said[0].label = "Deal every card of the deck, slowly".into();
+        assert!(all.set("cards", &real, said));
+    });
+    cx.simulate_resize(gpui::size(px(740.0), px(600.0)));
+    cx.run_until_parked();
+    let area = workspace.read_with(cx, |workspace, _| workspace.editor_area);
+    let half = area.left() + area.size.width / 2.0;
+    assert!(area.right() - half < px(210.0), "{area:?}");
+    let name = cx.debug_bounds("run-choice").unwrap();
+    let last = cx.debug_bounds("run-debug").unwrap();
+    assert!(name.left() >= half + px(60.0), "{name:?}");
+    assert!(last.right() <= area.right() && name.right() <= last.left());
 }
 
 #[gpui::test]

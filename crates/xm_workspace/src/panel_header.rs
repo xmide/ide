@@ -11,6 +11,7 @@ use gpui::{
 };
 use xm_icons::{Icon, icon};
 
+use crate::icon_button::icon_button;
 use crate::window_frame::SURFACE_BORDER;
 use crate::{ContextMenu, ContextMenuItem, OpenFolder, SidePanelRegistry, Workspace};
 
@@ -54,26 +55,6 @@ impl PanelButton {
     }
 }
 
-/// A few words beside the pointer.
-struct Tooltip(SharedString);
-
-impl Render for Tooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = xm_theme::colors(cx);
-        div()
-            .debug_selector(|| "tooltip".into())
-            .px_2()
-            .py_0p5()
-            .rounded_sm()
-            .border_1()
-            .border_color(colors.elevated_border)
-            .bg(colors.elevated_background)
-            .text_color(colors.text)
-            .text_xs()
-            .child(self.0.clone())
-    }
-}
-
 impl Workspace {
     /// The header over the view of the side panel on screen.
     pub(crate) fn render_panel_header(&self, view: &AnyView, cx: &mut Context<Self>) -> Div {
@@ -90,26 +71,16 @@ impl Workspace {
                 icon: drawing,
                 on_click,
             } = button;
-            let (selector, view) = (id.to_string(), view.clone());
-            div()
-                .id(id)
-                .debug_selector(|| selector)
-                .size(px(26.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(7.0))
+            let view = view.clone();
+            icon_button(id, title, (px(26.0), drawing, px(17.0)), colors.text)
                 .cursor_pointer()
                 .hover(|style| style.bg(colors.frame_button_background))
-                .tooltip(move |_, cx| cx.new(|_| Tooltip(title.clone())).into())
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     // The keyboard stays where it is, or goes where the panel puts it.
                     cx.stop_propagation();
                     window.prevent_default();
                     on_click(&view, window, cx);
                 })
-                .child(icon(drawing, px(17.0), colors.text))
         });
         let buttons: Vec<Stateful<Div>> = buttons.collect();
         // Its menu goes under it.
@@ -180,7 +151,8 @@ impl Workspace {
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     window.prevent_default();
-                    this.open_project_menu(menu_at, window, cx);
+                    let items = vec![ContextMenuItem::new("Open Folder...", OpenFolder)];
+                    this.open_header_menu(items, menu_at, window, cx);
                 }),
             )
             .children(initial)
@@ -194,13 +166,15 @@ impl Workspace {
             .child(icon(Icon::ChevronDown, px(14.0), colors.text))
     }
 
-    fn open_project_menu(
+    /// Opens a menu under something at the top of the window: the project switcher, or the
+    /// configuration to run.
+    pub(crate) fn open_header_menu(
         &mut self,
+        items: Vec<ContextMenuItem>,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let items = vec![ContextMenuItem::new("Open Folder...", OpenFolder)];
         let focused = window.focused(cx);
         let menu = cx.new(|cx| ContextMenu::new(items, position, window, cx));
         let subscription = cx.subscribe_in(
@@ -208,21 +182,21 @@ impl Workspace {
             window,
             move |this, menu, _: &DismissEvent, window, cx| {
                 // Not a menu opened since, by a click that closed this one.
-                let open = this.project_menu.as_ref();
+                let open = this.header_menu.as_ref();
                 if open.is_some_and(|(open, _)| open == menu) {
-                    this.project_menu = None;
+                    this.header_menu = None;
                     // The keyboard back where it was: the chosen action starts from there.
                     focused.as_ref().unwrap_or(&this.focus_handle).focus(window);
                     cx.notify();
                 }
             },
         );
-        self.project_menu = Some((menu, subscription));
+        self.header_menu = Some((menu, subscription));
         cx.notify();
     }
 
-    pub(crate) fn render_project_menu(&self, cx: &App) -> Option<AnyElement> {
-        let (menu, _) = self.project_menu.as_ref()?;
+    pub(crate) fn render_header_menu(&self, cx: &App) -> Option<AnyElement> {
+        let (menu, _) = self.header_menu.as_ref()?;
         Some(ContextMenu::overlay(menu, cx))
     }
 }

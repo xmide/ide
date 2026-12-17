@@ -8,8 +8,8 @@
 
 use gpui::{
     Action, AnyElement, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, MouseButton, Pixels, Point, SharedString, Window, anchored, deferred, div,
-    prelude::*, px,
+    KeyDownEvent, MouseButton, Pixels, Point, ScrollHandle, SharedString, Window, anchored,
+    deferred, div, prelude::*, px,
 };
 
 /// One line of a [`ContextMenu`].
@@ -34,6 +34,8 @@ pub struct ContextMenu {
     /// The item Enter would choose: the one under the pointer or moved to with the keys.
     highlighted: Option<usize>,
     focus_handle: FocusHandle,
+    /// A menu taller than the window scrolls.
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<DismissEvent> for ContextMenu {}
@@ -59,6 +61,7 @@ impl ContextMenu {
             position,
             highlighted: None,
             focus_handle,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -95,6 +98,9 @@ impl ContextMenu {
             }
             _ => return,
         }
+        if let Some(at) = self.highlighted {
+            self.scroll.scroll_to_item(at);
+        }
         cx.stop_propagation();
         cx.notify();
     }
@@ -115,7 +121,7 @@ impl ContextMenu {
 }
 
 impl Render for ContextMenu {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
         let items = self.items.iter().enumerate().map(|(index, item)| {
             div()
@@ -138,6 +144,10 @@ impl Render for ContextMenu {
                 .child(item.label.clone())
         });
         div()
+            .id("context-menu")
+            .max_h(window.viewport_size().height * 0.7)
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))

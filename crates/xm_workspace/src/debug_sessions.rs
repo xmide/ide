@@ -21,8 +21,8 @@
 //! Several sessions can run at once, each with its adapter; only what is already being
 //! debugged in the same folder is not started again. One of them is the selected one: the
 //! one started last, or the one whose program stopped last, unless the user selects
-//! another; when it ends, another takes its place. The stop that is shown, the debug
-//! toolbar and the status bar are those of the selected session. Each can be stopped on
+//! another; when it ends, another takes its place. The stop that is shown, the step
+//! controls and the status bar are those of the selected session. Each can be stopped on
 //! its own, and restarted: stopped, and started again on what it was started on once its
 //! adapter has ended.
 //!
@@ -150,7 +150,7 @@ pub(crate) struct DebugSession {
     owner: Arc<str>,
     owner_name: SharedString,
     debugger: Arc<str>,
-    configuration: SharedString,
+    pub(crate) configuration: SharedString,
     /// The folder its adapter runs in.
     root: PathBuf,
     /// The file it was started for (none for a run configuration), and what on: what it
@@ -227,7 +227,7 @@ impl Workspace {
         self.debug_sessions.iter().map(shown).collect()
     }
 
-    /// The session the stop shown, the debug toolbar and the status bar are of, while
+    /// The session the stop shown, the step controls and the status bar are of, while
     /// something is being debugged.
     pub fn selected_debug_session(&self) -> Option<DebugSessionId> {
         self.selected_debug_session

@@ -10,7 +10,7 @@
 //!
 //! What is being debugged is the workspace's debug sessions (see `debug_sessions.rs`),
 //! with how each stands. A click selects one, which the variables, the call stack and
-//! the debug toolbar are then of; each is restarted or stopped from its row.
+//! the controls beside the tabs are then of; each is restarted or stopped from its row.
 //!
 //! The variables are those of the frame chosen in the call stack (see
 //! `debug_variables.rs`): its scopes and, under each scope or variable that is open, what
@@ -58,7 +58,7 @@ pub struct SessionRow {
     /// The name of the configuration it was started on.
     pub name: String,
     pub state: DebugSessionState,
-    /// Whether it is the one the variables, the call stack and the toolbar are of.
+    /// Whether it is the one the variables, the call stack and the controls beside the tabs are of.
     pub selected: bool,
 }
 

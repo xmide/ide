@@ -2,11 +2,12 @@
 //!
 //! Each is asked of the adapter of the selected session, for the thread of the frame chosen in the
 //! call stack (see `debug_stop.rs`). The program is taken to run again once the adapter
-//! accepts; where it stops next, the adapter says as for any stop. A toolbar over the
-//! editors has them, and Stop, while something is being debugged.
+//! accepts; where it stops next, the adapter says as for any stop. Their buttons are beside
+//! the tabs of the editor while something is being debugged: see `run_controls.rs`.
 
-use gpui::{Context, Div, SharedString, div, prelude::*};
+use gpui::Context;
 use serde_json::{Value, json};
+use xm_icons::Icon;
 
 use crate::Workspace;
 use crate::debug_sessions::{DebugSessionState, SessionNews};
@@ -54,14 +55,14 @@ impl DebugControl {
         }
     }
 
-    /// What its button of the toolbar is found by, and what it shows before its name.
-    fn button(self) -> (&'static str, &'static str) {
+    /// What its button is found by, and what it shows.
+    pub(crate) fn button(self) -> (&'static str, Icon) {
         match self {
-            Self::Continue => ("debug-continue", "\u{25b6}"),
-            Self::Pause => ("debug-pause", "\u{2759}\u{2759}"),
-            Self::StepOver => ("debug-step-over", "\u{21b7}"),
-            Self::StepInto => ("debug-step-into", "\u{2193}"),
-            Self::StepOut => ("debug-step-out", "\u{2191}"),
+            Self::Continue => ("debug-continue", Icon::StepForward),
+            Self::Pause => ("debug-pause", Icon::Pause),
+            Self::StepOver => ("debug-step-over", Icon::RedoDot),
+            Self::StepInto => ("debug-step-into", Icon::ArrowDownToDot),
+            Self::StepOut => ("debug-step-out", Icon::ArrowUpFromDot),
         }
     }
 }
@@ -141,59 +142,5 @@ impl Workspace {
             let all = json!({"allThreadsContinued": true});
             self.program_continued(id, &all, cx);
         }
-    }
-
-    /// The toolbar over the editors while something is being debugged: Continue or Pause,
-    /// the steps, and Stop. Those that do not apply now are dimmed, and do nothing.
-    pub(crate) fn render_debug_toolbar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        self.selected_session()?;
-        let colors = xm_theme::colors(cx);
-        let button = |(name, glyph): (&'static str, &'static str), label: &'static str| {
-            div()
-                .id(name)
-                .debug_selector(move || name.into())
-                .px_2()
-                .rounded_sm()
-                .flex()
-                .gap_1()
-                .child(glyph)
-                .child(SharedString::new_static(label))
-        };
-        // Continue and Pause share a place: only one of them applies at a time.
-        let first = match self.debug_control_applies(DebugControl::Pause) {
-            true => DebugControl::Pause,
-            false => DebugControl::Continue,
-        };
-        let steps = [
-            DebugControl::StepOver,
-            DebugControl::StepInto,
-            DebugControl::StepOut,
-        ];
-        let controls = std::iter::once(first).chain(steps).map(|control| {
-            let applies = self.debug_control_applies(control);
-            button(control.button(), control.label())
-                .when(!applies, |button| button.text_color(colors.text_muted))
-                .when(applies, |button| {
-                    button
-                        .hover(|button| button.bg(colors.list_selection_background))
-                        .on_click(cx.listener(move |this, _, _, _| this.debug_control(control)))
-                })
-        });
-        let stop = button(("debug-stop", "\u{25a0}"), "Stop")
-            .hover(|button| button.bg(colors.list_selection_background))
-            .on_click(cx.listener(|this, _, _, _| this.stop_debugging()));
-        let toolbar = div()
-            .flex_none()
-            .flex()
-            .justify_center()
-            .gap_1()
-            .py_0p5()
-            .text_xs()
-            .bg(colors.tab_bar_background)
-            .border_b_1()
-            .border_color(colors.border)
-            .children(controls)
-            .child(stop);
-        Some(toolbar)
     }
 }

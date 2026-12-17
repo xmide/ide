@@ -140,6 +140,12 @@ impl<P: Copy + PartialEq> PaneGroup<P> {
         placed
     }
 
+    /// The pane in the top right corner.
+    pub fn top_right(&self) -> Option<P> {
+        let corner = |(_, area): &(P, Area)| area.top <= 0.0 && area.right >= 1.0;
+        self.layout().into_iter().find(corner).map(|(pane, _)| pane)
+    }
+
     /// One per split, in the order of their [`Divider::index`].
     pub fn dividers(&self) -> Vec<Divider> {
         let whole = Area {
@@ -324,6 +330,18 @@ mod tests {
         for direction in [Left, Right, Up, Down] {
             assert_eq!(group.neighbour('a', direction), None);
         }
+    }
+
+    #[test]
+    fn one_pane_is_in_the_top_right_corner() {
+        let mut group = PaneGroup::new('a');
+        assert_eq!(group.top_right(), Some('a'));
+        group.split('a', Direction::Right, 'b');
+        assert_eq!(group.top_right(), Some('b'));
+        group.split('b', Direction::Down, 'c');
+        assert_eq!(group.top_right(), Some('b'));
+        group.split('b', Direction::Up, 'd');
+        assert_eq!(group.top_right(), Some('d'));
     }
 
     #[test]

@@ -52,6 +52,7 @@ mod file_tab;
 mod fuzzy;
 mod fuzzy_path;
 mod go_to_file;
+mod icon_button;
 mod kept;
 mod language_server_status;
 mod language_servers;
@@ -79,6 +80,7 @@ mod rail;
 mod replace;
 mod run_compounds;
 mod run_configurations;
+mod run_controls;
 mod running;
 mod save;
 mod search_panel;
@@ -150,6 +152,7 @@ pub use placeholder_panel::PlaceholderPanel;
 pub use project_roots::ProjectKindRegistry;
 pub use run_compounds::{CompoundMember, RunCompound};
 pub use run_configurations::{RunConfiguration, RunConfigurations, RunDebug, RunDiscovery};
+pub use run_controls::{ChooseRun, RunChoice};
 pub use running::{RunState, RunStatus};
 pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
@@ -431,6 +434,10 @@ pub struct Workspace {
     test_roots: test_explorer::TestRoots,
     /// The roots this workspace has among the run configurations.
     run_roots: run_configurations::RunRoots,
+    /// What the user chose to run with the buttons beside the tabs.
+    chosen_run: Option<RunChoice>,
+    /// Those buttons: see [`Workspace::place_run_controls`].
+    run_controls: Entity<run_controls::RunControls>,
     /// The programs of run configurations started in this window: the last of each.
     runs: Vec<running::Run>,
     runs_started: u64,
@@ -515,8 +522,9 @@ pub struct Workspace {
     secondary_dock_focus: FocusHandle,
     /// The menu of the bottom dock's tab strip while it is open. See `bottom_dock.rs`.
     bottom_dock_menu: Option<(Entity<ContextMenu>, Subscription)>,
-    /// The menu of the project switcher while it is open, kept in the same way.
-    project_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// The menu of the project switcher, or of the configurations to run, while it is open,
+    /// kept in the same way.
+    header_menu: Option<(Entity<ContextMenu>, Subscription)>,
 }
 
 impl Workspace {
@@ -525,6 +533,8 @@ impl Workspace {
 
         let pane = Self::new_pane(window, cx);
         pane.update(cx, |pane, _| pane.set_active(true));
+        let this = cx.weak_entity();
+        let run_controls = cx.new(|cx| run_controls::RunControls::new(this, cx));
 
         // Closing the window goes through the workspace, which may have unsaved changes.
         let this = cx.weak_entity();
@@ -601,6 +611,8 @@ impl Workspace {
             ended_debug_channels: Vec::new(),
             test_roots: test_explorer::TestRoots::default(),
             run_roots: run_configurations::RunRoots::default(),
+            chosen_run: None,
+            run_controls,
             runs: Vec::new(),
             runs_started: 0,
             test_marks: test_markers::TestMarks::default(),
@@ -629,7 +641,7 @@ impl Workspace {
             side_dock_focus: cx.focus_handle(),
             secondary_dock_focus: cx.focus_handle(),
             bottom_dock_menu: None,
-            project_menu: None,
+            header_menu: None,
             open_files: Vec::new(),
             editor_data: HashMap::new(),
             editor_moves: HashMap::new(),
@@ -796,6 +808,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.forget_removed_panels(cx);
         self.leave_hidden_docks(window, cx);
+        self.place_run_controls(cx);
         let viewport = window.viewport_size();
         let colors = xm_theme::colors(cx);
         let sizes = xm_theme::sizes(cx);
@@ -806,7 +819,6 @@ impl Render for Workspace {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .children(self.render_debug_toolbar(cx))
             .child(self.render_panes(cx));
         // The handle of a dock is there even when the dock is hidden, to drag it back out.
         center = center.child(self.resize_handle(DockPosition::Bottom, cx));
@@ -969,6 +981,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &StopDebugging, _window, _| this.stop_debugging()))
             .on_action(cx.listener(|this, _: &RefreshTests, _, cx| this.refresh_tests(cx)))
+            .on_action(cx.listener(|this, chosen: &ChooseRun, _, cx| {
+                this.choose_run(chosen.0.clone(), cx);
+            }))
             .on_action(cx.listener(|this, _: &RunLast, _, cx| {
                 this.run_last(cx);
             }))
@@ -1075,7 +1090,7 @@ impl Render for Workspace {
             .children(self.render_notifications(cx))
             .children(self.render_palette_overlay(window, cx))
             .children(self.render_bottom_dock_menu(cx))
-            .children(self.render_project_menu(cx))
+            .children(self.render_header_menu(cx))
             .children(self.render_servers_popup(window, cx))
             .children(
                 self.breakpoint_menu

@@ -287,6 +287,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Gives the run and debug controls to the pane at the top right, and to no other. Called
+    /// before drawing.
+    pub(crate) fn place_run_controls(&mut self, cx: &mut Context<Self>) {
+        let corner = self.pane_group.top_right();
+        for pane in &self.panes {
+            let its = corner == Some(pane.entity_id());
+            let controls = its.then(|| self.run_controls.clone().into());
+            pane.update(cx, |pane, _| pane.set_controls(controls));
+        }
+    }
+
     /// The editor area: every pane where the group puts it, and the dividers over them.
     pub(crate) fn render_panes(&self, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
