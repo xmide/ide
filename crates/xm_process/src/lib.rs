@@ -1,8 +1,20 @@
-//! Ending a process together with the processes it started.
+//! Running other programs: ending a process together with the processes it started, and
+//! talking to one while it runs.
 //!
 //! For everything the IDE runs: language servers, debug adapters, the sidecars of plugins and
-//! the user's own programs. How it is done depends on the operating system; nothing outside
-//! this crate does. A process is started after [`own_group`] and ended with [`kill_tree`].
+//! the user's own programs. How a process is ended depends on the operating system; nothing
+//! outside this crate does. It is started after [`own_group`] and ended with [`kill_tree`].
+//!
+//! Language servers and debug adapters are talked to in different protocols, but alike:
+//!
+//! - `program`: a program as a process with its input and output, started, watched and ended.
+//! - `frame`: one message on the wire, a `Content-Length` header and a body.
+
+mod frame;
+mod program;
+
+pub use frame::{Error, MAX_BODY_SIZE, MAX_HEADER_SIZE, read_frame, write_frame};
+pub use program::{Exit, Pipes, Program, STOP_TIMEOUT, StartError};
 
 use std::process::{Child, Command};
 

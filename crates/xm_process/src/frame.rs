@@ -1,6 +1,6 @@
 //! One message on the wire.
 //!
-//! The protocol sends each message as headers, an empty line and a body, with `\r\n` after
+//! The protocols of language servers and debug adapters send each message as headers, an empty line and a body, with `\r\n` after
 //! every header:
 //!
 //! ```text
@@ -12,9 +12,34 @@
 //! `Content-Length` is the size of the body in bytes and the only header that matters; a
 //! `Content-Type` may come too and is ignored, the body being UTF-8 JSON either way.
 
+use std::fmt;
 use std::io::{self, BufRead, Read, Write};
 
-use crate::Error;
+/// Why a conversation cannot go on.
+#[derive(Debug)]
+pub enum Error {
+    /// Reading or writing failed.
+    Io(io::Error),
+    /// What arrived is not a message: the reason, for a log.
+    Malformed(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "{error}"),
+            Self::Malformed(reason) => write!(f, "malformed message: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
 
 /// The longest header line taken. Real ones have some thirty bytes; what is longer is not a
 /// header, and reading on would only fill the memory.

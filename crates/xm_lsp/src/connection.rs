@@ -21,9 +21,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use serde_json::Value;
+use xm_process::{Error, read_frame, write_frame};
 
-use crate::Error;
-use crate::frame::{read_frame, write_frame};
 use crate::message::{self, Message, RequestId, ResponseError};
 
 /// What arrives from the other side, besides the responses to this side's requests.

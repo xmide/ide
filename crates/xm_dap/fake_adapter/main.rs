@@ -47,7 +47,7 @@ use std::io::{self, BufReader, Write};
 use std::{env, process, thread};
 
 use serde_json::{Value, json};
-use xm_lsp::{read_frame, write_frame};
+use xm_process::{read_frame, write_frame};
 
 /// Sends messages, counting them.
 struct Sender(u64);

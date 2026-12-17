@@ -20,9 +20,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use serde_json::Value;
-use xm_lsp::{read_frame, write_frame};
+use xm_process::{Error, read_frame, write_frame};
 
-use crate::Error;
 use crate::message::{self, Message, RequestId, ResponseError};
 
 /// What arrives from the adapter, besides the responses to this side's requests.

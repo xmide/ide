@@ -20,27 +20,15 @@
 //! Events are reported on threads of the adapter's connection: the callback should hand
 //! them over to whoever wants them rather than work there.
 
-use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
-use std::{fmt, thread};
+use std::thread;
 
 use serde_json::{Value, json};
+use xm_process::{Exit, Program, StartError};
 
 use crate::{Connection, Incoming, RequestError, RequestId, ResponseError};
-
-/// How long an adapter has to end after it was told to ([`DebugAdapter::stop`]) before it
-/// is ended by force.
-pub const STOP_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// How long an adapter that stopped talking (it closed its output) has to end by itself.
-const SILENT_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// How often an adapter that is expected to end is looked at.
-const EXIT_POLL: Duration = Duration::from_millis(10);
 
 /// How the adapter gets the program to debug.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,46 +94,6 @@ pub enum AdapterEvent {
     Exited(Exit),
 }
 
-/// How an adapter ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Exit {
-    /// Its exit code; `None` if it was killed.
-    pub code: Option<i32>,
-    /// Whether it was told to stop. Otherwise it ended by itself, or failed.
-    pub requested: bool,
-    /// What went wrong, when something is known: it refused a request of the greeting, or sent
-    /// something that is not a message.
-    pub error: Option<String>,
-}
-
-impl fmt::Display for Exit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.code {
-            Some(code) => write!(f, "exited with code {code}")?,
-            None => write!(f, "was killed")?,
-        }
-        match &self.error {
-            Some(error) => write!(f, ": {error}"),
-            None => Ok(()),
-        }
-    }
-}
-
-/// The program could not be started.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StartError {
-    pub program: String,
-    pub reason: String,
-}
-
-impl fmt::Display for StartError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "cannot start {}: {}", self.program, self.reason)
-    }
-}
-
-impl std::error::Error for StartError {}
-
 /// A running debug adapter. Dropping it ends the adapter by force, unless it was told to
 /// stop: then it is given its time.
 pub struct DebugAdapter {
@@ -154,27 +102,15 @@ pub struct DebugAdapter {
 
 /// What the adapter's handle, the threads of its connection and those that watch it share.
 struct Inner {
-    process: Mutex<Process>,
+    program: Program,
     /// Set right after the process is started, before anything is sent.
     connection: OnceLock<Connection>,
     start: Start,
     /// What the adapter answered to `initialize`.
     capabilities: OnceLock<Value>,
-    /// Its standard error is closed: all of it was read.
-    stderr_read: AtomicBool,
-    /// It was told to stop.
-    stopping: AtomicBool,
     /// It was sent `disconnect`.
     disconnecting: AtomicBool,
-    /// What went wrong, for [`Exit::error`]. The first thing that did.
-    failure: Mutex<Option<String>>,
     emit: Mutex<Box<dyn FnMut(AdapterEvent) + Send>>,
-}
-
-struct Process {
-    child: Child,
-    /// It ended and was waited for: its id is no longer its own.
-    exited: bool,
 }
 
 impl DebugAdapter {
@@ -189,44 +125,24 @@ impl DebugAdapter {
         spec: AdapterSpec,
         on_event: impl FnMut(AdapterEvent) + Send + 'static,
     ) -> Result<Self, StartError> {
-        let mut command = Command::new(&spec.program);
-        command
-            .args(&spec.args)
-            .envs(spec.env.iter().map(|(name, value)| (name, value)))
-            .current_dir(&spec.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        xm_process::own_group(&mut command);
-        let mut child = command.spawn().map_err(|error| StartError {
-            program: spec.program.clone(),
-            reason: error.to_string(),
-        })?;
-        // All three were asked for just above.
-        let (stdin, stdout, stderr) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take());
-        let (stdin, stdout) = (stdin.expect("piped"), stdout.expect("piped"));
-
+        let (program, pipes) = Program::start(&spec.program, &spec.args, &spec.env, &spec.cwd)?;
         let inner = Arc::new(Inner {
-            process: Mutex::new(Process {
-                child,
-                exited: false,
-            }),
+            program,
             connection: OnceLock::new(),
             start: spec.start,
             capabilities: OnceLock::new(),
-            stderr_read: AtomicBool::new(false),
-            stopping: AtomicBool::new(false),
             disconnecting: AtomicBool::new(false),
-            failure: Mutex::default(),
             emit: Mutex::new(Box::new(on_event)),
         });
-        if let Some(stderr) = stderr {
-            let inner = inner.clone();
-            thread::spawn(move || inner.report_stderr(stderr));
-        }
+        let (printed, stderr) = (inner.clone(), pipes.stderr);
+        thread::spawn(move || {
+            let report = |text| printed.emit(AdapterEvent::Stderr(text));
+            printed.program.read_stderr(stderr, report);
+        });
         let incoming = inner.clone();
-        let connection = Connection::new(stdout, stdin, move |event| incoming.incoming(event));
+        let connection = Connection::new(pipes.stdout, pipes.stdin, move |event| {
+            incoming.incoming(event)
+        });
         let connection = inner.connection.get_or_init(|| connection);
 
         let greeted = inner.clone();
@@ -247,7 +163,7 @@ impl DebugAdapter {
 
     /// The id of the adapter's process, as the system knows it.
     pub fn process_id(&self) -> u32 {
-        lock(&self.inner.process).child.id()
+        self.inner.program.id()
     }
 
     /// What the adapter can do, as it answered `initialize`. `None` until then.
@@ -291,10 +207,10 @@ impl DebugAdapter {
     /// (`terminate`), where the adapter can do that; then, or at once, the adapter is told
     /// to let go of it (`disconnect`), which ends a launched program and leaves one it
     /// attached to running. Returns at once. An adapter that is still there after
-    /// [`STOP_TIMEOUT`] is ended by force, with the processes it started.
-    /// [`AdapterEvent::Exited`] follows either way.
+    /// [`STOP_TIMEOUT`](crate::STOP_TIMEOUT) is ended by force, with the processes it
+    /// started. [`AdapterEvent::Exited`] follows either way.
     pub fn stop(&self) {
-        if self.inner.stopping.swap(true, Ordering::AcqRel) {
+        if self.inner.program.set_stopping() {
             return;
         }
         let inner = &self.inner;
@@ -309,7 +225,7 @@ impl DebugAdapter {
                         refused.disconnect();
                     }
                 });
-            inner.clone().kill_later();
+            inner.program.kill_later();
         } else {
             inner.clone().disconnect();
         }
@@ -319,8 +235,8 @@ impl DebugAdapter {
 impl Drop for DebugAdapter {
     fn drop(&mut self) {
         // Told to stop, it ends by itself or is ended when its time is over.
-        if !self.inner.stopping.load(Ordering::Acquire) {
-            self.inner.kill();
+        if !self.inner.program.is_stopping() {
+            self.inner.program.kill();
         }
     }
 }
@@ -339,11 +255,6 @@ impl Inner {
         capabilities.is_some_and(|capabilities| capabilities[capability] == true)
     }
 
-    /// Remembers what went wrong, unless something else did before.
-    fn fail(&self, reason: String) {
-        lock(&self.failure).get_or_insert(reason);
-    }
-
     /// The answer to `initialize` arrived, or will never: next the adapter is told what to
     /// debug.
     fn greeted(self: Arc<Self>, answer: Result<Value, RequestError>, configuration: Value) {
@@ -351,7 +262,7 @@ impl Inner {
             Ok(capabilities) => {
                 let _ = self.capabilities.set(capabilities);
                 // Told to stop meanwhile, it was sent `disconnect` already.
-                if !self.stopping.load(Ordering::Acquire) {
+                if !self.program.is_stopping() {
                     let started = self.clone();
                     let command = self.start.command();
                     self.connection()
@@ -376,8 +287,8 @@ impl Inner {
     fn refused(&self, command: &str, error: RequestError) {
         // If it ended first, that is reported as its end.
         if let RequestError::Response(error) = error {
-            self.fail(format!("it refused {command}: {error}"));
-            self.kill();
+            self.program.fail(format!("it refused {command}: {error}"));
+            self.program.kill();
         }
     }
 
@@ -392,14 +303,7 @@ impl Inner {
             arguments["terminateDebuggee"] = (self.start == Start::Launch).into();
         }
         self.connection().request("disconnect", arguments, |_| {});
-        self.kill_later();
-    }
-
-    fn kill_later(self: Arc<Self>) {
-        thread::spawn(move || {
-            thread::sleep(STOP_TIMEOUT);
-            self.kill();
-        });
+        self.program.kill_later();
     }
 
     /// Something arrived from the adapter, on the reading thread of its connection.
@@ -432,126 +336,17 @@ impl Inner {
             // is reported from, so that it comes after everything it sent.
             Incoming::Closed(reason) => {
                 if let Some(reason) = reason {
-                    self.fail(reason.to_string());
+                    self.program.fail(reason.to_string());
                 }
-                let code = self.wait(SILENT_TIMEOUT);
-                // What it printed last is part of why it ended; it is there in a moment.
-                let deadline = Instant::now() + SILENT_TIMEOUT;
-                while !self.stderr_read.load(Ordering::Acquire) && Instant::now() < deadline {
-                    thread::sleep(EXIT_POLL);
-                }
-                self.emit(AdapterEvent::Exited(Exit {
-                    code,
-                    requested: self.stopping.load(Ordering::Acquire),
-                    error: lock(&self.failure).take(),
-                }));
+                self.emit(AdapterEvent::Exited(self.program.wait_for_exit()));
                 // Nothing comes after: the callback, and what it holds, is let go.
                 *lock(&self.emit) = Box::new(|_| {});
             }
         }
-    }
-
-    /// Waits for the process to end, for `patience` at most, then ends it. Returns its exit
-    /// code, if it has one.
-    fn wait(&self, patience: Duration) -> Option<i32> {
-        let deadline = Instant::now() + patience;
-        loop {
-            {
-                let mut process = lock(&self.process);
-                let status = match process.child.try_wait() {
-                    Ok(None) if Instant::now() < deadline => None,
-                    Ok(None) => {
-                        xm_process::kill_tree(&mut process.child);
-                        Some(process.child.wait().ok())
-                    }
-                    Ok(Some(status)) => Some(Some(status)),
-                    // The system does not know it (any more).
-                    Err(_) => Some(None),
-                };
-                if let Some(status) = status {
-                    process.exited = true;
-                    return status.and_then(|status| status.code());
-                }
-            }
-            thread::sleep(EXIT_POLL);
-        }
-    }
-
-    /// Ends the process and those it started, if it is still running. Its output closes
-    /// with it, which is how its end gets reported.
-    fn kill(&self) {
-        let mut process = lock(&self.process);
-        if !process.exited {
-            xm_process::kill_tree(&mut process.child);
-        }
-    }
-
-    /// Reads the adapter's standard error to its end, reporting what arrives.
-    fn report_stderr(&self, mut stderr: ChildStderr) {
-        let mut chunk = [0; 8 * 1024];
-        // What was read and not reported yet: the start of a character, at most.
-        let mut pending = Vec::new();
-        loop {
-            match stderr.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(count) => {
-                    pending.extend(&chunk[..count]);
-                    let whole = whole_characters(&pending);
-                    let text = String::from_utf8_lossy(&pending[..whole]).into_owned();
-                    pending.drain(..whole);
-                    if !text.is_empty() {
-                        self.emit(AdapterEvent::Stderr(text));
-                    }
-                }
-            }
-        }
-        if !pending.is_empty() {
-            let text = String::from_utf8_lossy(&pending).into_owned();
-            self.emit(AdapterEvent::Stderr(text));
-        }
-        self.stderr_read.store(true, Ordering::Release);
-    }
-}
-
-/// How many of these bytes can be read as text now: all of them, unless they end inside a
-/// character of UTF-8, which the bytes to come may complete.
-fn whole_characters(bytes: &[u8]) -> usize {
-    match std::str::from_utf8(bytes) {
-        Err(error) if error.error_len().is_none() => error.valid_up_to(),
-        _ => bytes.len(),
     }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Nothing is left half done under these locks, whatever happened to their holder.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_is_not_cut_inside_a_character() {
-        let text = "caf\u{e9}".as_bytes();
-        assert_eq!(whole_characters(text), 5);
-        assert_eq!(whole_characters(&text[..4]), 3);
-        // Bytes that are no text at all are not waited on.
-        assert_eq!(whole_characters(b"a\xffb"), 3);
-        assert_eq!(whole_characters(b""), 0);
-    }
-
-    #[test]
-    fn the_end_of_an_adapter_reads_as_a_sentence() {
-        let exit = |code, error: Option<&str>| Exit {
-            code,
-            requested: false,
-            error: error.map(str::to_string),
-        };
-        assert_eq!(exit(Some(0), None).to_string(), "exited with code 0");
-        assert_eq!(exit(None, None).to_string(), "was killed");
-        let refused = exit(Some(1), Some("it refused launch: no program"));
-        let expected = "exited with code 1: it refused launch: no program";
-        assert_eq!(refused.to_string(), expected);
-    }
 }

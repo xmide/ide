@@ -6,8 +6,6 @@ publish = false
 
 [dependencies]
 serde_json.workspace = true
-# The Content-Length framing, which the two protocols share.
-xm_lsp.workspace = true
 xm_process.workspace = true
 
 # A debug adapter that does what the tests tell it to: built for them only, never shipped.

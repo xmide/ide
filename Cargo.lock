@@ -7933,7 +7933,6 @@ name = "xm_dap"
 version = "0.1.0"
 dependencies = [
  "serde_json",
- "xm_lsp",
  "xm_process",
 ]
 

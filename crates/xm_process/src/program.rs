@@ -1,0 +1,294 @@
+//! A program the IDE talks to while it runs: a language server, a debug adapter.
+//!
+//! [`Program::start`] runs it and hands over its input and output, for the conversation,
+//! which is the caller's. What is the same whatever is said is here: the program's standard
+//! error is read as text ([`Program::read_stderr`]), its end is waited for and described
+//! ([`Program::wait_for_exit`]), and one that does not end is ended by force, with the
+//! processes it started ([`Program::kill`]).
+
+use std::io::Read;
+use std::path::Path;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use std::{fmt, thread};
+
+use crate::{kill_tree, own_group};
+
+/// How long a program has to end after it was told to before it is ended by force
+/// ([`Program::kill_later`]).
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long a program that stopped talking (it closed its output) has to end by itself.
+const SILENT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How often a program that is expected to end is looked at.
+const EXIT_POLL: Duration = Duration::from_millis(10);
+
+/// How a program ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exit {
+    /// Its exit code; `None` if it was killed.
+    pub code: Option<i32>,
+    /// Whether it was told to stop. Otherwise it ended by itself, or failed.
+    pub requested: bool,
+    /// What went wrong, when something is known: it refused the greeting, or sent
+    /// something that is not a message.
+    pub error: Option<String>,
+}
+
+impl fmt::Display for Exit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.code {
+            Some(code) => write!(f, "exited with code {code}")?,
+            None => write!(f, "was killed")?,
+        }
+        match &self.error {
+            Some(error) => write!(f, ": {error}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The program could not be started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartError {
+    pub program: String,
+    pub reason: String,
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "cannot start {}: {}", self.program, self.reason)
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// The ends of a program's pipes that are the IDE's.
+pub struct Pipes {
+    pub stdin: ChildStdin,
+    pub stdout: ChildStdout,
+    /// For [`Program::read_stderr`].
+    pub stderr: ChildStderr,
+}
+
+/// A running program. Its clones are the same program; dropping them does not end it.
+#[derive(Clone)]
+pub struct Program {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    process: Mutex<Process>,
+    /// Its standard error is closed: all of it was read.
+    stderr_read: AtomicBool,
+    /// It was told to stop.
+    stopping: AtomicBool,
+    /// What went wrong, for [`Exit::error`]. The first thing that did.
+    failure: Mutex<Option<String>>,
+}
+
+struct Process {
+    child: Child,
+    /// It ended and was waited for: its id is no longer its own.
+    exited: bool,
+}
+
+impl Program {
+    /// Starts `program`, a path or a name looked up in `PATH`, in `folder`. It inherits the
+    /// IDE's own environment, with the variables of `env` set on top.
+    ///
+    /// # Errors
+    /// If the program is not found or cannot be run.
+    pub fn start(
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        folder: &Path,
+    ) -> Result<(Self, Pipes), StartError> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .envs(env.iter().map(|(name, value)| (name, value)))
+            .current_dir(folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        own_group(&mut command);
+        let mut child = command.spawn().map_err(|error| StartError {
+            program: program.to_string(),
+            reason: error.to_string(),
+        })?;
+        // All three were asked for just above.
+        let pipes = Pipes {
+            stdin: child.stdin.take().expect("piped"),
+            stdout: child.stdout.take().expect("piped"),
+            stderr: child.stderr.take().expect("piped"),
+        };
+        let shared = Arc::new(Shared {
+            process: Mutex::new(Process {
+                child,
+                exited: false,
+            }),
+            stderr_read: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
+            failure: Mutex::default(),
+        });
+        Ok((Self { shared }, pipes))
+    }
+
+    /// The id of the process, as the system knows it.
+    pub fn id(&self) -> u32 {
+        lock(&self.shared.process).child.id()
+    }
+
+    /// Remembers that the program is being told to stop, for [`Exit::requested`]. Returns
+    /// whether it was told before.
+    pub fn set_stopping(&self) -> bool {
+        self.shared.stopping.swap(true, Ordering::AcqRel)
+    }
+
+    /// Whether the program was told to stop.
+    pub fn is_stopping(&self) -> bool {
+        self.shared.stopping.load(Ordering::Acquire)
+    }
+
+    /// Remembers what went wrong, for [`Exit::error`], unless something else did before.
+    pub fn fail(&self, reason: String) {
+        lock(&self.shared.failure).get_or_insert(reason);
+    }
+
+    /// Ends the process and those it started, if it is still running. Its output closes
+    /// with it, which is how its end gets noticed.
+    pub fn kill(&self) {
+        let mut process = lock(&self.shared.process);
+        if !process.exited {
+            kill_tree(&mut process.child);
+        }
+    }
+
+    /// Returns at once, and ends the process by force if it is still there after
+    /// [`STOP_TIMEOUT`].
+    pub fn kill_later(&self) {
+        let program = self.clone();
+        thread::spawn(move || {
+            thread::sleep(STOP_TIMEOUT);
+            program.kill();
+        });
+    }
+
+    /// Reads the program's standard error to its end, giving `report` the text as it
+    /// arrives: split wherever it happened to be read, though never inside a character.
+    pub fn read_stderr(&self, mut stderr: ChildStderr, mut report: impl FnMut(String)) {
+        let mut chunk = [0; 8 * 1024];
+        // What was read and not reported yet: the start of a character, at most.
+        let mut pending = Vec::new();
+        loop {
+            match stderr.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    pending.extend(&chunk[..count]);
+                    let whole = whole_characters(&pending);
+                    let text = String::from_utf8_lossy(&pending[..whole]).into_owned();
+                    pending.drain(..whole);
+                    if !text.is_empty() {
+                        report(text);
+                    }
+                }
+            }
+        }
+        if !pending.is_empty() {
+            report(String::from_utf8_lossy(&pending).into_owned());
+        }
+        self.shared.stderr_read.store(true, Ordering::Release);
+    }
+
+    /// Waits for the end of a program that closed its output, which it does by ending: one
+    /// that goes on is ended by force in a moment. Returns once [`Program::read_stderr`] has
+    /// reported what the program printed last, unless a process it started holds its
+    /// standard error open.
+    pub fn wait_for_exit(&self) -> Exit {
+        let code = self.wait(SILENT_TIMEOUT);
+        // What it printed last is part of why it ended; it is there in a moment.
+        let deadline = Instant::now() + SILENT_TIMEOUT;
+        while !self.shared.stderr_read.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(EXIT_POLL);
+        }
+        Exit {
+            code,
+            requested: self.is_stopping(),
+            error: lock(&self.shared.failure).take(),
+        }
+    }
+
+    /// Waits for the process to end, for `patience` at most, then ends it. Returns its exit
+    /// code, if it has one.
+    fn wait(&self, patience: Duration) -> Option<i32> {
+        let deadline = Instant::now() + patience;
+        loop {
+            {
+                let mut process = lock(&self.shared.process);
+                let status = match process.child.try_wait() {
+                    Ok(None) if Instant::now() < deadline => None,
+                    Ok(None) => {
+                        kill_tree(&mut process.child);
+                        Some(process.child.wait().ok())
+                    }
+                    Ok(Some(status)) => Some(Some(status)),
+                    // The system does not know it (any more).
+                    Err(_) => Some(None),
+                };
+                if let Some(status) = status {
+                    process.exited = true;
+                    return status.and_then(|status| status.code());
+                }
+            }
+            thread::sleep(EXIT_POLL);
+        }
+    }
+}
+
+/// How many of these bytes can be read as text now: all of them, unless they end inside a
+/// character of UTF-8, which the bytes to come may complete.
+fn whole_characters(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(bytes) {
+        Err(error) if error.error_len().is_none() => error.valid_up_to(),
+        _ => bytes.len(),
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Nothing is left half done under these locks, whatever happened to their holder.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_not_cut_inside_a_character() {
+        let text = "caf\u{e9}".as_bytes();
+        assert_eq!(whole_characters(text), 5);
+        assert_eq!(whole_characters(&text[..4]), 3);
+        // Bytes that are no text at all are not waited on.
+        assert_eq!(whole_characters(b"a\xffb"), 3);
+        assert_eq!(whole_characters(b""), 0);
+    }
+
+    #[test]
+    fn the_end_of_a_program_reads_as_a_sentence() {
+        let exit = |code, error: Option<&str>| Exit {
+            code,
+            requested: false,
+            error: error.map(str::to_string),
+        };
+        assert_eq!(exit(Some(0), None).to_string(), "exited with code 0");
+        assert_eq!(exit(None, None).to_string(), "was killed");
+        let refused = exit(Some(1), Some("it refused initialize: no (code 1)"));
+        let expected = "exited with code 1: it refused initialize: no (code 1)";
+        assert_eq!(refused.to_string(), expected);
+    }
+}

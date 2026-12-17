@@ -50,7 +50,7 @@ use std::time::Duration;
 use std::{env, process, thread};
 
 use serde_json::{Value, json};
-use xm_lsp::{read_frame, write_frame};
+use xm_process::{read_frame, write_frame};
 
 fn send(message: Value) {
     let mut stdout = io::stdout().lock();
