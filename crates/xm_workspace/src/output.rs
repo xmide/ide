@@ -50,6 +50,8 @@ impl Channel {
     }
 
     fn append(&mut self, text: &str) {
+        // First of all: what is taken off below may be of this text.
+        self.size += text.len();
         let mut pieces = text.split('\n');
         // The first piece goes on with the line being written.
         if let (Some(piece), Some(open)) = (pieces.next(), self.lines.back_mut()) {
@@ -65,7 +67,6 @@ impl Channel {
             }
             self.lines.push_back(piece.to_owned().into());
         }
-        self.size += text.len();
         self.revision += 1;
         while self.size > self.limit && self.lines.len() > 1 {
             let dropped = self.lines.pop_front().map_or(0, |line| line.len() + 1);
@@ -370,6 +371,13 @@ mod tests {
         assert!(channels.clear("build"));
         assert_eq!(channels.text("build").as_deref(), Some(""));
         assert_eq!(channels.get("build").unwrap().size, 0);
+
+        // `\r\n` in the first text of a channel: new, or just emptied.
+        for id in ["server", "build"] {
+            assert!(channels.append(id, "7\r\n\r\n"));
+            assert_eq!(channels.text(id).as_deref(), Some("7\n\n"));
+            assert_eq!(channels.get(id).unwrap().size, 3);
+        }
         assert!(channels.remove("build"));
         assert!(!channels.remove("build"));
         assert_eq!(channels.text("build"), None);
