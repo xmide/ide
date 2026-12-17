@@ -9,7 +9,8 @@ pub fn set_app_icon() {
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSData;
 
-    /// 1024 x 1024, with the margin and rounded corners of a macOS application icon.
+    /// With the margin and rounded corners of a macOS application icon. 512 x 512 is enough for a
+    /// magnified Dock; AppKit keeps the image decoded, and 1024 x 1024 took 32 MB.
     const ICON: &[u8] = include_bytes!("../assets/app-icon.png");
 
     // Only the main thread may talk to AppKit; elsewhere the generic icon stays.
