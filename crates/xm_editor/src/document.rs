@@ -11,6 +11,7 @@ use std::ops::Range;
 use gpui::{Context, EventEmitter};
 use xm_text::{Buffer, History, Indentation, Selection, Selections};
 
+use crate::completion::in_word;
 use crate::decorations::Decorations;
 use crate::markers::GutterMarkers;
 use crate::settings::INDENTATION;
@@ -65,6 +66,8 @@ pub struct Document {
     kept_indentation: Option<Indentation>,
     /// What the text told last while there is none kept, and for which version.
     read_indentation: Cell<Option<(u64, Option<Indentation>)>>,
+    /// See [`Document::set_indent_after`].
+    indent_after: Vec<String>,
     /// What features have put in the gutter, kept on its lines as the text changes.
     pub(crate) markers: GutterMarkers,
     /// How features have styled stretches of the text, kept on them as it changes.
@@ -82,6 +85,7 @@ impl Document {
             history: History::new(),
             version: 0,
             read_indentation: Cell::new(None),
+            indent_after: Vec::new(),
             markers: GutterMarkers::default(),
             decorations: Decorations::default(),
         }
@@ -102,6 +106,22 @@ impl Document {
     /// change (once, however often this is asked).
     pub fn indentation(&self) -> Indentation {
         self.told_indentation().unwrap_or(INDENTATION)
+    }
+
+    /// Says what a line that opens a block ends with in the language of the text, besides
+    /// an opening bracket. One that starts like a word is a whole word.
+    pub fn set_indent_after(&mut self, endings: Vec<String>) {
+        self.indent_after = endings;
+    }
+
+    /// Whether `text`, a line without the spaces at its end, opens a block in the language
+    /// of this text. An opening bracket does in any language, and is not asked about here.
+    pub(crate) fn opens_block(&self, text: &str) -> bool {
+        self.indent_after.iter().any(|ending| {
+            let word = ending.starts_with(in_word);
+            let before = text.strip_suffix(ending.as_str());
+            before.is_some_and(|before| !(word && before.ends_with(in_word)))
+        })
     }
 
     fn told_indentation(&self) -> Option<Indentation> {

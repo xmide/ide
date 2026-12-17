@@ -1471,6 +1471,7 @@ fn register_languages(manifest: &Manifest, cx: &mut App) {
         let matches = move |name: &str| language.matches(name);
         let registry = cx.default_global::<LanguageIdRegistry>();
         registry.register(&manifest.id, &contributed.id, matches);
+        registry.indent_after(&manifest.id, &contributed.id, &contributed.indent_after);
     }
 }
 

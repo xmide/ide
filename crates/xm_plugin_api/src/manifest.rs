@@ -40,6 +40,8 @@
 //! [[contributes.languages]]    # optional, any number: languages (decision-28)
 //! id = "rust"                  # the language's id, the same for every plugin
 //! patterns = ["*.rs"]          # the names of its files; the same patterns as for editors
+//! indent_after = [":"]         # optional: what a line that opens a block ends with, besides
+//!                              # an opening bracket (decision-45)
 //!
 //! [[contributes.language-servers]]  # optional, any number: language servers the IDE
 //!                              # starts itself (decision-29); needs the capability "process"
@@ -222,6 +224,10 @@ pub struct LanguageContribution {
     /// The names of the files written in it, at least one, written like the patterns of an
     /// editor.
     pub patterns: Vec<String>,
+    /// What a line that opens a block ends with, besides the opening brackets `( [ {`,
+    /// which do in every language: the line after it is indented a level more (decision-45).
+    /// One that starts like a word (`do`) is a whole word.
+    pub indent_after: Vec<String>,
 }
 
 impl LanguageContribution {
@@ -605,6 +611,8 @@ struct RawProject {
 struct RawLanguage {
     id: String,
     patterns: Vec<String>,
+    #[serde(default)]
+    indent_after: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -968,9 +976,21 @@ impl Manifest {
             let field = |key: &str| format!("contributes.languages[{index}].{key}");
             check_local_id(field("id"), &language.id, &mut seen)?;
             check_patterns(&field("patterns"), &language.patterns)?;
+            for (at, ending) in language.indent_after.iter().enumerate() {
+                let field = field(&format!("indent_after[{at}]"));
+                if ending.is_empty() {
+                    return Err(invalid(field, "must not be empty"));
+                }
+                // The spaces at the end of a line are not looked at.
+                if ending.trim() != ending || ending.contains(['\n', '\r']) {
+                    let message = "must be in one line, without spaces around it";
+                    return Err(invalid(field, message));
+                }
+            }
             languages.push(LanguageContribution {
                 id: language.id,
                 patterns: language.patterns,
+                indent_after: language.indent_after,
             });
         }
 
@@ -1213,6 +1233,7 @@ patterns = ["*.rs"]
 [[contributes.languages]]
 id = "cmake"
 patterns = ["*.cmake", "CMakeLists.txt"]
+indent_after = [":", "do"]
 
 [[contributes.language-servers]]
 id = "rust-analyzer"
@@ -1544,6 +1565,18 @@ entry = "tiny.wasm"
                 "contributes.languages[1].patterns[1]",
             ),
             (
+                changed("[\":\", \"do\"]", "[\":\", \"\"]"),
+                "contributes.languages[1].indent_after[1]",
+            ),
+            (
+                changed("[\":\", \"do\"]", "[\": \"]"),
+                "contributes.languages[1].indent_after[0]",
+            ),
+            (
+                changed("[\":\", \"do\"]", "[\"a\\nb\"]"),
+                "contributes.languages[1].indent_after[0]",
+            ),
+            (
                 changed("id = \"build-files\"", "id = \"rust-analyzer\""),
                 "contributes.language-servers[1].id",
             ),
@@ -1707,6 +1740,8 @@ entry = "tiny.wasm"
         assert_eq!(ids, ["rust", "cmake"]);
         let (rust, cmake) = (&manifest.languages[0], &manifest.languages[1]);
         assert_eq!(cmake.patterns, ["*.cmake", "CMakeLists.txt"]);
+        assert_eq!(cmake.indent_after, [":", "do"]);
+        assert!(rust.indent_after.is_empty());
         // The whole name, in either case; the answer is the length of the pattern.
         assert_eq!(rust.matches("main.rs"), Some(4));
         assert_eq!(rust.matches("MAIN.RS"), Some(4));

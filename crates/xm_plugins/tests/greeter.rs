@@ -21,9 +21,9 @@ use xm_plugin_api::MANIFEST_FILE;
 use xm_plugins::{PluginViewPanel, Plugins};
 use xm_ui_tree::NodeKind;
 use xm_workspace::{
-    BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest, LanguageServerState,
-    Notification, NotificationCenter, OwnerIcons, ProjectKindRegistry, SessionStore,
-    SidePanelRegistry, Workspace, breakpoints_allowed, language_id,
+    BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest, LanguageIdRegistry,
+    LanguageServerState, Notification, NotificationCenter, OwnerIcons, ProjectKindRegistry,
+    SessionStore, SidePanelRegistry, Workspace, breakpoints_allowed, language_id,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -961,6 +961,9 @@ fn the_languages_of_the_installed_plugins_have_their_files_known(cx: &mut TestAp
         let path = Path::new("/somewhere").join(name);
         cx.update(|cx| breakpoints_allowed(&path, cx))
     };
+    let endings = |language: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| cx.default_global::<LanguageIdRegistry>().endings(language))
+    };
     assert_eq!(language("hi.greeting", cx), None);
     assert!(!breakpoints("hi.greeting", cx));
     start(&plugins_dir, cx);
@@ -970,6 +973,8 @@ fn the_languages_of_the_installed_plugins_have_their_files_known(cx: &mut TestAp
     assert_eq!(language("rome.postcard", cx).unwrap(), "postcard");
     assert_eq!(language("easter.holiday.greeting", cx).unwrap(), "postcard");
     assert_eq!(language("notes.md", cx), None);
+    assert_eq!(endings("greeting", cx), [":"]);
+    assert_eq!(endings("postcard", cx), [":"]);
     assert!(breakpoints("hi.greeting", cx) && breakpoints("rome.postcard", cx));
     assert!(!breakpoints("notes.md", cx));
 
@@ -983,6 +988,7 @@ fn the_languages_of_the_installed_plugins_have_their_files_known(cx: &mut TestAp
         holiday.as_deref() == Some("greeting")
     });
     assert_eq!(language("rome.postcard", cx), None);
+    assert!(endings("postcard", cx).is_empty());
     // And its debugger: only the files the other plugin's debugger knows are left.
     assert!(breakpoints("easter.holiday.greeting", cx) && !breakpoints("rome.postcard", cx));
 }

@@ -117,10 +117,11 @@ text = true
 id = "cards"
 markers = ["cards.toml"]
 
-# The language greeting cards are written in.
+# The language greeting cards are written in. Enter indents after a colon, as in "Dear all:".
 [[contributes.languages]]
 id = "greeting"
 patterns = ["*.greeting"]
+indent_after = [":"]
 
 # A debugger for them: breakpoints can be set in greeting cards.
 [[contributes.debuggers]]

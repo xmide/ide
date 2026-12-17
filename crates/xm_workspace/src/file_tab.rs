@@ -236,6 +236,7 @@ impl Workspace {
         self.open_files.push(file);
         self.highlight_view(view, cx);
         self.track_breakpoints(path, cx);
+        self.tell_languages(cx);
         // Its folder is watched from now on, wherever it is.
         self.watch_loaded_directories();
     }
@@ -383,6 +384,7 @@ impl Workspace {
         }
         // Under another name a file may be of another language.
         self.refresh_breakpoints(cx);
+        self.tell_languages(cx);
         self.save_session(cx);
     }
 

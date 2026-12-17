@@ -2606,6 +2606,65 @@ fn a_split_shows_the_same_file_in_both_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn enter_goes_by_the_language_a_file_has_now(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("indent-after", &["a.card", "b.txt"]);
+    let real = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    // What Enter makes of `to:` in the active tab, which is left empty.
+    let enter = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_input("to:");
+        cx.simulate_keystrokes("enter");
+        let text = workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.pane.read(cx).active_view().unwrap().clone();
+            let editor = view.downcast::<Editor>().unwrap();
+            editor.read(cx).buffer().text()
+        });
+        cx.simulate_keystrokes("cmd-a backspace");
+        text
+    };
+    let (indented, plain) = ("to:\n\t", "to:\n");
+
+    // A file that was open before its language was known, and then a split of it.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(real.join("a.card"), window, cx)
+    });
+    assert_eq!(enter(cx), plain);
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<LanguageIdRegistry>();
+        registry.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        registry.indent_after("other", "card", &[":".to_string()]);
+    });
+    assert_eq!(enter(cx), indented);
+    cx.simulate_keystrokes("cmd-\\");
+    assert_eq!(enter(cx), indented);
+
+    // One opened now, of another language until it is renamed.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(real.join("b.txt"), window, cx)
+    });
+    assert_eq!(enter(cx), plain);
+    workspace.update(cx, |workspace, cx| {
+        workspace.move_open_files(&real.join("b.txt"), &real.join("b.card"), cx)
+    });
+    assert_eq!(enter(cx), indented);
+
+    // A new one, when it is saved with a name.
+    cx.simulate_keystrokes("cmd-n");
+    assert_eq!(enter(cx), plain);
+    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_new_path_selection(|_| Some(real.join("c.card")));
+    cx.run_until_parked();
+    assert_eq!(enter(cx), indented);
+
+    // Who knew it is gone.
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<LanguageIdRegistry>();
+        registry.unregister_owner("other");
+    });
+    assert_eq!(enter(cx), plain);
+}
+
+#[gpui::test]
 fn a_split_starts_where_the_tab_it_came_from_is(cx: &mut TestAppContext) {
     // Enough lines to scroll.
     let folder = TestFolder::new("split-position", &["long.txt"]);

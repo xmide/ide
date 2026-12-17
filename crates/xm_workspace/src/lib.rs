@@ -556,8 +556,11 @@ impl Workspace {
         // Which files can have breakpoints follows the debuggers and languages plugins bring.
         cx.observe_global::<BreakpointLanguages>(Self::refresh_breakpoints)
             .detach();
-        cx.observe_global::<LanguageIdRegistry>(Self::refresh_breakpoints)
-            .detach();
+        cx.observe_global::<LanguageIdRegistry>(|workspace, cx| {
+            workspace.refresh_breakpoints(cx);
+            workspace.tell_languages(cx);
+        })
+        .detach();
         // How the tests stand is shown in the gutter of their files.
         cx.observe_global::<Tests>(Self::sync_test_markers).detach();
         // The owner of view tabs that were open the last time may register after them.

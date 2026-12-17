@@ -5,14 +5,20 @@
 //! from that registry, and then from the languages built into the IDE ([`Languages`]).
 //! Only the id is found here: the colours of a file still come from the built-in languages
 //! alone (decision-5).
+//!
+//! What has to be known of a language to write in it (what opens a block, besides a
+//! bracket) is registered there too, and the open files are told it.
 
 use std::path::Path;
 use std::sync::Arc;
 
-use gpui::{App, Global};
+use gpui::{App, Context, Global};
 use xm_text::HighlightSpan;
 
-use crate::file_tab::{Languages, language_of};
+use crate::{
+    Workspace,
+    file_tab::{Languages, language_of},
+};
 
 /// Says whether a file with a given name is written in a language, and how closely the name
 /// is described: a greater number is a closer description.
@@ -28,6 +34,8 @@ struct Entry {
 #[derive(Default)]
 pub struct LanguageIdRegistry {
     languages: Vec<Entry>,
+    /// What opens a block at the end of a line: whose it is, in which language, and what.
+    endings: Vec<(Arc<str>, Arc<str>, String)>,
 }
 
 impl Global for LanguageIdRegistry {}
@@ -49,9 +57,24 @@ impl LanguageIdRegistry {
         });
     }
 
+    /// As `owner` knows the language `id`, a line that ends with one of `endings` opens a
+    /// block, as one that ends with an opening bracket does in any language.
+    pub fn indent_after(&mut self, owner: &str, id: &str, endings: &[String]) {
+        let endings = endings.iter().cloned();
+        self.endings
+            .extend(endings.map(|ending| (owner.into(), id.into(), ending)));
+    }
+
     /// Removes what `owner` registered, as when a plugin is unloaded.
     pub fn unregister_owner(&mut self, owner: &str) {
         self.languages.retain(|entry| &*entry.owner != owner);
+        self.endings.retain(|(of, ..)| &**of != owner);
+    }
+
+    /// What opens a block at the end of a line in the language `id`, as any owner says.
+    pub fn endings(&self, id: &str) -> Vec<String> {
+        let of_language = self.endings.iter().filter(|(_, of, _)| &**of == id);
+        of_language.map(|(.., ending)| ending.clone()).collect()
     }
 
     /// The language of a file called `name`: the one that describes the name most closely,
@@ -80,6 +103,26 @@ pub fn language_id(path: &Path, cx: &App) -> Option<Arc<str>> {
         .zip(name)
         .and_then(|(registry, name)| registry.for_name(name));
     registered.or_else(|| language_of(path, cx).map(|language| language.id().into()))
+}
+
+impl Workspace {
+    /// Tells every open file how its language is written. For when a file is opened or
+    /// gets another name, or the languages that are known changed.
+    pub(crate) fn tell_languages(&mut self, cx: &mut Context<Self>) {
+        for file in &self.open_files {
+            let Some(document) = self.document_of(&file.path, cx) else {
+                continue;
+            };
+            let language = language_id(&file.path, cx);
+            let endings = cx
+                .try_global::<LanguageIdRegistry>()
+                .zip(language)
+                .map(|(registry, language)| registry.endings(&language));
+            document.update(cx, |document, _| {
+                document.set_indent_after(endings.unwrap_or_default());
+            });
+        }
+    }
 }
 
 /// What the pieces of `code` are, written in the language people call `language` (`rust`,

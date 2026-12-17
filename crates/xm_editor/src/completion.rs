@@ -59,7 +59,7 @@ pub(crate) struct Completions {
 }
 
 /// Whether a word can have `c` in it.
-fn in_word(c: char) -> bool {
+pub(crate) fn in_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 

@@ -466,6 +466,24 @@ several.
 Not there yet: the IDE reads the kinds but does not look for their roots, and nothing is
 done per project.
 
+## Languages
+
+A plugin says which files are written in a language it knows, and what the IDE has to know of
+the language itself:
+
+```toml
+[[contributes.languages]]
+id = "python"                # the language's own id, the same for every plugin
+patterns = ["*.py"]          # at least one, written like those of a custom editor
+indent_after = [":"]         # optional
+```
+
+`indent_after` is what a line that opens a block ends with: Enter after it adds a level of
+indentation. The opening brackets `( [ {` do so in every language and are not listed. An
+ending that starts with a letter, a digit or `_` is a whole word: `do` is not found in `undo`.
+Spaces at the end of a line do not count, but anything else after the ending does, such as
+a comment.
+
 ## What a plugin can call
 
 `xm_plugin_api::guest` re-exports the host functions of the WIT package. In API 0.1:

@@ -125,6 +125,7 @@ impl Workspace {
                     });
                     // The name it was given may be that of a language.
                     workspace.highlight_view(view, cx);
+                    workspace.tell_languages(cx);
                     true
                 })
                 .unwrap_or(false)

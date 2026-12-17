@@ -1,12 +1,16 @@
 //! The tab key and shift-tab: levels of indentation, put in and taken away. And Enter, which
-//! keeps the indentation of the line, with a level more after an opening bracket,
+//! keeps the indentation of the line, with a level more after an opening bracket or what else
+//! opens a block in the language of the text (see [`Document::set_indent_after`]),
 //! and a closing bracket, which goes back to the indentation of its opening one.
 //!
-//! What a level is comes from the text: see [`Document::indentation`](crate::Document).
+//! What a level is comes from the text: see [`Document::indentation`].
+//!
+//! [`Document::indentation`]: crate::Document::indentation
+//! [`Document::set_indent_after`]: crate::Document::set_indent_after
 
 use std::ops::Range;
 
-use gpui::Context;
+use gpui::{App, Context};
 use xm_text::{Indentation, Point, Selection, Selections};
 
 use crate::display::display_column;
@@ -27,8 +31,8 @@ impl Editor {
     /// nothing else is before the cursor, the line it leaves is empty, without spaces that
     /// nobody sees.
     ///
-    /// After an opening bracket the new line has a level more. If the one that closes it is
-    /// next, that one goes to a line of its own below, indented as the first line.
+    /// After an opening bracket, or what else opens a block in the language, the new line has
+    /// a level more. If the bracket that closes the opening one is next, that one goes to a line of its own below, indented as the first line.
     pub(crate) fn insert_newline(&mut self, cx: &mut Context<Self>) {
         if self.read_only {
             return;
@@ -38,7 +42,7 @@ impl Editor {
         // How much of each text is after the cursor.
         let mut below = Vec::with_capacity(self.selections.len());
         for selection in self.selections.iter() {
-            let (range, text, after_cursor) = self.line_break(selection.range(), &level);
+            let (range, text, after_cursor) = self.line_break(selection.range(), &level, cx);
             match edits.last_mut() {
                 // Two cursors between the same brackets, or in the same indentation.
                 Some((last, _)) if range.start < last.end => last.end = last.end.max(range.end),
@@ -67,7 +71,12 @@ impl Editor {
 
     /// What Enter replaces where `range` is selected, the text it puts there, and how many
     /// bytes of that text are after the cursor.
-    fn line_break(&self, range: Range<usize>, level: &str) -> (Range<usize>, String, usize) {
+    fn line_break(
+        &self,
+        range: Range<usize>,
+        level: &str,
+        cx: &App,
+    ) -> (Range<usize>, String, usize) {
         let line_at = |offset| {
             let point = self.buffer.offset_to_point(offset).unwrap_or_default();
             let line = self.buffer.line_text(point.line).unwrap_or_default();
@@ -83,10 +92,13 @@ impl Editor {
             return (from..range.end, format!("\n{indentation}"), 0);
         }
         let text = text.trim_end_matches(blank);
-        let Some((_, closing)) = BRACKETS.iter().find(|(open, _)| text.ends_with(*open)) else {
-            return (range, format!("\n{indentation}"), 0);
-        };
         let inside = format!("\n{indentation}{level}");
+        let Some((_, closing)) = BRACKETS.iter().find(|(open, _)| text.ends_with(*open)) else {
+            return match self.document().read(cx).opens_block(text) {
+                true => (range, inside, 0),
+                false => (range, format!("\n{indentation}"), 0),
+            };
+        };
         let (line, column) = line_at(range.end);
         let after = line.get(column..).unwrap_or_default();
         let next = after.trim_start_matches(blank);
@@ -428,6 +440,42 @@ mod tests {
         assert_eq!(enter("[|]", cx), "[\n\t|\n]");
         // Only the one of its kind.
         assert_eq!(enter("(|]", cx), "(\n\t|]");
+    }
+
+    #[gpui::test]
+    fn enter_after_what_opens_a_block_in_the_language_adds_a_level(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("", cx);
+        click_in_the_editor(cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        let enter = |text: &str, cx: &mut VisualTestContext| {
+            let at = text.find('|').unwrap();
+            document.update(cx, |document, cx| {
+                document.reload(&text.replace('|', ""), cx)
+            });
+            select(&editor, &[(at, at)], cx);
+            cx.simulate_keystrokes("enter");
+            state(&editor, cx)
+        };
+        // Nothing but a bracket does, until the language is known.
+        assert_eq!(enter("if a:|", cx), "if a:\n|");
+        let endings = |endings: &[&str], cx: &mut VisualTestContext| {
+            let endings = endings.iter().map(ToString::to_string).collect();
+            document.update(cx, |document, _| document.set_indent_after(endings));
+        };
+        endings(&[":", "do"], cx);
+        assert_eq!(enter("if a:|", cx), "if a:\n\t|");
+        assert_eq!(enter("a\n  if b: |c\n", cx), "a\n  if b: \n    |c\n");
+        // At the end of what is before the cursor, not elsewhere.
+        assert_eq!(enter("\tif a: b|", cx), "\tif a: b\n\t|");
+        assert_eq!(enter("\tif a|:", cx), "\tif a\n\t|:");
+        // A word is a whole one; brackets are as in any language.
+        assert_eq!(enter("\ta do|", cx), "\ta do\n\t\t|");
+        assert_eq!(enter("do|", cx), "do\n\t|");
+        assert_eq!(enter("\tundo|", cx), "\tundo\n\t|");
+        assert_eq!(enter("\ta {|}", cx), "\ta {\n\t\t|\n\t}");
+        // Of another language now.
+        endings(&[], cx);
+        assert_eq!(enter("if a:|", cx), "if a:\n|");
     }
 
     #[gpui::test]
