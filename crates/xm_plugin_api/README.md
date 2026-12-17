@@ -256,9 +256,9 @@ coordinates at any zoom. `Moved` is also sent when the drawing moves under the p
 
 ### Markdown
 
-A `Markdown` node draws CommonMark text, with strikethrough and task lists, in the colours of the
-theme (decision-42). The user can select its text and copy it. HTML and tables are shown as they
-are written, and an image as its alternative text: use an `Image` node for one you have.
+A `Markdown` node draws CommonMark text, with strikethrough, task lists and tables, in the colours
+of the theme (decision-42). The user can select its text and copy it. HTML is shown as it is
+written, and an image as its alternative text: use an `Image` node for one you have.
 
 A click on a link to `http`, `https` or `mailto` opens it in the system. Any other link is yours:
 

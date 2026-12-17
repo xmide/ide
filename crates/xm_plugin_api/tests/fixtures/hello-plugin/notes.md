@@ -26,8 +26,10 @@ fn main() {
 }
 ```
 
-| a table | as written |
-|---------|------------|
-| 1       | 2          |
+| a table | in the middle | at the right |
+|---------|:-------------:|-------------:|
+| one     | **strong**    | 1            |
+| `two`   | a longer text, in the column that gives way when there is no room for all of it | 20 |
+| [three](other.md) |     | 300          |
 
 <b>HTML</b> is text.

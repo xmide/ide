@@ -6,9 +6,11 @@
 //!
 //! - `read`: from the text to a flat list of blocks.
 //! - `draw`: the blocks on screen.
+//! - `table`: those that are the cells of a table.
 
 mod draw;
 mod read;
+mod table;
 
 pub use draw::{CodeHighlighter, Look, Markdown, Shown, is_for_the_system, link_tooltip};
 pub use read::Place;

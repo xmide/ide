@@ -351,6 +351,40 @@ mod tests {
         drag(start, end, cx);
         assert!(events.borrow().is_empty(), "{:?}", events.borrow());
 
+        // In a table the pointer is in the nearest cell of its row.
+        let table = "| one | two |\n|:--|--:|\n| [3](x.md) | a longer one |\n| | 6 |";
+        view.update_in(cx, |view, window, cx| {
+            view.apply([Patch::SetNode(markdown(2, table))], window, cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let table = cx.debug_bounds("markdown-table").unwrap();
+        let node = cx.debug_bounds("ui-node-2").unwrap();
+        assert!(table.size.width < node.size.width / 2.0, "{table:?}");
+        let height = table.size.height / 3.0;
+        let at = |right: bool, row: f32| {
+            let x = if right {
+                table.right() - px(12.0)
+            } else {
+                table.left() + px(6.0)
+            };
+            point(x, table.top() + height * (row + 0.5))
+        };
+        drag(at(false, 0.0), at(false, 2.0), cx);
+        assert_eq!(copied(cx).as_deref(), Some("one\ttwo\n3\ta longer one\n"));
+        drag(at(false, 1.0), table.bottom_right(), cx);
+        assert_eq!(copied(cx).as_deref(), Some("3\ta longer one\n\t6"));
+        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+        cx.simulate_click(
+            at(false, 1.0) + point(px(6.0), px(0.0)),
+            Modifiers::default(),
+        );
+        let clicked = Event::LinkClicked {
+            node: 2,
+            target: "x.md".into(),
+        };
+        assert_eq!(events.take(), [clicked]);
+
         // One selection at a time: the one of the other node goes.
         let [start, _] = ends("ui-node-3", cx);
         cx.simulate_click(start, Modifiers::default());

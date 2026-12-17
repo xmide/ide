@@ -12,7 +12,8 @@ use gpui::{
 use xm_text::HighlightSpan;
 use xm_theme::ThemeColors;
 
-use crate::read::{Block, BlockKind, Level, Place, Style, read, text_between};
+use crate::read::{Block, BlockKind, Level, Place, Style, read, table_len, text_between};
+use crate::table::{Cell, Table};
 
 /// How much larger than the text around them headings are, by their level.
 const HEADING_SIZES: [f32; 6] = [1.7, 1.4, 1.2, 1.1, 1.0, 1.0];
@@ -70,8 +71,8 @@ impl Markdown {
     /// been drawn.
     pub fn draw(&self, selected: Option<(Place, Place)>, look: &Look) -> (Vec<AnyElement>, Shown) {
         let mut layouts = Vec::with_capacity(self.blocks.len());
-        let mut drawn = Vec::with_capacity(self.blocks.len());
-        for (index, block) in self.blocks.iter().enumerate() {
+        let mut text_of = |index: usize| {
+            let block: &Block = &self.blocks[index];
             let selected = selected.and_then(|(from, to)| {
                 let start = if index == from.0 { from.1 } else { 0 };
                 let end = if index == to.0 {
@@ -81,9 +82,33 @@ impl Markdown {
                 };
                 (from.0 <= index && index <= to.0).then_some(start..end)
             });
-            let text = StyledText::new(block.text.clone()).with_runs(runs(block, selected, look));
+            let runs = runs(block, selected, look);
+            let text = StyledText::new(block.text.clone()).with_runs(runs.clone());
             layouts.push(text.layout().clone());
-            let next = self.blocks.get(index + 1).map(|next| next.kind);
+            (text, runs)
+        };
+        let mut drawn = Vec::with_capacity(self.blocks.len());
+        let mut index = 0;
+        while let Some(block) = self.blocks.get(index) {
+            let cells = index..index + table_len(&self.blocks[index..]);
+            if !cells.is_empty() {
+                index = cells.end;
+                let cell = |index: usize| {
+                    let (text, runs) = text_of(index);
+                    Cell::new(&self.blocks[index], text, runs)
+                };
+                let table = Table {
+                    cells: cells.map(cell).collect(),
+                    size: look.size,
+                    border: look.colors.border,
+                    header: code_background(look.colors),
+                };
+                drawn.push(draw_in_levels(block, table, px(9.0), look));
+                continue;
+            }
+            let (text, _) = text_of(index);
+            index += 1;
+            let next = self.blocks.get(index).map(|next| next.kind);
             let is_close = (block.kind, next) == (BlockKind::Tight, Some(BlockKind::Tight));
             let space = if is_close { px(3.0) } else { px(9.0) };
             drawn.push(draw_block(block, text, space, look));
@@ -107,31 +132,39 @@ fn read_highlighted(source: &str, cx: &App) -> Vec<Block> {
     blocks
 }
 
-/// A block with the bars of the quotes and the bullets of the lists it is in. The `space`
-/// after it is inside it, so the bar of a quote has no gaps.
+/// A block that is not of a table.
 fn draw_block(block: &Block, text: StyledText, space: Pixels, look: &Look) -> AnyElement {
     let colors = look.colors;
-    let size = match block.kind {
-        BlockKind::Heading(level) => HEADING_SIZES[usize::from(level) - 1],
-        _ => 1.0,
-    };
-    let content = div().flex_1().min_w_0().pb(space);
     let content = match block.kind {
         BlockKind::Rule => {
             // Its text, which is empty, keeps the place of the block in the selection.
             let line = div().absolute().top_1_2().left_0().right_0().h(px(1.0));
             let place = div().relative().child(text);
-            content.child(place.child(line.bg(colors.border)))
+            place.child(line.bg(colors.border))
         }
-        BlockKind::Code => content.child(
-            div()
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .bg(code_background(colors))
-                .child(text),
-        ),
-        _ => content.child(text),
+        BlockKind::Code => div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(code_background(colors))
+            .child(text),
+        _ => div().child(text),
+    };
+    draw_in_levels(block, content, space, look)
+}
+
+/// What is drawn of a block, with the bars of the quotes and the bullets of the lists it is
+/// in. The `space` after it is inside it, so the bar of a quote has no gaps.
+fn draw_in_levels(
+    block: &Block,
+    content: impl IntoElement,
+    space: Pixels,
+    look: &Look,
+) -> AnyElement {
+    let colors = look.colors;
+    let size = match block.kind {
+        BlockKind::Heading(level) => HEADING_SIZES[usize::from(level) - 1],
+        _ => 1.0,
     };
     let levels = block.levels.iter().take(MAX_LEVELS).map(|level| {
         let level_of = div().flex_none();
@@ -150,7 +183,7 @@ fn draw_block(block: &Block, text: StyledText, space: Pixels, look: &Look) -> An
         .min_w_0()
         .text_size(look.size * size)
         .children(levels)
-        .child(content)
+        .child(div().flex_1().min_w_0().pb(space).child(content))
         .into_any_element()
 }
 
@@ -168,6 +201,7 @@ impl Shown {
             let last = self.blocks.len().checked_sub(1)?;
             return Some((last, self.blocks[last].text.len()));
         };
+        let index = self.nearest_of_row(index, point.x);
         let (layout, text) = (&self.layouts[index], &self.blocks[index].text);
         let at = match layout.index_for_position(point) {
             Err(nearest) => nearest.min(text.len()),
@@ -186,6 +220,25 @@ impl Shown {
             }
         };
         Some((index, at))
+    }
+
+    /// The cell nearest to `x` in the row of the cell at `index`. Any other block is alone.
+    fn nearest_of_row(&self, index: usize, x: Pixels) -> usize {
+        let row_of = |index: usize| match self.blocks.get(index)?.kind {
+            BlockKind::Cell { row, column, .. } => Some((row, column)),
+            _ => None,
+        };
+        let Some((row, column)) = row_of(index) else {
+            return index;
+        };
+        let first = index - column;
+        let cells = (first..).take_while(|at| row_of(*at) == Some((row, at - first)));
+        let away = |index: &usize| {
+            let bounds = self.layouts[*index].bounds();
+            (bounds.left() - x).max(x - bounds.right()).max(px(0.0))
+        };
+        let nearest = cells.min_by_key(away);
+        nearest.unwrap_or(index)
     }
 
     /// The link whose text is at a point.
@@ -267,7 +320,11 @@ fn runs(block: &Block, selected: Option<Range<usize>>, look: &Look) -> Vec<TextR
             true => font(look.code_font),
             false => look.font.clone(),
         };
-        if *strong || matches!(block.kind, BlockKind::Heading(_)) {
+        let bold = matches!(
+            block.kind,
+            BlockKind::Heading(_) | BlockKind::Cell { row: 0, .. }
+        );
+        if *strong || bold {
             font.weight = FontWeight::BOLD;
         }
         if *emphasis {

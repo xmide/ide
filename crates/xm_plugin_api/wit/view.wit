@@ -92,7 +92,7 @@ interface view {
         /// A picture.
         image(image),
         /// Markdown text, drawn with its format: CommonMark, with strikethrough and task
-        /// lists. HTML and tables are shown as they are written, and an image as its
+        /// lists, and tables. HTML is shown as it is written, and an image as its
         /// alternative text. The user can select and copy the text. A click on a link to
         /// `http`, `https` or `mailto` opens it; on any other, it reports `link-clicked`.
         markdown(string),

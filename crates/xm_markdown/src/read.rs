@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::SharedString;
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use xm_text::{HighlightSpan, SyntaxKind};
 
 /// How a piece of the text of a block looks, and where it leads.
@@ -30,6 +30,21 @@ pub(crate) enum BlockKind {
     Code,
     /// A line across, without text.
     Rule,
+    /// One cell of a table. Those of a table follow each other, row by row from its header,
+    /// which is row 0, and every row has the same columns.
+    Cell {
+        row: usize,
+        column: usize,
+        side: Side,
+    },
+}
+
+/// The side of its column the text of a cell is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Left,
+    Center,
+    Right,
 }
 
 /// What a block is inside of.
@@ -78,6 +93,20 @@ impl Block {
     }
 }
 
+/// How many blocks, from the first of `blocks`, are the cells of one table.
+pub(crate) fn table_len(blocks: &[Block]) -> usize {
+    let mut cells = blocks.iter().map(|block| block.kind);
+    if !matches!(cells.next(), Some(BlockKind::Cell { .. })) {
+        return 0;
+    }
+    // Another table can come right after.
+    let same = |kind: &BlockKind| match kind {
+        BlockKind::Cell { row, column, .. } => (*row, *column) != (0, 0),
+        _ => false,
+    };
+    1 + cells.take_while(same).count()
+}
+
 /// The language named after the fence of a block of code: the first word, up to what some
 /// tools write after it (`rust,ignore`, `python {cmd=true}`).
 fn language_of(kind: &CodeBlockKind) -> Option<SharedString> {
@@ -101,6 +130,8 @@ struct Reader {
     /// The block being read.
     kind: Option<BlockKind>,
     language: Option<SharedString>,
+    /// The table being read: the side of each column, and the next row and column.
+    table: (Vec<Side>, usize, usize),
     text: String,
     pieces: Vec<(Range<usize>, Style)>,
     /// How the text read next looks: one for each mark it is inside of, the last in force.
@@ -180,6 +211,24 @@ impl Reader {
                 self.start_block(BlockKind::Code);
                 self.language = language_of(&kind);
             }
+            Tag::Table(sides) => {
+                let side = |side: &Alignment| match side {
+                    Alignment::None | Alignment::Left => Side::Left,
+                    Alignment::Center => Side::Center,
+                    Alignment::Right => Side::Right,
+                };
+                self.table = (sides.iter().map(side).collect(), 0, 0);
+            }
+            Tag::TableCell => {
+                let (sides, row, column) = &mut self.table;
+                let cell = BlockKind::Cell {
+                    row: *row,
+                    column: *column,
+                    side: sides.get(*column).copied().unwrap_or(Side::Left),
+                };
+                *column += 1;
+                self.start_block(cell);
+            }
             Tag::BlockQuote(_) => {
                 self.end_block();
                 self.levels.push(Level::Quote);
@@ -212,8 +261,14 @@ impl Reader {
 
     fn end(&mut self, tag: TagEnd) {
         match tag {
-            TagEnd::Paragraph | TagEnd::HtmlBlock | TagEnd::Heading(_) | TagEnd::CodeBlock => {
-                self.end_block();
+            TagEnd::Paragraph
+            | TagEnd::HtmlBlock
+            | TagEnd::Heading(_)
+            | TagEnd::CodeBlock
+            | TagEnd::TableCell => self.end_block(),
+            TagEnd::TableHead | TagEnd::TableRow => {
+                let (_, row, column) = &mut self.table;
+                (*row, *column) = (*row + 1, 0);
             }
             TagEnd::List(_) => {
                 self.end_block();
@@ -247,16 +302,8 @@ pub(crate) fn read(source: &str) -> Vec<Block> {
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
     let mut reader = Reader::default();
-    let mut events = Parser::new_ext(source, options).into_offset_iter();
-    while let Some((event, range)) = events.next() {
+    for event in Parser::new_ext(source, options) {
         match event {
-            // As it is written.
-            Event::Start(Tag::Table(_)) => {
-                reader.start_block(BlockKind::Code);
-                reader.add(&source[range], Style::default());
-                reader.end_block();
-                events.find(|(event, _)| matches!(event, Event::End(TagEnd::Table)));
-            }
             Event::Start(tag) => reader.start(tag),
             Event::End(tag) => reader.end(tag),
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
@@ -289,7 +336,8 @@ pub(crate) fn read(source: &str) -> Vec<Block> {
 }
 
 /// The text between two places, the first one first, as it is copied: plain, with the bullets
-/// of the items that start in it, if there is more than one block.
+/// of the items that start in it, if there is more than one block. The cells of a table are
+/// as a spreadsheet takes them: a tab between those of a row, and each row on a line.
 pub(crate) fn text_between(blocks: &[Block], from: Place, to: Place) -> String {
     let mut copied = String::new();
     for (index, block) in blocks.iter().enumerate().take(to.0 + 1).skip(from.0) {
@@ -300,10 +348,15 @@ pub(crate) fn text_between(blocks: &[Block], from: Place, to: Place) -> String {
             block.text.len()
         };
         if index > from.0 {
-            let tight = [&blocks[index - 1], block].map(|block| block.kind == BlockKind::Tight);
-            copied.push_str(if tight == [true, true] { "\n" } else { "\n\n" });
+            copied.push_str(match (blocks[index - 1].kind, block.kind) {
+                (BlockKind::Tight, BlockKind::Tight) => "\n",
+                (BlockKind::Cell { .. }, BlockKind::Cell { column, .. }) if column > 0 => "\t",
+                (BlockKind::Cell { .. }, BlockKind::Cell { row, .. }) if row > 0 => "\n",
+                _ => "\n\n",
+            });
         }
-        if from.0 != to.0 && start == 0 {
+        let in_row = matches!(block.kind, BlockKind::Cell { column, .. } if column > 0);
+        if from.0 != to.0 && start == 0 && !in_row {
             for level in &block.levels {
                 match level {
                     Level::Quote => {}
@@ -439,18 +492,59 @@ mod tests {
     }
 
     #[test]
-    fn html_images_and_tables_are_text() {
+    fn html_and_images_are_text() {
         assert_eq!(
-            outline(
-                "<b>x</b> ![a plot](p.png)\n\n<script>\nf()\n</script>\n\n| a | b |\n|--|--|\n| 1 | 2 |"
-            ),
+            outline("<b>x</b> ![a plot](p.png)\n\n<script>\nf()\n</script>"),
             [
                 "Paragraph <b>x</b> a plot",
                 "Paragraph <script>\nf()\n</script>",
-                "Code | a | b |\n|--|--|\n| 1 | 2 |",
             ]
         );
         assert_eq!(read(""), []);
+    }
+
+    #[test]
+    fn a_table_is_read_and_copied_by_its_cells() {
+        let table = "| a | *b* | c |\n|---|:-:|--:|\n| `1` | [2](x) |\n| | x \\| y | 3 | 4 |\n";
+        let blocks = read(&format!(
+            "- in\n\n  {}\n{table}\nEnd",
+            table.replace('\n', "\n  ")
+        ));
+        // Every row has the columns of the header, with nothing in those that are missing.
+        assert_eq!([1, 10].map(|at| table_len(&blocks[at..])), [9, 9]);
+        assert_eq!([0, 19, 20].map(|at| table_len(&blocks[at..])), [0; 3]);
+        let cells = blocks[10..19].iter().map(|block| match block.kind {
+            BlockKind::Cell { row, column, side } => (row, column, side, block.text.as_ref()),
+            other => panic!("{other:?}"),
+        });
+        use Side::*;
+        assert_eq!(
+            cells.collect::<Vec<_>>(),
+            [
+                (0, 0, Left, "a"),
+                (0, 1, Center, "b"),
+                (0, 2, Right, "c"),
+                (1, 0, Left, "1"),
+                (1, 1, Center, "2"),
+                (1, 2, Right, ""),
+                (2, 0, Left, ""),
+                (2, 1, Center, "x | y"),
+                (2, 2, Right, "3"),
+            ]
+        );
+        assert!(blocks[11].pieces[0].1.emphasis && blocks[13].pieces[0].1.code);
+        assert_eq!(blocks[14].pieces[0].1.link.as_deref(), Some("x"));
+
+        // From inside a row to inside another, and all of it, with the list one is in.
+        assert_eq!(text_between(&blocks, (11, 0), (14, 1)), "b\tc\n1\t2");
+        let copied = "a\tb\tc\n1\t2\t\n\tx | y\t3";
+        assert_eq!(
+            text_between(&blocks, (0, 0), (19, 3)),
+            format!(
+                "• in\n\n  {}\n\n{copied}\n\nEnd",
+                copied.replace('\n', "\n  ")
+            )
+        );
     }
 
     #[test]
