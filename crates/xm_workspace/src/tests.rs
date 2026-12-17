@@ -10117,6 +10117,7 @@ fn what_is_chosen_beside_the_tabs_is_run_stopped_and_debugged(cx: &mut TestAppCo
             debugger: "card-debug".into(),
             start: DebugStart::Launch,
             arguments: serde_json::Value::Null,
+            build: None,
         };
         let said = vec![it("deal", "Deal", Some(debug)), it("wait", "Wait", None)];
         assert!(
@@ -11788,6 +11789,7 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
             debugger = "lldb"
             request = "attach"
             arguments = { program = "${root}/bin/serve", ports = [8080], wait = true }
+            build = { program = "make", args = ["serve"], cwd = "server" }
 
             [[run]]
             name = "Check"
@@ -11810,6 +11812,12 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
             start: DebugStart::Attach,
             arguments: serde_json::json!({
                 "program": "/home/bin/serve", "ports": [8080], "wait": true,
+            }),
+            build: Some(BuildStep {
+                program: "make".into(),
+                args: vec!["serve".into()],
+                cwd: Some("/home/server".into()),
+                env: Vec::new(),
             }),
         }),
     };
@@ -11834,6 +11842,12 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
         wrong(&debugged("debugger = \" \"")),
         "run 1: 'debugger' must not be empty"
     );
+    let built = |build: &str| debugged(&format!("debugger = \"d\"\nbuild = {build}"));
+    assert_eq!(
+        wrong(&built("{ program = \"\" }")),
+        "run 1: the 'program' of 'build' must not be empty"
+    );
+    assert!(wrong(&built("{ program = \"make\", shell = true }")).contains("shell"));
     let dated = debugged("debugger = \"d\"\narguments = { since = 1979-05-27 }");
     assert_eq!(wrong(&dated), "run 1: a date cannot be an argument");
     assert!(wrong(&debugged("debugger = \"d\"\nrequest = \"run\"")).contains("attach"));
@@ -12066,6 +12080,7 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
                 debugger: "card-debug".into(),
                 start: DebugStart::Launch,
                 arguments: serde_json::json!({"program": "deal"}),
+                build: None,
             }),
         };
         let all = cx.global_mut::<RunConfigurations>();
@@ -12147,6 +12162,155 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
     assert_eq!(sessions, 1);
 }
 
+#[cfg(unix)]
+#[gpui::test]
+fn what_is_debugged_is_built_first_and_not_debugged_if_that_fails(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("debug-build", &["cards.toml", "a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        kinds.register("cards", "deck", cards).unwrap();
+        let all = cx.default_global::<RunConfigurations>();
+        all.register("cards", vec!["deck".into()], |_, _| {})
+            .unwrap();
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            args: Vec::new(),
+            configurations: Vec::new(),
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+    });
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(DebugPanel::ID).unwrap().clone();
+        view.downcast::<DebugPanel>().unwrap()
+    });
+    // Waits for the roots to be found, and for the programs, real processes, until `done`.
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_project_roots(cx);
+                workspace.sync_run_roots(cx);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    let roots =
+        |cx: &mut gpui::VisualTestContext| workspace.read_with(cx, |it, _| it.run_roots().count());
+    wait(&|cx| roots(cx) >= 1, cx);
+
+    // Deal is debugged once this shell command, run in the root, ends well.
+    let debug = |build: &str, cx: &mut gpui::VisualTestContext| {
+        let deal = RunConfiguration {
+            id: "deal".into(),
+            label: "Deal".into(),
+            program: "true".into(),
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+            debug: Some(RunDebug {
+                debugger: "card-debug".into(),
+                start: DebugStart::Launch,
+                arguments: serde_json::Value::Null,
+                build: Some(BuildStep {
+                    program: "sh".into(),
+                    args: vec!["-c".into(), build.into()],
+                    cwd: None,
+                    env: vec![("DECK".into(), "full".into())],
+                }),
+            }),
+        };
+        cx.update(|_, cx| {
+            let all = cx.global_mut::<RunConfigurations>();
+            assert!(all.set("cards", &real, vec![deal]));
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.debug_run("cards", &real, "deal", window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let sessions = |cx: &mut gpui::VisualTestContext| -> Vec<xm_project::DebugSessionId> {
+        workspace.read_with(cx, |workspace, _| {
+            let sessions = workspace.debug_sessions();
+            sessions.iter().map(|session| session.id).collect()
+        })
+    };
+    let notified = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.update(|_, cx| {
+            let center = NotificationCenter::global(cx);
+            let texts = center.read(cx).shown().map(|(_, it)| it.text.to_string());
+            texts.collect()
+        })
+    };
+    let status = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let status = workspace.run_status("cards", &real, "Build Deal");
+            status.cloned()
+        })
+    };
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        let rows = panel.read_with(cx, |panel, cx| panel.run_rows(cx));
+        rows.len() - 1 // The root's.
+    };
+
+    // It fails: the user is told where to read why, and nothing is debugged. It is not
+    // something that can be run again either.
+    debug("echo no $DECK deck; exit 3", cx);
+    wait(&|cx| !notified(cx).is_empty(), cx);
+    let refused = "Deal was not built, so it is not debugged. \
+                   \u{201c}Build Deal\u{201d} in the Output panel says why.";
+    assert_eq!(notified(cx), [refused]);
+    assert_eq!((sessions(cx), rows(cx)), (Vec::new(), 1));
+    let printed = cx.update(|_, cx| {
+        let channels = cx.default_global::<OutputChannels>();
+        let mut all = channels.iter();
+        let id = all.find(|(_, title)| title.as_ref() == "Build Deal");
+        let id = id.map(|(id, _)| id.clone()).expect("it has a channel");
+        channels.text(&id).unwrap()
+    });
+    assert!(printed.contains("\nno full deck\n"), "{printed}");
+    assert!(!workspace.update(cx, |workspace, cx| workspace.run_last(cx)));
+
+    // While it goes it is listed, to stop and not to start again, and is not started
+    // twice. Stopped, that is all.
+    debug("sleep 30", cx);
+    assert_eq!((status(cx), rows(cx)), (Some(RunStatus::Running), 2));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.debug_run("cards", &real, "deal", window, cx);
+    });
+    assert_eq!(notified(cx).last().unwrap(), "Deal is being built already.");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("run-restart-2").is_none());
+    let stop = cx.debug_bounds("run-stop-2").expect("it can be stopped");
+    cx.simulate_click(stop.center(), gpui::Modifiers::default());
+    wait(&|cx| status(cx) == Some(RunStatus::Stopped), cx);
+    assert_eq!((sessions(cx), rows(cx)), (Vec::new(), 1));
+    assert_eq!(notified(cx).len(), 2);
+
+    // It ends well: the session starts, and when it is restarted it is built again.
+    debug("echo built >> log", cx);
+    wait(&|cx| sessions(cx).len() == 1, cx);
+    let first = sessions(cx);
+    workspace.update(cx, |workspace, _| workspace.restart_debug_session(first[0]));
+    wait(&|cx| sessions(cx).len() == 1 && sessions(cx) != first, cx);
+    let log = std::fs::read_to_string(real.join("log")).unwrap();
+    assert_eq!(log, "built\nbuilt\n");
+    assert_eq!(notified(cx).len(), 2);
+}
+
 #[gpui::test]
 fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut TestAppContext) {
     let folder = TestFolder::new("compound-runs", &["app/cards.toml", "app/a.card"]);
@@ -12207,7 +12371,7 @@ fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut Tes
         &|cx| workspace.read_with(cx, |workspace, _| workspace.run_roots().count()) == 2,
         cx,
     );
-    cx.update(|_, cx| {
+    let set_deal = |build: Option<BuildStep>, cx: &mut gpui::VisualTestContext| {
         let deal = RunConfiguration {
             id: "deal".into(),
             label: "Deal".into(),
@@ -12219,11 +12383,15 @@ fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut Tes
                 debugger: "card-debug".into(),
                 start: DebugStart::Launch,
                 arguments: serde_json::Value::Null,
+                build,
             }),
         };
-        let all = cx.global_mut::<RunConfigurations>();
-        assert!(all.set("cards", &app, vec![deal]));
-    });
+        cx.update(|_, cx| {
+            let all = cx.global_mut::<RunConfigurations>();
+            assert!(all.set("cards", &app, vec![deal]));
+        });
+    };
+    set_deal(None, cx);
     // The compound's row, what runs and what is being debugged.
     let state = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
@@ -12270,6 +12438,20 @@ fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut Tes
     click("compound-debug-0", cx);
     let mixed = (true, vec!["Wait".to_string()], vec!["Deal".to_string()]);
     assert_eq!(state(cx), mixed);
+    click("compound-stop-0", cx);
+    wait(&|cx| state(cx) == none, cx);
+
+    // What is being built to be debugged goes too, and is stopped with the rest.
+    let build = BuildStep {
+        program: "sleep".into(),
+        args: vec!["30".into()],
+        cwd: None,
+        env: Vec::new(),
+    };
+    set_deal(Some(build), cx);
+    click("compound-debug-0", cx);
+    let building = vec!["Build Deal".to_string(), "Wait".to_string()];
+    assert_eq!(state(cx), (true, building, Vec::new()));
     click("compound-stop-0", cx);
     wait(&|cx| state(cx) == none, cx);
 }

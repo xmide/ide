@@ -22,7 +22,7 @@ use xm_plugin_api::guest::{
     editor::{self, InstanceId, Request, TextEdit},
     files,
     process::{self, OutputStream, ProcessId, SpawnOptions},
-    run::{self, DebugRequest, RunConfiguration, RunDebug},
+    run::{self, BuildStep, DebugRequest, RunConfiguration, RunDebug},
     tab,
     tests::{self, TestItem, TestResult, TestState},
     view::{
@@ -851,6 +851,12 @@ impl Plugin for Hello {
                 debugger: "cards-debug".into(),
                 request: DebugRequest::Attach,
                 arguments: format!(r#"{{"deck": "{root}/cards.toml"}}"#),
+                build: Some(BuildStep {
+                    program: "print".into(),
+                    args: vec!["cards.toml".into()],
+                    cwd: None,
+                    env: Vec::new(),
+                }),
             }),
         };
         let shuffle = RunConfiguration {

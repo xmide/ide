@@ -147,7 +147,7 @@ pub mod tests {
 /// interface.
 pub mod run {
     pub use super::bindings::xmide::plugin::run::{
-        DebugRequest, RunConfiguration, RunDebug, set_configurations,
+        BuildStep, DebugRequest, RunConfiguration, RunDebug, set_configurations,
     };
 }
 

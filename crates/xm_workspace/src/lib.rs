@@ -36,6 +36,7 @@ mod command_palette;
 mod context_menu;
 mod contributions;
 mod custom_editors;
+mod debug_builds;
 mod debug_control;
 mod debug_panel;
 mod debug_sessions;
@@ -155,7 +156,9 @@ pub use panel_header::{PanelButton, PanelButtonAction};
 pub use placeholder_panel::PlaceholderPanel;
 pub use project_roots::ProjectKindRegistry;
 pub use run_compounds::{CompoundMember, RunCompound};
-pub use run_configurations::{RunConfiguration, RunConfigurations, RunDebug, RunDiscovery};
+pub use run_configurations::{
+    BuildStep, RunConfiguration, RunConfigurations, RunDebug, RunDiscovery,
+};
 pub use run_controls::{ChooseRun, RunChoice};
 pub use running::{RunState, RunStatus};
 pub use search_panel::SearchPanel;

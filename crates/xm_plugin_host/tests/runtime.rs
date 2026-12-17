@@ -348,6 +348,7 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
                 && configurations[0].debug.as_ref().is_some_and(|debug| {
                     debug.debugger == "cards-debug"
                         && debug.arguments == r#"{"deck": "/cards/cards.toml"}"#
+                        && debug.build.as_ref().is_some_and(|it| it.program == "print")
                 })
                 && configurations[1].debug.is_none()
     ));

@@ -2844,6 +2844,12 @@ mod tests {
                 debugger: "cards-debug".into(),
                 request: host::DebugRequest::Attach,
                 arguments: r#"{"deck": "cards.toml"}"#.into(),
+                build: Some(host::BuildStep {
+                    program: "print".into(),
+                    args: vec!["cards.toml".into()],
+                    cwd: Some("/cards/press".into()),
+                    env: Vec::new(),
+                }),
             }),
         };
         // Debugged with arguments that are no JSON object, they can only be run.
@@ -2884,6 +2890,12 @@ mod tests {
                     debugger,
                     start,
                     arguments,
+                    build: Some(xm_workspace::BuildStep {
+                        program: "print".into(),
+                        args: vec!["cards.toml".into()],
+                        cwd: Some("/cards/press".into()),
+                        env: Vec::new(),
+                    }),
                 })
             };
             let attach = xm_workspace::DebugStart::Attach;

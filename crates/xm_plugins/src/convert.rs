@@ -364,6 +364,12 @@ fn run_debug(it: run::RunDebug) -> Result<xm_workspace::RunDebug, String> {
             run::DebugRequest::Attach => xm_workspace::DebugStart::Attach,
         },
         arguments,
+        build: it.build.map(|build| xm_workspace::BuildStep {
+            program: build.program,
+            args: build.args,
+            cwd: build.cwd.map(Into::into),
+            env: build.env,
+        }),
     })
 }
 

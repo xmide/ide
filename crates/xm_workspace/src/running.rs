@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use async_channel::Receiver;
 use gpui::{Context, SharedString, Task};
 use xm_run::{RunEvent, RunSpec, Running};
 
@@ -39,6 +40,9 @@ pub struct RunState {
 pub(crate) struct Run {
     state: RunState,
     channel: SharedString,
+    /// Whether it builds what is to be debugged, and is of no configuration (see
+    /// `debug_builds.rs`).
+    is_build: bool,
     /// Which start of the workspace it is: what a program reports is for its own.
     serial: u64,
     /// The user asked to stop it: its end is not its own doing.
@@ -137,10 +141,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         // Dropped, the program is killed; what it still reports is for no run.
-        self.runs.retain(|run| !run.is(owner, root, id));
+        self.forget_run(owner, root, id);
         let started = self.start_run(owner, root, id, cx);
         cx.notify();
         started
+    }
+
+    /// Takes the run of a configuration off the list. If it goes, its program is killed.
+    pub(crate) fn forget_run(&mut self, owner: &str, root: &Path, id: &str) {
+        self.runs.retain(|run| !run.is(owner, root, id));
     }
 
     /// Run Last: what was started last in this window is started again, its run ended
@@ -148,7 +157,8 @@ impl Workspace {
     /// folder was opened, or it can no longer be run.
     pub fn run_last(&mut self, cx: &mut Context<Self>) -> bool {
         // The runs are in the order they were started.
-        let Some(last) = self.runs.last().map(|run| run.state.clone()) else {
+        let mut runs = self.runs.iter().rev().filter(|run| !run.is_build);
+        let Some(last) = runs.next().map(|run| run.state.clone()) else {
             return false;
         };
         let all = cx.try_global::<RunConfigurations>();
@@ -180,6 +190,40 @@ impl Workspace {
         configuration: RunConfiguration,
         cx: &mut Context<Self>,
     ) {
+        let Some((serial, news)) = self.launch(owner, root, configuration, false, cx) else {
+            return;
+        };
+        let news = cx.spawn(async move |workspace, cx| {
+            while let Ok(event) = news.recv().await {
+                let told = workspace.update(cx, |workspace, cx| {
+                    workspace.run_event(serial, event, cx);
+                });
+                if told.is_err() {
+                    break;
+                }
+            }
+        });
+        self.follow_run(serial, news);
+    }
+
+    /// Keeps the task that hands the start `serial` what its program reports.
+    pub(crate) fn follow_run(&mut self, serial: u64, news: Task<()>) {
+        if let Some(run) = self.runs.iter_mut().find(|run| run.serial == serial) {
+            run._news = Some(news);
+        }
+    }
+
+    /// Starts the program of a configuration and lists its run. Which start it is and what
+    /// the program reports, for [`Self::run_event`]; `None` if it could not be started,
+    /// which its run says.
+    pub(crate) fn launch(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        configuration: RunConfiguration,
+        is_build: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<(u64, Receiver<RunEvent>)> {
         let RunConfiguration {
             id,
             label,
@@ -192,7 +236,11 @@ impl Workspace {
         let channel = format!("run:{}:{owner}:{}:{id}", cx.entity_id(), root.display());
         let channel = SharedString::from(channel);
         let channels = cx.default_global::<OutputChannels>();
-        channels.open(channel.clone(), format!("Run: {label}"));
+        let title = match is_build {
+            true => label.clone(),
+            false => format!("Run: {label}"),
+        };
+        channels.open(channel.clone(), title);
         channels.clear(&channel);
 
         self.runs_started += 1;
@@ -206,6 +254,7 @@ impl Workspace {
                 status: RunStatus::Running,
             },
             channel,
+            is_build,
             serial,
             stopping: false,
             process: None,
@@ -230,31 +279,24 @@ impl Workspace {
         let started = Running::start(&spec, move |event| {
             let _ = sender.send_blocking(event);
         });
-        match started {
+        let launched = match started {
             Ok(process) => {
                 run.process = Some(process);
-                run._news = Some(cx.spawn(async move |workspace, cx| {
-                    while let Ok(event) = news.recv().await {
-                        let told = workspace.update(cx, |workspace, cx| {
-                            workspace.run_event(serial, event, cx);
-                        });
-                        if told.is_err() {
-                            break;
-                        }
-                    }
-                }));
+                Some((serial, news))
             }
             Err(error) => {
                 run.say(&format!("Could not start it: {}.", error.reason), cx);
                 run.state.status = RunStatus::Failed(error.reason);
+                None
             }
-        }
+        };
         self.runs.push(run);
         cx.notify();
+        launched
     }
 
     /// The program of the start `serial` printed something, or ended.
-    fn run_event(&mut self, serial: u64, event: RunEvent, cx: &mut Context<Self>) {
+    pub(crate) fn run_event(&mut self, serial: u64, event: RunEvent, cx: &mut Context<Self>) {
         let mut runs = self.runs.iter_mut();
         let Some(run) = runs.find(|run| run.serial == serial) else {
             return;

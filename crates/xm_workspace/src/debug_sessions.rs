@@ -51,6 +51,7 @@ use xm_project::{BreakpointId, BreakpointState, Breakpoints, DebugSessionId};
 pub use xm_dap::Start as DebugStart;
 
 use crate::breakpoint_edit::BreakpointOption;
+use crate::debug_builds::DebugBuild;
 use crate::debug_control::DebugControl;
 use crate::debug_stop::{DebugStop, StopAnswer};
 use crate::debug_variables::VariablesAnswer;
@@ -118,7 +119,7 @@ impl DebuggerRegistry {
 }
 
 /// Something Start Debugging can start: a debugger, on one of its configurations.
-type DebugCandidate = (DeclaredDebugger, DeclaredDebugConfiguration);
+pub(crate) type DebugCandidate = (DeclaredDebugger, DeclaredDebugConfiguration);
 
 /// How far a debug session has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +157,8 @@ pub(crate) struct DebugSession {
     /// The file it was started for (none for a run configuration), and what on: what it
     /// is started on again, in its folder.
     started_on: (PathBuf, DebugCandidate),
+    /// What built its program, to do it again.
+    build: Option<DebugBuild>,
     /// Whether it is to be started again when its adapter has ended.
     restarting: bool,
     /// The ids of the languages its debugger debugs.
@@ -299,7 +302,11 @@ impl Workspace {
         self.say_debug_refusal(started, cx);
     }
 
-    fn say_debug_refusal(&mut self, started: Result<(), String>, cx: &mut Context<Self>) {
+    pub(crate) fn say_debug_refusal(
+        &mut self,
+        started: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
         if let Err(refusal) = started {
             let level = NotificationLevel::Info;
             notify(Notification::new(level, "Debug", refusal), cx);
@@ -401,8 +408,8 @@ impl Workspace {
     }
 
     /// Debugs the run configuration `id` that `owner` found in `root`, with what it says
-    /// it is debugged with: a session of that debugger, in the root. Where it cannot be,
-    /// the user is told why.
+    /// it is debugged with: a session of that debugger, in the root, once it is built if
+    /// it says how. Where it cannot be, the user is told why.
     pub fn debug_run(
         &mut self,
         owner: &str,
@@ -431,17 +438,22 @@ impl Workspace {
                     || format!("{label} is debugged with {name}, which is not installed.");
                 debugger.cloned().ok_or_else(missing).map(|debugger| {
                     let arguments = debug.arguments;
+                    let build = debug.build.map(|step| DebugBuild {
+                        owner: owner.to_string(),
+                        step,
+                    });
                     let configuration = DeclaredDebugConfiguration {
                         name: label.into(),
                         start: debug.start,
                         arguments: Rc::new(move |_| arguments.clone()),
                     };
-                    (debugger, configuration)
+                    (build, (debugger, configuration))
                 })
             }
         };
-        let started = candidate.and_then(|candidate| {
-            self.start_debug_session_in(PathBuf::new(), root.to_path_buf(), candidate, window, cx)
+        let started = candidate.and_then(|(build, candidate)| {
+            let (file, root) = (PathBuf::new(), root.to_path_buf());
+            self.build_and_debug(build, file, root, candidate, window, cx)
         });
         self.say_debug_refusal(started, cx);
     }
@@ -459,8 +471,36 @@ impl Workspace {
         self.start_debug_session_in(file, root, candidate, window, cx)
     }
 
+    /// Refuses to debug in `root` what is being debugged there already.
+    pub(crate) fn check_not_debugged(
+        &self,
+        root: &Path,
+        (debugger, configuration): &DebugCandidate,
+    ) -> Result<(), String> {
+        let same = |session: &DebugSession| {
+            session.owner == debugger.owner
+                && session.debugger == debugger.id
+                && session.configuration == configuration.name
+                && session.root == root
+        };
+        match self.debug_sessions.iter().any(same) {
+            true => {
+                let name = &configuration.name;
+                Err(format!("{name} is being debugged already: stop it first."))
+            }
+            false => Ok(()),
+        }
+    }
+
+    /// Keeps with the session that was started last what built its program.
+    pub(crate) fn built_by(&mut self, build: DebugBuild) {
+        if let Some(session) = self.debug_sessions.last_mut() {
+            session.build = Some(build);
+        }
+    }
+
     /// As [`Self::start_debug_session`], with the adapter running in `root`.
-    fn start_debug_session_in(
+    pub(crate) fn start_debug_session_in(
         &mut self,
         file: PathBuf,
         root: PathBuf,
@@ -469,16 +509,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let started_on = (file.clone(), (debugger.clone(), configuration.clone()));
-        let same = |session: &DebugSession| {
-            session.owner == debugger.owner
-                && session.debugger == debugger.id
-                && session.configuration == configuration.name
-                && session.root == root
-        };
-        if self.debug_sessions.iter().any(same) {
-            let name = &configuration.name;
-            return Err(format!("{name} is being debugged already: stop it first."));
-        }
+        self.check_not_debugged(&root, &started_on.1)?;
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let arguments = (configuration.arguments)(&|variable| match variable {
             "file" => text(&file),
@@ -549,6 +580,7 @@ impl Workspace {
             configuration: configuration.name,
             root,
             started_on,
+            build: None,
             restarting: false,
             languages: debugger.languages,
             state: DebugSessionState::Starting,
@@ -752,7 +784,8 @@ impl Workspace {
                 if session.restarting {
                     let (file, candidate) = session.started_on;
                     let root = session.root;
-                    let started = self.start_debug_session_in(file, root, candidate, window, cx);
+                    let build = session.build;
+                    let started = self.build_and_debug(build, file, root, candidate, window, cx);
                     self.say_debug_refusal(started, cx);
                 }
             }

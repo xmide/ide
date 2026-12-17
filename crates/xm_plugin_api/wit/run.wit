@@ -20,6 +20,16 @@ interface run {
         attach,
     }
 
+    /// A command that has to end well before something else starts (decision-50), started as
+    /// the program of a configuration is.
+    record build-step {
+        program: string,
+        args: list<string>,
+        /// The folder to start it in, as an absolute path; the root without one.
+        cwd: option<string>,
+        env: list<tuple<string, string>>,
+    }
+
     /// What a run configuration is debugged with. The adapter is told only this: not the
     /// program, arguments, folder or environment the configuration is run with.
     record run-debug {
@@ -31,6 +41,9 @@ interface run {
         /// text, or nothing for no arguments. With anything else the configuration is
         /// taken as one that cannot be debugged.
         arguments: string,
+        /// What builds the program the adapter is told of, if it has to be built: run each
+        /// time before the adapter is started, which is not if it fails.
+        build: option<build-step>,
     }
 
     /// Something that can be run: a program and how to start it.

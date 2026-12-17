@@ -15,6 +15,7 @@
 //! debugger = "lldb"         # the id of an installed debugger
 //! request = "launch"        # or "attach"; launch without it
 //! arguments = { program = "${root}/target/debug/server" }   # for the debug adapter
+//! build = { program = "cargo", args = ["build"] }   # run first; also with cwd and env
 //! ```
 //!
 //! In the texts of the arguments, at any depth, `${root}` is the open folder.
@@ -40,7 +41,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::run_compounds::member_root;
-use crate::{CompoundMember, DebugStart, RunCompound, RunConfiguration, RunDebug};
+use crate::{BuildStep, CompoundMember, DebugStart, RunCompound, RunConfiguration, RunDebug};
 
 /// Where the user's run configurations are, from the open folder.
 pub const USER_RUN_FILE: &str = ".xmide/run.toml";
@@ -93,6 +94,18 @@ struct DebugEntry {
     request: Request,
     #[serde(default)]
     arguments: toml::Table,
+    build: Option<BuildEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuildEntry {
+    program: String,
+    #[serde(default)]
+    args: Vec<String>,
+    cwd: Option<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -154,6 +167,14 @@ pub fn parse_user_file(text: &str, folder: &Path) -> Result<UserRuns, String> {
             Some(debug) if debug.debugger.trim().is_empty() => {
                 return Err(format!("run {}: 'debugger' must not be empty", index + 1));
             }
+            Some(DebugEntry {
+                build: Some(build), ..
+            }) if build.program.trim().is_empty() => {
+                return Err(format!(
+                    "run {}: the 'program' of 'build' must not be empty",
+                    index + 1
+                ));
+            }
             Some(debug) => {
                 let arguments = toml::Value::Table(debug.arguments);
                 let arguments = argument(arguments, &folder.to_string_lossy());
@@ -164,6 +185,12 @@ pub fn parse_user_file(text: &str, folder: &Path) -> Result<UserRuns, String> {
                         Request::Attach => DebugStart::Attach,
                     },
                     arguments: arguments.map_err(|error| format!("run {}: {error}", index + 1))?,
+                    build: debug.build.map(|build| BuildStep {
+                        program: build.program,
+                        args: build.args,
+                        cwd: build.cwd.map(|cwd| folder.join(cwd)),
+                        env: build.env.into_iter().collect(),
+                    }),
                 })
             }
         };

@@ -116,6 +116,9 @@ pub enum RunRow {
         status: Option<RunStatus>,
         /// Whether it says what it is debugged with.
         debuggable: bool,
+        /// Whether a provider still says it: otherwise it only goes on until it ends, as
+        /// what builds a program to debug does.
+        said: bool,
     },
 }
 
@@ -171,23 +174,24 @@ impl DebugPanel {
         let mut groups: Vec<(&std::path::Path, Vec<RunRow>)> = Vec::new();
         for (owner, root) in workspace.run_roots() {
             let said = all.and_then(|all| all.of(owner, root)).unwrap_or_default();
-            let row = |id: &str, label: &str, debuggable: bool| RunRow::Configuration {
+            let row = |id: &str, label: &str, debuggable: bool, said: bool| RunRow::Configuration {
                 owner: owner.into(),
                 root: root.into(),
                 id: id.into(),
                 label: label.into(),
                 status: workspace.run_status(owner, root, id).cloned(),
                 debuggable,
+                said,
             };
             let said_row =
-                |it: &crate::RunConfiguration| row(&it.id, &it.label, it.debug.is_some());
+                |it: &crate::RunConfiguration| row(&it.id, &it.label, it.debug.is_some(), true);
             let mut of_root: Vec<_> = said.iter().map(said_row).collect();
             let unsaid = workspace.runs().filter(|run| {
                 (run.owner.as_str(), run.root.as_path()) == (owner, root)
                     && run.status == RunStatus::Running
                     && !said.iter().any(|it| it.id == run.id)
             });
-            of_root.extend(unsaid.map(|run| row(&run.id, &run.label, false)));
+            of_root.extend(unsaid.map(|run| row(&run.id, &run.label, false, false)));
             match groups.iter_mut().find(|(its, _)| *its == root) {
                 Some((_, rows)) => rows.extend(of_root),
                 None => groups.push((root, of_root)),
@@ -291,7 +295,7 @@ impl DebugPanel {
     /// it; and debug it, if it says with what.
     fn render_run_row(&self, index: usize, row: &RunRow, cx: &mut Context<Self>) -> AnyElement {
         let colors = xm_theme::colors(cx);
-        let (owner, root, id, label, status, debuggable) = match row {
+        let (owner, root, id, label, status, debuggable, said) = match row {
             RunRow::Root { name } => {
                 let row = div().px_2().overflow_hidden().whitespace_nowrap();
                 let name = row.text_color(colors.text_muted).child(name.clone());
@@ -304,7 +308,8 @@ impl DebugPanel {
                 label,
                 status,
                 debuggable,
-            } => (owner, root, id, label, status, *debuggable),
+                said,
+            } => (owner, root, id, label, status, *debuggable, *said),
         };
         let says = match status {
             None => String::new(),
@@ -367,6 +372,9 @@ impl DebugPanel {
                 },
             )],
         };
+        if running && !said {
+            buttons.remove(0); // It could not be started again.
+        }
         if debuggable {
             buttons.push(button(
                 format!("run-debug-{index}"),

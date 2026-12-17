@@ -52,6 +52,19 @@ pub struct RunDebug {
     pub start: DebugStart,
     /// What the adapter is told with the request, in its own terms.
     pub arguments: serde_json::Value,
+    /// What builds the program, run before the adapter is started (see `debug_builds.rs`).
+    pub build: Option<BuildStep>,
+}
+
+/// A command that builds what is debugged (decision-50), as the program of a
+/// [`RunConfiguration`] is started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildStep {
+    pub program: String,
+    pub args: Vec<String>,
+    /// The folder to start it in; the root without one.
+    pub cwd: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
 }
 
 /// A provider is asked what can be run in the project at `root`, a root of the kind

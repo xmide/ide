@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, Context, Window};
 
+use crate::debug_builds::build_name;
 use crate::{
     Notification, NotificationLevel, RunConfiguration, RunConfigurations, RunStatus, Workspace,
     notify,
@@ -64,7 +65,9 @@ impl Workspace {
     }
 
     fn member_goes(&self, (owner, root, it): &Member) -> bool {
-        self.run_status(owner, root, &it.id) == Some(&RunStatus::Running)
+        let runs = |id: &str| self.run_status(owner, root, id) == Some(&RunStatus::Running);
+        runs(&it.id)
+            || runs(&build_name(&it.label))
             || self.debug_session_of(root, &it.label).is_some()
     }
 
@@ -109,6 +112,7 @@ impl Workspace {
         let (members, _) = self.compound_members(name, cx);
         for (owner, root, it) in &members {
             self.stop_run(owner, root, &it.id);
+            self.stop_run(owner, root, &build_name(&it.label));
             if let Some(session) = self.debug_session_of(root, &it.label) {
                 self.stop_debug_session(session);
             }
