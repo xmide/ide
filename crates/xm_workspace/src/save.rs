@@ -99,7 +99,6 @@ impl Workspace {
                     }
                     // The tab now belongs to that file, and so do the other tabs showing
                     // the same text.
-                    let view = editor.entity_id();
                     let editors = workspace.editors_of_document(&document, cx);
                     let views: Vec<_> = editors.iter().map(|editor| editor.entity_id()).collect();
                     workspace.open_files.retain(|file| file.path != path);
@@ -111,7 +110,8 @@ impl Workspace {
                             });
                         }
                     }
-                    workspace.open_files.push(OpenFile {
+                    // The name it was given may be that of a language.
+                    let file = OpenFile {
                         language: language_of(&path, cx),
                         syntax: None,
                         disk: file_stamp(&path),
@@ -122,10 +122,8 @@ impl Workspace {
                         // Written as text here: it stays in this editor.
                         as_text: true,
                         document: None,
-                    });
-                    // The name it was given may be that of a language.
-                    workspace.highlight_view(view, cx);
-                    workspace.tell_languages(cx);
+                    };
+                    workspace.add_text_file(file, cx);
                     true
                 })
                 .unwrap_or(false)

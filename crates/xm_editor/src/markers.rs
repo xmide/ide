@@ -159,6 +159,11 @@ impl Document {
         cx.emit(DocumentEvent::MarkersChanged);
     }
 
+    /// What `owner` has drawn under the pointer, if anything.
+    pub fn gutter_ghost(&self, owner: MarkerOwner) -> Option<&MarkerLook> {
+        self.markers.lanes.get(&owner)?.ghost.as_ref()
+    }
+
     /// What to draw, faded, on the line of `owner`'s lane the pointer is over when it has
     /// no marker. With a ghost the lane is there even without markers.
     pub fn set_gutter_ghost(

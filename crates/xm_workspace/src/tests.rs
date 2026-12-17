@@ -6766,6 +6766,66 @@ fn breakpoints_follow_edits_and_renames_and_come_back_with_the_folder(cx: &mut T
     assert_eq!(lines(&again, &c, cx), (vec![], Some(vec![])));
 }
 
+#[gpui::test]
+fn a_new_text_saved_as_a_file_has_breakpoints_that_follow_it(cx: &mut TestAppContext) {
+    use xm_project::Breakpoint;
+    let folder = TestFolder::new("breakpoint-save-as", &["b.txt"]);
+    let (a, b) = (folder.0.join("a.txt"), folder.0.join("b.txt"));
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| allow_breakpoints_in(".txt", cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        // Of a file that is written over, they are there already.
+        workspace.set_breakpoint(&b, Breakpoint::at(1), cx);
+    });
+    // The text shown, whether it has the lane for breakpoints, and their lines in it.
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.pane().read(cx).active_view().unwrap().entity_id();
+            let editor = workspace.editor_of(view, cx).unwrap();
+            let document = editor.read(cx).document().read(cx);
+            let markers = document.gutter_markers(BREAKPOINT_MARKERS).iter();
+            let lines: Vec<_> = markers.map(|marker| marker.line).collect();
+            (document.gutter_ghost(BREAKPOINT_MARKERS).is_some(), lines)
+        })
+    };
+    let kept = |file: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let kept = workspace.breakpoints().in_file(file).iter();
+            kept.map(|(_, breakpoint)| breakpoint.line)
+                .collect::<Vec<_>>()
+        })
+    };
+    let save_as = |file: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_new_path_selection(|_| Some(file.to_path_buf()));
+    };
+
+    cx.simulate_keystrokes("cmd-n");
+    cx.simulate_input("one\ntwo\n");
+    assert_eq!(shown(cx), (false, vec![]));
+    save_as(&a, cx);
+    assert_eq!(shown(cx), (true, vec![]));
+
+    // They follow the text, as in a file that was opened.
+    workspace.update(cx, |workspace, cx| {
+        workspace.set_breakpoint(&a, Breakpoint::at(1), cx)
+    });
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("zero\n");
+    assert_eq!(shown(cx), (true, vec![2]));
+    assert_eq!(kept(&a, cx), [2]);
+
+    cx.simulate_keystrokes("cmd-n");
+    cx.simulate_input("three\nfour\n");
+    save_as(&b, cx);
+    assert_eq!(shown(cx), (true, vec![1]));
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("two\n");
+    assert_eq!(kept(&b, cx), [2]);
+}
+
 /// Makes files whose names end in `ending` files of a language a debugger can stop in, as
 /// a plugin called `test` would.
 fn allow_breakpoints_in(ending: &'static str, cx: &mut App) {

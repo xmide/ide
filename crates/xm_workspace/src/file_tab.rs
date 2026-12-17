@@ -232,10 +232,19 @@ impl Workspace {
                 file.language = language_of(path, cx);
             }
         }
-        let view = file.views[0];
+        self.add_text_file(file, cx);
+    }
+
+    /// `file` has its tabs, which show it as text: it is an open file from now on, with
+    /// all that comes with it. For a file that was opened, and for a new text that was
+    /// given a file to be saved in.
+    pub(crate) fn add_text_file(&mut self, file: OpenFile, cx: &mut Context<Self>) {
+        let (path, view) = (file.path.clone(), file.views.first().copied());
         self.open_files.push(file);
-        self.highlight_view(view, cx);
-        self.track_breakpoints(path, cx);
+        if let Some(view) = view {
+            self.highlight_view(view, cx);
+        }
+        self.track_breakpoints(&path, cx);
         self.tell_languages(cx);
         // Its folder is watched from now on, wherever it is.
         self.watch_loaded_directories();
