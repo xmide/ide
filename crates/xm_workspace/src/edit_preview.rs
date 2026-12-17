@@ -29,7 +29,7 @@ use crate::file_moves::PendingMove;
 use crate::go_to_file::check_box;
 use crate::kept::is_kept;
 use crate::search_panel::{mark_style, preview};
-use crate::workspace_edit::{CHANGED_SINCE, ChosenChanges, Plan};
+use crate::workspace_edit::{CHANGED_SINCE, ChosenChanges, NO_SERVER, Plan};
 
 const ROW_HEIGHT: Pixels = px(22.0);
 
@@ -646,7 +646,7 @@ impl Workspace {
             Ok(plan)
         });
         // If it cannot be made, this tells the user.
-        let server = open.edits.first().map_or(0, |(server, _)| *server);
+        let server = open.edits.first().map_or(NO_SERVER, |(server, _)| *server);
         let done = self.carry_out(server, plan, window, cx);
         if let (Ok(()), Some(pending)) = (done, open.pending) {
             self.tell_moved(pending);

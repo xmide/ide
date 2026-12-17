@@ -575,11 +575,12 @@ impl Workspace {
         Ok(())
     }
 
-    /// Where a debugger started on `file` works: the file, and the folder it runs in, that
+    /// Where a debugger started on `file` works, and what else is about the project of one
+    /// file: the file, and the folder it runs in, that
     /// of the nearest project root holding the file, else the open folder, else the file's
     /// own. In the open folder both are named as the folder is, however the file was
     /// opened, so that one starts with the other.
-    fn debug_place(&self, file: &Path) -> (PathBuf, PathBuf) {
+    pub(crate) fn debug_place(&self, file: &Path) -> (PathBuf, PathBuf) {
         let outside = || {
             let folder = file.parent().unwrap_or(file).to_path_buf();
             (file.to_path_buf(), folder)

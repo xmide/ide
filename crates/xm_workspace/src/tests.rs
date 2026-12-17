@@ -6517,6 +6517,130 @@ fn renaming_a_file_updates_what_refers_to_it_as_one_step(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_move_offers_what_names_the_file(cx: &mut TestAppContext) {
+    let files = ["docs/guide.md", "docs/more/x", "src/a.txt", "plain/b.txt"];
+    let folder = TestFolder::new("move-mentions", &files);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let path = |name: &str| root.join(name);
+    let readme = "See docs/guide.md and guide.md.\nNot guide or guide_md.\n";
+    std::fs::write(path("README"), readme).unwrap();
+    std::fs::write(path("docs/guide.md"), "This is guide.md\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap();
+        workspace.open_file(path("README"), window, cx);
+    });
+    let explorer = explorer_of(&workspace, cx);
+    let go = |from: &str, to: &str, cx: &mut gpui::VisualTestContext| {
+        let (from, to) = (path(from), path(to));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.move_path(from, to, window, cx).unwrap();
+        });
+        cx.run_until_parked();
+    };
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        let rows = workspace.read_with(cx, |workspace, cx| workspace.preview_rows(cx));
+        rows.unwrap_or_default()
+    };
+    let read = |name: &str| std::fs::read_to_string(path(name)).ok();
+    let open_text = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let document = workspace.document_of(&path("README"), cx).unwrap();
+            document.read(cx).buffer().text()
+        })
+    };
+    let name = |row: &str| row.replace('/', std::path::MAIN_SEPARATOR_STR);
+
+    // Another name: what has the old one is shown first, with nothing ticked.
+    go("docs/guide.md", "docs/help.md", cx);
+    let expected = [
+        name("Rename docs/guide.md to docs/help.md"),
+        "-- Text occurrences".into(),
+        "README".into(),
+        "[ ] 1: See docs/guide.mdhelp.md and guide.md.".into(),
+        "[ ] 1: See docs/guide.md and guide.mdhelp.md.".into(),
+        name("docs/guide.md"),
+        "[ ] 1: This is guide.mdhelp.md".into(),
+    ];
+    assert_eq!(rows(cx), expected);
+    assert!(path("docs/guide.md").exists());
+    // Cancelled, the file stays.
+    cx.simulate_keystrokes("escape");
+    assert!(path("docs/guide.md").exists() && rows(cx).is_empty());
+
+    // All of it ticked, in the file itself too, in one step with the move.
+    go("docs/guide.md", "docs/help.md", cx);
+    cx.simulate_keystrokes("down space enter");
+    cx.run_until_parked();
+    assert_eq!(read("docs/guide.md"), None);
+    assert_eq!(read("docs/help.md").as_deref(), Some("This is help.md\n"));
+    let changed = readme.replace("guide.md", "help.md");
+    assert_eq!(open_text(cx), changed);
+    explorer.update_in(cx, |explorer, window, _| explorer.focus_tree(window));
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    let before = Some("This is guide.md\n");
+    assert_eq!(read("docs/guide.md").as_deref(), before);
+    assert_eq!((read("docs/help.md"), open_text(cx)), (None, readme.into()));
+
+    // Another folder: its name is the same, its path is not. Nothing ticked, it moves.
+    go("docs/guide.md", "docs/more/guide.md", cx);
+    let expected = [
+        name("Rename docs/guide.md to docs/more/guide.md"),
+        "-- Text occurrences".into(),
+        "README".into(),
+        "[ ] 1: See docs/guide.mddocs/more/guide.md and guide.md.".into(),
+    ];
+    assert_eq!(rows(cx), expected);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(read("docs/more/guide.md").as_deref(), before);
+    assert_eq!(open_text(cx), readme);
+
+    // A file that nothing names, and a folder, are just moved.
+    go("plain/b.txt", "plain/c.txt", cx);
+    assert!(path("plain/c.txt").exists() && rows(cx).is_empty());
+    go("docs", "papers", cx);
+    assert!(path("papers/more/guide.md").exists() && rows(cx).is_empty());
+    assert_eq!(told(cx), [""; 0]);
+}
+
+#[gpui::test]
+fn a_file_moved_with_the_servers_changes_offers_what_else_names_it(cx: &mut TestAppContext) {
+    let (folder, workspace, _, cx) = open_cards("move-mentions-lsp", &["--file-operations"], cx);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    std::fs::write(root.join("app/notes.md"), "b.card is one\n").unwrap();
+    // Not in the project of the file.
+    std::fs::write(root.join("other.md"), "b.card\n").unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        let (from, to) = (root.join("app/b.card"), root.join("app/c.card"));
+        workspace.move_path(from, to, window, cx).unwrap();
+    });
+    wait_until(&workspace, "the matches", cx, &|cx| {
+        workspace.read_with(cx, |workspace, cx| workspace.preview_search_ended(cx))
+    });
+    let rows = workspace.read_with(cx, |workspace, cx| workspace.preview_rows(cx));
+    let expected = [
+        "Rename app/b.card to app/c.card",
+        "app/a.card",
+        "[x] 1: onenew",
+        "app/c.card",
+        "[x] 1: onenew more",
+        "-- Text occurrences",
+        "app/notes.md",
+        "[ ] 1: b.cardc.card is one",
+    ];
+    let expected = expected.map(|row| row.replace('/', std::path::MAIN_SEPARATOR_STR));
+    assert_eq!(rows.unwrap(), expected);
+    let place = cx.debug_bounds("preview-tick-5").unwrap().center();
+    cx.simulate_click(place, Modifiers::default());
+    cx.simulate_keystrokes("enter");
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    assert_eq!(read("app/c.card"), "new more\n");
+    assert_eq!(read("app/notes.md"), "c.card is one\n");
+    assert_eq!(read("other.md"), "b.card\n");
+}
+
+#[gpui::test]
 fn moves_are_undone_and_redone_in_the_explorer(cx: &mut TestAppContext) {
     let files = ["docs/guide.md", "notes.txt", "todo.txt"];
     let folder = TestFolder::new("explorer-undo", &files);

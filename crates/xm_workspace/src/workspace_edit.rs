@@ -50,6 +50,10 @@ use crate::kept::{give_up, is_kept, place_for, relocate};
 use crate::notifications::{Notification, NotificationLevel, notify};
 use crate::{Explorer, LanguageServerState, Workspace};
 
+/// In the place of the serial of a language server: what the user asked for, which only moves
+/// files. The servers are counted from 1.
+pub(crate) const NO_SERVER: u64 = 0;
+
 /// Why changes that were shown are not made.
 pub(crate) const CHANGED_SINCE: &str = "a file changed since they were shown";
 
@@ -484,9 +488,11 @@ impl Workspace {
     pub(crate) fn tell_not_made(&self, server: u64, why: &str, cx: &mut App) {
         let text = format!("The changes were not made: {why}.");
         let source = self.language_servers.iter().find(|it| it.serial == server);
-        let source = source.map_or("Language Server".into(), |running| {
-            running.declared.owner_name.clone()
-        });
+        let other = match server {
+            NO_SERVER => "Explorer",
+            _ => "Language Server",
+        };
+        let source = source.map_or(other.into(), |running| running.declared.owner_name.clone());
         notify(
             Notification::new(NotificationLevel::Error, source, text),
             cx,
@@ -516,10 +522,13 @@ impl Workspace {
                 running.serial == server && running.state == LanguageServerState::Ready
             };
             let running = self.language_servers.iter().find(ready);
-            let capabilities = running
-                .and_then(|running| running.server.as_ref()?.capabilities())
-                .ok_or("the language server that asked for them is gone")?;
-            let encoding = PositionEncoding::chosen(capabilities);
+            let capabilities = running.and_then(|running| running.server.as_ref()?.capabilities());
+            if capabilities.is_none() && server != NO_SERVER {
+                return Err("the language server that asked for them is gone".into());
+            }
+            let encoding = capabilities
+                .map(PositionEncoding::chosen)
+                .unwrap_or_default();
             let documents = running.map_or(&[][..], |running| &running.documents);
             let (path, version, edits) = match operation {
                 FileOperation::Edit {

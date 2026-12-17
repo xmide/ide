@@ -298,7 +298,7 @@ impl Workspace {
                 if preview || changes.operations.len() > MANY_FILES {
                     let edits = vec![(server, changes)];
                     match this.preview_edits(edits, title, &mut None, window, cx) {
-                        Ok(()) => this.find_text_matches(server, old, new, cx),
+                        Ok(()) => this.offer_old_name(server, old, new, cx),
                         Err(why) => this.tell_not_made(server, &why, cx),
                     }
                     return;
@@ -308,6 +308,19 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Looks for the old name in the project of the language server started as `server`, to
+    /// offer what it did not rename in the preview that is open.
+    fn offer_old_name(&mut self, server: u64, old: String, new: String, cx: &mut Context<Self>) {
+        let running = self.language_servers.iter().find(|it| it.serial == server);
+        let (Some(project), Some(running)) = (&self.project, running) else {
+            return;
+        };
+        let folder = project.entry(project.root()).path().join(&running.root);
+        if let Some(matches) = self.text_matches(folder, old, new, cx) {
+            self.offer_matches(matches, None, cx);
+        }
     }
 
     /// The documents a server was told are open, each with its version.

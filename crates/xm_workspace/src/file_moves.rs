@@ -7,6 +7,12 @@
 //! is when a server refuses, or does not answer in a few seconds, but then the user is told
 //! that the references were not updated.
 //!
+//! What no server knows of, as the documentation, may name a file too: what the move makes
+//! old is looked for in the file's project (`text_matches.rs`), and offered in the preview,
+//! which is shown also if only that is found. Of a file with another name that is its name;
+//! of one that goes to another folder, its path from the folder of its project. The names
+//! of folders are not looked for: most are words like any other.
+//!
 //! Once files moved, by this or by any workspace edit, made, undone or redone, the servers
 //! that want to know are told.
 
@@ -15,7 +21,7 @@ use std::time::Duration;
 use std::{fs, io};
 
 use async_channel::{Receiver, Sender};
-use gpui::{Context, Window, prelude::*};
+use gpui::{App, Context, Window, prelude::*};
 use serde_json::Value;
 use xm_lsp::lsp_types::ServerCapabilities;
 use xm_lsp::{
@@ -24,11 +30,15 @@ use xm_lsp::{
 };
 use xm_project::EntryId;
 
-use crate::workspace_edit::MadeEdit;
+use crate::text_matches::{Found, TextMatches};
+use crate::workspace_edit::{MadeEdit, NO_SERVER};
 use crate::{LanguageServerState, Notification, NotificationLevel, Workspace, notify};
 
 /// How long the servers are waited for.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+
+/// How long a move without a preview waits for the first text that names the file.
+const LOOKING: Duration = Duration::from_secs(2);
 
 /// What became of a rename or a move that was asked for.
 pub(crate) enum Moved {
@@ -124,7 +134,13 @@ impl Workspace {
         let asked = self.servers_wanting(&[&from], from.is_dir(), asks_before_rename);
         let params = rename_files_params(&[(from.clone(), to.clone())]);
         let (Some(params), false) = (params, asked.is_empty()) else {
-            return self.move_now(&from, &to, cx).map(Moved::Done);
+            let Some(matches) = self.old_mentions(&from, &to, cx) else {
+                return self.move_now(&from, &to, cx).map(Moved::Done);
+            };
+            let (moved, receiver) = async_channel::bounded(1);
+            let pending = PendingMove { from, to, moved };
+            self.look_and_move(pending, matches, None, window, cx);
+            return Ok(Moved::Waiting(receiver));
         };
         // The answers come on threads of the servers'; nothing comes when the time is up.
         let (sender, answers) = async_channel::unbounded();
@@ -180,13 +196,51 @@ impl Workspace {
         Ok(Moved::Waiting(receiver))
     }
 
+    /// What is said of the file at `from` that is old once it is at `to`, being looked for.
+    /// `None` if there is nothing to look for.
+    fn old_mentions(&self, from: &Path, to: &Path, cx: &App) -> Option<TextMatches> {
+        if from.is_dir() {
+            return None;
+        }
+        let (from, project) = self.debug_place(from);
+        let named = |path: &Path| {
+            let inside = path.strip_prefix(&project).ok()?;
+            let names = inside.iter().map(|name| name.to_str());
+            Some(names.collect::<Option<Vec<_>>>()?.join("/"))
+        };
+        let (old, new) = match from.file_name() == to.file_name() {
+            true => (named(&from)?, named(to)?),
+            false => (name_of(&from), name_of(to)),
+        };
+        self.text_matches(project, old, new, cx)
+    }
+
+    /// Makes a move that no server has changes for: at once if nothing names the file, and
+    /// else in the preview, with what does. `problem` is what to tell the user then.
+    fn look_and_move(
+        &mut self,
+        pending: PendingMove,
+        matches: TextMatches,
+        problem: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let first = matches.first(LOOKING, cx).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.finish_move(pending, Vec::new(), first, problem, window, cx);
+            });
+        })
+        .detach();
+    }
+
     /// The servers answered: shows their edits with the move, or moves the file if there are
     /// none. `problem` is why some are missing, for the user.
     fn make_move(
         &mut self,
         pending: PendingMove,
         mut edits: Vec<(u64, WorkspaceEdit)>,
-        mut problem: Option<String>,
+        problem: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -195,6 +249,28 @@ impl Workspace {
             _ => true,
         };
         edits.retain(|(_, edit)| edit.operations.iter().any(changes));
+        if edits.is_empty()
+            && let Some(matches) = self.old_mentions(&pending.from, &pending.to, cx)
+        {
+            return self.look_and_move(pending, matches, problem, window, cx);
+        }
+        self.finish_move(pending, edits, None, problem, window, cx);
+    }
+
+    /// Shows the move with the servers' `edits`, or with what was `found` of the file if
+    /// there are none, or makes it if there is nothing to show.
+    fn finish_move(
+        &mut self,
+        pending: PendingMove,
+        mut edits: Vec<(u64, WorkspaceEdit)>,
+        found: Option<(Found, TextMatches)>,
+        mut problem: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if edits.is_empty() && found.is_some() {
+            edits.push((NO_SERVER, WorkspaceEdit::default()));
+        }
         let (from, to) = (pending.from.clone(), pending.to.clone());
         let name = name_of(&from);
         let verb = match from.parent() == to.parent() {
@@ -210,8 +286,17 @@ impl Workspace {
                 overwrite: false,
                 ignore_if_exists: false,
             });
-            if let Err(why) = self.preview_edits(edits, verb, &mut pending, window, cx) {
-                problem = Some(why);
+            match self.preview_edits(edits, verb, &mut pending, window, cx) {
+                Ok(()) => {
+                    let (first, matches) = match found {
+                        Some((found, matches)) => (Some(found), Some(matches)),
+                        None => (None, self.old_mentions(&from, &to, cx)),
+                    };
+                    if let Some(matches) = matches {
+                        self.offer_matches(matches, first, cx);
+                    }
+                }
+                Err(why) => problem = Some(why),
             }
         }
         // Still here if there is no preview.

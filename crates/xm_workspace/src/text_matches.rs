@@ -1,9 +1,9 @@
 //! What a rename leaves behind: the old name where no language server knows it, in comments,
 //! in strings, in the documentation and the configuration.
 //!
-//! While the preview of a rename is open, the project of the language server that renames is
-//! searched for the old name, as a whole word. What the server does not change already is
-//! added to the preview, not ticked: the same word may well be about something else.
+//! While the preview of the rename of a symbol or a file is open, its project is searched
+//! for the old name, as a whole word. What the servers do not change already is added to the
+//! preview, not ticked: the same word may well be about something else.
 //!
 //! In a file whose language the IDE can read (it has the grammar) only comments and strings
 //! count: the name in its code is another symbol's, or the server would have changed it. Of
@@ -13,8 +13,9 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use gpui::{AppContext, Context};
+use gpui::{App, AppContext, AsyncApp, Context};
 use xm_project::{FileMatches, SearchQuery, SearchScope, TextSearch, line_starts, read_text_file};
 use xm_syntax::Language;
 use xm_text::SyntaxKind;
@@ -58,7 +59,7 @@ fn places(
 }
 
 /// A file with matches, read.
-struct Found {
+pub(crate) struct Found {
     path: PathBuf,
     name: String,
     text: String,
@@ -66,23 +67,91 @@ struct Found {
     ranges: Vec<Range<usize>>,
 }
 
+/// A search for a name that is to be changed, whose matches come a file at a time.
+/// Dropping it stops it.
+pub(crate) struct TextMatches {
+    search: Arc<Mutex<TextSearch>>,
+    /// The folder of the project, and the text of its files with unsaved changes.
+    folder: PathBuf,
+    unsaved: Arc<HashMap<PathBuf, String>>,
+    old: String,
+    new: String,
+    seen: HashSet<PathBuf>,
+}
+
+impl TextMatches {
+    /// The next file with matches that count. `None` when there are no more.
+    pub(crate) async fn next(&mut self, cx: &mut AsyncApp) -> Option<Found> {
+        loop {
+            // `TextSearch` waits for each file: on a background thread, one at a time.
+            let search = self.search.clone();
+            let next = cx.background_spawn(async move {
+                search.lock().unwrap_or_else(PoisonError::into_inner).next()
+            });
+            let FileMatches { path: name, lines } = next.await?;
+            let path = self.folder.join(&name);
+            let language = cx.update(|cx| language_of(&path, cx)).ok()?;
+            let (unsaved, old) = (self.unsaved.clone(), self.old.clone());
+            let read = cx.background_spawn(async move {
+                let text = match unsaved.get(&path) {
+                    Some(text) => text.clone(),
+                    None => read_text_file(&path).ok()?.text,
+                };
+                let (group, ranges) = places(&lines, &text, &old, language.as_ref());
+                let name = Path::new(&name).display().to_string();
+                let path = path.canonicalize().ok()?;
+                (!ranges.is_empty()).then_some(Found {
+                    path,
+                    name,
+                    text,
+                    group,
+                    ranges,
+                })
+            });
+            // A link leads to a file that is listed as itself.
+            let found = read.await;
+            if let Some(found) = found.filter(|found| self.seen.insert(found.path.clone())) {
+                return Some(found);
+            }
+        }
+    }
+
+    /// The first file with matches that count, and the search, to go on from there. `None` if
+    /// there is none, or if it was not found in `time`.
+    pub(crate) async fn first(
+        mut self,
+        time: Duration,
+        cx: &mut AsyncApp,
+    ) -> Option<(Found, Self)> {
+        let (sender, first) = async_channel::bounded(1);
+        let timer = cx.background_executor().timer(time);
+        let time_is_up = sender.clone();
+        let _timeout = cx.background_spawn(async move {
+            timer.await;
+            let _ = time_is_up.send(None).await;
+        });
+        let _looking = cx.spawn(async move |cx| {
+            let found = self.next(cx).await;
+            let _ = sender.send(found.map(|found| (found, self))).await;
+        });
+        first.recv().await.ok().flatten()
+    }
+}
+
 impl Workspace {
-    /// Looks for `old` in the project of the language server started as `server`, to offer
-    /// in the preview that is open to change it to `new`.
-    pub(crate) fn find_text_matches(
-        &mut self,
-        server: u64,
+    /// Starts looking for `old`, to be changed to `new`, in `folder`, one of the project or
+    /// the project's own.
+    pub(crate) fn text_matches(
+        &self,
+        folder: PathBuf,
         old: String,
         new: String,
-        cx: &mut Context<Self>,
-    ) {
-        let running = self.language_servers.iter().find(|it| it.serial == server);
-        let (Some(project), Some(running)) = (&self.project, running) else {
-            return;
-        };
-        let folder = project.entry(project.root()).path().to_path_buf();
+        cx: &App,
+    ) -> Option<TextMatches> {
+        let project = self.project.as_ref()?;
+        let root = project.entry(project.root()).path().to_path_buf();
         let scope = SearchScope {
-            folder: Some(folder.join(&running.root)),
+            folder: Some(folder),
             file_mask: String::new(),
         };
         let query = SearchQuery {
@@ -92,61 +161,48 @@ impl Workspace {
             whole_word: true,
         };
         let unsaved = self.unsaved_texts(cx);
-        let texts: HashMap<PathBuf, String> = unsaved.clone();
         // Only an expression or a mask can be wrong.
-        let Ok(search) = TextSearch::start(&folder, &query, &scope, unsaved) else {
-            return;
-        };
+        let search = TextSearch::start(&root, &query, &scope, unsaved.clone()).ok()?;
+        Some(TextMatches {
+            search: Arc::new(Mutex::new(search)),
+            folder: root,
+            unsaved: Arc::new(unsaved),
+            old,
+            new,
+            seen: HashSet::new(),
+        })
+    }
+
+    /// Offers the matches, after the one that was `found` already if there is one, in the
+    /// preview that is open.
+    pub(crate) fn offer_matches(
+        &mut self,
+        mut matches: TextMatches,
+        mut found: Option<Found>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = &mut self.edit_preview else {
             return;
         };
         let view = open.view.clone();
         view.update(cx, |view, cx| view.set_search(Search::Running, cx));
-        let (view, texts) = (view.downgrade(), Arc::new(texts));
+        let view = view.downgrade();
         open.search = Some(cx.spawn(async move |_, cx| {
-            // `TextSearch` waits for each file: on a background thread, one at a time.
-            let search = Arc::new(Mutex::new(search));
-            let mut seen = HashSet::new();
             let mut count = 0;
             let end = loop {
                 if count >= MAX_MATCHES {
                     break Search::Cut;
                 }
-                let search = search.clone();
-                let next = cx.background_spawn(async move {
-                    search.lock().unwrap_or_else(PoisonError::into_inner).next()
-                });
-                let Some(FileMatches { path: name, lines }) = next.await else {
+                let next = match found.take() {
+                    Some(found) => Some(found),
+                    None => matches.next(cx).await,
+                };
+                let Some(found) = next else {
                     break Search::Done;
                 };
-                let path = folder.join(&name);
-                let Ok(language) = cx.update(|cx| language_of(&path, cx)) else {
-                    return;
-                };
-                let (texts, old) = (texts.clone(), old.clone());
-                let read = cx.background_spawn(async move {
-                    let text = match texts.get(&path) {
-                        Some(text) => text.clone(),
-                        None => read_text_file(&path).ok()?.text,
-                    };
-                    let (group, ranges) = places(&lines, &text, &old, language.as_ref());
-                    let name = Path::new(&name).display().to_string();
-                    let path = path.canonicalize().ok()?;
-                    Some(Found {
-                        path,
-                        name,
-                        text,
-                        group,
-                        ranges,
-                    })
-                });
-                // A link leads to a file that is listed as itself.
-                let Some(found) = read.await.filter(|found| seen.insert(found.path.clone())) else {
-                    continue;
-                };
                 let added = view.update(cx, |view, cx| {
-                    let file = (found.path, found.name);
-                    view.add_found(found.group, file, found.text, &found.ranges, &new, cx)
+                    let (file, new) = ((found.path, found.name), &matches.new);
+                    view.add_found(found.group, file, found.text, &found.ranges, new, cx)
                 });
                 match added {
                     Ok(added) => count += added,
