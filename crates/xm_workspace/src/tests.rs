@@ -10895,14 +10895,16 @@ fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestApp
     // A click on a test goes to its line; on a group that is written nowhere, or on the
     // mark of any, it closes it or opens it again.
     click("test-row-3", cx);
-    let place = workspace.update(cx, |workspace, cx| {
-        let editor = workspace.pane.read(cx).active_view().cloned().unwrap();
-        let editor = editor.downcast::<Editor>().unwrap();
-        let editor = editor.read(cx);
-        let cursor = editor.buffer().offset_to_point(editor.selection().head());
-        cursor.unwrap().line
-    });
-    assert_eq!(place, 2);
+    let place = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let editor = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let editor = editor.downcast::<Editor>().unwrap();
+            let editor = editor.read(cx);
+            let cursor = editor.buffer().offset_to_point(editor.selection().head());
+            cursor.unwrap().line
+        })
+    };
+    assert_eq!(place(cx), 2);
     click("test-row-1", cx);
     let closed = [
         row(0, &name, Some(true), None),
@@ -10968,6 +10970,57 @@ fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestApp
     assert_eq!(badge(cx), Some(1));
     assert!(cx.debug_bounds("test-failed-3").is_some());
     assert!(cx.debug_bounds("test-run-0").is_some());
+
+    // One that failed without a word has nothing to open. With one, a click on the test
+    // opens it and goes to the test; a click on what it said goes to where it failed.
+    assert!(cx.debug_bounds("test-said-3").is_none());
+    let says = |cx: &mut gpui::VisualTestContext, state, message: &str, line| {
+        let run = cx.update(|_, cx| run_tests("acme", &home, Vec::new(), cx).unwrap());
+        let result = TestResult {
+            message: Some(message.into()),
+            file: Some(cards.clone()),
+            line,
+            ..result(state)
+        };
+        say(cx, &|tests| {
+            assert!(tests.report("acme", run, "deck::ace", TestResult::of(passed)));
+            assert!(tests.report("acme", run, "deck::king", result.clone()));
+        });
+        cx.update(|_, cx| assert!(finish_test_run("acme", run, cx)));
+        let rows = panel.read_with(cx, |panel, cx| panel.rows(cx));
+        assert!(rows[2].said.is_none() && rows[2].open.is_none());
+        (rows[3].open, rows[3].said.clone().unwrap())
+    };
+    let missing = TestSaid {
+        message: "The king is missing".into(),
+        place: Some((cards.clone(), 0)),
+    };
+    let found = says(cx, failed, "\nThe king is missing\n", Some(0));
+    assert_eq!(found, (Some(false), missing));
+    click("test-row-3", cx);
+    assert_eq!(place(cx), 2);
+    click("test-said-3", cx);
+    assert_eq!(place(cx), 0);
+    // It stays open while it is chosen again, and the mark closes it.
+    click("test-row-3", cx);
+    assert_eq!(place(cx), 2);
+    assert_eq!(rows(cx)[3].2, Some(true));
+    click("test-mark-3", cx);
+    assert_eq!(rows(cx)[3].2, Some(false));
+    let (open, said) = says(cx, TestState::Skipped, "Not today", None);
+    assert_eq!((open, &*said.message), (Some(false), "Not today"));
+    // As it was, for what follows.
+    asked.borrow_mut().clear();
+    click("tests-run-all", cx);
+    let run = match &asked.borrow()[..] {
+        [TestRequest::Run { run, .. }] => *run,
+        other => panic!("asked {other:?}"),
+    };
+    say(cx, &|tests| {
+        assert!(tests.report("acme", run, "deck::ace", result(passed)));
+        assert!(tests.report("acme", run, "deck::king", result(failed)));
+    });
+    cx.update(|_, cx| assert!(finish_test_run("acme", run, cx)));
 
     // What a run prints is in the output channel of its root, emptied when the next
     // starts, with how many tests passed, failed and were skipped as its last line; the

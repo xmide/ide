@@ -3,15 +3,16 @@
 //!
 //! What it lists is the model the workspace keeps in step with its roots (see
 //! `test_explorer.rs`): under each root's folder, the items its provider found. The panel
-//! itself only remembers which rows the user closed. A click on a test goes to where it
-//! is written; the buttons run a test with everything under it, a whole root, or every
+//! itself only remembers which rows the user closed or opened. A click on a test goes to
+//! where it is written, and opens what it said if it failed; a click on that goes to where
+//! it failed. The buttons run a test with everything under it, a whole root, or every
 //! root, and stop the run of a root that is going.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, AnyView, App, Context, SharedString, Subscription, WeakEntity, Window, div,
+    AnyElement, AnyView, App, Context, Pixels, SharedString, Subscription, WeakEntity, Window, div,
     prelude::*, px,
 };
 use xm_icons::Icon;
@@ -30,8 +31,10 @@ pub struct TestRow {
     /// How deep it is: 0 for a root.
     pub depth: usize,
     pub label: String,
-    /// Whether it is open, if something is under it.
+    /// Whether it is open, if something is under it: other tests, or what it said.
     pub open: Option<bool>,
+    /// Why it failed or was skipped, shown under it while it is open. Not for a group.
+    pub said: Option<TestSaid>,
     /// How it last went, or is going; for a group, what follows from what is under it.
     pub state: Option<TestState>,
     /// For a root: its run that is going.
@@ -41,13 +44,26 @@ pub struct TestRow {
     pub summary: Option<String>,
 }
 
-/// What names a row among those the user closed: owner, root and test.
+/// What a test said when it failed or was skipped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestSaid {
+    pub message: String,
+    /// The file and the line, from 0, where it failed, if it said so.
+    pub place: Option<(PathBuf, u32)>,
+}
+
+/// The most lines of a message the panel shows: the rest is in the output of the run.
+const MESSAGE_LINES: usize = 12;
+
+/// What names a row among those the user closed or opened: owner, root and test.
 type RowKey = (String, PathBuf, Option<String>);
 
 pub struct TestsPanel {
     workspace: WeakEntity<Workspace>,
-    /// The rows the user closed: every other one with something under it is open.
+    /// The rows with tests under them that the user closed: every other one is open.
     closed: HashSet<RowKey>,
+    /// The tests whose message the user opened.
+    opened: HashSet<RowKey>,
     _changed: Vec<Subscription>,
 }
 
@@ -67,6 +83,7 @@ impl TestsPanel {
                 Self {
                     workspace,
                     closed: HashSet::new(),
+                    opened: HashSet::new(),
                     _changed: changed,
                 }
             })
@@ -119,6 +136,7 @@ impl TestsPanel {
                 depth: 0,
                 label: name.into_owned(),
                 open: (!root.is_empty()).then_some(open),
+                said: None,
                 state: worst(top),
                 run: latest.filter(|run| !run.is_finished()).map(|run| run.id),
                 summary,
@@ -146,7 +164,11 @@ impl TestsPanel {
                 root.root().into(),
                 Some(item.id.clone()),
             );
-            let open = holds.then(|| !self.closed.contains(&key));
+            let said = said(root, &item.id).filter(|_| !holds);
+            let open = match holds {
+                true => Some(!self.closed.contains(&key)),
+                false => said.as_ref().map(|_| self.opened.contains(&key)),
+            };
             rows.push(TestRow {
                 owner: key.0,
                 root: key.1,
@@ -154,11 +176,12 @@ impl TestsPanel {
                 depth,
                 label: item.label.clone(),
                 open,
+                said,
                 state: root.state(&item.id),
                 run: None,
                 summary: None,
             });
-            if open == Some(true) {
+            if holds && open == Some(true) {
                 self.add_under(rows, root, Some(&item.id), depth + 1);
             }
         }
@@ -167,14 +190,18 @@ impl TestsPanel {
     /// Closes a row that is open, or opens it again.
     pub fn toggle(&mut self, row: &TestRow, cx: &mut Context<Self>) {
         let key = (row.owner.clone(), row.root.clone(), row.test.clone());
-        if !self.closed.remove(&key) {
-            self.closed.insert(key);
+        let changed = match row.said {
+            Some(_) => &mut self.opened,
+            None => &mut self.closed,
+        };
+        if !changed.remove(&key) {
+            changed.insert(key);
         }
         cx.notify();
     }
 
-    /// The user chose a row: a test that is written somewhere is shown there; any other
-    /// row is opened or closed.
+    /// The user chose a row: a test that is written somewhere is shown there, and what it
+    /// said is opened; any other row is opened or closed.
     fn choose(&mut self, row: &TestRow, window: &mut Window, cx: &mut Context<Self>) {
         let shown = row.test.as_ref().is_some_and(|test| {
             let went = self.workspace.update(cx, |workspace, cx| {
@@ -182,9 +209,23 @@ impl TestsPanel {
             });
             went.unwrap_or(false)
         });
-        if !shown && row.open.is_some() {
+        let opens = row.said.is_some() && row.open == Some(false);
+        if opens || !shown && row.open.is_some() {
             self.toggle(row, cx);
         }
+    }
+
+    /// The user chose what a test said: the line where it failed is shown, or the test if
+    /// it did not say where.
+    fn choose_said(&self, row: &TestRow, window: &mut Window, cx: &mut Context<Self>) {
+        let place = row.said.as_ref().and_then(|said| said.place.clone());
+        let _ = self.workspace.update(cx, |workspace, cx| match place {
+            Some((file, line)) => workspace.show_line(&file, line as usize, window, cx),
+            None => {
+                let test = row.test.as_deref().unwrap_or_default();
+                workspace.go_to_test(&row.owner, &row.root, test, window, cx)
+            }
+        });
     }
 
     /// What to give [`SidePanelRegistry::set_buttons`](crate::SidePanelRegistry::set_buttons).
@@ -207,6 +248,43 @@ impl TestsPanel {
                 run_tests(&row.owner, &row.root, Vec::new(), cx);
             }
         }
+    }
+
+    /// What the test of a row said, under its name, and where it failed.
+    fn render_said(
+        &self,
+        index: usize,
+        row: &TestRow,
+        said: &TestSaid,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = xm_theme::colors(cx);
+        let mut lines = said.message.lines();
+        let mut message: Vec<&str> = lines.by_ref().take(MESSAGE_LINES).collect();
+        if lines.next().is_some() {
+            message.push("\u{2026}");
+        }
+        let place = said.place.as_ref().map(|(file, line)| {
+            let file = file.strip_prefix(&row.root).unwrap_or(file);
+            format!("{}:{}", file.display(), line + 1)
+        });
+        let chosen = row.clone();
+        div()
+            .id(SharedString::from(format!("test-said-{index}")))
+            .debug_selector(move || format!("test-said-{index}"))
+            // Under the name, after the two marks.
+            .pl(indent(row) + px(36.0))
+            .pr_2()
+            .pb_1()
+            .text_xs()
+            .text_color(colors.text_muted)
+            .hover(|row| row.bg(colors.list_selection_background))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.choose_said(&chosen, window, cx);
+            }))
+            .children(message.into_iter().map(|line| div().child(line.to_owned())))
+            .children(place.map(|place| div().text_color(colors.accent).child(place)))
+            .into_any_element()
     }
 
     /// A row: indented by its depth, with a mark that opens or closes it, how it stands,
@@ -263,12 +341,10 @@ impl TestsPanel {
             }
         };
         let chosen = row.clone();
-        #[allow(clippy::cast_precision_loss)]
-        let indent = px(4.0 + 12.0 * row.depth as f32);
         div()
             .id(SharedString::from(format!("test-row-{index}")))
             .debug_selector(move || format!("test-row-{index}"))
-            .pl(indent)
+            .pl(indent(row))
             .pr_1()
             .flex()
             .items_center()
@@ -306,6 +382,27 @@ impl TestsPanel {
             .child(act)
             .into_any_element()
     }
+}
+
+/// How far a row is from the left.
+#[allow(clippy::cast_precision_loss)]
+fn indent(row: &TestRow) -> Pixels {
+    px(4.0 + 12.0 * row.depth as f32)
+}
+
+/// What a test said of how it went, if that is why it failed or was skipped.
+fn said(root: &TestRoot, test: &str) -> Option<TestSaid> {
+    let result = root.result(test)?;
+    if !matches!(result.state, TestState::Failed | TestState::Skipped) {
+        return None;
+    }
+    let message = result.message.as_deref().unwrap_or_default().trim();
+    let place = result.file.clone();
+    let place = place.map(|file| (file, result.line.unwrap_or(0)));
+    (!message.is_empty() || place.is_some()).then(|| TestSaid {
+        message: message.to_owned(),
+        place,
+    })
 }
 
 /// How a group stands given how what is under it does, as [`TestRoot::state`] has it.
@@ -367,6 +464,9 @@ impl Render for TestsPanel {
         let mut list: Vec<AnyElement> = Vec::new();
         for (index, row) in rows.iter().enumerate() {
             list.push(self.render_row(index, row, cx));
+            if let Some(said) = row.said.as_ref().filter(|_| row.open == Some(true)) {
+                list.push(self.render_said(index, row, said, cx));
+            }
         }
         if rows.is_empty() {
             let none = div().px_2().py_1().text_color(colors.text_muted);
