@@ -62,6 +62,13 @@ interface host {
     /// it. `view-id` is the view id as written in the manifest's `contributes.views`. Patches
     /// for a view that is not shown are dropped: the IDE asks again with `render-view`.
     update-view: func(view-id: string, patches: list<patch>);
+
+    /// Shows `count` as a badge where the user chooses one of the plugin's views: on its icon
+    /// for a side panel, in its tab for the others. 0 takes the badge away; more than 99 is
+    /// shown as "99+". `view-id` is as in `update-view`. At any time, also in `activate` and
+    /// while the view is not shown. The badge goes when the plugin is unloaded. Ignored for a
+    /// view the plugin does not have.
+    set-view-badge: func(view-id: string, count: u32);
 }
 
 /// What every plugin implements.

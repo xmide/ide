@@ -21,6 +21,14 @@ id = "step-work"
 title = "Hello: Count One More Step"
 
 [[contributes.commands]]
+id = "count-badges"
+title = "Hello: Add One to the Badges"
+
+[[contributes.commands]]
+id = "clear-badges"
+title = "Hello: Clear the Badges"
+
+[[contributes.commands]]
 id = "run-echo"
 title = "Hello: Run echo"
 

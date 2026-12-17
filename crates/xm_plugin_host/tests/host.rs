@@ -64,6 +64,11 @@ impl HostHandler for Recorder {
         self.0.lock().unwrap().push(line);
     }
 
+    fn set_view_badge(&mut self, plugin_id: &str, view_id: &str, count: u32) {
+        let line = format!("{plugin_id} badge {view_id}: {count}");
+        self.0.lock().unwrap().push(line);
+    }
+
     fn update_editor(&mut self, plugin_id: &str, instance: u64, patches: Vec<view::Patch>) {
         let line = format!("{plugin_id} update editor {instance}: {patches:?}");
         self.0.lock().unwrap().push(line);

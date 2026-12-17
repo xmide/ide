@@ -21,9 +21,10 @@ use xm_plugin_api::MANIFEST_FILE;
 use xm_plugins::{PluginViewPanel, Plugins};
 use xm_ui_tree::NodeKind;
 use xm_workspace::{
-    BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest, LanguageIdRegistry,
-    LanguageServerState, Notification, NotificationCenter, OwnerIcons, ProjectKindRegistry,
-    SessionStore, SidePanelRegistry, Workspace, breakpoints_allowed, language_id,
+    BottomPanelRegistry, BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest,
+    LanguageIdRegistry, LanguageServerState, Notification, NotificationCenter, OwnerIcons,
+    ProjectKindRegistry, SecondarySidePanelRegistry, SessionStore, SidePanelRegistry, Workspace,
+    breakpoints_allowed, language_id,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -246,6 +247,29 @@ fn the_greeter_panel_shows_the_plugins_tree_and_greets(cx: &mut TestAppContext) 
     click("ui-node-3", cx);
     let greeted = Some(NodeKind::Text("Hello, Ada".into()));
     wait_for("the greeting", cx, |cx| greeting(cx) == greeted);
+
+    // It counts on the badges of its views, shown or not, and takes them away.
+    let badges = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let side = cx.global::<SidePanelRegistry>().get("xmide.hello.greeter");
+            let secondary = cx.global::<SecondarySidePanelRegistry>();
+            let secondary = secondary.get("xmide.hello.companion");
+            let bottom = cx.global::<BottomPanelRegistry>();
+            let bottom = bottom.get("xmide.hello.footnote");
+            [side, secondary, bottom].map(|panel| panel.unwrap().badge)
+        })
+    };
+    let run = |command: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let plugins = cx.global::<Plugins>();
+            plugins.run_command("xmide.hello", command);
+        });
+    };
+    run("count-badges", cx);
+    run("count-badges", cx);
+    wait_for("the badges", cx, |cx| badges(cx) == [Some(2); 3]);
+    run("clear-badges", cx);
+    wait_for("no badges", cx, |cx| badges(cx) == [None; 3]);
 }
 
 /// How a tab of the editor that `*.greeting` files open in is built, once a plugin has

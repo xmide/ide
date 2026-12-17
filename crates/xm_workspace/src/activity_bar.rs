@@ -8,6 +8,7 @@ use gpui::{
     prelude::*, px,
 };
 
+use crate::rail::render_badge;
 use crate::{
     BottomPanelRegistry, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry, Workspace,
 };
@@ -146,6 +147,10 @@ impl Workspace {
         let tabs = panels.into_iter().map(|panel| {
             let is_active = active.as_ref() == Some(&panel.id);
             let selector = format!("dock-tab-{}", panel.id);
+            let badge = panel.badge.map(|count| {
+                let selector = format!("dock-tab-badge-{}", panel.id);
+                render_badge(count, &colors).debug_selector(|| selector)
+            });
             div()
                 .debug_selector(|| selector)
                 .h_full()
@@ -167,7 +172,9 @@ impl Workspace {
                         PanelDock::Bottom => this.select_bottom_panel(&panel.id, cx),
                     }),
                 )
+                .gap(px(6.0))
                 .child(panel.title)
+                .children(badge)
         });
         div()
             .h(DOCK_TABS_HEIGHT)

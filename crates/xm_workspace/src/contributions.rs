@@ -69,7 +69,7 @@ pub struct SidePanel {
     /// How the view takes the keyboard, for a panel that has a place for it: see
     /// [`SidePanelRegistry::set_focus`].
     pub focus_view: Option<FocusPanelView>,
-    /// The count shown on its icon: see [`SidePanelRegistry::set_badge`].
+    /// The count shown on its icon or its tab: see [`SidePanelRegistry::set_badge`].
     pub badge: Option<usize>,
     /// Different for every registration, also of the same id again: how a workspace knows
     /// that a view it built belongs to a panel that has since been removed or replaced.
@@ -135,9 +135,9 @@ impl SidePanelRegistry {
             .is_some()
     }
 
-    /// Shows `count` on the icon of a registered panel in the rail, or nothing without one.
-    /// It goes with the panel when that is removed. Returns whether that changed what is
-    /// shown: then `cx.refresh_windows()` draws it. The other docks do not show it.
+    /// Shows `count` on the icon of a registered panel in the rail, or in its tab for the
+    /// other docks, or nothing without one. It goes with the panel when that is removed.
+    /// Returns whether that changed what is shown: then `cx.refresh_windows()` draws it.
     pub fn set_badge(&mut self, id: &str, count: Option<usize>) -> bool {
         let panel = self.panels.iter_mut().find(|panel| panel.id.as_ref() == id);
         panel.is_some_and(|panel| std::mem::replace(&mut panel.badge, count) != count)

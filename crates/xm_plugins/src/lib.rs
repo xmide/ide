@@ -128,6 +128,9 @@ pub struct Plugins {
     restoring: Vec<(u64, SavedView, AnyWindowHandle)>,
     /// The notifications with buttons and the progress notifications of plugins on screen.
     notifications: Vec<PluginNotification>,
+    /// The badges a plugin gave its views (by their ids) in its `activate`, until it is
+    /// known to be active and the views are registered.
+    early_badges: Vec<(String, String, u32)>,
     /// The processes of plugins that have an output channel, in the order they started.
     processes: Vec<PluginProcess>,
 }
@@ -822,6 +825,25 @@ impl Plugins {
         }
     }
 
+    /// The plugin set the badge of one of its views, or took it away.
+    fn badge_arrived(&mut self, plugin_id: String, view_id: String, count: u32, cx: &mut App) {
+        let running = |plugin: &&ActivePlugin| plugin.manifest.id == plugin_id;
+        let Some(plugin) = self.active.iter().find(running) else {
+            self.early_badges.push((plugin_id, view_id, count));
+            return;
+        };
+        let mut views = plugin.manifest.views.iter();
+        let Some(view) = views.find(|view| view.id == view_id) else {
+            eprintln!("xmide: [{plugin_id}] a badge for \"{view_id}\", which is not a view of it");
+            return;
+        };
+        let registry = panel_registry(view.location, cx);
+        let count = (count > 0).then_some(count as usize);
+        if registry.set_badge(&format!("{plugin_id}.{view_id}"), count) {
+            cx.refresh_windows();
+        }
+    }
+
     /// Applies one message from the plugin thread.
     fn apply(&mut self, event: PluginEvent, cx: &mut App) {
         match event {
@@ -856,6 +878,10 @@ impl Plugins {
                 });
                 let manifest = *manifest;
                 self.active.push(ActivePlugin { manifest, folder });
+                // Plugins are activated one at a time: these are all of this one.
+                for (plugin_id, view_id, count) in std::mem::take(&mut self.early_badges) {
+                    self.badge_arrived(plugin_id, view_id, count, cx);
+                }
             }
             PluginEvent::Problem { folder, error } => {
                 eprintln!("xmide: plugin in {} not started: {error}", folder.display());
@@ -866,6 +892,8 @@ impl Plugins {
                 let notification = Notification::new(NotificationLevel::Error, "Plugins", text);
                 xm_workspace::notify(notification, cx);
                 self.problems.push(PluginProblem { folder, error });
+                // If it was its `activate` that failed, what it said there is void.
+                self.early_badges.clear();
             }
             PluginEvent::Ready => self.ready = true,
             PluginEvent::Unloaded { plugin_id } => {
@@ -1109,6 +1137,11 @@ impl Plugins {
                 view_id,
                 patches,
             } => self.patches_arrived(&plugin_id, &Shown::View(view_id), patches, cx),
+            PluginEvent::ViewBadgeSet {
+                plugin_id,
+                view_id,
+                count,
+            } => self.badge_arrived(plugin_id, view_id, count, cx),
             PluginEvent::EditorUpdate {
                 plugin_id,
                 instance,
@@ -2325,6 +2358,67 @@ mod tests {
                 "Error Hello: The view \"greeter\" was not shown: plugin acme.hello crashed.",
             ]
         );
+    }
+
+    #[gpui::test]
+    fn a_plugin_sets_the_badges_of_its_views_also_while_it_starts(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            xm_theme::init(cx);
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+            cx.set_global(Plugins::default());
+        });
+        let set = |view: &str, count| PluginEvent::ViewBadgeSet {
+            plugin_id: "acme.hello".into(),
+            view_id: view.into(),
+            count,
+        };
+        let activated = || PluginEvent::Activated {
+            manifest: Box::new(Manifest::parse(VIEW_MANIFEST).unwrap()),
+            folder: PathBuf::from("/plugins/hello"),
+            icon: None,
+        };
+        // Of the side panel, the secondary one and the bottom one.
+        let badges = |cx: &mut TestAppContext| {
+            let places = [
+                (ViewLocation::SidePanel, "acme.hello.greeter"),
+                (ViewLocation::SecondarySidePanel, "acme.hello.chat"),
+                (ViewLocation::BottomPanel, "acme.hello.log"),
+            ];
+            let badge = |(location, id)| {
+                cx.update(|cx| panel_registry(location, cx).get(id).unwrap().badge)
+            };
+            places.map(badge)
+        };
+
+        // What a plugin whose `activate` fails had set is forgotten; the one that starts
+        // has its badges, the last of each view, once it is active.
+        apply(set("log", 9), cx);
+        let problem = PluginEvent::Problem {
+            folder: PathBuf::from("/plugins/hello"),
+            error: "it crashed".into(),
+        };
+        apply(problem, cx);
+        apply(set("greeter", 1), cx);
+        apply(set("greeter", 2), cx);
+        apply(activated(), cx);
+        assert_eq!(badges(cx), [Some(2), None, None]);
+
+        // Any view at any time; 0 takes the badge away. A view it does not have is ignored.
+        apply(set("chat", 3), cx);
+        apply(set("log", 120), cx);
+        apply(set("nowhere", 4), cx);
+        assert_eq!(badges(cx), [Some(2), Some(3), Some(120)]);
+        apply(set("greeter", 0), cx);
+        assert_eq!(badges(cx), [None, Some(3), Some(120)]);
+
+        // They go with the plugin.
+        let unloaded = PluginEvent::Unloaded {
+            plugin_id: "acme.hello".into(),
+        };
+        apply(unloaded, cx);
+        apply(activated(), cx);
+        assert_eq!(badges(cx), [None; 3]);
     }
 
     #[gpui::test]

@@ -199,6 +199,11 @@ patches with `guest::update_view(view_id, &[...])`:
 - `Patch::RemoveNode(id)` removes a node and everything below it;
 - `Patch::SetTree(tree)` replaces everything.
 
+A view can have a badge with a count, such as how many files changed:
+`guest::set_view_badge(view_id, count)`. The IDE shows it on the icon of a side panel, and in
+the tab of a view in the other docks, also while the view itself is not on screen. 0 takes it
+away. Set it again in `activate`: it is not kept when the plugin or the IDE stops.
+
 The tree must be well formed once the whole batch is applied: children exist, one parent each.
 
 ### Images
@@ -497,6 +502,7 @@ a comment.
 | `update_progress(id, message, percentage)` | Changes its message and how far it got |
 | `close_progress(id)` | Takes it away when the work is over |
 | `update_view(view_id, patches)` | Changes the tree of one of the plugin's views |
+| `set_view_badge(view_id, count)` | Shows a count on the icon or the tab of one of the plugin's views; 0 takes it away |
 | `editor::update(instance, patches)` | Changes the tree of one of the plugin's open editors |
 | `editor::edit_text(instance, version, edits)` | Changes the text of an open editor declared with `text = true` |
 | `editor::set_modified(instance, modified)` | Says whether an open editor that keeps the file's data has unsaved changes |

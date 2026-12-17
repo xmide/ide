@@ -4,7 +4,7 @@
 
 use gpui::{Context, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, div, prelude::*, px};
 use xm_icons::{Icon, icon};
-use xm_theme::{Appearance, ToggleTheme};
+use xm_theme::{Appearance, ThemeColors, ToggleTheme};
 
 use crate::owner_icons::render_owner_icon;
 use crate::{PanelIcon, SidePanel, SidePanelRegistry, Workspace};
@@ -20,6 +20,25 @@ fn badge_text(count: usize) -> String {
         0..=99 => count.to_string(),
         _ => "99+".into(),
     }
+}
+
+/// A count on a panel's icon or tab.
+pub(crate) fn render_badge(count: usize, colors: &ThemeColors) -> Div {
+    div()
+        .flex_none()
+        .min_w(px(18.0))
+        .h(px(17.0))
+        .px(px(5.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(colors.button_background)
+        .text_color(colors.button_foreground)
+        .text_size(px(11.0))
+        .line_height(px(13.0))
+        .font_weight(FontWeight::BOLD)
+        .child(badge_text(count))
 }
 
 impl Workspace {
@@ -116,22 +135,11 @@ impl Workspace {
             selector("badge"),
         );
         let badge = panel.badge.map(|count| {
-            div()
+            render_badge(count, &colors)
                 .debug_selector(|| badge)
                 .absolute()
                 .top(px(-4.0))
                 .left(px(23.0))
-                .min_w(px(18.0))
-                .h(px(17.0))
-                .px(px(5.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(colors.button_background)
-                .text_color(colors.button_foreground)
-                .font_weight(FontWeight::BOLD)
-                .child(badge_text(count))
         });
         let picture = div().debug_selector(|| picture).child(match panel.icon {
             PanelIcon::Drawing(drawing) => icon(drawing, ICON_SIZE, color)

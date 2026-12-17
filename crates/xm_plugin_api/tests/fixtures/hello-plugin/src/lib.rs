@@ -21,13 +21,12 @@ use xm_plugin_api::guest::{
     },
     editor::{self, InstanceId, Request, TextEdit},
     process::{self, OutputStream, ProcessId, SpawnOptions},
-        run::{self, DebugRequest, RunConfiguration, RunDebug},
+    run::{self, DebugRequest, RunConfiguration, RunDebug},
     tab,
     tests::{self, TestItem, TestResult, TestState},
     view::{
-        PointerAction, PointerEvent,
-        Event, Image, Node, NodeId, NodeKind, Patch, RowPage, Table, TableColumn, TableSort,
-        TextInput, Tree,
+        Event, Image, Node, NodeId, NodeKind, Patch, PointerAction, PointerEvent, RowPage, Table,
+        TableColumn, TableSort, TextInput, Tree,
     },
 };
 
@@ -122,7 +121,12 @@ fn drawing(shown: &Shown) -> Canvas {
             monospace,
         })
     };
-    let wave = |x: f32| at(20.0 + x / 100.0 * (right - 20.0), 110.0 - 60.0 * (x / 8.0).sin());
+    let wave = |x: f32| {
+        at(
+            20.0 + x / 100.0 * (right - 20.0),
+            110.0 - 60.0 * (x / 8.0).sin(),
+        )
+    };
     let points: Vec<Point> = (0..=100u8).map(|x| wave(x.into())).collect();
     let mut area = vec![PathStep::MoveTo(at(20.0, 110.0))];
     area.extend(points.iter().copied().map(PathStep::LineTo));
@@ -286,6 +290,9 @@ fn probe_sandbox() -> Result<(), String> {
     Ok(())
 }
 
+/// The count on the badges of the views.
+static BADGE: Mutex<u32> = Mutex::new(0);
+
 struct Hello;
 
 impl Plugin for Hello {
@@ -303,6 +310,22 @@ impl Plugin for Hello {
             "ask" => {
                 let actions = ASK_ACTIONS.map(String::from).to_vec();
                 guest::show_notification(MessageLevel::Info, "Do you like cards?", &actions);
+                Ok(())
+            }
+            // A badge on each of the three views, and on one that is not in the manifest.
+            "count-badges" => {
+                let mut badge = BADGE.lock().unwrap();
+                *badge += 1;
+                for view in ["greeter", "companion", "footnote", "nowhere"] {
+                    guest::set_view_badge(view, *badge);
+                }
+                Ok(())
+            }
+            "clear-badges" => {
+                *BADGE.lock().unwrap() = 0;
+                for view in ["greeter", "companion", "footnote"] {
+                    guest::set_view_badge(view, 0);
+                }
                 Ok(())
             }
             // Work in four steps, shown as progress; how long it takes is not known at first.
@@ -773,14 +796,17 @@ impl Plugin for Hello {
         tests::output(run, "late\n");
     }
 
-        fn cancel_test_run(run: tests::RunId) {
+    fn cancel_test_run(run: tests::RunId) {
         tests::output(run, "cancelled\n");
         tests::finish(run);
     }
 
-        /// A project of cards can be dealt and shuffled.
+    /// A project of cards can be dealt and shuffled.
     fn discover_run_configurations(root: String, project: String) {
-        guest::log(LogLevel::Debug, &format!("what runs of {project} in {root}"));
+        guest::log(
+            LogLevel::Debug,
+            &format!("what runs of {project} in {root}"),
+        );
         let deal = RunConfiguration {
             id: "deal".into(),
             label: "Deal the cards".into(),

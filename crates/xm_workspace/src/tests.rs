@@ -1060,6 +1060,40 @@ fn a_panel_sets_a_badge_and_removes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_tabs_of_the_other_docks_show_the_badges_of_their_panels(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let info = xm_icons::Icon::Info;
+        // Two for each: the secondary side dock has tabs only with several panels.
+        for (id, other) in [("log", "bottom"), ("chat", "secondary")] {
+            let registry: &mut SidePanelRegistry = match other {
+                "bottom" => cx.default_global::<BottomPanelRegistry>(),
+                _ => cx.default_global::<SecondarySidePanelRegistry>(),
+            };
+            for id in [id, other] {
+                let build = PlaceholderPanel::build(id);
+                registry.register(id, id, info, build).unwrap();
+            }
+            assert!(registry.set_badge(id, Some(7)));
+        }
+        cx.refresh_windows();
+    });
+    cx.run_until_parked();
+    for id in ["log", "chat"] {
+        let bounds = |what: &str, cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds(format!("{what}-{id}").leak())
+        };
+        let (tab, badge) = (bounds("dock-tab", cx), bounds("dock-tab-badge", cx));
+        let (tab, badge) = (tab.unwrap(), badge.expect(id));
+        assert!(tab.contains(&badge.origin) && tab.contains(&badge.bottom_right()));
+    }
+    for id in ["bottom", "secondary"] {
+        let selector: &'static str = format!("dock-tab-badge-{id}").leak();
+        assert!(cx.debug_bounds(selector).is_none());
+    }
+}
+
+#[gpui::test]
 fn the_button_of_the_rail_switches_between_light_and_dark(cx: &mut TestAppContext) {
     use xm_theme::Appearance;
     let (_workspace, cx) = open_workspace(cx);

@@ -103,6 +103,13 @@ pub enum PluginEvent {
         view_id: String,
         patches: Vec<view::Patch>,
     },
+    /// A plugin set the badge of one of its views, or took it away (0). If it did so in its
+    /// `activate`, this comes before its [`PluginEvent::Activated`].
+    ViewBadgeSet {
+        plugin_id: String,
+        view_id: String,
+        count: u32,
+    },
     /// The answer to [`PluginRuntime::render_view`]: the view's whole tree, or why the plugin
     /// could not give it.
     ViewRendered {
@@ -365,6 +372,14 @@ impl HostHandler for Forward {
             plugin_id: plugin_id.into(),
             view_id: view_id.into(),
             patches,
+        });
+    }
+
+    fn set_view_badge(&mut self, plugin_id: &str, view_id: &str, count: u32) {
+        (self.emit)(PluginEvent::ViewBadgeSet {
+            plugin_id: plugin_id.into(),
+            view_id: view_id.into(),
+            count,
         });
     }
 

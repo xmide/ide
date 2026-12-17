@@ -2,7 +2,7 @@
 //! (`xm_plugin_api/wit`), executed with wasmtime.
 //!
 //! A [`PluginHost`] loads a plugin folder into a [`Plugin`], whose exports the IDE calls. What
-//! the plugin calls back (`log`, `show-message`, `show-notification`, `show-progress`, `update-view`, the editor's `update`) goes to the [`HostHandler`]
+//! the plugin calls back (`log`, `show-message`, `show-notification`, `show-progress`, `update-view`, `set-view-badge`, the editor's `update`) goes to the [`HostHandler`]
 //! given at load time.
 //!
 //! A plugin is isolated. It gets an empty WASI context, so it has no files, environment,
@@ -169,6 +169,10 @@ pub trait HostHandler: Send + 'static {
 
     /// Changes to the tree of one of the plugin's views.
     fn update_view(&mut self, plugin_id: &str, view_id: &str, patches: Vec<view::Patch>);
+
+    /// The count to show as a badge on one of the plugin's views, or 0 for none. The view may
+    /// be one the plugin does not have. By default it is dropped.
+    fn set_view_badge(&mut self, _plugin_id: &str, _view_id: &str, _count: u32) {}
 
     /// Changes to the tree of one of the plugin's open editors. By default they are dropped.
     fn update_editor(
@@ -516,6 +520,11 @@ impl bindings::xmide::plugin::host::Host for State {
 
     fn update_view(&mut self, view_id: String, patches: Vec<view::Patch>) {
         self.handler.update_view(&self.plugin_id, &view_id, patches);
+    }
+
+    fn set_view_badge(&mut self, view_id: String, count: u32) {
+        self.handler
+            .set_view_badge(&self.plugin_id, &view_id, count);
     }
 }
 
