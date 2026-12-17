@@ -16,8 +16,9 @@ use alacritty_terminal::{
     index::{Column, Point, Side},
     selection::{Selection, SelectionType},
     sync::FairMutex,
-    term::{Config, TermMode, viewport_to_point},
+    term::{ClipboardType, Config, Osc52, TermMode, viewport_to_point},
     tty,
+    vte::ansi::{NamedColor, Rgb},
 };
 
 use crate::Screen;
@@ -108,6 +109,32 @@ pub struct MousePlace {
     pub control: bool,
 }
 
+/// The colours the terminal is painted with, for the programs that ask: each is its red,
+/// green and blue. Programs ask to choose colours that can be read on the background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub foreground: (u8, u8, u8),
+    pub background: (u8, u8, u8),
+    pub cursor: (u8, u8, u8),
+    pub indexed: [(u8, u8, u8); 256],
+}
+
+impl Palette {
+    /// The colour with a number of the emulation's: the indexed ones, then the named.
+    fn color(&self, number: usize) -> Option<Rgb> {
+        const FOREGROUND: usize = NamedColor::Foreground as usize;
+        const BACKGROUND: usize = NamedColor::Background as usize;
+        const CURSOR: usize = NamedColor::Cursor as usize;
+        let (r, g, b) = match number {
+            FOREGROUND => self.foreground,
+            BACKGROUND => self.background,
+            CURSOR => self.cursor,
+            _ => *self.indexed.get(number)?,
+        };
+        Some(Rgb { r, g, b })
+    }
+}
+
 /// What to run on the terminal.
 #[derive(Clone, Debug)]
 pub struct TerminalOptions {
@@ -119,6 +146,7 @@ pub struct TerminalOptions {
     /// are set already.
     pub environment: Vec<(String, String)>,
     pub size: Size,
+    pub palette: Palette,
     /// Lines kept after they scroll off the top.
     pub scrollback: usize,
 }
@@ -131,15 +159,23 @@ pub enum TerminalEvent {
     /// The program named the terminal, or with `None` took its name back.
     Title(Option<String>),
     Bell,
+    /// The program asks for a text to be put in the clipboard. What is there it cannot
+    /// read: it may hold a password, and the program may be on another machine.
+    Copy(String),
     /// The program has ended, with its exit code unless a signal ended it. Nothing follows.
     Exited(Option<i32>),
 }
+
+/// Held while a pseudo-terminal is opened: macOS refuses some, with an error of no meaning
+/// (-6), when a dozen are opened at the same instant, as tests do.
+static OPENING: Mutex<()> = Mutex::new(());
 
 /// A program running on a pseudo-terminal. Dropping it hangs up on the program.
 pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
     sender: EventLoopSender,
     size: Arc<Mutex<Size>>,
+    palette: Arc<Mutex<Palette>>,
 }
 
 impl Terminal {
@@ -154,14 +190,18 @@ impl Terminal {
             return Err(io::Error::new(io::ErrorKind::NotFound, problem));
         }
         let size = Arc::new(Mutex::new(options.size));
+        let palette = Arc::new(Mutex::new(options.palette));
         let listener = Listener {
             on_event: Arc::new(on_event),
             sender: Arc::new(OnceLock::new()),
             size: size.clone(),
+            palette: palette.clone(),
             exit_code: Arc::new(Mutex::new(None)),
         };
         let config = Config {
             scrolling_history: options.scrollback,
+            // A request to read the clipboard gets no answer.
+            osc52: Osc52::OnlyCopy,
             ..Config::default()
         };
         let term = Arc::new(FairMutex::new(Term::new(
@@ -184,13 +224,23 @@ impl Terminal {
             #[cfg(target_os = "windows")]
             escape_args: true,
         };
-        let pty = tty::new(&pty_options, options.size.window(), 0)?;
+        let pty = {
+            let _alone = OPENING
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            tty::new(&pty_options, options.size.window(), 0)?
+        };
         let event_loop = EventLoop::new(term.clone(), listener.clone(), pty, true, false)?;
         let sender = event_loop.channel();
         let _ = listener.sender.set(sender.clone());
         // The thread ends by itself when the program does, or when this terminal is dropped.
         event_loop.spawn();
-        Ok(Self { term, sender, size })
+        Ok(Self {
+            term,
+            sender,
+            size,
+            palette,
+        })
     }
 
     /// Sends the program what the user typed or pasted.
@@ -240,6 +290,14 @@ impl Terminal {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = size;
         self.term.lock().resize(size);
         let _ = self.sender.send(Msg::Resize(size.window()));
+    }
+
+    /// The terminal is painted with other colours now: programs that ask are told these.
+    pub fn set_palette(&self, palette: Palette) {
+        *self
+            .palette
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = palette;
     }
 
     /// What the terminal shows now.
@@ -415,6 +473,7 @@ struct Listener {
     /// Set once the terminal's thread exists: the way to answer the program's questions.
     sender: Arc<OnceLock<EventLoopSender>>,
     size: Arc<Mutex<Size>>,
+    palette: Arc<Mutex<Palette>>,
     exit_code: Arc<Mutex<Option<i32>>>,
 }
 
@@ -454,7 +513,20 @@ impl EventListener for Listener {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 return self.answer(format(size.window()));
             }
-            // The clipboard and the colours belong to the window: its tasks answer these.
+            // Answered here, not by the owner: a program often asks something that every
+            // terminal answers right after, and takes that answer first for a refusal.
+            Event::ColorRequest(number, format) => {
+                let palette = self
+                    .palette
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(color) = palette.color(number) {
+                    self.answer(format(color));
+                }
+                return;
+            }
+            // The other clipboard, of what is selected, is one only some systems have.
+            Event::ClipboardStore(ClipboardType::Clipboard, text) => TerminalEvent::Copy(text),
             _ => return,
         };
         (self.on_event)(event);
@@ -482,6 +554,15 @@ mod tests {
         }
     }
 
+    fn palette(background: (u8, u8, u8)) -> Palette {
+        Palette {
+            foreground: (0xd4, 0xd4, 0xd4),
+            background,
+            cursor: (0xae, 0xaf, 0xad),
+            indexed: std::array::from_fn(|index| (index as u8, 0, 0)),
+        }
+    }
+
     fn start(script: &str, size: Size) -> (Terminal, Receiver<TerminalEvent>) {
         let (sender, events) = channel();
         let options = TerminalOptions {
@@ -490,6 +571,7 @@ mod tests {
             folder: std::env::temp_dir(),
             environment: vec![("XM_TEST".to_owned(), "from the options".to_owned())],
             size,
+            palette: palette((0x1e, 0x1e, 0x1e)),
             scrollback: 100,
         };
         let terminal = Terminal::start(options, move |event| {
@@ -550,6 +632,7 @@ mod tests {
             folder: std::env::temp_dir().join("xm-terminal-no-such-folder"),
             environment: Vec::new(),
             size: size(80, 10),
+            palette: palette((0, 0, 0)),
             scrollback: 100,
         };
         let error = Terminal::start(options, |_| {}).err().expect("no terminal");
@@ -722,6 +805,42 @@ mod tests {
         wait_for(&terminal, &events, |screen| {
             screen.text().matches("^[[A^[[A^[[B").count() == 2
         });
+    }
+
+    #[test]
+    fn a_program_that_asks_for_the_colours_is_told_them_in_turn() {
+        // The background, the colour 9, and what kind of terminal it is, at the start and
+        // again after a line; `cat -v` shows the escape character as `^[`.
+        let script =
+            r"ask() { printf '\033]11;?\033\\\033]4;9;?\033\\\033[c'; }; ask; read go; ask; cat -v";
+        let (terminal, events) = start(script, size(80, 8));
+        let answer =
+            |background| format!("^[]11;rgb:{background}^[\\^[]4;9;rgb:0909/0000/0000^[\\^[[?6c");
+        let dark = answer("1e1e/1e1e/1e1e");
+        wait_for(&terminal, &events, |screen| screen.text().contains(&dark));
+
+        terminal.set_palette(palette((0xff, 0xff, 0xff)));
+        terminal.write(&b"\r"[..]);
+        let light = answer("ffff/ffff/ffff");
+        wait_for(&terminal, &events, |screen| screen.text().contains(&light));
+    }
+
+    #[test]
+    fn a_program_can_set_the_clipboard_and_not_read_it() {
+        // It sets the clipboard, then that of the selection, asks for what is in the first,
+        // and then what kind of terminal it is, which is answered.
+        let script = r"printf '\033]52;c;aGVsbG8=\007\033]52;p;b3RoZXI=\007\033]52;c;?\007\033[c'; exec cat -v";
+        let (terminal, events) = start(script, size(80, 8));
+        let mut told = Vec::new();
+        let end = Instant::now() + TIMEOUT;
+        while !terminal.screen().text().contains("^[[?6c") {
+            assert!(Instant::now() < end, "no answer came");
+            told.extend(events.recv_timeout(Duration::from_millis(50)));
+        }
+        told.extend(events.try_iter());
+        told.retain(|event| matches!(event, TerminalEvent::Copy(_)));
+        assert_eq!(told, [TerminalEvent::Copy("hello".to_owned())]);
+        assert_eq!(terminal.screen().text().trim_end(), "^[[?6c");
     }
 
     #[test]

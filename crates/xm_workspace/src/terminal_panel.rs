@@ -7,6 +7,10 @@
 //!
 //! The mouse selects text, and the wheel moves over the scrollback, unless the program in
 //! the terminal asked for the mouse: then it is told instead, except while Shift is held.
+//!
+//! A program that rings the bell marks its terminal in the list until the user looks at it.
+//! One that asks for the colours is told the theme's, and one can put text in the
+//! clipboard, but not read it.
 
 use std::ops::Range;
 
@@ -19,10 +23,10 @@ use gpui::{
 };
 use xm_editor::settings::{FONT_FAMILY, FONT_SIZE, LINE_HEIGHT};
 use xm_terminal::{
-    Cell, Color, DEFAULT_SCROLLBACK, MouseAction, MousePlace, Position, Screen, SelectionKind,
-    Terminal, TerminalEvent, TerminalMouseButton, TerminalOptions,
+    Cell, Color, DEFAULT_SCROLLBACK, MouseAction, MousePlace, Palette, Position, Screen,
+    SelectionKind, Terminal, TerminalEvent, TerminalMouseButton, TerminalOptions,
 };
-use xm_theme::ThemeColors;
+use xm_theme::{ActiveTheme, ThemeColors};
 
 use crate::{Workspace, terminal_keys::key_bytes};
 
@@ -46,6 +50,8 @@ struct Session {
     problem: Option<String>,
     /// The title the program in the terminal gave it.
     title: Option<String>,
+    /// Whether its program rang the bell since the user last looked at it.
+    rang: bool,
     _events: Option<Task<()>>,
 }
 
@@ -124,6 +130,13 @@ impl TerminalPanel {
             composing: None,
         };
         panel.new_terminal(cx);
+        // Also the programs of terminals that are not shown may ask for the colours.
+        cx.observe_global::<ActiveTheme>(|panel, cx| {
+            let palette = palette(&xm_theme::colors(cx));
+            let terminals = panel.sessions.iter().filter_map(|it| it.terminal.as_ref());
+            terminals.for_each(|terminal| terminal.set_palette(palette));
+        })
+        .detach();
         panel
     }
 
@@ -135,6 +148,7 @@ impl TerminalPanel {
             ended: None,
             problem: None,
             title: None,
+            rang: false,
             _events: None,
         });
         self.next_id += 1;
@@ -221,6 +235,7 @@ impl TerminalPanel {
             folder: folder.unwrap_or_else(std::env::temp_dir),
             environment: Vec::new(),
             size,
+            palette: palette(&xm_theme::colors(cx)),
             scrollback: DEFAULT_SCROLLBACK,
         };
         // The terminal reports on its own thread; the task below acts on it on this one.
@@ -262,7 +277,9 @@ impl TerminalPanel {
             TerminalEvent::Changed => {}
             TerminalEvent::Exited(code) => session.ended = Some(code),
             TerminalEvent::Title(title) => session.title = title,
-            TerminalEvent::Bell => return,
+            // Taken back at the next frame, if this terminal is being looked at.
+            TerminalEvent::Bell => session.rang = true,
+            TerminalEvent::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
         }
         cx.notify();
     }
@@ -495,6 +512,13 @@ impl TerminalPanel {
                 })
                 .hover(|row| row.bg(colors.list_selection_background))
                 .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
+                .when(self.sessions[index].rang, |row| {
+                    let mark = div().flex_none().size(px(6.0)).rounded_full();
+                    row.child(
+                        mark.debug_selector(move || format!("terminal-bell-{index}"))
+                            .bg(colors.accent),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
@@ -595,6 +619,23 @@ fn theme_color(color: Color, colors: &ThemeColors) -> Hsla {
         Color::Rgb(red, green, blue) => {
             rgb((red as u32) << 16 | (green as u32) << 8 | blue as u32).into()
         }
+    }
+}
+
+/// The theme's colours, for the programs that ask for them.
+fn palette(colors: &ThemeColors) -> Palette {
+    let part = |part: f32| (part * 255.0).round() as u8;
+    let parts = |color: Hsla| {
+        let color = color.to_rgb();
+        (part(color.r), part(color.g), part(color.b))
+    };
+    Palette {
+        foreground: parts(theme_color(Color::Foreground, colors)),
+        background: parts(theme_color(Color::Background, colors)),
+        cursor: parts(colors.editor_cursor),
+        indexed: std::array::from_fn(|index| {
+            parts(theme_color(Color::Indexed(index as u8), colors))
+        }),
     }
 }
 
@@ -768,6 +809,10 @@ fn paint_composition(
 
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn in the window the user is in: the terminal shown is being looked at.
+        if window.is_window_active() {
+            self.sessions[self.active].rang = false;
+        }
         let colors = xm_theme::colors(cx);
         // Width of one character, as the editor measures it: the font is monospace.
         let text_system = window.text_system();
@@ -1119,6 +1164,83 @@ mod tests {
         assert_eq!(state(cx), (vec!["sh".to_owned()], 0));
         name("five", cx);
         wait_for(&panel, cx, |panel| panel.text().contains("five is "));
+    }
+
+    #[gpui::test]
+    fn the_bell_marks_a_terminal_until_it_is_looked_at(cx: &mut TestAppContext) {
+        let script = r"while read word; do printf '\007'; echo $word rang; done";
+        let (panel, cx) = panel("/bin/sh", script, cx);
+        cx.update(|window, _| window.activate_window());
+        let rang = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| {
+                let rang = panel.sessions.iter().map(|session| session.rang);
+                rang.collect::<Vec<_>>()
+            })
+        };
+        let ring = |word: &str, cx: &mut VisualTestContext| {
+            // Straight to the first terminal, shown or not.
+            let line = format!("{word}\r").into_bytes();
+            panel.read_with(cx, |panel, _| {
+                panel.sessions[0].terminal.as_ref().unwrap().write(line)
+            });
+            let heard = format!("{word} rang");
+            wait_for(&panel, cx, move |panel| {
+                let terminal = panel.sessions[0].terminal.as_ref().unwrap();
+                terminal.screen().text().contains(&heard)
+            });
+        };
+
+        // Of the terminal shown: it is being looked at.
+        ring("one", cx);
+        assert_eq!(rang(cx), [false]);
+
+        // Of another: it is marked until it is shown.
+        panel.update(cx, |panel, cx| panel.new_terminal(cx));
+        ring("two", cx);
+        assert_eq!(rang(cx), [true, false]);
+        let mark = cx.debug_bounds("terminal-bell-0").expect("the mark");
+        let tab = cx.debug_bounds("terminal-tab-0").expect("the tab");
+        assert!(tab.contains(&mark.center()));
+        cx.simulate_click(tab.center(), Modifiers::default());
+        assert_eq!(rang(cx), [false, false]);
+
+        // Of the one shown while the user is in another window: until they come back.
+        cx.deactivate_window();
+        ring("three", cx);
+        assert_eq!(rang(cx), [true, false]);
+        cx.update(|window, _| window.activate_window());
+        assert_eq!(rang(cx), [false, false]);
+    }
+
+    #[gpui::test]
+    fn a_program_is_told_the_themes_colours_and_can_set_the_clipboard(cx: &mut TestAppContext) {
+        // `cat -v` shows the escape character as `^[`.
+        let script = r"ask() { printf '\033]11;?\007'; }; ask; read go; ask; printf '\033]52;c;aGVsbG8=\007'; cat -v";
+        let (panel, cx) = panel("/bin/sh", script, cx);
+        let answer = |theme: xm_theme::Theme| {
+            let (red, green, blue) = palette(&theme.colors).background;
+            format!("^[]11;rgb:{red:02x}{red:02x}/{green:02x}{green:02x}/{blue:02x}{blue:02x}^G")
+        };
+        let (dark, light) = (
+            answer(xm_theme::Theme::dark()),
+            answer(xm_theme::Theme::light()),
+        );
+        assert_ne!(dark, light);
+        wait_for(&panel, cx, |panel| panel.text().contains(&dark));
+
+        cx.update(|_, cx| xm_theme::set_theme(xm_theme::Theme::light(), cx));
+        cx.simulate_keystrokes("enter");
+        wait_for(&panel, cx, |panel| panel.text().contains(&light));
+        let end = Instant::now() + Duration::from_secs(10);
+        let copied = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+        while copied(cx).as_deref() != Some("hello") {
+            assert!(Instant::now() < end, "the clipboard was not set");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[gpui::test]

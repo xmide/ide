@@ -15,6 +15,6 @@ mod terminal;
 pub use platform::user_shell;
 pub use screen::{Cell, Color, Cursor, Screen};
 pub use terminal::{
-    DEFAULT_SCROLLBACK, MouseAction, MouseButton as TerminalMouseButton, MousePlace, Position,
-    SelectionKind, Size, Terminal, TerminalEvent, TerminalOptions,
+    DEFAULT_SCROLLBACK, MouseAction, MouseButton as TerminalMouseButton, MousePlace, Palette,
+    Position, SelectionKind, Size, Terminal, TerminalEvent, TerminalOptions,
 };

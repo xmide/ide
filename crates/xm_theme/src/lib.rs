@@ -135,8 +135,8 @@ pub struct Theme {
     pub colors: ThemeColors,
 }
 
-/// The theme in use, as a GPUI global.
-struct ActiveTheme(Arc<Theme>);
+/// The theme in use, as a GPUI global: what has to know when it changes observes it.
+pub struct ActiveTheme(Arc<Theme>);
 
 impl Global for ActiveTheme {}
 
