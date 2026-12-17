@@ -10,5 +10,5 @@
 mod draw;
 mod read;
 
-pub use draw::{CodeHighlighter, Look, Markdown, Shown, is_for_the_system};
+pub use draw::{CodeHighlighter, Look, Markdown, Shown, is_for_the_system, link_tooltip};
 pub use read::Place;

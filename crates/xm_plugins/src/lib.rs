@@ -1623,8 +1623,6 @@ pub fn init_in(plugins_dir: Option<PathBuf>, cx: &mut App) {
             .run_command(&action.plugin_id, &action.command_id);
     });
     manage::handle_actions(cx);
-    // The code in the markdown of their views has the languages of the IDE.
-    cx.set_global(xm_ui_tree::CodeHighlighter(xm_workspace::highlight_code));
     cx.set_global(Plugins {
         // Without a runtime nothing will ever be reported: there is nothing to wait for.
         ready: runtime.is_none(),

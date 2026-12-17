@@ -20,7 +20,6 @@ use gpui::{Modifiers, MouseButton};
 pub use canvas::{Canvas, Command, PathStep, Position, Stroke, TextAlign};
 pub use tree::{TableRows, TreeError, UiTree};
 pub use view::TreeView;
-pub use xm_markdown::CodeHighlighter;
 pub use xm_theme::Color;
 
 /// Identifies a node inside one view. Chosen by the plugin and stable for as long as the node

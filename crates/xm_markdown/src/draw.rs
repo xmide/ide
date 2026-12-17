@@ -5,8 +5,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Font, FontStyle, FontWeight, Global, Hsla, Pixels, Point, StrikethroughStyle,
-    StyledText, TextLayout, TextRun, UnderlineStyle, div, font, prelude::*, px,
+    AnyElement, AnyView, App, Context, Font, FontStyle, FontWeight, Global, Hsla, Pixels, Point,
+    SharedString, StrikethroughStyle, StyledText, TextLayout, TextRun, UnderlineStyle, Window, div,
+    font, prelude::*, px,
 };
 use xm_text::HighlightSpan;
 use xm_theme::ThemeColors;
@@ -199,6 +200,32 @@ impl Shown {
             .link
             .clone()
     }
+}
+
+/// Shows where a link leads.
+struct LinkTarget(SharedString);
+
+impl Render for LinkTarget {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = xm_theme::colors(cx);
+        div()
+            .max_w(px(480.0))
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .border_1()
+            .border_color(colors.elevated_border)
+            .bg(colors.elevated_background)
+            .text_color(colors.text)
+            .text_sm()
+            .child(self.0.clone())
+    }
+}
+
+/// The tooltip of a link: where it leads, as its text can say anything.
+pub fn link_tooltip(target: Arc<str>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let target = SharedString::from(target);
+    move |_, cx| cx.new(|_| LinkTarget(target.clone())).into()
 }
 
 /// Whether a link is one the system opens. Any other is for whoever shows the text: it may

@@ -55,8 +55,11 @@ impl Workspace {
             });
             let editor = editor.downgrade();
             cx.spawn(async move |_, cx| {
-                if let Ok(Some(text)) = answer.recv().await {
-                    let _ = editor.update(cx, |editor, cx| editor.show_hover(place, &text, cx));
+                if let Ok(Some(hover)) = answer.recv().await {
+                    let _ = editor.update(cx, |editor, cx| match hover.markdown {
+                        true => editor.show_hover_markdown(place, &hover.text, cx),
+                        false => editor.show_hover(place, &hover.text, cx),
+                    });
                 }
             })
             .detach();

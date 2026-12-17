@@ -11,10 +11,10 @@ use std::path::Path;
 
 use lsp_types::{
     ClientCapabilities, DidChangeWatchedFilesClientCapabilities, FailureHandlingKind,
-    GeneralClientCapabilities, PrepareSupportDefaultBehavior, RenameClientCapabilities,
-    ResourceOperationKind, ServerCapabilities, TextDocumentClientCapabilities,
-    TextDocumentSyncCapability, TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri,
-    WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
+    GeneralClientCapabilities, HoverClientCapabilities, MarkupKind, PrepareSupportDefaultBehavior,
+    RenameClientCapabilities, ResourceOperationKind, ServerCapabilities,
+    TextDocumentClientCapabilities, TextDocumentSyncCapability, TextDocumentSyncClientCapabilities,
+    TextDocumentSyncKind, Uri, WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
     WorkspaceFileOperationsClientCapabilities,
 };
 use serde_json::{Value, json};
@@ -32,6 +32,11 @@ pub fn client_capabilities() -> ClientCapabilities {
             synchronization: Some(TextDocumentSyncClientCapabilities {
                 did_save: Some(true),
                 ..TextDocumentSyncClientCapabilities::default()
+            }),
+            // The first is the one preferred.
+            hover: Some(HoverClientCapabilities {
+                content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+                ..HoverClientCapabilities::default()
             }),
             rename: Some(RenameClientCapabilities {
                 prepare_support: Some(true),

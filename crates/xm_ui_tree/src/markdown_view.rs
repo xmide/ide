@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, ClipboardItem, Context, CursorStyle, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, Window, div, prelude::*, px,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window, div, prelude::*,
 };
 use xm_editor::settings::FONT_FAMILY;
-use xm_markdown::{Look, Markdown, Place, is_for_the_system};
+use xm_markdown::{Look, Markdown, Place, is_for_the_system, link_tooltip};
 use xm_theme::ThemeColors;
 
 use crate::{Event, NodeId, NodeKind, TreeView};
@@ -33,26 +33,6 @@ impl MarkdownState {
     fn selected(&self) -> Option<(Place, Place)> {
         let (one, other) = self.selection?;
         (one != other).then(|| (one.min(other), one.max(other)))
-    }
-}
-
-/// Shows where a link leads.
-struct LinkTarget(SharedString);
-
-impl Render for LinkTarget {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = xm_theme::colors(cx);
-        div()
-            .max_w(px(480.0))
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .border_1()
-            .border_color(colors.elevated_border)
-            .bg(colors.elevated_background)
-            .text_color(colors.text)
-            .text_sm()
-            .child(self.0.clone())
     }
 }
 
@@ -207,8 +187,7 @@ impl TreeView {
                 None => CursorStyle::IBeam,
             })
             .when_some(state.hovered.clone(), |this, target| {
-                let target = SharedString::from(target);
-                this.tooltip(move |_, cx| cx.new(|_| LinkTarget(target.clone())).into())
+                this.tooltip(link_tooltip(target))
             })
             .on_mouse_down(
                 MouseButton::Left,
@@ -265,7 +244,7 @@ impl TreeView {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use gpui::{Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point};
+    use gpui::{Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 
     use super::*;
     use crate::{Node, Patch, Tree};

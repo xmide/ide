@@ -9,25 +9,31 @@
 //! typed, when the text is scrolled, and on Escape. An answer longer than the popup is
 //! scrolled in it.
 //!
+//! An answer is plain text or Markdown, which `xm_markdown` draws. A click on a link of it
+//! to the web opens it.
+//!
 //! What the decorations of the text say about themselves (see `decorations`) is shown the
 //! same way, and that the editor does know: the hover of a styled range is added to the
 //! answers for a word in it, and the hover of a text drawn after or inside a line is shown
 //! when the pointer rests on that text, with nothing asked.
 
 use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Pixels, ScrollHandle, SharedString, Task, Window, deferred, div,
-    prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, MouseMoveEvent, Pixels, ScrollHandle, SharedString,
+    Task, Window, deferred, div, prelude::*, px,
 };
+use xm_markdown::{Look, Markdown, Shown, is_for_the_system, link_tooltip};
 use xm_text::Selection;
 
 use crate::decorations::{DecorationClicked, DecorationOwner};
 use crate::editor::{Editor, EditorEvent};
 use crate::measure::LineMeasure;
 use crate::popup::{Side, beside_line};
-use crate::settings::{FONT_FAMILY, LINE_HEIGHT};
+use crate::settings::{FONT_FAMILY, FONT_SIZE, LINE_HEIGHT};
 
 /// How long the pointer rests on a word before hover is asked for.
 pub const HOVER_DELAY: Duration = Duration::from_millis(400);
@@ -60,6 +66,13 @@ pub(crate) struct DrawnText {
     action: Option<SharedString>,
 }
 
+/// Something that was said about a place.
+struct Answer {
+    text: String,
+    /// The text, read, if it is Markdown.
+    markdown: Option<Markdown>,
+}
+
 /// Where an editor is with hover.
 #[derive(Default)]
 pub(crate) struct Hover {
@@ -71,8 +84,10 @@ pub(crate) struct Hover {
     rest: Option<Task<()>>,
     /// The place hover was asked for and not yet dismissed.
     place: Option<usize>,
-    /// What is shown for that place, once it is known.
-    text: Option<SharedString>,
+    /// What is shown for that place, one under the other, once it is known.
+    answers: Vec<Answer>,
+    /// The link to the web under the pointer.
+    link: Option<Arc<str>>,
     /// How far the popup is scrolled, and where it was last drawn.
     scroll: ScrollHandle,
 }
@@ -80,7 +95,7 @@ pub(crate) struct Hover {
 impl Editor {
     /// Whether a point of the window is on the hover popup.
     pub(crate) fn on_hover_popup(&self, position: gpui::Point<Pixels>) -> bool {
-        self.hover.text.is_some() && self.hover.scroll.bounds().contains(&position)
+        !self.hover.answers.is_empty() && self.hover.scroll.bounds().contains(&position)
     }
 
     /// The word under a point of the window and the offset of the character there. `None`
@@ -221,10 +236,9 @@ impl Editor {
             cx.background_executor().timer(HOVER_DELAY).await;
             let _ = editor.update(cx, |editor, cx| match (own, under) {
                 (Some((place, text)), _) => {
-                    let hover = &mut editor.hover;
-                    (hover.rest, hover.place, hover.text) = (None, Some(place), Some(text));
-                    hover.own = true;
-                    cx.notify();
+                    (editor.hover.rest, editor.hover.place) = (None, Some(place));
+                    editor.add_answer(&text, false, cx);
+                    editor.hover.own = true;
                 }
                 (None, Some((_, offset))) => editor.ask_hover(offset, cx),
                 (None, None) => {}
@@ -236,7 +250,8 @@ impl Editor {
     fn ask_hover(&mut self, place: usize, cx: &mut Context<Self>) {
         self.hover.rest = None;
         self.hover.place = Some(place);
-        self.hover.text = None;
+        self.hover.answers.clear();
+        self.hover.link = None;
         self.hover.scroll = ScrollHandle::new();
         cx.emit(EditorEvent::HoverRequested(place));
         // What the decorations of that place say is known here.
@@ -258,9 +273,11 @@ impl Editor {
         self.hover.place
     }
 
-    /// What the hover popup says, while there is one.
-    pub fn hover_text(&self) -> Option<&SharedString> {
-        self.hover.text.as_ref()
+    /// What the hover popup says, as it was given, while there is one.
+    pub fn hover_text(&self) -> Option<String> {
+        let answers = self.hover.answers.iter();
+        let texts: Vec<_> = answers.map(|answer| answer.text.as_str()).collect();
+        (!texts.is_empty()).then(|| texts.join("\n\n"))
     }
 
     /// Shows `text` by `place`, if hover is still wanted for that place; returns whether it
@@ -268,14 +285,31 @@ impl Editor {
     /// those lines themselves are not shown. A second answer for the same place is added
     /// under the first.
     pub fn show_hover(&mut self, place: usize, text: &str, cx: &mut Context<Self>) -> bool {
-        if self.hover.place != Some(place) || self.hover.own || text.trim().is_empty() {
+        self.hover.place == Some(place) && !self.hover.own && self.add_answer(text, false, cx)
+    }
+
+    /// Like [`Self::show_hover`], with a text that is Markdown.
+    pub fn show_hover_markdown(
+        &mut self,
+        place: usize,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.hover.place == Some(place) && !self.hover.own && self.add_answer(text, true, cx)
+    }
+
+    /// Shows one more answer, unless it is empty. Returns whether it does.
+    fn add_answer(&mut self, text: &str, markdown: bool, cx: &mut Context<Self>) -> bool {
+        let text = text.trim();
+        if text.is_empty() {
             return false;
         }
-        let text = match &self.hover.text {
-            Some(shown) => format!("{shown}\n\n{}", text.trim()),
-            None => text.trim().to_owned(),
+        let text = match text.match_indices('\n').nth(MAX_LINES - 1) {
+            Some((end, _)) => format!("{}\n…", &text[..end]),
+            None => text.to_owned(),
         };
-        self.hover.text = Some(text.into());
+        let markdown = markdown.then(|| Markdown::new(&text, cx));
+        self.hover.answers.push(Answer { text, markdown });
         cx.notify();
         true
     }
@@ -284,9 +318,10 @@ impl Editor {
     /// is not shown.
     pub(crate) fn hide_hover(&mut self, cx: &mut Context<Self>) {
         let hover = &mut self.hover;
-        (hover.rest, hover.own) = (None, false);
+        (hover.rest, hover.own, hover.link) = (None, false, None);
         hover.scroll = ScrollHandle::new();
-        if hover.place.take().is_some() | hover.text.take().is_some() {
+        hover.answers.clear();
+        if hover.place.take().is_some() {
             cx.notify();
         }
     }
@@ -303,7 +338,10 @@ impl Editor {
         window: &mut Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let (place, text) = (self.hover.place?, self.hover.text.as_ref()?);
+        let place = self
+            .hover
+            .place
+            .filter(|_| !self.hover.answers.is_empty())?;
         // By the start of the word, not the letter the pointer is on: the pointer gets to
         // the popup straight from any of them.
         let place = match &self.hover.target {
@@ -320,29 +358,32 @@ impl Editor {
         let place = self.line_place(place.line, x, Side::Above);
 
         let colors = xm_theme::colors(cx);
-        let mut code = false;
+        let font = window.text_style().font();
+        let look = Look {
+            font: &font,
+            code_font: FONT_FAMILY,
+            size: FONT_SIZE,
+            colors: &colors,
+        };
+        let mut shown = Vec::new();
         let mut lines = Vec::new();
-        for line in text.lines() {
-            if line.trim_start().starts_with("```") {
-                code = !code;
-                continue;
+        for answer in &self.hover.answers {
+            if !lines.is_empty() {
+                lines.push(div().h(LINE_HEIGHT));
             }
-            if lines.len() == MAX_LINES {
-                lines.push(div().child("…"));
-                break;
+            match &answer.markdown {
+                Some(markdown) => {
+                    let (blocks, places) = markdown.draw(None, &look);
+                    shown.push(places);
+                    // Not the fixed height of a line of code: headings are larger.
+                    let blocks = div().flex().flex_col().children(blocks);
+                    lines.push(blocks.line_height(window.text_style().line_height));
+                }
+                None => lines.extend(plain_lines(&answer.text)),
             }
-            // An empty line still takes its height.
-            let shown: SharedString = if line.is_empty() {
-                " ".into()
-            } else {
-                line.to_owned().into()
-            };
-            let row = div().child(shown);
-            lines.push(match code {
-                true => row.font_family(FONT_FAMILY).whitespace_nowrap(),
-                false => row,
-            });
         }
+        let shown = Rc::new(shown);
+        let moved = shown.clone();
         // The lines have the height they need, and the popup scrolls what does not fit: a
         // limit on the box they are laid out in would squeeze them.
         let lines = div()
@@ -368,10 +409,60 @@ impl Editor {
             .bg(colors.elevated_background)
             .text_color(colors.text)
             .shadow_md()
+            .when_some(self.hover.link.clone(), |this, link| {
+                this.cursor_pointer().tooltip(link_tooltip(link))
+            })
+            .on_mouse_move(cx.listener(move |editor, event: &MouseMoveEvent, _, cx| {
+                let link = web_link_at(&moved, event.position);
+                if editor.hover.link != link {
+                    editor.hover.link = link;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                let ClickEvent::Mouse(event) = event else {
+                    return;
+                };
+                let pressed = web_link_at(&shown, event.down.position);
+                let released = web_link_at(&shown, event.up.position);
+                if let Some(link) = released.filter(|link| pressed.as_ref() == Some(link)) {
+                    cx.open_url(&link);
+                }
+            }))
             .child(lines);
         let popup = beside_line(place, popup.into_any_element());
         Some(deferred(popup).with_priority(1).into_any_element())
     }
+}
+
+/// The link at a point of the window, if it is one a click opens.
+fn web_link_at(shown: &[Shown], position: gpui::Point<Pixels>) -> Option<Arc<str>> {
+    let link = shown.iter().find_map(|shown| shown.link_at(position));
+    link.filter(|link| is_for_the_system(link))
+}
+
+/// The lines of a plain text. Those between lines that start with three backticks are code.
+fn plain_lines(text: &str) -> Vec<Div> {
+    let mut code = false;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            code = !code;
+            continue;
+        }
+        // An empty line still takes its height.
+        let shown: SharedString = if line.is_empty() {
+            " ".into()
+        } else {
+            line.to_owned().into()
+        };
+        let row = div().child(shown);
+        lines.push(match code {
+            true => row.font_family(FONT_FAMILY).whitespace_nowrap(),
+            false => row,
+        });
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -520,6 +611,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn markdown_is_drawn_and_its_web_links_open(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("a word", cx);
+        // Shows one answer, and gives how tall it is and a point of its first word.
+        let shown = |text: &str, markdown: bool, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                editor.ask_hover(2, cx);
+                assert!(match markdown {
+                    true => editor.show_hover_markdown(2, text, cx),
+                    false => editor.show_hover(2, text, cx),
+                });
+            });
+            cx.run_until_parked();
+            let lines = cx.debug_bounds("hover-lines").unwrap();
+            (lines.size.height, lines.origin + point(px(12.0), px(12.0)))
+        };
+        // Plain text is as it is written, whatever is in it.
+        let (line, _) = shown("# word", false, cx);
+        let (heading, _) = shown("# word", true, cx);
+        assert!(heading > line, "{heading:?} {line:?}");
+        let (_, word) = shown("[word](https://example.com/a)", false, cx);
+        cx.simulate_click(word, Modifiers::default());
+        assert_eq!(cx.opened_url(), None);
+        // A link to something else than the web does nothing.
+        for (link, opened) in [
+            ("[word](main.rs)", None),
+            ("[word](file:///bin/ls)", None),
+            (
+                "[word](https://example.com/a)",
+                Some("https://example.com/a"),
+            ),
+        ] {
+            let (_, word) = shown(link, true, cx);
+            cx.simulate_click(word, Modifiers::default());
+            assert_eq!(cx.opened_url().as_deref(), opened, "{link}");
+            assert!(editor.read_with(cx, |editor, _| editor.hover_text().is_some()));
+        }
+
+        // Under what was said before, and no answer for another place.
+        let text = editor.update(cx, |editor, cx| {
+            editor.ask_hover(2, cx);
+            assert!(editor.show_hover(2, "an *error*", cx));
+            assert!(editor.show_hover_markdown(2, " *word*\n", cx));
+            assert!(!editor.show_hover_markdown(0, "late", cx));
+            assert!(!editor.show_hover_markdown(2, "\n", cx));
+            editor.hover_text()
+        });
+        assert_eq!(text.as_deref(), Some("an *error*\n\n*word*"));
+    }
+
+    #[gpui::test]
     fn resting_on_a_word_asks_about_it_and_leaving_takes_the_answer_away(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor("let value = 1;\n\nnext line", cx);
         let asked = Rc::new(RefCell::new(Vec::<usize>::new()));
@@ -540,9 +681,8 @@ mod tests {
         };
         let place =
             |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.hover_place());
-        let text = |cx: &mut VisualTestContext| {
-            editor.read_with(cx, |editor, _| editor.hover_text().map(ToString::to_string))
-        };
+        let text =
+            |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.hover_text());
         let answer = |place: usize, text: &str, cx: &mut VisualTestContext| {
             let shown = editor.update(cx, |editor, cx| editor.show_hover(place, text, cx));
             cx.run_until_parked();

@@ -7943,6 +7943,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "xm_actions",
+ "xm_markdown",
  "xm_text",
  "xm_theme",
 ]
@@ -8116,6 +8117,7 @@ dependencies = [
  "objc2-foundation",
  "xm_actions",
  "xm_editor",
+ "xm_markdown",
  "xm_plugins",
  "xm_syntax",
  "xm_theme",

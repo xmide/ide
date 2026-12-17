@@ -5055,9 +5055,8 @@ fn hover_asks_the_language_server_and_shows_its_answer(cx: &mut TestAppContext) 
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     };
-    let shown = |cx: &mut gpui::VisualTestContext| {
-        editor.read_with(cx, |editor, _| editor.hover_text().map(ToString::to_string))
-    };
+    let shown =
+        |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |editor, _| editor.hover_text());
     wait("the server", cx, &|cx| {
         let servers = workspace.read_with(cx, |workspace, _| workspace.language_servers());
         servers
@@ -6585,9 +6584,8 @@ fn hover_on_a_diagnostic_says_it_above_what_the_server_answers(cx: &mut TestAppC
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     };
-    let shown = |cx: &mut gpui::VisualTestContext| {
-        editor.read_with(cx, |editor, _| editor.hover_text().map(ToString::to_string))
-    };
+    let shown =
+        |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |editor, _| editor.hover_text());
     // The server found an error in `él` and a warning in `se`.
     wait("the diagnostics", cx, &|cx| {
         workspace.read_with(cx, |workspace, _| {

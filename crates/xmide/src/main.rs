@@ -89,6 +89,8 @@ fn init_actions(cx: &mut App) {
     // Until language plugins exist, the languages are the ones built into `xm_syntax`.
     let languages = xm_syntax::LanguageRegistry::with_builtin_languages();
     cx.set_global(xm_workspace::Languages(languages));
+    // Code in Markdown, in a hover or a plugin's view, has the same languages.
+    cx.set_global(xm_markdown::CodeHighlighter(xm_workspace::highlight_code));
 }
 
 /// Registers what the shell shows before any plugin exists.

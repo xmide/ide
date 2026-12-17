@@ -853,7 +853,7 @@ mod tests {
             cx.executor().advance_clock(HOVER_DELAY * 2);
             cx.run_until_parked();
             editor.read_with(cx, |editor, _| {
-                let text = editor.hover_text().map(ToString::to_string);
+                let text = editor.hover_text();
                 (editor.hover_place(), text)
             })
         };
@@ -872,8 +872,8 @@ mod tests {
         assert_eq!(rest(0, 5.5, cx), (Some(5), Some("a mark".into())));
         assert_eq!(*asked.borrow(), 1);
         assert!(editor.update(cx, |editor, cx| editor.show_hover(5, "a variable", cx)));
-        let text = editor.read_with(cx, |editor, _| editor.hover_text().cloned());
-        assert_eq!(text.unwrap().as_ref(), "a mark\n\na variable");
+        let text = editor.read_with(cx, |editor, _| editor.hover_text());
+        assert_eq!(text.unwrap(), "a mark\n\na variable");
 
         // A click on a text with an action is told with its owner and does not move the
         // cursor; on one without, it is a click past the end of the line.
