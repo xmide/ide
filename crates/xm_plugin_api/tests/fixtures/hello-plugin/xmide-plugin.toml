@@ -94,6 +94,16 @@ id = "greeter"
 title = "Greeter"
 location = "side-panel"
 
+# In the header of its panel.
+[[contributes.views.buttons]]
+command = "count-badges"
+icon = "plus"
+title = "Add One to the Badges"
+
+[[contributes.views.buttons]]
+command = "clear-badges"
+icon = "x"
+
 # The same view again, in the dock on the right.
 [[contributes.views]]
 id = "companion"

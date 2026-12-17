@@ -32,6 +32,7 @@
 //! reload the plugins while it runs.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
@@ -40,7 +41,11 @@ use gpui::{
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_editor::{Document, DocumentEvent};
-use xm_plugin_api::{DebugConfiguration, DebugRequest, EditorPriority, Manifest, ViewLocation};
+use xm_icons::Icon;
+use xm_plugin_api::{
+    DebugConfiguration, DebugRequest, EditorPriority, Manifest, ViewButton, ViewContribution,
+    ViewLocation,
+};
 use xm_plugin_host::{
     EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, IconImage,
     MessageLevel, NotificationId, OutputStream, PluginEvent, PluginRuntime, ProgressChange,
@@ -52,7 +57,7 @@ use xm_workspace::{
     CustomEditorView, DebugArguments, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
     DeclaredDebugger, DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest,
     LanguageIdRegistry, LanguageServerRegistry, Notification, NotificationCenter,
-    NotificationLevel, OutputChannels, OwnerIcon, OwnerIcons, PanelIcon, Progress,
+    NotificationLevel, OutputChannels, OwnerIcon, OwnerIcons, PanelButton, PanelIcon, Progress,
     ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId, SavedView,
     SecondarySidePanelRegistry, SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
 };
@@ -1265,6 +1270,24 @@ fn panel_registry(location: ViewLocation, cx: &mut App) -> &mut SidePanelRegistr
     }
 }
 
+/// The buttons a view declares for the header of its panel. Each runs its command as the
+/// command palette does.
+fn panel_buttons(plugin_id: &str, view: &ViewContribution) -> Vec<PanelButton> {
+    let button = |button: &ViewButton| {
+        let (plugin_id, command) = (plugin_id.to_owned(), button.command.clone());
+        Some(PanelButton {
+            id: format!("{plugin_id}.{}.{command}", view.id).into(),
+            title: button.title.clone().into(),
+            // A manifest with a name that is not in the set was refused.
+            icon: Icon::named(&button.icon)?,
+            on_click: Rc::new(move |_, _, cx| {
+                cx.global::<Plugins>().run_command(&plugin_id, &command);
+            }),
+        })
+    };
+    view.buttons.iter().filter_map(button).collect()
+}
+
 /// Makes the views of a plugin that was just activated into panels named
 /// `<plugin id>.<view id>`, in the dock their location says: the side dock, where they are
 /// listed in the rail with the plugin's icon, the secondary side dock, or the bottom dock,
@@ -1288,7 +1311,12 @@ fn register_views(manifest: &Manifest, cx: &mut App) {
             panel.into()
         };
         let registry = panel_registry(contributed.location, cx);
-        let registered = registry.register(panel_id, contributed.title.clone(), icon, build);
+        let buttons = panel_buttons(&manifest.id, contributed);
+        let registered =
+            registry.register(panel_id.clone(), contributed.title.clone(), icon, build);
+        if registered.is_ok() {
+            registry.set_buttons(&panel_id, buttons);
+        }
         if let Err(error) = registered {
             let title = &contributed.title;
             let text = format!("The view \"{title}\" was not added: {error}.");
@@ -2358,6 +2386,14 @@ mod tests {
                 "Error Hello: The view \"greeter\" was not shown: plugin acme.hello crashed.",
             ]
         );
+    }
+
+    #[test]
+    fn plugins_can_name_every_icon_of_the_ide_and_no_other() {
+        let mut names: Vec<&str> = Icon::ALL.iter().map(|icon| icon.name()).collect();
+        names.sort_unstable();
+        assert_eq!(xm_plugin_api::ICONS, names);
+        assert!(names.iter().all(|name| Icon::named(name).is_some()));
     }
 
     #[gpui::test]

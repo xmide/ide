@@ -14,3 +14,9 @@ title = "Counter: Reset"
 id = "counter"
 title = "Counter"
 location = "side-panel"
+
+# In the header of its panel.
+[[contributes.views.buttons]]
+command = "reset"
+icon = "rotate-cw"
+title = "Reset"

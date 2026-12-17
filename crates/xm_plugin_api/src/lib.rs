@@ -16,6 +16,7 @@ pub use guest::bindings::export_plugin;
 pub use manifest::{
     API_VERSION, CONFIGURATION_VARIABLES, Capability, CommandContribution,
     DebugAdapterContribution, DebugConfiguration, DebugRequest, DebuggerContribution,
-    EditorContribution, EditorPriority, LanguageContribution, LanguageServerContribution,
-    MANIFEST_FILE, Manifest, ManifestError, ProjectContribution, ViewContribution, ViewLocation,
+    EditorContribution, EditorPriority, ICONS, LanguageContribution, LanguageServerContribution,
+    MANIFEST_FILE, MAX_VIEW_BUTTONS, Manifest, ManifestError, ProjectContribution, ViewButton,
+    ViewContribution, ViewLocation,
 };

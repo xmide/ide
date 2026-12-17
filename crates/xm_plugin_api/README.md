@@ -199,6 +199,20 @@ patches with `guest::update_view(view_id, &[...])`:
 - `Patch::RemoveNode(id)` removes a node and everything below it;
 - `Patch::SetTree(tree)` replaces everything.
 
+A view in the side panel can have buttons in the header of its panel, at most four, each for
+a command of the plugin:
+
+```toml
+[[contributes.views.buttons]]   # after the view it is for
+command = "refresh"             # an id of contributes.commands
+icon = "rotate-cw"              # an icon of the IDE, by name
+title = "Refresh"               # optional; without it, the title of the command
+```
+
+The icons are the IDE's own, so that the same action looks the same everywhere: those in
+`xm_plugin_api::ICONS`, named as in [Lucide](https://lucide.dev/icons). A click runs the command
+as the command palette does.
+
 A view can have a badge with a count, such as how many files changed:
 `guest::set_view_badge(view_id, count)`. The IDE shows it on the icon of a side panel, and in
 the tab of a view in the other docks, also while the view itself is not on screen. 0 takes it

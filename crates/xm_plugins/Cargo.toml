@@ -11,6 +11,7 @@ image.workspace = true
 serde_json.workspace = true
 xm_actions.workspace = true
 xm_editor.workspace = true
+xm_icons.workspace = true
 xm_plugin_api.workspace = true
 xm_plugin_host.workspace = true
 xm_text.workspace = true

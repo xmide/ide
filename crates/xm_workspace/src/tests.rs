@@ -1237,6 +1237,43 @@ fn the_side_panel_has_a_header_with_the_project_and_the_buttons_of_the_panel(
     assert!(menu(cx).is_some());
     cx.simulate_keystrokes("escape");
 
+    // As narrow as the panel gets, the name gives way to as many buttons as a plugin can have.
+    cx.update(|_, cx| {
+        let ids = ["one", "two", "three", "four"];
+        let button = |id| {
+            PanelButton::new(
+                id,
+                id,
+                xm_icons::Icon::Plus,
+                |_: &mut PlaceholderPanel, _, _| {},
+            )
+        };
+        let panels = cx.default_global::<SidePanelRegistry>();
+        assert!(panels.set_buttons("acme.one", ids.map(button).into()));
+        cx.refresh_windows();
+    });
+    let side = |width: f32| {
+        let left = sizes().rail_width + SURFACE_BORDER;
+        point(left + px(width), px(300.0))
+    };
+    let none = Modifiers::default();
+    cx.simulate_mouse_down(side(262.0), MouseButton::Left, none);
+    cx.simulate_mouse_move(side(150.0), MouseButton::Left, none);
+    cx.simulate_mouse_up(side(150.0), MouseButton::Left, none);
+    cx.run_until_parked();
+    let width = workspace.read_with(cx, |workspace, _| {
+        workspace.side_dock.size_within(px(2000.0))
+    });
+    assert_eq!(width, SIDE_DOCK_LIMITS.min);
+    let name = cx.debug_bounds("project-switcher").unwrap();
+    let first = cx.debug_bounds("one").unwrap();
+    let last = cx.debug_bounds("four").unwrap();
+    assert!(
+        name.right() <= first.left() && name.size.width >= px(18.0),
+        "{name:?}"
+    );
+    assert!(last.right() <= side(160.0).x, "{last:?}");
+
     // Without the side panel it is in the title bar.
     workspace.update(cx, |workspace, cx| workspace.toggle_side_dock(cx));
     assert!(!in_panel(cx));

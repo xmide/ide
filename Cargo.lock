@@ -8007,6 +8007,7 @@ dependencies = [
  "serde_json",
  "xm_actions",
  "xm_editor",
+ "xm_icons",
  "xm_plugin_api",
  "xm_plugin_host",
  "xm_text",

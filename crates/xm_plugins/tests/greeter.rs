@@ -272,6 +272,36 @@ fn the_greeter_panel_shows_the_plugins_tree_and_greets(cx: &mut TestAppContext) 
     wait_for("no badges", cx, |cx| badges(cx) == [None; 3]);
 }
 
+#[gpui::test]
+fn the_buttons_of_a_view_are_in_its_panels_header_and_run_their_commands(cx: &mut TestAppContext) {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-buttons");
+    let folder = plugins_dir.join("hello");
+    fs::create_dir_all(&folder).unwrap();
+    for file in [MANIFEST_FILE, common::WASM] {
+        fs::copy(common::fixture_folder().join(file), folder.join(file)).unwrap();
+    }
+    start(&plugins_dir, cx);
+    let badge = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let panel = cx.global::<SidePanelRegistry>().get("xmide.hello.greeter");
+            panel.unwrap().badge
+        })
+    };
+    let titles = cx.update(|cx| {
+        let panel = cx.global::<SidePanelRegistry>().get("xmide.hello.greeter");
+        let buttons = panel.unwrap().buttons.iter();
+        buttons.map(|b| b.title.to_string()).collect::<Vec<_>>()
+    });
+    // Its own title, and that of the command.
+    assert_eq!(titles, ["Add One to the Badges", "Hello: Clear the Badges"]);
+    let (_workspace, cx) = cx.add_window_view(Workspace::new);
+    cx.run_until_parked();
+    click("xmide.hello.greeter.count-badges", cx);
+    wait_for("the badge", cx, |cx| badge(cx) == Some(1));
+    click("xmide.hello.greeter.clear-badges", cx);
+    wait_for("no badge", cx, |cx| badge(cx).is_none());
+}
+
 /// How a tab of the editor that `*.greeting` files open in is built, once a plugin has
 /// contributed one.
 #[gpui::test]

@@ -163,7 +163,9 @@ impl Workspace {
         div()
             .debug_selector(|| "project-switcher".into())
             .h(SWITCHER_HEIGHT)
+            // In a narrow panel it gives way to the buttons.
             .min_w_0()
+            .overflow_hidden()
             .pl(if initial.is_some() { px(5.0) } else { px(8.0) })
             .pr_2()
             .flex()

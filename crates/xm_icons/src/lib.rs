@@ -6,7 +6,8 @@
 //!
 //! The files are those of Lucide 1.94.0 (<https://lucide.dev>), unchanged, under the ISC
 //! licence, and MIT for some: see `icons/LICENSE`. To add one, copy its file from there and
-//! name it here.
+//! name it here, and in the list of `xm_plugin_api`: plugins use the icons by name
+//! (decision-47), so one that is here stays.
 
 use std::borrow::Cow;
 
@@ -23,6 +24,18 @@ macro_rules! icons {
 
         impl Icon {
             pub const ALL: &[Self] = &[$(Self::$name,)*];
+
+            /// Its name in Lucide, which plugins call it by.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$name => $file,)*
+                }
+            }
+
+            /// The icon with this name, if it is in the set.
+            pub fn named(name: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|icon| icon.name() == name)
+            }
 
             /// What [`IconAssets`] knows it by.
             pub const fn path(self) -> &'static str {

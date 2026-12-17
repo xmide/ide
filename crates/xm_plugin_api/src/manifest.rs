@@ -23,6 +23,13 @@
 //! location = "side-panel"      # or "secondary-side-panel", the dock on the right,
 //!                              # or "bottom-panel", a tab of the dock at the bottom
 //!
+//! [[contributes.views.buttons]]  # optional, at most four, only for a "side-panel": buttons
+//!                              # in the header over the view above (decision-47)
+//! command = "say-hello"        # what a click runs: a command declared above
+//! icon = "rotate-cw"           # one of the IDE's, by name: see ICONS
+//! title = "Greet Again"        # optional: said with the pointer over it; without it, the
+//!                              # title of the command
+//!
 //! [[contributes.editors]]      # optional, any number: custom editors (decision-12)
 //! id = "notebook"              # unique in this plugin
 //! title = "Notebook"           # shown where the user chooses an editor
@@ -145,6 +152,62 @@ pub enum ViewLocation {
     BottomPanel,
 }
 
+/// The names of the IDE's icons, for the buttons of a view: those of Lucide
+/// (<https://lucide.dev/icons>). Part of the plugin API: none is ever taken out
+/// (decision-47).
+pub const ICONS: &[&str] = &[
+    "arrow-down-to-dot",
+    "arrow-left",
+    "arrow-right",
+    "arrow-up-from-dot",
+    "bug",
+    "chevron-down",
+    "chevron-right",
+    "chevrons-down-up",
+    "circle-x",
+    "ellipsis",
+    "file-plus",
+    "files",
+    "flask-conical",
+    "folder-open",
+    "git-branch",
+    "info",
+    "logs",
+    "menu",
+    "minus",
+    "moon",
+    "panel-left",
+    "panel-right",
+    "pause",
+    "play",
+    "plug",
+    "plus",
+    "redo-dot",
+    "rotate-cw",
+    "search",
+    "settings",
+    "square",
+    "step-forward",
+    "sun",
+    "terminal",
+    "triangle-alert",
+    "x",
+];
+
+/// How many buttons a view can have in the header of its panel.
+pub const MAX_VIEW_BUTTONS: usize = 4;
+
+/// A button in the header over a view of the side dock (decision-47).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewButton {
+    /// The id of the command of this plugin a click runs.
+    pub command: String,
+    /// One of [`ICONS`].
+    pub icon: String,
+    /// What is said with the pointer over it: its own title, or that of the command.
+    pub title: String,
+}
+
 /// A view the plugin draws with the UI tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewContribution {
@@ -152,6 +215,8 @@ pub struct ViewContribution {
     pub id: String,
     pub title: String,
     pub location: ViewLocation,
+    /// Only for a view of the side dock, at most [`MAX_VIEW_BUTTONS`], left to right.
+    pub buttons: Vec<ViewButton>,
 }
 
 /// Whether a custom editor is what opens the files it names.
@@ -586,6 +651,16 @@ struct RawView {
     id: String,
     title: String,
     location: String,
+    #[serde(default)]
+    buttons: Vec<RawViewButton>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawViewButton {
+    command: String,
+    icon: String,
+    title: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -715,6 +790,56 @@ struct RawTests {
 struct RawRun {
     #[serde(default)]
     projects: Vec<String>,
+}
+
+/// The `buttons` of a view at `location`, the list at `field`, for `commands` of the plugin.
+fn check_buttons(
+    field: &str,
+    buttons: Vec<RawViewButton>,
+    location: ViewLocation,
+    commands: &[CommandContribution],
+) -> Result<Vec<ViewButton>, ManifestError> {
+    if !buttons.is_empty() && location != ViewLocation::SidePanel {
+        return Err(invalid(field, "only a view in the side-panel has buttons"));
+    }
+    if buttons.len() > MAX_VIEW_BUTTONS {
+        let message = format!("a view has at most {MAX_VIEW_BUTTONS} buttons");
+        return Err(invalid(field, message));
+    }
+    let mut checked: Vec<ViewButton> = Vec::new();
+    for (index, button) in buttons.into_iter().enumerate() {
+        let field = |key: &str| format!("{field}[{index}].{key}");
+        let RawViewButton {
+            command: id,
+            icon,
+            title,
+        } = button;
+        let Some(command) = commands.iter().find(|command| command.id == id) else {
+            let message = format!("'{id}' is not in contributes.commands");
+            return Err(invalid(field("command"), message));
+        };
+        if checked.iter().any(|button| button.command == id) {
+            let message = format!("'{id}' has a button already");
+            return Err(invalid(field("command"), message));
+        }
+        if !ICONS.contains(&icon.as_str()) {
+            let message = format!("'{icon}' is not an icon: {}", ICONS.join(", "));
+            return Err(invalid(field("icon"), message));
+        }
+        let title = match title {
+            Some(title) => {
+                check_title(field("title"), &title)?;
+                title
+            }
+            None => command.title.clone(),
+        };
+        checked.push(ViewButton {
+            command: id,
+            icon,
+            title,
+        });
+    }
+    Ok(checked)
 }
 
 /// `patterns`, the list at `field`, must have at least one, each describing a file's name.
@@ -927,10 +1052,12 @@ impl Manifest {
                     return Err(invalid(field("location"), message));
                 }
             };
+            let buttons = check_buttons(&field("buttons"), view.buttons, location, &commands)?;
             views.push(ViewContribution {
                 id: view.id,
                 title: view.title,
                 location,
+                buttons,
             });
         }
 
@@ -1196,6 +1323,15 @@ id = "greetings"
 title = "Greetings"
 location = "side-panel"
 
+[[contributes.views.buttons]]
+command = "say-bye"
+icon = "x"
+title = "Leave"
+
+[[contributes.views.buttons]]
+command = "say-hello"
+icon = "rotate-cw"
+
 [[contributes.views]]
 id = "chat"
 title = "Chat"
@@ -1342,16 +1478,30 @@ projects = ["cargo"]
                     id: "greetings".into(),
                     title: "Greetings".into(),
                     location: ViewLocation::SidePanel,
+                    buttons: vec![
+                        ViewButton {
+                            command: "say-bye".into(),
+                            icon: "x".into(),
+                            title: "Leave".into(),
+                        },
+                        ViewButton {
+                            command: "say-hello".into(),
+                            icon: "rotate-cw".into(),
+                            title: "Say Hello".into(),
+                        },
+                    ],
                 },
                 ViewContribution {
                     id: "chat".into(),
                     title: "Chat".into(),
                     location: ViewLocation::SecondarySidePanel,
+                    buttons: Vec::new(),
                 },
                 ViewContribution {
                     id: "log".into(),
                     title: "Log".into(),
                     location: ViewLocation::BottomPanel,
+                    buttons: Vec::new(),
                 },
             ]
         );
@@ -1409,6 +1559,52 @@ projects = ["cargo"]
         assert!(matches("*.tar.*", "x.tar.gz"));
         assert!(matches("Straße?", "STRAßE1"));
         assert!(!matches("", "a"));
+    }
+
+    #[test]
+    fn a_button_of_a_view_needs_a_command_and_an_icon_there_are() {
+        let first = "contributes.views[0].buttons";
+        let hello = "command = \"say-hello\"\nicon = \"rotate-cw\"\n";
+        let one = "[[contributes.views.buttons]]\ncommand = \"say-hello\"\nicon = \"plus\"\n";
+        for (text, field, says) in [
+            (
+                changed(hello, "command = \"refresh\"\nicon = \"plus\"\n"),
+                format!("{first}[1].command"),
+                "'refresh' is not in contributes.commands",
+            ),
+            (
+                changed("command = \"say-bye\"", "command = \"say-hello\""),
+                format!("{first}[1].command"),
+                "'say-hello' has a button already",
+            ),
+            (
+                changed("icon = \"rotate-cw\"", "icon = \"images/refresh.svg\""),
+                format!("{first}[1].icon"),
+                "'images/refresh.svg' is not an icon: arrow-down-to-dot, ",
+            ),
+            (
+                changed("title = \"Leave\"", "title = \" \""),
+                format!("{first}[0].title"),
+                "must not be empty",
+            ),
+            (
+                changed(hello, &format!("{hello}{}", one.repeat(3))),
+                first.to_string(),
+                "a view has at most 4 buttons",
+            ),
+            (
+                changed(
+                    "location = \"bottom-panel\"\n",
+                    &format!("location = \"bottom-panel\"\n{one}"),
+                ),
+                "contributes.views[2].buttons".to_string(),
+                "only a view in the side-panel has buttons",
+            ),
+        ] {
+            let (wrong, message) = refusal(&text);
+            assert_eq!(wrong, field);
+            assert!(message.starts_with(says), "{message}");
+        }
     }
 
     #[test]
