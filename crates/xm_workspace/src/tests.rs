@@ -10865,6 +10865,51 @@ fn the_tests_of_the_project_roots_are_asked_of_their_providers(cx: &mut TestAppC
     assert_eq!(*asked.borrow(), run_asked);
     asked.borrow_mut().clear();
 
+    // A single test is debugged by a provider that says it can: a run of that test, in
+    // which what the provider says to debug is taken once, and only from it.
+    let run = cx.update(|_, cx| {
+        let item = |id: &str, parent: Option<&str>, label: &str| xm_tests::TestItem {
+            id: id.into(),
+            parent: parent.map(Into::into),
+            label: label.into(),
+            file: None,
+            line: None,
+        };
+        let items = vec![
+            item("deck", None, "Deck"),
+            item("deck::ace", Some("deck"), "Ace"),
+        ];
+        let tests = cx.global_mut::<Tests>();
+        assert!(tests.explorer_mut().set_items("acme", &boxed, items));
+        assert!(!tests.debugs("acme"));
+        assert_eq!(debug_test("acme", &boxed, "deck::ace", cx), None);
+        let tests = cx.global_mut::<Tests>();
+        tests.set_debugs("acme");
+        assert!(tests.debugs("acme") && !tests.debugs("other"));
+        assert_eq!(debug_test("acme", &boxed, "deck", cx), None);
+        assert_eq!(debug_test("acme", &boxed, "deck::two", cx), None);
+        let run = debug_test("acme", &boxed, "deck::ace", cx).expect("a run");
+        let tests = cx.global_mut::<Tests>();
+        assert_eq!(tests.take_debugged("other", run), None);
+        let taken = tests.take_debugged("acme", run);
+        assert_eq!(taken, Some((boxed.clone(), "Ace".to_string())));
+        assert_eq!(tests.take_debugged("acme", run), None);
+        assert!(tests.explorer_mut().finish("acme", run));
+        // Finished before the provider said what to debug, nothing is taken.
+        let late = debug_test("acme", &boxed, "deck::ace", cx).expect("a run");
+        let tests = cx.global_mut::<Tests>();
+        assert!(tests.explorer_mut().finish("acme", late));
+        assert_eq!(tests.take_debugged("acme", late), None);
+        run
+    });
+    let debug_asked = TestRequest::Debug {
+        run,
+        root: boxed.clone(),
+        test: "deck::ace".into(),
+    };
+    assert_eq!(asked.borrow()[0], debug_asked);
+    asked.borrow_mut().clear();
+
     // A root that is no longer one leaves the model, and all of them with the folder.
     std::fs::remove_file(boxed.join("cards.toml")).unwrap();
     settle(cx, &|_, roots| roots == 1);

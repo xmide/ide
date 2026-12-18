@@ -17,7 +17,7 @@ use crate::{
     SidecarId, SidecarSpec, TextEdit,
     decorations::{DecorationSet, DocumentId},
     platform,
-    run::RunConfiguration,
+    run::{RunConfiguration, RunDebug},
     tests::{RunId, TestItem, TestResult},
     view,
 };
@@ -190,6 +190,12 @@ pub enum PluginEvent {
         plugin_id: String,
         run: RunId,
         text: String,
+    },
+    /// A plugin said what to debug for a run started with [`PluginRuntime::debug_test`].
+    TestDebug {
+        plugin_id: String,
+        run: RunId,
+        how: RunDebug,
     },
     /// Such a run is over: the plugin finished it, or it could not be started, or the
     /// plugin could not be told to cancel it. Nothing more comes for it.
@@ -462,6 +468,15 @@ impl HostHandler for Forward {
         });
     }
 
+    fn debug_test(&mut self, plugin_id: &str, run: RunId, how: RunDebug) {
+        let plugin_id = plugin_id.into();
+        (self.emit)(PluginEvent::TestDebug {
+            plugin_id,
+            run,
+            how,
+        });
+    }
+
     fn finish_test_run(&mut self, plugin_id: &str, run: RunId) {
         let plugin_id = plugin_id.into();
         (self.emit)(PluginEvent::TestRunFinished { plugin_id, run });
@@ -566,6 +581,11 @@ enum TestsCall {
         run: RunId,
         root: PathBuf,
         tests: Vec<String>,
+    },
+    Debug {
+        run: RunId,
+        root: PathBuf,
+        test: String,
     },
     Cancel(RunId),
 }
@@ -1044,6 +1064,13 @@ impl PluginRuntime {
         self.tests(plugin_id, TestsCall::Run { run, root, tests });
     }
 
+    /// Asks the plugin to have one test of a root debugged, as the run `run`: as
+    /// [`PluginRuntime::run_tests`], and what to debug arrives, once at most, as
+    /// [`PluginEvent::TestDebug`].
+    pub fn debug_test(&self, plugin_id: &str, run: RunId, root: PathBuf, test: String) {
+        self.tests(plugin_id, TestsCall::Debug { run, root, test });
+    }
+
     /// Tells the plugin that a run is no longer wanted: its end still arrives.
     pub fn cancel_test_run(&self, plugin_id: &str, run: RunId) {
         self.tests(plugin_id, TestsCall::Cancel(run));
@@ -1338,12 +1365,15 @@ impl Plugins {
                 let result = self.call(&plugin_id, |plugin| match &call {
                     TestsCall::Discover { root, project } => plugin.discover_tests(root, project),
                     TestsCall::Run { run, root, tests } => plugin.run_tests(*run, root, tests),
+                    TestsCall::Debug { run, root, test } => plugin.debug_test(*run, root, test),
                     TestsCall::Cancel(run) => plugin.cancel_test_run(*run),
                 });
                 if let Err(error) = result {
                     let run = match call {
                         TestsCall::Discover { .. } => None,
-                        TestsCall::Run { run, .. } | TestsCall::Cancel(run) => Some(run),
+                        TestsCall::Run { run, .. }
+                        | TestsCall::Debug { run, .. }
+                        | TestsCall::Cancel(run) => Some(run),
                     };
                     (self.emit)(PluginEvent::TestCallFailed {
                         plugin_id: plugin_id.clone(),

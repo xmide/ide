@@ -10,7 +10,13 @@
 ///
 /// None of the functions needs a capability. A plugin that starts a tool to find or run
 /// the tests does so through the `process` interface, which does.
+///
+/// Where the manifest says so (`debug = true`), a test can also be debugged (decision-52):
+/// the IDE asks with `debug-test`, a run of that one test, and the plugin says within it
+/// what to debug, with `debug`.
 interface tests {
+    use run.{run-debug};
+
     /// Identifies one run of tests, started by `run-tests`. Chosen by the IDE and never
     /// reused while the plugin runs.
     type run-id = u64;
@@ -71,6 +77,14 @@ interface tests {
     /// Passes on what the run prints, for the user to read: text, split anywhere. Ignored
     /// for a run that is finished or unknown.
     output: func(run: run-id, text: string);
+
+    /// Says what to debug for a run started with `debug-test`, as a run configuration says
+    /// it: the IDE starts that debugger's adapter in the root, after the build step if
+    /// there is one, as a session named after the test. Taken once for a run, and ignored
+    /// for one that is finished, unknown or was started with `run-tests`. The session is
+    /// not part of the run, which the plugin still has to `finish`: it goes on until the
+    /// user or the program ends it.
+    debug: func(run: run-id, how: run-debug);
 
     /// Ends a run: the plugin has no more to say about it. Tests of the run that were not
     /// reported, or only as running, count as not run. Every run must be finished, also

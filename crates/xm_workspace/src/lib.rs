@@ -165,7 +165,7 @@ pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use terminal_panel::TerminalPanel;
 pub use test_explorer::{
-    TestRequest, Tests, cancel_test_run, finish_test_run, run_tests, test_output,
+    TestRequest, Tests, cancel_test_run, debug_test, finish_test_run, run_tests, test_output,
 };
 pub use test_markers::TEST_MARKERS;
 pub use tests_panel::{TestRow, TestSaid, TestsPanel};

@@ -349,7 +349,7 @@ pub(crate) fn test_result(result: tests::TestResult) -> xm_workspace::TestResult
 ///
 /// # Errors
 /// What is wrong with its arguments: they are not a JSON object.
-fn run_debug(it: run::RunDebug) -> Result<xm_workspace::RunDebug, String> {
+pub(crate) fn run_debug(it: run::RunDebug) -> Result<xm_workspace::RunDebug, String> {
     let arguments = match it.arguments.trim() {
         "" => serde_json::Value::Object(serde_json::Map::new()),
         text => serde_json::from_str(text).map_err(|error| error.to_string())?,

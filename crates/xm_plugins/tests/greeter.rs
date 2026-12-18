@@ -23,8 +23,8 @@ use xm_ui_tree::NodeKind;
 use xm_workspace::{
     BottomPanelRegistry, BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest,
     LanguageIdRegistry, LanguageServerState, Notification, NotificationCenter, OwnerIcons,
-    ProjectKindRegistry, SecondarySidePanelRegistry, SessionStore, SidePanelRegistry, Workspace,
-    breakpoints_allowed, language_id,
+    ProjectKindRegistry, SecondarySidePanelRegistry, SessionStore, SidePanelRegistry, Tests,
+    Workspace, breakpoints_allowed, language_id,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -913,6 +913,73 @@ fn a_view_tab_with_a_state_comes_back_when_its_folder_is_opened_again(cx: &mut T
     wait_for("the session", cx, |_| {
         session().is_some_and(|session| !session.contains("owner"))
     });
+}
+
+#[gpui::test]
+fn a_test_of_a_plugin_is_debugged_in_the_window_that_has_its_root(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-debug-test");
+    let _ = fs::remove_dir_all(&root);
+    let (hello, project) = (root.join("plugins/hello"), root.join("p"));
+    let fixture = common::fixture_folder();
+    fs::create_dir_all(&hello).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    for file in [common::WASM, MANIFEST_FILE] {
+        fs::copy(fixture.join(file), hello.join(file)).unwrap();
+    }
+    fs::write(project.join("cards.toml"), "").unwrap();
+    let project = project.canonicalize().unwrap();
+    start(&root.join("plugins"), cx);
+
+    let (workspace, cx) = cx.add_window_view(workspace_with_docks);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&project, window, cx).unwrap();
+    });
+    let found = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let tests = cx.try_global::<Tests>()?;
+            tests
+                .explorer()
+                .root("xmide.hello", &project)?
+                .item("deck::ace")?;
+            Some(())
+        })
+        .is_some()
+    };
+    wait_for("the tests of the project", cx, found);
+
+    // The plugin says the ace is debugged with a debugger nobody has: the window that
+    // has the root tells the user so, which is as far as it goes without one.
+    let run = cx.update(|_, cx| xm_workspace::debug_test("xmide.hello", &project, "deck::ace", cx));
+    let run = run.expect("the plugin debugs its tests");
+    let told = "Info Debug: Ace is debugged with cards-debug, which is not installed.";
+    wait_for("what the plugin says to debug", cx, |cx| {
+        notifications(cx).iter().any(|it| it == told)
+    });
+    // The run is over, with what its build printed, and nothing is being debugged.
+    let over = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let run = cx.global::<Tests>().explorer().run(run)?;
+            Some((run.is_finished(), run.output().to_string()))
+        })
+    };
+    wait_for("the end of the run", cx, |cx| {
+        over(cx) == Some((true, "printing deck::ace\n".to_string()))
+    });
+    assert!(workspace.read_with(cx, |workspace, _| workspace.debug_sessions().is_empty()));
+
+    // The king cannot be debugged: its run only ends, and nothing more is told.
+    let run =
+        cx.update(|_, cx| xm_workspace::debug_test("xmide.hello", &project, "deck::king", cx));
+    let run = run.expect("a run");
+    wait_for("the end of the king's run", cx, |cx| {
+        cx.update(|cx| {
+            let run = cx.global::<Tests>().explorer().run(run);
+            run.is_some_and(|run| run.is_finished())
+        })
+    });
+    assert_eq!(notifications(cx).len(), 1);
 }
 
 #[gpui::test]

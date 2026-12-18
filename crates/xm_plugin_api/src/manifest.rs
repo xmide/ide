@@ -85,6 +85,7 @@
 //! [contributes.tests]          # optional, once: the plugin finds and runs the tests of
 //!                              # some projects (decision-35)
 //! projects = ["cargo"]         # the project kinds, declared above, in whose roots it does
+//! debug = true                 # optional: a test can also be debugged (decision-52)
 //!
 //! [contributes.run]            # optional, once: the plugin finds what can be run in some
 //!                              # projects (decision-36)
@@ -507,6 +508,9 @@ impl DecorationsContribution {
 pub struct TestsContribution {
     /// The ids of project kinds of this plugin; at least one.
     pub projects: Vec<String>,
+    /// Whether a single test can be debugged (decision-52): the plugin answers
+    /// `debug-test` with what to debug.
+    pub debug: bool,
 }
 
 /// The plugin finds run configurations (decision-36): in the roots of some kinds of
@@ -785,6 +789,8 @@ struct RawDecorations {
 struct RawTests {
     #[serde(default)]
     projects: Vec<String>,
+    #[serde(default)]
+    debug: bool,
 }
 
 #[derive(Deserialize)]
@@ -1245,6 +1251,7 @@ impl Manifest {
                 check_references(field, &raw.projects, "contributes.projects", declared)?;
                 Some(TestsContribution {
                     projects: raw.projects,
+                    debug: raw.debug,
                 })
             }
             None => None,
@@ -2099,6 +2106,10 @@ name = "Debug"
         let manifest = Manifest::parse(FULL).unwrap();
         let tests = manifest.tests.as_ref().unwrap();
         assert_eq!(tests.projects, ["dotnet", "cargo"]);
+        // Its tests are not debugged unless it says so.
+        assert!(!tests.debug);
+        let debugged = FULL.replace(TESTS, &format!("{TESTS}\ndebug = true"));
+        assert!(Manifest::parse(&debugged).unwrap().tests.unwrap().debug);
 
         // The table is there once, and names nothing but its projects.
         let twice = format!("{FULL}\n[contributes.tests]\nprojects = [\"cargo\"]\n");

@@ -34,6 +34,13 @@ pub enum TestRequest {
         root: PathBuf,
         tests: Vec<String>,
     },
+    /// To have one test of a root debugged, as `run` (decision-52): the provider says what
+    /// to debug, which is taken with [`Tests::take_debugged`], and ends the run.
+    Debug {
+        run: RunId,
+        root: PathBuf,
+        test: String,
+    },
     /// To stop a run, which the provider still ends.
     Cancel(RunId),
 }
@@ -44,6 +51,8 @@ struct TestProvider {
     owner: Arc<str>,
     /// The ids of the owner's project kinds it finds tests in.
     kinds: Vec<String>,
+    /// Whether it can be asked to have a test debugged.
+    debugs: bool,
     ask: Ask,
 }
 
@@ -52,6 +61,9 @@ struct TestProvider {
 pub struct Tests {
     explorer: TestExplorer,
     providers: Vec<TestProvider>,
+    /// The runs that are to have a test debugged, and the id of the test of each, until
+    /// the provider has said what to debug.
+    debugged: Vec<(RunId, String)>,
     /// How many times the providers changed.
     version: u64,
 }
@@ -78,6 +90,7 @@ impl Tests {
         self.providers.push(TestProvider {
             owner: owner.into(),
             kinds,
+            debugs: false,
             ask: Rc::new(ask),
         });
         self.version += 1;
@@ -95,6 +108,37 @@ impl Tests {
             self.version += 1;
         }
         removed
+    }
+
+    /// The provider `owner` can be asked to have a single test debugged.
+    pub fn set_debugs(&mut self, owner: &str) {
+        let mut providers = self.providers.iter_mut();
+        if let Some(provider) = providers.find(|it| &*it.owner == owner) {
+            provider.debugs = true;
+            self.version += 1;
+        }
+    }
+
+    /// Whether the tests of `owner` can be debugged.
+    pub fn debugs(&self, owner: &str) -> bool {
+        let mut providers = self.providers.iter();
+        providers.any(|it| &*it.owner == owner && it.debugs)
+    }
+
+    /// The provider `owner` says what to debug for its run `run`: where, the folder of
+    /// the root, and the name of the test for the user. Once for a run, one started with
+    /// [`debug_test`] that is still going; `None` otherwise.
+    pub fn take_debugged(&mut self, owner: &str, run: RunId) -> Option<(PathBuf, String)> {
+        self.debugged.retain(|(run, _)| {
+            let going = self.explorer.run(*run).filter(|run| !run.is_finished());
+            going.is_some()
+        });
+        let at = self.debugged.iter().position(|(it, _)| *it == run)?;
+        let going = self.explorer.run(run).filter(|run| run.owner() == owner)?;
+        let root = going.root().to_path_buf();
+        let (_, test) = self.debugged.remove(at);
+        let item = self.explorer.root(owner, &root)?.item(&test)?;
+        Some((root, item.label.clone()))
     }
 
     fn ask_of(&self, owner: &str) -> Option<Ask> {
@@ -120,9 +164,38 @@ fn test_channel(owner: &str, root: &Path) -> SharedString {
 /// is no such root or provider. What the run prints goes to the output channel of the
 /// root, `Tests: <folder>`, which is emptied first unless another run of the root is going.
 pub fn run_tests(owner: &str, root: &Path, tests: Vec<String>, cx: &mut App) -> Option<RunId> {
+    let (run, ask) = start_run(owner, root, &tests, cx)?;
+    let root = root.to_path_buf();
+    ask(TestRequest::Run { run, root, tests }, cx);
+    Some(run)
+}
+
+/// Asks the provider `owner` to have the test `test` of its root `root` debugged
+/// (decision-52), as a run of that test alone, with its output where that of the root's
+/// runs is. `None` if the provider does not debug tests, or there is no such single test:
+/// a group is not debugged.
+pub fn debug_test(owner: &str, root: &Path, test: &str, cx: &mut App) -> Option<RunId> {
+    let all = cx.default_global::<Tests>();
+    let found = all.explorer.root(owner, root)?;
+    let is_single = found.item(test).is_some() && found.children(Some(test)).next().is_none();
+    if !all.debugs(owner) || !is_single {
+        return None;
+    }
+    let (run, ask) = start_run(owner, root, &[test.to_string()], cx)?;
+    cx.default_global::<Tests>()
+        .debugged
+        .push((run, test.to_string()));
+    let (root, test) = (root.to_path_buf(), test.to_string());
+    ask(TestRequest::Debug { run, root, test }, cx);
+    Some(run)
+}
+
+/// Starts a run in the model, with its output channel: the run, and how to ask its
+/// provider for it.
+fn start_run(owner: &str, root: &Path, tests: &[String], cx: &mut App) -> Option<(RunId, Ask)> {
     let all = cx.default_global::<Tests>();
     let ask = all.ask_of(owner)?;
-    let run = all.explorer.start_run(owner, root, &tests)?;
+    let run = all.explorer.start_run(owner, root, tests)?;
     let of_root = |it: &TestRun| it.owner() == owner && it.root() == root;
     let other = |it: &TestRun| !it.is_finished() && it.id != run && of_root(it);
     let alone = !all.explorer.runs().any(other);
@@ -136,9 +209,7 @@ pub fn run_tests(owner: &str, root: &Path, tests: Vec<String>, cx: &mut App) -> 
     if alone {
         channels.clear(&channel);
     }
-    let root = root.to_path_buf();
-    ask(TestRequest::Run { run, root, tests }, cx);
-    Some(run)
+    Some((run, ask))
 }
 
 /// Asks the provider of the run `run` to stop it, if it is going. Its end comes from the

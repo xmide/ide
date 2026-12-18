@@ -127,7 +127,7 @@ pub mod run {
         BuildStep, DebugRequest, RunConfiguration, RunDebug,
     };
 }
-use run::RunConfiguration;
+use run::{RunConfiguration, RunDebug};
 
 /// What the IDE asks of an open editor that keeps the file's data: save, undo, redo, reload.
 pub use bindings::xmide::plugin::editor::Request as EditorRequest;
@@ -238,6 +238,10 @@ pub trait HostHandler: Send + 'static {
 
     /// The plugin passes on what such a run printed.
     fn test_output(&mut self, _plugin_id: &str, _run: RunId, _text: &str) {}
+
+    /// The plugin says what to debug for a run started with [`Plugin::debug_test`]: once
+    /// for a run, before it finishes it.
+    fn debug_test(&mut self, _plugin_id: &str, _run: RunId, _how: RunDebug) {}
 
     /// The plugin ends such a run: nothing more is taken for it.
     fn finish_test_run(&mut self, _plugin_id: &str, _run: RunId) {}
@@ -450,6 +454,8 @@ struct State {
     run_roots: HashSet<String>,
     /// The runs of tests the plugin was asked for and has not finished.
     test_runs: HashSet<RunId>,
+    /// Those of them that are to say what to debug, and have not.
+    debug_runs: HashSet<RunId>,
     files_time: FilesTime,
     wasi: WasiCtx,
     table: ResourceTable,
@@ -645,7 +651,14 @@ impl bindings::xmide::plugin::tests::Host for State {
         }
     }
 
+    fn debug(&mut self, run: RunId, how: RunDebug) {
+        if self.test_runs.contains(&run) && self.debug_runs.remove(&run) {
+            self.handler.debug_test(&self.plugin_id, run, how);
+        }
+    }
+
     fn finish(&mut self, run: RunId) {
+        self.debug_runs.remove(&run);
         if self.test_runs.remove(&run) {
             self.handler.finish_test_run(&self.plugin_id, run);
         }
@@ -863,6 +876,7 @@ impl PluginHost {
             test_roots: HashSet::new(),
             run_roots: HashSet::new(),
             test_runs: HashSet::new(),
+            debug_runs: HashSet::new(),
             may_spawn: manifest.capabilities.contains(&Capability::Process),
             handler,
             files_time: FilesTime {
@@ -1152,6 +1166,35 @@ impl Plugin {
         let result = self.call(|exports, store| exports.call_run_tests(store, run, &root, tests));
         if result.is_err() {
             self.store.data_mut().test_runs.remove(&run);
+        }
+        result
+    }
+
+    /// Asks the plugin to have the test `test` of the project at `root` debugged, as the
+    /// run `run`: as [`Plugin::run_tests`], and what the plugin says to debug, once,
+    /// reaches the handler too.
+    ///
+    /// # Errors
+    /// As [`Plugin::run_tests`], and [`PluginError::NoTests`] too for a plugin whose
+    /// manifest does not say that its tests are debugged.
+    pub fn debug_test(&mut self, run: RunId, root: &Path, test: &str) -> Result<(), PluginError> {
+        let root = root.to_string_lossy().into_owned();
+        let debugs = self
+            .manifest
+            .tests
+            .as_ref()
+            .is_some_and(|tests| tests.debug);
+        if !debugs || !self.store.data().test_roots.contains(&root) {
+            return Err(self.no_tests(&root));
+        }
+        let state = self.store.data_mut();
+        state.test_runs.insert(run);
+        state.debug_runs.insert(run);
+        let result = self.call(|exports, store| exports.call_debug_test(store, run, &root, test));
+        if result.is_err() {
+            let state = self.store.data_mut();
+            state.test_runs.remove(&run);
+            state.debug_runs.remove(&run);
         }
         result
     }

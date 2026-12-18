@@ -17,6 +17,7 @@ use xm_plugin_host::{
     PluginError, PluginHost, ProgressChange, TextEdit,
     decorations::DecorationSet,
     run::RunConfiguration,
+    run::RunDebug,
     tests::{TestItem, TestResult},
     view,
 };
@@ -142,6 +143,14 @@ impl HostHandler for Recorder {
             lines.push(line);
         }
         self.0.lock().unwrap().push(lines.join(" | "));
+    }
+
+    fn debug_test(&mut self, plugin_id: &str, run: u64, how: RunDebug) {
+        let line = format!(
+            "{plugin_id} run {run} debugs with {} {}",
+            how.debugger, how.arguments
+        );
+        self.0.lock().unwrap().push(line);
     }
 
     fn finish_test_run(&mut self, plugin_id: &str, run: u64) {
@@ -668,6 +677,25 @@ fn a_plugin_is_asked_for_the_tests_of_a_project_and_to_run_and_cancel_them() {
         "xmide.hello run 9 finished",
     ];
     assert_eq!(since(before)[1..], cancelled);
+
+    // A test is debugged as a run too: what the plugin says to debug is taken once, and
+    // one it cannot debug is only finished.
+    let before = recorder.calls().len();
+    plugin.debug_test(10, root, "deck::ace").unwrap();
+    let debugged = [
+        "xmide.hello run 10 printed \"printing deck::ace\\n\"",
+        "xmide.hello run 10 debugs with cards-debug {\"card\": \"/cards/deck::ace\"}",
+        "xmide.hello run 10 finished",
+    ];
+    assert_eq!(since(before), debugged);
+    let before = recorder.calls().len();
+    plugin.debug_test(11, root, "deck::king").unwrap();
+    assert_eq!(since(before).len(), 2);
+    let refused = plugin.debug_test(12, Path::new("/elsewhere"), "deck::ace");
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "plugin xmide.hello finds no tests in /elsewhere"
+    );
 }
 
 #[test]

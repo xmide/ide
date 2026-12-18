@@ -70,6 +70,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "handle-document-closed",
             "discover-tests",
             "run-tests",
+            "debug-test",
             "cancel-test-run",
             "discover-run-configurations",
             "handle-notification-closed",
@@ -120,9 +121,22 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
 
     let tests = &resolve.interfaces[package.interfaces["tests"]];
     let functions: Vec<&str> = tests.functions.keys().map(String::as_str).collect();
-    assert_eq!(functions, ["set-items", "report", "output", "finish"]);
+    assert_eq!(
+        functions,
+        ["set-items", "report", "output", "debug", "finish"]
+    );
     let types: Vec<&str> = tests.types.keys().map(String::as_str).collect();
-    assert_eq!(types, ["run-id", "test-item", "test-state", "test-result"]);
+    // The first is the `run` interface's, used here.
+    assert_eq!(
+        types,
+        [
+            "run-debug",
+            "run-id",
+            "test-item",
+            "test-state",
+            "test-result"
+        ]
+    );
     assert!(
         world
             .imports

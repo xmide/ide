@@ -829,6 +829,23 @@ impl Plugin for Hello {
         tests::output(run, "late\n");
     }
 
+    /// A card is debugged once it is printed: said twice, and only the first counts. The
+    /// king cannot be debugged.
+    fn debug_test(run: tests::RunId, root: String, test: String) {
+        tests::output(run, &format!("printing {test}\n"));
+        if test != "deck::king" {
+            let how = |arguments: String| RunDebug {
+                debugger: "cards-debug".into(),
+                request: DebugRequest::Launch,
+                arguments,
+                build: None,
+            };
+            tests::debug(run, &how(format!(r#"{{"card": "{root}/{test}"}}"#)));
+            tests::debug(run, &how("{}".into()));
+        }
+        tests::finish(run);
+    }
+
     fn cancel_test_run(run: tests::RunId) {
         tests::output(run, "cancelled\n");
         tests::finish(run);

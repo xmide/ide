@@ -165,6 +165,7 @@ languages = ["greeting"]
 # The cards of a project of cards are its tests.
 [contributes.tests]
 projects = ["cards"]
+debug = true
 
 # And what can be run in it.
 [contributes.run]

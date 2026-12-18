@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use gpui::{
     Action, AnyView, AnyWindowHandle, App, AppContext, BorrowAppContext, Context, Entity, Global,
-    RenderImage, SharedString, Subscription, Task, WeakEntity, Window,
+    RenderImage, SharedString, Subscription, Task, WeakEntity, Window, WindowHandle,
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_editor::{Document, DocumentEvent};
@@ -1115,6 +1115,11 @@ impl Plugins {
             } => {
                 xm_workspace::test_output(&plugin_id, RunId(run), &text, cx);
             }
+            PluginEvent::TestDebug {
+                plugin_id,
+                run,
+                how,
+            } => debug_test(&plugin_id, RunId(run), how, cx),
             PluginEvent::TestRunFinished { plugin_id, run } => {
                 xm_workspace::finish_test_run(&plugin_id, RunId(run), cx);
             }
@@ -1475,6 +1480,40 @@ fn register_decorator(manifest: &Manifest, cx: &mut App) {
     registry.register(&manifest.id, decorates, tell);
 }
 
+/// A plugin said what to debug for a run it was asked to have a test debugged in
+/// (decision-52): the session starts in a window that has the root of the run among its
+/// tests, the one the user is in if it has. What it says for any other run is dropped.
+fn debug_test(plugin_id: &str, run: RunId, how: xm_plugin_host::run::RunDebug, cx: &mut App) {
+    let taken = cx.default_global::<Tests>().take_debugged(plugin_id, run);
+    let Some((root, label)) = taken else {
+        return;
+    };
+    let debug = match convert::run_debug(how) {
+        Ok(debug) => debug,
+        Err(wrong) => {
+            eprintln!("xmide: [{plugin_id}] {label} is not debugged: its arguments: {wrong}");
+            return;
+        }
+    };
+    let has_root = |window: &WindowHandle<Workspace>, cx: &App| {
+        let workspace = window.read(cx).ok();
+        let has = |it: &Workspace| it.test_roots().any(|it| it == (plugin_id, root.as_path()));
+        workspace.is_some_and(has)
+    };
+    let active = cx.active_window().and_then(|window| window.downcast());
+    let active = active.filter(|window| has_root(window, cx));
+    let workspace = active.or_else(|| {
+        let mut windows = cx.windows().into_iter();
+        let mut windows = windows.by_ref().filter_map(|window| window.downcast());
+        windows.find(|window| has_root(window, cx))
+    });
+    if let Some(workspace) = workspace {
+        let _ = workspace.update(cx, |workspace, window, cx| {
+            workspace.debug_as(plugin_id, &root, label, debug, window, cx);
+        });
+    }
+}
+
 /// Makes a plugin that was just activated and finds tests the provider of the tests of its
 /// project kinds, under its id (decision-35): what the IDE asks about them goes to the
 /// plugin, on its thread.
@@ -1493,12 +1532,17 @@ fn register_tests(manifest: &Manifest, cx: &mut App) {
             TestRequest::Run { run, root, tests } => {
                 runtime.run_tests(&plugin_id, run.0, root, tests);
             }
+            TestRequest::Debug { run, root, test } => {
+                runtime.debug_test(&plugin_id, run.0, root, test);
+            }
             TestRequest::Cancel(run) => runtime.cancel_test_run(&plugin_id, run.0),
         }
     };
     let registry = cx.default_global::<Tests>();
     if let Err(error) = registry.register(&manifest.id, tests.projects.clone(), ask) {
         eprintln!("xmide: [{}] not asked for tests: {error}", manifest.id);
+    } else if tests.debug {
+        registry.set_debugs(&manifest.id);
     }
 }
 

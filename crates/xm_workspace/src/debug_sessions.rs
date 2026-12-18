@@ -57,8 +57,8 @@ use crate::debug_stop::{DebugStop, StopAnswer};
 use crate::debug_variables::VariablesAnswer;
 use crate::output::OutputChannels;
 use crate::{
-    CommandPalette, Notification, NotificationLevel, PaletteEvent, RunConfigurations, Workspace,
-    language_id, notify,
+    CommandPalette, Notification, NotificationLevel, PaletteEvent, RunConfigurations, RunDebug,
+    Workspace, language_id, notify,
 };
 
 /// Makes the arguments of a configuration: it is given a function that says what each
@@ -428,35 +428,52 @@ impl Workspace {
         let all = cx.try_global::<RunConfigurations>();
         let found = all.and_then(|all| all.of(owner, root));
         let found = found.and_then(|all| all.iter().find(|it| it.id == id));
-        let candidate = match found.map(|it| (it.label.clone(), it.debug.clone())) {
-            None => Err("It can no longer be run.".to_string()),
-            Some((label, None)) => Err(format!("{label} does not say how it is debugged.")),
-            Some((label, Some(debug))) => {
-                let registry = cx.try_global::<DebuggerRegistry>();
-                let debuggers = registry.map_or(&[][..], DebuggerRegistry::debuggers);
-                let called = |it: &&DeclaredDebugger| *it.id == *debug.debugger;
-                let own = debuggers
-                    .iter()
-                    .filter(called)
-                    .find(|it| &*it.owner == owner);
-                let debugger = own.or_else(|| debuggers.iter().find(called));
-                let name = &debug.debugger;
-                let missing =
-                    || format!("{label} is debugged with {name}, which is not installed.");
-                debugger.cloned().ok_or_else(missing).map(|debugger| {
-                    let arguments = debug.arguments;
-                    let build = debug.build.map(|step| DebugBuild {
-                        owner: owner.to_string(),
-                        step,
-                    });
-                    let configuration = DeclaredDebugConfiguration {
-                        name: label.into(),
-                        start: debug.start,
-                        arguments: Rc::new(move |_| arguments.clone()),
-                    };
-                    (build, (debugger, configuration))
-                })
+        match found.map(|it| (it.label.clone(), it.debug.clone())) {
+            None => self.say_debug_refusal(Err("It can no longer be run.".to_string()), cx),
+            Some((label, None)) => {
+                let refusal = format!("{label} does not say how it is debugged.");
+                self.say_debug_refusal(Err(refusal), cx);
             }
+            Some((label, Some(debug))) => self.debug_as(owner, root, label, debug, window, cx),
+        }
+    }
+
+    /// Debugs something of `owner` in `root`, called `label`, with what `debug` says: a
+    /// run configuration, or a test whose provider said what to debug (decision-52).
+    /// Where it cannot be, the user is told why.
+    pub fn debug_as(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        label: String,
+        debug: RunDebug,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let candidate = {
+            let registry = cx.try_global::<DebuggerRegistry>();
+            let debuggers = registry.map_or(&[][..], DebuggerRegistry::debuggers);
+            let called = |it: &&DeclaredDebugger| *it.id == *debug.debugger;
+            let own = debuggers
+                .iter()
+                .filter(called)
+                .find(|it| &*it.owner == owner);
+            let debugger = own.or_else(|| debuggers.iter().find(called));
+            let name = &debug.debugger;
+            let missing = || format!("{label} is debugged with {name}, which is not installed.");
+            debugger.cloned().ok_or_else(missing).map(|debugger| {
+                let arguments = debug.arguments;
+                let build = debug.build.map(|step| DebugBuild {
+                    owner: owner.to_string(),
+                    step,
+                });
+                let configuration = DeclaredDebugConfiguration {
+                    name: label.into(),
+                    start: debug.start,
+                    arguments: Rc::new(move |_| arguments.clone()),
+                };
+                (build, (debugger, configuration))
+            })
         };
         let started = candidate.and_then(|(build, candidate)| {
             let (file, root) = (PathBuf::new(), root.to_path_buf());

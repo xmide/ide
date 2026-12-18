@@ -67,6 +67,7 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
             "handle-document-closed",
             "discover-tests",
             "run-tests",
+            "debug-test",
             "cancel-test-run",
             "discover-run-configurations",
             "handle-notification-closed",

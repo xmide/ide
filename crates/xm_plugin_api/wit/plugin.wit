@@ -187,6 +187,14 @@ world plugin {
     /// runs may be going at once.
     export run-tests: func(run: run-id, root: string, tests: list<string>);
 
+    /// Asks the plugin to have one test of the project at `root` debugged: `test` is the id
+    /// of a single test, not of a group. Only called if the manifest's `contributes.tests`
+    /// says `debug = true`. It is a run as those of `run-tests`, named `run`: the plugin
+    /// does what it takes to know what to debug (builds the test), passing on what that
+    /// prints with `output`, says it with `debug` of the `tests` interface, and must
+    /// `finish` the run, whatever happens. A plugin that cannot just finishes it.
+    export debug-test: func(run: run-id, root: string, test: string);
+
     /// Tells the plugin that the user no longer wants a run: it should stop it and
     /// `finish` it. Results reported before that still count.
         export cancel-test-run: func(run: run-id);

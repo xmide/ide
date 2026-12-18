@@ -62,6 +62,10 @@
 //!         tests::finish(run);
 //!     }
 //!
+//!     fn debug_test(run: tests::RunId, _root: String, _test: String) {
+//!         tests::finish(run);
+//!     }
+//!
 //!     fn cancel_test_run(_: tests::RunId) {}
 //!
 //!     fn discover_run_configurations(_root: String, _project: String) {}
@@ -139,7 +143,7 @@ pub mod decorations {
 /// interface.
 pub mod tests {
     pub use super::bindings::xmide::plugin::tests::{
-        RunId, TestItem, TestResult, TestState, finish, output, report, set_items,
+        RunId, TestItem, TestResult, TestState, debug, finish, output, report, set_items,
     };
 }
 

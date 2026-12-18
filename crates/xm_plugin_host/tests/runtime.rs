@@ -321,6 +321,21 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         next(&events),
         PluginEvent::TestRunFinished { plugin_id, run: 5 } if plugin_id == "xmide.hello"
     ));
+    // A test to debug: a run in which the plugin says what to debug.
+    runtime.debug_test("xmide.hello", 7, cards.clone(), "deck::ace".into());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TestOutput { run: 7, text, .. } if text == "printing deck::ace\n"
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TestDebug { plugin_id, run: 7, how }
+            if plugin_id == "xmide.hello" && how.debugger == "cards-debug"
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::TestRunFinished { run: 7, .. }
+    ));
     // A run that cannot be started is over at once; a question that cannot be put is
     // only reported.
     runtime.run_tests("xmide.twin", 6, cards.clone(), Vec::new());
