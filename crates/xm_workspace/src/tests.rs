@@ -8644,6 +8644,7 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
                 start: DebugStart::Launch,
                 arguments,
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.update(|_, cx| {
             let registry = cx.default_global::<DebuggerRegistry>();
@@ -8720,6 +8721,7 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
         program: fake_debug_adapter().to_string_lossy().into_owned(),
         args: Vec::new(),
         configurations: Vec::new(),
+        launch: DebugLaunchFields::default(),
     };
     cx.update(|_, cx| {
         let languages = cx.default_global::<LanguageIdRegistry>();
@@ -8850,6 +8852,7 @@ fn a_debug_session_is_sent_the_breakpoints_and_what_it_answers_is_shown(cx: &mut
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| Value::Null),
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -9035,6 +9038,7 @@ fn a_debug_session_is_sent_the_breakpoints_of_the_files_inside_its_folder_only(
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -9171,6 +9175,7 @@ fn a_debug_session_follows_what_its_adapter_says_of_a_breakpoint_later(cx: &mut 
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -9268,6 +9273,7 @@ fn a_breakpoint_is_shown_on_the_line_a_debug_session_took_it_on(cx: &mut TestApp
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -9396,6 +9402,7 @@ fn breakpoint_options_the_adapter_cannot_honour_are_shown_and_not_sent(cx: &mut 
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| Value::Null),
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -9524,6 +9531,7 @@ fn start_debugging_asks_once_what_to_debug_a_project_with(cx: &mut TestAppContex
             program: fake_debug_adapter().to_string_lossy().into_owned(),
             args: Vec::new(),
             configurations: configurations.iter().copied().map(configuration).collect(),
+            launch: DebugLaunchFields::default(),
         };
         let registry = cx.default_global::<DebuggerRegistry>();
         registry.register(debugger("card-debug", &["Run", "Attach"]));
@@ -9648,6 +9656,7 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -9798,6 +9807,7 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -9953,6 +9963,7 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -10116,6 +10127,7 @@ fn what_is_chosen_beside_the_tabs_is_run_stopped_and_debugged(cx: &mut TestAppCo
             program: fake_debug_adapter().to_string_lossy().into_owned(),
             args: Vec::new(),
             configurations: Vec::new(),
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -10308,6 +10320,7 @@ fn the_variables_of_the_chosen_frame_are_listed_and_asked_for_when_opened(cx: &m
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -10420,6 +10433,7 @@ fn declare_game_debuggers(card: &std::path::Path, dice: &std::path::Path, cx: &m
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     }
@@ -10704,6 +10718,7 @@ fn what_a_debug_session_prints_is_kept_in_an_output_channel(cx: &mut TestAppCont
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -12163,6 +12178,8 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
                 [[run]]\nname = \"Lost\"\nprogram = \"true\"\n\
                 [run.debug]\ndebugger = \"nobody\"\n";
     std::fs::write(&file, text).unwrap();
+    let started = real.join("started.json");
+    let record = format!("--record-start={}", started.display());
     let (workspace, cx) = open_workspace(cx);
     cx.update(|_, cx| {
         let kinds = cx.default_global::<ProjectKindRegistry>();
@@ -12177,12 +12194,20 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
-            args: Vec::new(),
+            args: vec![record],
             configurations: vec![DeclaredDebugConfiguration {
                 name: "Debug card".into(),
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
+            // What its adapter calls what a program is started with.
+            launch: DebugLaunchFields {
+                program: Some("program".into()),
+                args: Some("argv".into()),
+                cwd: Some("folder".into()),
+                env: Some("environment".into()),
+                env_as_list: true,
+            },
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -12217,9 +12242,9 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
             id: "deal".into(),
             label: "Deal".into(),
             program: "true".into(),
-            args: Vec::new(),
-            cwd: None,
-            env: Vec::new(),
+            args: vec!["--fast".into()],
+            cwd: Some("table".into()),
+            env: vec![("SUIT".into(), "hearts".into())],
             debug: Some(RunDebug {
                 debugger: "card-debug".into(),
                 start: DebugStart::Launch,
@@ -12291,6 +12316,17 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
         ("cards", "card-debug", "Deal")
     );
     assert!(notified(cx).is_empty());
+    // The adapter was told, in its own names, the folder and the environment the
+    // configuration is run with; not its arguments, as its debug part names another
+    // program than the one that is run.
+    let told = std::fs::read_to_string(&started).unwrap();
+    let told: serde_json::Value = serde_json::from_str(&told).unwrap();
+    let expected = serde_json::json!({
+        "program": "deal",
+        "folder": app.join("table"),
+        "environment": ["SUIT=hearts"],
+    });
+    assert_eq!(told, expected);
 
     // Not twice, and not with a debugger nobody declared: the user is told.
     debug(1, cx);
@@ -12327,6 +12363,7 @@ fn what_is_debugged_is_built_first_and_not_debugged_if_that_fails(cx: &mut TestA
             program: fake_debug_adapter().to_string_lossy().into_owned(),
             args: Vec::new(),
             configurations: Vec::new(),
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -12486,6 +12523,7 @@ fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut Tes
                 start: DebugStart::Launch,
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
+            launch: DebugLaunchFields::default(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -12870,4 +12908,90 @@ fn the_users_run_file_is_opened_and_written_with_an_example_if_missing(cx: &mut 
     cx.run_until_parked();
     assert!(std::fs::read_to_string(&file).unwrap().contains("Mine"));
     assert_eq!(shown(cx), [file]);
+}
+
+#[test]
+fn what_a_configuration_is_run_with_fills_what_its_debugger_names_and_was_left_out() {
+    use serde_json::json;
+    let run = RunConfiguration {
+        id: "serve".into(),
+        label: "Serve".into(),
+        program: "bin/server".into(),
+        args: vec!["--port".into(), "8080".into()],
+        cwd: Some("app".into()),
+        env: vec![("LOG".into(), "debug".into())],
+        debug: None,
+    };
+    let root = std::path::Path::new("/ws");
+    let all = DebugLaunchFields {
+        program: Some("program".into()),
+        args: Some("args".into()),
+        cwd: Some("cwd".into()),
+        env: Some("env".into()),
+        env_as_list: false,
+    };
+    let filled =
+        |fields: &DebugLaunchFields, mut told: serde_json::Value, run: &RunConfiguration| {
+            fields.fill(&mut told, run, root);
+            told
+        };
+    // Nothing said: everything is the configuration's. A path is from its folder.
+    let expected = json!({
+        "program": "/ws/app/bin/server",
+        "args": ["--port", "8080"],
+        "cwd": "/ws/app",
+        "env": {"LOG": "debug"},
+    });
+    assert_eq!(filled(&all, serde_json::Value::Null, &run), expected);
+    // What the debug part says stays, and with a program of its own, so do the arguments
+    // it does not give.
+    let told = json!({"program": "/other", "env": {"A": "b"}, "stopOnEntry": true});
+    let expected = json!({
+        "program": "/other",
+        "env": {"A": "b"},
+        "stopOnEntry": true,
+        "cwd": "/ws/app",
+    });
+    assert_eq!(filled(&all, told, &run), expected);
+    assert_eq!(filled(&all, json!({"args": []}), &run)["args"], json!([]));
+
+    // A name is looked for in the PATH; the root is the folder of one without its own; an
+    // environment as a list; no environment at all is not written.
+    let list = DebugLaunchFields {
+        env_as_list: true,
+        ..all.clone()
+    };
+    let plain = RunConfiguration {
+        program: "server".into(),
+        cwd: None,
+        ..run.clone()
+    };
+    let expected = json!({
+        "program": "server",
+        "args": ["--port", "8080"],
+        "cwd": "/ws",
+        "env": ["LOG=debug"],
+    });
+    assert_eq!(filled(&list, json!({}), &plain), expected);
+    let bare = RunConfiguration {
+        env: Vec::new(),
+        ..plain
+    };
+    assert!(filled(&list, json!({}), &bare).get("env").is_none());
+
+    // What the debugger does not name is not filled: the arguments never without the
+    // program, and nothing at all by one that names nothing.
+    let some = DebugLaunchFields {
+        program: None,
+        cwd: None,
+        ..all
+    };
+    assert_eq!(
+        filled(&some, json!({}), &run),
+        json!({"env": {"LOG": "debug"}})
+    );
+    let none = DebugLaunchFields::default();
+    assert_eq!(filled(&none, json!({"a": 1}), &run), json!({"a": 1}));
+    // What is not a table of arguments is left as it is.
+    assert_eq!(filled(&list, json!([1]), &run), json!([1]));
 }

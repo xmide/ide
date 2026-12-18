@@ -43,7 +43,8 @@ pub struct RunConfiguration {
 
 /// What a run configuration is debugged with (decision-37): a debugger, and what its
 /// adapter is told. The program, arguments, folder and environment of the configuration
-/// are for running it; the adapter is told only this.
+/// are for running it; the adapter is told this, with what of those its debugger says how
+/// to tell and this leaves out (decision-56, `DebugLaunchFields::fill`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunDebug {
     /// The id of a debugger that has an adapter (see `debug_sessions.rs`): one of the

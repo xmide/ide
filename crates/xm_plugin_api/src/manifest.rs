@@ -70,6 +70,18 @@
 //!                              # needs the capability "process"
 //! args = []                    # optional, only with a program
 //!
+//! [contributes.debuggers.launch]  # optional, only with a program: the names its adapter
+//!                              # gives, in the arguments of a launch, to what a program is
+//!                              # started with. A run configuration that is debugged has
+//!                              # them filled from its own, where its debug part leaves
+//!                              # them out (decision-56). Each is optional.
+//! program = "program"          # the program; with it, and only if the debug part names
+//! args = "args"                # none, also its arguments
+//! cwd = "cwd"                  # the folder it is started in
+//! env = "env"                  # its environment
+//! env-format = "map"           # optional, only with env: "map" (the default), an object,
+//!                              # or "list", texts written NAME=value
+//!
 //! [[contributes.debuggers.configurations]]  # optional, only with a program: something
 //!                              # the debugger above can be started on, for the file being
 //!                              # edited; without any, only run configurations start it
@@ -383,6 +395,21 @@ pub struct DebugAdapterContribution {
     /// What the debugger can be started on for the file being edited. Without any, it is
     /// started only for the run configurations that name it (decision-51).
     pub configurations: Vec<DebugConfiguration>,
+    /// Which fields of a launch take what a run configuration has (decision-56).
+    pub launch: LaunchFields,
+}
+
+/// The names a debug adapter gives, in the arguments of a launch, to what every program
+/// is started with. A field without a name is never filled by the IDE.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchFields {
+    pub program: Option<String>,
+    /// The program's arguments: filled only together with the program.
+    pub args: Option<String>,
+    pub cwd: Option<String>,
+    pub env: Option<String>,
+    /// Whether the environment is a list of `NAME=value` texts, and not an object.
+    pub env_as_list: bool,
 }
 
 impl DebugAdapterContribution {
@@ -729,8 +756,20 @@ struct RawDebugger {
     languages: Vec<String>,
     program: Option<String>,
     args: Option<Vec<String>>,
+    launch: Option<RawLaunch>,
     #[serde(default)]
     configurations: Vec<RawDebugConfiguration>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLaunch {
+    program: Option<String>,
+    args: Option<String>,
+    cwd: Option<String>,
+    env: Option<String>,
+    #[serde(rename = "env-format")]
+    env_format: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -930,6 +969,51 @@ fn check_icon(field: &str, icon: &str) -> Result<PathBuf, ManifestError> {
 
 /// `program` must name a program: a name, an absolute path, or a path that stays inside
 /// the plugin's folder.
+/// Checks the names a debugger gives to what a program is started with.
+fn check_launch(
+    field: &dyn Fn(&str) -> String,
+    raw: RawLaunch,
+) -> Result<LaunchFields, ManifestError> {
+    let named = [
+        ("program", &raw.program),
+        ("args", &raw.args),
+        ("cwd", &raw.cwd),
+        ("env", &raw.env),
+    ];
+    let mut seen = HashSet::new();
+    for (key, name) in named {
+        let Some(name) = name else { continue };
+        if name.trim().is_empty() {
+            return Err(invalid(field(key), "the name of a field cannot be empty"));
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(invalid(field(key), format!("'{name}' is used twice")));
+        }
+    }
+    if raw.args.is_some() && raw.program.is_none() {
+        let message = "the arguments are filled only with the program: name it too";
+        return Err(invalid(field("args"), message));
+    }
+    let env_as_list = match raw.env_format.as_deref() {
+        None | Some("map") => false,
+        Some("list") => true,
+        Some(other) => {
+            let message = format!("'{other}' is not map or list");
+            return Err(invalid(field("env-format"), message));
+        }
+    };
+    if raw.env_format.is_some() && raw.env.is_none() {
+        return Err(invalid(field("env-format"), "only with env"));
+    }
+    Ok(LaunchFields {
+        program: raw.program,
+        args: raw.args,
+        cwd: raw.cwd,
+        env: raw.env,
+        env_as_list,
+    })
+}
+
 fn check_program(field: String, program: &str) -> Result<(), ManifestError> {
     if program.trim().is_empty() {
         return Err(invalid(field, "must not be empty"));
@@ -1216,10 +1300,15 @@ impl Manifest {
                             arguments,
                         });
                     }
+                    let launch = match debugger.launch {
+                        Some(raw) => check_launch(&|key| field(&format!("launch.{key}")), raw)?,
+                        None => LaunchFields::default(),
+                    };
                     Some(DebugAdapterContribution {
                         program,
                         args: debugger.args.unwrap_or_default(),
                         configurations,
+                        launch,
                     })
                 }
                 None => {
@@ -1230,6 +1319,9 @@ impl Manifest {
                     }
                     if !debugger.configurations.is_empty() {
                         return Err(invalid(field("configurations"), message));
+                    }
+                    if debugger.launch.is_some() {
+                        return Err(invalid(field("launch"), message));
                     }
                     None
                 }
@@ -1414,6 +1506,13 @@ id = "lldb"
 languages = ["rust", "cmake"]
 program = "bin/lldb-dap"
 args = ["--quiet"]
+
+[contributes.debuggers.launch]
+program = "program"
+args = "args"
+cwd = "cwd"
+env = "env"
+env-format = "list"
 
 [[contributes.debuggers.configurations]]
 name = "Debug file"
@@ -1920,6 +2019,37 @@ entry = "tiny.wasm"
                 changed("program = \"bin/lldb-dap\"\nargs = [\"--quiet\"]", ""),
                 "contributes.debuggers[0].configurations",
             ),
+            // What a launch is told: names, each once, the arguments with the program.
+            (
+                changed(
+                    "cwd = \"cwd\"\nenv = \"env\"",
+                    "cwd = \"env\"\nenv = \"env\"",
+                ),
+                "contributes.debuggers[0].launch.env",
+            ),
+            (
+                changed("args = \"args\"\ncwd", "args = \" \"\ncwd"),
+                "contributes.debuggers[0].launch.args",
+            ),
+            (
+                changed("program = \"program\"\nargs = \"args\"", "args = \"args\""),
+                "contributes.debuggers[0].launch.args",
+            ),
+            (
+                changed("env-format = \"list\"", "env-format = \"pairs\""),
+                "contributes.debuggers[0].launch.env-format",
+            ),
+            (
+                changed("env = \"env\"\nenv-format", "env-format"),
+                "contributes.debuggers[0].launch.env-format",
+            ),
+            (
+                changed(
+                    "id = \"scripts\"\nlanguages = [\"cmake\"]\n",
+                    "id = \"scripts\"\nlanguages = [\"cmake\"]\n[contributes.debuggers.launch]\n",
+                ),
+                "contributes.debuggers[1].launch",
+            ),
             // A language server is a program the IDE runs for the plugin.
             (changed("\"process\", ", ""), "capabilities"),
         ];
@@ -2020,6 +2150,21 @@ entry = "tiny.wasm"
         assert_eq!(adapter.args, ["--quiet"]);
         let own = Path::new("/plugins/hello/bin/lldb-dap");
         assert_eq!(adapter.program_path(Path::new("/plugins/hello")), own);
+        // What its adapter calls what a program is started with; nothing unless said.
+        let launch = LaunchFields {
+            program: Some("program".into()),
+            args: Some("args".into()),
+            cwd: Some("cwd".into()),
+            env: Some("env".into()),
+            env_as_list: true,
+        };
+        assert_eq!(adapter.launch, launch);
+        let bare = FULL
+            .replace("env-format = \"list\"", "")
+            .replace("args = \"args\"", "");
+        let bare = Manifest::parse(&bare).unwrap();
+        let launch = &bare.debuggers[0].adapter.as_ref().unwrap().launch;
+        assert_eq!((launch.args.as_ref(), launch.env_as_list), (None, false));
         let [file, attach] = &adapter.configurations[..] else {
             panic!("not two configurations");
         };

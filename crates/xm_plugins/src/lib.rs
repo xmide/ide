@@ -54,11 +54,11 @@ use xm_plugin_host::{
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     BottomPanelRegistry, BreakpointLanguages, CustomEditorData, CustomEditorRegistry,
-    CustomEditorView, DebugArguments, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration,
-    DeclaredDebugger, DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest,
-    LanguageIdRegistry, LanguageServerRegistry, Notification, NotificationCenter,
-    NotificationLevel, OutputChannels, OwnerIcon, OwnerIcons, PanelButton, PanelIcon, Progress,
-    ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId, SavedView,
+    CustomEditorView, DebugArguments, DebugLaunchFields, DebugStart, DebuggerRegistry,
+    DeclaredDebugConfiguration, DeclaredDebugger, DeclaredLanguageServer, DecoratorRegistry,
+    DocumentNews, EditorRequest, LanguageIdRegistry, LanguageServerRegistry, Notification,
+    NotificationCenter, NotificationLevel, OutputChannels, OwnerIcon, OwnerIcons, PanelButton,
+    PanelIcon, Progress, ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId, SavedView,
     SecondarySidePanelRegistry, SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
 };
 
@@ -1643,6 +1643,13 @@ fn register_debuggers(manifest: &Manifest, folder: &Path, cx: &mut App) {
             program: adapter.program_path(folder).to_string_lossy().into_owned(),
             args: adapter.args.clone(),
             configurations: adapter.configurations.iter().map(configuration).collect(),
+            launch: DebugLaunchFields {
+                program: adapter.launch.program.clone(),
+                args: adapter.launch.args.clone(),
+                cwd: adapter.launch.cwd.clone(),
+                env: adapter.launch.env.clone(),
+                env_as_list: adapter.launch.env_as_list,
+            },
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     }

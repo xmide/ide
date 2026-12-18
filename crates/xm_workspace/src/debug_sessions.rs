@@ -57,8 +57,8 @@ use crate::debug_stop::{DebugStop, StopAnswer};
 use crate::debug_variables::VariablesAnswer;
 use crate::output::OutputChannels;
 use crate::{
-    CommandPalette, Notification, NotificationLevel, PaletteEvent, RunConfigurations, RunDebug,
-    Workspace, language_id, notify,
+    CommandPalette, Notification, NotificationLevel, PaletteEvent, RunConfiguration,
+    RunConfigurations, RunDebug, Workspace, language_id, notify,
 };
 
 /// Makes the arguments of a configuration: it is given a function that says what each
@@ -91,6 +91,74 @@ pub struct DeclaredDebugger {
     pub args: Vec<String>,
     /// What Start Debugging starts it on; without any, only run configurations do.
     pub configurations: Vec<DeclaredDebugConfiguration>,
+    /// Which fields of a launch take what a run configuration has.
+    pub launch: DebugLaunchFields,
+}
+
+/// The names an adapter gives, in the arguments of a launch, to what every program is
+/// started with (decision-56). A run configuration that is debugged has those filled from
+/// its own program, arguments, folder and environment where its debug part leaves them
+/// out: see [`DebugLaunchFields::fill`]. One the debugger does not name is never filled.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DebugLaunchFields {
+    pub program: Option<String>,
+    pub args: Option<String>,
+    pub cwd: Option<String>,
+    pub env: Option<String>,
+    /// Whether the environment is a list of `NAME=value` texts, and not an object.
+    pub env_as_list: bool,
+}
+
+impl DebugLaunchFields {
+    /// Fills in `arguments`, what the adapter is told with a launch, what `run` is run
+    /// with in `root`, where `arguments` does not say it already.
+    ///
+    /// The folder and the environment are the program's however it is started. The
+    /// program and its arguments are filled only together, and only if `arguments` names no
+    /// program: one that does debugs something else than what the configuration runs (what
+    /// `cargo run` builds, say), and the arguments of the one are not those of the other.
+    pub fn fill(&self, arguments: &mut serde_json::Value, run: &RunConfiguration, root: &Path) {
+        use serde_json::Value;
+        if arguments.is_null() {
+            *arguments = Value::Object(serde_json::Map::new());
+        }
+        let Value::Object(told) = arguments else {
+            return;
+        };
+        let text = |path: &Path| Value::String(path.to_string_lossy().into_owned());
+        let cwd = run
+            .cwd
+            .as_ref()
+            .map_or(root.to_path_buf(), |cwd| root.join(cwd));
+        if let Some(program) = self.program.as_ref().filter(|it| !told.contains_key(*it)) {
+            // A name is looked for in the PATH by the adapter too; a path is from the folder.
+            let is_path = Path::new(&run.program).components().count() > 1;
+            let path = if is_path {
+                cwd.join(&run.program)
+            } else {
+                run.program.clone().into()
+            };
+            told.insert(program.clone(), text(&path));
+            if let Some(args) = self.args.as_ref().filter(|it| !told.contains_key(*it)) {
+                told.insert(args.clone(), run.args.clone().into());
+            }
+        }
+        if let Some(field) = self.cwd.as_ref().filter(|it| !told.contains_key(*it)) {
+            told.insert(field.clone(), text(&cwd));
+        }
+        let field = self.env.as_ref().filter(|it| !told.contains_key(*it));
+        if let Some(field) = field.filter(|_| !run.env.is_empty()) {
+            let env = run.env.iter();
+            let env = match self.env_as_list {
+                true => env.map(|(name, value)| format!("{name}={value}")).collect(),
+                false => Value::Object(
+                    env.map(|(name, value)| (name.clone(), value.clone().into()))
+                        .collect(),
+                ),
+            };
+            told.insert(field.clone(), env);
+        }
+    }
 }
 
 /// The debuggers that can be started, in declaration order.
@@ -428,13 +496,21 @@ impl Workspace {
         let all = cx.try_global::<RunConfigurations>();
         let found = all.and_then(|all| all.of(owner, root));
         let found = found.and_then(|all| all.iter().find(|it| it.id == id));
-        match found.map(|it| (it.label.clone(), it.debug.clone())) {
+        match found.map(|it| (it.clone(), it.debug.clone())) {
             None => self.say_debug_refusal(Err("It can no longer be run.".to_string()), cx),
-            Some((label, None)) => {
-                let refusal = format!("{label} does not say how it is debugged.");
+            Some((run, None)) => {
+                let refusal = format!("{} does not say how it is debugged.", run.label);
                 self.say_debug_refusal(Err(refusal), cx);
             }
-            Some((label, Some(debug))) => self.debug_as(owner, root, label, debug, window, cx),
+            Some((run, Some(mut debug))) => {
+                // What it is run with is what it is debugged with, where its debug part
+                // does not say otherwise and its debugger says how (decision-56).
+                let debugger = Self::debugger_called(owner, &debug.debugger, cx);
+                if let Some(debugger) = debugger.filter(|_| debug.start == DebugStart::Launch) {
+                    debugger.launch.fill(&mut debug.arguments, &run, root);
+                }
+                self.debug_as(owner, root, run.label, debug, window, cx);
+            }
         }
     }
 
@@ -451,17 +527,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let candidate = {
-            let registry = cx.try_global::<DebuggerRegistry>();
-            let debuggers = registry.map_or(&[][..], DebuggerRegistry::debuggers);
-            let called = |it: &&DeclaredDebugger| *it.id == *debug.debugger;
-            let own = debuggers
-                .iter()
-                .filter(called)
-                .find(|it| &*it.owner == owner);
-            let debugger = own.or_else(|| debuggers.iter().find(called));
+            let debugger = Self::debugger_called(owner, &debug.debugger, cx);
             let name = &debug.debugger;
             let missing = || format!("{label} is debugged with {name}, which is not installed.");
-            debugger.cloned().ok_or_else(missing).map(|debugger| {
+            debugger.ok_or_else(missing).map(|debugger| {
                 let arguments = debug.arguments;
                 let build = debug.build.map(|step| DebugBuild {
                     owner: owner.to_string(),
@@ -480,6 +549,16 @@ impl Workspace {
             self.build_and_debug(build, file, root, candidate, window, cx)
         });
         self.say_debug_refusal(started, cx);
+    }
+
+    /// The debugger called `id`: one of `owner`, else the first so called.
+    fn debugger_called(owner: &str, id: &str, cx: &App) -> Option<DeclaredDebugger> {
+        let registry = cx.try_global::<DebuggerRegistry>();
+        let debuggers = registry.map_or(&[][..], DebuggerRegistry::debuggers);
+        let called = |it: &&DeclaredDebugger| *it.id == *id;
+        let mut own = debuggers.iter().filter(called);
+        let own = own.find(|it| &*it.owner == owner);
+        own.or_else(|| debuggers.iter().find(called)).cloned()
     }
 
     /// Starts the adapter of a debugger on one of its configurations, for `file`, unless

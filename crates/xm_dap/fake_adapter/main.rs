@@ -16,6 +16,8 @@
 //!   on the second line of the file.
 //! - `--record=<file>`: adds to that file, a line each, the arguments of every
 //!   `setBreakpoints` it is sent, before it answers.
+//! - `--record-start=<file>`: writes to that file the arguments of the `launch` or
+//!   `attach` it is sent.
 //!
 //! As some real adapters do, it answers `launch` or `attach` only once the configuration
 //! is done. Then it says what it was started with (an `output` event with the folder it
@@ -136,7 +138,13 @@ fn main() {
                 let failure = json!({"message": "failed", "body": {"error": error}});
                 sender.respond(&message, Err(failure));
             }
-            Some("launch" | "attach") => start = message.clone(),
+            Some("launch" | "attach") => {
+                if let Some(file) = arguments_named("--record-start=", &arguments_given) {
+                    let arguments = message["arguments"].to_string();
+                    std::fs::write(file, arguments).expect("the record can be written");
+                }
+                start = message.clone();
+            }
             Some("configurationDone") => sender.respond(&message, Ok(Value::Null)),
             Some("setBreakpoints") => {
                 let arguments = &message["arguments"];

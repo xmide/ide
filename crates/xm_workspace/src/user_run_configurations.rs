@@ -20,6 +20,12 @@
 //!
 //! In the texts of the arguments, at any depth, `${root}` is the open folder.
 //!
+//! What the configuration is run with need not be said again for the adapter, if its
+//! debugger says how its adapter calls it (decision-56): the folder and the environment are
+//! filled in where `arguments` leaves them out, and so are the program and its arguments
+//! if `arguments` names no program. With `program = "cargo"` and the like, what is debugged
+//! is another program than the one run: `arguments` names it, with its own arguments.
+//!
 //! After them, `[[compound]]` tables: what is started and stopped together (see
 //! `run_compounds.rs`), each run by the name the panel shows.
 //!

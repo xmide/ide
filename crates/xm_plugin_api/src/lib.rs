@@ -17,6 +17,6 @@ pub use manifest::{
     API_VERSION, CONFIGURATION_VARIABLES, Capability, CommandContribution,
     DebugAdapterContribution, DebugConfiguration, DebugRequest, DebuggerContribution,
     EditorContribution, EditorPriority, ICONS, LanguageContribution, LanguageServerContribution,
-    MANIFEST_FILE, MAX_VIEW_BUTTONS, Manifest, ManifestError, ProjectContribution, ViewButton,
-    ViewContribution, ViewLocation,
+    LaunchFields, MANIFEST_FILE, MAX_VIEW_BUTTONS, Manifest, ManifestError, ProjectContribution,
+    ViewButton, ViewContribution, ViewLocation,
 };
