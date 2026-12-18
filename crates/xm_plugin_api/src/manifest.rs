@@ -41,8 +41,10 @@
 //!
 //! [[contributes.projects]]     # optional, any number: kinds of project (decision-25)
 //! id = "cargo"                 # unique in this plugin
-//! markers = ["Cargo.toml"]     # a folder that holds a file or folder named so is one;
+//! markers = ["Cargo.lock"]     # a folder that holds a file or folder named so is one;
 //!                              # the same patterns as for editors
+//! outer-markers = ["Cargo.toml"]  # optional: as markers, but only for a folder that is
+//!                              # in no other project of this kind (decision-53)
 //!
 //! [[contributes.languages]]    # optional, any number: languages (decision-28)
 //! id = "rust"                  # the language's id, the same for every plugin
@@ -270,6 +272,9 @@ pub struct ProjectContribution {
     /// the patterns of an editor: a folder that directly holds a file or a folder with such
     /// a name is the root of one.
     pub markers: Vec<String>,
+    /// Names that mark a folder as `markers` do, but only one that is in no other project
+    /// of this kind (decision-53): the top of a workspace, whose parts have the name too.
+    pub outer_markers: Vec<String>,
 }
 
 impl ProjectContribution {
@@ -278,6 +283,14 @@ impl ProjectContribution {
     #[must_use]
     pub fn marks(&self, name: &str) -> bool {
         let mut markers = self.markers.iter();
+        markers.any(|marker| pattern_matches(marker, name))
+    }
+
+    /// Whether `name` marks the folder it is in if that is in no other project of this
+    /// kind.
+    #[must_use]
+    pub fn marks_outside(&self, name: &str) -> bool {
+        let mut markers = self.outer_markers.iter();
         markers.any(|marker| pattern_matches(marker, name))
     }
 }
@@ -685,6 +698,8 @@ struct RawEditor {
 struct RawProject {
     id: String,
     markers: Vec<String>,
+    #[serde(default, rename = "outer-markers")]
+    outer_markers: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1099,9 +1114,13 @@ impl Manifest {
             let field = |key: &str| format!("contributes.projects[{index}].{key}");
             check_local_id(field("id"), &project.id, &mut seen)?;
             check_patterns(&field("markers"), &project.markers)?;
+            if !project.outer_markers.is_empty() {
+                check_patterns(&field("outer-markers"), &project.outer_markers)?;
+            }
             projects.push(ProjectContribution {
                 id: project.id,
                 markers: project.markers,
+                outer_markers: project.outer_markers,
             });
         }
 
@@ -1366,6 +1385,7 @@ markers = ["Cargo.toml"]
 [[contributes.projects]]
 id = "dotnet"
 markers = ["*.sln", "*.csproj"]
+outer-markers = ["*.props"]
 
 [[contributes.languages]]
 id = "rust"
@@ -1750,6 +1770,10 @@ entry = "tiny.wasm"
                 "contributes.projects[1].markers[1]",
             ),
             (
+                changed("\"*.props\"", "\"build/*.props\""),
+                "contributes.projects[1].outer-markers[0]",
+            ),
+            (
                 changed("id = \"cmake\"", "id = \"rust\""),
                 "contributes.languages[1].id",
             ),
@@ -1924,6 +1948,9 @@ entry = "tiny.wasm"
         assert!(!cargo.marks("Cargo.toml.orig") && !cargo.marks("Cargo.lock"));
         assert!(dotnet.marks("App.csproj") && dotnet.marks("All.sln"));
         assert!(!dotnet.marks("App.fsproj"));
+        // What marks only from outside a project is apart, and there is none unless said.
+        assert!(dotnet.marks_outside("Directory.Build.props") && !dotnet.marks("a.props"));
+        assert!(cargo.outer_markers.is_empty() && !cargo.marks_outside("Cargo.toml"));
     }
 
     #[test]

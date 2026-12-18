@@ -5,7 +5,11 @@
 //! `package.json`). What makes a folder a project is a *marker*: a file or a folder with a
 //! certain name directly in it. Which names those are is for whoever knows the language to
 //! say, as a [`ProjectKind`]; [`find_roots`] then finds the roots from names alone.
+//!
+//! Some names mark a project only from outside one (decision-53): every crate of a Cargo
+//! workspace has a `Cargo.toml`, and only the outermost is the project.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Whether a file or folder with this name marks the folder it is in as a project.
@@ -19,6 +23,9 @@ pub struct ProjectKind {
     /// Unique among the owner's kinds.
     pub id: Arc<str>,
     pub marks: Marks,
+    /// As `marks`, for a folder that `marks` does not make a root and that is in no other
+    /// root of this kind.
+    pub outer_marks: Option<Marks>,
 }
 
 /// A folder that is the root of a project of some kind.
@@ -35,16 +42,31 @@ pub struct ProjectRoot {
 /// `entries` are paths from the folder that was searched, with `/` between directories.
 ///
 /// A folder is a root once per kind, however many of the kind's markers it holds, and can be
-/// the root of several kinds. Roots inside other roots are roots too. They come sorted by
-/// path, and for one path in the order of `kinds`.
+/// the root of several kinds. Roots inside other roots are roots too, but for what only
+/// [`ProjectKind::outer_marks`] marks. They come sorted by path, and for one path in the
+/// order of `kinds`.
 pub fn find_roots(kinds: &[ProjectKind], entries: &[String]) -> Vec<ProjectRoot> {
     let mut found: Vec<(&str, usize)> = Vec::new();
+    let mut outer: Vec<(&str, usize)> = Vec::new();
     for entry in entries {
         let (folder, name) = entry.rsplit_once('/').unwrap_or(("", entry));
         for (index, kind) in kinds.iter().enumerate() {
             if (kind.marks)(name) {
                 found.push((folder, index));
+            } else if kind.outer_marks.as_ref().is_some_and(|marks| marks(name)) {
+                outer.push((folder, index));
             }
+        }
+    }
+    // A folder comes after those it is in, so each is asked of the roots above it.
+    outer.sort_unstable();
+    let mut roots: HashSet<(&str, usize)> = found.iter().copied().collect();
+    for (folder, kind) in outer {
+        let mut above = folder.match_indices('/').map(|(end, _)| &folder[..end]);
+        let is_inside = !folder.is_empty() && roots.contains(&("", kind))
+            || above.any(|parent| roots.contains(&(parent, kind)));
+        if !is_inside && roots.insert((folder, kind)) {
+            found.push((folder, kind));
         }
     }
     found.sort_unstable();
@@ -70,6 +92,7 @@ mod tests {
             owner: owner.into(),
             id: id.into(),
             marks: Arc::new(marks),
+            outer_marks: None,
         }
     }
 
@@ -108,6 +131,47 @@ mod tests {
         ];
         assert_eq!(found(&kinds, &entries), expected);
         assert_eq!(found(&[], &entries), []);
+    }
+
+    #[test]
+    fn what_marks_from_outside_makes_no_root_inside_one_of_the_kind() {
+        let cargo = ProjectKind {
+            outer_marks: Some(Arc::new(|name| name == "Cargo.toml")),
+            ..kind("rust", "cargo", |name| name == "Cargo.lock")
+        };
+        let kinds = [cargo, kind("web", "npm", |name| name == "package.json")];
+        let entries = [
+            // A workspace that was built: its crates are in it.
+            "built/Cargo.lock",
+            "built/Cargo.toml",
+            "built/crates/api/Cargo.toml",
+            // One apart inside it, with a lock of its own, is a root as before.
+            "built/tools/gen/Cargo.lock",
+            "built/tools/gen/Cargo.toml",
+            // One that was never built: the outermost, and not the crates in it.
+            "new/Cargo.toml",
+            "new/crates/api/Cargo.toml",
+            "new/crates/api/deep/Cargo.toml",
+            // Whose names start alike is not inside.
+            "new-too/Cargo.toml",
+            // A root of another kind is not in the way.
+            "web/package.json",
+            "web/native/Cargo.toml",
+        ];
+        let expected = [
+            pair("built", "rust/cargo"),
+            pair("built/tools/gen", "rust/cargo"),
+            pair("new", "rust/cargo"),
+            pair("new-too", "rust/cargo"),
+            pair("web", "web/npm"),
+            pair("web/native", "rust/cargo"),
+        ];
+        assert_eq!(found(&kinds, &entries), expected);
+
+        // The folder that was searched is above them all.
+        let top = ["Cargo.toml", "crates/api/Cargo.toml", "x/Cargo.lock"];
+        let expected = [pair("", "rust/cargo"), pair("x", "rust/cargo")];
+        assert_eq!(found(&kinds, &top), expected);
     }
 
     #[test]

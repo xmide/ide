@@ -998,13 +998,20 @@ fn the_project_kinds_of_the_installed_plugins_have_their_roots_found(cx: &mut Te
     fs::write(hello.join(MANIFEST_FILE), &manifest).unwrap();
     let manifest = manifest
         .replace("id = \"xmide.hello\"", "id = \"xmide.other\"")
-        .replace("cards.toml", "decks.toml");
+        // And by one more, which marks only a folder that is in no project of the kind.
+        .replace(
+            "markers = [\"cards.toml\"]",
+            "markers = [\"decks.toml\"]\nouter-markers = [\"readme.md\"]",
+        );
+    assert!(manifest.contains("outer-markers"));
     fs::write(other.join(MANIFEST_FILE), manifest).unwrap();
     for file in [
         "cards.toml",
         "box/cards.toml",
         "box/decks.toml",
+        "box/inner/readme.md",
         "notes/readme.md",
+        "notes/more/readme.md",
     ] {
         fs::create_dir_all(project.join(file).parent().unwrap()).unwrap();
         fs::write(project.join(file), "").unwrap();
@@ -1048,6 +1055,7 @@ fn the_project_kinds_of_the_installed_plugins_have_their_roots_found(cx: &mut Te
         ": xmide.hello/cards",
         "box: xmide.hello/cards",
         "box: xmide.other/cards",
+        "notes: xmide.other/cards",
     ];
     wait_for("the roots of both plugins", cx, |cx| roots(cx) == both);
 

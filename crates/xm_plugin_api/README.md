@@ -499,7 +499,8 @@ it knows, and what marks the folder of one:
 ```toml
 [[contributes.projects]]
 id = "cargo"                 # unique in the plugin
-markers = ["Cargo.toml"]     # at least one
+markers = ["Cargo.lock"]     # at least one
+outer-markers = ["Cargo.toml"]  # optional
 ```
 
 A folder that directly holds a file or a folder with such a name is the root of a project of
@@ -507,6 +508,12 @@ that kind. Markers are written like the patterns of a custom editor: a name with
 `*` for any run of characters, `?` for one, letters in either case (`["*.sln", "*.csproj"]`).
 Projects can be nested, and a folder can be a project of several kinds, of one plugin or of
 several.
+
+Some names are in every part of a project and not only at its top: each crate of a Cargo
+workspace has a `Cargo.toml`. A name in `outer-markers` marks a folder only if `markers`
+does not already, and only if the folder is in no other project of the kind: the outermost
+folder with the name. So a workspace that has no `Cargo.lock` yet is still one project, and
+one that has is found as before (decision-53).
 
 Not there yet: the IDE reads the kinds but does not look for their roots, and nothing is
 done per project.

@@ -33,6 +33,28 @@ impl ProjectKindRegistry {
         id: &str,
         marks: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) -> Result<(), DuplicateId> {
+        self.add(owner, id, Arc::new(marks), None)
+    }
+
+    /// As [`register`](Self::register), with what marks a folder only where it is in no
+    /// other root of the kind (decision-53).
+    pub fn register_with_outer(
+        &mut self,
+        owner: &str,
+        id: &str,
+        marks: impl Fn(&str) -> bool + Send + Sync + 'static,
+        outer_marks: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Result<(), DuplicateId> {
+        self.add(owner, id, Arc::new(marks), Some(Arc::new(outer_marks)))
+    }
+
+    fn add(
+        &mut self,
+        owner: &str,
+        id: &str,
+        marks: xm_project::Marks,
+        outer_marks: Option<xm_project::Marks>,
+    ) -> Result<(), DuplicateId> {
         let is_same = |kind: &ProjectKind| &*kind.owner == owner && &*kind.id == id;
         if self.kinds.iter().any(is_same) {
             return Err(DuplicateId(format!("{owner}/{id}").into()));
@@ -40,7 +62,8 @@ impl ProjectKindRegistry {
         self.kinds.push(ProjectKind {
             owner: owner.into(),
             id: id.into(),
-            marks: Arc::new(marks),
+            marks,
+            outer_marks,
         });
         self.version += 1;
         Ok(())

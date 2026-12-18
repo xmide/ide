@@ -1435,9 +1435,12 @@ fn register_editors(manifest: &Manifest, cx: &mut App) {
 fn register_projects(manifest: &Manifest, cx: &mut App) {
     for contributed in &manifest.projects {
         let kind = contributed.clone();
+        let outer = kind.clone();
+        let outer_marks = move |name: &str| outer.marks_outside(name);
         let marks = move |name: &str| kind.marks(name);
         let registry = cx.default_global::<ProjectKindRegistry>();
-        if let Err(error) = registry.register(&manifest.id, &contributed.id, marks) {
+        let added = registry.register_with_outer(&manifest.id, &contributed.id, marks, outer_marks);
+        if let Err(error) = added {
             eprintln!("xmide: [{}] project kind not added: {error}", manifest.id);
         }
     }
