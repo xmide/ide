@@ -9,9 +9,13 @@
 //! name it here, and in the list of `xm_plugin_api`: plugins use the icons by name
 //! (decision-47), so one that is here stays.
 
+mod file_icons;
+
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Hsla, Pixels, Result, SharedString, Styled, Svg, svg};
+
+pub use file_icons::{FileIcon, file_icon, file_icon_image, folder_icon};
 
 /// Names each icon, with its file.
 macro_rules! icons {
@@ -105,17 +109,23 @@ pub fn icon(icon: Icon, size: Pixels, color: Hsla) -> Svg {
         .text_color(color)
 }
 
-/// The files of the icons, for [`gpui::Application::with_assets`].
+/// The files of the icons and of the pictures of files, for
+/// [`gpui::Application::with_assets`].
 pub struct IconAssets;
 
 impl AssetSource for IconAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let icon = Icon::ALL.iter().find(|icon| icon.path() == path);
-        Ok(icon.map(|icon| Cow::Borrowed(icon.file())))
+        let of_file = || FileIcon::ALL.iter().find(|icon| icon.path() == path);
+        let file = icon.map(|icon| icon.file());
+        Ok(file
+            .or_else(|| of_file().map(|icon| icon.file()))
+            .map(Cow::Borrowed))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let paths = Icon::ALL.iter().map(|icon| icon.path());
+        let paths = paths.chain(FileIcon::ALL.iter().map(|icon| icon.path()));
         let inside = paths.filter(|icon| icon.starts_with(path));
         Ok(inside.map(SharedString::from).collect())
     }
@@ -141,5 +151,30 @@ mod tests {
         }
         assert!(IconAssets.load("icons/none.svg").unwrap().is_none());
         assert_eq!(IconAssets.list("icons/").unwrap().len(), Icon::ALL.len());
+    }
+
+    #[test]
+    fn every_picture_of_a_file_is_found_by_its_path_and_draws_in_a_row() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/file_icons");
+        let files = std::fs::read_dir(folder).unwrap().count();
+        assert_eq!(
+            files,
+            FileIcon::ALL.len() + 1,
+            "each file is named, and the licence"
+        );
+        for icon in FileIcon::ALL {
+            let file = IconAssets.load(icon.path()).unwrap().expect("a file");
+            let drawing = usvg::Tree::from_data(&file, &usvg::Options::default()).unwrap();
+            // As small as in a row of the Explorer.
+            let mut pixels = tiny_skia::Pixmap::new(16, 16).unwrap();
+            let size = drawing.size();
+            let in_place =
+                tiny_skia::Transform::from_scale(16.0 / size.width(), 16.0 / size.height());
+            resvg::render(&drawing, in_place, &mut pixels.as_mut());
+            let drawn = pixels.pixels().iter().filter(|it| it.alpha() > 127).count();
+            assert!(drawn > 20, "{icon:?} draws {drawn} pixels");
+        }
+        let all = IconAssets.list("file_icons/").unwrap();
+        assert_eq!(all.len(), FileIcon::ALL.len());
     }
 }

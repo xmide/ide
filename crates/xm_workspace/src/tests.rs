@@ -1452,12 +1452,24 @@ fn the_side_panel_has_a_header_with_the_project_and_the_buttons_of_the_panel(
     cx.run_until_parked();
     let open = ["src/", "  deep/", "    main.rs", "readme.md"];
     assert_eq!(explorer_rows(&explorer, cx), open);
+    // A file has the picture of its name and a directory that of any, open or closed, all
+    // at the same distance for a depth, so the names line up.
+    let bounds =
+        |what: &'static str, cx: &mut gpui::VisualTestContext| cx.debug_bounds(what).expect(what);
+    let open_folder = bounds("explorer-icon-0-folder-open", cx);
+    let rust = bounds("explorer-icon-2-rust", cx);
+    let readme = bounds("explorer-icon-3-readme", cx);
+    assert_eq!(open_folder.left(), readme.left());
+    assert_eq!(open_folder.size, readme.size);
+    assert!(rust.left() > bounds("explorer-icon-1-folder-open", cx).left());
+    assert!(rust.top() > open_folder.bottom() && readme.top() > rust.bottom());
     click("explorer-new-file", cx);
     cx.simulate_input("new.rs");
     let rows = explorer_rows(&explorer, cx);
     assert!(rows.contains(&"    [new.rs]".to_string()), "{rows:?}");
     click("explorer-collapse-all", cx);
     assert_eq!(explorer_rows(&explorer, cx), ["src/", "readme.md"]);
+    assert!(cx.debug_bounds("explorer-icon-0-folder").is_some());
     explorer.update_in(cx, |explorer, window, _| {
         assert!(explorer.is_tree_focused(window));
     });

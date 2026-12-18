@@ -33,7 +33,7 @@ use gpui::{
     uniform_list,
 };
 use xm_editor::{Editor, EditorEvent};
-use xm_icons::Icon;
+use xm_icons::{FileIcon, Icon, file_icon, file_icon_image, folder_icon};
 use xm_project::{EntryId, Listing, Worktree};
 use xm_text::Selection;
 
@@ -45,6 +45,9 @@ use crate::{
 
 /// How far each level of the tree is pushed to the right.
 const INDENT: Pixels = px(12.0);
+
+/// The side of the picture of a file or a directory.
+const ICON_SIZE: Pixels = px(15.0);
 
 /// One line of the tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -642,7 +645,9 @@ impl Explorer {
         // First what each row shows, read from the project; then the elements, which need
         // `cx` again for their click handlers.
         type Target = Option<EntryId>;
-        let shown: Vec<(usize, Option<EntryId>, Target, &'static str, Shown)> = {
+        type Picture = Option<FileIcon>;
+        type Line = (usize, Option<EntryId>, Target, &'static str, Picture, Shown);
+        let shown: Vec<Line> = {
             let Some(project) = workspace.read(cx).project() else {
                 return Vec::new();
             };
@@ -656,20 +661,26 @@ impl Explorer {
                             true => "▸",
                             false => "",
                         };
+                        // After the mark: of a file by its name, of a directory one for all.
+                        let picture = Some(match entry.is_directory() {
+                            true => folder_icon(self.expanded.contains(id)),
+                            false => file_icon(entry.name()),
+                        });
                         let name = Shown::Label(entry.name().to_string().into());
                         // Dropped on a file: into the directory the file is in.
                         let target = match entry.is_directory() {
                             true => Some(*id),
                             false => entry.parent(),
                         };
-                        (*depth, Some(*id), target, marker, name)
+                        (*depth, Some(*id), target, marker, picture, name)
                     }
                     Row::Unreadable { depth, reason } => {
-                        (*depth, None, None, "", Shown::Label(reason.clone().into()))
+                        let reason = Shown::Label(reason.clone().into());
+                        (*depth, None, None, "", None, reason)
                     }
-                    Row::NameField { depth } => (*depth, None, None, "", Shown::NameField),
+                    Row::NameField { depth } => (*depth, None, None, "", None, Shown::NameField),
                     Row::NameError { depth, message } => {
-                        (*depth, None, None, "", Shown::Error(message.clone()))
+                        (*depth, None, None, "", None, Shown::Error(message.clone()))
                     }
                 })
                 .collect()
@@ -679,7 +690,13 @@ impl Explorer {
         shown
             .into_iter()
             .enumerate()
-            .map(|(index, (depth, entry, target, marker, shown))| {
+            .map(|(index, (depth, entry, target, marker, picture, shown))| {
+                let row = first + index;
+                let picture = picture.map(|icon| {
+                    div()
+                        .debug_selector(move || format!("explorer-icon-{row}-{}", icon.name()))
+                        .child(file_icon_image(icon, ICON_SIZE))
+                });
                 let dragged = match &shown {
                     Shown::Label(name) => entry.map(|id| DraggedEntry {
                         id,
@@ -749,8 +766,19 @@ impl Explorer {
                             },
                         ))
                     })
-                    // The marker has a fixed width so file names line up with directories.
-                    .child(div().w(px(14.0)).flex_none().child(marker))
+                    // The mark and the picture have each a place of a fixed width, so the
+                    // names of files line up with those of directories.
+                    .child(div().w(px(12.0)).flex_none().child(marker))
+                    .child(
+                        div()
+                            .w(ICON_SIZE)
+                            .mr(px(5.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .children(picture),
+                    )
                     .child(label)
                     .into_any_element()
             })
