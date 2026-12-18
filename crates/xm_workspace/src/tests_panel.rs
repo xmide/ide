@@ -18,7 +18,9 @@ use gpui::{
 use xm_icons::Icon;
 use xm_tests::{RunId, TestRoot, TestState};
 
-use crate::{PanelButton, SidePanelRegistry, Tests, Workspace, cancel_test_run, run_tests};
+use crate::{
+    PanelButton, SidePanelRegistry, Tests, Workspace, cancel_test_run, debug_test, run_tests,
+};
 
 /// A root or one of its tests as the panel lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +44,8 @@ pub struct TestRow {
     /// For a root: how many tests of its latest run passed, failed and were skipped, once
     /// the run is over or something is known of one.
     pub summary: Option<String>,
+    /// Whether it can be debugged: a single test of a provider that debugs (decision-52).
+    pub debuggable: bool,
 }
 
 /// What a test said when it failed or was skipped.
@@ -140,10 +144,18 @@ impl TestsPanel {
                 state: worst(top),
                 run: latest.filter(|run| !run.is_finished()).map(|run| run.id),
                 summary,
+                debuggable: false,
             });
             if open {
                 self.add_under(&mut rows, root, None, 1);
             }
+        }
+        let debugs = |row: &TestRow| {
+            cx.try_global::<Tests>()
+                .is_some_and(|it| it.debugs(&row.owner))
+        };
+        for row in &mut rows {
+            row.debuggable = row.debuggable && debugs(row);
         }
         rows
     }
@@ -180,6 +192,8 @@ impl TestsPanel {
                 state: root.state(&item.id),
                 run: None,
                 summary: None,
+                // If its provider debugs, which `rows` knows.
+                debuggable: !holds,
             });
             if holds && open == Some(true) {
                 self.add_under(rows, root, Some(&item.id), depth + 1);
@@ -288,7 +302,8 @@ impl TestsPanel {
     }
 
     /// A row: indented by its depth, with a mark that opens or closes it, how it stands,
-    /// its name, and a button to run it or, for a root with a run going, to stop that.
+    /// its name, a button to debug it if it can be, and one to run it or, for a root with a
+    /// run going, to stop that.
     fn render_row(&self, index: usize, row: &TestRow, cx: &mut Context<Self>) -> AnyElement {
         let colors = xm_theme::colors(cx);
         let mark = match row.open {
@@ -340,6 +355,15 @@ impl TestsPanel {
                     .child("\u{25b6}")
             }
         };
+        let debug = row.test.clone().filter(|_| row.debuggable).map(|test| {
+            let (owner, root) = (row.owner.clone(), row.root.clone());
+            button(format!("test-debug-{index}"))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    debug_test(&owner, &root, &test, cx);
+                })
+                .child("\u{25b7}")
+        });
         let chosen = row.clone();
         div()
             .id(SharedString::from(format!("test-row-{index}")))
@@ -379,6 +403,7 @@ impl TestsPanel {
                             .child(summary)
                     })),
             )
+            .children(debug)
             .child(act)
             .into_any_element()
     }

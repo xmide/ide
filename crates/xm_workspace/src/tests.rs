@@ -11034,6 +11034,27 @@ fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestApp
     assert_eq!(rows(cx), [row(0, &name, Some(false), None)]);
     click("test-row-0", cx);
 
+    // A single test is debugged from its row, if its provider says it debugs: a group and
+    // a root are not.
+    let debuggable = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let rows = panel.read_with(cx, |panel, cx| panel.rows(cx));
+        rows.iter().map(|row| row.debuggable).collect::<Vec<_>>()
+    };
+    assert_eq!(debuggable(cx), [false; 5]);
+    assert!(cx.debug_bounds("test-debug-2").is_none());
+    cx.update(|_, cx| cx.global_mut::<Tests>().set_debugs("acme"));
+    assert_eq!(debuggable(cx), [false, false, true, true, true]);
+    assert!(cx.debug_bounds("test-debug-1").is_none());
+    asked.borrow_mut().clear();
+    click("test-debug-3", cx);
+    let run = match &asked.borrow()[..] {
+        [TestRequest::Debug { run, root, test }] if *root == home && test == "deck::king" => *run,
+        other => panic!("asked {other:?}"),
+    };
+    say(cx, &|tests| assert!(tests.finish("acme", run)));
+    assert_eq!(rows(cx), tree(None, None, None, None));
+
     // A test is run from its row; while its root has a run going, the root's button stops it.
     asked.borrow_mut().clear();
     click("test-run-2", cx);
