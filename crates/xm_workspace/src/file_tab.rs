@@ -243,6 +243,7 @@ impl Workspace {
         self.open_files.push(file);
         if let Some(view) = view {
             self.highlight_view(view, cx);
+            self.check_run_file(view, cx);
         }
         self.track_breakpoints(&path, cx);
         self.tell_languages(cx);

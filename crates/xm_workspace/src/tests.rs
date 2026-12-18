@@ -13146,3 +13146,102 @@ fn a_run_configuration_is_added_to_the_users_file_from_a_template(cx: &mut TestA
     cx.run_until_parked();
     assert_eq!(shown(cx).0, format!("{example}\n{plain}"));
 }
+
+#[gpui::test]
+fn what_is_wrong_in_the_users_run_file_is_marked_where_it_is(cx: &mut TestAppContext) {
+    use crate::user_run_configurations::user_file_problem;
+
+    // Where: the place the parser says, or the header of the entry that is refused.
+    let home = std::path::Path::new("/home");
+    let marked = |text: &str| {
+        user_file_problem(text, home).map(|(range, message)| (text[range].to_owned(), message))
+    };
+    let good = "[[run]]\nname = \"A\"\nprogram = \"a\"\n";
+    assert_eq!(marked(good), None);
+    assert_eq!(marked(""), None);
+    let (place, message) = marked("[[run]]\nname = \"A\"\nprogram = 3\n").unwrap();
+    assert_eq!(place, "3");
+    assert!(message.contains("string"), "{message}");
+    let (place, _) = marked("[[run]]\nname = \n").unwrap();
+    assert!(place.len() <= 1, "{place:?}");
+    let second = format!("{good}\n  [[run]]  # the other\nname = \"B\"\nprogram = \" \"\n");
+    let expected = ("[[run]]  # the other", "run 2: 'program' must not be empty");
+    assert_eq!(
+        marked(&second),
+        Some((expected.0.into(), expected.1.into()))
+    );
+    let compound = format!("{good}[[compound]]\nname = \"All\"\nruns = []\n");
+    let expected = ("[[compound]]", "compound 1: 'runs' must not be empty");
+    assert_eq!(
+        marked(&compound),
+        Some((expected.0.into(), expected.1.into()))
+    );
+
+    // In the window: the file of the open folder is marked as it is opened.
+    let folder = TestFolder::new("run-marks", &["a.txt"]);
+    let real = folder.0.canonicalize().unwrap();
+    let file = real.join(USER_RUN_FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let wrong = "[[run]]\nname = \"A\"\nprogram = \"\"\n";
+    std::fs::write(&file, wrong).unwrap();
+    // Another file of that name, elsewhere in the folder, is not the user's.
+    let other = real.join("sub").join(USER_RUN_FILE);
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, wrong).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_file(&other, window, cx);
+        workspace.open_file(&file, window, cx);
+    });
+    cx.run_until_parked();
+    let found = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        let found = workspace.read_with(cx, |workspace, _| workspace.diagnostics_of(path));
+        let short = |it: &Diagnostic| (it.range.clone(), it.message.clone(), it.severity);
+        found.iter().map(short).collect::<Vec<_>>()
+    };
+    let underlined = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let editor = view.downcast::<Editor>().unwrap().read(cx);
+            let ends = |it: &xm_editor::Underline| (it.range.start, it.range.end);
+            editor.underlines().iter().map(ends).collect::<Vec<_>>()
+        })
+    };
+    let message = "run 1: 'program' must not be empty".to_owned();
+    assert_eq!(found(&file, cx), [(0..7, message, Severity::Error)]);
+    assert_eq!(found(&other, cx), []);
+    assert_eq!(underlined(cx), [(0, 7)]);
+    // Hover on it says why, and who says it.
+    cx.simulate_keystrokes("cmd-k cmd-i");
+    let said = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+        view.downcast::<Editor>().unwrap().read(cx).hover_text()
+    });
+    let expected = "xmide: run 1: 'program' must not be empty";
+    assert_eq!(said.as_deref(), Some(expected));
+    cx.simulate_keystrokes("escape");
+
+    // It follows what is typed, before it is saved: another mistake, then none.
+    let edit = |from: &str, to: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let editor = view.downcast::<Editor>().unwrap();
+            let document = editor.read(cx).document().clone();
+            document.update(cx, |document, cx| {
+                let start = document.buffer().text().find(from).unwrap();
+                document.replace(&[(start..start + from.len(), to)], cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    edit("program = \"\"", "program = 7", cx);
+    let [(range, message, _)] = &found(&file, cx)[..] else {
+        panic!("not one problem");
+    };
+    assert_eq!((range.clone(), message.contains("string")), (29..30, true));
+    assert_eq!(underlined(cx), [(29, 30)]);
+    edit("program = 7", "program = \"a\"", cx);
+    assert_eq!(found(&file, cx), []);
+    assert_eq!(underlined(cx), []);
+}

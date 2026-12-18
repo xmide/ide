@@ -85,6 +85,7 @@ mod replace;
 mod run_compounds;
 mod run_configurations;
 mod run_controls;
+mod run_file_marks;
 mod run_templates;
 mod running;
 mod save;
@@ -456,6 +457,8 @@ pub struct Workspace {
     test_roots: test_explorer::TestRoots,
     /// The roots this workspace has among the run configurations.
     run_roots: run_configurations::RunRoots,
+    /// What is wrong in the user's file of run configurations, while it is open.
+    run_file_problem: run_file_marks::RunFileProblem,
     /// What the user chose to run with the buttons beside the tabs.
     chosen_run: Option<RunChoice>,
     /// Those buttons: see [`Workspace::place_run_controls`].
@@ -637,6 +640,7 @@ impl Workspace {
             ended_debug_channels: Vec::new(),
             test_roots: test_explorer::TestRoots::default(),
             run_roots: run_configurations::RunRoots::default(),
+            run_file_problem: None,
             chosen_run: None,
             run_controls,
             runs: Vec::new(),
@@ -757,6 +761,7 @@ impl Workspace {
                 // The colours follow the text.
                 EditorEvent::Edited => {
                     this.highlight_view(editor.entity_id(), cx);
+                    this.check_run_file(editor.entity_id(), cx);
                     this.sync_documents(cx);
                     this.sync_decorators(cx);
                 }

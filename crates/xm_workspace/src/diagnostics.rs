@@ -49,7 +49,7 @@ impl Diagnostic {
 /// A range the server gave as nothing (the end of a line, a missing token) is one character
 /// wide, so there is something to underline: the next one, or the one before at the end of
 /// a line.
-fn widened(text: &str, range: Range<usize>) -> Range<usize> {
+pub(crate) fn widened(text: &str, range: Range<usize>) -> Range<usize> {
     if !range.is_empty() {
         return range;
     }
@@ -135,7 +135,8 @@ impl Workspace {
     }
 
     /// The diagnostics of the open file at `path`, from all its servers, in the order of
-    /// the text.
+    /// the text; with them, what the IDE itself finds wrong in a file of its own
+    /// (`run_file_marks.rs`).
     pub fn diagnostics_of(&self, path: &Path) -> Vec<Diagnostic> {
         let documents = self
             .language_servers
@@ -145,6 +146,7 @@ impl Workspace {
         let mut diagnostics: Vec<Diagnostic> = of_file
             .flat_map(|open| open.diagnostics.iter().cloned())
             .collect();
+        diagnostics.extend(self.run_file_problem_of(path));
         diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.severity));
         diagnostics
     }

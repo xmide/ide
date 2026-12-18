@@ -43,6 +43,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -273,6 +274,37 @@ pub fn parse_user_file(text: &str, folder: &Path) -> Result<UserRuns, String> {
         });
     }
     Ok((all, compounds))
+}
+
+/// What is wrong in `text`, the text of a [`USER_RUN_FILE`] of `folder`, and where: the
+/// place the parser says, or the header of the entry that is refused. Nothing if it is
+/// right.
+pub(crate) fn user_file_problem(text: &str, folder: &Path) -> Option<(Range<usize>, String)> {
+    if let Err(error) = toml::from_str::<File>(text) {
+        let span = error.span().filter(|span| span.end <= text.len());
+        return Some((span.unwrap_or(0..0), error.message().to_string()));
+    }
+    let message = parse_user_file(text, folder).err()?;
+    // "run 2: ..." is about the second [[run]] of the file.
+    let entry = message.split_once(':').and_then(|(entry, _)| {
+        let (kind, number) = entry.split_once(' ')?;
+        Some((format!("[[{kind}]]"), number.parse::<usize>().ok()?))
+    });
+    let mut at = 0;
+    let lines = text.split_inclusive('\n').map(|line| {
+        let start = at;
+        at += line.len();
+        (start, line)
+    });
+    let header = entry.and_then(|(header, number)| {
+        let is_one = |(_, line): &(usize, &str)| line.trim_start().starts_with(&header);
+        lines.filter(is_one).nth(number.checked_sub(1)?)
+    });
+    let range = header.map_or(0..0, |(start, line)| {
+        let before = line.len() - line.trim_start().len();
+        start + before..start + line.trim_end().len()
+    });
+    Some((range, message))
 }
 
 /// What the file of `folder` says, if there is one.
