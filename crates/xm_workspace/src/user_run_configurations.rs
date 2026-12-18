@@ -36,7 +36,8 @@
 //! it says as a root of the open folder, under an owner no plugin can have.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -45,6 +46,44 @@ use crate::{BuildStep, CompoundMember, DebugStart, RunCompound, RunConfiguration
 
 /// Where the user's run configurations are, from the open folder.
 pub const USER_RUN_FILE: &str = ".xmide/run.toml";
+
+/// What a new file is written with: an example, all of it in comments, so that it adds
+/// nothing until the user takes the marks away and makes it their own.
+pub const USER_RUN_EXAMPLE: &str = r##"# Your own run configurations for this folder, listed in the Run and Debug panel
+# with those the plugins find. Take the "# " away from the lines below and change them.
+
+# [[run]]
+# name = "Serve"                 # what the panel shows; unique in this file
+# program = "cargo"              # a name in the PATH, or a path, from cwd if not absolute
+# args = ["run", "--", "--port", "8080"]
+# cwd = "server"                 # from this folder; this folder without it
+# env = { LOG = "debug" }
+#
+# [run.debug]                    # with it, the configuration can also be debugged
+# debugger = "lldb"              # the id of an installed debugger
+# request = "launch"             # or "attach"
+# arguments = { program = "${root}/server/target/debug/server", args = ["--port", "8080"] }
+# build = { program = "cargo", args = ["build"], cwd = "server" }   # run first
+"##;
+
+/// The file of `folder`, written with [`USER_RUN_EXAMPLE`] if there is none: one that is
+/// there is left as it is.
+pub(crate) fn ensure_user_run_file(folder: &Path) -> std::io::Result<PathBuf> {
+    let path = folder.join(USER_RUN_FILE);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let new = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(&path);
+    match new {
+        Ok(mut file) => file.write_all(USER_RUN_EXAMPLE.as_bytes())?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    Ok(path)
+}
 
 /// Who the user's run configurations are of, among the providers. Not a plugin's id: those
 /// have no capital letter.

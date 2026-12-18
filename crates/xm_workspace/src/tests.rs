@@ -101,6 +101,7 @@ fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vi
         panels.set_buttons(Explorer::ID, Explorer::buttons());
         panels.set_buttons(SearchPanel::ID, SearchPanel::buttons());
         panels.set_buttons(TestsPanel::ID, TestsPanel::buttons());
+        panels.set_buttons(DebugPanel::ID, DebugPanel::buttons());
         cx.set_global(panels);
         cx.set_global(Languages(
             xm_syntax::LanguageRegistry::with_builtin_languages(),
@@ -12790,4 +12791,83 @@ fn the_servers_popup_stops_restarts_and_shows_the_output_of_a_server(cx: &mut Te
             2
         );
     });
+}
+
+#[gpui::test]
+fn the_users_run_file_is_opened_and_written_with_an_example_if_missing(cx: &mut TestAppContext) {
+    use crate::user_run_configurations::{USER_RUN_EXAMPLE, parse_user_file};
+
+    // The example adds nothing as it is written; without the marks it is one configuration
+    // that can be debugged.
+    let home = std::path::Path::new("/home");
+    assert_eq!(
+        parse_user_file(USER_RUN_EXAMPLE, home),
+        Ok((Vec::new(), Vec::new()))
+    );
+    let without_marks: Vec<_> = USER_RUN_EXAMPLE
+        .lines()
+        .skip(2)
+        .map(|line| {
+            line.strip_prefix("# ")
+                .or(line.strip_prefix('#'))
+                .unwrap_or(line)
+        })
+        .collect();
+    let (runs, compounds) = parse_user_file(&without_marks.join("\n"), home).unwrap();
+    let [serve] = &runs[..] else {
+        panic!("one configuration: {runs:?}");
+    };
+    assert_eq!(
+        (serve.label.as_str(), serve.program.as_str()),
+        ("Serve", "cargo")
+    );
+    assert_eq!(serve.args, ["run", "--", "--port", "8080"]);
+    assert!(serve.debug.is_some() && compounds.is_empty());
+
+    // Without a folder there is no file to show.
+    let folder = TestFolder::new("edit-run-file", &["a.txt"]);
+    let real = folder.0.canonicalize().unwrap();
+    let file = real.join(USER_RUN_FILE);
+    let (workspace, cx) = open_workspace(cx);
+    cx.dispatch_action(EditRunConfigurations);
+    cx.run_until_parked();
+    assert_eq!(
+        told(cx),
+        ["Open a folder first: run configurations are kept in it."]
+    );
+    assert!(!file.exists());
+
+    // The command writes the example and shows the file in a tab.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+    });
+    cx.run_until_parked();
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let files = workspace.open_files.iter();
+            files.map(|file| file.path.clone()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(shown(cx), Vec::<std::path::PathBuf>::new());
+    cx.dispatch_action(EditRunConfigurations);
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), USER_RUN_EXAMPLE);
+    assert_eq!(shown(cx), std::slice::from_ref(&file));
+    assert_eq!(told(cx).len(), 1, "nothing more to tell");
+
+    // The button of the panel shows the one that is there, as the user left it.
+    std::fs::write(&file, "[[run]]\nname = \"Mine\"\nprogram = \"true\"\n").unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+        workspace.close_view(view.entity_id(), window, cx);
+    });
+    cx.run_until_parked();
+    let button = cx
+        .debug_bounds("run-edit")
+        .expect("the button of the panel");
+    cx.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Mine"));
+    assert_eq!(shown(cx), [file]);
 }

@@ -222,6 +222,7 @@ actions!(
         StopDebugging,
         RefreshTests,
         RunLast,
+        EditRunConfigurations,
         StopRun,
         DebugContinue,
         DebugPause,
@@ -322,6 +323,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     registry.register("workspace.stop_debugging", "Stop Debugging", StopDebugging)?;
     registry.register("workspace.refresh_tests", "Tests: Refresh", RefreshTests)?;
     registry.register("workspace.run_last", "Run: Run Last", RunLast)?;
+    registry.register(
+        "workspace.edit_run_configurations",
+        "Run: Edit Run Configurations",
+        EditRunConfigurations,
+    )?;
     registry.register("workspace.stop_run", "Run: Stop", StopRun)?;
     registry.register("workspace.debug_continue", "Debug: Continue", DebugContinue)?;
     registry.register("workspace.debug_pause", "Debug: Pause", DebugPause)?;
@@ -1014,6 +1020,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RefreshTests, _, cx| this.refresh_tests(cx)))
             .on_action(cx.listener(|this, chosen: &ChooseRun, _, cx| {
                 this.choose_run(chosen.0.clone(), cx);
+            }))
+            .on_action(cx.listener(|this, _: &EditRunConfigurations, window, cx| {
+                this.edit_run_configurations(window, cx);
             }))
             .on_action(cx.listener(|this, _: &RunLast, _, cx| {
                 this.run_last(cx);

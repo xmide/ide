@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, Context, Global};
+use gpui::{App, Context, Global, Window};
 use xm_project::ProjectRoot;
 
 use crate::user_run_configurations::{USER_RUN_FILE, USER_RUN_OWNER, read_user_runs};
@@ -211,6 +211,27 @@ impl Workspace {
     pub fn refresh_run_configurations(&mut self, cx: &mut Context<Self>) {
         self.run_roots.stale = true;
         self.sync_run_roots(cx);
+    }
+
+    /// Run: Edit Run Configurations, or the button of the panel: shows the user's file of
+    /// the open folder in a tab, written with an example first if there is none.
+    pub fn edit_run_configurations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let source = USER_RUN_FILE;
+        let folder = self
+            .project()
+            .map(|it| it.entry(it.root()).path().to_path_buf());
+        let Some(folder) = folder else {
+            let text = "Open a folder first: run configurations are kept in it.";
+            let told = Notification::new(NotificationLevel::Info, "Run", text);
+            return notify(told, cx);
+        };
+        match crate::user_run_configurations::ensure_user_run_file(&folder) {
+            Ok(path) => self.open_file(path, window, cx),
+            Err(error) => {
+                let text = format!("{source} could not be written: {error}");
+                notify(Notification::new(NotificationLevel::Error, "Run", text), cx);
+            }
+        }
     }
 
     /// A file of the folder was written: what can be run may have changed.

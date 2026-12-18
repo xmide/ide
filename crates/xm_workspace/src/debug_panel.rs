@@ -35,7 +35,8 @@ use xm_project::{Breakpoint, BreakpointId, BreakpointShown, DebugSessionId};
 use crate::debug_sessions::DebugSessionState;
 use crate::debug_stop::{DebugFrame, DebugThread};
 use crate::debug_variables::DebugVariables;
-use crate::{RunConfigurations, RunStatus, Workspace, breakpoints::breakpoint_says};
+use crate::{PanelButton, RunConfigurations, RunStatus, Workspace, breakpoints::breakpoint_says};
+use xm_icons::Icon;
 
 /// One breakpoint as the panel lists it.
 #[derive(Clone, Debug, PartialEq)]
@@ -143,6 +144,18 @@ impl DebugPanel {
     pub const ID: &'static str = "debug";
 
     /// What to give [`SidePanelRegistry::register`](crate::SidePanelRegistry::register).
+    /// What to give [`SidePanelRegistry::set_buttons`](crate::SidePanelRegistry::set_buttons).
+    pub fn buttons() -> Vec<PanelButton> {
+        let edit = |panel: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let workspace = &panel.workspace;
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.edit_run_configurations(window, cx);
+            });
+        };
+        let title = "Edit Run Configurations";
+        vec![PanelButton::new("run-edit", title, Icon::Settings, edit)]
+    }
+
     pub fn build() -> impl Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> AnyView + 'static {
         |workspace, _window, cx| {
             cx.new(|cx| {
