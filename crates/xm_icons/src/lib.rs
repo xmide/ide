@@ -118,14 +118,21 @@ impl AssetSource for IconAssets {
         let icon = Icon::ALL.iter().find(|icon| icon.path() == path);
         let of_file = || FileIcon::ALL.iter().find(|icon| icon.path() == path);
         let file = icon.map(|icon| icon.file());
+        let of_light = || {
+            file_icons::LIGHT
+                .iter()
+                .find(|(_, light, _)| *light == path)
+        };
         Ok(file
             .or_else(|| of_file().map(|icon| icon.file()))
+            .or_else(|| of_light().map(|(_, _, file)| *file))
             .map(Cow::Borrowed))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let paths = Icon::ALL.iter().map(|icon| icon.path());
         let paths = paths.chain(FileIcon::ALL.iter().map(|icon| icon.path()));
+        let paths = paths.chain(file_icons::LIGHT.iter().map(|(_, light, _)| *light));
         let inside = paths.filter(|icon| icon.starts_with(path));
         Ok(inside.map(SharedString::from).collect())
     }
@@ -159,11 +166,18 @@ mod tests {
         let files = std::fs::read_dir(folder).unwrap().count();
         assert_eq!(
             files,
-            FileIcon::ALL.len() + 1,
+            FileIcon::ALL.len() + file_icons::LIGHT.len() + 1,
             "each file is named, and the licence"
         );
-        for icon in FileIcon::ALL {
-            let file = IconAssets.load(icon.path()).unwrap().expect("a file");
+        let light = file_icons::LIGHT.iter().map(|(icon, ..)| (icon, true));
+        for (icon, is_light) in FileIcon::ALL.iter().map(|icon| (icon, false)).chain(light) {
+            let path = icon.path_in(is_light);
+            assert_eq!(
+                path != icon.path(),
+                is_light,
+                "{icon:?} has its own for light"
+            );
+            let file = IconAssets.load(path).unwrap().expect("a file");
             let drawing = usvg::Tree::from_data(&file, &usvg::Options::default()).unwrap();
             // As small as in a row of the Explorer.
             let mut pixels = tiny_skia::Pixmap::new(16, 16).unwrap();
@@ -175,6 +189,6 @@ mod tests {
             assert!(drawn > 20, "{icon:?} draws {drawn} pixels");
         }
         let all = IconAssets.list("file_icons/").unwrap();
-        assert_eq!(all.len(), FileIcon::ALL.len());
+        assert_eq!(all.len(), FileIcon::ALL.len() + file_icons::LIGHT.len());
     }
 }

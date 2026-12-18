@@ -692,10 +692,11 @@ impl Explorer {
             .enumerate()
             .map(|(index, (depth, entry, target, marker, picture, shown))| {
                 let row = first + index;
+                let is_light = xm_theme::theme(cx).appearance == xm_theme::Appearance::Light;
                 let picture = picture.map(|icon| {
                     div()
                         .debug_selector(move || format!("explorer-icon-{row}-{}", icon.name()))
-                        .child(file_icon_image(icon, ICON_SIZE))
+                        .child(file_icon_image(icon, ICON_SIZE, is_light))
                 });
                 let dragged = match &shown {
                     Shown::Label(name) => entry.map(|id| DraggedEntry {

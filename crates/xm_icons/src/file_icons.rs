@@ -4,7 +4,8 @@
 //! A table from names to pictures is data and not what a language does, so it is here and
 //! not in a plugin: files are recognised with no plugin installed, and the pictures look
 //! alike. Unlike an [`Icon`](crate::Icon) they have their own colours, the same in a light
-//! theme and a dark one.
+//! theme and a dark one, but for those the set draws again for a light one, being too pale
+//! there: its `_light` files.
 //!
 //! The files are those of Material Icon Theme 5.41.0
 //! (<https://github.com/material-extensions/vscode-material-icon-theme>), unchanged, under
@@ -124,9 +125,25 @@ file_icons! {
     Makefile "makefile",
 }
 
+/// The pictures the set draws again for a light theme: what [`IconAssets`](crate::IconAssets)
+/// knows each by, and its file.
+pub(crate) const LIGHT: &[(FileIcon, &str, &[u8])] = &[(
+    FileIcon::Toml,
+    "file_icons/toml_light.svg",
+    include_bytes!("../file_icons/toml_light.svg"),
+)];
+
 impl FileIcon {
     /// The one of a file nothing is known about.
     pub const GENERIC: Self = Self::File;
+
+    /// What [`IconAssets`](crate::IconAssets) knows it by in a light theme or a dark one:
+    /// [`path`](Self::path), unless the set has another for a light one.
+    pub fn path_in(self, is_light: bool) -> &'static str {
+        let mut light = LIGHT.iter().filter(|_| is_light);
+        let other = light.find(|(icon, ..)| *icon == self);
+        other.map_or(self.path(), |(_, path, _)| path)
+    }
 }
 
 /// The picture of a directory, open or closed: the same for all of them.
@@ -342,9 +359,10 @@ fn built_in(name: &str) -> Option<FileIcon> {
     of(BY_EXTENSION, extension).filter(|_| !before.is_empty())
 }
 
-/// The picture, of a file or of a directory, in a square of `size`, in its own colours.
-pub fn file_icon_image(icon: FileIcon, size: Pixels) -> Img {
-    img(icon.path()).flex_none().size(size)
+/// The picture, of a file or of a directory, in a square of `size`, in its own colours:
+/// those for a light theme if `is_light`.
+pub fn file_icon_image(icon: FileIcon, size: Pixels, is_light: bool) -> Img {
+    img(icon.path_in(is_light)).flex_none().size(size)
 }
 
 #[cfg(test)]
@@ -383,6 +401,10 @@ mod tests {
         assert_eq!(icon(".env"), FileIcon::Settings);
         assert_eq!(icon(".env.local"), FileIcon::Settings);
         assert_eq!(icon(".envrc"), FileIcon::GENERIC);
+        // In a light theme, the picture the set has for one, if it has.
+        assert_eq!(FileIcon::Toml.path_in(false), "file_icons/toml.svg");
+        assert_eq!(FileIcon::Toml.path_in(true), "file_icons/toml_light.svg");
+        assert_eq!(FileIcon::Rust.path_in(true), FileIcon::Rust.path());
         assert_eq!(folder_icon(true), FileIcon::FolderOpen);
         assert_eq!(folder_icon(false), FileIcon::Folder);
         // Anything else is a file like any other: no dot, a dot first, a dot last.
