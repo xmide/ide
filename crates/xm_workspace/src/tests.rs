@@ -8716,8 +8716,7 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
         cx.default_global::<DebuggerRegistry>().register(compiled);
     });
     start(cx);
-    let refusal = "A compiled file is not debugged by itself: \
-                   debug something that can be run, from the Debug panel.";
+    let refusal = "A compiled file is not debugged by itself, and nothing to run was found.";
     assert_eq!(said(cx).as_deref(), Some(refusal));
     assert!(sessions(cx).is_empty());
     cx.update(|_, cx| {
@@ -10233,6 +10232,43 @@ fn what_is_chosen_beside_the_tabs_is_run_stopped_and_debugged(cx: &mut TestAppCo
     let last = cx.debug_bounds("run-debug").unwrap();
     assert!(name.left() >= half + px(60.0), "{name:?}");
     assert!(last.right() <= area.right() && name.right() <= last.left());
+
+    // Start Debugging on a file that is not debugged by itself, as its debugger has
+    // nothing to start on a file: what is chosen is debugged, if it says how.
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+    });
+    let start_debugging = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(real.join("a.card"), window, cx);
+            workspace.start_debugging(window, cx);
+        });
+    };
+    start_debugging(cx);
+    wait(&|cx| debugged(cx) == 1, cx);
+    let sessions = workspace.read_with(cx, |workspace, _| workspace.debug_sessions());
+    assert!(sessions[0].configuration.starts_with("Deal every card"));
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait(&|cx| debugged(cx) == 0, cx);
+    workspace.update(cx, |workspace, cx| {
+        let wait = RunChoice::Configuration {
+            owner: "cards".into(),
+            root: real.clone(),
+            id: "wait".into(),
+        };
+        workspace.choose_run(wait, cx);
+    });
+    start_debugging(cx);
+    let said = cx.update(|_, cx| {
+        let center = NotificationCenter::global(cx).read(cx);
+        let texts = center.shown().map(|(_, shown)| shown.text.to_string());
+        texts.last()
+    });
+    let refusal = "A card file is not debugged by itself, and Wait does not say how it is \
+                   debugged: choose something else beside the tabs.";
+    assert_eq!(said.as_deref(), Some(refusal));
+    assert_eq!(debugged(cx), 0);
 }
 
 #[gpui::test]

@@ -283,7 +283,9 @@ impl Workspace {
     /// Start Debugging: on the file of the active tab, with a debugger declared for its
     /// language. With several, or several things one can be started on, the one chosen
     /// last for the file's project is started, and the first time the user chooses from
-    /// a list. Where nothing can be started, the user is told why. While the program
+    /// a list. Where the debuggers of the language are only for run configurations
+    /// (decision-51), what is chosen beside the tabs is debugged (see `run_controls.rs`).
+    /// Where nothing can be started, the user is told why. While the program
     /// of the selected session is stopped, it continues instead.
     pub fn start_debugging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.debug_control_applies(DebugControl::Continue) {
@@ -344,10 +346,10 @@ impl Workspace {
         let mut candidates: Vec<DebugCandidate> = candidates.collect();
         if candidates.is_empty() {
             return Err(match language {
-                Some(language) if !debuggers.is_empty() => format!(
-                    "A {language} file is not debugged by itself: \
-                     debug something that can be run, from the Debug panel."
-                ),
+                // Its debuggers are for what can be run: what is chosen beside the tabs.
+                Some(language) if !debuggers.is_empty() => {
+                    return self.debug_chosen_run(&language, window, cx);
+                }
                 Some(language) => {
                     format!("No installed debugger can be started on {language} files.")
                 }

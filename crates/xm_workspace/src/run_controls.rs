@@ -185,6 +185,32 @@ impl Workspace {
         }
     }
 
+    /// Debugs what is chosen, for Start Debugging on a file written in `language`, which
+    /// is not debugged by itself.
+    ///
+    /// # Errors
+    /// Why not, for the user: there is nothing to run, or what is chosen does not say how
+    /// it is debugged.
+    pub(crate) fn debug_chosen_run(
+        &mut self,
+        language: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let alone = format!("A {language} file is not debugged by itself");
+        let Some((choice, name)) = self.chosen_run(cx) else {
+            return Err(format!("{alone}, and nothing to run was found."));
+        };
+        if !self.run_choice_state(&choice, cx).1 {
+            return Err(format!(
+                "{alone}, and {name} does not say how it is debugged: \
+                 choose something else beside the tabs."
+            ));
+        }
+        self.start_choice(&choice, true, window, cx);
+        Ok(())
+    }
+
     fn stop_choice(&mut self, choice: &RunChoice, cx: &mut Context<Self>) {
         match choice {
             RunChoice::Compound(name) => self.stop_compound(name, cx),
