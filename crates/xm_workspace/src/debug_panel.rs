@@ -152,8 +152,16 @@ impl DebugPanel {
                 workspace.edit_run_configurations(window, cx);
             });
         };
-        let title = "Edit Run Configurations";
-        vec![PanelButton::new("run-edit", title, Icon::Settings, edit)]
+        let add = |panel: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let workspace = &panel.workspace;
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.add_run_configuration(window, cx);
+            });
+        };
+        vec![
+            PanelButton::new("run-add", "Add Run Configuration", Icon::Plus, add),
+            PanelButton::new("run-edit", "Edit Run Configurations", Icon::Settings, edit),
+        ]
     }
 
     pub fn build() -> impl Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> AnyView + 'static {

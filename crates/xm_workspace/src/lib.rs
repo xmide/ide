@@ -85,6 +85,7 @@ mod replace;
 mod run_compounds;
 mod run_configurations;
 mod run_controls;
+mod run_templates;
 mod running;
 mod save;
 mod search_panel;
@@ -223,6 +224,7 @@ actions!(
         RefreshTests,
         RunLast,
         EditRunConfigurations,
+        AddRunConfiguration,
         StopRun,
         DebugContinue,
         DebugPause,
@@ -327,6 +329,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.edit_run_configurations",
         "Run: Edit Run Configurations",
         EditRunConfigurations,
+    )?;
+    registry.register(
+        "workspace.add_run_configuration",
+        "Run: Add Run Configuration\u{2026}",
+        AddRunConfiguration,
     )?;
     registry.register("workspace.stop_run", "Run: Stop", StopRun)?;
     registry.register("workspace.debug_continue", "Debug: Continue", DebugContinue)?;
@@ -1020,6 +1027,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RefreshTests, _, cx| this.refresh_tests(cx)))
             .on_action(cx.listener(|this, chosen: &ChooseRun, _, cx| {
                 this.choose_run(chosen.0.clone(), cx);
+            }))
+            .on_action(cx.listener(|this, _: &AddRunConfiguration, window, cx| {
+                this.add_run_configuration(window, cx);
             }))
             .on_action(cx.listener(|this, _: &EditRunConfigurations, window, cx| {
                 this.edit_run_configurations(window, cx);

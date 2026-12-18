@@ -12995,3 +12995,154 @@ fn what_a_configuration_is_run_with_fills_what_its_debugger_names_and_was_left_o
     // What is not a table of arguments is left as it is.
     assert_eq!(filled(&list, json!([1]), &run), json!([1]));
 }
+
+#[gpui::test]
+fn a_run_configuration_is_added_to_the_users_file_from_a_template(cx: &mut TestAppContext) {
+    use crate::run_templates::{run_templates, unused_run_name};
+    use crate::user_run_configurations::parse_user_file;
+
+    let declared = |id: &'static str, takes_program: bool, named: bool| DeclaredDebugger {
+        owner: "cards".into(),
+        owner_name: "Cards".into(),
+        id: id.into(),
+        languages: vec!["card".into()],
+        program: "adapter".into(),
+        args: Vec::new(),
+        configurations: match named {
+            true => vec![DeclaredDebugConfiguration {
+                name: "Deal a file".into(),
+                start: DebugStart::Attach,
+                arguments: std::rc::Rc::new(|variable| {
+                    let (file, root) = (variable("file"), variable("root"));
+                    serde_json::json!({"deck": file, "in": root, "fast": true, "n": [1, "a b"],
+                        "odd key": null, "more": {"x": 1.5}, "none": {}})
+                }),
+            }],
+            false => Vec::new(),
+        },
+        launch: DebugLaunchFields {
+            program: takes_program.then(|| "program".into()),
+            ..DebugLaunchFields::default()
+        },
+    };
+    let debuggers = [
+        declared("card-debug", true, false),
+        declared("deck-debug", false, true),
+    ];
+    let templates = run_templates(&debuggers);
+    let titles: Vec<_> = templates.iter().map(|it| it.title.as_str()).collect();
+    let expected = [
+        "Run a program",
+        "Run and debug with card-debug (Cards)",
+        "Run and debug with deck-debug (Cards)",
+        "deck-debug: Deal a file",
+    ];
+    assert_eq!(titles, expected);
+
+    // Each is an entry the file takes, alone and after the others.
+    let home = std::path::Path::new("/home");
+    let mut file = String::new();
+    for template in &templates {
+        let name = unused_run_name(&file);
+        let entry = template.text(&name);
+        assert!(parse_user_file(&entry, home).is_ok(), "{entry}");
+        file += &format!("{entry}\n");
+    }
+    let (runs, _) = parse_user_file(&file, home).unwrap();
+    let names: Vec<_> = runs.iter().map(|run| run.label.as_str()).collect();
+    let expected = [
+        "New Configuration",
+        "New Configuration 2",
+        "New Configuration 3",
+        "New Configuration 4",
+    ];
+    assert_eq!(names, expected);
+    // A debugger that takes the program that is run is told nothing more; another has a
+    // place for what its adapter is told; a named one brings that, with places to fill in.
+    let debug = |index: usize| runs[index].debug.clone().unwrap();
+    assert!(runs[0].debug.is_none());
+    assert_eq!(
+        (debug(1).debugger.as_str(), debug(1).arguments.clone()),
+        ("card-debug", serde_json::json!({}))
+    );
+    assert!(
+        templates[1].text("x").contains("and Debug debugs")
+            && !templates[1].text("x").contains("arguments")
+    );
+    assert!(templates[2].text("x").contains("arguments = {}"));
+    let expected = serde_json::json!({"deck": "/home/FILE", "in": "/home", "fast": true,
+        "n": [1, "a b"], "more": {"x": 1.5}, "none": {}});
+    assert_eq!(
+        (debug(3).start, debug(3).arguments),
+        (DebugStart::Attach, expected)
+    );
+    // A name in a comment is not used; one with a quote is written as TOML does.
+    assert_eq!(
+        unused_run_name("# name = \"New Configuration\"\n"),
+        "New Configuration"
+    );
+    assert!(parse_user_file(&templates[0].text("a \"b\""), home).is_ok());
+
+    // In the window: without a folder there is nowhere to add to.
+    let folder = TestFolder::new("add-run", &["a.txt"]);
+    let real = folder.0.canonicalize().unwrap();
+    let file = real.join(USER_RUN_FILE);
+    let (workspace, cx) = open_workspace(cx);
+    cx.dispatch_action(AddRunConfiguration);
+    cx.run_until_parked();
+    assert_eq!(
+        told(cx),
+        ["Open a folder first: run configurations are kept in it."]
+    );
+
+    // The button of the panel shows what there is; the first is taken with Enter. The
+    // file is made, with its example, and the entry comes after it, in its editor.
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<DebuggerRegistry>();
+        registry.register(declared("card-debug", true, false));
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.select_panel(&DebugPanel::ID.into(), cx);
+    });
+    cx.run_until_parked();
+    let button = cx.debug_bounds("run-add").expect("the button of the panel");
+    cx.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, _| workspace.command_palette.is_some()));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let editor = view.downcast::<Editor>().unwrap().read(cx);
+            let head = editor.selections().primary().head();
+            let line = editor.buffer().offset_to_point(head).unwrap().line;
+            (editor.buffer().text(), line)
+        })
+    };
+    let (text, line) = shown(cx);
+    let example = crate::user_run_configurations::USER_RUN_EXAMPLE;
+    let plain = templates[0].text("New Configuration");
+    assert_eq!(text, format!("{example}\n{plain}"));
+    assert_eq!(text.lines().nth(line), Some("[[run]]"));
+    // Not saved yet: it is the user's to finish, and to undo.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), example);
+
+    // Another, with the debugger, gets a name of its own after what is there, comments
+    // and all; undo takes it back.
+    workspace.update_in(cx, |workspace, window, cx| {
+        let templates = run_templates(cx.global::<DebuggerRegistry>().debuggers());
+        workspace.add_run_template(&templates[1], window, cx);
+    });
+    cx.run_until_parked();
+    let (text, line) = shown(cx);
+    let second = templates[1].text("New Configuration 2");
+    assert_eq!(text, format!("{example}\n{plain}\n{second}"));
+    assert_eq!(text.lines().nth(line), Some("[[run]]"));
+    assert!(line > example.lines().count() + 2);
+    assert!(parse_user_file(&text, &real).unwrap().0.len() == 2);
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert_eq!(shown(cx).0, format!("{example}\n{plain}"));
+}
