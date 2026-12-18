@@ -784,7 +784,17 @@ impl Workspace {
                 if failed(&exit) {
                     let debugger = &session.debugger;
                     eprintln!("xmide: [{}] debugger {debugger} {exit}", session.owner);
-                    let text = format!("The debugger {debugger} {exit}.");
+                    // Why is in what it printed, if it printed anything.
+                    let channels = cx.default_global::<OutputChannels>();
+                    let printed = channels.text(&session.channel);
+                    let more = match printed.is_some_and(|text| !text.trim().is_empty()) {
+                        true => format!(
+                            " \u{201c}Debug: {}\u{201d} in the Output panel has what it printed.",
+                            session.configuration
+                        ),
+                        false => String::new(),
+                    };
+                    let text = format!("The debugger {debugger} {exit}.{more}");
                     let level = NotificationLevel::Error;
                     notify(Notification::new(level, session.owner_name, text), cx);
                 }

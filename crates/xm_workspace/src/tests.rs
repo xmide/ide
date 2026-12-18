@@ -8772,7 +8772,9 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
     assert_eq!(sessions(cx)[0].id, xm_project::DebugSessionId(2));
     wait(&none, cx);
     assert_eq!(shown(cx), Some(BreakpointShown::Verified));
-    let died = "The debugger card-debug exited with code 3.";
+    // Why is in what it printed, which the user is pointed to.
+    let died = "The debugger card-debug exited with code 3. \
+                \u{201c}Debug: Debug card\u{201d} in the Output panel has what it printed.";
     assert_eq!(said(cx).as_deref(), Some(died));
 
     // One that cannot be started is said at once.
