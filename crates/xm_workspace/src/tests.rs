@@ -11022,6 +11022,131 @@ fn what_a_debug_session_prints_is_kept_in_an_output_channel(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn what_is_known_of_a_project_stays_while_a_window_has_it(cx: &mut TestAppContext) {
+    let cards = TestFolder::new("shared-roots", &["cards.toml"]);
+    let plain = TestFolder::new("shared-roots-none", &["readme.md"]);
+    // The user's own configurations are the folder's, and shared too.
+    let own = "[[run]]\nname = \"Mine\"\nprogram = \"mine\"\n";
+    std::fs::create_dir_all(cards.0.join(".xmide")).unwrap();
+    std::fs::write(cards.0.join(USER_RUN_FILE), own).unwrap();
+    let home = cards.0.canonicalize().unwrap();
+    let (first, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        let marks = |name: &str| name == "cards.toml";
+        kinds.register("acme", "cards", marks).unwrap();
+        let kinds = || vec!["cards".to_owned()];
+        let tests = cx.default_global::<Tests>();
+        tests.register("acme", kinds(), |_, _| {}).unwrap();
+        let runs = cx.default_global::<RunConfigurations>();
+        runs.register("acme", kinds(), |_, _| {}).unwrap();
+    });
+    let second = cx.update(|_, cx| {
+        let build = |window: &mut Window, cx: &mut App| cx.new(|cx| Workspace::new(window, cx));
+        cx.open_window(Default::default(), build).unwrap()
+    });
+    let mut second_cx = gpui::VisualTestContext::from_window(second.into(), cx);
+    let second = second.root(cx).unwrap();
+    let open = |workspace: &Entity<Workspace>,
+                folder: &TestFolder,
+                roots: &[(&str, &str)],
+                cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |it, window, cx| {
+            it.open_folder(&folder.0, window, cx).unwrap();
+        });
+        expect_project_roots(workspace, roots, cx);
+        workspace.update(cx, |it, cx| {
+            it.sync_test_roots(cx);
+            it.sync_run_roots(cx);
+        });
+    };
+    let root = [("", "acme/cards")];
+    open(&first, &cards, &root, cx);
+    open(&second, &cards, &root, &mut second_cx);
+
+    // What the provider says, a run of the test and what it printed.
+    cx.update(|_, cx| {
+        let item = xm_tests::TestItem {
+            id: "ace".into(),
+            parent: None,
+            label: "Ace".into(),
+            file: None,
+            line: None,
+        };
+        let tests = cx.global_mut::<Tests>().explorer_mut();
+        assert!(tests.set_items("acme", &home, vec![item]));
+        let run = run_tests("acme", &home, Vec::new(), cx).expect("a run");
+        assert!(test_output("acme", run, "dealt\n", cx));
+        assert!(finish_test_run("acme", run, cx));
+        let deal = RunConfiguration {
+            id: "deal".into(),
+            label: "Deal".into(),
+            program: "deal".into(),
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+            debug: None,
+        };
+        let runs = cx.global_mut::<RunConfigurations>();
+        assert!(runs.set("acme", &home, vec![deal]));
+    });
+    // (the tests, the runs of them, the plugin's configurations, the user's, the output)
+    let known = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let tests = cx.global::<Tests>().explorer();
+            let runs = cx.global::<RunConfigurations>();
+            let of = |owner| runs.of(owner, &home).map_or(0, <[_]>::len);
+            let channels = cx.global::<OutputChannels>().iter();
+            (
+                tests
+                    .roots()
+                    .map(|root| root.items().count())
+                    .sum::<usize>(),
+                tests.runs().count(),
+                of("acme"),
+                of(USER_RUN_OWNER),
+                channels.filter(|(id, _)| id.starts_with("tests:")).count(),
+            )
+        })
+    };
+    let all = (1, 1, 1, 1, 1);
+    assert_eq!(known(cx), all);
+
+    // One of the windows opens another folder, and then this one again.
+    open(&second, &plain, &[], &mut second_cx);
+    assert_eq!(known(cx), all);
+    open(&second, &cards, &root, &mut second_cx);
+    assert_eq!(known(cx), all);
+    // It sees first that the project is gone, and that it is back.
+    std::fs::rename(home.join("cards.toml"), home.join("aside")).unwrap();
+    expect_project_roots(&second, &[], &mut second_cx);
+    second.update(&mut second_cx, |it, cx| {
+        it.sync_test_roots(cx);
+        it.sync_run_roots(cx);
+    });
+    assert_eq!(known(cx), all);
+    std::fs::rename(home.join("aside"), home.join("cards.toml")).unwrap();
+    expect_project_roots(&second, &root, &mut second_cx);
+    second.update(&mut second_cx, |it, cx| {
+        it.sync_test_roots(cx);
+        it.sync_run_roots(cx);
+    });
+    // It closes.
+    let closes = second.update_in(&mut second_cx, |it, window, cx| {
+        it.window_should_close(window, cx)
+    });
+    assert!(closes);
+    assert_eq!(known(cx), all);
+
+    // The last window leaves the folder: nothing is kept.
+    open(&first, &plain, &[], cx);
+    assert_eq!(known(cx), (0, 0, 0, 0, 0));
+    // Found again, it starts anew.
+    open(&first, &cards, &root, cx);
+    assert_eq!(known(cx), (0, 0, 0, 1, 0));
+}
+
+#[gpui::test]
 fn the_tests_of_the_project_roots_are_asked_of_their_providers(cx: &mut TestAppContext) {
     use std::{cell::RefCell, rc::Rc};
     let files = [

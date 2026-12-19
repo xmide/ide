@@ -149,6 +149,37 @@ impl OpenProjects {
     }
 }
 
+/// In how many windows each root of a model that all of them share is, by its owner and its
+/// folder: what is known of a root is kept until the last of them leaves it.
+#[derive(Default)]
+pub(crate) struct RootWindows(HashMap<(Arc<str>, PathBuf), usize>);
+
+impl RootWindows {
+    /// A window that had the roots `before` has `now`. Those no window has any more: what is
+    /// known of them goes.
+    pub(crate) fn change(
+        &mut self,
+        before: &[(Arc<str>, PathBuf)],
+        now: &[(Arc<str>, PathBuf)],
+    ) -> Vec<(Arc<str>, PathBuf)> {
+        for root in now.iter().filter(|it| !before.contains(it)) {
+            *self.0.entry(root.clone()).or_default() += 1;
+        }
+        let mut left = Vec::new();
+        for root in before.iter().filter(|it| !now.contains(it)) {
+            let Some(windows) = self.0.get_mut(root) else {
+                continue;
+            };
+            *windows -= 1;
+            if *windows == 0 {
+                self.0.remove(root);
+                left.push(root.clone());
+            }
+        }
+        left
+    }
+}
+
 /// The roots found in a workspace's project.
 #[derive(Default)]
 pub(crate) struct FoundRoots {

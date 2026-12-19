@@ -8,7 +8,7 @@
 //! Each workspace keeps the model in step with its project roots
 //! ([`Workspace::project_roots`]): a root of a kind a provider names is added and its
 //! provider asked what its tests are, and asked again when the files of the folder
-//! changed; a root that is gone is removed.
+//! changed; a root that is gone is removed, once no window has it.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -18,6 +18,7 @@ use gpui::{App, Context, Global, SharedString};
 use xm_project::ProjectRoot;
 use xm_tests::{RunId, TestExplorer, TestRun};
 
+use crate::project_roots::RootWindows;
 use crate::{DuplicateId, OutputChannels, Workspace};
 
 /// What a test provider is asked.
@@ -66,6 +67,8 @@ pub struct Tests {
     debugged: Vec<(RunId, String)>,
     /// How many times the providers changed.
     version: u64,
+    /// In how many windows each root of the model is.
+    windows: RootWindows,
 }
 
 impl Global for Tests {}
@@ -347,37 +350,34 @@ impl Workspace {
         for (owner, path) in &wanted {
             all.explorer.add_root(owner, path);
         }
-        let mut gone = Vec::new();
-        for (owner, path) in &self.test_roots.roots {
-            if !wanted.iter().any(|(its, at)| its == owner && at == path) {
-                all.explorer.remove_root(owner, path);
-                gone.push(test_channel(owner, path));
-            }
-        }
-        self.test_roots.roots = wanted;
-        // What its runs printed goes with a root.
-        let channels = cx.default_global::<OutputChannels>();
-        for channel in gone {
-            channels.remove(&channel);
-        }
+        let before = std::mem::replace(&mut self.test_roots.roots, wanted);
+        leave_test_roots(&before, &self.test_roots.roots, cx);
         for (ask, request) in asks {
             ask(request, cx);
         }
     }
 
-    /// Another folder is opened, or the window closes: its roots leave the model.
+    /// Another folder is opened, or the window closes: its roots leave the model, but for
+    /// those another window has.
     pub(crate) fn forget_test_roots(&mut self, cx: &mut Context<Self>) {
         let gone = std::mem::take(&mut self.test_roots);
         if gone.roots.is_empty() {
             return;
         }
-        let all = cx.default_global::<Tests>();
-        for (owner, path) in &gone.roots {
-            all.explorer.remove_root(owner, path);
-        }
-        let channels = cx.default_global::<OutputChannels>();
-        for (owner, path) in &gone.roots {
-            channels.remove(&test_channel(owner, path));
-        }
+        leave_test_roots(&gone.roots, &[], cx);
+    }
+}
+
+/// A window that had the roots `before` has `now`: those no window has any more leave the
+/// model, with what their runs printed.
+fn leave_test_roots(before: &[(Arc<str>, PathBuf)], now: &[(Arc<str>, PathBuf)], cx: &mut App) {
+    let all = cx.default_global::<Tests>();
+    let gone = all.windows.change(before, now);
+    for (owner, path) in &gone {
+        all.explorer.remove_root(owner, path);
+    }
+    let channels = cx.default_global::<OutputChannels>();
+    for (owner, path) in &gone {
+        channels.remove(&test_channel(owner, path));
     }
 }

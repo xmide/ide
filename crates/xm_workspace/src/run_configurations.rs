@@ -20,6 +20,7 @@ use std::sync::Arc;
 use gpui::{App, Context, Global, Window};
 use xm_project::ProjectRoot;
 
+use crate::project_roots::RootWindows;
 use crate::user_run_configurations::{USER_RUN_FILE, USER_RUN_OWNER, read_user_runs};
 use crate::{DebugStart, DuplicateId, Notification, NotificationLevel, Workspace, notify};
 
@@ -99,6 +100,8 @@ pub struct RunConfigurations {
     /// How many times the providers changed.
     version: u64,
     roots: Vec<RunRoot>,
+    /// In how many windows each of them is.
+    windows: RootWindows,
 }
 
 impl Global for RunConfigurations {}
@@ -180,6 +183,14 @@ impl RunConfigurations {
     pub fn remove_root(&mut self, owner: &str, root: &Path) {
         self.roots
             .retain(|it| !(&*it.owner == owner && it.root == root));
+    }
+
+    /// A window that had the roots `before` has `now`: those no window has any more are
+    /// gone.
+    fn leave_roots(&mut self, before: &[(Arc<str>, PathBuf)], now: &[(Arc<str>, PathBuf)]) {
+        for (owner, path) in self.windows.change(before, now) {
+            self.remove_root(&owner, &path);
+        }
     }
 }
 
@@ -311,11 +322,7 @@ impl Workspace {
             Some((_, Err(error))) => wrong = Some(error),
             None => self.run_roots.compounds.clear(),
         }
-        for (owner, path) in &self.run_roots.roots {
-            if !wanted.iter().any(|(its, at)| its == owner && at == path) {
-                all.remove_root(owner, path);
-            }
-        }
+        all.leave_roots(&self.run_roots.roots, &wanted);
         self.run_roots.roots = wanted;
         for (ask, request) in asks {
             ask(request, cx);
@@ -332,15 +339,14 @@ impl Workspace {
         self.run_roots.user_error = wrong;
     }
 
-    /// Another folder is opened, or the window closes: its roots are forgotten.
+    /// Another folder is opened, or the window closes: its roots are forgotten, but for
+    /// those another window has.
     pub(crate) fn forget_run_roots(&mut self, cx: &mut Context<Self>) {
         let gone = std::mem::take(&mut self.run_roots);
         if gone.roots.is_empty() {
             return;
         }
         let all = cx.default_global::<RunConfigurations>();
-        for (owner, path) in &gone.roots {
-            all.remove_root(owner, path);
-        }
+        all.leave_roots(&gone.roots, &[]);
     }
 }
