@@ -103,9 +103,7 @@ fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vi
         panels.set_buttons(TestsPanel::ID, TestsPanel::buttons());
         panels.set_buttons(DebugPanel::ID, DebugPanel::buttons());
         cx.set_global(panels);
-        cx.set_global(Languages(
-            xm_syntax::LanguageRegistry::with_builtin_languages(),
-        ));
+        crate::grammars::know_rust(cx);
     });
     cx.add_window_view(Workspace::new)
 }
@@ -6839,10 +6837,7 @@ fn a_rename_is_previewed_and_only_what_is_ticked_is_made(cx: &mut TestAppContext
 #[gpui::test]
 fn a_renames_preview_offers_the_name_where_the_server_does_not_know_it(cx: &mut TestAppContext) {
     let (folder, workspace, editor, cx) = open_cards("rename-text-matches", &[], cx);
-    cx.update(|_, cx| {
-        let builtin = xm_syntax::LanguageRegistry::with_builtin_languages();
-        cx.set_global(Languages(builtin));
-    });
+    cx.update(|_, cx| crate::grammars::know_rust(cx));
     let code = "// one or two\nfn one() { \"not someone, one\"; }\n";
     let before = [
         ("app/b.card", "one more\nand one\n"),

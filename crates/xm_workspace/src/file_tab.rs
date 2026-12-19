@@ -4,21 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    App, Context, Entity, EntityId, FocusHandle, Focusable, Global, SharedString, Window, div,
-    prelude::*,
+    App, Context, Entity, EntityId, FocusHandle, Focusable, SharedString, Window, div, prelude::*,
 };
 use xm_editor::{Document, DocumentEvent, Editor};
 use xm_project::{FileFormat, FileStamp, LineEnding, file_stamp, read_text_file};
-use xm_syntax::{Language, LanguageRegistry, SyntaxTree};
+use xm_syntax::{Language, SyntaxTree};
 use xm_text::Buffer;
 
 use crate::{CustomEditorRegistry, Workspace, custom_editors::OpenWith};
-
-/// The languages built into the IDE, as a GPUI global set once at startup. The others come
-/// with the grammars in the [`GrammarRegistry`](crate::GrammarRegistry).
-pub struct Languages(pub LanguageRegistry);
-
-impl Global for Languages {}
 
 /// Whether `a` and `b` name the same file: the same path, or two spellings of it (through a
 /// symbolic link, or with `..`) that lead to the same place. A file that does not exist is

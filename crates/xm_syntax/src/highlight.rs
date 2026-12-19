@@ -106,15 +106,12 @@ pub(crate) fn flatten(mut captured: Vec<Captured>) -> Vec<HighlightSpan> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::LanguageRegistry;
+    use crate::fixture::rust;
     use SyntaxKind::*;
 
     /// The highlighted pieces of some Rust code, as (text, kind).
     fn pieces(code: &str) -> Vec<(&str, SyntaxKind)> {
-        let rust = LanguageRegistry::with_builtin_languages()
-            .for_path("x.rs")
-            .unwrap();
-        let spans = highlight(&rust, code);
+        let spans = highlight(&rust(), code);
         // In order, never overlapping, never empty.
         let mut end = 0;
         for span in &spans {

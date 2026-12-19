@@ -207,13 +207,7 @@ mod tests {
     use std::ops::Range;
 
     use super::*;
-    use crate::{LanguageRegistry, highlight};
-
-    fn rust() -> Arc<Language> {
-        LanguageRegistry::with_builtin_languages()
-            .for_path("x.rs")
-            .unwrap()
-    }
+    use crate::fixture::rust;
 
     fn edit(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)> {
         Edit::between(old, new).map(|edit| (edit.start..edit.old_end, edit.start..edit.new_end))
@@ -266,18 +260,29 @@ fn main() {
 }
 "#;
 
+    /// Parses whole texts, each from scratch, as `highlight` does, but with one parser: they
+    /// take a while to make.
+    fn parse_again() -> impl FnMut(&str) -> Vec<HighlightSpan> {
+        let rust = rust();
+        let mut parser = rust.parser().unwrap();
+        move |text| {
+            let tree = parser.parse(text, None).unwrap();
+            flatten(captures(&rust, &tree, text, None))
+        }
+    }
+
     /// Applies each (range, replacement) in turn and checks that updating gives what a
     /// full parse of the same text gives.
     fn check(edits: &[(Range<usize>, &str)]) {
-        let rust = rust();
+        let mut again = parse_again();
         let mut text = CODE.to_string();
-        let mut tree = SyntaxTree::new(rust.clone(), &text).unwrap();
+        let mut tree = SyntaxTree::new(rust(), &text).unwrap();
         for (range, replacement) in edits {
             text.replace_range(range.clone(), replacement);
             tree.update(&text);
             assert_eq!(
                 tree.spans(),
-                highlight(&rust, &text),
+                again(&text),
                 "after replacing {range:?} with {replacement:?}:\n{text}"
             );
         }
@@ -319,9 +324,9 @@ fn main() {
 
     #[test]
     fn many_small_edits_everywhere_give_the_same_as_parsing_again() {
-        let rust = rust();
+        let mut again = parse_again();
         let mut text = CODE.to_string();
-        let mut tree = SyntaxTree::new(rust.clone(), &text).unwrap();
+        let mut tree = SyntaxTree::new(rust(), &text).unwrap();
         let pieces = [
             "a", " ", "\n", "{", "}", "(", ")", "\"", "//", "/*", "*/", "fn ", "é", ";", "#[",
         ];
@@ -357,7 +362,7 @@ fn main() {
             tree.update(&text);
             assert_eq!(
                 tree.spans(),
-                highlight(&rust, &text),
+                again(&text),
                 "step {step}: replacing {range:?} with {replacement:?} gave\n{text}"
             );
         }

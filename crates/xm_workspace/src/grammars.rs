@@ -1,4 +1,4 @@
-//! What files are coloured with: the grammars plugins bring, and those built into the IDE.
+//! What files are coloured with: the grammars plugins bring. The IDE has none of its own.
 //!
 //! Whoever brings a grammar (a plugin, from its manifest) declares it in the
 //! [`GrammarRegistry`], for a language by its id. Nothing is read then: the files are read
@@ -8,9 +8,8 @@
 //! the files of its language are plain.
 //!
 //! Which language a file is in is settled first, by its name (see `languages.rs`). Of
-//! several grammars for that language, the one declared first is used, and any of them
-//! comes before one built into the IDE ([`Languages`]). The choice does not depend on
-//! whether the grammar works: one that fails is not replaced by another.
+//! several grammars for that language, the one declared first is used. The choice does not
+//! depend on whether the grammar works: one that fails is not replaced by another.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,7 +20,6 @@ use gpui::{App, AppContext, Context, Global, SharedString};
 use xm_syntax::Language;
 use xm_text::HighlightSpan;
 
-use crate::file_tab::Languages;
 use crate::{LanguageIdRegistry, Notification, NotificationLevel, Workspace, notify};
 
 /// The stack a grammar is loaded with.
@@ -86,6 +84,15 @@ struct Entry {
     state: State,
 }
 
+impl Entry {
+    fn loaded(&self) -> Option<Arc<Language>> {
+        match &self.state {
+            State::Ready(language) => Some(language.clone()),
+            State::Unused | State::Loading | State::Failed => None,
+        }
+    }
+}
+
 /// The grammars that are declared, in declaration order.
 #[derive(Default)]
 pub struct GrammarRegistry {
@@ -128,18 +135,10 @@ fn declared_for_path<'a>(path: &Path, cx: &'a App) -> Option<&'a Entry> {
     declared_for(path.file_name()?.to_str()?, cx)
 }
 
-fn built_in(path: &Path, cx: &App) -> Option<Arc<Language>> {
-    cx.try_global::<Languages>()?.0.for_path(path)
-}
-
 /// What the file at `path` can be highlighted with as things are, going by its name. Loads
-/// nothing: in place of a grammar that is not loaded there is the built-in one, if any.
+/// nothing: `None` also for a grammar that is not loaded.
 pub(crate) fn language_of(path: &Path, cx: &App) -> Option<Arc<Language>> {
-    match declared_for_path(path, cx).map(|grammar| &grammar.state) {
-        Some(State::Ready(language)) => Some(language.clone()),
-        Some(State::Failed) => None,
-        Some(State::Unused | State::Loading) | None => built_in(path, cx),
-    }
+    declared_for_path(path, cx)?.loaded()
 }
 
 /// What the pieces of `code` are, written in the language people call `language` (`rust`,
@@ -150,16 +149,11 @@ pub fn highlight_code(language: &str, code: &str, cx: &App) -> Option<Vec<Highli
         let names = [&*declared.language, &*declared.language_name];
         names.iter().any(|name| name.eq_ignore_ascii_case(language))
     };
-    let declared = cx
-        .try_global::<GrammarRegistry>()
-        .and_then(|registry| registry.grammars.iter().find(called))
-        // Not a language's name: the ending of its files.
-        .or_else(|| declared_for(&format!("code.{language}"), cx));
-    let language = match declared.map(|grammar| &grammar.state) {
-        Some(State::Ready(language)) => language.clone(),
-        _ => cx.try_global::<Languages>()?.0.for_name(language)?,
-    };
-    Some(xm_syntax::highlight(&language, code))
+    let registry = cx.try_global::<GrammarRegistry>()?;
+    let declared = registry.grammars.iter().find(called);
+    // Or it is not a language's name, but the ending of its files.
+    let declared = declared.or_else(|| declared_for(&format!("code.{language}"), cx))?;
+    Some(xm_syntax::highlight(&declared.loaded()?, code))
 }
 
 /// What an open file is to be highlighted with.
@@ -174,7 +168,7 @@ enum Wanted {
 /// is the first file that needs it.
 fn want_language(path: &Path, cx: &mut App) -> Wanted {
     let Some(grammar) = declared_for_path(path, cx) else {
-        return Wanted::Known(built_in(path, cx));
+        return Wanted::Known(None);
     };
     match &grammar.state {
         State::Ready(language) => return Wanted::Known(Some(language.clone())),
@@ -245,4 +239,36 @@ impl Workspace {
             }
         }
     }
+}
+
+/// Makes Rust known to a test, as a plugin does that brings its grammar, but with the grammar
+/// loaded already: once for all the tests. What a test registers itself for the same files
+/// comes before it.
+#[cfg(test)]
+pub(crate) fn know_rust(cx: &mut App) {
+    use std::sync::OnceLock;
+
+    const FILES: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../xm_syntax/tests/fixtures/rust-grammar"
+    );
+    static RUST: OnceLock<Arc<Language>> = OnceLock::new();
+
+    let declared = DeclaredGrammar {
+        owner: "fixture".into(),
+        owner_name: "Fixture".into(),
+        language: "rust".into(),
+        language_name: "Rust".into(),
+        file: Path::new(FILES).join("rust.wasm"),
+        grammar_name: "rust".into(),
+        highlights: Path::new(FILES).join("highlights.scm"),
+    };
+    let load = || Arc::new(declared.clone().load().unwrap());
+    let rust = RUST.get_or_init(load).clone();
+    let registry = cx.default_global::<GrammarRegistry>();
+    registry.register(declared);
+    registry.grammars.last_mut().unwrap().state = State::Ready(rust);
+    let is_rust = |name: &str| name.ends_with(".rs").then_some(0);
+    cx.default_global::<LanguageIdRegistry>()
+        .register("fixture", "rust", is_rust);
 }

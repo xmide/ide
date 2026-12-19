@@ -1,12 +1,11 @@
-//! A grammar that is a tree-sitter WebAssembly file highlights as one compiled in does.
-//! The file is the Rust grammar, built as `fixtures/rust-grammar/build.sh` says.
+//! A language is made from a grammar that is a tree-sitter WebAssembly file. The file is the Rust grammar, built as `fixtures/rust-grammar/build.sh` says.
 
 use std::sync::Arc;
 
-use xm_syntax::{GrammarError, Language, LanguageRegistry, SyntaxTree, highlight};
+use xm_syntax::{GrammarError, Language, SyntaxTree, highlight};
 
 const GRAMMAR: &[u8] = include_bytes!("fixtures/rust-grammar/rust.wasm");
-const QUERY: &str = tree_sitter_rust::HIGHLIGHTS_QUERY;
+const QUERY: &str = include_str!("fixtures/rust-grammar/highlights.scm");
 const CODE: &str = r##"
 /// A point.
 pub struct Point { x: f32, y: f32 }
@@ -28,20 +27,17 @@ fn from_file() -> Arc<Language> {
 }
 
 #[test]
-fn a_grammar_from_a_file_highlights_as_the_one_compiled_in() {
-    let native = LanguageRegistry::with_builtin_languages();
-    let native = native.for_name("rust").unwrap();
+fn a_grammar_from_a_file_highlights_texts_that_change_and_on_any_thread() {
     let loaded = from_file();
     assert_eq!((loaded.id(), loaded.name()), ("rust", "Rust"));
 
-    let expected = highlight(&native, CODE);
-    assert!(expected.len() > 30, "{}", expected.len());
-    assert_eq!(highlight(&loaded, CODE), expected);
+    let spans = highlight(&loaded, CODE);
+    assert!(spans.len() > 30, "{}", spans.len());
     // The raw text, which the grammar's own scanner finds, is one piece.
     let raw = CODE.find("r#\"raw").unwrap();
-    assert!(expected.iter().any(|span| span.range.start == raw));
+    assert!(spans.iter().any(|span| span.range.start == raw));
 
-    // Text that changes: the same after each edit, and as parsing again.
+    // Text that changes: after each edit, the same as parsing again.
     let mut tree = SyntaxTree::new(loaded.clone(), CODE).unwrap();
     let mut text = CODE.to_owned();
     for (from, to) in [
@@ -51,17 +47,15 @@ fn a_grammar_from_a_file_highlights_as_the_one_compiled_in() {
     ] {
         text = text.replacen(from, to, 1);
         tree.update(&text);
-        assert_eq!(tree.spans(), highlight(&native, &text), "{from}");
+        assert_eq!(tree.spans(), highlight(&loaded, &text), "{from}");
     }
 
     // Several texts at once, each with a parser of its own, also on other threads.
     let threads: Vec<_> = (0..4)
         .map(|index| {
-            let (loaded, native) = (loaded.clone(), native.clone());
-            std::thread::spawn(move || {
-                let code = format!("fn f{index}() -> u8 {{ {index} }}\n{CODE}");
-                assert_eq!(highlight(&loaded, &code), highlight(&native, &code));
-            })
+            let code = format!("fn f{index}() -> u8 {{ {index} }}\n{CODE}");
+            let (loaded, expected) = (loaded.clone(), highlight(&loaded, &code));
+            std::thread::spawn(move || assert_eq!(highlight(&loaded, &code), expected))
         })
         .collect();
     threads

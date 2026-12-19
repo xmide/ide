@@ -6,7 +6,6 @@ publish = false
 
 [dependencies]
 tree-sitter.workspace = true
-tree-sitter-rust.workspace = true
 xm_text.workspace = true
 
 [lints]

@@ -67,7 +67,6 @@ toml = "1"
 # The wasm feature runs grammars that are WebAssembly files (TASK-191): it brings
 # tree-sitter's own wasmtime (48, Apache-2.0 WITH LLVM-exception) beside the plugins' one.
 tree-sitter = { version = "0.27", features = ["wasm"] }
-tree-sitter-rust = "0.24"
 unicode-segmentation = "1.13"
 # Apache-2.0 WITH LLVM-exception. Runs plugin components (xm_plugin_host).
 wasmtime = { version = "51", default-features = false, features = [
