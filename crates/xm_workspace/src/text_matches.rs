@@ -22,7 +22,7 @@ use xm_text::SyntaxKind;
 
 use crate::Workspace;
 use crate::edit_preview::{Group, Search};
-use crate::file_tab::language_of;
+use crate::grammars::language_of;
 
 /// After this many matches the search ends: nobody goes through more of them.
 const MAX_MATCHES: usize = 1000;

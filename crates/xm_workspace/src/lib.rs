@@ -56,6 +56,7 @@ mod file_tab;
 mod fuzzy;
 mod fuzzy_path;
 mod go_to_file;
+mod grammars;
 mod icon_button;
 mod kept;
 mod language_server_status;
@@ -143,10 +144,11 @@ pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::{FileMessage, Languages};
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
+pub use grammars::{DeclaredGrammar, GrammarRegistry, highlight_code};
 pub use language_servers::{
     DeclaredLanguageServer, LanguageServerRegistry, LanguageServerState, RunningLanguageServer,
 };
-pub use languages::{LanguageIdRegistry, highlight_code, language_id};
+pub use languages::{LanguageIdRegistry, language_id};
 pub use lsp_symbols::ProjectSymbol;
 pub use notifications::{
     INFO_LIFETIME, Notification, NotificationCenter, NotificationLevel, Progress, notify,
@@ -609,8 +611,12 @@ impl Workspace {
         cx.observe_global::<LanguageIdRegistry>(|workspace, cx| {
             workspace.refresh_breakpoints(cx);
             workspace.tell_languages(cx);
+            workspace.sync_colours(cx);
         })
         .detach();
+        // A plugin brought a grammar or took it away, or one is loaded.
+        cx.observe_global::<GrammarRegistry>(Self::sync_colours)
+            .detach();
         // How the tests stand is shown in the gutter of their files.
         cx.observe_global::<Tests>(Self::sync_test_markers).detach();
         cx.observe_global::<Tests>(|_, cx| tests_panel::count_failed_tests(cx))

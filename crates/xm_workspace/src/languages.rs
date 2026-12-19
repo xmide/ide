@@ -3,8 +3,8 @@
 //! Whoever knows a language (a plugin, from its manifest) registers it in the
 //! [`LanguageIdRegistry`] with the names of its files. [`language_id`] answers for a file
 //! from that registry, and then from the languages built into the IDE ([`Languages`]).
-//! Only the id is found here: the colours of a file still come from the built-in languages
-//! alone (decision-5).
+//! Only the id is found here: what the files of a language are coloured with is in
+//! `grammars.rs`.
 //!
 //! What has to be known of a language to write in it (what opens a block, besides a
 //! bracket) is registered there too, and the open files are told it.
@@ -13,12 +13,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{App, Context, Global};
-use xm_text::HighlightSpan;
 
-use crate::{
-    Workspace,
-    file_tab::{Languages, language_of},
-};
+use crate::{Workspace, grammars::language_of};
 
 /// Says whether a file with a given name is written in a language, and how closely the name
 /// is described: a greater number is a closer description.
@@ -125,20 +121,14 @@ impl Workspace {
     }
 }
 
-/// What the pieces of `code` are, written in the language people call `language` (`rust`,
-/// `rs`). `None` if it is not one the IDE can highlight.
-pub fn highlight_code(language: &str, code: &str, cx: &App) -> Option<Vec<HighlightSpan>> {
-    let language = cx.try_global::<Languages>()?.0.for_name(language)?;
-    Some(xm_syntax::highlight(&language, code))
-}
-
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
 
-    use xm_text::SyntaxKind;
+    use xm_text::{HighlightSpan, SyntaxKind};
 
     use super::*;
+    use crate::{Languages, highlight_code};
 
     /// A matcher for one name ending, as close as the ending is long.
     fn ending(ending: &'static str) -> impl Fn(&str) -> Option<usize> + Send + Sync {

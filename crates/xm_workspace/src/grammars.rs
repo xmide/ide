@@ -1,0 +1,248 @@
+//! What files are coloured with: the grammars plugins bring, and those built into the IDE.
+//!
+//! Whoever brings a grammar (a plugin, from its manifest) declares it in the
+//! [`GrammarRegistry`], for a language by its id. Nothing is read then: the files are read
+//! and the grammar made ready, off the UI thread, when the first file of the language is
+//! opened in a text editor. Until it is, the file is shown as it was: plain, if it was just
+//! opened. A grammar that cannot be loaded is reported once, under its owner's name, and
+//! the files of its language are plain.
+//!
+//! Which language a file is in is settled first, by its name (see `languages.rs`). Of
+//! several grammars for that language, the one declared first is used, and any of them
+//! comes before one built into the IDE ([`Languages`]). The choice does not depend on
+//! whether the grammar works: one that fails is not replaced by another.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+
+use gpui::{App, AppContext, Context, Global, SharedString};
+use xm_syntax::Language;
+use xm_text::HighlightSpan;
+
+use crate::file_tab::Languages;
+use crate::{LanguageIdRegistry, Notification, NotificationLevel, Workspace, notify};
+
+/// The stack a grammar is loaded with.
+const STACK_SIZE: usize = 16 * 1024 * 1024;
+
+/// A language's grammar and what to colour with it, as someone declared them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredGrammar {
+    /// Who declared it: a plugin's id.
+    pub owner: Arc<str>,
+    /// The owner's name for the user, which a problem with the grammar is reported under.
+    pub owner_name: SharedString,
+    /// The id of the language (`rust`), and what it is called for the user (`Rust`).
+    pub language: Arc<str>,
+    pub language_name: String,
+    /// The grammar, a tree-sitter WebAssembly file, and what it calls itself.
+    pub file: PathBuf,
+    pub grammar_name: String,
+    /// The file with the highlight query.
+    pub highlights: PathBuf,
+}
+
+impl DeclaredGrammar {
+    /// Reads the files and makes the grammar ready to use, waiting for it: not for the UI
+    /// thread. It is done on a thread of its own: compiling a grammar takes much more of the
+    /// stack than is sure to be left on a background thread (512 KB in all on macOS), and
+    /// running out of it would end the IDE.
+    fn load(self) -> Result<Language, String> {
+        let thread = thread::Builder::new()
+            .name("grammar".into())
+            .stack_size(STACK_SIZE);
+        let loading = thread.spawn(move || self.load_here());
+        let loading = loading.map_err(|error| format!("no thread to load it: {error}"))?;
+        let loaded = loading.join();
+        loaded.unwrap_or_else(|_| Err("loading the grammar panicked".into()))
+    }
+
+    fn load_here(&self) -> Result<Language, String> {
+        let unreadable = |file: &Path, error| format!("{} cannot be read: {error}", file.display());
+        let grammar = fs::read(&self.file).map_err(|error| unreadable(&self.file, error))?;
+        let query = fs::read_to_string(&self.highlights)
+            .map_err(|error| unreadable(&self.highlights, error))?;
+        let (id, name) = (&*self.language, &*self.language_name);
+        Language::from_wasm(id, name, &self.grammar_name, &grammar, &query)
+            .map_err(|error| error.to_string())
+    }
+}
+
+enum State {
+    /// No file of the language was opened yet.
+    Unused,
+    Loading,
+    Ready(Arc<Language>),
+    /// It could not be loaded. The user was told.
+    Failed,
+}
+
+struct Entry {
+    declared: DeclaredGrammar,
+    /// Which declaration it was, to tell it from a later one of the same owner.
+    serial: u64,
+    state: State,
+}
+
+/// The grammars that are declared, in declaration order.
+#[derive(Default)]
+pub struct GrammarRegistry {
+    grammars: Vec<Entry>,
+    declared: u64,
+}
+
+impl Global for GrammarRegistry {}
+
+impl GrammarRegistry {
+    pub fn register(&mut self, declared: DeclaredGrammar) {
+        self.declared += 1;
+        self.grammars.push(Entry {
+            declared,
+            serial: self.declared,
+            state: State::Unused,
+        });
+    }
+
+    /// Removes every grammar of `owner`, as when a plugin is unloaded.
+    pub fn unregister_owner(&mut self, owner: &str) {
+        self.grammars
+            .retain(|grammar| &*grammar.declared.owner != owner);
+    }
+
+    /// The grammar used for the language `id`: the first one declared.
+    fn of_language(&self, id: &str) -> Option<&Entry> {
+        let mut grammars = self.grammars.iter();
+        grammars.find(|grammar| &*grammar.declared.language == id)
+    }
+}
+
+/// The declared grammar for a file called `name`.
+fn declared_for<'a>(name: &str, cx: &'a App) -> Option<&'a Entry> {
+    let id = cx.try_global::<LanguageIdRegistry>()?.for_name(name)?;
+    cx.try_global::<GrammarRegistry>()?.of_language(&id)
+}
+
+fn declared_for_path<'a>(path: &Path, cx: &'a App) -> Option<&'a Entry> {
+    declared_for(path.file_name()?.to_str()?, cx)
+}
+
+fn built_in(path: &Path, cx: &App) -> Option<Arc<Language>> {
+    cx.try_global::<Languages>()?.0.for_path(path)
+}
+
+/// What the file at `path` can be highlighted with as things are, going by its name. Loads
+/// nothing: in place of a grammar that is not loaded there is the built-in one, if any.
+pub(crate) fn language_of(path: &Path, cx: &App) -> Option<Arc<Language>> {
+    match declared_for_path(path, cx).map(|grammar| &grammar.state) {
+        Some(State::Ready(language)) => Some(language.clone()),
+        Some(State::Failed) => None,
+        Some(State::Unused | State::Loading) | None => built_in(path, cx),
+    }
+}
+
+/// What the pieces of `code` are, written in the language people call `language` (`rust`,
+/// `rs`). `None` if it is not one the IDE can highlight, as things are: nothing is loaded.
+pub fn highlight_code(language: &str, code: &str, cx: &App) -> Option<Vec<HighlightSpan>> {
+    let called = |grammar: &&Entry| {
+        let declared = &grammar.declared;
+        let names = [&*declared.language, &*declared.language_name];
+        names.iter().any(|name| name.eq_ignore_ascii_case(language))
+    };
+    let declared = cx
+        .try_global::<GrammarRegistry>()
+        .and_then(|registry| registry.grammars.iter().find(called))
+        // Not a language's name: the ending of its files.
+        .or_else(|| declared_for(&format!("code.{language}"), cx));
+    let language = match declared.map(|grammar| &grammar.state) {
+        Some(State::Ready(language)) => language.clone(),
+        _ => cx.try_global::<Languages>()?.0.for_name(language)?,
+    };
+    Some(xm_syntax::highlight(&language, code))
+}
+
+/// What an open file is to be highlighted with.
+enum Wanted {
+    /// This, or nothing.
+    Known(Option<Arc<Language>>),
+    /// A grammar that is being loaded. The [`GrammarRegistry`] changes when it is there.
+    Loading,
+}
+
+/// What to highlight the open file at `path` with, which starts loading its grammar if this
+/// is the first file that needs it.
+fn want_language(path: &Path, cx: &mut App) -> Wanted {
+    let Some(grammar) = declared_for_path(path, cx) else {
+        return Wanted::Known(built_in(path, cx));
+    };
+    match &grammar.state {
+        State::Ready(language) => return Wanted::Known(Some(language.clone())),
+        State::Failed => return Wanted::Known(None),
+        State::Loading => return Wanted::Loading,
+        State::Unused => {}
+    }
+    let (serial, declared) = (grammar.serial, grammar.declared.clone());
+    set_state(serial, State::Loading, cx);
+    cx.spawn(async move |cx| {
+        let (owner, language) = (declared.owner_name.clone(), declared.language_name.clone());
+        let loaded = cx.background_spawn(async move { declared.load() }).await;
+        let _ = cx.update(|cx| {
+            let (state, error) = match loaded {
+                Ok(language) => (State::Ready(Arc::new(language)), None),
+                Err(error) => (State::Failed, Some(error)),
+            };
+            // Its owner may be gone by now: then nobody wants to know.
+            if set_state(serial, state, cx)
+                && let Some(error) = error
+            {
+                let text = format!("{language} files are shown without colours: {error}");
+                notify(Notification::new(NotificationLevel::Error, owner, text), cx);
+            }
+        });
+    })
+    .detach();
+    Wanted::Loading
+}
+
+/// Whether the grammar declared as number `serial` is still there, to be in `state` now.
+fn set_state(serial: u64, state: State, cx: &mut App) -> bool {
+    let registry = cx.default_global::<GrammarRegistry>();
+    let mut grammars = registry.grammars.iter_mut();
+    let grammar = grammars.find(|grammar| grammar.serial == serial);
+    grammar.map(|grammar| grammar.state = state).is_some()
+}
+
+impl Workspace {
+    /// Colours the open files whose language, or its grammar, is another than it was. For
+    /// when a file is opened or gets another name, and when the languages or the grammars
+    /// that are known changed.
+    pub(crate) fn sync_colours(&mut self, cx: &mut Context<Self>) {
+        let mut changed = Vec::new();
+        for file in &mut self.open_files {
+            // Only text editors are coloured: no grammar is loaded for anything else.
+            if file.custom_editor.is_some() || file.format.is_none() {
+                continue;
+            }
+            let Wanted::Known(language) = want_language(&file.path, cx) else {
+                continue;
+            };
+            if language.as_ref().map(Arc::as_ptr) != file.language.as_ref().map(Arc::as_ptr) {
+                file.language = language;
+                file.syntax = None;
+                changed.push(file.views.clone());
+            }
+        }
+        for views in changed {
+            // None of the old language's colours stay.
+            for &view in &views {
+                if let Some(editor) = self.editor_of(view, cx) {
+                    editor.update(cx, |editor, cx| editor.set_highlights(Vec::new(), cx));
+                }
+            }
+            if let Some(&view) = views.first() {
+                self.highlight_view(view, cx);
+            }
+        }
+    }
+}

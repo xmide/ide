@@ -6,7 +6,7 @@ use gpui::{AnyView, Context, Entity, EntityId, PromptLevel, Task, Window};
 use xm_editor::{Document, Editor};
 use xm_project::{FileFormat, file_stamp, write_text_file};
 
-use crate::file_tab::{OpenFile, language_of, tab_title};
+use crate::file_tab::{OpenFile, tab_title};
 use crate::{EditorRequest, Workspace};
 
 impl Workspace {
@@ -110,9 +110,8 @@ impl Workspace {
                             });
                         }
                     }
-                    // The name it was given may be that of a language.
                     let file = OpenFile {
-                        language: language_of(&path, cx),
+                        language: None,
                         syntax: None,
                         disk: file_stamp(&path),
                         path,

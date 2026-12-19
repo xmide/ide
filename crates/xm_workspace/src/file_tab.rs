@@ -14,16 +14,11 @@ use xm_text::Buffer;
 
 use crate::{CustomEditorRegistry, Workspace, custom_editors::OpenWith};
 
-/// The languages files can be highlighted in, as a GPUI global set once at startup. Without
-/// it every file is plain text.
+/// The languages built into the IDE, as a GPUI global set once at startup. The others come
+/// with the grammars in the [`GrammarRegistry`](crate::GrammarRegistry).
 pub struct Languages(pub LanguageRegistry);
 
 impl Global for Languages {}
-
-/// The language of a file, going by its name.
-pub(crate) fn language_of(path: &Path, cx: &App) -> Option<Arc<Language>> {
-    cx.try_global::<Languages>()?.0.for_path(path)
-}
 
 /// Whether `a` and `b` name the same file: the same path, or two spellings of it (through a
 /// symbolic link, or with `..`) that lead to the same place. A file that does not exist is
@@ -48,7 +43,8 @@ pub(crate) struct OpenFile {
     /// How the file looked on disk when it was read or last saved here, to notice that
     /// another program changed it. See `disk_changes.rs`.
     pub(crate) disk: Option<FileStamp>,
-    /// What the file is written in, if xmide knows the language: its editor is highlighted.
+    /// What the file is highlighted with, if xmide has its language's grammar and it is
+    /// loaded. Kept up to date by [`Workspace::sync_colours`].
     pub(crate) language: Option<Arc<Language>>,
     /// The file's text as that language understands it, made the first time the file is
     /// highlighted and brought up to date after each edit.
@@ -215,7 +211,6 @@ impl Workspace {
                 let editor = self.open_document_tab(title, loaded.document, window, cx);
                 file.views.push(editor.entity_id());
                 (file.format, file.disk) = (Some(loaded.format), loaded.disk);
-                file.language = language_of(path, cx);
             }
             (Err(error), _) => {
                 let message = cx.new(|cx| FileMessage {
@@ -229,7 +224,6 @@ impl Workspace {
                 });
                 self.focus_active_tab(window, cx);
                 file.views.push(view);
-                file.language = language_of(path, cx);
             }
         }
         self.add_text_file(file, cx);
@@ -241,8 +235,8 @@ impl Workspace {
     pub(crate) fn add_text_file(&mut self, file: OpenFile, cx: &mut Context<Self>) {
         let (path, view) = (file.path.clone(), file.views.first().copied());
         self.open_files.push(file);
+        self.sync_colours(cx);
         if let Some(view) = view {
-            self.highlight_view(view, cx);
             self.check_run_file(view, cx);
         }
         self.track_breakpoints(&path, cx);
@@ -252,7 +246,7 @@ impl Workspace {
     }
 
     /// Colours the editors of the file that the tab showing `view` belongs to, according to
-    /// the file's language. Called when a file is opened and after every edit: the first
+    /// the file's language. Called when its language is known and after every edit: the first
     /// time the whole text is parsed, after that only what the edit changed (nothing, when
     /// another editor of the file already reported that edit). Does nothing for a tab
     /// without a file or a file without a known language.
@@ -330,14 +324,7 @@ impl Workspace {
                 true => to.to_path_buf(),
                 false => to.join(inside),
             };
-            let language = language_of(&file.path, cx);
-            let name =
-                |language: &Option<Arc<Language>>| language.as_ref().map(|l| l.name().to_string());
-            if name(&language) != name(&file.language) {
-                file.language = language;
-                file.syntax = None;
-            }
-            moved.push((file.path.clone(), file.views.clone(), file.syntax.is_none()));
+            moved.push((file.path.clone(), file.views.clone()));
         }
         for recent in &mut self.recent_files {
             if let Ok(inside) = recent.strip_prefix(from) {
@@ -347,7 +334,7 @@ impl Workspace {
                 };
             }
         }
-        for (path, views, recolour) in moved {
+        for (path, views) in moved {
             let title = tab_title(&path);
             for &view in &views {
                 if let Some(pane) = self.pane_of(view, cx) {
@@ -360,13 +347,6 @@ impl Workspace {
                 if let Some(editor_moved) = self.editor_moves.get(&view).cloned() {
                     editor_moved(&path, cx);
                 }
-                // Another language: none of the old one's colours.
-                if recolour && let Some(editor) = self.editor_of(view, cx) {
-                    editor.update(cx, |editor, cx| editor.set_highlights(Vec::new(), cx));
-                }
-            }
-            if recolour && let Some(&view) = views.first() {
-                self.highlight_view(view, cx);
             }
         }
         // Their folders are watched, wherever they now are.
@@ -395,6 +375,7 @@ impl Workspace {
         // Under another name a file may be of another language.
         self.refresh_breakpoints(cx);
         self.tell_languages(cx);
+        self.sync_colours(cx);
         self.save_session(cx);
     }
 

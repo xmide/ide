@@ -16,15 +16,16 @@ use gpui::{
     Window, div, prelude::*,
 };
 use xm_actions::{ActionRegistry, Keymap};
-use xm_editor::Document;
+use xm_editor::{Document, Editor};
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugins::{PluginViewPanel, Plugins};
+use xm_syntax::LanguageRegistry;
 use xm_ui_tree::NodeKind;
 use xm_workspace::{
     BottomPanelRegistry, BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest,
-    LanguageIdRegistry, LanguageServerState, Notification, NotificationCenter, OwnerIcons,
-    ProjectKindRegistry, SecondarySidePanelRegistry, SessionStore, SidePanelRegistry, Tests,
-    Workspace, breakpoints_allowed, language_id,
+    LanguageIdRegistry, LanguageServerState, Languages, Notification, NotificationCenter,
+    OwnerIcons, ProjectKindRegistry, SecondarySidePanelRegistry, SessionStore, SidePanelRegistry,
+    Tests, Workspace, breakpoints_allowed, highlight_code, language_id,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -1131,6 +1132,127 @@ fn the_languages_of_the_installed_plugins_have_their_files_known(cx: &mut TestAp
     assert!(endings("postcard", cx).is_empty());
     // And its debugger: only the files the other plugin's debugger knows are left.
     assert!(breakpoints("easter.holiday.greeting", cx) && !breakpoints("rome.postcard", cx));
+}
+
+/// A plugin that is only a manifest, with a language whose grammar is the Rust one: it
+/// colours what `query` says. `grammar` is the content of its grammar file.
+fn grammar_plugin(folder: &Path, language: &str, ending: &str, grammar: &[u8], query: &str) {
+    let name = folder.file_name().unwrap().to_str().unwrap();
+    let manifest = format!(
+        r#"
+        id = "acme.{name}"
+        name = "The {name} plugin"
+        version = "1.0.0"
+        api_version = "0.1"
+
+        [[contributes.languages]]
+        id = "{language}"
+        patterns = ["*.{ending}"]
+        grammar = "grammar.wasm"
+        grammar-name = "rust"
+        highlights = "highlights.scm"
+        "#
+    );
+    fs::create_dir_all(folder).unwrap();
+    fs::write(folder.join(MANIFEST_FILE), manifest).unwrap();
+    fs::write(folder.join("grammar.wasm"), grammar).unwrap();
+    fs::write(folder.join("highlights.scm"), query).unwrap();
+}
+
+#[gpui::test]
+fn files_are_coloured_with_the_grammars_of_the_plugins(cx: &mut TestAppContext) {
+    const RUST: &str = "../xm_syntax/tests/fixtures/rust-grammar/rust.wasm";
+    let grammar = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(RUST)).unwrap();
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-grammars");
+    let _ = fs::remove_dir_all(&root);
+    let (plugins_dir, project) = (root.join("plugins"), root.join("p"));
+    let (comments, numbers) = ("(line_comment) @comment", "(integer_literal) @number");
+    // Two plugins with the same language, one with the language built into the IDE, and one
+    // whose grammar is none. The first one's is not there until after it is loaded.
+    let first = plugins_dir.join("a");
+    grammar_plugin(&first, "oxide", "ox", b"not yet", comments);
+    grammar_plugin(&plugins_dir.join("b"), "oxide", "ox", &grammar, numbers);
+    grammar_plugin(&plugins_dir.join("c"), "rust", "rs", &grammar, numbers);
+    grammar_plugin(
+        &plugins_dir.join("d"),
+        "bad",
+        "bad",
+        b"no grammar",
+        comments,
+    );
+    fs::create_dir_all(&project).unwrap();
+    for name in ["one.ox", "two.ox", "main.rs", "one.bad", "two.bad"] {
+        fs::write(project.join(name), "const N: u8 = 7; // seven\n").unwrap();
+    }
+
+    cx.update(|cx| cx.set_global(Languages(LanguageRegistry::with_builtin_languages())));
+    start(&plugins_dir, cx);
+    fs::write(first.join("grammar.wasm"), &grammar).unwrap();
+    // No grammar was read, so nothing is wrong yet.
+    assert!(notifications(cx).is_empty());
+
+    let (workspace, cx) = cx.add_window_view(workspace_with_docks);
+    // The coloured pieces of the file in the active tab.
+    let coloured = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.pane().read(cx);
+            let view = pane.active_view().unwrap().clone();
+            let editor = view.downcast::<Editor>().unwrap();
+            let editor = editor.read(cx);
+            let text = editor.buffer().text();
+            let spans = editor.highlights().iter();
+            let pieces = spans.map(|span| text[span.range.clone()].to_owned());
+            pieces.collect::<Vec<_>>()
+        })
+    };
+    let open = |name: &str, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(project.join(name), window, cx);
+        });
+        let at_once = coloured(cx);
+        cx.run_until_parked();
+        (at_once, coloured(cx))
+    };
+    let code = |language: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| highlight_code(language, "7 // x", cx).map(|spans| spans.len()))
+    };
+    let none = Vec::<String>::new;
+    assert_eq!(code("ox", cx), None);
+    // Plain until the grammar is there; the next file has it at once. The first plugin's is
+    // used, as it is now and not as it was when the plugin was loaded.
+    assert_eq!(open("one.ox", cx), (none(), vec!["// seven".into()]));
+    assert_eq!(open("two.ox", cx).0, ["// seven"]);
+    // What is typed is coloured too.
+    cx.simulate_input("// ");
+    assert_eq!(coloured(cx), ["// const N: u8 = 7; // seven"]);
+    // And code in that language elsewhere, by its name or the ending of its files.
+    assert_eq!((code("Oxide", cx), code("ox", cx)), (Some(1), Some(1)));
+    // A plugin's grammar comes before the built-in one.
+    assert_eq!(open("main.rs", cx).1, ["7"]);
+
+    // One that cannot be loaded: said once, with whose it is.
+    assert!(notifications(cx).is_empty());
+    assert_eq!(open("one.bad", cx), (none(), none()));
+    assert_eq!(open("two.bad", cx), (none(), none()));
+    let [problem] = &notifications(cx)[..] else {
+        panic!("{:?}", notifications(cx));
+    };
+    let expected = "Error The d plugin: bad files are shown without colours: the grammar";
+    assert!(problem.starts_with(expected), "{problem}");
+
+    // Without the plugins that came first, the open files have the colours of the next.
+    cx.update(|_, cx| {
+        fs::remove_dir_all(&first).unwrap();
+        fs::remove_dir_all(plugins_dir.join("c")).unwrap();
+        xm_plugins::reload(cx);
+    });
+    open("one.ox", cx);
+    wait_for("the other plugin's colours", cx, |cx| {
+        let cx = &mut VisualTestContext::from_window(cx.windows()[0], cx);
+        coloured(cx) == ["7"]
+    });
+    let rust = open("main.rs", cx).1;
+    assert!(rust.len() > 5 && rust[0] == "const", "{rust:?}");
 }
 
 /// The fake language server of `xm_lsp`, built once per test run.

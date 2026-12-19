@@ -626,7 +626,13 @@ the colour: `@comment`, `@keyword`, `@string`, `@number`, `@constant`, `@escape`
 A capture with any other name has no colour. A capture inside another wins over it, and of
 several on the same text, the one written last in the query.
 
-Not there yet: the IDE reads these keys, but does not colour files with them (TASK-191.3).
+The two files are read when the first file of the language is opened, not when the plugin is
+loaded. If they cannot be used, the user is told why, under the plugin's name, and the files
+of the language are shown without colours.
+
+When several plugins bring a grammar for the same language id, the one loaded first is used:
+plugins are loaded in the order of their folders' names. A plugin's grammar comes before one
+built into the IDE (decision-58).
 
 ## Plugins without code
 

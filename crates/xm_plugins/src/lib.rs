@@ -55,11 +55,12 @@ use xm_ui_tree::TreeError;
 use xm_workspace::{
     BottomPanelRegistry, BreakpointLanguages, CustomEditorData, CustomEditorRegistry,
     CustomEditorView, DebugArguments, DebugLaunchFields, DebugStart, DebuggerRegistry,
-    DeclaredDebugConfiguration, DeclaredDebugger, DeclaredLanguageServer, DecoratorRegistry,
-    DocumentNews, EditorRequest, LanguageIdRegistry, LanguageServerRegistry, Notification,
-    NotificationCenter, NotificationLevel, OutputChannels, OwnerIcon, OwnerIcons, PanelButton,
-    PanelIcon, Progress, ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId, SavedView,
-    SecondarySidePanelRegistry, SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
+    DeclaredDebugConfiguration, DeclaredDebugger, DeclaredGrammar, DeclaredLanguageServer,
+    DecoratorRegistry, DocumentNews, EditorRequest, GrammarRegistry, LanguageIdRegistry,
+    LanguageServerRegistry, Notification, NotificationCenter, NotificationLevel, OutputChannels,
+    OwnerIcon, OwnerIcons, PanelButton, PanelIcon, Progress, ProjectKindRegistry,
+    RunConfigurations, RunDiscovery, RunId, SavedView, SecondarySidePanelRegistry,
+    SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -869,7 +870,7 @@ impl Plugins {
                 register_views(&manifest, cx);
                 register_editors(&manifest, cx);
                 register_projects(&manifest, cx);
-                register_languages(&manifest, cx);
+                register_languages(&manifest, &folder, cx);
                 register_decorator(&manifest, cx);
                 register_tests(&manifest, cx);
                 register_run(&manifest, cx);
@@ -1573,14 +1574,28 @@ fn register_run(manifest: &Manifest, cx: &mut App) {
 }
 
 /// Makes the languages of a plugin that was just activated known to the IDE, under the
-/// plugin's id: a file with one of a language's names is then a file of that language.
-fn register_languages(manifest: &Manifest, cx: &mut App) {
+/// plugin's id: a file with one of a language's names is then a file of that language. Its
+/// grammar, if the plugin brings one, is read when the first of them is opened.
+fn register_languages(manifest: &Manifest, folder: &Path, cx: &mut App) {
     for contributed in &manifest.languages {
         let language = contributed.clone();
         let matches = move |name: &str| language.matches(name);
         let registry = cx.default_global::<LanguageIdRegistry>();
         registry.register(&manifest.id, &contributed.id, matches);
         registry.indent_after(&manifest.id, &contributed.id, &contributed.indent_after);
+        if let Some(grammar) = &contributed.grammar {
+            let name = contributed.name.as_ref().unwrap_or(&contributed.id);
+            let grammar = DeclaredGrammar {
+                owner: manifest.id.as_str().into(),
+                owner_name: manifest.name.clone().into(),
+                language: contributed.id.as_str().into(),
+                language_name: name.clone(),
+                file: folder.join(&grammar.file),
+                grammar_name: grammar.name.clone(),
+                highlights: folder.join(&grammar.highlights),
+            };
+            cx.default_global::<GrammarRegistry>().register(grammar);
+        }
     }
 }
 
@@ -1693,6 +1708,8 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     }
     if !manifest.languages.is_empty() {
         cx.default_global::<LanguageIdRegistry>()
+            .unregister_owner(&manifest.id);
+        cx.default_global::<GrammarRegistry>()
             .unregister_owner(&manifest.id);
     }
     if !manifest.language_servers.is_empty() {

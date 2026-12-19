@@ -87,7 +87,7 @@ fn init_actions(cx: &mut App) {
     // Not `cx.quit()`: the workspace first asks about unsaved changes.
     cx.on_action(|_: &Quit, cx| xm_workspace::quit(cx));
 
-    // Until language plugins exist, the languages are the ones built into `xm_syntax`.
+    // The languages built into `xm_syntax`; the others come from plugins.
     let languages = xm_syntax::LanguageRegistry::with_builtin_languages();
     cx.set_global(xm_workspace::Languages(languages));
     // Code in Markdown, in a hover or a plugin's view, has the same languages.
