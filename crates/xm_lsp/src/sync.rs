@@ -15,7 +15,7 @@ use lsp_types::{
     RenameClientCapabilities, ResourceOperationKind, ServerCapabilities,
     TextDocumentClientCapabilities, TextDocumentSyncCapability, TextDocumentSyncClientCapabilities,
     TextDocumentSyncKind, Uri, WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
-    WorkspaceFileOperationsClientCapabilities,
+    WorkspaceFileOperationsClientCapabilities, WorkspaceSymbolClientCapabilities,
 };
 use serde_json::{Value, json};
 
@@ -57,6 +57,8 @@ pub fn client_capabilities() -> ClientCapabilities {
                 failure_handling: Some(FailureHandlingKind::Undo),
                 ..WorkspaceEditClientCapabilities::default()
             }),
+            // Asked for by `ask_project_symbols` of the workspace.
+            symbol: Some(WorkspaceSymbolClientCapabilities::default()),
             did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
                 dynamic_registration: Some(true),
                 relative_pattern_support: Some(true),

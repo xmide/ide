@@ -33,6 +33,13 @@
 //! A rename, answered a little late, replaces the first three characters of the document
 //! and of the `b.card` beside it, but to `bad` it refuses. To `many`, also of `many0.card`
 //! to `many9.card` there.
+//!
+//! It answers `workspace/symbol` with those of `one_<folder>`, `two_<folder>` and `shared`
+//! that have the query in their name, all in the `a.card` of the folder it runs in, whose
+//! name is `<folder>`. It does it by that name: in `lib`, in the newer form, `shared` with
+//! only its file; in `broken`, it refuses; in `deaf`, it never answers. A query that
+//! starts with `late` is answered late, as if it were without that.
+//! - `--no-symbols`: it does not say it answers `workspace/symbol`.
 //! - `--file-operations`: it wants to know of `.card` files and of folders that are renamed.
 //!   Asked before, it wants the first three characters of `a.card` and `b.card` beside the
 //!   file (by the names they have then) to be `new`; but for a folder nothing, to `bad.card`
@@ -168,6 +175,7 @@ fn main() {
                         "hoverProvider": true,
                         "renameProvider": rename,
                         "textDocumentSync": 2,
+                        "workspaceSymbolProvider": !told("--no-symbols"),
                         "workspace": {"fileOperations": operations},
                     },
                     "serverInfo": {"name": "fake", "version": folder.to_string_lossy()},
@@ -255,6 +263,42 @@ fn main() {
                     _ => Value::Null,
                 };
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("workspace/symbol") => {
+                let folder = env::current_dir().unwrap();
+                let name = folder.file_name().unwrap_or_default().to_string_lossy();
+                let query = message["params"]["query"].as_str().unwrap_or_default();
+                let query = match query.strip_prefix("late") {
+                    Some(rest) => {
+                        thread::sleep(Duration::from_millis(300));
+                        rest
+                    }
+                    None => query,
+                };
+                let file = format!("{}/a.card", root.as_str().unwrap_or_default());
+                let at = |line: u32| {
+                    let position = json!({"line": line, "character": 2});
+                    json!({"uri": file, "range": {"start": position, "end": position}})
+                };
+                let newer = name == "lib";
+                let shared = match newer {
+                    true => json!({"uri": file}),
+                    false => at(2),
+                };
+                let all = [
+                    json!({"name": format!("one_{name}"), "kind": 12, "location": at(0)}),
+                    json!({"name": format!("two_{name}"), "kind": 5, "containerName": "deck", "location": at(1)}),
+                    json!({"name": "shared", "kind": 13, "location": shared}),
+                ];
+                let fits = |symbol: &&Value| symbol["name"].as_str().unwrap().contains(query);
+                let found: Vec<&Value> = all.iter().filter(fits).collect();
+                match &*name {
+                    "deaf" => {}
+                    "broken" => send(
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": 9, "message": "no symbols today"}}),
+                    ),
+                    _ => send(json!({"jsonrpc": "2.0", "id": id, "result": found})),
+                }
             }
             Some("textDocument/formatting") => {
                 thread::sleep(Duration::from_millis(100));

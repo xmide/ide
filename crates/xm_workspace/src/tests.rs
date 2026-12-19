@@ -13245,3 +13245,122 @@ fn what_is_wrong_in_the_users_run_file_is_marked_where_it_is(cx: &mut TestAppCon
     assert_eq!(found(&file, cx), []);
     assert_eq!(underlined(cx), []);
 }
+
+#[gpui::test]
+fn the_symbols_of_the_project_are_asked_of_every_server_that_has_them(cx: &mut TestAppContext) {
+    use xm_lsp::lsp_types::{Position, SymbolKind};
+
+    // A server for each project, which the fake one behaves by the name of: one answers in
+    // the older form, one in the newer, one refuses, and one never answers.
+    let roots = ["app", "lib", "broken", "deaf"];
+    let files: Vec<String> = roots
+        .iter()
+        .flat_map(|root| [format!("{root}/cards.toml"), format!("{root}/a.card")])
+        .collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let folder = TestFolder::new("lsp-symbols", &files);
+    let real = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let ask = |query: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.ask_project_symbols(query, cx));
+    };
+    let state = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let short = |it: &ProjectSymbol| {
+                let root = it.path.strip_prefix(&real).unwrap().iter().next().unwrap();
+                format!("{} in {}", it.name, root.to_string_lossy())
+            };
+            let found: Vec<String> = workspace.project_symbols().iter().map(short).collect();
+            (found, workspace.project_symbols_pending())
+        })
+    };
+    // Nobody to ask: nothing found, and nothing awaited.
+    ask("one", cx);
+    assert_eq!(state(cx), (Vec::new(), false));
+
+    cx.update(|_, cx| declare_card_server(&[], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        for root in roots {
+            workspace.open_file(real.join(root).join("a.card"), window, cx);
+        }
+    });
+    // Sorted by name, as the roots are.
+    let kind = "cards/deck";
+    let expected = [
+        ("app", kind),
+        ("broken", kind),
+        ("deaf", kind),
+        ("lib", kind),
+    ];
+    expect_project_roots(&workspace, &expected, cx);
+    let wait = |what: &str,
+                cx: &mut gpui::VisualTestContext,
+                done: &dyn Fn(&mut gpui::VisualTestContext) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "timed out waiting for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    wait("the servers", cx, &|cx| {
+        let servers = workspace.read_with(cx, |workspace, _| workspace.language_servers());
+        let ready = |it: &&RunningLanguageServer| it.state == LanguageServerState::Ready;
+        servers.iter().filter(ready).count() == roots.len()
+    });
+
+    // The two that answer are joined; the one that refuses found nothing; the one that
+    // says nothing is still awaited, and keeps nothing from coming.
+    ask("shared", cx);
+    assert_eq!(state(cx), (Vec::new(), true));
+    wait("the answers", cx, &|cx| state(cx).0.len() == 2);
+    let (mut found, pending) = state(cx);
+    found.sort();
+    assert_eq!(found, ["shared in app", "shared in lib"]);
+    assert!(pending);
+    // What each said of it: a place in the older form, only the file in the newer.
+    let symbols = workspace.read_with(cx, |workspace, _| workspace.project_symbols().to_vec());
+    let of = |root: &str| {
+        let path = real.join(root).join("a.card");
+        symbols.iter().find(|it| it.path == path).unwrap().clone()
+    };
+    assert_eq!(
+        (of("app").kind, of("app").position, of("app").container),
+        (SymbolKind::VARIABLE, Some(Position::new(2, 2)), None)
+    );
+    assert_eq!(of("lib").position, None);
+    assert_eq!(
+        workspace.read_with(cx, |it, _| it.project_symbols_query().to_owned()),
+        "shared"
+    );
+
+    // In the order of each server, with what the symbol is in.
+    ask("_app", cx);
+    wait("the answer", cx, &|cx| !state(cx).0.is_empty());
+    assert_eq!(state(cx).0, ["one_app in app", "two_app in app"]);
+    let symbols = workspace.read_with(cx, |workspace, _| workspace.project_symbols().to_vec());
+    assert_eq!(symbols[1].container.as_deref(), Some("deck"));
+
+    // A question asked before the answers to another came: those are dropped.
+    ask("lateone", cx);
+    ask("two", cx);
+    wait("the answers", cx, &|cx| state(cx).0.len() == 2);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    let mut found = state(cx).0;
+    found.sort();
+    assert_eq!(found, ["two_app in app", "two_lib in lib"]);
+
+    // Nothing to look for: what was found is forgotten, and nobody is asked.
+    ask("", cx);
+    assert_eq!(state(cx), (Vec::new(), false));
+}

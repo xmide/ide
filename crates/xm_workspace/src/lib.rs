@@ -67,6 +67,7 @@ mod lsp_definition;
 mod lsp_formatting;
 mod lsp_hover;
 mod lsp_rename;
+mod lsp_symbols;
 mod notifications;
 mod output;
 mod owner_icons;
@@ -146,6 +147,7 @@ pub use language_servers::{
     DeclaredLanguageServer, LanguageServerRegistry, LanguageServerState, RunningLanguageServer,
 };
 pub use languages::{LanguageIdRegistry, highlight_code, language_id};
+pub use lsp_symbols::ProjectSymbol;
 pub use notifications::{
     INFO_LIFETIME, Notification, NotificationCenter, NotificationLevel, Progress, notify,
     notify_with_actions,
@@ -437,6 +439,8 @@ pub struct Workspace {
     project_roots: project_roots::FoundRoots,
     /// The language servers started for that folder. See `language_servers.rs`.
     language_servers: Vec<language_servers::Running>,
+    /// The symbols of the project last asked for. See `lsp_symbols.rs`.
+    project_symbols: lsp_symbols::ProjectSymbols,
     /// The workspace edits made, to undo and redo each as one. See `workspace_edit.rs`.
     made_edits: Vec<workspace_edit::MadeEdit>,
     /// How many were started so far: the last one's number.
@@ -629,6 +633,7 @@ impl Workspace {
             file_index: None,
             project_roots: project_roots::FoundRoots::default(),
             language_servers: Vec::new(),
+            project_symbols: lsp_symbols::ProjectSymbols::default(),
             made_edits: Vec::new(),
             language_servers_started: 0,
             debug_sessions: Vec::new(),
