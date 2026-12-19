@@ -45,9 +45,7 @@ xm_plugin_api = { path = "<xmide>/ide/crates/xm_plugin_api", features = ["guest"
 `src/lib.rs`: implement `Plugin` on a type and export it once.
 
 ```rust
-use xm_plugin_api::guest::{
-    self, LogLevel, MessageLevel, Plugin, decorations, editor, process, tests, view,
-};
+use xm_plugin_api::guest::{self, LogLevel, MessageLevel, Plugin};
 
 struct Hello;
 
@@ -67,94 +65,27 @@ impl Plugin for Hello {
             _ => Err(format!("unknown command: {id}")),
         }
     }
-
-    // The tree of a view from the manifest, each time the IDE starts showing it.
-    fn render_view(_view_id: String) -> view::Tree {
-        let text = view::NodeKind::Text("Hello".into());
-        view::Tree {
-            root: 1,
-            nodes: vec![view::Node { id: 1, kind: text, children: vec![] }],
-        }
-    }
-
-    // What the user did in a view: a click, or new text in a text input.
-    fn handle_event(_view_id: String, _event: view::Event) {}
-
-    // A custom editor from the manifest, opened for a file in a tab (see "Custom editors").
-    fn open_editor(_editor_id: String, _: editor::InstanceId, path: String) -> view::Tree {
-        let text = view::NodeKind::Text(path);
-        view::Tree {
-            root: 1,
-            nodes: vec![view::Node { id: 1, kind: text, children: vec![] }],
-        }
-    }
-
-    fn handle_editor_event(_: editor::InstanceId, _event: view::Event) {}
-
-    // The text of a file open in an editor declared with `text = true`.
-    fn handle_editor_text(_: editor::InstanceId, _version: u64, _text: String) {}
-
-    // Save, undo, redo or reload, asked of an editor that keeps the file's data.
-    fn handle_editor_request(_: editor::InstanceId, _: editor::Request) -> Result<(), String> {
-        Ok(())
-    }
-
-    // The file of an open editor was renamed or moved.
-    fn handle_editor_moved(_: editor::InstanceId, _path: String) {}
-
-    // A view tab comes back from the state it was given (see "View tabs").
-    fn restore_tab(_: editor::InstanceId, _state: String) -> Result<view::Tree, String> {
-        Err("this plugin has no tabs to restore".into())
-    }
-
-    fn close_editor(_: editor::InstanceId) {}
-
-    // A file the plugin decorates is open in the text editor (see "Decorations"): its
-    // text, the lines on screen, a click on a decoration, and its end.
-    fn handle_document_opened(_: decorations::DocumentId, _path: String, _: Option<String>) {}
-
-    fn handle_document_text(_: decorations::DocumentId, _version: u64, _text: String) {}
-
-    fn handle_document_visible(_: decorations::DocumentId, _first: u32, _last: u32) {}
-
-    fn handle_document_action(_: decorations::DocumentId, _action: String) {}
-
-    fn handle_document_closed(_: decorations::DocumentId) {}
-
-    // The tests of a project: what they are, running some, debugging one (see "Tests").
-    fn discover_tests(_root: String, _project: String) {}
-
-    // A run must always be finished, also by a plugin without tests.
-    fn run_tests(run: tests::RunId, _root: String, _tests: Vec<String>) {
-        tests::finish(run);
-    }
-
-    fn debug_test(run: tests::RunId, _root: String, _test: String) {
-        tests::finish(run);
-    }
-
-    fn cancel_test_run(_: tests::RunId) {}
-
-    // What can be run in a project (see "Run configurations").
-    fn discover_run_configurations(_root: String, _project: String) {}
-
-    // The user answered a notification shown with `show_notification`.
-    fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}
-
-    // What a process the plugin started printed, and its end (see "Processes").
-    fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
-
-    fn handle_process_exit(_: process::ProcessId, _exit_code: Option<i32>) {}
 }
 
 xm_plugin_api::export_plugin!(Hello);
 ```
 
-Every plugin implements the whole trait for now, as above: what a plugin does not use stays
-as small as it is here. The IDE only calls a function for something the manifest declares:
-`render_view` for a view, `open_editor` for a custom editor, the `handle_document_` ones for
-`contributes.decorations`, the tests ones for `contributes.tests`, and
-`discover_run_configurations` for `contributes.run`.
+A plugin implements only the methods it uses (decision-62). The others have a default: they do
+nothing, the tree of a view is empty, a command is unknown, a test run is finished. The IDE
+calls a method only for something the manifest declares or the plugin started:
+
+| Methods | For |
+|---------|-----|
+| `activate` | every plugin, once, after it is loaded |
+| `run_command` | `contributes.commands` |
+| `render_view`, `handle_event` | `contributes.views` |
+| `open_editor`, `close_editor`, `handle_editor_event`, `handle_editor_text`, `handle_editor_request`, `handle_editor_moved` | `contributes.editors` |
+| `restore_tab`, and the two of events and closing above | view tabs the plugin opened |
+| `handle_document_opened`, `_text`, `_visible`, `_action`, `_closed` | `contributes.decorations` |
+| `discover_tests`, `run_tests`, `debug_test`, `cancel_test_run` | `contributes.tests` |
+| `discover_run_configurations` | `contributes.run` |
+| `handle_notification_closed` | notifications shown with `show_notification`, and progress the user cancels |
+| `handle_process_output`, `handle_process_exit` | processes the plugin started |
 
 `xmide-plugin.toml`, next to `Cargo.toml` (format: decision-6):
 

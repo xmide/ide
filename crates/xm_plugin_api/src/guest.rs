@@ -4,77 +4,15 @@
 //! and exports it once with [`export_plugin!`](crate::export_plugin):
 //!
 //! ```ignore
-//! use xm_plugin_api::guest::{
-//!     self, MessageLevel, Plugin, decorations, editor, process, tests, view,
-//! };
+//! use xm_plugin_api::guest::{self, MessageLevel, Plugin};
 //!
 //! struct Hello;
 //!
 //! impl Plugin for Hello {
-//!     fn activate() {}
-//!
 //!     fn run_command(id: String) -> Result<(), String> {
 //!         guest::show_message(MessageLevel::Info, &format!("ran {id}"));
 //!         Ok(())
 //!     }
-//!
-//!     fn render_view(_view_id: String) -> view::Tree {
-//!         let text = view::NodeKind::Text("Hello".into());
-//!         view::Tree { root: 1, nodes: vec![view::Node { id: 1, kind: text, children: vec![] }] }
-//!     }
-//!
-//!     fn handle_event(_view_id: String, _event: view::Event) {}
-//!
-//!     fn open_editor(_editor_id: String, _: editor::InstanceId, path: String) -> view::Tree {
-//!         let text = view::NodeKind::Text(path);
-//!         view::Tree { root: 1, nodes: vec![view::Node { id: 1, kind: text, children: vec![] }] }
-//!     }
-//!
-//!     fn handle_editor_event(_: editor::InstanceId, _event: view::Event) {}
-//!
-//!     fn handle_editor_text(_: editor::InstanceId, _version: u64, _text: String) {}
-//!
-//!     fn handle_editor_request(_: editor::InstanceId, _: editor::Request) -> Result<(), String> {
-//!         Ok(())
-//!     }
-//!
-//!     fn handle_editor_moved(_: editor::InstanceId, _path: String) {}
-//!
-//!     fn restore_tab(_: editor::InstanceId, _state: String) -> Result<Tree, String> {
-//!         Err("this plugin has no tabs to restore".into())
-//!     }
-//!
-//!     fn close_editor(_: editor::InstanceId) {}
-//!
-//!     fn handle_document_opened(_: decorations::DocumentId, _path: String, _: Option<String>) {}
-//!
-//!     fn handle_document_text(_: decorations::DocumentId, _version: u64, _text: String) {}
-//!
-//!     fn handle_document_visible(_: decorations::DocumentId, _first: u32, _last: u32) {}
-//!
-//!     fn handle_document_action(_: decorations::DocumentId, _action: String) {}
-//!
-//!     fn handle_document_closed(_: decorations::DocumentId) {}
-//!
-//!     fn discover_tests(_root: String, _project: String) {}
-//!
-//!     fn run_tests(run: tests::RunId, _root: String, _tests: Vec<String>) {
-//!         tests::finish(run);
-//!     }
-//!
-//!     fn debug_test(run: tests::RunId, _root: String, _test: String) {
-//!         tests::finish(run);
-//!     }
-//!
-//!     fn cancel_test_run(_: tests::RunId) {}
-//!
-//!     fn discover_run_configurations(_root: String, _project: String) {}
-//!
-//!     fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}
-//!
-//!     fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
-//!
-//!     fn handle_process_exit(_: process::ProcessId, _exit_code: Option<i32>) {}
 //! }
 //!
 //! xm_plugin_api::export_plugin!(Hello);
@@ -93,13 +31,242 @@ pub mod bindings {
     });
 }
 
-/// What a plugin implements: the exports of the `plugin` world.
-pub use bindings::Guest as Plugin;
+use decorations::DocumentId;
+use editor::{InstanceId, Request};
+use process::{OutputStream, ProcessId};
+use tests::RunId;
+use view::{Event, Node, NodeKind, Tree};
+
 /// The functions the IDE gives to every plugin: the `host` interface.
 pub use bindings::xmide::plugin::host::{
     LogLevel, MessageLevel, NotificationId, close_progress, log, set_view_badge, show_message,
     show_notification, show_progress, update_progress, update_view,
 };
+
+/// What a plugin implements: the exports of the `plugin` world (decision-62).
+///
+/// Every method has a default, for a plugin that does not use it: it does nothing, or says so
+/// if it has to answer. The IDE only calls what the manifest declares: the methods of views
+/// for a plugin with a view, those of tests for one with `contributes.tests`. So a method left
+/// out by mistake is seen as a view that is empty, or a project without tests.
+///
+/// What each is called with and when, in full, is in `wit/plugin.wit`.
+#[allow(unused_variables)] // The names are for whoever implements them.
+pub trait Plugin {
+    /// Called once, after the component is loaded.
+    fn activate() {}
+
+    /// Runs a command of the manifest. An error is a message for the user.
+    ///
+    /// By default no command is known.
+    fn run_command(id: String) -> Result<(), String> {
+        Err(format!("unknown command: {id}"))
+    }
+
+    /// The tree of a view of the manifest, each time the IDE starts showing it.
+    fn render_view(view_id: String) -> Tree {
+        empty_tree()
+    }
+
+    /// What the user did in a view.
+    fn handle_event(view_id: String, event: Event) {}
+
+    /// The tree of a custom editor of the manifest, opened for the file at `path` in a tab. The
+    /// tab is `instance` from now on.
+    fn open_editor(editor_id: String, instance: InstanceId, path: String) -> Tree {
+        empty_tree()
+    }
+
+    /// What the user did in an open editor, or in a view tab.
+    fn handle_editor_event(instance: InstanceId, event: Event) {}
+
+    /// The text of the file of an editor declared with `text = true`, when it opens and after
+    /// each change.
+    fn handle_editor_text(instance: InstanceId, version: u64, text: String) {}
+
+    /// Save, undo, redo or reload, asked of an editor that keeps the data of its file itself. An
+    /// error is a message for the user.
+    ///
+    /// By default nothing is done and nothing is wrong, which is right for an editor that only
+    /// shows its file. One that calls [`set_modified`](editor::set_modified) must implement it:
+    /// the IDE takes the file as saved.
+    fn handle_editor_request(instance: InstanceId, request: Request) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// The file of an open editor was renamed or moved.
+    fn handle_editor_moved(instance: InstanceId, path: String) {}
+
+    /// The tree of a view tab that was open the last time, from the state it was given with
+    /// [`set_state`](tab::set_state). With an error it does not come back, as by default.
+    fn restore_tab(instance: InstanceId, state: String) -> Result<Tree, String> {
+        Err("the plugin has no tabs to restore".into())
+    }
+
+    /// The tab of an editor, or a view tab, was closed.
+    fn close_editor(instance: InstanceId) {}
+
+    /// A file the plugin decorates is open in the text editor.
+    fn handle_document_opened(document: DocumentId, path: String, language: Option<String>) {}
+
+    /// The text of such a file, after it is opened and after each change.
+    fn handle_document_text(document: DocumentId, version: u64, text: String) {}
+
+    /// The lines of such a file that are on screen.
+    fn handle_document_visible(document: DocumentId, first_line: u32, last_line: u32) {}
+
+    /// A decoration with an action was clicked.
+    fn handle_document_action(document: DocumentId, action: String) {}
+
+    /// A file the plugin decorates is not open any more.
+    fn handle_document_closed(document: DocumentId) {}
+
+    /// Asks for the tests of the project at `root`, of the kind `project`. They are given with
+    /// [`set_items`](tests::set_items), now or later.
+    fn discover_tests(root: String, project: String) {}
+
+    /// Runs tests, by their ids. Every run has to be finished with [`finish`](tests::finish),
+    /// which is all that is done by default.
+    fn run_tests(run: RunId, root: String, tests: Vec<String>) {
+        tests::finish(run);
+    }
+
+    /// Says how a test is debugged, with [`debug`](tests::debug). By default the run is finished
+    /// without it.
+    fn debug_test(run: RunId, root: String, test: String) {
+        tests::finish(run);
+    }
+
+    /// The user stopped a run. It still has to be finished.
+    fn cancel_test_run(run: RunId) {}
+
+    /// Asks for what can be run in the project at `root`, of the kind `project`. It is given with
+    /// [`set_configurations`](run::set_configurations), now or later.
+    fn discover_run_configurations(root: String, project: String) {}
+
+    /// A notification shown with [`show_notification`] is gone: `action` is the button the user
+    /// chose, if any. Also called, without one, when the user cancels a [`show_progress`].
+    fn handle_notification_closed(notification: NotificationId, action: Option<u32>) {}
+
+    /// What a process the plugin started printed.
+    fn handle_process_output(process: ProcessId, output: OutputStream, bytes: Vec<u8>) {}
+
+    /// A process the plugin started ended. Without a code if it was killed.
+    fn handle_process_exit(process: ProcessId, exit_code: Option<i32>) {}
+}
+
+// Every plugin is what the generated code exports. A method added to the world has to be added
+// here and, with its default, to `Plugin`: the plugins there are still compile.
+impl<P: Plugin> bindings::Guest for P {
+    fn activate() {
+        <P as Plugin>::activate()
+    }
+
+    fn run_command(id: String) -> Result<(), String> {
+        <P as Plugin>::run_command(id)
+    }
+
+    fn render_view(view_id: String) -> Tree {
+        <P as Plugin>::render_view(view_id)
+    }
+
+    fn handle_event(view_id: String, event: Event) {
+        <P as Plugin>::handle_event(view_id, event)
+    }
+
+    fn open_editor(editor_id: String, instance: InstanceId, path: String) -> Tree {
+        <P as Plugin>::open_editor(editor_id, instance, path)
+    }
+
+    fn handle_editor_event(instance: InstanceId, event: Event) {
+        <P as Plugin>::handle_editor_event(instance, event)
+    }
+
+    fn handle_editor_text(instance: InstanceId, version: u64, text: String) {
+        <P as Plugin>::handle_editor_text(instance, version, text)
+    }
+
+    fn handle_editor_request(instance: InstanceId, request: Request) -> Result<(), String> {
+        <P as Plugin>::handle_editor_request(instance, request)
+    }
+
+    fn handle_editor_moved(instance: InstanceId, path: String) {
+        <P as Plugin>::handle_editor_moved(instance, path)
+    }
+
+    fn restore_tab(instance: InstanceId, state: String) -> Result<Tree, String> {
+        <P as Plugin>::restore_tab(instance, state)
+    }
+
+    fn close_editor(instance: InstanceId) {
+        <P as Plugin>::close_editor(instance)
+    }
+
+    fn handle_document_opened(document: DocumentId, path: String, language: Option<String>) {
+        <P as Plugin>::handle_document_opened(document, path, language)
+    }
+
+    fn handle_document_text(document: DocumentId, version: u64, text: String) {
+        <P as Plugin>::handle_document_text(document, version, text)
+    }
+
+    fn handle_document_visible(document: DocumentId, first_line: u32, last_line: u32) {
+        <P as Plugin>::handle_document_visible(document, first_line, last_line)
+    }
+
+    fn handle_document_action(document: DocumentId, action: String) {
+        <P as Plugin>::handle_document_action(document, action)
+    }
+
+    fn handle_document_closed(document: DocumentId) {
+        <P as Plugin>::handle_document_closed(document)
+    }
+
+    fn discover_tests(root: String, project: String) {
+        <P as Plugin>::discover_tests(root, project)
+    }
+
+    fn run_tests(run: RunId, root: String, tests: Vec<String>) {
+        <P as Plugin>::run_tests(run, root, tests)
+    }
+
+    fn debug_test(run: RunId, root: String, test: String) {
+        <P as Plugin>::debug_test(run, root, test)
+    }
+
+    fn cancel_test_run(run: RunId) {
+        <P as Plugin>::cancel_test_run(run)
+    }
+
+    fn discover_run_configurations(root: String, project: String) {
+        <P as Plugin>::discover_run_configurations(root, project)
+    }
+
+    fn handle_notification_closed(notification: NotificationId, action: Option<u32>) {
+        <P as Plugin>::handle_notification_closed(notification, action)
+    }
+
+    fn handle_process_output(process: ProcessId, output: OutputStream, bytes: Vec<u8>) {
+        <P as Plugin>::handle_process_output(process, output, bytes)
+    }
+
+    fn handle_process_exit(process: ProcessId, exit_code: Option<i32>) {
+        <P as Plugin>::handle_process_exit(process, exit_code)
+    }
+}
+
+/// A tree with nothing to see, for what a plugin does not have.
+fn empty_tree() -> Tree {
+    let node = Node {
+        id: 1,
+        kind: NodeKind::Text(String::new()),
+        children: Vec::new(),
+    };
+    Tree {
+        root: 1,
+        nodes: vec![node],
+    }
+}
 
 /// The types of a view's UI tree, its patches and its events: the `view` interface.
 pub mod view {

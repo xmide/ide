@@ -1,0 +1,15 @@
+# A plugin that implements nothing, built by the tests of xm_plugin_host. It is not a member of the
+# workspace, so the IDE's own builds never compile it.
+[package]
+name = "quiet-plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+xm_plugin_api = { path = "../../..", features = ["guest"] }
+
+[workspace]

@@ -9,12 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{WASM, fixture_folder, folder_with_manifest};
+use common::{WASM, fixture_folder, fixture_folder_of, folder_with_manifest};
 
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::{
-    EditorRequest, FIRST_TAB_INSTANCE, HostHandler, Limits, LogLevel, MessageLevel, Plugin,
-    PluginError, PluginHost, ProgressChange, TextEdit,
+    EditorRequest, FIRST_TAB_INSTANCE, HostHandler, Limits, LogLevel, MessageLevel, OutputStream,
+    Plugin, PluginError, PluginHost, ProgressChange, TextEdit,
     decorations::DecorationSet,
     run::RunConfiguration,
     run::RunDebug,
@@ -252,6 +252,70 @@ fn a_plugin_is_loaded_and_activated() {
     assert_eq!(
         recorder.calls(),
         ["xmide.hello log LogLevel::Info: hello plugin activated"]
+    );
+}
+
+#[test]
+fn a_plugin_that_implements_nothing_answers_everything() {
+    let recorder = Recorder::default();
+    let mut plugin = PluginHost::new()
+        .load(
+            &fixture_folder_of("quiet-plugin", "quiet_plugin.wasm"),
+            Box::new(recorder.clone()),
+        )
+        .expect("the quiet plugin loads");
+    let (root, file) = (Path::new("/p"), Path::new("/p/a.quiet"));
+    let click = view::Event::Click(1);
+    let is_empty = |tree: &view::Tree| {
+        let [node] = &tree.nodes[..] else {
+            return false;
+        };
+        let is_blank = matches!(&node.kind, view::NodeKind::Text(text) if text.is_empty());
+        is_blank && node.id == tree.root && node.children.is_empty()
+    };
+
+    // What has to be answered: an empty tree, or an error where there can be one.
+    plugin.activate().unwrap();
+    let unknown = plugin.run_command("do").unwrap_err();
+    assert!(
+        matches!(&unknown, PluginError::Command { message, .. } if message == "unknown command: do"),
+        "{unknown:?}"
+    );
+    assert!(is_empty(&plugin.render_view("view").unwrap()));
+    assert!(is_empty(&plugin.open_editor("editor", 1, file).unwrap()));
+    for request in [EditorRequest::Save, EditorRequest::Reload] {
+        assert_eq!(plugin.editor_request(1, request).unwrap(), Ok(()));
+    }
+    let tab = plugin.restore_tab("state").unwrap();
+    assert_eq!(tab.unwrap_err(), "the plugin has no tabs to restore");
+
+    // The rest does nothing.
+    plugin.handle_event("view", &click).unwrap();
+    plugin.editor_event(1, &click).unwrap();
+    plugin.editor_text(1, 1, "text").unwrap();
+    plugin.editor_moved(1, Path::new("/p/b.quiet")).unwrap();
+    plugin.close_editor(1).unwrap();
+    plugin.document_opened(1, file, Some("quiet")).unwrap();
+    plugin.document_text(1, 1, "text").unwrap();
+    plugin.document_visible(1, 0, 9).unwrap();
+    plugin.document_action(1, "action").unwrap();
+    plugin.document_closed(1).unwrap();
+    plugin.discover_run_configurations(root, "quiet").unwrap();
+    plugin.notification_closed(1, None).unwrap();
+    plugin
+        .process_output(1, OutputStream::Stdout, b"x")
+        .unwrap();
+    plugin.process_exited(1, Some(0)).unwrap();
+    plugin.discover_tests(root, "quiet").unwrap();
+    plugin.cancel_test_run(7).unwrap();
+    assert!(recorder.calls().is_empty(), "{:?}", recorder.calls());
+
+    // Except that a test run is finished, or it would never end.
+    plugin.run_tests(7, root, &["a".into()]).unwrap();
+    plugin.debug_test(8, root, "a").unwrap();
+    assert_eq!(
+        recorder.calls(),
+        ["xmide.quiet run 7 finished", "xmide.quiet run 8 finished"]
     );
 }
 

@@ -1,0 +1,37 @@
+id = "xmide.quiet"
+name = "Quiet"
+version = "0.1.0"
+api_version = "0.1"
+entry = "quiet_plugin.wasm"
+
+[[contributes.commands]]
+id = "do"
+title = "Quiet: Do Nothing"
+
+[[contributes.views]]
+id = "view"
+title = "Quiet"
+location = "side-panel"
+
+[[contributes.editors]]
+id = "editor"
+title = "Quiet"
+patterns = ["*.quiet"]
+
+[[contributes.projects]]
+id = "quiet"
+markers = ["quiet.toml"]
+
+[[contributes.languages]]
+id = "quiet"
+patterns = ["*.quiet"]
+
+[contributes.decorations]
+languages = ["quiet"]
+
+[contributes.tests]
+projects = ["quiet"]
+debug = true
+
+[contributes.run]
+projects = ["quiet"]

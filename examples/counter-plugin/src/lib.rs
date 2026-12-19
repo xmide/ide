@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use xm_plugin_api::guest::{
-    self, LogLevel, MessageLevel, Plugin, decorations, editor, process, tests,
+    self, LogLevel, MessageLevel, Plugin,
     view::{Event, Node, NodeId, NodeKind, Patch, Tree},
 };
 
@@ -79,66 +79,6 @@ impl Plugin for Counter {
             show_count();
         }
     }
-
-    // This plugin has no custom editor: `open_editor` is never called.
-    fn open_editor(_editor_id: String, _: editor::InstanceId, _path: String) -> Tree {
-        Tree {
-            root: COUNT,
-            nodes: vec![count_node()],
-        }
-    }
-
-    fn handle_editor_event(_: editor::InstanceId, _event: Event) {}
-
-    fn handle_editor_text(_: editor::InstanceId, _version: u64, _text: String) {}
-
-    fn handle_editor_request(_: editor::InstanceId, _: editor::Request) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn handle_editor_moved(_: editor::InstanceId, _path: String) {}
-
-    // This plugin opens no view tabs.
-    fn restore_tab(_: editor::InstanceId, _state: String) -> Result<Tree, String> {
-        Err("the counter has no tabs to restore".into())
-    }
-
-    fn close_editor(_: editor::InstanceId) {}
-
-    // This plugin decorates no files.
-    fn handle_document_opened(_: decorations::DocumentId, _path: String, _: Option<String>) {}
-
-    fn handle_document_text(_: decorations::DocumentId, _version: u64, _text: String) {}
-
-    fn handle_document_visible(_: decorations::DocumentId, _first: u32, _last: u32) {}
-
-    fn handle_document_action(_: decorations::DocumentId, _action: String) {}
-
-    fn handle_document_closed(_: decorations::DocumentId) {}
-
-    // This plugin finds no tests.
-    fn discover_tests(_root: String, _project: String) {}
-
-    fn run_tests(run: tests::RunId, _root: String, _tests: Vec<String>) {
-        tests::finish(run);
-    }
-
-    fn debug_test(run: tests::RunId, _root: String, _test: String) {
-        tests::finish(run);
-    }
-
-    fn cancel_test_run(_: tests::RunId) {}
-
-    // This plugin finds nothing to run.
-    fn discover_run_configurations(_root: String, _project: String) {}
-
-    // This plugin shows no notification with buttons.
-    fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}
-
-    // This plugin starts no process.
-    fn handle_process_output(_: process::ProcessId, _: process::OutputStream, _: Vec<u8>) {}
-
-    fn handle_process_exit(_: process::ProcessId, _exit_code: Option<i32>) {}
 }
 
 xm_plugin_api::export_plugin!(Counter);

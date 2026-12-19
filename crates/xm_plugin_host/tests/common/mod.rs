@@ -42,17 +42,21 @@ fn build(source: &Path, name: &str, release: bool) -> PathBuf {
 /// A plugin folder holding the fixture's manifest and its component, built once per test run.
 pub fn fixture_folder() -> &'static Path {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
-    FOLDER.get_or_init(|| {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../xm_plugin_api/tests/fixtures/hello-plugin");
-        let built = build(&source, "hello-plugin", false);
+    FOLDER.get_or_init(|| fixture_folder_of("hello-plugin", WASM))
+}
 
-        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hello-plugin");
-        fs::create_dir_all(&folder).unwrap();
-        fs::copy(source.join(MANIFEST_FILE), folder.join(MANIFEST_FILE)).unwrap();
-        fs::copy(built.join(WASM), folder.join(WASM)).unwrap();
-        folder
-    })
+/// [`fixture_folder`] for the fixture plugin `name`, whose component is called `wasm`. Built
+/// each time it is called.
+pub fn fixture_folder_of(name: &str, wasm: &str) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../xm_plugin_api/tests/fixtures");
+    let source = source.join(name);
+    let built = build(&source, name, false);
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::create_dir_all(&folder).unwrap();
+    fs::copy(source.join(MANIFEST_FILE), folder.join(MANIFEST_FILE)).unwrap();
+    fs::copy(built.join(wasm), folder.join(wasm)).unwrap();
+    folder
 }
 
 /// A plugin folder holding the example plugin (`examples/counter-plugin`) as its guide says
