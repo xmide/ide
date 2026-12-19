@@ -5,7 +5,11 @@
 //! name = "Hello"               # shown to the user
 //! version = "1.2.0"            # the plugin's own version: major.minor.patch
 //! api_version = "0.1"          # the plugin API it is written against
-//! entry = "hello.wasm"         # the WebAssembly component, inside the plugin's folder
+//! entry = "hello.wasm"         # the WebAssembly component, inside the plugin's folder.
+//!                              # Optional: a plugin without one is only its manifest and
+//!                              # its files, and contributes nothing that calls its code:
+//!                              # kinds of project, languages, language servers, debuggers
+//!                              # (decision-57)
 //! capabilities = ["process"]   # optional: what it may do beyond the API ("fs", "process",
 //!                              # "network")
 //! icon = "icon.svg"            # optional: a square .svg or .png inside the plugin's folder
@@ -49,6 +53,13 @@
 //! [[contributes.languages]]    # optional, any number: languages (decision-28)
 //! id = "rust"                  # the language's id, the same for every plugin
 //! patterns = ["*.rs"]          # the names of its files; the same patterns as for editors
+//! name = "Rust"                # optional: what the user reads; the id without it
+//! grammar = "grammars/rust.wasm"  # optional: its tree-sitter grammar as WebAssembly, a
+//!                              # file inside the plugin's folder (decision-57); with it,
+//! highlights = "queries/rust/highlights.scm"  # the query that says what to colour
+//! grammar-name = "rust"        # optional, only with a grammar: what the grammar calls
+//!                              # itself, as in the tree_sitter_<name> it exports; without
+//!                              # it, the id with '_' for '-'
 //! indent_after = [":"]         # optional: what a line that opens a block ends with, besides
 //!                              # an opening bracket (decision-45)
 //!
@@ -320,6 +331,25 @@ pub struct LanguageContribution {
     /// which do in every language: the line after it is indented a level more (decision-45).
     /// One that starts like a word (`do`) is a whole word.
     pub indent_after: Vec<String>,
+    /// What the language is called for the user (`Rust`); the id without one.
+    pub name: Option<String>,
+    /// What its files are coloured with, if the plugin brings it (decision-57).
+    pub grammar: Option<GrammarContribution>,
+}
+
+/// A language's tree-sitter grammar and the query that says what to colour: files inside
+/// the plugin's folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrammarContribution {
+    /// The grammar as a tree-sitter WebAssembly file (`tree-sitter build --wasm`).
+    pub file: PathBuf,
+    /// What the grammar calls itself: the file exports `tree_sitter_<name>`.
+    pub name: String,
+    /// The highlight query. Its capture names say what each piece is, by their first part
+    /// before a dot: comment, keyword, string, number, constant, escape, type, constructor,
+    /// function, variable, property, operator, punctuation, attribute. Others have no
+    /// colour.
+    pub highlights: PathBuf,
 }
 
 impl LanguageContribution {
@@ -604,7 +634,7 @@ pub struct Manifest {
     pub version: String,
     pub api_version: String,
     /// The component's path, relative to the plugin's folder and inside it.
-    pub entry: PathBuf,
+    pub entry: Option<PathBuf>,
     /// The path of the plugin's icon, relative to its folder and inside it: a `.svg` or a
     /// `.png`. Reading the manifest does not look at the file.
     pub icon: Option<PathBuf>,
@@ -652,7 +682,7 @@ struct RawManifest {
     name: String,
     version: String,
     api_version: String,
-    entry: String,
+    entry: Option<String>,
     icon: Option<String>,
     icon_dark: Option<String>,
     #[serde(default)]
@@ -736,6 +766,11 @@ struct RawLanguage {
     patterns: Vec<String>,
     #[serde(default)]
     indent_after: Vec<String>,
+    name: Option<String>,
+    grammar: Option<String>,
+    #[serde(rename = "grammar-name")]
+    grammar_name: Option<String>,
+    highlights: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -955,6 +990,29 @@ fn path_inside(field: &str, path: &str) -> Result<PathBuf, ManifestError> {
     Ok(path.into())
 }
 
+/// `path` must be a path inside the plugin's folder, of a file that ends in `.extension`.
+fn file_inside(field: &str, path: &str, extension: &str) -> Result<PathBuf, ManifestError> {
+    let inside = path_inside(field, path)?;
+    if inside.extension().and_then(|it| it.to_str()) != Some(extension) {
+        let message = format!("'{path}' must be a .{extension} file");
+        return Err(invalid(field, message));
+    }
+    Ok(inside)
+}
+
+/// What a language's grammar calls itself: as said, or the language's id as C writes it.
+fn grammar_name(field: String, language: &RawLanguage) -> Result<String, ManifestError> {
+    let Some(name) = &language.grammar_name else {
+        return Ok(language.id.replace('-', "_"));
+    };
+    let fits = |it: char| it.is_ascii_alphanumeric() || it == '_';
+    if name.is_empty() || !name.chars().all(fits) {
+        let message = format!("'{name}' must be letters, digits and '_'");
+        return Err(invalid(field, message));
+    }
+    Ok(name.clone())
+}
+
 /// `icon` must be the path of an image inside the plugin's folder.
 fn check_icon(field: &str, icon: &str) -> Result<PathBuf, ManifestError> {
     let path = path_inside(field, icon)?;
@@ -1090,13 +1148,10 @@ impl Manifest {
             return Err(invalid("api_version", message));
         }
 
-        let entry = path_inside("entry", &raw.entry)?;
-        if entry.extension().and_then(|e| e.to_str()) != Some("wasm") {
-            return Err(invalid(
-                "entry",
-                format!("'{}' must be a .wasm file", raw.entry),
-            ));
-        }
+        let entry = match &raw.entry {
+            Some(entry) => Some(file_inside("entry", entry, "wasm")?),
+            None => None,
+        };
 
         let icon = raw.icon.map(|icon| check_icon("icon", &icon)).transpose()?;
         let icon_dark = raw.icon_dark.map(|icon| check_icon("icon_dark", &icon));
@@ -1225,10 +1280,35 @@ impl Manifest {
                     return Err(invalid(field, message));
                 }
             }
+            if language
+                .name
+                .as_ref()
+                .is_some_and(|name| name.trim().is_empty())
+            {
+                return Err(invalid(field("name"), "must not be empty"));
+            }
+            let grammar = match (&language.grammar, &language.highlights) {
+                (Some(grammar), Some(highlights)) => Some(GrammarContribution {
+                    file: file_inside(&field("grammar"), grammar, "wasm")?,
+                    name: grammar_name(field("grammar-name"), &language)?,
+                    highlights: file_inside(&field("highlights"), highlights, "scm")?,
+                }),
+                (Some(_), None) => {
+                    let message = "a grammar needs its highlight query: name it too";
+                    return Err(invalid(field("highlights"), message));
+                }
+                (None, Some(_)) => return Err(invalid(field("highlights"), "only with a grammar")),
+                (None, None) if language.grammar_name.is_some() => {
+                    return Err(invalid(field("grammar-name"), "only with a grammar"));
+                }
+                (None, None) => None,
+            };
             languages.push(LanguageContribution {
                 id: language.id,
                 patterns: language.patterns,
                 indent_after: language.indent_after,
+                name: language.name,
+                grammar,
             });
         }
 
@@ -1380,6 +1460,22 @@ impl Manifest {
             None => None,
         };
 
+        // Without a component nobody answers: only what the IDE does by itself.
+        if entry.is_none() {
+            let calls = [
+                ("commands", !commands.is_empty()),
+                ("views", !views.is_empty()),
+                ("editors", !editors.is_empty()),
+                ("decorations", decorations.is_some()),
+                ("tests", tests.is_some()),
+                ("run", run.is_some()),
+            ];
+            if let Some((what, _)) = calls.iter().find(|(_, contributed)| *contributed) {
+                let message = format!("contributes.{what} needs the plugin's component: name it");
+                return Err(invalid("entry", message));
+            }
+        }
+
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -1407,9 +1503,17 @@ impl Manifest {
         format!("{}.{}", self.id, command.id)
     }
 
-    /// Where the component is, for a plugin installed in `folder`.
-    pub fn entry_path(&self, folder: &Path) -> PathBuf {
-        folder.join(&self.entry)
+    /// Where the component is, for a plugin installed in `folder`, if it has one.
+    pub fn entry_path(&self, folder: &Path) -> Option<PathBuf> {
+        self.entry.as_ref().map(|entry| folder.join(entry))
+    }
+
+    /// The files of the plugin's folder the manifest names, besides the component: the
+    /// icons, and the grammars and queries of its languages.
+    pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        let grammars = self.languages.iter().filter_map(|it| it.grammar.as_ref());
+        let grammars = grammars.flat_map(|it| [&it.file, &it.highlights]);
+        self.icon.iter().chain(&self.icon_dark).chain(grammars)
     }
 }
 
@@ -1482,6 +1586,9 @@ outer-markers = ["*.props"]
 [[contributes.languages]]
 id = "rust"
 patterns = ["*.rs"]
+name = "Rust"
+grammar = "grammars/rust.wasm"
+highlights = "queries/rust/highlights.scm"
 
 [[contributes.languages]]
 id = "cmake"
@@ -1567,10 +1674,10 @@ projects = ["cargo"]
         assert_eq!(manifest.name, "Hello");
         assert_eq!(manifest.version, "1.2.0");
         assert_eq!(manifest.api_version, API_VERSION);
-        assert_eq!(manifest.entry, PathBuf::from("bin/hello.wasm"));
+        assert_eq!(manifest.entry, Some(PathBuf::from("bin/hello.wasm")));
         assert_eq!(
             manifest.entry_path(Path::new("/plugins/hello")),
-            PathBuf::from("/plugins/hello/bin/hello.wasm")
+            Some(PathBuf::from("/plugins/hello/bin/hello.wasm"))
         );
         assert_eq!(
             manifest.capabilities,
@@ -1784,8 +1891,8 @@ entry = "tiny.wasm"
             Err(ManifestError::Syntax(message)) => message,
             other => panic!("expected a syntax error, got {other:?}"),
         };
-        let missing = syntax(&changed("entry = \"bin/hello.wasm\"\n", ""));
-        assert!(missing.contains("entry"), "{missing}");
+        let missing = syntax(&changed("name = \"Hello\"\n", ""));
+        assert!(missing.contains("name"), "{missing}");
         let unknown = syntax(&changed(
             "title = \"Greetings\"",
             "title = \"G\"\nicon = \"x\"",
@@ -2096,6 +2203,32 @@ entry = "tiny.wasm"
         assert_eq!(cmake.patterns, ["*.cmake", "CMakeLists.txt"]);
         assert_eq!(cmake.indent_after, [":", "do"]);
         assert!(rust.indent_after.is_empty());
+        // What its files are coloured with, and what the user reads, if it says.
+        let grammar = GrammarContribution {
+            file: "grammars/rust.wasm".into(),
+            name: "rust".into(),
+            highlights: "queries/rust/highlights.scm".into(),
+        };
+        assert_eq!(
+            (rust.name.as_deref(), rust.grammar.as_ref()),
+            (Some("Rust"), Some(&grammar))
+        );
+        assert_eq!(
+            (cmake.name.as_deref(), cmake.grammar.as_ref()),
+            (None, None)
+        );
+        // The icon, and the files of the grammars: what an installed plugin needs besides
+        // its component.
+        let files: Vec<_> = manifest
+            .files()
+            .map(|file| file.to_string_lossy())
+            .collect();
+        let expected = [
+            "hello.svg",
+            "grammars/rust.wasm",
+            "queries/rust/highlights.scm",
+        ];
+        assert_eq!(files[files.len() - 2..], expected[1..]);
         // The whole name, in either case; the answer is the length of the pattern.
         assert_eq!(rust.matches("main.rs"), Some(4));
         assert_eq!(rust.matches("MAIN.RS"), Some(4));
@@ -2327,5 +2460,119 @@ name = "Debug"
         let text = changed("id = \"greetings\"", "id = \"say-hello\"");
         let text = text.replacen("id = \"notebook\"", "id = \"say-hello\"", 1);
         assert!(Manifest::parse(&text).is_ok());
+    }
+
+    #[test]
+    fn a_language_names_its_grammar_and_a_plugin_may_be_only_its_manifest() {
+        // What the grammar calls itself: the id as C writes it, unless it says another.
+        let small = |id: &str, more: &str| {
+            let head = "id = \"a.b\"\nname = \"B\"\nversion = \"0.1.0\"\napi_version = \"0.1\"\n";
+            let language =
+                format!("[[contributes.languages]]\nid = \"{id}\"\npatterns = [\"*.x\"]");
+            let files = "grammar = \"g/x.wasm\"\nhighlights = \"g/x.scm\"";
+            let text = format!("{head}{language}\n{files}\n{more}\n");
+            Manifest::parse(&text).unwrap().languages[0]
+                .grammar
+                .clone()
+                .unwrap()
+                .name
+        };
+        assert_eq!(small("c-make", ""), "c_make");
+        assert_eq!(small("c-make", "grammar-name = \"CMake_2\""), "CMake_2");
+
+        let line = "grammar = \"grammars/rust.wasm\"";
+        let query = "highlights = \"queries/rust/highlights.scm\"";
+        let cases = [
+            // Files inside the folder, each of its kind.
+            (changed(line, "grammar = \"../rust.wasm\""), "grammar"),
+            (changed(line, "grammar = \"/opt/rust.wasm\""), "grammar"),
+            (changed(line, "grammar = \"grammars/rust.so\""), "grammar"),
+            (
+                changed(query, "highlights = \"queries/rust.txt\""),
+                "highlights",
+            ),
+            (changed(query, "highlights = \"\""), "highlights"),
+            // Both, or neither.
+            (changed(&format!("{query}\n"), ""), "highlights"),
+            (changed(&format!("{line}\n"), ""), "highlights"),
+            (
+                changed(&format!("{line}\n{query}"), "grammar-name = \"rust\""),
+                "grammar-name",
+            ),
+            (
+                changed(query, &format!("{query}\ngrammar-name = \"ru-st\"")),
+                "grammar-name",
+            ),
+            (
+                changed(query, &format!("{query}\ngrammar-name = \"\"")),
+                "grammar-name",
+            ),
+            (changed("name = \"Rust\"", "name = \" \""), "name"),
+        ];
+        for (text, key) in cases {
+            let (field, message) = refusal(&text);
+            assert_eq!(
+                field,
+                format!("contributes.languages[0].{key}"),
+                "{message}"
+            );
+        }
+
+        // Without a component: what the IDE does by itself, and nothing that asks the
+        // plugin.
+        let only = r#"
+id = "acme.toml"
+name = "TOML"
+version = "0.1.0"
+api_version = "0.1"
+capabilities = ["process"]
+
+[[contributes.projects]]
+id = "cargo"
+markers = ["Cargo.toml"]
+
+[[contributes.languages]]
+id = "toml"
+patterns = ["*.toml"]
+grammar = "toml.wasm"
+highlights = "highlights.scm"
+
+[[contributes.language-servers]]
+id = "taplo"
+languages = ["toml"]
+projects = ["cargo"]
+program = "taplo"
+
+[[contributes.debuggers]]
+id = "none"
+languages = ["toml"]
+"#;
+        let manifest = Manifest::parse(only).unwrap();
+        assert_eq!(
+            (&manifest.entry, manifest.entry_path(Path::new("/p"))),
+            (&None, None)
+        );
+        assert_eq!(manifest.files().count(), 2);
+        let asks = [
+            "[[contributes.commands]]\nid = \"a\"\ntitle = \"A\"",
+            "[[contributes.views]]\nid = \"a\"\ntitle = \"A\"\nlocation = \"side-panel\"",
+            "[[contributes.editors]]\nid = \"a\"\ntitle = \"A\"\npatterns = [\"*.a\"]",
+            "[contributes.decorations]\nlanguages = [\"toml\"]",
+            "[contributes.tests]\nprojects = [\"cargo\"]",
+            "[contributes.run]\nprojects = [\"cargo\"]",
+        ];
+        for contribution in asks {
+            let (field, message) = refusal(&format!("{only}\n{contribution}\n"));
+            assert_eq!(field, "entry", "{message}");
+            let what = contribution
+                .trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap();
+            assert!(message.starts_with(what), "{message}");
+            // With a component it is a plugin as any other.
+            let with = only.replace("name = \"TOML\"", "name = \"TOML\"\nentry = \"t.wasm\"");
+            assert!(Manifest::parse(&format!("{with}\n{contribution}\n")).is_ok());
+        }
     }
 }

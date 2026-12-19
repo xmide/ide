@@ -32,7 +32,10 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
 
     let manifest = Manifest::parse(&fs::read_to_string(fixture.join(MANIFEST_FILE)).unwrap())
         .expect("the fixture's manifest is valid");
-    let wasm = target_dir.join(TARGET).join("debug").join(&manifest.entry);
+    let wasm = target_dir
+        .join(TARGET)
+        .join("debug")
+        .join(manifest.entry.as_ref().unwrap());
     let DecodedWasm::Component(resolve, world) = decode(&fs::read(&wasm).unwrap()).unwrap() else {
         panic!("{} is not a component", wasm.display());
     };
@@ -105,7 +108,10 @@ fn the_plugin_of_the_readme_builds_as_it_is_written() {
     let manifest = readme_block(&readme, "toml", "api_version");
 
     let manifest = Manifest::parse(&manifest).expect("the README's manifest is valid");
-    assert_eq!(manifest.entry, Path::new("hello_plugin.wasm"));
+    assert_eq!(
+        manifest.entry.as_deref(),
+        Some(Path::new("hello_plugin.wasm"))
+    );
 
     // A crate of its own, outside the workspace, with the place of this crate filled in.
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("readme-plugin");
@@ -139,7 +145,7 @@ fn the_plugin_of_the_readme_builds_as_it_is_written() {
         .join("target")
         .join(TARGET)
         .join("debug")
-        .join(&manifest.entry);
+        .join(manifest.entry.as_ref().unwrap());
     assert!(matches!(
         decode(&fs::read(&wasm).unwrap()).unwrap(),
         DecodedWasm::Component(..)

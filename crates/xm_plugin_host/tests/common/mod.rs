@@ -69,7 +69,10 @@ pub fn example_folder_of(name: &str) -> PathBuf {
 
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let manifest = fs::read_to_string(source.join(MANIFEST_FILE)).unwrap();
-    let entry = xm_plugin_api::Manifest::parse(&manifest).unwrap().entry;
+    let entry = xm_plugin_api::Manifest::parse(&manifest)
+        .unwrap()
+        .entry
+        .unwrap();
     let component = folder.join(&entry);
     fs::create_dir_all(component.parent().unwrap()).unwrap();
     fs::write(folder.join(MANIFEST_FILE), manifest).unwrap();

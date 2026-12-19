@@ -106,9 +106,9 @@ pub fn install_from_folder(source: PathBuf, cx: &mut App) -> Task<()> {
 }
 
 /// Checks that `source` holds a plugin and copies it where it is installed: the folder the
-/// plugin with that id runs from, or `<plugins_dir>/<plugin id>`. Only the manifest, the
-/// component and the icons are copied: a plugin's folder is often its whole crate, build
-/// folder included.
+/// plugin with that id runs from, or `<plugins_dir>/<plugin id>`. Only the manifest and the
+/// files it names are copied (the component, the icons, the grammars and their queries): a
+/// plugin's folder is often its whole crate, build folder included.
 fn copy_plugin(
     source: &Path,
     plugins_dir: &Path,
@@ -120,18 +120,22 @@ fn copy_plugin(
     let text = fs::read_to_string(&manifest_file)
         .map_err(|error| not_installed(format!("cannot read {MANIFEST_FILE}: {error}")))?;
     let manifest = Manifest::parse(&text).map_err(|error| not_installed(error.to_string()))?;
-    let entry = manifest.entry_path(source);
-    if !entry.is_file() {
+    if let Some(entry) = manifest
+        .entry
+        .as_ref()
+        .filter(|it| !source.join(it).is_file())
+    {
         let reason = format!(
             "its component {} does not exist (has the plugin been built?)",
-            manifest.entry.display()
+            entry.display()
         );
         return Err(not_installed(reason));
     }
 
-    let icons = || manifest.icon.iter().chain(&manifest.icon_dark);
-    if let Some(icon) = icons().find(|icon| !source.join(icon).is_file()) {
-        let reason = format!("its icon {} does not exist", icon.display());
+    // What the manifest names besides the component: icons, grammars and their queries.
+    let files = || manifest.entry.iter().chain(manifest.files());
+    if let Some(file) = manifest.files().find(|file| !source.join(file).is_file()) {
+        let reason = format!("its file {} does not exist", file.display());
         return Err(not_installed(reason));
     }
 
@@ -145,13 +149,10 @@ fn copy_plugin(
         fs::canonicalize(&folder).is_ok_and(|folder| fs::canonicalize(source).ok() == Some(folder));
     if !in_place {
         let copy = || -> std::io::Result<()> {
-            let entry_copy = manifest.entry_path(&folder);
-            fs::create_dir_all(entry_copy.parent().unwrap_or(&folder))?;
-            fs::copy(&entry, entry_copy)?;
-            for icon in icons() {
-                let icon_copy = folder.join(icon);
-                fs::create_dir_all(icon_copy.parent().unwrap_or(&folder))?;
-                fs::copy(source.join(icon), icon_copy)?;
+            for file in files() {
+                let copy = folder.join(file);
+                fs::create_dir_all(copy.parent().unwrap_or(&folder))?;
+                fs::copy(source.join(file), copy)?;
             }
             fs::copy(&manifest_file, folder.join(MANIFEST_FILE))?;
             Ok(())
@@ -197,4 +198,53 @@ pub fn reload(cx: &mut App) {
         _ => format!("Reloading {count} plugins."),
     };
     tell(NotificationLevel::Info, text, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_that_is_only_files_is_copied_with_its_grammars() {
+        let root = std::env::temp_dir().join(format!("xmide-install-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (source, plugins) = (root.join("source"), root.join("plugins"));
+        fs::create_dir_all(source.join("queries")).unwrap();
+        let manifest = r#"
+id = "acme.toml"
+name = "TOML"
+version = "0.1.0"
+api_version = "0.1"
+
+[[contributes.languages]]
+id = "toml"
+patterns = ["*.toml"]
+grammar = "toml.wasm"
+highlights = "queries/highlights.scm"
+"#;
+        fs::write(source.join(MANIFEST_FILE), manifest).unwrap();
+        fs::write(source.join("toml.wasm"), "grammar").unwrap();
+        fs::write(source.join("notes.txt"), "not named").unwrap();
+
+        // A file the manifest names is missing: said, and nothing is installed.
+        let refused = copy_plugin(&source, &plugins, &[]).unwrap_err();
+        assert!(
+            refused.ends_with("its file queries/highlights.scm does not exist"),
+            "{refused}"
+        );
+        assert!(!plugins.exists());
+
+        fs::write(source.join("queries/highlights.scm"), "query").unwrap();
+        let (manifest, folder) = copy_plugin(&source, &plugins, &[]).unwrap();
+        assert_eq!(
+            (manifest.id.as_str(), &folder),
+            ("acme.toml", &plugins.join("acme.toml"))
+        );
+        let read = |file: &str| fs::read_to_string(folder.join(file)).ok();
+        assert_eq!(read("toml.wasm").as_deref(), Some("grammar"));
+        assert_eq!(read("queries/highlights.scm").as_deref(), Some("query"));
+        assert!(folder.join(MANIFEST_FILE).is_file());
+        assert_eq!(read("notes.txt"), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

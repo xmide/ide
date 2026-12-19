@@ -256,6 +256,38 @@ fn a_plugin_is_loaded_and_activated() {
 }
 
 #[test]
+fn a_plugin_without_a_component_is_loaded_and_never_called() {
+    let manifest = r#"
+id = "acme.toml"
+name = "TOML"
+version = "0.1.0"
+api_version = "0.1"
+
+[[contributes.languages]]
+id = "toml"
+patterns = ["*.toml"]
+grammar = "toml.wasm"
+highlights = "highlights.scm"
+"#;
+    let folder = folder_with_manifest("no-component", manifest);
+    let recorder = Recorder::default();
+    let mut plugin = PluginHost::new()
+        .load(&folder, Box::new(recorder.clone()))
+        .unwrap();
+    assert_eq!(plugin.manifest().languages[0].id, "toml");
+    // Nothing to activate, and nothing that answers: it is not a failure of the plugin.
+    plugin.activate().unwrap();
+    let asked = plugin.run_command("anything").unwrap_err();
+    assert!(matches!(asked, PluginError::NoComponent { .. }), "{asked}");
+    assert_eq!(
+        asked.to_string(),
+        "plugin acme.toml has no component to call"
+    );
+    assert!(!plugin.is_failed());
+    assert!(recorder.calls().is_empty());
+}
+
+#[test]
 fn a_command_runs_and_reaches_the_handler() {
     let (mut plugin, recorder) = load_fixture();
     plugin.run_command("say-hello").unwrap();

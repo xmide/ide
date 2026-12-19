@@ -14,6 +14,9 @@ files is a change to the plugin API and needs a recorded decision.
 A plugin is a folder with an `xmide-plugin.toml` manifest and a WebAssembly component. The
 component is a Rust library crate built for `wasm32-wasip2`.
 
+A plugin that only describes things the IDE does by itself needs no component and no code:
+see "Plugins without code" below.
+
 ### 1. Set up the target (once)
 
 ```sh
@@ -587,11 +590,72 @@ patterns = ["*.py"]          # at least one, written like those of a custom edit
 indent_after = [":"]         # optional
 ```
 
+`name`, optional, is what the user reads (`Python`); without it, the id.
+
 `indent_after` is what a line that opens a block ends with: Enter after it adds a level of
 indentation. The opening brackets `( [ {` do so in every language and are not listed. An
 ending that starts with a letter, a digit or `_` is a whole word: `do` is not found in `undo`.
 Spaces at the end of a line do not count, but anything else after the ending does, such as
 a comment.
+
+### Syntax colours
+
+A language's files are coloured with a [tree-sitter](https://tree-sitter.github.io) grammar
+and a query, which the plugin brings as two files of its folder (decision-57):
+
+```toml
+[[contributes.languages]]
+id = "toml"
+patterns = ["*.toml"]
+grammar = "grammars/toml.wasm"               # the grammar, as WebAssembly
+highlights = "queries/toml/highlights.scm"   # what to colour; needed with a grammar
+grammar-name = "toml"                        # optional: see below
+```
+
+The grammar is the file `tree-sitter build --wasm` makes: one file for every machine, which
+the IDE runs in a sandbox of its own, where it sees nothing but the text it parses. It
+exports a function called `tree_sitter_<name>`, after what the grammar calls itself. That
+name is taken to be the language's id with `_` for `-`; say it with `grammar-name` if it is
+another (`c_sharp` for a language with the id `csharp`).
+
+The query is the `highlights.scm` that comes with most grammars. Each of its captures says
+what a piece of the text is, and the first part of the capture's name, before a dot, decides
+the colour: `@comment`, `@keyword`, `@string`, `@number`, `@constant`, `@escape`, `@type`,
+`@constructor`, `@function`, `@variable`, `@property`, `@operator`, `@punctuation`,
+`@attribute`. So `@function.method` and `@function.builtin` are both drawn as a function.
+A capture with any other name has no colour. A capture inside another wins over it, and of
+several on the same text, the one written last in the query.
+
+Not there yet: the IDE reads these keys, but does not colour files with them (TASK-191.3).
+
+## Plugins without code
+
+A plugin whose manifest has no `entry` has no component: it is its manifest and the files
+the manifest names. It is loaded and listed like any other, and never called. It can
+contribute what the IDE does by itself:
+
+- kinds of project (`contributes.projects`),
+- languages, with their grammars (`contributes.languages`),
+- language servers (`contributes.language-servers`, with the capability `process`),
+- debuggers (`contributes.debuggers`).
+
+A whole language plugin, with nothing to build but the grammar:
+
+```toml
+id = "acme.toml"
+name = "TOML"
+version = "0.1.0"
+api_version = "0.1"
+
+[[contributes.languages]]
+id = "toml"
+patterns = ["*.toml"]
+grammar = "toml.wasm"
+highlights = "highlights.scm"
+```
+
+Commands, views, custom editors, decorations, tests and run configurations need the plugin's
+code: a manifest that has any of them and no `entry` is refused.
 
 ## Language servers
 

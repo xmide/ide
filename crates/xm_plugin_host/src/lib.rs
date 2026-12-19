@@ -357,6 +357,9 @@ pub enum PluginError {
     Timeout { plugin_id: String, budget: Duration },
     /// The plugin failed earlier (`reason` says how) and was not run. Load it again to use it.
     Failed { plugin_id: String, reason: String },
+    /// The plugin has no component: it is only its manifest and its files, and cannot be
+    /// asked anything.
+    NoComponent { plugin_id: String },
     /// The command ran and reported an error: a message for the user.
     Command { plugin_id: String, message: String },
     /// A view the plugin's manifest does not declare was asked for. The plugin was not
@@ -407,6 +410,9 @@ impl fmt::Display for PluginError {
                     f,
                     "plugin {plugin_id} is stopped because it failed earlier: {reason}"
                 )
+            }
+            Self::NoComponent { plugin_id } => {
+                write!(f, "plugin {plugin_id} has no component to call")
             }
             Self::Command { plugin_id, message } => write!(f, "{plugin_id}: {message}"),
             Self::UnknownView { plugin_id, view_id } => {
@@ -861,12 +867,18 @@ impl PluginHost {
 
         let icon = PluginIcon::load(&manifest, folder)?;
 
+        // A plugin without a component is its manifest and its files: nothing is run.
         let entry = manifest.entry_path(folder);
         let component_error = |error: wasmtime::Error| PluginError::Component {
-            path: entry.clone(),
+            path: entry.clone().unwrap_or_default(),
             reason: format!("{error:#}"),
         };
-        let component = Component::from_file(&self.engine, &entry).map_err(component_error)?;
+        let component = match &entry {
+            Some(entry) => {
+                Some(Component::from_file(&self.engine, entry).map_err(component_error)?)
+            }
+            None => None,
+        };
         let state = State {
             plugin_id: manifest.id.clone(),
             sidecars: Sidecars::new(handler.sidecar_events(&manifest.id)),
@@ -905,8 +917,13 @@ impl PluginHost {
         });
         let budget = self.limits.call_timeout;
         store.set_epoch_deadline(ticks(budget));
-        let exports = bindings::Plugin::instantiate(&mut store, &component, &self.linker)
-            .map_err(component_error)?;
+        let exports = match &component {
+            Some(component) => Some(
+                bindings::Plugin::instantiate(&mut store, component, &self.linker)
+                    .map_err(component_error)?,
+            ),
+            None => None,
+        };
 
         Ok(Plugin {
             manifest,
@@ -936,7 +953,8 @@ pub struct Plugin {
     manifest: Manifest,
     icon: Option<PluginIcon>,
     store: Store<State>,
-    exports: bindings::Plugin,
+    /// `None` for a plugin without a component, which is never called.
+    exports: Option<bindings::Plugin>,
     budget: Duration,
     files_timeout: Duration,
     /// Why the plugin is no longer run, once a call crashed or overran.
@@ -967,6 +985,10 @@ impl Plugin {
     /// # Errors
     /// [`PluginError::Trap`], [`PluginError::Timeout`] or [`PluginError::Failed`].
     pub fn activate(&mut self) -> Result<(), PluginError> {
+        // Nothing to activate in a plugin that is only its manifest.
+        if self.exports.is_none() {
+            return Ok(());
+        }
         self.call(|exports, store| exports.call_activate(store))
     }
 
@@ -1413,12 +1435,17 @@ impl Plugin {
             });
         }
 
+        // Its manifest contributes nothing that is asked of it.
+        let Some(exports) = &self.exports else {
+            return Err(PluginError::NoComponent { plugin_id });
+        };
+
         self.store.data_mut().files_time = FilesTime {
             left: self.files_timeout,
             owed: Duration::ZERO,
         };
         self.store.set_epoch_deadline(ticks(self.budget));
-        call(&self.exports, &mut self.store).map_err(|error| {
+        call(exports, &mut self.store).map_err(|error| {
             let error = if error.downcast_ref::<Trap>() == Some(&Trap::Interrupt) {
                 PluginError::Timeout {
                     plugin_id,

@@ -65,7 +65,7 @@ fn the_marks_example_colours_its_words_and_counts_the_words_of_each_line(cx: &mu
     let _ = fs::remove_dir_all(&plugins_dir);
     let installed = plugins_dir.join("example.marks");
     let manifest = fs::read_to_string(built.join(MANIFEST_FILE)).unwrap();
-    let entry = Manifest::parse(&manifest).unwrap().entry;
+    let entry = Manifest::parse(&manifest).unwrap().entry.unwrap();
     fs::create_dir_all(installed.join(&entry).parent().unwrap()).unwrap();
     fs::write(installed.join(MANIFEST_FILE), manifest).unwrap();
     fs::copy(built.join(&entry), installed.join(&entry)).unwrap();
