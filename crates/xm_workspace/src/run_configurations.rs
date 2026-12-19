@@ -259,8 +259,7 @@ impl Workspace {
         let project = self.project.as_ref();
         let folder = project.map(|project| project.entry(project.root()).path().to_path_buf());
         let found = self.project_roots();
-        let changed = self.file_index.as_ref();
-        let changed = changed.map_or(0, |index| index.changed());
+        let changed = self.changes_with_roots();
         // Read only, for nothing to be told of a change when there is none.
         let providers = cx.try_global::<RunConfigurations>();
         let providers = providers.map_or(0, |all| all.version);

@@ -305,8 +305,7 @@ impl Workspace {
         let project = self.project.as_ref();
         let folder = project.map(|project| project.entry(project.root()).path().to_path_buf());
         let found = self.project_roots();
-        let changed = self.file_index.as_ref();
-        let changed = changed.map_or(0, |index| index.changed());
+        let changed = self.changes_with_roots();
         // Read only, for nothing to be told that the tests changed when they did not.
         let providers = cx.try_global::<Tests>().map_or(0, |all| all.version);
         let last = self.test_roots.seen.as_ref();

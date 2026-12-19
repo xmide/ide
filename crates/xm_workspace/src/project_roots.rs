@@ -191,6 +191,10 @@ pub(crate) struct FoundRoots {
     seen: Option<(u64, u64)>,
     /// The search in progress. A new one replaces it, which ends it.
     search: Option<Task<()>>,
+    /// Whether that search has not ended yet.
+    is_searching: bool,
+    /// See [`Workspace::changes_with_roots`].
+    changed: u64,
 }
 
 impl Workspace {
@@ -199,6 +203,16 @@ impl Workspace {
     /// the registry within a moment; the workspace notifies when they change.
     pub fn project_roots(&self) -> Arc<Vec<ProjectRoot>> {
         self.project_roots.roots.clone()
+    }
+
+    /// How many changes the files of the folder had ([`FileIndex::changed`]) that the roots
+    /// take into account. It falls behind while the roots are looked for: whoever does
+    /// something about the roots when files change goes by this, and not by the index, for a
+    /// project that was just deleted is still among the roots then.
+    ///
+    /// [`FileIndex::changed`]: xm_project::FileIndex::changed
+    pub(crate) fn changes_with_roots(&self) -> u64 {
+        self.project_roots.changed
     }
 
     /// Another folder was opened, or the window closes: the roots of the last one are not
@@ -238,13 +252,23 @@ impl Workspace {
         let Some(index) = &self.file_index else {
             return;
         };
+        // Read before the list, which then has these changes: the index counts them after.
+        let changed = index.changed();
         let registry = cx.try_global::<ProjectKindRegistry>();
         let seen = (index.version(), registry.map_or(0, |kinds| kinds.version));
         // Before its first list the index has nothing to search.
-        if index.version() == 0 || self.project_roots.seen == Some(seen) {
+        if seen.0 == 0 {
+            return;
+        }
+        if self.project_roots.seen == Some(seen) {
+            // The same files, though one may have been written.
+            if !self.project_roots.is_searching {
+                self.project_roots.changed = changed;
+            }
             return;
         }
         self.project_roots.seen = Some(seen);
+        self.project_roots.is_searching = true;
         let kinds: Vec<ProjectKind> = registry
             .map(|registry| registry.kinds.clone())
             .unwrap_or_default();
@@ -253,7 +277,11 @@ impl Workspace {
         self.project_roots.search = Some(cx.spawn(async move |workspace, cx| {
             let roots = search.await;
             workspace
-                .update(cx, |workspace, cx| workspace.set_project_roots(roots, cx))
+                .update(cx, |workspace, cx| {
+                    workspace.project_roots.is_searching = false;
+                    workspace.project_roots.changed = changed;
+                    workspace.set_project_roots(roots, cx);
+                })
                 .ok();
         }));
     }

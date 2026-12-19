@@ -11022,6 +11022,79 @@ fn what_a_debug_session_prints_is_kept_in_an_output_channel(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_project_that_is_deleted_is_not_asked_about_again(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let files = ["cards.toml", "box/cards.toml", "box/ace.card"];
+    let folder = TestFolder::new("deleted-root", &files);
+    let home = folder.0.canonicalize().unwrap();
+    let boxed = home.join("box");
+    let (workspace, cx) = open_workspace(cx);
+    // The folders the provider of the tests is asked about, and that of what can be run.
+    let asked: Rc<RefCell<[Vec<std::path::PathBuf>; 2]>> = Rc::default();
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        let marks = |name: &str| name == "cards.toml";
+        kinds.register("acme", "cards", marks).unwrap();
+        let of_tests = asked.clone();
+        let ask = move |request, _: &mut App| match request {
+            TestRequest::Discover { root, .. } => of_tests.borrow_mut()[0].push(root),
+            other => panic!("{other:?}"),
+        };
+        let tests = cx.default_global::<Tests>();
+        tests.register("acme", vec!["cards".into()], ask).unwrap();
+        let of_runs = asked.clone();
+        let ask = move |request: RunDiscovery, _: &mut App| {
+            of_runs.borrow_mut()[1].push(request.root);
+        };
+        let runs = cx.default_global::<RunConfigurations>();
+        runs.register("acme", vec!["cards".into()], ask).unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    // Does what the workspace does every `WATCH_INTERVAL` until both were asked about all of
+    // `expected`, and gives what they were asked.
+    let settle = |cx: &mut gpui::VisualTestContext, expected: &[&std::path::PathBuf]| {
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_project_roots(cx);
+                workspace.sync_test_roots(cx);
+                workspace.sync_run_roots(cx);
+            });
+            cx.run_until_parked();
+            let has_all =
+                |asked: &Vec<std::path::PathBuf>| expected.iter().all(|root| asked.contains(root));
+            if asked.borrow().iter().all(has_all) {
+                return std::mem::take(&mut *asked.borrow_mut());
+            }
+            let asked = asked.borrow();
+            assert!(start.elapsed().as_secs() < 10, "asked {asked:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    settle(cx, &[&home, &boxed]);
+
+    // A file of a project that stays is written: it is asked about again.
+    std::fs::write(boxed.join("ace.card"), "more").unwrap();
+    settle(cx, &[&home, &boxed]);
+
+    // One is deleted at once, as by moving it to the trash. The other is asked about again.
+    let trash = TestFolder::new("deleted-root-trash", &["readme.md"]);
+    std::fs::rename(&boxed, trash.0.join("box")).unwrap();
+    for asked in settle(cx, &[&home]) {
+        assert!(!asked.contains(&boxed), "asked {asked:?}");
+    }
+    // Only its marker: the folder is still there, and is no project.
+    std::fs::rename(trash.0.join("box"), &boxed).unwrap();
+    settle(cx, &[&home, &boxed]);
+    std::fs::remove_file(boxed.join("cards.toml")).unwrap();
+    for asked in settle(cx, &[&home]) {
+        assert!(!asked.contains(&boxed), "asked {asked:?}");
+    }
+}
+
+#[gpui::test]
 fn what_is_known_of_a_project_stays_while_a_window_has_it(cx: &mut TestAppContext) {
     let cards = TestFolder::new("shared-roots", &["cards.toml"]);
     let plain = TestFolder::new("shared-roots-none", &["readme.md"]);
