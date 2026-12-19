@@ -1,6 +1,7 @@
 //! Tests that drive a whole workspace window through keys and actions.
 
 use super::*;
+use crate::activity_bar::PanelDock;
 use gpui::{Focusable, Modifiers, MouseButton, TestAppContext, point};
 use xm_actions::Keymap;
 
@@ -5500,6 +5501,146 @@ fn project_roots_follow_the_marker_files_and_the_registered_kinds(cx: &mut TestA
         assert!(workspace.project_roots().is_empty());
     });
     expect_project_roots(&workspace, &[("", "web/npm")], cx);
+}
+
+#[gpui::test]
+fn a_panel_for_a_kind_of_project_is_shown_only_where_there_is_one(cx: &mut TestAppContext) {
+    let plain = TestFolder::new("panel-kinds-none", &["readme.md"]);
+    let rust = TestFolder::new("panel-kinds-cargo", &["tools/gen/Cargo.toml"]);
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        for owner in ["rust", "other"] {
+            let marker = format!("{}.toml", if owner == "rust" { "Cargo" } else { "Other" });
+            let marks = move |name: &str| name == marker;
+            kinds.register(owner, "cargo", marks).unwrap();
+        }
+        let keyboard = |_, _: &mut Window, cx: &mut App| -> AnyView {
+            cx.new(|cx| KeyboardPanel(cx.focus_handle())).into()
+        };
+        for dock in ["side", "secondary", "bottom"] {
+            let registry: &mut SidePanelRegistry = match dock {
+                "side" => cx.default_global::<SidePanelRegistry>(),
+                "secondary" => cx.default_global::<SecondarySidePanelRegistry>(),
+                _ => cx.default_global::<BottomPanelRegistry>(),
+            };
+            let info = xm_icons::Icon::Info;
+            // Another owner's kind has the same id, and no project in either folder.
+            for owner in ["rust", "other"] {
+                let id = format!("{owner}-{dock}");
+                registry
+                    .register(id.clone(), id.clone(), info, keyboard)
+                    .unwrap();
+                let projects = PanelProjects {
+                    owner: owner.into(),
+                    kinds: vec!["npm".into(), "cargo".into()],
+                };
+                assert!(registry.set_projects(&id, projects));
+            }
+        }
+        let bottom = cx.default_global::<BottomPanelRegistry>();
+        let build = PlaceholderPanel::build("log");
+        let info = xm_icons::Icon::Info;
+        bottom.register("log", "log", info, build).unwrap();
+        cx.refresh_windows();
+    });
+    // The panels with a kind that a window shows, and whether the palette has the command.
+    let here = |workspace: &Workspace, cx: &App| {
+        let docks = [PanelDock::Side, PanelDock::Secondary, PanelDock::Bottom];
+        let panels = docks.map(|dock| workspace.panels_here(dock, cx));
+        let panels = panels.into_iter().flatten();
+        let of_kinds = panels.filter(|panel| panel.projects.is_some());
+        let ids: Vec<String> = of_kinds.map(|panel| panel.id.to_string()).collect();
+        let left_out = workspace.commands_left_out(cx);
+        let command = "workspace.show_bottom_panel.rust-bottom";
+        (ids, !left_out.iter().any(|id| id.as_ref() == command))
+    };
+    let all = ["rust-side", "rust-secondary", "rust-bottom"].map(str::to_owned);
+    let all = (all.to_vec(), true);
+    let none = (Vec::new(), false);
+    let drawn = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let secondary = workspace.read_with(cx, |it, _| it.is_secondary_dock_shown());
+        let side = cx.debug_bounds("rail-entry-rust-side").is_some();
+        let bottom = cx.debug_bounds("dock-tab-rust-bottom").is_some();
+        [side, secondary, bottom]
+    };
+
+    // No folder, and a folder without such a project.
+    assert_eq!(workspace.read_with(cx, here), none);
+    assert_eq!(drawn(cx), [false; 3]);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&plain.0, window, cx).unwrap();
+        // What its command does from a key: nothing.
+        workspace.show_bottom_panel(&"rust-bottom".into(), window, cx);
+    });
+    expect_project_roots(&workspace, &[], cx);
+    assert_eq!(workspace.read_with(cx, here), none);
+    assert_eq!(drawn(cx), [false; 3]);
+    let bottom = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.active_bottom_panel().cloned())
+    };
+    assert_eq!(bottom(cx), Some("log".into()));
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("show rust-bottom");
+    cx.simulate_keystrokes("enter escape");
+    assert_eq!(bottom(cx), Some("log".into()));
+
+    // Another window, with such a project: each has its own.
+    let other = cx.update(|_, cx| {
+        let open = |window: &mut Window, cx: &mut App| cx.new(|cx| Workspace::new(window, cx));
+        cx.open_window(Default::default(), open).unwrap()
+    });
+    let other = other.root(cx).unwrap();
+    let mut other_cx = gpui::VisualTestContext::from_window(
+        cx.windows()
+            .into_iter()
+            .find(|it| *it != cx.window_handle())
+            .unwrap(),
+        cx,
+    );
+    other.update_in(&mut other_cx, |workspace, window, cx| {
+        workspace.open_folder(&rust.0, window, cx).unwrap();
+    });
+    expect_project_roots(&other, &[("tools/gen", "rust/cargo")], &mut other_cx);
+    assert_eq!(other.read_with(cx, here), all);
+    assert_eq!(workspace.read_with(cx, here), none);
+
+    // The project is created in the folder that is open.
+    std::fs::write(plain.0.join("Cargo.toml"), "").unwrap();
+    expect_project_roots(&workspace, &[("", "rust/cargo")], cx);
+    assert_eq!(workspace.read_with(cx, here), all);
+    assert_eq!(drawn(cx), [true; 3]);
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("show rust-bottom");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(bottom(cx), Some("rust-bottom".into()));
+
+    // And goes, while its panel is on screen and has the keyboard: another takes its place,
+    // and the keyboard goes to the active tab.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.select_panel(&"rust-side".into(), cx);
+        let view = workspace.active_panel_view(window, cx).unwrap();
+        let view = view.downcast::<KeyboardPanel>().unwrap();
+        view.read(cx).0.focus(window);
+    });
+    cx.run_until_parked();
+    let in_tab = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.pane.read(cx).focus_target().is_focused(window)
+        })
+    };
+    assert!(!in_tab(cx));
+    std::fs::remove_file(plain.0.join("Cargo.toml")).unwrap();
+    expect_project_roots(&workspace, &[], cx);
+    // Not `drawn`: GPUI keeps the bounds of what it no longer draws.
+    assert_eq!(workspace.read_with(cx, here), none);
+    assert!(!workspace.read_with(cx, |it, _| it.is_secondary_dock_shown()));
+    assert_eq!(bottom(cx), Some("log".into()));
+    let side = workspace.read_with(cx, |it, _| it.active_panel().cloned());
+    assert!(side.is_some_and(|id| id != "rust-side"));
+    assert!(in_tab(cx));
+    assert_eq!(other.read_with(cx, here), all);
 }
 
 /// A program another crate has for its tests, built into the target folder this test was

@@ -201,6 +201,20 @@ The icons are the IDE's own, so that the same action looks the same everywhere: 
 `xm_plugin_api::ICONS`, named as in [Lucide](https://lucide.dev/icons). A click runs the command
 as the command palette does.
 
+A view that makes sense only with some kind of project says which, and is shown only in the
+windows whose folder has one, at any depth (decision-63):
+
+```toml
+[[contributes.views]]
+id = "crates"
+title = "Crates"
+location = "side-panel"
+projects = ["cargo"]            # ids of `contributes.projects` of this plugin
+```
+
+It comes and goes as such projects appear in the folder and go. The plugin is not told, and can
+update the view also while it is not shown. Without `projects` a view is always shown.
+
 A view can have a badge with a count, such as how many files changed:
 `guest::set_view_badge(view_id, count)`. The IDE shows it on the icon of a side panel, and in
 the tab of a view in the other docks, also while the view itself is not on screen. 0 takes it

@@ -29,7 +29,8 @@ impl Workspace {
             return;
         }
         self.file_finder = None;
-        let palette = cx.new(|cx| CommandPalette::new(window, cx));
+        let left_out = self.commands_left_out(cx);
+        let palette = cx.new(|cx| CommandPalette::new(&left_out, window, cx));
         let subscription = cx.subscribe_in(&palette, window, Self::on_palette_event);
         self.command_palette = Some((palette, subscription));
         cx.notify();

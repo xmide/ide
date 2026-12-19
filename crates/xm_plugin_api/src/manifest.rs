@@ -26,6 +26,9 @@
 //! title = "Greetings"
 //! location = "side-panel"      # or "secondary-side-panel", the dock on the right,
 //!                              # or "bottom-panel", a tab of the dock at the bottom
+//! projects = ["cargo"]         # optional: the project kinds, declared below, it is for; it
+//!                              # is shown only while the open folder has such a project
+//!                              # (decision-63)
 //!
 //! [[contributes.views.buttons]]  # optional, at most four, only for a "side-panel": buttons
 //!                              # in the header over the view above (decision-47)
@@ -242,6 +245,9 @@ pub struct ViewContribution {
     pub id: String,
     pub title: String,
     pub location: ViewLocation,
+    /// The project kinds of this plugin it is for: it is shown only while the open folder
+    /// has a project of one of them. Empty: always shown.
+    pub projects: Vec<String>,
     /// Only for a view of the side dock, at most [`MAX_VIEW_BUTTONS`], left to right.
     pub buttons: Vec<ViewButton>,
 }
@@ -730,6 +736,7 @@ struct RawView {
     id: String,
     title: String,
     location: String,
+    projects: Option<Vec<String>>,
     #[serde(default)]
     buttons: Vec<RawViewButton>,
 }
@@ -1200,6 +1207,23 @@ impl Manifest {
             });
         }
 
+        // Before what names them.
+        let mut seen = HashSet::new();
+        let mut projects = Vec::new();
+        for (index, project) in raw.contributes.projects.into_iter().enumerate() {
+            let field = |key: &str| format!("contributes.projects[{index}].{key}");
+            check_local_id(field("id"), &project.id, &mut seen)?;
+            check_patterns(&field("markers"), &project.markers)?;
+            if !project.outer_markers.is_empty() {
+                check_patterns(&field("outer-markers"), &project.outer_markers)?;
+            }
+            projects.push(ProjectContribution {
+                id: project.id,
+                markers: project.markers,
+                outer_markers: project.outer_markers,
+            });
+        }
+
         let mut seen = HashSet::new();
         let mut views = Vec::new();
         for (index, view) in raw.contributes.views.into_iter().enumerate() {
@@ -1218,11 +1242,17 @@ impl Manifest {
                     return Err(invalid(field("location"), message));
                 }
             };
+            if let Some(kinds) = &view.projects {
+                let declared = projects.iter().map(|kind| &kind.id);
+                let list = "contributes.projects";
+                check_references(&field("projects"), kinds, list, declared)?;
+            }
             let buttons = check_buttons(&field("buttons"), view.buttons, location, &commands)?;
             views.push(ViewContribution {
                 id: view.id,
                 title: view.title,
                 location,
+                projects: view.projects.unwrap_or_default(),
                 buttons,
             });
         }
@@ -1248,22 +1278,6 @@ impl Manifest {
                 patterns: editor.patterns,
                 priority,
                 text: editor.text,
-            });
-        }
-
-        let mut seen = HashSet::new();
-        let mut projects = Vec::new();
-        for (index, project) in raw.contributes.projects.into_iter().enumerate() {
-            let field = |key: &str| format!("contributes.projects[{index}].{key}");
-            check_local_id(field("id"), &project.id, &mut seen)?;
-            check_patterns(&field("markers"), &project.markers)?;
-            if !project.outer_markers.is_empty() {
-                check_patterns(&field("outer-markers"), &project.outer_markers)?;
-            }
-            projects.push(ProjectContribution {
-                id: project.id,
-                markers: project.markers,
-                outer_markers: project.outer_markers,
             });
         }
 
@@ -1574,6 +1588,7 @@ location = "secondary-side-panel"
 id = "log"
 title = "Log"
 location = "bottom-panel"
+projects = ["cargo", "dotnet"]
 
 [[contributes.editors]]
 id = "notebook"
@@ -1664,6 +1679,9 @@ projects = ["cargo"]
     /// The table of `FULL` that says where the plugin finds what can be run.
     const RUN: &str = "[contributes.run]\nprojects = [\"cargo\"]";
 
+    /// The line of `FULL` that says which projects a view is for.
+    const VIEW_PROJECTS: &str = "projects = [\"cargo\", \"dotnet\"]";
+
     /// The table of `FULL` that says where the plugin finds tests.
     const TESTS: &str = "[contributes.tests]\nprojects = [\"dotnet\", \"cargo\"]";
 
@@ -1722,6 +1740,7 @@ projects = ["cargo"]
                     id: "greetings".into(),
                     title: "Greetings".into(),
                     location: ViewLocation::SidePanel,
+                    projects: Vec::new(),
                     buttons: vec![
                         ViewButton {
                             command: "say-bye".into(),
@@ -1739,12 +1758,14 @@ projects = ["cargo"]
                     id: "chat".into(),
                     title: "Chat".into(),
                     location: ViewLocation::SecondarySidePanel,
+                    projects: Vec::new(),
                     buttons: Vec::new(),
                 },
                 ViewContribution {
                     id: "log".into(),
                     title: "Log".into(),
                     location: ViewLocation::BottomPanel,
+                    projects: vec!["cargo".into(), "dotnet".into()],
                     buttons: Vec::new(),
                 },
             ]
@@ -1837,10 +1858,7 @@ projects = ["cargo"]
                 "a view has at most 4 buttons",
             ),
             (
-                changed(
-                    "location = \"bottom-panel\"\n",
-                    &format!("location = \"bottom-panel\"\n{one}"),
-                ),
+                changed(VIEW_PROJECTS, &format!("{VIEW_PROJECTS}\n{one}")),
                 "contributes.views[2].buttons".to_string(),
                 "only a view in the side-panel has buttons",
             ),
@@ -2093,6 +2111,18 @@ entry = "tiny.wasm"
                     "[contributes.tests]\nprojects = [\"cargo\", \"cargo\"]",
                 ),
                 "contributes.tests.projects[1]",
+            ),
+            (
+                changed(VIEW_PROJECTS, "projects = []"),
+                "contributes.views[2].projects",
+            ),
+            (
+                changed(VIEW_PROJECTS, "projects = [\"cargo\", \"npm\"]"),
+                "contributes.views[2].projects[1]",
+            ),
+            (
+                changed(VIEW_PROJECTS, "projects = [\"cargo\", \"cargo\"]"),
+                "contributes.views[2].projects[1]",
             ),
             (
                 changed(TESTS, "[contributes.tests]\nprojects = []"),

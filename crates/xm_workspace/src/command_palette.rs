@@ -55,12 +55,14 @@ pub struct CommandPalette {
 impl EventEmitter<PaletteEvent> for CommandPalette {}
 
 impl CommandPalette {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Every registered action, but for those with the ids in `left_out`.
+    pub fn new(left_out: &[SharedString], window: &mut Window, cx: &mut Context<Self>) -> Self {
         let keymap = cx.try_global::<Keymap>();
         let commands: Vec<Command> = cx
             .try_global::<ActionRegistry>()
             .into_iter()
             .flat_map(|registry| registry.iter())
+            .filter(|entry| !left_out.contains(entry.id()))
             .map(|entry| Command {
                 id: entry.id().clone(),
                 title: entry.title().clone(),

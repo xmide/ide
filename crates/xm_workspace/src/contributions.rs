@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use gpui::{AnyView, App, Global, SharedString, WeakEntity, Window};
 use xm_icons::Icon;
+use xm_project::ProjectRoot;
 
 use crate::{PanelButton, Workspace};
 
@@ -55,6 +56,14 @@ impl From<Icon> for PanelIcon {
     }
 }
 
+/// The kinds of project a panel is for: see [`SidePanelRegistry::set_projects`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelProjects {
+    /// Who registered the kinds in the [`ProjectKindRegistry`](crate::ProjectKindRegistry).
+    pub owner: SharedString,
+    pub kinds: Vec<SharedString>,
+}
+
 /// A panel the side dock can show, with its entry in the rail.
 #[derive(Clone)]
 pub struct SidePanel {
@@ -73,9 +82,24 @@ pub struct SidePanel {
     pub buttons: Vec<PanelButton>,
     /// The count shown on its icon or its tab: see [`SidePanelRegistry::set_badge`].
     pub badge: Option<usize>,
+    /// The projects it is for. `None`: it is shown whatever is open.
+    pub projects: Option<PanelProjects>,
     /// Different for every registration, also of the same id again: how a workspace knows
     /// that a view it built belongs to a panel that has since been removed or replaced.
     pub(crate) registration: u64,
+}
+
+impl SidePanel {
+    /// Whether a window whose folder has these projects shows the panel.
+    pub(crate) fn is_for(&self, roots: &[ProjectRoot]) -> bool {
+        let Some(projects) = &self.projects else {
+            return true;
+        };
+        roots.iter().any(|root| {
+            let is_kind = |kind: &SharedString| kind.as_ref() == &*root.kind;
+            projects.owner.as_ref() == &*root.owner && projects.kinds.iter().any(is_kind)
+        })
+    }
 }
 
 /// The side panels, in registration order. The rail has them in that order too, but those
@@ -110,6 +134,7 @@ impl SidePanelRegistry {
             focus_view: None,
             buttons: Vec::new(),
             badge: None,
+            projects: None,
             registration: self.registered,
         });
         Ok(())
@@ -152,6 +177,14 @@ impl SidePanelRegistry {
     pub fn set_badge(&mut self, id: &str, count: Option<usize>) -> bool {
         let panel = self.panels.iter_mut().find(|panel| panel.id.as_ref() == id);
         panel.is_some_and(|panel| std::mem::replace(&mut panel.badge, count) != count)
+    }
+
+    /// Says that a registered panel is only for some kinds of project: each window shows it
+    /// while its folder has a project of one of them, and otherwise leaves it out. Returns
+    /// whether the panel is registered.
+    pub fn set_projects(&mut self, id: &str, projects: PanelProjects) -> bool {
+        let panel = self.panels.iter_mut().find(|panel| panel.id.as_ref() == id);
+        panel.map(|panel| panel.projects = Some(projects)).is_some()
     }
 
     pub fn get(&self, id: &str) -> Option<&SidePanel> {

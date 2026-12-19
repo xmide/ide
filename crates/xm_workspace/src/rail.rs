@@ -10,8 +10,9 @@ use gpui::{
 use xm_icons::{Icon, icon};
 use xm_theme::{Appearance, ThemeColors, ToggleTheme};
 
+use crate::activity_bar::PanelDock;
 use crate::owner_icons::render_owner_icon;
-use crate::{ContextMenuItem, PanelIcon, SidePanel, SidePanelRegistry, Workspace};
+use crate::{ContextMenuItem, PanelIcon, SidePanel, Workspace};
 
 const ENTRY_HEIGHT: Pixels = px(64.0);
 const ICON_SIZE: Pixels = px(22.0);
@@ -124,10 +125,9 @@ impl Workspace {
             Appearance::Light => Icon::Moon,
         };
         // Each in the order they were registered.
-        let (built_in, of_plugins): (Vec<SidePanel>, Vec<SidePanel>) = cx
-            .try_global::<SidePanelRegistry>()
+        let (built_in, of_plugins): (Vec<SidePanel>, Vec<SidePanel>) = self
+            .panels_here(PanelDock::Side, cx)
             .into_iter()
-            .flat_map(|registry| registry.iter().cloned())
             .partition(|panel| matches!(panel.icon, PanelIcon::Drawing(_)));
         let (over, under) = BUTTON_MARGINS;
         let around = sizes.title_bar_height + sizes.status_bar_height + TOP_PADDING;

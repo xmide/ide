@@ -80,6 +80,17 @@ fn sync_panel_commands(cx: &mut App) {
 }
 
 impl Workspace {
+    /// The ids of the commands that show a panel this window leaves out: the registry has
+    /// them for every window.
+    pub(crate) fn commands_left_out(&self, cx: &App) -> Vec<SharedString> {
+        let roots = self.project_roots();
+        let all = panel_registry(PanelDock::Bottom, cx);
+        let all = all.into_iter().flat_map(|panels| panels.iter());
+        all.filter(|panel| !panel.is_for(&roots))
+            .map(|panel| format!("{SHOW_ACTION_PREFIX}{}", panel.id).into())
+            .collect()
+    }
+
     /// The panel the bottom dock shows, also while the dock is hidden. `None` while it has
     /// no panel.
     pub fn active_bottom_panel(&self) -> Option<&SharedString> {
@@ -96,15 +107,16 @@ impl Workspace {
     }
 
     /// What a panel's command does: shows the dock with it, back in the tab strip if it was
-    /// hidden, and gives it the keyboard. Nothing if no such panel is registered.
+    /// hidden, and gives it the keyboard. Nothing if this window has no such panel.
     pub fn show_bottom_panel(
         &mut self,
         id: &SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let panel = panel_registry(PanelDock::Bottom, cx).and_then(|panels| panels.get(id));
-        let Some(focus_view) = panel.map(|panel| panel.focus_view.clone()) else {
+        let panels = self.panels_here(PanelDock::Bottom, cx);
+        let panel = panels.into_iter().find(|panel| panel.id == *id);
+        let Some(focus_view) = panel.map(|panel| panel.focus_view) else {
             return;
         };
         self.hidden_bottom_panels.remove(id);
@@ -146,9 +158,9 @@ impl Workspace {
         self.hidden_bottom_panels.contains(id)
     }
 
-    /// Whether any panel is registered for the dock, hidden or not.
+    /// Whether this window has any panel for the dock, hidden or not.
     pub(crate) fn has_bottom_panels(&self, cx: &App) -> bool {
-        panel_registry(PanelDock::Bottom, cx).is_some_and(|panels| !panels.is_empty())
+        !self.panels_here(PanelDock::Bottom, cx).is_empty()
     }
 
     /// A right-click on the tab strip: a menu at `position` with a line per panel, to hide
@@ -159,10 +171,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let panels = panel_registry(PanelDock::Bottom, cx);
-        let panels = panels.into_iter().flat_map(|panels| panels.iter());
+        let panels = self.panels_here(PanelDock::Bottom, cx).into_iter();
         let items = panels.map(|panel| {
-            let (id, title) = (panel.id.clone(), &panel.title);
+            let (id, title) = (panel.id, panel.title);
             if self.hidden_bottom_panels.contains(&id) {
                 ContextMenuItem::new(format!("Show {title}"), ShowBottomPanel { id })
             } else {

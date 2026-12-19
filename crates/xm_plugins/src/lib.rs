@@ -58,7 +58,7 @@ use xm_workspace::{
     DeclaredDebugConfiguration, DeclaredDebugger, DeclaredGrammar, DeclaredLanguageServer,
     DecoratorRegistry, DocumentNews, EditorRequest, GrammarRegistry, LanguageIdRegistry,
     LanguageServerRegistry, Notification, NotificationCenter, NotificationLevel, OutputChannels,
-    OwnerIcon, OwnerIcons, PanelButton, PanelIcon, Progress, ProjectKindRegistry,
+    OwnerIcon, OwnerIcons, PanelButton, PanelIcon, PanelProjects, Progress, ProjectKindRegistry,
     RunConfigurations, RunDiscovery, RunId, SavedView, SecondarySidePanelRegistry,
     SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
 };
@@ -1297,7 +1297,8 @@ fn panel_buttons(plugin_id: &str, view: &ViewContribution) -> Vec<PanelButton> {
 /// Makes the views of a plugin that was just activated into panels named
 /// `<plugin id>.<view id>`, in the dock their location says: the side dock, where they are
 /// listed in the rail with the plugin's icon, the secondary side dock, or the bottom dock,
-/// where each is a tab. A view that cannot be registered is reported to the user; the plugin
+/// where each is a tab. One that is for some kinds of project is shown only in the windows
+/// that have them. A view that cannot be registered is reported to the user; the plugin
 /// stays active.
 fn register_views(manifest: &Manifest, cx: &mut App) {
     for contributed in &manifest.views {
@@ -1322,6 +1323,14 @@ fn register_views(manifest: &Manifest, cx: &mut App) {
             registry.register(panel_id.clone(), contributed.title.clone(), icon, build);
         if registered.is_ok() {
             registry.set_buttons(&panel_id, buttons);
+            if !contributed.projects.is_empty() {
+                let kinds = contributed.projects.iter().cloned().map(Into::into);
+                let projects = PanelProjects {
+                    owner: manifest.id.clone().into(),
+                    kinds: kinds.collect(),
+                };
+                registry.set_projects(&panel_id, projects);
+            }
         }
         if let Err(error) = registered {
             let title = &contributed.title;
@@ -2268,6 +2277,11 @@ mod tests {
         id = "log"
         title = "Log"
         location = "bottom-panel"
+        projects = ["cards"]
+
+        [[contributes.projects]]
+        id = "cards"
+        markers = ["cards.toml"]
     "#;
 
     /// A window's content: the panels built in the test.
@@ -2339,7 +2353,15 @@ mod tests {
             let bottom = cx.global::<BottomPanelRegistry>();
             let titles: Vec<&str> = bottom.iter().map(|panel| panel.title.as_ref()).collect();
             assert_eq!(titles, ["Log"]);
-            assert!(bottom.get("acme.hello.log").is_some() && registry.len() == 1);
+            let log = bottom.get("acme.hello.log").expect("a bottom panel");
+            assert_eq!(registry.len(), 1);
+            // The one that names a kind of project is for that kind of this plugin.
+            let cards = PanelProjects {
+                owner: "acme.hello".into(),
+                kinds: vec!["cards".into()],
+            };
+            assert_eq!(log.projects, Some(cards));
+            assert_eq!(panel.projects, None);
             panel.build_view.clone()
         });
         let (host, cx) = cx.add_window_view(|_, _| Host(Vec::new()));

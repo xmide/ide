@@ -115,7 +115,7 @@ pub use close::quit;
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use context_menu::{ContextMenu, ContextMenuItem};
 pub use contributions::{
-    BottomPanelRegistry, BuildPanelView, DuplicateId, FocusPanelView, PanelIcon,
+    BottomPanelRegistry, BuildPanelView, DuplicateId, FocusPanelView, PanelIcon, PanelProjects,
     SecondarySidePanelRegistry, SidePanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
     StatusItem,
 };
@@ -840,9 +840,10 @@ impl Workspace {
     }
 
     /// Gives the keyboard to the active tab if it is inside a dock that is not going to be
-    /// drawn. It must not stay there: keys reach the window's actions through what has the
+    /// drawn, or that is going to show another panel than the one in `shown`, because that
+    /// one is gone. It must not stay there: keys reach the window's actions through what has the
     /// keyboard, and nothing that is not drawn passes them on. Called before drawing.
-    fn leave_hidden_docks(&self, window: &mut Window, cx: &App) {
+    fn leave_hidden_docks(&self, shown: [Option<SharedString>; 3], window: &mut Window, cx: &App) {
         let docks = [
             (self.side_dock.is_visible(), &self.side_dock_focus),
             (self.is_secondary_dock_shown(), &self.secondary_dock_focus),
@@ -852,8 +853,12 @@ impl Workspace {
                 &self.bottom_dock_focus,
             ),
         ];
-        let mut hidden = docks.iter().filter(|(drawn, _)| !drawn);
-        if hidden.any(|(_, focus)| focus.contains_focused(window, cx)) {
+        let replaced = shown.iter().zip(self.active_panels());
+        let replaced = replaced.map(|(shown, now)| shown.is_some() && *shown != now);
+        let mut left = docks.iter().zip(replaced);
+        if left.any(|((drawn, focus), replaced)| {
+            (!drawn || replaced) && focus.contains_focused(window, cx)
+        }) {
             self.focus_active_tab(window, cx);
         }
     }
@@ -861,8 +866,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.active_panels();
         self.forget_removed_panels(cx);
-        self.leave_hidden_docks(window, cx);
+        self.leave_hidden_docks(shown, window, cx);
         self.place_run_controls(cx);
         let viewport = window.viewport_size();
         let colors = xm_theme::colors(cx);

@@ -5,10 +5,7 @@
 
 use gpui::{Context, Div, Pixels, SharedString, Window, div, prelude::*};
 
-use crate::{
-    Workspace,
-    activity_bar::{PanelDock, panel_registry},
-};
+use crate::{Workspace, activity_bar::PanelDock};
 
 impl Workspace {
     /// The panel the secondary side dock shows. `None` while it has no panel.
@@ -46,7 +43,7 @@ impl Workspace {
         let colors = xm_theme::colors(cx);
         let view = self.dock_panel_view(PanelDock::Secondary, window, cx);
         // Tabs to choose a panel only when there is more than one.
-        let several = panel_registry(PanelDock::Secondary, cx).is_some_and(|all| all.len() > 1);
+        let several = self.panels_here(PanelDock::Secondary, cx).len() > 1;
         let tabs = several.then(|| self.render_dock_tabs(PanelDock::Secondary, cx));
         div()
             .track_focus(&self.secondary_dock_focus)

@@ -21,7 +21,8 @@ pub(crate) enum PanelDock {
     Bottom,
 }
 
-/// The registry of a dock's panels.
+/// The registry of a dock's panels, also those this or that window leaves out: see
+/// [`Workspace::panels_here`].
 pub(crate) fn panel_registry(dock: PanelDock, cx: &App) -> Option<&SidePanelRegistry> {
     match dock {
         PanelDock::Side => cx.try_global::<SidePanelRegistry>(),
@@ -34,6 +35,28 @@ pub(crate) fn panel_registry(dock: PanelDock, cx: &App) -> Option<&SidePanelRegi
 type PanelViews = HashMap<SharedString, (u64, AnyView)>;
 
 impl Workspace {
+    /// The panels of a dock that this window shows, in registration order: those that are
+    /// for any folder or for a kind of project this one has.
+    pub(crate) fn panels_here(&self, dock: PanelDock, cx: &App) -> Vec<SidePanel> {
+        let roots = self.project_roots();
+        let panels = panel_registry(dock, cx)
+            .into_iter()
+            .flat_map(|all| all.iter());
+        panels
+            .filter(|panel| panel.is_for(&roots))
+            .cloned()
+            .collect()
+    }
+
+    /// The active panel of each dock: side, secondary and bottom.
+    pub(crate) fn active_panels(&self) -> [Option<SharedString>; 3] {
+        [
+            self.active_panel.clone(),
+            self.active_secondary_panel.clone(),
+            self.active_bottom_panel.clone(),
+        ]
+    }
+
     pub fn active_panel(&self) -> Option<&SharedString> {
         self.active_panel.as_ref()
     }
@@ -69,26 +92,32 @@ impl Workspace {
 
     /// For each dock: drops the views built for panels that have been removed from its
     /// registry, or removed and registered again, since they were built. If its active panel
-    /// is gone, or it has none yet, the first one registered becomes active: in the bottom
+    /// is gone, or is not for the projects there are now, or it has none yet, the first one
+    /// that this window shows becomes active: in the bottom
     /// dock, the first one that is not hidden, and before that the one it showed the last
     /// time in this folder, once it is registered. Called before drawing.
     pub(crate) fn forget_removed_panels(&mut self, cx: &mut Context<Self>) {
         let hidden = std::mem::take(&mut self.hidden_bottom_panels);
         let mut wanted = self.wanted_bottom_panel.take();
+        let roots = self.project_roots();
         for dock in [PanelDock::Side, PanelDock::Secondary, PanelDock::Bottom] {
             let registry = panel_registry(dock, cx);
             let find = |id: &SharedString| registry.and_then(|registry| registry.get(id));
+            let is_here = |id: &SharedString| find(id).is_some_and(|panel| panel.is_for(&roots));
             let (active, views) = self.dock_panels(dock);
+            // A view whose projects went is kept: they may come back.
             views.retain(|id, (registration, _)| {
                 find(id).map(|panel| panel.registration) == Some(*registration)
             });
-            let arrived = |id: &SharedString| find(id).is_some() && !hidden.contains(id);
+            let arrived = |id: &SharedString| is_here(id) && !hidden.contains(id);
             if dock == PanelDock::Bottom && wanted.as_ref().is_some_and(arrived) {
                 *active = wanted.take();
             }
-            if active.as_ref().is_none_or(|id| find(id).is_none()) {
-                let shown =
-                    |panel: &&SidePanel| dock != PanelDock::Bottom || !hidden.contains(&panel.id);
+            if active.as_ref().is_none_or(|id| !is_here(id)) {
+                let shown = |panel: &&SidePanel| {
+                    let is_hidden = dock == PanelDock::Bottom && hidden.contains(&panel.id);
+                    panel.is_for(&roots) && !is_hidden
+                };
                 let first = registry.and_then(|registry| registry.iter().find(shown));
                 *active = first.map(|panel| panel.id.clone());
             }
@@ -136,12 +165,10 @@ impl Workspace {
             PanelDock::Secondary => &self.active_secondary_panel,
             PanelDock::Side => &self.active_panel,
         };
-        let registry = panel_registry(dock, cx);
-        let panels: Vec<SidePanel> = registry
-            .into_iter()
-            .flat_map(|all| all.iter().cloned())
-            .filter(|panel| dock != PanelDock::Bottom || !self.is_bottom_panel_hidden(&panel.id))
-            .collect();
+        let mut panels = self.panels_here(dock, cx);
+        if dock == PanelDock::Bottom {
+            panels.retain(|panel| !self.is_bottom_panel_hidden(&panel.id));
+        }
         let tabs = panels.into_iter().map(|panel| {
             let state = match active.as_ref() == Some(&panel.id) {
                 true => TabState::Active,
