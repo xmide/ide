@@ -18,6 +18,7 @@ use gpui::{
 use xm_icons::Icon;
 use xm_tests::{RunId, TestRoot, TestState};
 
+use crate::icon_button::{no_row_button, row_button};
 use crate::{
     PanelButton, SidePanelRegistry, Tests, Workspace, cancel_test_run, debug_test, run_tests,
 };
@@ -302,8 +303,8 @@ impl TestsPanel {
     }
 
     /// A row: indented by its depth, with a mark that opens or closes it, how it stands,
-    /// its name, a button to debug it if it can be, and one to run it or, for a root with a
-    /// run going, to stop that.
+    /// its name, a button to run it or, for a root with a run going, to stop that, and one to
+    /// debug it if it can be.
     fn render_row(&self, index: usize, row: &TestRow, cx: &mut Context<Self>) -> AnyElement {
         let colors = xm_theme::colors(cx);
         let mark = match row.open {
@@ -318,17 +319,14 @@ impl TestsPanel {
             Some(TestState::Skipped) => ("\u{2298}", colors.text_muted, "skipped"),
             None => ("\u{25cb}", colors.text_muted, "not-run"),
         };
-        let button = |name: String| {
-            div()
-                .id(SharedString::from(name.clone()))
-                .debug_selector(move || name)
-                .px_1()
-                .rounded_sm()
-                .text_color(colors.text_muted)
-                .hover(|button| button.bg(colors.list_selection_background))
-        };
         let toggled = row.clone();
-        let open = button(format!("test-mark-{index}"))
+        let open = div()
+            .id(SharedString::from(format!("test-mark-{index}")))
+            .debug_selector(move || format!("test-mark-{index}"))
+            .px_1()
+            .rounded_sm()
+            .text_color(colors.text_muted)
+            .hover(|button| button.bg(colors.list_selection_background))
             .w_3()
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -337,33 +335,37 @@ impl TestsPanel {
                 }
             }))
             .child(mark);
+        let label = &row.label;
         let act = match row.run {
-            Some(run) => button(format!("test-cancel-{index}"))
-                .on_click(move |_, _, cx| {
+            Some(run) => {
+                let (id, title) = (format!("test-cancel-{index}"), format!("Stop {label}"));
+                row_button(id, title, Icon::Square, cx).on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     cancel_test_run(run, cx);
                 })
-                .child("\u{25a0}"),
+            }
             None => {
                 let (owner, root) = (row.owner.clone(), row.root.clone());
                 let tests: Vec<String> = row.test.iter().cloned().collect();
-                button(format!("test-run-{index}"))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        run_tests(&owner, &root, tests.clone(), cx);
-                    })
-                    .child("\u{25b6}")
+                let (id, title) = (format!("test-run-{index}"), format!("Run {label}"));
+                row_button(id, title, Icon::Play, cx).on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    run_tests(&owner, &root, tests.clone(), cx);
+                })
             }
         };
-        let debug = row.test.clone().filter(|_| row.debuggable).map(|test| {
-            let (owner, root) = (row.owner.clone(), row.root.clone());
-            button(format!("test-debug-{index}"))
-                .on_click(move |_, _, cx| {
+        let debug = match row.test.clone().filter(|_| row.debuggable) {
+            Some(test) => {
+                let (owner, root) = (row.owner.clone(), row.root.clone());
+                let (id, title) = (format!("test-debug-{index}"), format!("Debug {label}"));
+                let button = row_button(id, title, Icon::Bug, cx).on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     debug_test(&owner, &root, &test, cx);
-                })
-                .child("\u{25b7}")
-        });
+                });
+                button.into_any_element()
+            }
+            None => no_row_button().into_any_element(),
+        };
         let chosen = row.clone();
         div()
             .id(SharedString::from(format!("test-row-{index}")))
@@ -403,8 +405,8 @@ impl TestsPanel {
                             .child(summary)
                     })),
             )
-            .children(debug)
             .child(act)
+            .child(debug)
             .into_any_element()
     }
 }

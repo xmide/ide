@@ -1,6 +1,6 @@
 //! A button that is an icon, and what it does said in a few words beside the pointer.
 
-use gpui::{Context, Div, Hsla, Pixels, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, Hsla, Pixels, SharedString, Stateful, Window, div, prelude::*, px};
 use xm_icons::{Icon, icon};
 
 /// A square button of side `size`. Tests find it as `id`. What a click does is added by
@@ -25,14 +25,36 @@ pub(crate) fn icon_button(
         .child(icon(drawing, icon_size, color))
 }
 
+/// The side of a button of a row.
+const ROW_BUTTON: Pixels = px(20.0);
+
+/// A small button at the end of a row of a panel, as those that run and debug what the row
+/// is about.
+pub(crate) fn row_button(id: String, title: String, drawing: Icon, cx: &App) -> Stateful<Div> {
+    let colors = xm_theme::colors(cx);
+    let drawn = (ROW_BUTTON, drawing, px(14.0));
+    icon_button(id.into(), title.into(), drawn, colors.text_muted)
+        .cursor_pointer()
+        .hover(move |button| button.bg(colors.border))
+}
+
+/// The place of a button a row does not have, so that those of the rows are one under the
+/// other.
+pub(crate) fn no_row_button() -> Div {
+    div().size(ROW_BUTTON).flex_none()
+}
+
 /// A few words beside the pointer.
 struct Tooltip(SharedString);
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.0.clone();
+        // Tests find it, and what it says.
+        let says = div().debug_selector(|| format!("tooltip: {title}"));
         xm_theme::tooltip(cx)
             .debug_selector(|| "tooltip".into())
             .text_xs()
-            .child(self.0.clone())
+            .child(says.child(title.clone()))
     }
 }

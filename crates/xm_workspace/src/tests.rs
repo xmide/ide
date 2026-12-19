@@ -108,6 +108,19 @@ fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vi
     cx.add_window_view(Workspace::new)
 }
 
+/// With the pointer resting on the button `name`, its tooltip says `title`.
+#[track_caller]
+fn says_what_it_does(name: &'static str, title: &str, cx: &mut gpui::VisualTestContext) {
+    let button = cx.debug_bounds(name).expect("the button is drawn");
+    let tooltip: &'static str = format!("tooltip: {title}").leak();
+    assert!(cx.debug_bounds(tooltip).is_none(), "{title} before");
+    cx.simulate_mouse_move(button.center(), None, gpui::Modifiers::default());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(tooltip).is_some(), "{name}: {title}");
+}
+
 #[gpui::test]
 fn command_palette_filters_and_runs_an_action(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);
@@ -11069,6 +11082,15 @@ fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestApp
     cx.update(|_, cx| cx.global_mut::<Tests>().set_debugs("acme"));
     assert_eq!(debuggable(cx), [false, false, true, true, true]);
     assert!(cx.debug_bounds("test-debug-1").is_none());
+    // Run, then debug, and those of all the rows one under the other.
+    let left = |name: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds(name).expect("the button is drawn").left()
+    };
+    assert!(left("test-run-3", cx) < left("test-debug-3", cx));
+    assert_eq!(left("test-run-1", cx), left("test-run-3", cx));
+    let label = panel.read_with(cx, |panel, cx| panel.rows(cx)[3].label.clone());
+    says_what_it_does("test-run-3", &format!("Run {label}"), cx);
+    says_what_it_does("test-debug-3", &format!("Debug {label}"), cx);
     asked.borrow_mut().clear();
     click("test-debug-3", cx);
     let run = match &asked.borrow()[..] {
@@ -12270,8 +12292,14 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
         "Lost true",
     ];
     assert_eq!(rows, expected);
-    assert!(cx.debug_bounds("run-start-3").is_some());
     assert!(cx.debug_bounds("run-debug-3").is_none());
+    let left = |name: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds(name).expect("the button is drawn").left()
+    };
+    assert!(left("run-start-1", cx) < left("run-debug-1", cx));
+    assert_eq!(left("run-start-1", cx), left("run-start-3", cx));
+    says_what_it_does("run-start-1", "Run Deal", cx);
+    says_what_it_does("run-debug-1", "Debug Deal", cx);
     let debug = |index: usize, cx: &mut gpui::VisualTestContext| {
         let bounds = cx.debug_bounds(format!("run-debug-{index}").leak());
         cx.simulate_click(bounds.unwrap().center(), gpui::Modifiers::default());

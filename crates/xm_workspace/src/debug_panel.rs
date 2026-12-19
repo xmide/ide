@@ -24,7 +24,7 @@
 //! by file, and asks the workspace for what the user does to them: enable or not, remove,
 //! go to the line.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, AnyView, App, Context, SharedString, Subscription, WeakEntity, Window, div,
@@ -35,6 +35,7 @@ use xm_project::{Breakpoint, BreakpointId, BreakpointShown, DebugSessionId};
 use crate::debug_sessions::DebugSessionState;
 use crate::debug_stop::{DebugFrame, DebugThread};
 use crate::debug_variables::DebugVariables;
+use crate::icon_button::{no_row_button, row_button};
 use crate::{PanelButton, RunConfigurations, RunStatus, Workspace, breakpoints::breakpoint_says};
 use xm_icons::Icon;
 
@@ -261,41 +262,42 @@ impl DebugPanel {
     /// or, while something of it goes, stop it.
     fn render_compound_row(&self, index: usize, row: &CompoundRow, cx: &App) -> AnyElement {
         let colors = xm_theme::colors(cx);
-        let button = |name: String, glyph: &'static str, debug: Option<bool>| {
-            let (compound, workspace) = (row.name.clone(), self.workspace.clone());
-            div()
-                .id(SharedString::from(name.clone()))
-                .debug_selector(move || name)
-                .px_1()
-                .rounded_sm()
-                .text_color(colors.text_muted)
-                .hover(|button| button.bg(colors.list_selection_background))
-                .on_click(move |_, window, cx| {
-                    let _ = workspace.update(cx, |workspace, cx| match debug {
-                        Some(debug) => workspace.start_compound(&compound, debug, window, cx),
-                        None => workspace.stop_compound(&compound, cx),
-                    });
-                })
-                .child(glyph)
+        let name = &row.name;
+        let button = |id: String, title: String, drawing: Icon, debug: Option<bool>| {
+            let (compound, workspace) = (name.clone(), self.workspace.clone());
+            let button = row_button(id, title, drawing, cx).on_click(move |_, window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| match debug {
+                    Some(debug) => workspace.start_compound(&compound, debug, window, cx),
+                    None => workspace.stop_compound(&compound, cx),
+                });
+            });
+            button.into_any_element()
         };
-        let mut buttons = Vec::new();
-        if row.going {
-            buttons.push(button(format!("compound-stop-{index}"), "\u{25a0}", None));
-        } else {
-            let start = format!("compound-start-{index}");
-            buttons.push(button(start, "\u{25b6}", Some(false)));
-        }
-        if row.debuggable && !row.going {
-            let debug = format!("compound-debug-{index}");
-            buttons.push(button(debug, "\u{25b7}", Some(true)));
-        }
+        let start = match row.going {
+            true => {
+                let (id, title) = (format!("compound-stop-{index}"), format!("Stop {name}"));
+                button(id, title, Icon::Square, None)
+            }
+            false => {
+                let (id, title) = (format!("compound-start-{index}"), format!("Run {name}"));
+                button(id, title, Icon::Play, Some(false))
+            }
+        };
+        let debug = match row.debuggable && !row.going {
+            true => {
+                let (id, title) = (format!("compound-debug-{index}"), format!("Debug {name}"));
+                button(id, title, Icon::Bug, Some(true))
+            }
+            false => no_row_button().into_any_element(),
+        };
         let says = if row.going { "running" } else { "" };
         div()
             .id(SharedString::from(format!("compound-row-{index}")))
-            .px_2()
+            .pl_2()
+            .pr_1()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1()
             .hover(|row| row.bg(colors.list_selection_background))
             .child(
                 div()
@@ -307,7 +309,8 @@ impl DebugPanel {
                     .child(row.name.clone())
                     .child(div().text_color(colors.text_muted).child(says)),
             )
-            .children(buttons)
+            .child(start)
+            .child(debug)
             .into_any_element()
     }
 
@@ -342,69 +345,60 @@ impl DebugPanel {
             Some(RunStatus::Failed(_)) => "could not start".into(),
         };
         let running = *status == Some(RunStatus::Running);
-        let button = |name: String,
-                      glyph: &'static str,
-                      act: fn(
-            &mut Workspace,
-            &str,
-            &std::path::Path,
-            &str,
-            &mut Window,
-            &mut Context<Workspace>,
-        )| {
+        type Act = fn(&mut Workspace, &str, &Path, &str, &mut Window, &mut Context<Workspace>);
+        let button = |what: &str, title: &str, drawing: Icon, act: Act| {
             let (owner, root, id) = (owner.clone(), root.clone(), id.clone());
             let workspace = self.workspace.clone();
-            div()
-                .id(SharedString::from(name.clone()))
-                .debug_selector(move || name)
-                .px_1()
-                .rounded_sm()
-                .text_color(colors.text_muted)
-                .hover(|button| button.bg(colors.list_selection_background))
-                .on_click(move |_, window, cx| {
-                    let _ = workspace.update(cx, |workspace, cx| {
-                        act(workspace, &owner, &root, &id, window, cx);
-                    });
-                })
-                .child(glyph)
+            let (name, title) = (format!("run-{what}-{index}"), format!("{title} {label}"));
+            let button = row_button(name, title, drawing, cx).on_click(move |_, window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    act(workspace, &owner, &root, &id, window, cx);
+                });
+            });
+            button.into_any_element()
         };
-        let mut buttons = match running {
-            true => vec![
-                button(
-                    format!("run-restart-{index}"),
-                    "\u{21bb}",
+        let mut buttons = Vec::new();
+        if running {
+            // Only what is still found can be started again.
+            if said {
+                buttons.push(button(
+                    "restart",
+                    "Restart",
+                    Icon::RotateCw,
                     |workspace, owner, root, id, _, cx| {
                         workspace.restart_run(owner, root, id, cx);
                     },
-                ),
-                button(
-                    format!("run-stop-{index}"),
-                    "\u{25a0}",
-                    |workspace, owner, root, id, _, _| {
-                        workspace.stop_run(owner, root, id);
-                    },
-                ),
-            ],
-            false => vec![button(
-                format!("run-start-{index}"),
-                "\u{25b6}",
+                ));
+            }
+            buttons.push(button(
+                "stop",
+                "Stop",
+                Icon::Square,
+                |workspace, owner, root, id, _, _| {
+                    workspace.stop_run(owner, root, id);
+                },
+            ));
+        } else {
+            buttons.push(button(
+                "start",
+                "Run",
+                Icon::Play,
                 |workspace, owner, root, id, _, cx| {
                     workspace.start_run(owner, root, id, cx);
                 },
-            )],
-        };
-        if running && !said {
-            buttons.remove(0); // It could not be started again.
+            ));
         }
-        if debuggable {
-            buttons.push(button(
-                format!("run-debug-{index}"),
-                "\u{25b7}",
+        buttons.push(match debuggable {
+            true => button(
+                "debug",
+                "Debug",
+                Icon::Bug,
                 |workspace, owner, root, id, window, cx| {
                     workspace.debug_run(owner, root, id, window, cx);
                 },
-            ));
-        }
+            ),
+            false => no_row_button().into_any_element(),
+        });
         div()
             .id(SharedString::from(format!("run-row-{index}")))
             .debug_selector(move || format!("run-row-{index}"))
@@ -412,7 +406,7 @@ impl DebugPanel {
             .pr_1()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1()
             .hover(|row| row.bg(colors.list_selection_background))
             .child(
                 div()
@@ -457,30 +451,17 @@ impl DebugPanel {
             DebugSessionState::Stopped => "paused",
         };
         let button =
-            |name: String, glyph: &'static str, act: fn(&mut Workspace, DebugSessionId)| {
-                div()
-                    .id(SharedString::from(name.clone()))
-                    .debug_selector(move || name)
-                    .px_1()
-                    .rounded_sm()
-                    .text_color(colors.text_muted)
-                    .hover(|button| button.bg(colors.list_selection_background))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let _ = this.workspace.update(cx, |workspace, _| act(workspace, id));
-                    }))
-                    .child(glyph)
+            |what: &str, title: &str, drawing: Icon, act: fn(&mut Workspace, DebugSessionId)| {
+                let name = format!("debug-session-{what}-{number}");
+                let title = format!("{title} {}", row.name);
+                row_button(name, title, drawing, cx).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let _ = this.workspace.update(cx, |workspace, _| act(workspace, id));
+                }))
             };
-        let restart = button(
-            format!("debug-session-restart-{number}"),
-            "\u{21bb}",
-            Workspace::restart_debug_session,
-        );
-        let stop = button(
-            format!("debug-session-stop-{number}"),
-            "\u{25a0}",
-            Workspace::stop_debug_session,
-        );
+        let restart = Workspace::restart_debug_session;
+        let restart = button("restart", "Restart", Icon::RotateCw, restart);
+        let stop = button("stop", "Stop", Icon::Square, Workspace::stop_debug_session);
         let workspace = self.workspace.clone();
         div()
             .id(SharedString::from(format!("debug-session-{number}")))
@@ -490,7 +471,7 @@ impl DebugPanel {
             .pr_1()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1()
             .hover(|row| row.bg(colors.list_selection_background))
             .on_click(move |_, window, cx| {
                 let _ = workspace.update(cx, |workspace, cx| {
