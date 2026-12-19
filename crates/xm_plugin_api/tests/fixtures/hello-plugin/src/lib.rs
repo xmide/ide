@@ -851,6 +851,16 @@ impl Plugin for Hello {
         tests::finish(run);
     }
 
+    /// Says which project is closed, and whether its files can still be listed.
+    fn handle_project_closed(root: String, project: String) {
+        let files = match files::list_files(&root, &[]) {
+            Ok(_) => "still there",
+            Err(_) => "out of reach",
+        };
+        let text = format!("Closed the {project} in {root}: its files are {files}");
+        guest::show_message(MessageLevel::Info, &text);
+    }
+
     /// A project of cards can be dealt and shuffled.
     fn discover_run_configurations(root: String, project: String) {
         guest::log(

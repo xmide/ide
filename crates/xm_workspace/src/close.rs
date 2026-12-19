@@ -127,6 +127,7 @@ impl Workspace {
         if self.modified_views(cx).is_empty() {
             self.stop_language_servers(cx);
             self.stop_debug_sessions(cx);
+            self.forget_project_roots(cx);
             self.forget_test_roots(cx);
             self.forget_run_roots(cx);
             self.stop_runs(cx);
@@ -141,6 +142,7 @@ impl Workspace {
                     .update_in(cx, |workspace, window, cx| {
                         workspace.stop_language_servers(cx);
                         workspace.stop_debug_sessions(cx);
+                        workspace.forget_project_roots(cx);
                         workspace.forget_test_roots(cx);
                         workspace.forget_run_roots(cx);
                         workspace.stop_runs(cx);

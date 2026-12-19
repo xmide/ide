@@ -5,10 +5,16 @@
 //! the folders of its project that hold such a name ([`Workspace::project_roots`]) among
 //! the entries of its file index, so what git ignores is not searched, and finds them again
 //! when the index has a new list (a marker file appeared or went) or the registry changed.
+//!
+//! Several windows can have the same project. [`OpenProjects`] knows in how many each is, and
+//! tells the owner of its kind when it is in none any more.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AppContext, Context, Global, Task};
+use gpui::{App, AppContext, Context, Global, Task};
 use xm_project::{ProjectKind, ProjectRoot, find_roots};
 
 use crate::{DuplicateId, Workspace};
@@ -86,10 +92,69 @@ impl ProjectKindRegistry {
     }
 }
 
+/// A project: the owner of its kind, its kind and its folder.
+type ProjectKey = (Arc<str>, Arc<str>, PathBuf);
+
+type TellClosed = Rc<dyn Fn(&Path, &str, &mut App)>;
+
+/// The projects that are open in any window, and who is told when one is not any more.
+#[derive(Default)]
+pub struct OpenProjects {
+    /// In how many windows each is: never 0.
+    windows: HashMap<ProjectKey, usize>,
+    /// By owner.
+    tell_closed: HashMap<Arc<str>, TellClosed>,
+}
+
+impl Global for OpenProjects {}
+
+impl OpenProjects {
+    /// From now on `tell` is called when a project of one of the kinds of `owner` is not open
+    /// in any window any more, with its folder and its kind: its marker went, or the last
+    /// window that had it was closed or opened another folder. It takes the place of the one
+    /// `owner` had.
+    pub fn on_closed(&mut self, owner: &str, tell: impl Fn(&Path, &str, &mut App) + 'static) {
+        self.tell_closed.insert(owner.into(), Rc::new(tell));
+    }
+
+    /// `owner` is not told any more, as when a plugin is unloaded.
+    pub fn unregister_owner(&mut self, owner: &str) {
+        self.tell_closed.remove(owner);
+    }
+
+    /// A window that had the projects `before` has `now`. Tells of those no window has.
+    fn change(before: &[ProjectKey], now: &[ProjectKey], cx: &mut App) {
+        if before == now {
+            return;
+        }
+        let open = cx.default_global::<Self>();
+        for project in now.iter().filter(|it| !before.contains(it)) {
+            *open.windows.entry(project.clone()).or_default() += 1;
+        }
+        let mut closed = Vec::new();
+        for project in before.iter().filter(|it| !now.contains(it)) {
+            let Some(windows) = open.windows.get_mut(project) else {
+                continue;
+            };
+            *windows -= 1;
+            if *windows == 0 {
+                open.windows.remove(project);
+                let tell = open.tell_closed.get(&project.0).cloned();
+                closed.extend(tell.map(|tell| (tell, project)));
+            }
+        }
+        for (tell, (_, kind, folder)) in closed {
+            tell(folder, kind, cx);
+        }
+    }
+}
+
 /// The roots found in a workspace's project.
 #[derive(Default)]
 pub(crate) struct FoundRoots {
     roots: Arc<Vec<ProjectRoot>>,
+    /// The same, as they were counted in [`OpenProjects`].
+    open: Vec<ProjectKey>,
     /// The versions of the file index and of the registry the roots were last looked for
     /// with. `None`: not looked for yet in this folder.
     seen: Option<(u64, u64)>,
@@ -105,9 +170,34 @@ impl Workspace {
         self.project_roots.roots.clone()
     }
 
-    /// Another folder was opened: the roots of the last one are not its roots.
-    pub(crate) fn forget_project_roots(&mut self) {
-        self.project_roots = FoundRoots::default();
+    /// Another folder was opened, or the window closes: the roots of the last one are not
+    /// its roots.
+    pub(crate) fn forget_project_roots(&mut self, cx: &mut Context<Self>) {
+        let last = std::mem::take(&mut self.project_roots);
+        OpenProjects::change(&last.open, &[], cx);
+    }
+
+    /// The search for the roots ended with these.
+    fn set_project_roots(&mut self, roots: Vec<ProjectRoot>, cx: &mut Context<Self>) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        if *self.project_roots.roots == roots {
+            return;
+        }
+        let folder = project.entry(project.root()).path();
+        let key = |root: &ProjectRoot| {
+            let path = match root.path.is_empty() {
+                true => folder.to_path_buf(),
+                false => folder.join(&root.path),
+            };
+            (root.owner.clone(), root.kind.clone(), path)
+        };
+        let open = roots.iter().map(key).collect();
+        self.project_roots.roots = Arc::new(roots);
+        let before = std::mem::replace(&mut self.project_roots.open, open);
+        OpenProjects::change(&before, &self.project_roots.open, cx);
+        cx.notify();
     }
 
     /// Looks for the roots again if the file index has a new list or the kinds changed
@@ -132,12 +222,7 @@ impl Workspace {
         self.project_roots.search = Some(cx.spawn(async move |workspace, cx| {
             let roots = search.await;
             workspace
-                .update(cx, |workspace, cx| {
-                    if *workspace.project_roots.roots != roots {
-                        workspace.project_roots.roots = Arc::new(roots);
-                        cx.notify();
-                    }
-                })
+                .update(cx, |workspace, cx| workspace.set_project_roots(roots, cx))
                 .ok();
         }));
     }

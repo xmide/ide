@@ -144,6 +144,10 @@ pub trait Plugin {
     /// [`set_configurations`](run::set_configurations), now or later.
     fn discover_run_configurations(root: String, project: String) {}
 
+    /// A project the plugin was asked about, with one of the two above, is not open in any
+    /// window any more: what is kept of it can be forgotten.
+    fn handle_project_closed(root: String, project: String) {}
+
     /// A notification shown with [`show_notification`] is gone: `action` is the button the user
     /// chose, if any. Also called, without one, when the user cancels a [`show_progress`].
     fn handle_notification_closed(notification: NotificationId, action: Option<u32>) {}
@@ -240,6 +244,10 @@ impl<P: Plugin> bindings::Guest for P {
 
     fn discover_run_configurations(root: String, project: String) {
         <P as Plugin>::discover_run_configurations(root, project)
+    }
+
+    fn handle_project_closed(root: String, project: String) {
+        <P as Plugin>::handle_project_closed(root, project)
     }
 
     fn handle_notification_closed(notification: NotificationId, action: Option<u32>) {

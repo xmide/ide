@@ -160,7 +160,7 @@ pub use pane::{DetachedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use panel_header::{PanelButton, PanelButtonAction};
 pub use placeholder_panel::PlaceholderPanel;
-pub use project_roots::ProjectKindRegistry;
+pub use project_roots::{OpenProjects, ProjectKindRegistry};
 pub use run_compounds::{CompoundMember, RunCompound};
 pub use run_configurations::{
     BuildStep, RunConfiguration, RunConfigurations, RunDebug, RunDiscovery,

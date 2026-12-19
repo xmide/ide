@@ -84,6 +84,7 @@ calls a method only for something the manifest declares or the plugin started:
 | `handle_document_opened`, `_text`, `_visible`, `_action`, `_closed` | `contributes.decorations` |
 | `discover_tests`, `run_tests`, `debug_test`, `cancel_test_run` | `contributes.tests` |
 | `discover_run_configurations` | `contributes.run` |
+| `handle_project_closed` | `contributes.tests` and `contributes.run` |
 | `handle_notification_closed` | notifications shown with `show_notification`, and progress the user cancels |
 | `handle_process_output`, `handle_process_exit` | processes the plugin started |
 
@@ -483,7 +484,7 @@ for file in files::list_files(&root, &["*.rs".into()])? {
 ```
 
 `root` is the folder of a project the IDE asked the plugin about, in `discover_tests` or
-`discover_run_configurations`, as it was given. The paths are from there, always with `/`. A
+`discover_run_configurations`, as it was given, while it is open. The paths are from there, always with `/`. A
 pattern is for the name of a file; without patterns the list has all the files, but not what
 git ignores. Nothing outside the root can be read, also through a link.
 
@@ -522,6 +523,21 @@ file belongs to the nearest root above it. The kinds are what the rest hangs on:
 server runs once for each root of the kinds it names, and the plugin is asked for the tests
 and for what can be run of each root of the kinds `contributes.tests` and `contributes.run`
 name.
+
+A plugin that keeps something for each project it was asked about forgets it when the project is
+not open any more (decision-64):
+
+```rust,ignore
+fn handle_project_closed(root: String, project: String) {
+    // `root` and `project` as they were given when the plugin was asked.
+}
+```
+
+It is called once, when no window has the project: its marker was deleted, another folder was
+opened, or the window was closed. From then on its files cannot be read, and what the plugin says
+of it is dropped; runs of its tests that are going still have to be finished. If the project
+comes back, the plugin is asked about it again. It is not called for a project the plugin was
+never asked about, nor when the IDE quits.
 
 ## Languages
 

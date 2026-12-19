@@ -73,6 +73,7 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
             "debug-test",
             "cancel-test-run",
             "discover-run-configurations",
+            "handle-project-closed",
             "handle-notification-closed",
             "handle-process-output",
             "handle-process-exit"

@@ -223,6 +223,13 @@ pub enum PluginEvent {
         root: PathBuf,
         error: String,
     },
+    /// A plugin failed when it was told with [`PluginRuntime::close_project`] that the
+    /// project at `root` is closed.
+    ProjectCloseFailed {
+        plugin_id: String,
+        root: PathBuf,
+        error: String,
+    },
     /// A plugin opened a view tab: an editor instance without a file, to be shown in a tab
     /// with this title and tree. Events, requests and the close go to it as to any editor.
     TabOpened {
@@ -652,6 +659,11 @@ enum Request {
         call: TestsCall,
     },
     DiscoverRun {
+        plugin_id: String,
+        root: PathBuf,
+        project: String,
+    },
+    CloseProject {
         plugin_id: String,
         root: PathBuf,
         project: String,
@@ -1094,6 +1106,18 @@ impl PluginRuntime {
         });
     }
 
+    /// Tells the plugin that the project at `root`, of the kind `project`, is not open in any
+    /// window any more. The plugin is only called if it was asked about that project, and
+    /// once until it is asked again. A failure arrives as
+    /// [`PluginEvent::ProjectCloseFailed`]; a plugin that is not running is not told.
+    pub fn close_project(&self, plugin_id: &str, root: PathBuf, project: String) {
+        let _ = self.requests.send(Request::CloseProject {
+            plugin_id: plugin_id.into(),
+            root,
+            project,
+        });
+    }
+
     /// Asks the plugin to open again a view tab from the state it gave it in an earlier
     /// run, as [`PluginEvent::TabStateSet`]. The answer arrives as
     /// [`PluginEvent::TabRestored`] with this `id`, which is the caller's to choose.
@@ -1395,6 +1419,23 @@ impl Plugins {
                     |plugin: &mut Plugin| plugin.discover_run_configurations(&root, &project);
                 if let Err(error) = self.call(&plugin_id, asked) {
                     (self.emit)(PluginEvent::RunDiscoveryFailed {
+                        plugin_id,
+                        root,
+                        error,
+                    });
+                }
+            }
+            Request::CloseProject {
+                plugin_id,
+                root,
+                project,
+            } => {
+                if !self.running.contains_key(&plugin_id) {
+                    return;
+                }
+                let told = |plugin: &mut Plugin| plugin.project_closed(&root, &project);
+                if let Err(error) = self.call(&plugin_id, told) {
+                    (self.emit)(PluginEvent::ProjectCloseFailed {
                         plugin_id,
                         root,
                         error,

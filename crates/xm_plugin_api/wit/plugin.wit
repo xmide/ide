@@ -208,6 +208,16 @@ world plugin {
     /// wrong.
     export discover-run-configurations: func(root: string, project: string);
 
+    /// Tells the plugin that a project it was asked about, with `discover-tests` or
+    /// `discover-run-configurations`, is not open any more: `root` and `project` are as they
+    /// were given there. Its marker was deleted, or the last window that had it closed or
+    /// opened another folder. Called once, however many windows had it; what the plugin
+    /// keeps of the project can be forgotten. What it still says of it is dropped, and its
+    /// files cannot be read any more, unless the same folder is a project of another kind
+    /// the plugin was asked about. Runs of its tests that are going still have to be
+    /// finished. If the project comes back the plugin is asked about it again.
+    export handle-project-closed: func(root: string, project: string);
+
     /// Tells the plugin that a notification it showed with `show-notification` is gone:
     /// `action` is the index in its `actions` of the button the user clicked, or empty if
     /// the user closed it without choosing. Called once per notification, and not at all

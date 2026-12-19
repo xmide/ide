@@ -5643,6 +5643,94 @@ fn a_panel_for_a_kind_of_project_is_shown_only_where_there_is_one(cx: &mut TestA
     assert_eq!(other.read_with(cx, here), all);
 }
 
+#[gpui::test]
+fn the_owner_of_a_project_is_told_once_when_no_window_has_it(cx: &mut TestAppContext) {
+    let both = TestFolder::new("closed-projects", &["Cargo.toml", "web/Cargo.toml"]);
+    let plain = TestFolder::new("closed-projects-none", &["readme.md"]);
+    let folder = |workspace: &Workspace| {
+        let project = workspace.project.as_ref().unwrap();
+        project.entry(project.root()).path().to_path_buf()
+    };
+    let (first, cx) = open_workspace(cx);
+    let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let told_to = told.clone();
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        let marks = |name: &str| name == "Cargo.toml";
+        kinds.register("rust", "cargo", marks).unwrap();
+        // Nobody is told of the projects of this one.
+        kinds.register("other", "cargo", marks).unwrap();
+        let open = cx.default_global::<OpenProjects>();
+        open.on_closed("rust", move |root, kind, _| {
+            told_to
+                .borrow_mut()
+                .push((root.to_path_buf(), kind.to_owned()));
+        });
+    });
+    let take = || std::mem::take(&mut *told.borrow_mut());
+    let closed = |path: std::path::PathBuf| (path, "cargo".to_owned());
+
+    // The same folder in two windows.
+    let second = cx.update(|_, cx| {
+        let build = |window: &mut Window, cx: &mut App| cx.new(|cx| Workspace::new(window, cx));
+        cx.open_window(Default::default(), build).unwrap()
+    });
+    let mut second_cx = gpui::VisualTestContext::from_window(second.into(), cx);
+    let second = second.root(cx).unwrap();
+    let all = [
+        ("", "rust/cargo"),
+        ("", "other/cargo"),
+        ("web", "rust/cargo"),
+        ("web", "other/cargo"),
+    ];
+    first.update_in(cx, |it, window, cx| {
+        it.open_folder(&both.0, window, cx).unwrap();
+    });
+    second.update_in(&mut second_cx, |it, window, cx| {
+        it.open_folder(&both.0, window, cx).unwrap();
+    });
+    expect_project_roots(&first, &all, cx);
+    expect_project_roots(&second, &all, &mut second_cx);
+    let root = first.read_with(cx, |it, _| folder(it));
+    assert_eq!(take(), []);
+
+    // Its marker goes: told when the last window has seen it, and not again.
+    std::fs::remove_file(both.0.join("web/Cargo.toml")).unwrap();
+    expect_project_roots(&first, &all[..2], cx);
+    assert_eq!(take(), []);
+    expect_project_roots(&second, &all[..2], &mut second_cx);
+    assert_eq!(take(), [closed(root.join("web"))]);
+
+    // One window opens another folder: the other one still has the project.
+    first.update_in(cx, |it, window, cx| {
+        it.open_folder(&plain.0, window, cx).unwrap();
+    });
+    expect_project_roots(&first, &[], cx);
+    assert_eq!(take(), []);
+    // The last one closes.
+    let closes = second.update_in(&mut second_cx, |it, window, cx| {
+        it.window_should_close(window, cx)
+    });
+    assert!(closes);
+    assert_eq!(take(), [closed(root.clone())]);
+
+    // It comes back, and goes with the folder; an owner that is gone is not told.
+    for told in [vec![closed(root)], Vec::new()] {
+        first.update_in(cx, |it, window, cx| {
+            it.open_folder(&both.0, window, cx).unwrap();
+        });
+        expect_project_roots(&first, &all[..2], cx);
+        assert_eq!(take(), []);
+        if told.is_empty() {
+            cx.update(|_, cx| cx.default_global::<OpenProjects>().unregister_owner("rust"));
+        }
+        first.update_in(cx, |it, window, cx| {
+            it.open_folder(&plain.0, window, cx).unwrap();
+        });
+        assert_eq!(take(), told);
+    }
+}
+
 /// A program another crate has for its tests, built into the target folder this test was
 /// built in, where most of it is built already.
 fn fake_program(package: &str, name: &str) -> std::path::PathBuf {

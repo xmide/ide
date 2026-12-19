@@ -458,6 +458,9 @@ struct State {
     test_roots: HashSet<String>,
     /// The project roots the plugin was asked what can be run in.
     run_roots: HashSet<String>,
+    /// The projects, as a root and its kind, the plugin was asked about in either way and
+    /// not told are closed.
+    projects: HashSet<(String, String)>,
     /// The runs of tests the plugin was asked for and has not finished.
     test_runs: HashSet<RunId>,
     /// Those of them that are to say what to debug, and have not.
@@ -887,6 +890,7 @@ impl PluginHost {
             documents: HashSet::new(),
             test_roots: HashSet::new(),
             run_roots: HashSet::new(),
+            projects: HashSet::new(),
             test_runs: HashSet::new(),
             debug_runs: HashSet::new(),
             may_spawn: manifest.capabilities.contains(&Capability::Process),
@@ -1161,7 +1165,9 @@ impl Plugin {
             return Err(self.no_tests(project));
         }
         let root = root.to_string_lossy().into_owned();
-        self.store.data_mut().test_roots.insert(root.clone());
+        let state = self.store.data_mut();
+        state.test_roots.insert(root.clone());
+        state.projects.insert((root.clone(), project.into()));
         self.call(|exports, store| exports.call_discover_tests(store, &root, project))
     }
 
@@ -1254,8 +1260,31 @@ impl Plugin {
             });
         }
         let root = root.to_string_lossy().into_owned();
-        self.store.data_mut().run_roots.insert(root.clone());
+        let state = self.store.data_mut();
+        state.run_roots.insert(root.clone());
+        state.projects.insert((root.clone(), project.into()));
         self.call(|exports, store| exports.call_discover_run_configurations(store, &root, project))
+    }
+
+    /// Tells the plugin that the project at `root`, of the kind `project`, is not open any
+    /// more, if it was asked about it: from now on what it says of that root is dropped and
+    /// the files there are out of its reach, unless it was also asked about a project of
+    /// another kind there. What it says of runs that are going still reaches the handler.
+    /// Does nothing for a project it was not asked about, or was told of already.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn project_closed(&mut self, root: &Path, project: &str) -> Result<(), PluginError> {
+        let root = root.to_string_lossy().into_owned();
+        let state = self.store.data_mut();
+        if !state.projects.remove(&(root.clone(), project.to_owned())) {
+            return Ok(());
+        }
+        if !state.projects.iter().any(|(other, _)| *other == root) {
+            state.test_roots.remove(&root);
+            state.run_roots.remove(&root);
+        }
+        self.call(|exports, store| exports.call_handle_project_closed(store, &root, project))
     }
 
     fn no_tests(&self, place: &str) -> PluginError {

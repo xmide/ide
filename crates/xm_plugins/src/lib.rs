@@ -57,10 +57,10 @@ use xm_workspace::{
     CustomEditorView, DebugArguments, DebugLaunchFields, DebugStart, DebuggerRegistry,
     DeclaredDebugConfiguration, DeclaredDebugger, DeclaredGrammar, DeclaredLanguageServer,
     DecoratorRegistry, DocumentNews, EditorRequest, GrammarRegistry, LanguageIdRegistry,
-    LanguageServerRegistry, Notification, NotificationCenter, NotificationLevel, OutputChannels,
-    OwnerIcon, OwnerIcons, PanelButton, PanelIcon, PanelProjects, Progress, ProjectKindRegistry,
-    RunConfigurations, RunDiscovery, RunId, SavedView, SecondarySidePanelRegistry,
-    SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
+    LanguageServerRegistry, Notification, NotificationCenter, NotificationLevel, OpenProjects,
+    OutputChannels, OwnerIcon, OwnerIcons, PanelButton, PanelIcon, PanelProjects, Progress,
+    ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId, SavedView,
+    SecondarySidePanelRegistry, SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -1088,6 +1088,14 @@ impl Plugins {
                 let root = root.display();
                 eprintln!("xmide: [{plugin_id}] was not asked what runs in {root}: {error}");
             }
+            PluginEvent::ProjectCloseFailed {
+                plugin_id,
+                root,
+                error,
+            } => {
+                let root = root.display();
+                eprintln!("xmide: [{plugin_id}] failed when {root} was closed: {error}");
+            }
             // What a plugin says of tests goes to the model the test explorer shows, which
             // drops what does not fit it (decision-35).
             PluginEvent::TestItemsSet {
@@ -1441,7 +1449,7 @@ fn register_editors(manifest: &Manifest, cx: &mut App) {
 
 /// Makes the project kinds of a plugin that was just activated known to the workspaces, under
 /// the plugin's id: the folders of an open folder that hold one of a kind's markers are then
-/// found as roots of that kind.
+/// found as roots of that kind. The plugin is told when one is not open any more.
 fn register_projects(manifest: &Manifest, cx: &mut App) {
     for contributed in &manifest.projects {
         let kind = contributed.clone();
@@ -1453,6 +1461,18 @@ fn register_projects(manifest: &Manifest, cx: &mut App) {
         if let Err(error) = added {
             eprintln!("xmide: [{}] project kind not added: {error}", manifest.id);
         }
+    }
+    // Told whatever the project was for: the plugin only hears of those it was asked about.
+    let plugin_id = manifest.id.clone();
+    if !manifest.projects.is_empty() {
+        let closed = move |root: &Path, kind: &str, cx: &mut App| {
+            let plugins = cx.try_global::<Plugins>();
+            if let Some(runtime) = plugins.and_then(|plugins| plugins.runtime.as_ref()) {
+                runtime.close_project(&plugin_id, root.to_path_buf(), kind.to_owned());
+            }
+        };
+        cx.default_global::<OpenProjects>()
+            .on_closed(&manifest.id, closed);
     }
 }
 
@@ -1714,6 +1734,8 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
         .unregister_owner(&manifest.id);
     if !manifest.projects.is_empty() {
         cx.default_global::<ProjectKindRegistry>()
+            .unregister_owner(&manifest.id);
+        cx.default_global::<OpenProjects>()
             .unregister_owner(&manifest.id);
     }
     if !manifest.languages.is_empty() {

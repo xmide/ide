@@ -307,6 +307,8 @@ fn a_plugin_that_implements_nothing_answers_everything() {
         .unwrap();
     plugin.process_exited(1, Some(0)).unwrap();
     plugin.discover_tests(root, "quiet").unwrap();
+    plugin.project_closed(root, "quiet").unwrap();
+    plugin.discover_tests(root, "quiet").unwrap();
     plugin.cancel_test_run(7).unwrap();
     assert!(recorder.calls().is_empty(), "{:?}", recorder.calls());
 
@@ -818,6 +820,45 @@ fn a_plugin_is_asked_what_can_be_run_in_a_project() {
          shuffle (Shuffle): bin/shuffle [] in Some(\"/cards/tools\") with []",
     ];
     assert_eq!(recorder.calls()[start..], expected);
+}
+
+#[test]
+fn a_plugin_is_told_once_that_a_project_it_was_asked_about_is_closed() {
+    let root = cards_folder("closed-project");
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let since = |start: usize| recorder.calls()[start..].to_vec();
+    let start = recorder.calls().len();
+
+    // Not of a project it was not asked about.
+    plugin.project_closed(&root, "cards").unwrap();
+    assert!(since(start).is_empty());
+
+    // Asked in both ways, it is told once; the files are out of its reach by then.
+    plugin.discover_tests(&root, "cards").unwrap();
+    plugin.discover_run_configurations(&root, "cards").unwrap();
+    plugin.run_tests(1, &root, &[]).unwrap();
+    plugin.project_closed(&root, "other").unwrap();
+    let start = recorder.calls().len();
+    plugin.project_closed(&root, "cards").unwrap();
+    plugin.project_closed(&root, "cards").unwrap();
+    let told = format!(
+        "xmide.hello message MessageLevel::Info: \
+         Closed the cards in {}: its files are out of reach",
+        root.display()
+    );
+    assert_eq!(since(start), std::slice::from_ref(&told));
+    // Its tests cannot be run until it is asked about them again.
+    assert!(matches!(
+        plugin.run_tests(2, &root, &[]),
+        Err(PluginError::NoTests { .. })
+    ));
+
+    // It comes back: the plugin is asked again, and told again.
+    plugin.discover_run_configurations(&root, "cards").unwrap();
+    let start = recorder.calls().len();
+    plugin.project_closed(&root, "cards").unwrap();
+    assert_eq!(since(start), [told]);
 }
 
 #[test]

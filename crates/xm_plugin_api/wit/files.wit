@@ -2,8 +2,8 @@
 /// access to files but through its own editors.
 ///
 /// `root` is in both functions the folder of a project the IDE asked the plugin about, with
-/// `discover-tests` or `discover-run-configurations`, as it was given there: for any other
-/// they return an error. They need no capability. They are of what is on disk, not of text
+/// `discover-tests` or `discover-run-configurations`, as it was given there, until
+/// `handle-project-closed`: for any other they return an error. They need no capability. They are of what is on disk, not of text
 /// being edited.
 ///
 /// The time they take does not count in the budget of the call they are made in, but together

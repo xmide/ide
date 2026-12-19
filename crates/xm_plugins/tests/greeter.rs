@@ -980,6 +980,23 @@ fn a_test_of_a_plugin_is_debugged_in_the_window_that_has_its_root(cx: &mut TestA
         })
     });
     assert_eq!(notifications(cx).len(), 1);
+
+    // Another folder is opened: the plugin is told that the project is closed.
+    let other = root.join("other");
+    fs::create_dir_all(&other).unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&other, window, cx).unwrap();
+    });
+    let told = format!(
+        "Info Hello: Closed the cards in {}: its files are out of reach",
+        project.display()
+    );
+    let mut seen = Vec::new();
+    wait_for("the plugin to know", cx, |cx| {
+        seen = notifications(cx);
+        seen.len() > 1
+    });
+    assert_eq!(seen[1..], [told]);
 }
 
 #[gpui::test]

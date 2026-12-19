@@ -257,7 +257,7 @@ impl Workspace {
         if std::mem::take(&mut self.docks_await_folder) {
             self.docks().into_iter().for_each(Dock::show);
         }
-        self.forget_project_roots();
+        self.forget_project_roots(cx);
         self.forget_test_roots(cx);
         self.forget_run_roots(cx);
         self.stop_runs(cx);
