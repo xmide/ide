@@ -30,8 +30,9 @@ interface run {
         env: list<tuple<string, string>>,
     }
 
-    /// What a run configuration is debugged with. The adapter is told only this: not the
-    /// program, arguments, folder or environment the configuration is run with.
+    /// What a run configuration is debugged with. The adapter is told this, and of the
+    /// program, arguments, folder and environment the configuration is run with what its
+    /// debugger says how to tell and this leaves out (decision-56).
     record run-debug {
         /// The id of a debugger that has an adapter (`contributes.debuggers` with a
         /// `program`): one of this plugin's, else the first so called of another.

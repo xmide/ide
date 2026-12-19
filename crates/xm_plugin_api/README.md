@@ -2,7 +2,7 @@
 
 The plugin-facing API of xmide. One crate, used from both sides:
 
-- the IDE uses it to read plugin manifests (`Manifest`) and, later, to host plugins;
+- the IDE uses it to read plugin manifests (`Manifest`) and to host plugins;
 - a plugin uses it, with the `guest` feature, to implement the API in Rust.
 
 The contract itself is the WIT package in [`wit/`](wit/plugin.wit) (`xmide:plugin`), whose
@@ -42,7 +42,9 @@ xm_plugin_api = { path = "<xmide>/ide/crates/xm_plugin_api", features = ["guest"
 `src/lib.rs`: implement `Plugin` on a type and export it once.
 
 ```rust
-use xm_plugin_api::guest::{self, LogLevel, MessageLevel, Plugin, editor, process, view};
+use xm_plugin_api::guest::{
+    self, LogLevel, MessageLevel, Plugin, decorations, editor, process, tests, view,
+};
 
 struct Hello;
 
@@ -98,11 +100,40 @@ impl Plugin for Hello {
     fn handle_editor_moved(_: editor::InstanceId, _path: String) {}
 
     // A view tab comes back from the state it was given (see "View tabs").
-    fn restore_tab(_: editor::InstanceId, _state: String) -> Result<Tree, String> {
+    fn restore_tab(_: editor::InstanceId, _state: String) -> Result<view::Tree, String> {
         Err("this plugin has no tabs to restore".into())
     }
 
     fn close_editor(_: editor::InstanceId) {}
+
+    // A file the plugin decorates is open in the text editor (see "Decorations"): its
+    // text, the lines on screen, a click on a decoration, and its end.
+    fn handle_document_opened(_: decorations::DocumentId, _path: String, _: Option<String>) {}
+
+    fn handle_document_text(_: decorations::DocumentId, _version: u64, _text: String) {}
+
+    fn handle_document_visible(_: decorations::DocumentId, _first: u32, _last: u32) {}
+
+    fn handle_document_action(_: decorations::DocumentId, _action: String) {}
+
+    fn handle_document_closed(_: decorations::DocumentId) {}
+
+    // The tests of a project: what they are, running some, debugging one (see "Tests").
+    fn discover_tests(_root: String, _project: String) {}
+
+    // A run must always be finished, also by a plugin without tests.
+    fn run_tests(run: tests::RunId, _root: String, _tests: Vec<String>) {
+        tests::finish(run);
+    }
+
+    fn debug_test(run: tests::RunId, _root: String, _test: String) {
+        tests::finish(run);
+    }
+
+    fn cancel_test_run(_: tests::RunId) {}
+
+    // What can be run in a project (see "Run configurations").
+    fn discover_run_configurations(_root: String, _project: String) {}
 
     // The user answered a notification shown with `show_notification`.
     fn handle_notification_closed(_: guest::NotificationId, _action: Option<u32>) {}
@@ -116,9 +147,11 @@ impl Plugin for Hello {
 xm_plugin_api::export_plugin!(Hello);
 ```
 
-Every plugin implements the whole trait for now, including one without views (return any
-small tree: `render_view` is only called for views the manifest declares), without custom
-editors (the same for `open_editor`; leave `handle_editor_text` empty and answer `Ok(())` in `handle_editor_request`) or without processes (leave the two handlers empty).
+Every plugin implements the whole trait for now, as above: what a plugin does not use stays
+as small as it is here. The IDE only calls a function for something the manifest declares:
+`render_view` for a view, `open_editor` for a custom editor, the `handle_document_` ones for
+`contributes.decorations`, the tests ones for `contributes.tests`, and
+`discover_run_configurations` for `contributes.run`.
 
 `xmide-plugin.toml`, next to `Cargo.toml` (format: decision-6):
 
@@ -133,6 +166,11 @@ entry = "hello_plugin.wasm"
 id = "say-hello"
 title = "Hello: Say Hello"
 ```
+
+A command is all this manifest contributes. What else there can be, each with its section
+below: views, custom editors, kinds of project, languages, language servers, debuggers, run
+configurations, tests and decorations. A key the IDE does not know is refused, with its
+name, so a typo is found when the plugin is loaded.
 
 An icon is optional: `icon = "icon.svg"`, and `icon_dark` for another one in dark themes
 (decision-40). It is a square `.svg` or `.png` in the plugin's folder, of at most 256 KB. An SVG
@@ -154,6 +192,22 @@ A complete example, with the steps to install it in a running xmide and to reloa
 change, is [`examples/counter-plugin`](../../examples/counter-plugin). The plugin the tests
 use, with commands that crash and probe the sandbox on purpose, is
 [`tests/fixtures/hello-plugin`](tests/fixtures/hello-plugin).
+
+## Commands
+
+A command is something the user runs from the command palette, with a key, or with a button
+of one of the plugin's views:
+
+```toml
+[[contributes.commands]]
+id = "say-hello"             # unique in the plugin
+title = "Hello: Say Hello"   # what the palette shows
+key = "cmd-alt-h"            # optional: its key, unless the user gives it another
+```
+
+The IDE calls `run_command("say-hello")`. An error it returns is shown to the user as a
+notification. The call has five seconds: for work that takes longer, start it and return,
+and show how it goes with `show_progress`.
 
 ## Views
 
@@ -515,8 +569,11 @@ does not already, and only if the folder is in no other project of the kind: the
 folder with the name. So a workspace that has no `Cargo.lock` yet is still one project, and
 one that has is found as before (decision-53).
 
-Not there yet: the IDE reads the kinds but does not look for their roots, and nothing is
-done per project.
+The IDE looks for the roots in the folder the user opens, and again as files come and go. A
+file belongs to the nearest root above it. The kinds are what the rest hangs on: a language
+server runs once for each root of the kinds it names, and the plugin is asked for the tests
+and for what can be run of each root of the kinds `contributes.tests` and `contributes.run`
+name.
 
 ## Languages
 
@@ -535,6 +592,233 @@ indentation. The opening brackets `( [ {` do so in every language and are not li
 ending that starts with a letter, a digit or `_` is a whole word: `do` is not found in `undo`.
 Spaces at the end of a line do not count, but anything else after the ending does, such as
 a comment.
+
+## Language servers
+
+The IDE is the client of language servers: it starts them, tells them of the files that are
+open and edited, and shows what they find (diagnostics, hover, completion, go to definition,
+rename, formatting). A plugin only says which server serves which files:
+
+```toml
+capabilities = ["process"]   # a server is a program the IDE runs for the plugin
+
+[[contributes.language-servers]]
+id = "rust-analyzer"         # unique in the plugin
+languages = ["rust"]         # ids of `contributes.languages` of this plugin
+projects = ["cargo"]         # ids of `contributes.projects` of this plugin
+program = "rust-analyzer"
+args = []                    # optional
+```
+
+`program` is a name looked up in the user's `PATH`, an absolute path, or a path with folders
+(`bin/server`), which is inside the plugin's folder. The server speaks the protocol on its
+standard input and output.
+
+One server is started for each project root of the kinds named, the first time a file of one
+of its languages is opened there, in the folder of the root. A file is told only to the
+server of its own root, so two projects in one folder never see each other's files. The
+user sees the servers that run, and what they print, from the status bar.
+
+The plugin's code is not called for any of this.
+
+## Debuggers
+
+The IDE is also the client of debug adapters (the Debug Adapter Protocol): it owns the
+breakpoints, the stepping, the call stack and the variables. A plugin says in which files
+breakpoints can be set and, if it has one, which adapter debugs them:
+
+```toml
+capabilities = ["process"]   # only needed with a program
+
+[[contributes.debuggers]]
+id = "lldb"                  # unique in the plugin
+languages = ["rust"]         # ids of `contributes.languages` of this plugin
+program = "lldb-dap"         # optional: the adapter, named as a language server's program
+args = []                    # optional, only with a program
+```
+
+Without a `program`, the debugger only makes the gutter of those files take breakpoints.
+
+With one, there are two ways to start it. A run configuration can say it is debugged with it
+(see "Run configurations"): this is the usual one, for programs that are built first. Or the
+debugger has configurations of its own, for the file being edited, which **Start Debugging**
+offers:
+
+```toml
+[[contributes.debuggers.configurations]]
+name = "Debug this file"     # what the user chooses; unique in the debugger
+request = "launch"           # optional: "launch" (the default) or "attach"
+[contributes.debuggers.configurations.arguments]   # optional
+program = "${file}"
+cwd = "${root}"
+```
+
+`arguments` is what the adapter is told with the request, in its own terms: any keys and
+values the adapter takes, but no dates. In its texts, at any depth, `${file}` is the file
+being edited and `${root}` the folder of its project.
+
+Each adapter has its own names for what every program is started with. A debugger that says
+them has them filled in for a run configuration that is debugged (decision-56), so neither
+the plugin nor the user writes them twice:
+
+```toml
+[contributes.debuggers.launch]   # optional, only with a program; each key is optional
+program = "program"          # what the adapter calls the program to debug,
+args = "args"                # its arguments (only with `program`),
+cwd = "cwd"                  # the folder it is started in,
+env = "env"                  # and its environment
+env-format = "list"          # optional: "map" (the default), an object, or "list",
+                             # texts written NAME=value
+```
+
+The folder and the environment of the configuration are filled in wherever its debug part
+does not give them. The program and its arguments are filled in only if the debug part
+names no program: one that does is debugging another program than the one that is run, as
+a configuration that runs a build tool does. What the debug part says always wins.
+
+## Run configurations
+
+What can be run in a project: the binaries of a workspace, the scripts of a package. The IDE
+owns the list, starts the programs and shows what they print; the plugin says what there is
+(`guest::run`, from [`wit/run.wit`](wit/run.wit)).
+
+```toml
+[contributes.run]
+projects = ["cargo"]         # ids of `contributes.projects` of this plugin
+```
+
+For each root of those kinds the IDE calls `discover_run_configurations(root, project)`,
+when it finds the root and again whenever its files change. The plugin answers then or
+later, with the whole list:
+
+```rust,ignore
+fn discover_run_configurations(root: String, _project: String) {
+    let serve = run::RunConfiguration {
+        id: "serve".into(),          // the same from one answer to the next
+        label: "Serve".into(),       // what the user reads
+        program: "cargo".into(),     // a name in the PATH, or a path, from `cwd` if not absolute
+        args: vec!["run".into()],
+        cwd: None,                   // an absolute path; the root without one
+        env: vec![("LOG".into(), "debug".into())],
+        debug: Some(run::RunDebug {
+            debugger: "lldb".into(), // a debugger with an adapter, of this plugin or another
+            request: run::DebugRequest::Launch,
+            // A JSON object as text, or "" for none: what the adapter is told.
+            arguments: format!(r#"{{"program": "{root}/target/debug/server"}}"#),
+            // Run before the adapter is started, which is not if it fails.
+            build: Some(run::BuildStep {
+                program: "cargo".into(),
+                args: vec!["build".into()],
+                cwd: None,
+                env: vec![],
+            }),
+        }),
+    };
+    run::set_configurations(&root, &[serve]);
+}
+```
+
+The plugin is not told when one is run, and needs no capability for it: to find what there
+is, read the project's files with `guest::files`, or ask a tool with
+`process::spawn_background`, which does need `process`. With `debug`, the configuration can
+also be debugged; without, only run. The user adds configurations of their own in
+`.xmide/run.toml`, which are listed with the plugins'.
+
+## Tests
+
+The IDE owns the Tests panel; the plugin knows the tool (`guest::tests`, from
+[`wit/tests.wit`](wit/tests.wit)).
+
+```toml
+[contributes.tests]
+projects = ["cargo"]         # ids of `contributes.projects` of this plugin
+debug = true                 # optional: a single test can also be debugged
+```
+
+The IDE asks what the tests of each root are with `discover_tests(root, project)`, and the
+plugin answers with the whole tree, then or later:
+
+```rust,ignore
+tests::set_items(&root, &[
+    tests::TestItem {
+        id: "deck".into(),           // the same from one answer to the next
+        parent: None,                // at the top
+        label: "deck".into(),
+        file: Some(format!("{root}/src/deck.rs")),
+        line: None,
+    },
+    tests::TestItem {
+        id: "deck::deals_five".into(),
+        parent: Some("deck".into()),
+        label: "deals_five".into(),
+        file: Some(format!("{root}/src/deck.rs")),
+        line: Some(41),              // the first line is 0
+    },
+]);
+```
+
+To run some, the IDE calls `run_tests(run, root, tests)`: `tests` are ids, one that groups
+others standing for all under it, and an empty list for every test of the root. The plugin
+says how each goes with `tests::report(run, id, &result)` (`Running`, `Passed`, `Failed`,
+`Skipped`, with a message, a place and how long it took), passes on what the tool prints
+with `tests::output(run, text)`, and ends with `tests::finish(run)`. Every run must be
+finished, whatever happens, also after `cancel_test_run(run)`: what was reported before
+still counts, and what was not is taken as not run. Several runs may be going at once.
+
+With `debug = true`, the IDE calls `debug_test(run, root, test)` for a single test. The
+plugin does what it takes to know what to debug (builds the test, passing on what that
+prints), says it once with `tests::debug(run, &how)`, where `how` is a `run::RunDebug` as a
+run configuration has, and finishes the run. The debug session goes on by itself.
+
+## Decorations
+
+What a plugin draws on the text of a file open in the text editor, without changing it
+(`guest::decorations`, from [`wit/decorations.wit`](wit/decorations.wit)): styled ranges,
+text after the end of a line, text between two characters, and markers in the gutter.
+
+```toml
+[contributes.decorations]
+languages = ["rust"]         # ids of languages, of this plugin or of any other
+patterns = ["*.lock"]        # and, or instead, file names, as for an editor
+```
+
+For each such file that is open the IDE calls `handle_document_opened(document, path,
+language)`, then `handle_document_text(document, version, text)` once and again each time the
+text changes, `handle_document_visible(document, first, last)` with the lines on screen, and
+`handle_document_closed(document)` at the end. The plugin answers when it likes:
+
+```rust,ignore
+fn handle_document_text(document: decorations::DocumentId, version: u64, text: String) {
+    let warning = decorations::Color::Theme(decorations::ThemeColor::Warning);
+    let ranges = text.match_indices("TODO").map(|(start, found)| decorations::RangeDecoration {
+        start: start as u32,         // bytes of the text as UTF-8
+        end: (start + found.len()) as u32,
+        style: decorations::RangeStyle {
+            foreground: Some(warning),
+            background: None,
+            underline: None,
+        },
+        hover: Some("Something left to do".into()),
+    });
+    let set = decorations::DecorationSet {
+        ranges: ranges.collect(),
+        line_texts: vec![],
+        inline_texts: vec![],
+        gutter_markers: vec![],
+    };
+    decorations::set(document, version, "todos", &set);
+}
+```
+
+A set has a name the plugin chooses, and `set` replaces all of it; a plugin can keep several
+(`blame`, `colours`) and replace each when it has something newer. The plugin runs beside
+the editor, so every `set` names the version of the text it was worked out for: one for a
+text that has changed since is dropped, as the newer text is on its way. Between two sets
+the IDE moves the decorations with the edits. A colour is one of the theme (`Theme`), which
+follows light and dark, or a fixed one (`Rgba(0xRRGGBBAA)`). A line text, an inline text or
+a gutter marker with an `action` can be clicked: the plugin is told with
+`handle_document_action(document, action)`. `decorations::clear(document, name)` takes a set
+away.
 
 ## What a plugin can call
 
@@ -559,6 +843,15 @@ a comment.
 | `tab::set_title(instance, title)` | Changes its title |
 | `tab::focus(instance)` | Brings it to the front |
 | `tab::close(instance)` | Closes it |
+| `tab::set_state(instance, state)` | Gives it the text it is restored from the next time the IDE starts, with `restore_tab` |
+| `decorations::set(document, version, name, set)` | Replaces one of the plugin's sets of decorations on an open document |
+| `decorations::clear(document, name)` | Takes one away |
+| `tests::set_items(root, items)` | Says what the tests of a project are |
+| `tests::report(run, test, result)` | Says how a test of a run is going or went |
+| `tests::output(run, text)` | Passes on what a run prints |
+| `tests::debug(run, how)` | Says what to debug, for a run started with `debug_test` |
+| `tests::finish(run)` | Ends a run |
+| `run::set_configurations(root, configurations)` | Says what can be run in a project |
 | `files::list_files(root, patterns)` | The files of a project the IDE asked about |
 | `files::read_file(root, path)` | Reads one of them |
 | `process::spawn(options)` | Starts a process; needs the `process` capability |

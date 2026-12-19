@@ -82,3 +82,66 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
     });
     assert!(imports_host, "the component imports xmide:plugin/host");
 }
+
+/// The Rust block of the README that holds `needle`, as it is written there.
+fn readme_block(readme: &str, fence: &str, needle: &str) -> String {
+    let opening = format!("```{fence}\n");
+    let blocks = readme.split(&opening).skip(1);
+    let mut blocks = blocks.filter_map(|rest| rest.split_once("\n```").map(|(block, _)| block));
+    let block = blocks.find(|block| block.contains(needle));
+    block
+        .unwrap_or_else(|| panic!("no {fence} block with {needle}"))
+        .to_owned()
+}
+
+/// What the README tells a reader to write is a plugin: its `src/lib.rs` builds into a
+/// component as it is written, with its `Cargo.toml`, and its manifest is one.
+#[test]
+fn the_plugin_of_the_readme_builds_as_it_is_written() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let readme = fs::read_to_string(here.join("README.md")).unwrap();
+    let source = readme_block(&readme, "rust", "export_plugin!");
+    let cargo_toml = readme_block(&readme, "toml", "crate-type");
+    let manifest = readme_block(&readme, "toml", "api_version");
+
+    let manifest = Manifest::parse(&manifest).expect("the README's manifest is valid");
+    assert_eq!(manifest.entry, Path::new("hello_plugin.wasm"));
+
+    // A crate of its own, outside the workspace, with the place of this crate filled in.
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("readme-plugin");
+    fs::create_dir_all(folder.join("src")).unwrap();
+    let placeholder = "<xmide>/ide/crates/xm_plugin_api";
+    assert!(cargo_toml.contains(placeholder));
+    let cargo_toml = cargo_toml.replace(placeholder, &here.to_string_lossy());
+    fs::write(
+        folder.join("Cargo.toml"),
+        format!("{cargo_toml}\n\n[workspace]\n"),
+    )
+    .unwrap();
+    fs::write(folder.join("src/lib.rs"), source).unwrap();
+    // The same dependencies as the fixture, so nothing new has to be fetched.
+    let lock = here.join("tests/fixtures/hello-plugin/Cargo.lock");
+    fs::copy(lock, folder.join("Cargo.lock")).unwrap();
+
+    let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let output = Command::new(cargo)
+        .args(["build", "--locked", "--target", TARGET, "--target-dir"])
+        .arg(folder.join("target"))
+        .current_dir(&folder)
+        .output()
+        .expect("cargo runs");
+    assert!(
+        output.status.success(),
+        "the plugin of the README does not build:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let wasm = folder
+        .join("target")
+        .join(TARGET)
+        .join("debug")
+        .join(&manifest.entry);
+    assert!(matches!(
+        decode(&fs::read(&wasm).unwrap()).unwrap(),
+        DecodedWasm::Component(..)
+    ));
+}
