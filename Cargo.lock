@@ -8479,6 +8479,7 @@ dependencies = [
  "xm_actions",
  "xm_editor",
  "xm_markdown",
+ "xm_text",
  "xm_theme",
 ]
 
@@ -8499,6 +8500,7 @@ dependencies = [
  "xm_editor",
  "xm_icons",
  "xm_lsp",
+ "xm_markdown",
  "xm_project",
  "xm_run",
  "xm_syntax",

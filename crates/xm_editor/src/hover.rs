@@ -24,9 +24,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, MouseMoveEvent, Pixels, ScrollHandle, SharedString,
-    Task, Window, deferred, div, prelude::*, px,
+    Subscription, Task, Window, deferred, div, prelude::*, px,
 };
-use xm_markdown::{Look, Markdown, Shown, is_for_the_system, link_tooltip};
+use xm_markdown::{CodeHighlighter, Look, Markdown, Shown, is_for_the_system, link_tooltip};
 use xm_text::Selection;
 
 use crate::decorations::{DecorationClicked, DecorationOwner};
@@ -86,6 +86,9 @@ pub(crate) struct Hover {
     place: Option<usize>,
     /// What is shown for that place, one under the other, once it is known.
     answers: Vec<Answer>,
+    /// Colours the code in the answers again when more is known of its languages. There from
+    /// the first answer that is Markdown.
+    _code_colours: Option<Subscription>,
     /// The link to the web under the pointer.
     link: Option<Arc<str>>,
     /// How far the popup is scrolled, and where it was last drawn.
@@ -308,6 +311,17 @@ impl Editor {
             Some((end, _)) => format!("{}\n…", &text[..end]),
             None => text.to_owned(),
         };
+        if markdown && self.hover._code_colours.is_none() {
+            let again = cx.observe_global::<CodeHighlighter>(|editor, cx| {
+                let answers = editor.hover.answers.iter_mut();
+                for text in answers.filter_map(|answer| answer.markdown.as_mut()) {
+                    if text.highlight_again(cx) {
+                        cx.notify();
+                    }
+                }
+            });
+            self.hover._code_colours = Some(again);
+        }
         let markdown = markdown.then(|| Markdown::new(&text, cx));
         self.hover.answers.push(Answer { text, markdown });
         cx.notify();
@@ -461,13 +475,15 @@ fn plain_lines(text: &str) -> Vec<Div> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use gpui::{
         Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point,
         size,
     };
+
+    use xm_text::{HighlightSpan, SyntaxKind};
 
     use super::*;
     use crate::editor::tests::open_editor;
@@ -652,6 +668,47 @@ mod tests {
             editor.hover_text()
         });
         assert_eq!(text.as_deref(), Some("an *error*\n\n*word*"));
+    }
+
+    #[gpui::test]
+    fn code_in_an_answer_is_coloured_when_its_language_becomes_known(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("a word", cx);
+        let source = "```late\nfn\n```";
+        let answers = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                let answers = editor.hover.answers.iter();
+                answers.map(|it| it.markdown.clone()).collect::<Vec<_>>()
+            })
+        };
+        // The one before has no code: it stays as it is.
+        editor.update(cx, |editor, cx| {
+            editor.ask_hover(2, cx);
+            assert!(editor.show_hover(2, "plain", cx));
+            assert!(editor.show_hover_markdown(2, source, cx));
+            assert!(editor.show_hover_markdown(2, "*said*", cx));
+        });
+        cx.run_until_parked();
+        let before = answers(cx);
+        let draws = Rc::new(Cell::new(0));
+        let seen = draws.clone();
+        let watching = cx.update(|_, cx| cx.observe(&editor, move |_, _| seen.set(seen.get() + 1)));
+        let know = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.set_global(CodeHighlighter(|_, code, _| {
+                    let range = 0..code.len();
+                    Some(vec![HighlightSpan::new(range, SyntaxKind::Keyword)])
+                }));
+            });
+            cx.run_until_parked();
+        };
+        know(cx);
+        let after = answers(cx);
+        let same: Vec<_> = before.iter().zip(&after).map(|(a, b)| a == b).collect();
+        assert_eq!((same, draws.get()), (vec![true, false, true], 1));
+        // Nothing new: not drawn again.
+        know(cx);
+        assert_eq!(draws.get(), 1);
+        drop(watching);
     }
 
     #[gpui::test]

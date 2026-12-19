@@ -3,7 +3,8 @@
 //! Whoever brings a grammar (a plugin, from its manifest) declares it in the
 //! [`GrammarRegistry`], for a language by its id. Nothing is read then: the files are read
 //! and the grammar made ready, off the UI thread, when the first file of the language is
-//! opened in a text editor, or the first file with a piece in the language, as CSS in HTML.
+//! opened in a text editor, or the first file with a piece in the language, as CSS in HTML,
+//! or when the first block of code in it is shown in a hover or in a plugin's view.
 //! Until it is, the file is shown as it was: plain, if it was just opened. A grammar that
 //! cannot be loaded is reported once, under its owner's name, and the files of its language
 //! are plain.
@@ -19,6 +20,7 @@ use std::sync::Arc;
 use std::thread;
 
 use gpui::{App, AppContext, Context, Global, SharedString};
+use xm_markdown::CodeHighlighter;
 use xm_syntax::{Language, SyntaxTree};
 use xm_text::HighlightSpan;
 
@@ -166,13 +168,28 @@ fn declared_called<'a>(language: &str, cx: &'a App) -> Option<&'a Entry> {
 }
 
 /// What the pieces of `code` are, written in the language people call `language` (`rust`,
-/// `rs`). `None` if it is not one the IDE can highlight, as things are: nothing is loaded.
-pub fn highlight_code(language: &str, code: &str, cx: &App) -> Option<Vec<HighlightSpan>> {
-    let language = declared_called(language, cx)?.loaded()?;
-    Some(xm_syntax::highlight(&language, code))
+/// `rs`). `None` if it is not one the IDE can highlight, or not yet: its grammar is loaded if
+/// it was not used before, and the [`GrammarRegistry`] changes when it is there.
+pub fn highlight_code(language: &str, code: &str, cx: &mut App) -> Option<Vec<HighlightSpan>> {
+    let grammar = declared_called(language, cx).map(|grammar| grammar.serial);
+    match want_grammar(grammar, cx) {
+        Wanted::Known(language) => Some(xm_syntax::highlight(&language?, code)),
+        Wanted::Loading => None,
+    }
 }
 
-/// What an open file, or a piece of it, is to be highlighted with.
+/// Has the blocks of code in Markdown, in a hover or a plugin's view, coloured as files are,
+/// and again when the languages or the grammars that are known change.
+pub fn colour_code_blocks(cx: &mut App) {
+    fn set(cx: &mut App) {
+        cx.set_global(CodeHighlighter(highlight_code));
+    }
+    set(cx);
+    cx.observe_global::<GrammarRegistry>(set).detach();
+    cx.observe_global::<LanguageIdRegistry>(set).detach();
+}
+
+/// What an open file, a piece of it or a block of code is to be highlighted with.
 enum Wanted {
     /// This, or nothing.
     Known(Option<Arc<Language>>),
@@ -295,20 +312,14 @@ impl Workspace {
     }
 }
 
-/// Makes Rust known to a test, as a plugin does that brings its grammar, but with the grammar
-/// loaded already: once for all the tests. What a test registers itself for the same files
-/// comes before it.
+/// The grammar of Rust the tests have.
 #[cfg(test)]
-pub(crate) fn know_rust(cx: &mut App) {
-    use std::sync::OnceLock;
-
+pub(crate) fn rust_grammar() -> DeclaredGrammar {
     const FILES: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../xm_syntax/tests/fixtures/rust-grammar"
     );
-    static RUST: OnceLock<Arc<Language>> = OnceLock::new();
-
-    let declared = DeclaredGrammar {
+    DeclaredGrammar {
         owner: "fixture".into(),
         owner_name: "Fixture".into(),
         language: "rust".into(),
@@ -317,7 +328,18 @@ pub(crate) fn know_rust(cx: &mut App) {
         grammar_name: "rust".into(),
         highlights: Path::new(FILES).join("highlights.scm"),
         injections: None,
-    };
+    }
+}
+
+/// Makes Rust known to a test, as a plugin does that brings its grammar, but with the grammar
+/// loaded already: once for all the tests. What a test registers itself for the same files
+/// comes before it.
+#[cfg(test)]
+pub(crate) fn know_rust(cx: &mut App) {
+    use std::sync::OnceLock;
+
+    static RUST: OnceLock<Arc<Language>> = OnceLock::new();
+    let declared = rust_grammar();
     let load = || Arc::new(declared.clone().load().unwrap());
     let rust = RUST.get_or_init(load).clone();
     let registry = cx.default_global::<GrammarRegistry>();

@@ -144,7 +144,7 @@ pub use dock::{Dock, DockLimits};
 pub use explorer::Explorer;
 pub use file_tab::FileMessage;
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
-pub use grammars::{DeclaredGrammar, GrammarRegistry, highlight_code};
+pub use grammars::{DeclaredGrammar, GrammarRegistry, colour_code_blocks, highlight_code};
 pub use language_servers::{
     DeclaredLanguageServer, LanguageServerRegistry, LanguageServerState, RunningLanguageServer,
 };

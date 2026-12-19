@@ -88,7 +88,7 @@ fn init_actions(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| xm_workspace::quit(cx));
 
     // Code in Markdown, in a hover or a plugin's view, has the languages files have.
-    cx.set_global(xm_markdown::CodeHighlighter(xm_workspace::highlight_code));
+    xm_workspace::colour_code_blocks(cx);
 }
 
 /// Registers what the shell shows before any plugin exists.

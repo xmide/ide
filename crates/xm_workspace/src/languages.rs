@@ -123,7 +123,8 @@ mod tests {
     use xm_text::{HighlightSpan, SyntaxKind};
 
     use super::*;
-    use crate::{grammars::know_rust, highlight_code};
+    use crate::grammars::{know_rust, rust_grammar};
+    use crate::{GrammarRegistry, NotificationCenter, colour_code_blocks, highlight_code};
 
     /// A matcher for one name ending, as close as the ending is long.
     fn ending(ending: &'static str) -> impl Fn(&str) -> Option<usize> + Send + Sync {
@@ -187,5 +188,58 @@ mod tests {
             assert_eq!(highlighted(name, cx).unwrap()[0], keyword, "{name}");
         }
         assert_eq!(highlighted("text", cx), None);
+    }
+
+    #[gpui::test]
+    fn a_block_of_code_has_its_grammar_loaded_when_it_is_shown(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        use xm_markdown::{CodeHighlighter, Markdown};
+
+        let set = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            colour_code_blocks(cx);
+            let registry = cx.default_global::<GrammarRegistry>();
+            registry.register(rust_grammar());
+            // One that cannot be loaded.
+            let mut broken = rust_grammar();
+            (broken.language, broken.language_name) = ("bad".into(), "Bad".into());
+            broken.file = "/no/such.wasm".into();
+            registry.register(broken);
+            let set = set.clone();
+            cx.observe_global::<CodeHighlighter>(move |_| set.set(set.get() + 1))
+                .detach();
+        });
+        cx.run_until_parked();
+        let notified = |cx: &mut TestAppContext| {
+            cx.update(|cx| NotificationCenter::global(cx).read(cx).shown().count())
+        };
+        let read = |language: &str, cx: &mut TestAppContext| {
+            let source = format!("```{language}\nfn f() {{}}\n```");
+            cx.update(|cx| Markdown::new(&source, cx))
+        };
+        let again = |text: &mut Markdown, cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update(|cx| text.highlight_again(cx))
+        };
+
+        // Nobody brings it: nothing happens.
+        let before = set.get();
+        assert!(!again(&mut read("nobody", cx), cx));
+        assert_eq!((set.get(), notified(cx)), (before, 0));
+        // Loaded for the block, which is told when it is there. The next one has it at once.
+        let mut first = read("rust", cx);
+        let plain = first.clone();
+        assert!(again(&mut first, cx) && set.get() > before);
+        assert!(read("rust", cx) == first && first != plain);
+        // Said once, however many blocks there are.
+        assert!(!again(&mut read("bad", cx), cx));
+        assert!(!again(&mut read("bad", cx), cx));
+        assert_eq!(notified(cx), 1);
+        // Taken away.
+        cx.update(|cx| {
+            cx.global_mut::<GrammarRegistry>()
+                .unregister_owner("fixture")
+        });
+        assert!(again(&mut first, cx) && first == plain);
     }
 }

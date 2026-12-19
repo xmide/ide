@@ -23,9 +23,11 @@ const ITEM_INDENT: Pixels = px(22.0);
 const MAX_LEVELS: usize = 12;
 
 /// Says what the pieces of a code are, given the name of its language and the code, or `None`
-/// if it does not know the language. A GPUI global, set by whoever knows languages: without
-/// it, blocks of code have one colour.
-pub struct CodeHighlighter(pub fn(&str, &str, &App) -> Option<Vec<HighlightSpan>>);
+/// if it does not know the language, or not yet: it may start finding out. A GPUI global, set
+/// by whoever knows languages, and set again when the answers may be others: what shows a
+/// [`Markdown`] observes it, and then calls [`Markdown::highlight_again`]. Without it, blocks
+/// of code have one colour.
+pub struct CodeHighlighter(pub fn(&str, &str, &mut App) -> Option<Vec<HighlightSpan>>);
 
 impl Global for CodeHighlighter {}
 
@@ -41,7 +43,7 @@ pub struct Look<'a> {
 }
 
 /// A text that was read, to be drawn as many times as needed. Cheap to clone.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Markdown {
     blocks: Rc<[Block]>,
 }
@@ -49,9 +51,24 @@ pub struct Markdown {
 impl Markdown {
     /// Reads `source`. Its blocks of code are highlighted if [`CodeHighlighter`] knows their
     /// language.
-    pub fn new(source: &str, cx: &App) -> Self {
+    pub fn new(source: &str, cx: &mut App) -> Self {
         let blocks = read_highlighted(source, cx).into();
         Self { blocks }
+    }
+
+    /// Highlights the blocks of code as [`CodeHighlighter`] says now. Returns whether any of
+    /// them changed. The text and the places in it are the same.
+    pub fn highlight_again(&mut self, cx: &mut App) -> bool {
+        if self.blocks.iter().all(|block| block.language.is_none()) {
+            return false;
+        }
+        let mut blocks = self.blocks.to_vec();
+        highlight(&mut blocks, cx);
+        let is_changed = *blocks != *self.blocks;
+        if is_changed {
+            self.blocks = blocks.into();
+        }
+        is_changed
     }
 
     /// The end of the text; it starts at `(0, 0)`. `None` if there is no text.
@@ -119,17 +136,21 @@ impl Markdown {
 }
 
 /// The blocks of a text, with those of code highlighted if their language is known.
-fn read_highlighted(source: &str, cx: &App) -> Vec<Block> {
+fn read_highlighted(source: &str, cx: &mut App) -> Vec<Block> {
     let mut blocks = read(source);
-    if let Some(CodeHighlighter(highlight)) = cx.try_global() {
-        for block in &mut blocks {
-            let language = block.language.as_ref();
-            if let Some(spans) = language.and_then(|it| highlight(it, &block.text, cx)) {
-                block.highlight(&spans);
-            }
+    highlight(&mut blocks, cx);
+    blocks
+}
+
+/// Highlights the blocks of code whose language is known, and leaves the others plain.
+fn highlight(blocks: &mut [Block], cx: &mut App) {
+    let highlighter = cx.try_global::<CodeHighlighter>().map(|it| it.0);
+    for block in blocks {
+        if let Some(language) = &block.language {
+            let spans = highlighter.and_then(|spans_of| spans_of(language, &block.text, cx));
+            block.highlight(&spans.unwrap_or_default());
         }
     }
-    blocks
 }
 
 /// A block that is not of a table.
@@ -423,6 +444,23 @@ mod tests {
         for other in ["other", ""] {
             assert_eq!(code(other), [(1, rest, true), (2, rest, false)]);
         }
+        // The same text, when what is known of languages is another.
+        cx.update(|cx| {
+            let source = "a\n\n```late\nabc\n```\n\n```\nabc\n```";
+            let mut text = Markdown::new(source, cx);
+            let plain = text.clone();
+            assert!(*plain.blocks == *read(source));
+            assert!(!text.highlight_again(cx) && text == plain);
+            cx.set_global(CodeHighlighter(|language, _, _| {
+                let keyword = HighlightSpan::new(0..1, SyntaxKind::Keyword);
+                (language == "late").then(|| vec![keyword])
+            }));
+            assert!(text.highlight_again(cx) && text != plain);
+            assert_eq!(text.end(), plain.end());
+            assert!(!text.highlight_again(cx));
+            cx.remove_global::<CodeHighlighter>();
+            assert!(text.highlight_again(cx) && text == plain);
+        });
         // What is selected, across two pieces.
         let parts = drawn("ab*cd*", Some(1..3));
         let parts = parts.iter().map(|run| (run.len, run.background_color));

@@ -63,6 +63,16 @@ impl TreeView {
         }
     }
 
+    /// Colours the code in the texts again, as more may be known of its languages. What is
+    /// selected stays so.
+    pub(crate) fn highlight_markdowns(&mut self, cx: &mut Context<Self>) {
+        for state in self.markdowns.values_mut() {
+            if state.text.highlight_again(cx) {
+                cx.notify();
+            }
+        }
+    }
+
     /// The button went down in the text: a selection starts there, and the ones of other
     /// nodes go.
     fn press_markdown(
@@ -335,6 +345,32 @@ mod tests {
             Event::Click(5),
         ];
         assert_eq!(*events.borrow(), expected);
+    }
+
+    #[gpui::test]
+    fn code_is_coloured_when_its_language_becomes_known(cx: &mut TestAppContext) {
+        use xm_markdown::CodeHighlighter;
+        use xm_text::{HighlightSpan, SyntaxKind};
+
+        let (view, _, cx) = open(&["```late\nfn f\n```", "Other"], cx);
+        let [start, end] = ends("ui-node-2", cx);
+        drag(start, end, cx);
+        let texts = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                [2, 3].map(|id| view.markdowns[&id].text.clone())
+            })
+        };
+        let before = texts(cx);
+        cx.update(|_, cx| {
+            cx.set_global(CodeHighlighter(|_, _, _| {
+                Some(vec![HighlightSpan::new(0..2, SyntaxKind::Keyword)])
+            }));
+        });
+        cx.run_until_parked();
+        let after = texts(cx);
+        assert!(before[0] != after[0] && before[1] == after[1]);
+        // Still selected.
+        assert_eq!(copied(cx).as_deref(), Some("fn f"));
     }
 
     #[gpui::test]

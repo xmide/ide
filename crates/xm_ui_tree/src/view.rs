@@ -66,6 +66,8 @@ impl TreeView {
             font_size: window.rem_size(),
         };
         cx.on_release(|view, cx| view.forget_images(cx)).detach();
+        cx.observe_global::<xm_markdown::CodeHighlighter>(Self::highlight_markdowns)
+            .detach();
         view.sync_inputs(window, cx);
         view.sync_tables(window, cx);
         view.sync_images(window, cx);
