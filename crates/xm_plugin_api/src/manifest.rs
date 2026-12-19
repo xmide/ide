@@ -350,6 +350,9 @@ pub struct GrammarContribution {
     /// function, variable, property, operator, punctuation, attribute. Others have no
     /// colour.
     pub highlights: PathBuf,
+    /// The injection query, which says what pieces of a file are in another language
+    /// (decision-61), if some can be.
+    pub injections: Option<PathBuf>,
 }
 
 impl LanguageContribution {
@@ -771,6 +774,7 @@ struct RawLanguage {
     #[serde(rename = "grammar-name")]
     grammar_name: Option<String>,
     highlights: Option<String>,
+    injections: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1292,6 +1296,9 @@ impl Manifest {
                     file: file_inside(&field("grammar"), grammar, "wasm")?,
                     name: grammar_name(field("grammar-name"), &language)?,
                     highlights: file_inside(&field("highlights"), highlights, "scm")?,
+                    injections: (language.injections.as_deref())
+                        .map(|query| file_inside(&field("injections"), query, "scm"))
+                        .transpose()?,
                 }),
                 (Some(_), None) => {
                     let message = "a grammar needs its highlight query: name it too";
@@ -1300,6 +1307,9 @@ impl Manifest {
                 (None, Some(_)) => return Err(invalid(field("highlights"), "only with a grammar")),
                 (None, None) if language.grammar_name.is_some() => {
                     return Err(invalid(field("grammar-name"), "only with a grammar"));
+                }
+                (None, None) if language.injections.is_some() => {
+                    return Err(invalid(field("injections"), "only with a grammar"));
                 }
                 (None, None) => None,
             };
@@ -1512,7 +1522,10 @@ impl Manifest {
     /// icons, and the grammars and queries of its languages.
     pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
         let grammars = self.languages.iter().filter_map(|it| it.grammar.as_ref());
-        let grammars = grammars.flat_map(|it| [&it.file, &it.highlights]);
+        let grammars = grammars.flat_map(|it| {
+            let queries = [&it.file, &it.highlights].into_iter();
+            queries.chain(&it.injections)
+        });
         self.icon.iter().chain(&self.icon_dark).chain(grammars)
     }
 }
@@ -2208,6 +2221,7 @@ entry = "tiny.wasm"
             file: "grammars/rust.wasm".into(),
             name: "rust".into(),
             highlights: "queries/rust/highlights.scm".into(),
+            injections: None,
         };
         assert_eq!(
             (rust.name.as_deref(), rust.grammar.as_ref()),
@@ -2507,6 +2521,18 @@ name = "Debug"
                 changed(query, &format!("{query}\ngrammar-name = \"\"")),
                 "grammar-name",
             ),
+            // Injections only with a grammar, and a query as the other.
+            (
+                changed(
+                    &format!("{line}\n{query}"),
+                    "injections = \"queries/rust/injections.scm\"",
+                ),
+                "injections",
+            ),
+            (
+                changed(query, &format!("{query}\ninjections = \"../i.scm\"")),
+                "injections",
+            ),
             (changed("name = \"Rust\"", "name = \" \""), "name"),
         ];
         for (text, key) in cases {
@@ -2553,6 +2579,19 @@ languages = ["toml"]
             (&None, None)
         );
         assert_eq!(manifest.files().count(), 2);
+        // The query of the pieces in other languages is one more file of the plugin.
+        let query = "highlights = \"highlights.scm\"";
+        let more = only.replace(query, &format!("{query}\ninjections = \"injections.scm\""));
+        let more = Manifest::parse(&more).unwrap();
+        let grammar = more.languages[0].grammar.as_ref().unwrap();
+        assert_eq!(
+            grammar.injections.as_deref(),
+            Some(Path::new("injections.scm"))
+        );
+        assert!(
+            more.files()
+                .any(|file| Some(file) == grammar.injections.as_ref())
+        );
         let asks = [
             "[[contributes.commands]]\nid = \"a\"\ntitle = \"A\"",
             "[[contributes.views]]\nid = \"a\"\ntitle = \"A\"\nlocation = \"side-panel\"",

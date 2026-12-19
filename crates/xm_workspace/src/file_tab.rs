@@ -11,6 +11,7 @@ use xm_project::{FileFormat, FileStamp, LineEnding, file_stamp, read_text_file};
 use xm_syntax::{Language, SyntaxTree};
 use xm_text::Buffer;
 
+use crate::grammars::embed_languages;
 use crate::{CustomEditorRegistry, Workspace, custom_editors::OpenWith};
 
 /// Whether `a` and `b` name the same file: the same path, or two spellings of it (through a
@@ -259,9 +260,10 @@ impl Workspace {
             Some(syntax) => syntax.update(&text),
             None => file.syntax = SyntaxTree::new(language, &text),
         }
-        let Some(syntax) = &file.syntax else {
+        let Some(syntax) = &mut file.syntax else {
             return;
         };
+        embed_languages(syntax, cx);
         let spans = syntax.spans().to_vec();
         for view in file.views.clone() {
             if let Some(editor) = self.editor_of(view, cx) {

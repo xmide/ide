@@ -3,21 +3,23 @@
 //! Whoever brings a grammar (a plugin, from its manifest) declares it in the
 //! [`GrammarRegistry`], for a language by its id. Nothing is read then: the files are read
 //! and the grammar made ready, off the UI thread, when the first file of the language is
-//! opened in a text editor. Until it is, the file is shown as it was: plain, if it was just
-//! opened. A grammar that cannot be loaded is reported once, under its owner's name, and
-//! the files of its language are plain.
+//! opened in a text editor, or the first file with a piece in the language, as CSS in HTML.
+//! Until it is, the file is shown as it was: plain, if it was just opened. A grammar that
+//! cannot be loaded is reported once, under its owner's name, and the files of its language
+//! are plain.
 //!
 //! Which language a file is in is settled first, by its name (see `languages.rs`). Of
 //! several grammars for that language, the one declared first is used. The choice does not
 //! depend on whether the grammar works: one that fails is not replaced by another.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
 use gpui::{App, AppContext, Context, Global, SharedString};
-use xm_syntax::Language;
+use xm_syntax::{Language, SyntaxTree};
 use xm_text::HighlightSpan;
 
 use crate::{LanguageIdRegistry, Notification, NotificationLevel, Workspace, notify};
@@ -40,6 +42,8 @@ pub struct DeclaredGrammar {
     pub grammar_name: String,
     /// The file with the highlight query.
     pub highlights: PathBuf,
+    /// The file with the injection query, which finds the pieces in other languages.
+    pub injections: Option<PathBuf>,
 }
 
 impl DeclaredGrammar {
@@ -60,16 +64,23 @@ impl DeclaredGrammar {
     fn load_here(&self) -> Result<Language, String> {
         let unreadable = |file: &Path, error| format!("{} cannot be read: {error}", file.display());
         let grammar = fs::read(&self.file).map_err(|error| unreadable(&self.file, error))?;
-        let query = fs::read_to_string(&self.highlights)
-            .map_err(|error| unreadable(&self.highlights, error))?;
+        let read = |file: &Path| fs::read_to_string(file).map_err(|error| unreadable(file, error));
+        let query = read(&self.highlights)?;
         let (id, name) = (&*self.language, &*self.language_name);
-        Language::from_wasm(id, name, &self.grammar_name, &grammar, &query)
-            .map_err(|error| error.to_string())
+        let language = Language::from_wasm(id, name, &self.grammar_name, &grammar, &query);
+        let language = match &self.injections {
+            Some(file) => {
+                let query = read(file)?;
+                language.and_then(|language| language.with_injections(&query))
+            }
+            None => language,
+        };
+        language.map_err(|error| error.to_string())
     }
 }
 
 enum State {
-    /// No file of the language was opened yet.
+    /// Nothing in the language was opened yet.
     Unused,
     Loading,
     Ready(Arc<Language>),
@@ -141,9 +152,9 @@ pub(crate) fn language_of(path: &Path, cx: &App) -> Option<Arc<Language>> {
     declared_for_path(path, cx)?.loaded()
 }
 
-/// What the pieces of `code` are, written in the language people call `language` (`rust`,
-/// `rs`). `None` if it is not one the IDE can highlight, as things are: nothing is loaded.
-pub fn highlight_code(language: &str, code: &str, cx: &App) -> Option<Vec<HighlightSpan>> {
+/// The declared grammar of the language people call `language`: its id, its name or the ending
+/// of its files (`rust`, `Rust`, `rs`).
+fn declared_called<'a>(language: &str, cx: &'a App) -> Option<&'a Entry> {
     let called = |grammar: &&Entry| {
         let declared = &grammar.declared;
         let names = [&*declared.language, &*declared.language_name];
@@ -151,12 +162,17 @@ pub fn highlight_code(language: &str, code: &str, cx: &App) -> Option<Vec<Highli
     };
     let registry = cx.try_global::<GrammarRegistry>()?;
     let declared = registry.grammars.iter().find(called);
-    // Or it is not a language's name, but the ending of its files.
-    let declared = declared.or_else(|| declared_for(&format!("code.{language}"), cx))?;
-    Some(xm_syntax::highlight(&declared.loaded()?, code))
+    declared.or_else(|| declared_for(&format!("code.{language}"), cx))
 }
 
-/// What an open file is to be highlighted with.
+/// What the pieces of `code` are, written in the language people call `language` (`rust`,
+/// `rs`). `None` if it is not one the IDE can highlight, as things are: nothing is loaded.
+pub fn highlight_code(language: &str, code: &str, cx: &App) -> Option<Vec<HighlightSpan>> {
+    let language = declared_called(language, cx)?.loaded()?;
+    Some(xm_syntax::highlight(&language, code))
+}
+
+/// What an open file, or a piece of it, is to be highlighted with.
 enum Wanted {
     /// This, or nothing.
     Known(Option<Arc<Language>>),
@@ -167,7 +183,37 @@ enum Wanted {
 /// What to highlight the open file at `path` with, which starts loading its grammar if this
 /// is the first file that needs it.
 fn want_language(path: &Path, cx: &mut App) -> Wanted {
-    let Some(grammar) = declared_for_path(path, cx) else {
+    let grammar = declared_for_path(path, cx).map(|grammar| grammar.serial);
+    want_grammar(grammar, cx)
+}
+
+/// Gives `syntax`, the tree of an open file, the languages of its pieces, and starts loading
+/// the grammars that are not. A language nobody has a grammar for is no problem: its pieces
+/// are coloured as the text around them.
+pub(crate) fn embed_languages(syntax: &mut SyntaxTree, cx: &mut App) {
+    let mut asked = BTreeSet::new();
+    // A piece can have pieces, which are found once its language is there.
+    loop {
+        let names = syntax.embedded();
+        let mut new = names.difference(&asked).peekable();
+        if new.peek().is_none() {
+            return;
+        }
+        for name in new {
+            let grammar = declared_called(name, cx).map(|grammar| grammar.serial);
+            if let Wanted::Known(language) = want_grammar(grammar, cx) {
+                syntax.embed(name, language);
+            }
+        }
+        asked.extend(names);
+    }
+}
+
+/// The grammar declared as number `serial`, which is loaded if it was not used before.
+fn want_grammar(serial: Option<u64>, cx: &mut App) -> Wanted {
+    let registry = cx.try_global::<GrammarRegistry>();
+    let mut grammars = registry.iter().flat_map(|registry| &registry.grammars);
+    let Some(grammar) = grammars.find(|grammar| Some(grammar.serial) == serial) else {
         return Wanted::Known(None);
     };
     match &grammar.state {
@@ -212,11 +258,16 @@ impl Workspace {
     /// when a file is opened or gets another name, and when the languages or the grammars
     /// that are known changed.
     pub(crate) fn sync_colours(&mut self, cx: &mut Context<Self>) {
-        let mut changed = Vec::new();
+        let (mut changed, mut with_pieces) = (Vec::new(), Vec::new());
         for file in &mut self.open_files {
             // Only text editors are coloured: no grammar is loaded for anything else.
             if file.custom_editor.is_some() || file.format.is_none() {
                 continue;
+            }
+            // The language of a piece of it may be another, or there by now.
+            let has_pieces = |syntax: &SyntaxTree| !syntax.embedded().is_empty();
+            if file.syntax.as_ref().is_some_and(has_pieces) {
+                with_pieces.extend(file.views.first());
             }
             let Wanted::Known(language) = want_language(&file.path, cx) else {
                 continue;
@@ -237,6 +288,9 @@ impl Workspace {
             if let Some(&view) = views.first() {
                 self.highlight_view(view, cx);
             }
+        }
+        for view in with_pieces {
+            self.highlight_view(view, cx);
         }
     }
 }
@@ -262,6 +316,7 @@ pub(crate) fn know_rust(cx: &mut App) {
         file: Path::new(FILES).join("rust.wasm"),
         grammar_name: "rust".into(),
         highlights: Path::new(FILES).join("highlights.scm"),
+        injections: None,
     };
     let load = || Arc::new(declared.clone().load().unwrap());
     let rust = RUST.get_or_init(load).clone();

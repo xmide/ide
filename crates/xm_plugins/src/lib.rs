@@ -1593,6 +1593,7 @@ fn register_languages(manifest: &Manifest, folder: &Path, cx: &mut App) {
                 file: folder.join(&grammar.file),
                 grammar_name: grammar.name.clone(),
                 highlights: folder.join(&grammar.highlights),
+                injections: grammar.injections.as_ref().map(|it| folder.join(it)),
             };
             cx.default_global::<GrammarRegistry>().register(grammar);
         }

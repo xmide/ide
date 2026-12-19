@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 use tree_sitter::{Parser, Query, QueryError, WasmStore, wasmtime};
 use xm_text::SyntaxKind;
 
+use crate::pieces::PieceQuery;
+
 /// What is needed to highlight one language.
 pub struct Language {
     id: String,
@@ -17,6 +19,8 @@ pub struct Language {
     /// The kind each capture of the query is drawn as, by capture index. `None` for names
     /// that have no colour.
     pub(crate) kinds: Vec<Option<SyntaxKind>>,
+    /// Which pieces of a text are in another language, if some can be.
+    pub(crate) pieces: Option<PieceQuery>,
 }
 
 impl Language {
@@ -39,6 +43,7 @@ impl Language {
             grammar,
             query,
             kinds,
+            pieces: None,
         })
     }
 
@@ -76,6 +81,18 @@ impl Language {
         Self::new(id.into(), name.into(), grammar, highlight_query).map_err(GrammarError::Query)
     }
 
+    /// The same language, whose texts can have pieces in other languages: `injection_query`
+    /// is the text of a tree-sitter injection query, usually the `injections.scm` that comes
+    /// with the grammar.
+    ///
+    /// # Errors
+    /// If the query does not fit the grammar.
+    pub fn with_injections(mut self, injection_query: &str) -> Result<Self, GrammarError> {
+        let query = Query::new(&self.grammar, injection_query).map_err(GrammarError::Injections)?;
+        self.pieces = Some(PieceQuery::new(query));
+        Ok(self)
+    }
+
     /// A parser for texts of the language. `None` if its grammar cannot be used (it was
     /// built for another version of tree-sitter).
     pub(crate) fn parser(&self) -> Option<Parser> {
@@ -105,6 +122,8 @@ pub enum GrammarError {
     Grammar(String),
     /// The highlight query does not fit the grammar.
     Query(QueryError),
+    /// The injection query does not fit the grammar.
+    Injections(QueryError),
 }
 
 impl fmt::Display for GrammarError {
@@ -112,6 +131,7 @@ impl fmt::Display for GrammarError {
         match self {
             Self::Grammar(why) => write!(f, "the grammar cannot be used: {why}"),
             Self::Query(error) => write!(f, "the highlight query does not fit it: {error}"),
+            Self::Injections(error) => write!(f, "the injection query does not fit it: {error}"),
         }
     }
 }

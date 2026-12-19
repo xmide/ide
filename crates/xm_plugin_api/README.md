@@ -610,6 +610,7 @@ patterns = ["*.toml"]
 grammar = "grammars/toml.wasm"               # the grammar, as WebAssembly
 highlights = "queries/toml/highlights.scm"   # what to colour; needed with a grammar
 grammar-name = "toml"                        # optional: see below
+injections = "queries/toml/injections.scm"   # optional: see "Pieces in another language"
 ```
 
 The grammar is the file `tree-sitter build --wasm` makes: one file for every machine, which
@@ -626,13 +627,40 @@ the colour: `@comment`, `@keyword`, `@string`, `@number`, `@constant`, `@escape`
 A capture with any other name has no colour. A capture inside another wins over it, and of
 several on the same text, the one written last in the query.
 
-The two files are read when the first file of the language is opened, not when the plugin is
-loaded. If they cannot be used, the user is told why, under the plugin's name, and the files
+The files are read when the first file of the language is opened, or the first one with a
+piece in it, not when the plugin is loaded. If they cannot be used, the user is told why, under the plugin's name, and the files
 of the language are shown without colours.
 
 When several plugins bring a grammar for the same language id, the one loaded first is used:
 plugins are loaded in the order of their folders' names (decision-58). The IDE has no
 grammars of its own: a file whose language no plugin brings one for is shown without colours.
+
+### Pieces in another language
+
+A file can have pieces written in another language, as the CSS in an HTML file. `injections`
+is the query that finds them (decision-61), as the `injections.scm` that comes with many
+grammars:
+
+```scheme
+; The same language for all that the pattern matches...
+((style_element (raw_text) @injection.content)
+ (#set! injection.language "css"))
+; ...or the one the text says.
+(fenced_code_block
+  (info_string (language) @injection.language)
+  (code_fence_content) @injection.content)
+```
+
+The language is called by its id, its name or the ending of its files (`javascript`,
+`JavaScript`, `js`), in either case, and may be another plugin's. Its grammar is loaded when
+the first piece in it is seen. A piece whose language no plugin brings is no error: it is
+coloured as its own file's query says, as is one whose grammar cannot be loaded, which the
+user is told of.
+
+Each piece is parsed by itself, and all of it, with what the grammar around it finds inside:
+`injection.combined`, `injection.include-children`, `injection.self` and `injection.parent`
+change nothing. Of two pieces that overlap, the one that starts first is used, or else the
+longer one.
 
 ## Plugins without code
 

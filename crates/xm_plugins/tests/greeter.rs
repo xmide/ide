@@ -1158,6 +1158,117 @@ fn grammar_plugin(folder: &Path, language: &str, ending: &str, grammar: &[u8], q
     fs::write(folder.join("highlights.scm"), query).unwrap();
 }
 
+/// Gives the only language of the plugin in `folder` an injection query.
+fn with_injections(folder: &Path, query: &str) {
+    let manifest = folder.join(MANIFEST_FILE);
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, text + "injections = \"injections.scm\"\n").unwrap();
+    fs::write(folder.join("injections.scm"), query).unwrap();
+}
+
+#[gpui::test]
+fn pieces_of_a_file_are_coloured_with_the_grammars_of_other_plugins(cx: &mut TestAppContext) {
+    const RUST: &str = "../xm_syntax/tests/fixtures/rust-grammar/rust.wasm";
+    let grammar = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(RUST)).unwrap();
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-injections");
+    let _ = fs::remove_dir_all(&root);
+    let (plugins_dir, project) = (root.join("plugins"), root.join("p"));
+    let numbers = "(integer_literal) @number";
+    // Its raw strings are in the language the macro around them is called as.
+    let pieces = "(macro_invocation macro: (identifier) @injection.language
+        (token_tree (raw_string_literal (string_content) @injection.content)))";
+    let page = plugins_dir.join("page");
+    grammar_plugin(&page, "page", "page", &grammar, "(line_comment) @comment");
+    with_injections(&page, pieces);
+    grammar_plugin(
+        &plugins_dir.join("style"),
+        "style",
+        "sty",
+        &grammar,
+        numbers,
+    );
+    grammar_plugin(
+        &plugins_dir.join("bad"),
+        "bad",
+        "bad",
+        b"no grammar",
+        numbers,
+    );
+    let wrong = plugins_dir.join("wrong");
+    grammar_plugin(&wrong, "wrong", "wrong", &grammar, numbers);
+    with_injections(&wrong, "(no_such_node) @injection.content");
+    fs::create_dir_all(&project).unwrap();
+    let page = |language: &str| format!("fn f() {{ {language}!(r\"7\"); }} // x\n");
+    for (name, text) in [
+        ("none.page", page("nobody")),
+        ("one.page", page("sty")),
+        ("bad.page", page("bad")),
+        ("bad2.page", page("bad")),
+        ("a.wrong", "7".into()),
+    ] {
+        fs::write(project.join(name), text).unwrap();
+    }
+
+    start(&plugins_dir, cx);
+    let (workspace, cx) = cx.add_window_view(workspace_with_docks);
+    let coloured = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.pane().read(cx).active_view().unwrap().clone();
+            let editor = view.downcast::<Editor>().unwrap().read(cx);
+            let text = editor.buffer().text();
+            let spans = editor.highlights().iter();
+            let pieces = spans.map(|span| text[span.range.clone()].to_owned());
+            pieces.collect::<Vec<_>>()
+        })
+    };
+    let open = |name: &str, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(project.join(name), window, cx);
+        });
+        cx.run_until_parked();
+        coloured(cx)
+    };
+    // A language nobody brings is no problem: its piece has no colours of its own.
+    assert_eq!(open("none.page", cx), ["// x"]);
+    assert!(notifications(cx).is_empty());
+    // No file in the other language was opened: its grammar is loaded for the piece.
+    assert_eq!(open("one.page", cx), ["7", "// x"]);
+    // What is typed can have a piece, and the piece is no more.
+    cx.simulate_input("fn g() { style!(r\"8 9\"); }\n");
+    assert_eq!(coloured(cx), ["8", "9", "7", "// x"]);
+    cx.simulate_input("// ");
+    assert_eq!(coloured(cx), ["8", "9", "// fn f() { sty!(r\"7\"); } // x"]);
+
+    // One that cannot be loaded is said once, and the rest of the file has its colours.
+    assert!(notifications(cx).is_empty());
+    assert_eq!(open("bad.page", cx), ["// x"]);
+    assert_eq!(open("bad2.page", cx), ["// x"]);
+    let [problem] = &notifications(cx)[..] else {
+        panic!("{:?}", notifications(cx));
+    };
+    let expected = "Error The bad plugin: bad files are shown without colours: the grammar";
+    assert!(problem.starts_with(expected), "{problem}");
+    // So is an injection query that does not fit.
+    assert!(open("a.wrong", cx).is_empty());
+    let problems = notifications(cx);
+    assert!(
+        problems.len() == 2 && problems.iter().any(|it| it.contains("the injection query")),
+        "{problems:?}"
+    );
+
+    // Without its plugin, the piece has no colours either.
+    fs::write(project.join("two.page"), page("style")).unwrap();
+    assert_eq!(open("two.page", cx), ["7", "// x"]);
+    cx.update(|_, cx| {
+        fs::remove_dir_all(plugins_dir.join("style")).unwrap();
+        xm_plugins::reload(cx);
+    });
+    wait_for("the piece without colours", cx, |cx| {
+        let cx = &mut VisualTestContext::from_window(cx.windows()[0], cx);
+        coloured(cx) == ["// x"]
+    });
+}
+
 #[gpui::test]
 fn files_are_coloured_with_the_grammars_of_the_plugins(cx: &mut TestAppContext) {
     const RUST: &str = "../xm_syntax/tests/fixtures/rust-grammar/rust.wasm";
