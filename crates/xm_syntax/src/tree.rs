@@ -27,8 +27,7 @@ impl SyntaxTree {
     /// Parses the whole text. `None` if the language's grammar cannot be used (it was built
     /// for another version of tree-sitter).
     pub fn new(language: Arc<Language>, text: &str) -> Option<Self> {
-        let mut parser = Parser::new();
-        parser.set_language(&language.grammar).ok()?;
+        let mut parser = language.parser()?;
         let tree = parser.parse(text, None)?;
         let spans = flatten(captures(&language, &tree, text, None));
         Some(Self {
