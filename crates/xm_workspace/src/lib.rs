@@ -94,6 +94,7 @@ mod save;
 mod search_panel;
 mod secondary_dock;
 mod session;
+mod settings;
 mod start_screen;
 mod status_bar;
 mod tabs;
@@ -169,6 +170,7 @@ pub use run_controls::{ChooseRun, RunChoice};
 pub use running::{RunState, RunStatus};
 pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
+pub use settings::{SETTINGS_FILE_VARIABLE, init_settings, user_settings_file};
 pub use terminal_panel::TerminalPanel;
 pub use test_explorer::{
     TestRequest, Tests, cancel_test_run, debug_test, finish_test_run, run_tests, test_output,
@@ -480,6 +482,8 @@ pub struct Workspace {
     chosen_frame_line: Option<std::path::PathBuf>,
     /// The watch on that folder, for changes made by other programs. See `project.rs`.
     project_watch: Option<project::ProjectWatch>,
+    /// Keeps the settings of that folder read. See `settings.rs`.
+    settings_project: Option<std::sync::Arc<std::path::Path>>,
     /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
     /// open in it.
     pane: Entity<Pane>,
@@ -664,6 +668,7 @@ impl Workspace {
                 .map(|panel| panel.id.clone()),
             project: None,
             project_watch: None,
+            settings_project: None,
             panes: vec![pane.clone()],
             pane_group: PaneGroup::new(pane.entity_id()),
             pane_drop: None,

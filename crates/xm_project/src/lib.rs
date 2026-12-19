@@ -29,7 +29,7 @@ pub use file::{
     read_text_file, write_text_file,
 };
 pub use index::{FileChange, FileIndex};
-pub use platform::move_to_trash;
+pub use platform::{move_to_trash, user_data_dir};
 pub use roots::{Marks, ProjectKind, ProjectRoot, find_roots};
 pub use search::{
     FileMatches, LineMatch, Replacer, SearchError, SearchQuery, SearchScope, TextSearch,

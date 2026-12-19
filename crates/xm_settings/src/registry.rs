@@ -1,0 +1,242 @@
+//! What can be set: the settings their owners declare, and the values each can have.
+
+use std::collections::BTreeMap;
+
+use gpui::SharedString;
+
+/// The value of a setting.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Integer(i64),
+    Number(f64),
+    Text(String),
+    List(Vec<String>),
+}
+
+/// A Rust type a [`Value`] can be read as.
+pub trait FromValue: Sized {
+    /// `None` if the value is of another type.
+    fn from_value(value: &Value) -> Option<Self>;
+}
+
+macro_rules! from_value {
+    ($($type:ty => $variant:ident),*) => {$(
+        impl FromValue for $type {
+            fn from_value(value: &Value) -> Option<Self> {
+                match value {
+                    Value::$variant(it) => Some(it.clone()),
+                    _ => None,
+                }
+            }
+        }
+    )*};
+}
+from_value!(bool => Bool, i64 => Integer, f64 => Number, String => Text, Vec<String> => List);
+
+/// The values a setting can have.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Bool,
+    /// A whole number, from `min` to `max`.
+    Integer {
+        min: i64,
+        max: i64,
+    },
+    /// Any number from `min` to `max`.
+    Number {
+        min: f64,
+        max: f64,
+    },
+    Text,
+    /// One of these texts.
+    Choice(Vec<SharedString>),
+    /// A list of texts.
+    List,
+}
+
+impl Kind {
+    /// The value a file gives to a setting of this kind.
+    ///
+    /// # Errors
+    /// What is wrong with it, for the user.
+    pub(crate) fn read(&self, value: &toml::Value) -> Result<Value, String> {
+        let read = match (self, value) {
+            (Self::Bool, toml::Value::Boolean(it)) => Some(Value::Bool(*it)),
+            (Self::Integer { min, max }, toml::Value::Integer(it)) => {
+                (min..=max).contains(&it).then_some(Value::Integer(*it))
+            }
+            (Self::Number { min, max }, toml::Value::Float(it)) => {
+                (min..=max).contains(&it).then_some(Value::Number(*it))
+            }
+            // `14` is as good a number as `14.0`.
+            (Self::Number { .. }, toml::Value::Integer(it)) => {
+                return self.read(&toml::Value::Float(*it as f64));
+            }
+            (Self::Text, toml::Value::String(it)) => Some(Value::Text(it.clone())),
+            (Self::Choice(all), toml::Value::String(it)) => {
+                let is_one = all.iter().any(|one| one == it.as_str());
+                is_one.then(|| Value::Text(it.clone()))
+            }
+            (Self::List, toml::Value::Array(all)) => {
+                let texts = all.iter().map(|it| it.as_str().map(str::to_owned));
+                texts.collect::<Option<_>>().map(Value::List)
+            }
+            _ => None,
+        };
+        read.ok_or_else(|| format!("expected {}, found {value}", self.expected()))
+    }
+
+    fn expected(&self) -> String {
+        match self {
+            Self::Bool => "true or false".into(),
+            Self::Integer { min, max } => format!("a whole number from {min} to {max}"),
+            Self::Number { min, max } => format!("a number from {min} to {max}"),
+            Self::Text => "a text in quotes".into(),
+            Self::Choice(all) => {
+                let all: Vec<String> = all.iter().map(|one| format!("\"{one}\"")).collect();
+                format!("one of {}", all.join(", "))
+            }
+            Self::List => "a list of texts".into(),
+        }
+    }
+
+    /// Whether a setting of this kind can have this value.
+    fn allows(&self, value: &Value) -> bool {
+        let written = match value.clone() {
+            Value::Bool(it) => it.into(),
+            Value::Integer(it) => it.into(),
+            Value::Number(it) => it.into(),
+            Value::Text(it) => it.into(),
+            Value::List(it) => it.into(),
+        };
+        self.read(&written).as_ref() == Ok(value)
+    }
+}
+
+/// A setting, as the code that reads it declares it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setting {
+    /// Its name in the files, with the groups it is in: `editor.font_size`.
+    pub key: SharedString,
+    pub kind: Kind,
+    /// Its value where no file gives it one.
+    pub default: Value,
+    /// What it does, for the user.
+    pub description: SharedString,
+}
+
+/// Why a setting cannot be registered: a mistake of the code that declares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegisterError {
+    /// The key is taken, or is a group of settings, or is inside another setting.
+    KeyTaken(SharedString),
+    /// The default is not a value the setting can have.
+    WrongDefault(SharedString),
+}
+
+/// Every setting there is, by key.
+#[derive(Clone, Debug, Default)]
+pub struct SettingsRegistry(BTreeMap<SharedString, Setting>);
+
+impl SettingsRegistry {
+    /// Adds a setting.
+    ///
+    /// # Errors
+    /// If its key or its default cannot be: see [`RegisterError`].
+    pub fn register(&mut self, setting: Setting) -> Result<(), RegisterError> {
+        let key = setting.key.clone();
+        let is_inside = |it: &Setting| is_in_group(&key, &it.key);
+        if self.get(&key).is_some() || self.is_group(&key) || self.all().any(is_inside) {
+            return Err(RegisterError::KeyTaken(key));
+        }
+        if !setting.kind.allows(&setting.default) {
+            return Err(RegisterError::WrongDefault(key));
+        }
+        self.0.insert(key, setting);
+        Ok(())
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Setting> {
+        self.0.get(key)
+    }
+
+    /// The settings, by key.
+    pub fn all(&self) -> impl Iterator<Item = &Setting> {
+        self.0.values()
+    }
+
+    /// Whether there are settings in the group `name`.
+    pub(crate) fn is_group(&self, name: &str) -> bool {
+        self.all().any(|it| is_in_group(&it.key, name))
+    }
+}
+
+/// Whether `key` is inside `group`, as `editor.font_size` is inside `editor`.
+fn is_in_group(key: &str, group: &str) -> bool {
+    key.strip_prefix(group)
+        .is_some_and(|rest| rest.starts_with('.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setting(key: &'static str, kind: Kind, default: Value) -> Setting {
+        Setting {
+            key: key.into(),
+            kind,
+            default,
+            description: "".into(),
+        }
+    }
+
+    #[test]
+    fn a_key_is_one_setting_and_its_default_fits_it() {
+        let mut registry = SettingsRegistry::default();
+        let mut add = |key, kind, default| registry.register(setting(key, kind, default));
+        let taken = |key: &'static str| Err(RegisterError::KeyTaken(key.into()));
+        let size = Kind::Integer { min: 1, max: 16 };
+
+        assert_eq!(add("a.size", size.clone(), Value::Integer(4)), Ok(()));
+        assert_eq!(add("a.siz", Kind::Bool, Value::Bool(true)), Ok(()));
+        assert_eq!(
+            add("a.size", Kind::Bool, Value::Bool(true)),
+            taken("a.size")
+        );
+        assert_eq!(add("a", Kind::Bool, Value::Bool(true)), taken("a"));
+        assert_eq!(
+            add("a.size.x", Kind::Bool, Value::Bool(true)),
+            taken("a.size.x")
+        );
+        let wrong = Err(RegisterError::WrongDefault("b".into()));
+        assert_eq!(add("b", size.clone(), Value::Integer(17)), wrong);
+        assert_eq!(add("b", size, Value::Number(4.0)), wrong);
+    }
+
+    #[test]
+    fn each_kind_takes_its_values_and_says_what_it_expected() {
+        let read = |kind: &Kind, text: &str| {
+            let table: toml::Table = format!("it = {text}").parse().unwrap();
+            kind.read(&table["it"])
+        };
+        let number = Kind::Number { min: 0.5, max: 9.0 };
+        let choice = Kind::Choice(vec!["spaces".into(), "tab".into()]);
+        assert_eq!(read(&Kind::Bool, "true"), Ok(Value::Bool(true)));
+        assert_eq!(read(&number, "3"), Ok(Value::Number(3.0)));
+        assert_eq!(read(&number, "1.5"), Ok(Value::Number(1.5)));
+        assert_eq!(read(&choice, "'tab'"), Ok(Value::Text("tab".into())));
+        let list = Value::List(vec!["a".into(), "b".into()]);
+        assert_eq!(read(&Kind::List, "['a', 'b']"), Ok(list));
+
+        let wrong = |kind, text| read(kind, text).unwrap_err();
+        assert_eq!(wrong(&Kind::Bool, "1"), "expected true or false, found 1");
+        let expected = "expected a number from 0.5 to 9, found ";
+        assert_eq!(wrong(&number, "10"), format!("{expected}10.0"));
+        assert_eq!(wrong(&number, "nan"), format!("{expected}nan"));
+        let expected = "expected one of \"spaces\", \"tab\", found \"tabs\"";
+        assert_eq!(wrong(&choice, "'tabs'"), expected);
+        let expected = "expected a list of texts, found [1]";
+        assert_eq!(wrong(&Kind::List, "[1]"), expected);
+    }
+}

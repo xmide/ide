@@ -1,0 +1,219 @@
+//! Tests that change real files under a store.
+
+use std::cell::RefCell;
+use std::fs;
+use std::rc::Rc;
+
+use gpui::TestAppContext;
+
+use super::*;
+
+/// A folder of its own for a test, deleted with it: the user's file is in it, and projects.
+struct Files(PathBuf);
+
+impl Files {
+    fn new(name: &str) -> Self {
+        let name = format!("xm_settings-{name}-{}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+
+    fn user(&self) -> PathBuf {
+        self.0.join("user/settings.toml")
+    }
+
+    fn write(&self, file: &Path, text: &str) {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+type Events = Rc<RefCell<Vec<SettingsEvent>>>;
+
+/// Settings with a size (4), a font ("Mono") and a wrap (false), and what they tell.
+fn open(files: &Files, cx: &mut TestAppContext) -> (Entity<Settings>, Events) {
+    let mut registry = SettingsRegistry::default();
+    let size = Kind::Integer { min: 1, max: 16 };
+    for (key, kind, default) in [
+        ("editor.size", size, Value::Integer(4)),
+        ("editor.font", Kind::Text, Value::Text("Mono".into())),
+        ("wrap", Kind::Bool, Value::Bool(false)),
+    ] {
+        let setting = Setting {
+            key: key.into(),
+            kind,
+            default,
+            description: "For a test.".into(),
+        };
+        registry.register(setting).unwrap();
+    }
+    let events = Events::default();
+    let settings = cx.update(|cx| {
+        let settings = Settings::init(registry, Some(files.user()), cx);
+        let events = events.clone();
+        let told = move |_, event: &SettingsEvent, _: &mut App| {
+            events.borrow_mut().push(event.clone());
+        };
+        cx.subscribe(&settings, told).detach();
+        settings
+    });
+    cx.run_until_parked();
+    (settings, events)
+}
+
+/// Lets the store read its files again, and gives what it told.
+fn read_again(events: &Events, cx: &mut TestAppContext) -> Vec<SettingsEvent> {
+    cx.executor().advance_clock(READ_INTERVAL);
+    cx.run_until_parked();
+    events.take()
+}
+
+fn changed(project: Option<&Arc<Path>>, keys: &[&'static str]) -> SettingsEvent {
+    SettingsEvent::Changed {
+        project: project.cloned(),
+        keys: keys.iter().map(|key| (*key).into()).collect(),
+    }
+}
+
+#[gpui::test]
+fn the_project_goes_before_the_user_and_both_before_the_default(cx: &mut TestAppContext) {
+    let files = Files::new("layers");
+    let (one, other) = (files.0.join("one"), files.0.join("other"));
+    files.write(
+        &files.user(),
+        "# Mine.\nwrap = true\n[editor]\nsize = 2 # small\n",
+    );
+    files.write(&one.join(PROJECT_FILE), "editor.size = 8\n");
+    let (settings, _) = open(&files, cx);
+    let (_one, _other) = settings.update(cx, |settings, cx| {
+        let one = settings.open_project(&one, cx);
+        (one, settings.open_project(&other, cx))
+    });
+
+    settings.read_with(cx, |settings, _| {
+        let size = |project| settings.get::<i64>("editor.size", project);
+        assert_eq!(size(None), Some(2));
+        assert_eq!(size(Some(&one)), Some(8));
+        assert_eq!(size(Some(&other)), Some(2), "it has no file");
+        assert_eq!(settings.get("wrap", Some(&one)), Some(true));
+        let font = settings.get::<String>("editor.font", Some(&one));
+        assert_eq!(font.as_deref(), Some("Mono"));
+        assert_eq!(settings.get::<bool>("editor.size", None), None);
+        assert_eq!(settings.get::<bool>("nothing", None), None);
+        assert_eq!(settings.problems().count(), 0);
+    });
+}
+
+#[gpui::test]
+fn what_is_wrong_is_reported_and_the_rest_counts(cx: &mut TestAppContext) {
+    let files = Files::new("problems");
+    let text = "color = 'red'\nwrap = true\n[editor]\nsize = 'big'\nfnt = 'A'\n";
+    files.write(&files.user(), text);
+    let (settings, events) = open(&files, cx);
+
+    let problem = |key: Option<&str>, reason: &str| Problem {
+        file: files.user(),
+        key: key.map(str::to_owned),
+        reason: reason.into(),
+    };
+    let wrong_size = "expected a whole number from 1 to 16, found \"big\"";
+    let mut expected = [
+        problem(Some("color"), "there is no such setting"),
+        problem(Some("editor.fnt"), "there is no such setting"),
+        problem(Some("editor.size"), wrong_size),
+    ];
+    let sorted = |settings: &Settings| {
+        let mut all: Vec<_> = settings.problems().cloned().collect();
+        all.sort_by(|a, b| a.key.cmp(&b.key));
+        all
+    };
+    expected.sort_by(|a, b| a.key.cmp(&b.key));
+    settings.read_with(cx, |settings, _| {
+        assert_eq!(sorted(settings), expected);
+        assert_eq!(settings.get("editor.size", None), Some(4_i64));
+        assert_eq!(settings.get("wrap", None), Some(true));
+    });
+    // Not told again while the file stays as it is.
+    assert_eq!(read_again(&events, cx), []);
+
+    // Not TOML: what the file said before still counts.
+    files.write(&files.user(), "wrap = false\n[editor\n");
+    let told = read_again(&events, cx);
+    let [SettingsEvent::Problems(all)] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!((all.len(), &all[0].key), (1, &None));
+    assert!(all[0].reason.starts_with("line 2: "), "{}", all[0].reason);
+    settings.read_with(cx, |settings, _| {
+        assert_eq!(settings.get("wrap", None), Some(true));
+    });
+
+    files.write(&files.user(), "wrap = false\n");
+    assert_eq!(read_again(&events, cx), [changed(None, &["wrap"])]);
+    settings.read_with(cx, |settings, _| assert_eq!(settings.problems().count(), 0));
+}
+
+#[gpui::test]
+fn a_change_of_a_file_is_told_where_it_changes_something(cx: &mut TestAppContext) {
+    let files = Files::new("changes");
+    let folder = files.0.join("project");
+    let file = folder.join(PROJECT_FILE);
+    let (settings, events) = open(&files, cx);
+    let open = |cx: &mut TestAppContext| {
+        settings.update(cx, |settings, cx| settings.open_project(&folder, cx))
+    };
+    let project = open(cx);
+    assert_eq!(read_again(&events, cx), []);
+
+    // Neither the files nor their folders were there.
+    files.write(&file, "editor.size = 8\n");
+    assert_eq!(
+        read_again(&events, cx),
+        [changed(Some(&project), &["editor.size"])]
+    );
+
+    // The project has a size of its own: the user's is not seen there.
+    files.write(&files.user(), "wrap = true\neditor.size = 2\n");
+    assert_eq!(
+        read_again(&events, cx),
+        [
+            changed(None, &["editor.size", "wrap"]),
+            changed(Some(&project), &["wrap"]),
+        ]
+    );
+
+    // Another comment is not another value.
+    files.write(&files.user(), "wrap = true # yes\neditor.size = 2\n");
+    assert_eq!(read_again(&events, cx), []);
+
+    fs::remove_file(&file).unwrap();
+    assert_eq!(
+        read_again(&events, cx),
+        [changed(Some(&project), &["editor.size"])]
+    );
+
+    // Two windows on one folder: it stays until both are closed.
+    // (An event has the folder as well: none is kept here.)
+    let again = open(cx);
+    drop(project);
+    files.write(&file, "wrap = false\n");
+    assert_eq!(read_again(&events, cx), [changed(Some(&again), &["wrap"])]);
+    drop(again);
+    files.write(&file, "wrap = true\n");
+    assert_eq!(read_again(&events, cx), []);
+    settings.read_with(cx, |settings, _| assert_eq!(settings.files().len(), 1));
+
+    // Opened again, it has what its file says from the start.
+    files.write(&file, "editor.font = 'Other'\n");
+    let project = open(cx);
+    cx.run_until_parked();
+    assert_eq!(events.take(), [changed(Some(&project), &["editor.font"])]);
+}

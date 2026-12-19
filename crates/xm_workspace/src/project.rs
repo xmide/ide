@@ -253,6 +253,7 @@ impl Workspace {
         project.load(project.root());
         // Listing every file starts now, in the background, so Go to File has them.
         self.file_index = Some(FileIndex::new(project.entry(project.root()).path(), false));
+        self.open_project_settings(project.entry(project.root()).path(), cx);
         self.project = Some(project);
         if std::mem::take(&mut self.docks_await_folder) {
             self.docks().into_iter().for_each(Dock::show);

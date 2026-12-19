@@ -13814,3 +13814,73 @@ fn the_symbols_of_the_project_are_asked_of_every_server_that_has_them(cx: &mut T
     ask("", cx);
     assert_eq!(state(cx), (Vec::new(), false));
 }
+
+#[gpui::test]
+fn the_settings_of_the_open_folder_are_read_and_what_is_wrong_is_told(cx: &mut TestAppContext) {
+    use xm_settings::{Kind, PROJECT_FILE, READ_INTERVAL, Setting, Settings, SettingsRegistry};
+
+    let folder = TestFolder::new("settings", &["a.txt", PROJECT_FILE]);
+    let other = TestFolder::new("settings-other", &["b.txt"]);
+    let real = folder.0.canonicalize().unwrap();
+    std::fs::write(real.join(PROJECT_FILE), "wrap = true\n").unwrap();
+    let mut registry = SettingsRegistry::default();
+    let wrap = Setting {
+        key: "wrap".into(),
+        kind: Kind::Bool,
+        default: xm_settings::Value::Bool(false),
+        description: "For a test.".into(),
+    };
+    registry.register(wrap).unwrap();
+    let user_file = other.0.join("settings.toml");
+    std::fs::write(&user_file, "nothing = 1\n").unwrap();
+    cx.update(|cx| init_settings(registry, Some(user_file.clone()), cx));
+    let (workspace, cx) = open_workspace(cx);
+    let open = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(path, window, cx).unwrap();
+        });
+        cx.run_until_parked();
+    };
+    let wrap = |cx: &mut gpui::VisualTestContext| {
+        let settings = cx.update(|_, cx| Settings::global(cx)).unwrap();
+        settings.read_with(cx, |it, _| it.get::<bool>("wrap", Some(&real)))
+    };
+    let told = |cx: &mut gpui::VisualTestContext| {
+        let center = cx.update(|_, cx| NotificationCenter::global(cx));
+        let texts = center.read_with(cx, |center, _| {
+            let of_settings = center.shown().filter(|(_, it)| it.source == "Settings");
+            of_settings.map(|(_, it)| it.text.to_string()).collect()
+        });
+        let texts: Vec<String> = texts;
+        texts
+    };
+
+    assert_eq!(wrap(cx), Some(false), "the folder is not open");
+    let at_start = format!(
+        "{}: 'nothing' is ignored: there is no such setting",
+        user_file.display()
+    );
+    assert_eq!(told(cx), std::slice::from_ref(&at_start));
+    open(&folder.0, cx);
+    assert_eq!((wrap(cx), told(cx)), (Some(true), vec![at_start.clone()]));
+
+    std::fs::write(real.join(PROJECT_FILE), "wrap = 1\n").unwrap();
+    cx.executor().advance_clock(READ_INTERVAL);
+    cx.run_until_parked();
+    let file = real.join(PROJECT_FILE);
+    let expected = format!(
+        "{}: 'wrap' is ignored: expected true or false, found 1",
+        file.display()
+    );
+    assert_eq!(
+        (wrap(cx), told(cx)),
+        (Some(false), vec![at_start, expected])
+    );
+
+    std::fs::write(&file, "wrap = true\n").unwrap();
+    cx.executor().advance_clock(READ_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(wrap(cx), Some(true));
+    open(&other.0, cx);
+    assert_eq!(wrap(cx), Some(false), "another folder is open");
+}

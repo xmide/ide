@@ -11,6 +11,7 @@ use gpui::{
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_icons::{Icon, IconAssets};
+use xm_settings::SettingsRegistry;
 use xm_workspace::{
     BottomPanelRegistry, DebugPanel, Explorer, OpenFolder, OutputPanel, Save, SearchPanel,
     SidePanelRegistry, StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel,
@@ -89,6 +90,13 @@ fn init_actions(cx: &mut App) {
 
     // Code in Markdown, in a hover or a plugin's view, has the languages files have.
     xm_workspace::colour_code_blocks(cx);
+}
+
+/// Registers the settings of the core and reads the user's file.
+fn init_settings(cx: &mut App) {
+    // None yet: each crate registers its own here, as with the actions.
+    let registry = SettingsRegistry::default();
+    xm_workspace::init_settings(registry, xm_workspace::user_settings_file(), cx);
 }
 
 /// Registers what the shell shows before any plugin exists.
@@ -188,6 +196,7 @@ fn main() {
     application.run(|cx: &mut App| {
         platform::set_app_icon();
         xm_theme::init(cx);
+        init_settings(cx);
         init_actions(cx);
         init_contributions(cx);
         // What is open in a folder is remembered here, to open it again with the folder.

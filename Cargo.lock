@@ -8433,6 +8433,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_settings"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "xm_syntax"
 version = "0.1.0"
 dependencies = [
@@ -8503,6 +8511,7 @@ dependencies = [
  "xm_markdown",
  "xm_project",
  "xm_run",
+ "xm_settings",
  "xm_syntax",
  "xm_terminal",
  "xm_tests",
@@ -8523,6 +8532,7 @@ dependencies = [
  "xm_icons",
  "xm_markdown",
  "xm_plugins",
+ "xm_settings",
  "xm_theme",
  "xm_workspace",
 ]

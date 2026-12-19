@@ -1,0 +1,229 @@
+//! The user's settings.
+//!
+//! The code that reads a setting declares it, as a [`Setting`] in the [`SettingsRegistry`]:
+//! its key, the values it can have, its default and what it does. Values come from TOML
+//! files, which can have comments:
+//!
+//! ```toml
+//! # Settings are in groups: this one is `editor.font_size`.
+//! [editor]
+//! font_size = 14
+//! ```
+//!
+//! There is a file of the user and one in each project ([`PROJECT_FILE`]). What the project
+//! says goes before what the user says, and both before the default. What is wrong in a file
+//! is a [`Problem`], and as if it were not written: the rest of the file counts.
+//!
+//! [`Settings`] is one entity for the application, kept as a global. It looks at its files
+//! over and over, and says which settings changed ([`SettingsEvent`]), so changing a file
+//! needs no restart.
+
+mod layer;
+mod registry;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Task};
+
+use layer::{FileText, Layer, read_file};
+
+pub use layer::Problem;
+pub use registry::{FromValue, Kind, RegisterError, Setting, SettingsRegistry, Value};
+
+/// Where the settings of a project are, from its folder.
+pub const PROJECT_FILE: &str = ".xmide/settings.toml";
+
+/// How often the files are read. They are few and small. Unlike the system's notifications,
+/// this also sees a file whose folder was not there yet, and one that is a link to a file
+/// kept elsewhere, as the user's often is.
+pub const READ_INTERVAL: Duration = Duration::from_millis(500);
+
+/// A change in the settings.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SettingsEvent {
+    /// These settings have another value in the project in this folder or, with `None`,
+    /// where there is no project. A change of the user's file is told once for each.
+    Changed {
+        project: Option<Arc<Path>>,
+        keys: Vec<SharedString>,
+    },
+    /// A file changed, and these are the problems it has now: at least one.
+    Problems(Vec<Problem>),
+}
+
+/// Every setting and its value, everywhere.
+pub struct Settings {
+    registry: SettingsRegistry,
+    user: Option<Layer>,
+    /// The projects that are open, by folder. One ends when nobody has its folder any more.
+    projects: Vec<(Weak<Path>, Layer)>,
+    _reading: Task<()>,
+}
+
+impl EventEmitter<SettingsEvent> for Settings {}
+
+struct GlobalSettings(Entity<Settings>);
+
+impl Global for GlobalSettings {}
+
+impl Settings {
+    /// Makes the application's settings: those of `registry`, with the values `user_file`
+    /// gives them, if there is such a place. The events are of what changes after this: what
+    /// is wrong in the file already is in [`Self::problems`].
+    pub fn init(
+        registry: SettingsRegistry,
+        user_file: Option<PathBuf>,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let settings = cx.new(|cx| Self {
+            registry,
+            user: user_file.map(Layer::new),
+            projects: Vec::new(),
+            _reading: cx.spawn(async move |settings, cx| {
+                loop {
+                    cx.background_executor().timer(READ_INTERVAL).await;
+                    let Ok(files) = settings.update(cx, |settings: &mut Self, _| settings.files())
+                    else {
+                        return;
+                    };
+                    let read = cx.background_spawn(async move { read_all(files) }).await;
+                    let _ = settings.update(cx, |settings, cx| settings.take(read, cx));
+                }
+            }),
+        });
+        // Not by the task: the first window is drawn with the user's settings.
+        settings.update(cx, |settings, cx| {
+            let read = read_all(settings.files());
+            settings.take(read, cx);
+        });
+        cx.set_global(GlobalSettings(settings.clone()));
+        settings
+    }
+
+    /// The application's settings. `None` before [`Self::init`].
+    pub fn global(cx: &App) -> Option<Entity<Self>> {
+        Some(cx.try_global::<GlobalSettings>()?.0.clone())
+    }
+
+    /// Every setting there is.
+    pub fn registry(&self) -> &SettingsRegistry {
+        &self.registry
+    }
+
+    /// Reads the settings of the project in `folder` from now on, for as long as what this
+    /// returns, or a clone of it, is kept.
+    #[must_use = "the project's settings are forgotten when this is dropped"]
+    pub fn open_project(&mut self, folder: &Path, cx: &mut Context<Self>) -> Arc<Path> {
+        let known = self.projects.iter().filter_map(|(it, _)| it.upgrade());
+        if let Some(known) = known.into_iter().find(|it| **it == *folder) {
+            return known;
+        }
+        let project: Arc<Path> = folder.into();
+        let file = folder.join(PROJECT_FILE);
+        let read = read_all(vec![file.clone()]);
+        let layer = Layer::new(file);
+        self.projects.push((Arc::downgrade(&project), layer));
+        self.take(read, cx);
+        project
+    }
+
+    /// The value of the setting `key` in the project in the folder `project`, which is open,
+    /// or where there is no project. `None` if there is no such setting.
+    pub fn value(&self, key: &str, project: Option<&Path>) -> Option<&Value> {
+        let of_project = project.and_then(|project| {
+            let is_it = |(it, _): &&(Weak<Path>, Layer)| {
+                it.upgrade().is_some_and(|folder| *folder == *project)
+            };
+            self.projects.iter().find(is_it).map(|(_, layer)| layer)
+        });
+        let mut layers = of_project.into_iter().chain(&self.user);
+        layers
+            .find_map(|layer| layer.values.get(key))
+            .or_else(|| self.registry.get(key).map(|setting| &setting.default))
+    }
+
+    /// The same as a Rust type. `None` also if the setting is of another type.
+    pub fn get<T: FromValue>(&self, key: &str, project: Option<&Path>) -> Option<T> {
+        self.value(key, project).and_then(T::from_value)
+    }
+
+    /// What is wrong in the files now.
+    pub fn problems(&self) -> impl Iterator<Item = &Problem> {
+        let projects = self.projects.iter().map(|(_, layer)| layer);
+        let layers = self.user.iter().chain(projects);
+        layers.flat_map(|layer| &layer.problems)
+    }
+
+    fn files(&self) -> Vec<PathBuf> {
+        let projects = self.projects.iter().map(|(_, layer)| layer);
+        let layers = self.user.iter().chain(projects);
+        layers.map(|layer| layer.file.clone()).collect()
+    }
+
+    /// Where a setting can have a value of its own: no project, and each one that is open.
+    fn places(&self) -> Vec<Option<Arc<Path>>> {
+        let projects = self.projects.iter().filter_map(|(it, _)| it.upgrade());
+        std::iter::once(None).chain(projects.map(Some)).collect()
+    }
+
+    /// The value of every setting in `place`, by key.
+    fn values_in(&self, place: Option<&Path>) -> Vec<Option<Value>> {
+        let keys = self.registry.all().map(|setting| &setting.key);
+        keys.map(|key| self.value(key, place).cloned()).collect()
+    }
+
+    /// Takes what was read from the files, and says what is different.
+    fn take(&mut self, read: Vec<(PathBuf, FileText)>, cx: &mut Context<Self>) {
+        self.projects.retain(|(it, _)| it.strong_count() > 0);
+        let places = self.places();
+        let before: Vec<_> = places
+            .iter()
+            .map(|place| self.values_in(place.as_deref()))
+            .collect();
+
+        let mut changed = false;
+        for (file, text) in read {
+            let projects = self.projects.iter_mut().map(|(_, layer)| layer);
+            let mut layers = self.user.iter_mut().chain(projects);
+            // Gone if its project was closed while it was read.
+            let Some(layer) = layers.find(|layer| layer.file == file) else {
+                continue;
+            };
+            if layer.update(text, &self.registry) {
+                changed = true;
+                if !layer.problems.is_empty() {
+                    cx.emit(SettingsEvent::Problems(layer.problems.clone()));
+                }
+            }
+        }
+        if !changed {
+            return;
+        }
+
+        for (project, before) in places.into_iter().zip(before) {
+            let after = self.values_in(project.as_deref());
+            let values = before.iter().zip(&after);
+            let keys: Vec<SharedString> = values
+                .zip(self.registry.all())
+                .filter(|((before, after), _)| before != after)
+                .map(|(_, setting)| setting.key.clone())
+                .collect();
+            if !keys.is_empty() {
+                cx.emit(SettingsEvent::Changed { project, keys });
+            }
+        }
+    }
+}
+
+fn read_all(files: Vec<PathBuf>) -> Vec<(PathBuf, FileText)> {
+    let read = |file: PathBuf| {
+        let text = read_file(&file);
+        (file, text)
+    };
+    files.into_iter().map(read).collect()
+}
+
+#[cfg(test)]
+mod tests;

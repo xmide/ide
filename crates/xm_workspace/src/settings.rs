@@ -1,0 +1,65 @@
+//! The settings in the window: where the user's file is, the settings of the open folder, and
+//! telling the user what is wrong in a file. What settings are is in `xm_settings`.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{App, Context};
+use xm_settings::{Problem, Settings, SettingsEvent, SettingsRegistry};
+
+use crate::{Notification, NotificationLevel, Workspace, notify};
+
+/// Environment variable that names the user's settings file, in place of their own.
+pub const SETTINGS_FILE_VARIABLE: &str = "XMIDE_SETTINGS_FILE";
+
+/// The user's settings file: the one [`SETTINGS_FILE_VARIABLE`] names, or
+/// `xmide/settings.toml` in the user's data folder. `None` if the system has no such folder.
+pub fn user_settings_file() -> Option<PathBuf> {
+    match std::env::var_os(SETTINGS_FILE_VARIABLE) {
+        Some(file) if !file.is_empty() => Some(PathBuf::from(file)),
+        _ => Some(
+            xm_project::user_data_dir()?
+                .join("xmide")
+                .join("settings.toml"),
+        ),
+    }
+}
+
+/// Makes the application's settings, with the values of `user_file`. What is wrong in a
+/// settings file, this or a project's, is shown to the user whenever the file changes.
+pub fn init_settings(registry: SettingsRegistry, user_file: Option<PathBuf>, cx: &mut App) {
+    let settings = Settings::init(registry, user_file, cx);
+    cx.subscribe(&settings, |_, event, cx| {
+        if let SettingsEvent::Problems(problems) = event {
+            tell(problems, cx);
+        }
+    })
+    .detach();
+    // Those the file starts with are not told by an event.
+    let problems: Vec<Problem> = settings.read(cx).problems().cloned().collect();
+    if !problems.is_empty() {
+        tell(&problems, cx);
+    }
+}
+
+fn tell(problems: &[Problem], cx: &mut App) {
+    let text: Vec<String> = problems.iter().map(describe).collect();
+    let level = NotificationLevel::Warning;
+    notify(Notification::new(level, "Settings", text.join("\n")), cx);
+}
+
+fn describe(problem: &Problem) -> String {
+    let file = problem.file.display();
+    match &problem.key {
+        Some(key) => format!("{file}: '{key}' is ignored: {}", problem.reason),
+        None => format!("{file} cannot be read: {}", problem.reason),
+    }
+}
+
+impl Workspace {
+    /// The settings of `folder`, which was opened, are read from now on, and those of the
+    /// folder that was open are not.
+    pub(crate) fn open_project_settings(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        self.settings_project = Settings::global(cx)
+            .map(|settings| settings.update(cx, |settings, cx| settings.open_project(folder, cx)));
+    }
+}
