@@ -11,6 +11,7 @@
 //! - `session`: what was open in the folder, kept between runs of the IDE.
 
 mod breakpoints;
+mod excludes;
 mod file;
 mod index;
 mod platform;

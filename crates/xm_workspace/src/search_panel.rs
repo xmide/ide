@@ -40,6 +40,7 @@ use xm_icons::Icon;
 use xm_project::{FileMatches, LineMatch, Replacer, SearchQuery, SearchScope, TextSearch};
 use xm_text::{Point, Selection};
 
+use crate::excludes::{FILES_EXCLUDE_KEY, SEARCH_EXCLUDE_KEY, changes, excludes};
 use crate::replace::FileReplacement;
 use crate::{PanelButton, Workspace};
 
@@ -143,6 +144,14 @@ impl SearchPanel {
                 panel.update_replacer(cx);
             }
         });
+        // What the settings leave out changed: what is found too.
+        let excludes_changed = xm_settings::Settings::global(cx).map(|settings| {
+            cx.subscribe(&settings, |panel: &mut Self, _, event, cx| {
+                if changes(event, &[FILES_EXCLUDE_KEY, SEARCH_EXCLUDE_KEY]) {
+                    panel.start_search(Duration::ZERO, cx);
+                }
+            })
+        });
         Self {
             workspace,
             query_editor,
@@ -163,7 +172,10 @@ impl SearchPanel {
             scroll_handle: UniformListScrollHandle::new(),
             selected: None,
             results_focus: cx.focus_handle(),
-            _subscriptions: vec![query, include, exclude, replace],
+            _subscriptions: [query, include, exclude, replace]
+                .into_iter()
+                .chain(excludes_changed)
+                .collect(),
         }
     }
 
@@ -229,14 +241,17 @@ impl SearchPanel {
     fn start_search(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let text = |editor: &Entity<Editor>| editor.read(cx).buffer().text();
         let query = self.query(cx);
-        let scope = SearchScope {
+        let mut scope = SearchScope {
             folder: None,
             file_mask: file_mask(&text(&self.include_editor), &text(&self.exclude_editor)),
+            exclude: Vec::new(),
         };
         let project = self.workspace.upgrade().and_then(|workspace| {
             let workspace = workspace.read(cx);
             let project = workspace.project()?;
             let root = project.entry(project.root()).path().to_path_buf();
+            let keys = [FILES_EXCLUDE_KEY, SEARCH_EXCLUDE_KEY];
+            scope.exclude = excludes(&keys, workspace.settings_project.as_deref(), cx);
             Some((root, workspace.unsaved_texts(cx)))
         });
         self.search = Some(cx.spawn(async move |panel, cx| {

@@ -25,6 +25,7 @@ use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 use regex::{Regex, RegexBuilder};
 
+use crate::excludes::Excludes;
 use crate::read_text_file;
 
 /// What to look for.
@@ -48,6 +49,9 @@ pub struct SearchScope {
     /// Which files, by name: globs separated by commas, like `*.rs, *.toml`. A glob starting
     /// with `!` leaves files out (`!*_test.rs`). Empty: every file.
     pub file_mask: String,
+    /// What the user leaves out by settings: patterns written as in a `.gitignore`, from the
+    /// root of the project whatever `folder` is.
+    pub exclude: Vec<String>,
 }
 
 /// The matches in one file.
@@ -117,7 +121,11 @@ impl TextSearch {
         let root = root.as_ref().to_path_buf();
         let matcher = Matcher::new(query)?;
         let walk_root = scope.folder.clone().unwrap_or_else(|| root.clone());
-        let walk = walk(&walk_root, &scope.file_mask)?;
+        let walk = walk(
+            &walk_root,
+            &scope.file_mask,
+            Excludes::new(&root, &scope.exclude),
+        )?;
         let (sender, results) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let search = Self {
@@ -189,7 +197,7 @@ impl Drop for TextSearch {
 
 /// The files of `folder` to read: as the index lists them, filtered by the mask, in the
 /// order of their names so results come in a stable order.
-fn walk(folder: &Path, file_mask: &str) -> Result<WalkBuilder, SearchError> {
+fn walk(folder: &Path, file_mask: &str, excludes: Excludes) -> Result<WalkBuilder, SearchError> {
     let mut mask = OverrideBuilder::new(folder);
     let globs = file_mask.split(',').map(str::trim);
     for glob in globs.filter(|glob| !glob.is_empty()) {
@@ -204,7 +212,10 @@ fn walk(folder: &Path, file_mask: &str) -> Result<WalkBuilder, SearchError> {
         .require_git(false)
         .overrides(mask)
         .sort_by_file_name(|a, b| a.cmp(b))
-        .filter_entry(|entry| entry.file_name() != ".git");
+        .filter_entry(move |entry| {
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            entry.file_name() != ".git" && !excludes.excludes(entry.path(), is_dir)
+        });
     Ok(walk)
 }
 
@@ -527,8 +538,27 @@ mod tests {
         let src = SearchScope {
             folder: Some(folder.0.join("src")),
             file_mask: "util.*".into(),
+            exclude: Vec::new(),
         };
-        assert_eq!(files(src), ["src/deep/util.rs"]);
+        assert_eq!(files(src.clone()), ["src/deep/util.rs"]);
+        // Excludes are from the root of the project, also in a folder of it; `!` brings back.
+        let excluded = |exclude: &[&str], scope: SearchScope| SearchScope {
+            exclude: exclude.iter().map(|it| (*it).to_string()).collect(),
+            ..scope
+        };
+        assert_eq!(
+            files(excluded(&["src/deep"], src.clone())),
+            Vec::<String>::new()
+        );
+        let without_deep = ["lib.rs", "lib_test.rs", "notes.md", "src/main.rs"];
+        assert_eq!(files(excluded(&["deep/"], mask(""))), without_deep);
+        let back = excluded(&["*.rs", "!main.rs"], mask(""));
+        assert_eq!(files(back), ["notes.md", "src/main.rs"]);
+        assert_eq!(
+            files(excluded(&["a[b", "*.md"], mask(""))).len(),
+            4,
+            "a wrong one skipped"
+        );
         let error = TextSearch::start(&folder.0, &query("x"), &mask("a[b"), HashMap::new());
         assert!(matches!(error, Err(SearchError::FileMask(_))));
     }

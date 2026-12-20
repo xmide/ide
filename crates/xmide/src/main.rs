@@ -150,6 +150,7 @@ fn init_settings(cx: &mut App) {
     xm_editor::register_settings(&mut registry)
         .and_then(|()| xm_workspace::register_terminal_settings(&mut registry))
         .and_then(|()| xm_workspace::register_theme_settings(&mut registry))
+        .and_then(|()| xm_workspace::register_exclude_settings(&mut registry))
         .expect("built-in settings are right");
     let file = xm_workspace::user_settings_file();
     let beside = |name| file.as_ref().map(|file| file.with_file_name(name));

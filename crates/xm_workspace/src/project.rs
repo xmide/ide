@@ -254,9 +254,11 @@ impl Workspace {
         let mut project = Worktree::open(path)?;
         // The top level is always shown; deeper directories are read when expanded.
         project.load(project.root());
-        // Listing every file starts now, in the background, so Go to File has them.
-        self.file_index = Some(FileIndex::new(project.entry(project.root()).path(), false));
         self.open_project_settings(project.entry(project.root()).path(), window, cx);
+        // Listing every file starts now, in the background, so Go to File has them.
+        let root = project.entry(project.root()).path();
+        let excludes = self.file_excludes(cx);
+        self.file_index = Some(FileIndex::with_excludes(root, false, excludes));
         self.project = Some(project);
         if std::mem::take(&mut self.docks_await_folder) {
             self.docks().into_iter().for_each(Dock::show);

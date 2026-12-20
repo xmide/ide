@@ -32,6 +32,8 @@ use std::time::Duration;
 
 use ignore::WalkBuilder;
 use notify::event::ModifyKind;
+
+use crate::excludes::Excludes;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 /// How long the folder must be quiet before it is listed again: a checkout or a build
@@ -60,6 +62,9 @@ pub struct FileIndex {
 struct State {
     root: PathBuf,
     include_ignored: AtomicBool,
+    /// What the user leaves out by settings, as in a `.gitignore`: not listed, unless the
+    /// ignored files are.
+    excludes: Mutex<Arc<Vec<String>>>,
     /// The last list, replaced whole when a new one is ready.
     files: Mutex<Arc<Vec<String>>>,
     /// The files and folders git does not ignore, replaced with `files`.
@@ -84,12 +89,22 @@ impl FileIndex {
     /// Starts listing the files of `root`. The list is empty until the first listing is
     /// done ([`Self::version`] is then no longer zero).
     pub fn new(root: impl AsRef<Path>, include_ignored: bool) -> Self {
+        Self::with_excludes(root, include_ignored, Vec::new())
+    }
+
+    /// The same, leaving out what `excludes` match (see [`Self::set_excludes`]).
+    pub fn with_excludes(
+        root: impl AsRef<Path>,
+        include_ignored: bool,
+        excludes: Vec<String>,
+    ) -> Self {
         // The system reports changes with real paths; `root` may go through a link.
         let root = root.as_ref();
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let state = Arc::new(State {
             root,
             include_ignored: AtomicBool::new(include_ignored),
+            excludes: Mutex::new(Arc::new(excludes)),
             files: Mutex::default(),
             entries: Mutex::default(),
             directories: Mutex::default(),
@@ -153,6 +168,19 @@ impl FileIndex {
 
     pub fn includes_ignored(&self) -> bool {
         self.state.include_ignored.load(Ordering::Relaxed)
+    }
+
+    /// Leaves out the files and folders `excludes` match, patterns written as in a
+    /// `.gitignore` from the root, as if git ignored them: in [`Self::files`] unless the
+    /// ignored files are listed, and always in [`Self::entries`]. The list follows shortly.
+    pub fn set_excludes(&self, excludes: Vec<String>) {
+        let mut now = lock(&self.state.excludes);
+        if **now != excludes {
+            *now = Arc::new(excludes);
+            drop(now);
+            self.state.dirty.store(true, Ordering::Release);
+            self.lister.unpark();
+        }
     }
 
     /// Whether to list the files git ignores too. The list follows shortly.
@@ -251,6 +279,14 @@ impl State {
     /// Goes through the folder, following git's rules about what to ignore or not. `None`
     /// if the index was dropped meanwhile.
     fn walk(&self, rules: bool) -> Option<Listing> {
+        let patterns = lock(&self.excludes).clone();
+        let no_patterns = Vec::new();
+        let patterns = if rules {
+            patterns.as_slice()
+        } else {
+            &no_patterns
+        };
+        let excludes = Excludes::new(&self.root, patterns);
         let mut walk = WalkBuilder::new(&self.root);
         walk.hidden(false) // files starting with a dot are files like any other
             .parents(rules)
@@ -262,7 +298,10 @@ impl State {
             .require_git(false)
             // What git keeps for itself is never something to open: a `.git` is seen, so
             // that it can be known to be there, and not entered.
-            .filter_entry(|entry| !is_git(entry.path().parent()));
+            .filter_entry(move |entry| {
+                let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+                !is_git(entry.path().parent()) && !excludes.excludes(entry.path(), is_dir)
+            });
 
         let mut listing = Listing::default();
         // Entries that cannot be read (no permission, gone meanwhile) are left out.
@@ -510,6 +549,53 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(*index.entries(), entries);
+    }
+
+    #[test]
+    fn what_the_settings_exclude_is_left_out_as_if_git_ignored_it() {
+        let folder = TestFolder::new("index-excludes", PROJECT);
+        let excludes = vec!["src/ui/".to_string(), "*.md".into(), "!readme.md".into()];
+        let index = FileIndex::with_excludes(&folder.0, false, excludes);
+        let listed = [
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            "readme.md",
+            "src/main.rs",
+        ];
+        expect_files(&index, &listed);
+        assert!(
+            !index
+                .entries()
+                .iter()
+                .any(|entry| entry.starts_with("src/ui"))
+        );
+
+        // With the ignored files, all of them; the entries stay without.
+        index.set_include_ignored(true);
+        let start = Instant::now();
+        while !index.files().iter().any(|file| file == "src/ui/panel.rs") {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !index
+                .entries()
+                .iter()
+                .any(|entry| entry.starts_with("src/ui"))
+        );
+        index.set_include_ignored(false);
+
+        // Changed: listed again.
+        index.set_excludes(vec![".github".into(), "readme.md".into()]);
+        expect_files(
+            &index,
+            &[
+                ".gitignore",
+                "src/main.rs",
+                "src/ui/.gitignore",
+                "src/ui/panel.rs",
+            ],
+        );
     }
 
     #[test]

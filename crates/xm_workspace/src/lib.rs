@@ -51,6 +51,7 @@ mod dock;
 mod dock_resize;
 mod document_sync;
 mod edit_preview;
+mod excludes;
 mod explorer;
 mod file_moves;
 mod file_tab;
@@ -152,6 +153,7 @@ pub use decorators::{
 };
 pub use diagnostics::{Diagnostic, Severity};
 pub use dock::{Dock, DockLimits};
+pub use excludes::register_exclude_settings;
 pub use explorer::Explorer;
 pub use file_tab::FileMessage;
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
@@ -651,6 +653,7 @@ impl Workspace {
         .detach();
 
         Self::observe_notifications(cx);
+        Self::keep_file_excludes(cx);
         // Clear Recent can be used, or not any more.
         cx.observe_global::<RecentFolders>(|_, cx| cx.notify())
             .detach();

@@ -153,6 +153,7 @@ impl Workspace {
         let scope = SearchScope {
             folder: Some(folder),
             file_mask: String::new(),
+            exclude: Vec::new(),
         };
         let query = SearchQuery {
             text: old.clone(),

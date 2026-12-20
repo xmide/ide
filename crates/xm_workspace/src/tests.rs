@@ -4553,6 +4553,55 @@ fn expect_search(
 }
 
 #[gpui::test]
+fn go_to_file_and_find_in_files_leave_out_what_the_settings_exclude(cx: &mut TestAppContext) {
+    let files = ["src/a.rs", "dist/b.rs", "notes.md", "settings.toml"];
+    let folder = TestFolder::new("excludes", &files);
+    for file in ["src/a.rs", "dist/b.rs", "notes.md"] {
+        std::fs::write(folder.0.join(file), "foo\n").unwrap();
+    }
+    let settings = folder.0.join("settings.toml");
+    let write = |text: &str| std::fs::write(&settings, text).unwrap();
+    write("files.exclude = ['dist/', 'settings.toml']\nsearch.exclude = ['*.md']\n");
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        register_exclude_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+    });
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+
+    // Go to File: what files.exclude names is out, unless ignored files are included.
+    cx.simulate_keystrokes("cmd-shift-o");
+    expect_finder_rows(&["notes.md", "src/a.rs"], &workspace, cx);
+    workspace.update(cx, |workspace, cx| {
+        let (finder, _) = workspace.file_finder.as_ref().unwrap();
+        finder.update(cx, |finder, cx| finder.toggle_include_ignored(cx));
+    });
+    let all = ["dist/b.rs", "notes.md", "settings.toml", "src/a.rs"];
+    expect_finder_rows(&all, &workspace, cx);
+    workspace.update(cx, |workspace, cx| {
+        let (finder, _) = workspace.file_finder.as_ref().unwrap();
+        finder.update(cx, |finder, cx| finder.toggle_include_ignored(cx));
+    });
+    cx.simulate_keystrokes("escape");
+
+    // Find in Files: also what search.exclude names.
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("foo");
+    let a = ["src/a.rs", "  1: [foo]"];
+    expect_search(&a, Some("1 result in 1 file"), &workspace, cx);
+
+    // The settings change: the open search and Go to File follow.
+    write("files.exclude = ['src', 'settings.toml']\n");
+    let found = ["dist/b.rs", "  1: [foo]", "notes.md", "  1: [foo]"];
+    expect_search(&found, Some("2 results in 2 files"), &workspace, cx);
+    cx.simulate_keystrokes("cmd-shift-o");
+    expect_finder_rows(&["dist/b.rs", "notes.md"], &workspace, cx);
+}
+
+#[gpui::test]
 fn find_in_files_searches_the_project_as_the_user_types(cx: &mut TestAppContext) {
     let folder = TestFolder::new("find-in-files", &["src/lib.rs", "src/main.rs", "notes.md"]);
     std::fs::write(
