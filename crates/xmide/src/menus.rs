@@ -65,6 +65,8 @@ fn file() -> Menu {
         MenuItem::action("Reopen With...", ReopenWith),
         MenuItem::separator(),
         MenuItem::action("Save", Save),
+        MenuItem::action("Save As...", SaveAs),
+        MenuItem::action("Save All", SaveAll),
         MenuItem::separator(),
         MenuItem::action("Close Tab", CloseActiveTab),
     ];

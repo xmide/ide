@@ -66,6 +66,11 @@ impl Workspace {
             || view.is_some_and(|view| self.editor_data.contains_key(&view))
             || file.is_some_and(|file| file.document.is_some());
         let root = on::<Save>(root, document, |it, w, cx| it.save_active_tab(w, cx), cx);
+        let elsewhere = view.is_some_and(|view| self.view_document(view, cx).is_some());
+        let save_as: Act = |it, w, cx| it.save_active_tab_as(w, cx);
+        let root = on::<SaveAs>(root, elsewhere, save_as, cx);
+        let modified = !self.modified_views(cx).is_empty();
+        let root = on::<SaveAll>(root, modified, |it, w, cx| it.save_all(w, cx), cx);
         let reopen: Act = |it, w, cx| it.show_reopen_with(w, cx);
         let root = on::<ReopenWith>(root, file.is_some(), reopen, cx);
         let root = on::<FormatDocument>(root, text, |it, _, cx| it.format_active_document(cx), cx);

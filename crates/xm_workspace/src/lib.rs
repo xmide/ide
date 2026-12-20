@@ -232,6 +232,8 @@ actions!(
         DeleteEntry,
         NewTab,
         Save,
+        SaveAs,
+        SaveAll,
         FormatDocument,
         ToggleBreakpoint,
         StartDebugging,
@@ -334,6 +336,8 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     registry.register("workspace.delete_entry", "Delete", DeleteEntry)?;
     registry.register("workspace.new_tab", "New File", NewTab)?;
     registry.register("workspace.save", "Save", Save)?;
+    registry.register("workspace.save_as", "Save As...", SaveAs)?;
+    registry.register("workspace.save_all", "Save All", SaveAll)?;
     registry.register(
         "workspace.format_document",
         "Format Document",

@@ -6,7 +6,7 @@ use gpui::{AnyView, Context, Entity, EntityId, PromptLevel, Task, Window};
 use xm_editor::{Document, Editor};
 use xm_project::{FileFormat, file_stamp, write_text_file};
 
-use crate::file_tab::{OpenFile, tab_title};
+use crate::file_tab::{OpenFile, same_file, tab_title};
 use crate::{EditorRequest, Workspace};
 
 impl Workspace {
@@ -79,54 +79,174 @@ impl Workspace {
             return Task::ready(self.write_document(&document, &path, format, window, cx));
         }
 
-        let title = self.pane_of(editor.entity_id(), cx).and_then(|pane| {
+        let document = editor.read(cx).document().clone();
+        self.save_document_as(editor.entity_id(), document, window, cx)
+    }
+
+    /// Save As: asks where to save the text of the active tab, writes it there, and the tab
+    /// goes on with that file. The file it had stays as it is on disk. Does nothing if the
+    /// active tab does not show a text of ours: a custom editor that keeps the file's data
+    /// saves it only where it was.
+    pub fn save_active_tab_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.pane.read(cx).active_view().map(AnyView::entity_id);
+        let document = view.and_then(|view| Some((view, self.view_document(view, cx)?)));
+        if let Some((view, document)) = document {
+            self.save_document_as(view, document, window, cx).detach();
+        }
+    }
+
+    /// Save All: saves every tab with unsaved changes, those that have a file first. The
+    /// untitled ones are asked about in turn; one whose dialog is cancelled stays as it is,
+    /// and the rest are still saved.
+    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut views = self.modified_views(cx);
+        let has_file = |view: &EntityId| self.open_files.iter().any(|it| it.views.contains(view));
+        views.sort_by_key(|view| !has_file(view));
+        cx.spawn_in(window, async move |workspace, cx| {
+            for view in views {
+                let saving = workspace.update_in(cx, |workspace, window, cx| {
+                    // Another tab with the same text may have been saved by now.
+                    let modified = workspace.modified_views(cx).contains(&view);
+                    modified.then(|| workspace.save_view(view, window, cx))
+                });
+                match saving {
+                    Ok(Some(saving)) => drop(saving.await),
+                    Ok(None) => {}
+                    Err(_) => return,
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Asks where to save `document`, shown in the tab of `view`, starting from the file it
+    /// has, and saves it there. The answer is as in [`Self::save_editor`].
+    fn save_document_as(
+        &mut self,
+        view: EntityId,
+        document: Entity<Document>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let file = self.open_files.iter().find(|it| it.views.contains(&view));
+        let folder = file.and_then(|file| Some(file.path.parent()?.to_path_buf()));
+        let folder = folder.unwrap_or_else(|| self.default_save_folder());
+        let title = self.pane_of(view, cx).and_then(|pane| {
             let pane = pane.read(cx);
-            let index = pane.index_of(editor.entity_id())?;
-            Some(pane.title(index)?.to_string())
+            Some(pane.title(pane.index_of(view)?)?.to_string())
         });
         // The dialog is the system's and answers later; the rest runs when it does.
-        let answer = cx.prompt_for_new_path(&self.default_save_folder(), title.as_deref());
+        let answer = cx.prompt_for_new_path(&folder, title.as_deref());
         cx.spawn_in(window, async move |workspace, cx| {
             let Ok(Ok(Some(path))) = answer.await else {
                 return false;
             };
             workspace
                 .update_in(cx, |workspace, window, cx| {
-                    let format = FileFormat::default();
-                    let document = editor.read(cx).document().clone();
-                    if !workspace.write_document(&document, &path, format, window, cx) {
-                        return false;
-                    }
-                    // The tab now belongs to that file, and so do the other tabs showing
-                    // the same text.
-                    let editors = workspace.editors_of_document(&document, cx);
-                    let views: Vec<_> = editors.iter().map(|editor| editor.entity_id()).collect();
-                    workspace.open_files.retain(|file| file.path != path);
-                    for &view in &views {
-                        if let Some(pane) = workspace.pane_of(view, cx) {
-                            pane.update(cx, |pane, cx| {
-                                pane.set_title(view, tab_title(&path));
-                                cx.notify();
-                            });
-                        }
-                    }
-                    let file = OpenFile {
-                        language: None,
-                        syntax: None,
-                        disk: file_stamp(&path),
-                        path,
-                        views,
-                        format: Some(format),
-                        custom_editor: None,
-                        // Written as text here: it stays in this editor.
-                        as_text: true,
-                        document: None,
-                    };
-                    workspace.add_text_file(file, cx);
-                    true
+                    workspace.move_document_to(view, &document, path, window, cx)
                 })
                 .unwrap_or(false)
         })
+    }
+
+    /// Writes `document`, shown in the tab of `view`, to `path`, and every tab showing it
+    /// goes on with that file. Returns whether it was written: not over a file that has
+    /// unsaved changes in another tab, which would be lost.
+    fn move_document_to(
+        &mut self,
+        view: EntityId,
+        document: &Entity<Document>,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.forget_closed_tabs(cx);
+        let own = self
+            .open_files
+            .iter()
+            .position(|it| it.views.contains(&view));
+        let format = own.and_then(|own| self.open_files[own].format);
+        let format = format.unwrap_or_default();
+        let mut others = Vec::new();
+        if let Some(target) = self.open_files.iter().find(|it| same_file(&it.path, &path)) {
+            if target.views.contains(&view) {
+                let path = target.path.clone();
+                return self.write_document(document, &path, format, window, cx);
+            }
+            others.clone_from(&target.views);
+        }
+        let modified = self.modified_views(cx);
+        if others.iter().any(|other| modified.contains(other)) {
+            let reason = "It is open in another tab, with changes that are not saved.";
+            self.say_not_saved(&path, reason, window, cx);
+            return false;
+        }
+        if !self.write_document(document, &path, format, window, cx) {
+            return false;
+        }
+        // The tabs that showed what was there before.
+        if !others.is_empty() {
+            for other in others {
+                self.close_view(other, window, cx);
+            }
+            self.forget_closed_tabs(cx);
+            // Closing goes to the pane of what is closed: back to the one saved.
+            if let Some(pane) = self.pane_of(view, cx) {
+                self.activate_pane(&pane, cx);
+                self.update_pane(window, cx, |pane| pane.activate_view(view));
+            }
+        }
+
+        // The tab now belongs to that file, and so do the other tabs showing the same text.
+        let own = self
+            .open_files
+            .iter()
+            .position(|it| it.views.contains(&view));
+        let disk = file_stamp(&path);
+        let file = match own.map(|own| self.open_files.remove(own)) {
+            Some(file) => OpenFile {
+                path: path.clone(),
+                disk,
+                as_text: file.custom_editor.is_none(),
+                ..file
+            },
+            None => OpenFile {
+                language: None,
+                syntax: None,
+                disk,
+                path: path.clone(),
+                views: {
+                    let editors = self.editors_of_document(document, cx);
+                    editors.iter().map(|editor| editor.entity_id()).collect()
+                },
+                format: Some(format),
+                custom_editor: None,
+                // Written as text here: it stays in this editor.
+                as_text: true,
+                document: None,
+            },
+        };
+        // Closed while the dialog was open: it is written, and there is no tab to change.
+        if file.views.is_empty() {
+            return true;
+        }
+        for &view in &file.views {
+            if let Some(pane) = self.pane_of(view, cx) {
+                pane.update(cx, |pane, cx| {
+                    pane.set_title(view, tab_title(&path));
+                    pane.set_deleted(view, false);
+                    cx.notify();
+                });
+            }
+            if let Some(editor_moved) = self.editor_moves.get(&view).cloned() {
+                editor_moved(&path, cx);
+            }
+        }
+        self.add_text_file(file, cx);
+        self.remember_recent_file(&path);
+        self.sync_decorators(cx);
+        self.save_session(cx);
+        true
     }
 
     /// Writes a document's text to `path` and, if that worked, takes it as the saved text,
@@ -163,18 +283,17 @@ impl Workspace {
                 true
             }
             Err(error) => {
-                let message = format!("Could not save {}", tab_title(path));
-                // Nothing depends on the answer: the alert only has to be seen.
-                drop(window.prompt(
-                    PromptLevel::Critical,
-                    &message,
-                    Some(&error.to_string()),
-                    &["OK"],
-                    cx,
-                ));
+                self.say_not_saved(path, &error.to_string(), window, cx);
                 false
             }
         }
+    }
+
+    /// Tells the user why the file at `path` was not written.
+    fn say_not_saved(&self, path: &Path, why: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let message = format!("Could not save {}", tab_title(path));
+        // Nothing depends on the answer: the alert only has to be seen.
+        drop(window.prompt(PromptLevel::Critical, &message, Some(why), &["OK"], cx));
     }
 
     /// Where the save dialog starts: the project's folder, or the user's home without one.

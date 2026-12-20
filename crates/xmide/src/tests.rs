@@ -84,6 +84,8 @@ fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
         "File > New Folder...",
         "File > Reopen With...",
         "File > Save",
+        "File > Save As...",
+        "File > Save All",
         "File > Close Tab",
         "Edit > Undo",
         "Edit > Copy",

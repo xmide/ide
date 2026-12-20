@@ -2746,6 +2746,133 @@ fn saving_an_untitled_tab_asks_where(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn save_as_writes_another_file_and_the_tabs_go_on_with_it(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("save-as-other", &["a.txt", "in/b.txt", "c.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    std::fs::write(root.join("in/b.txt"), "old\r\n").unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+    };
+    let save_as = |name: Option<&str>, cx: &mut gpui::VisualTestContext| {
+        cx.dispatch_action(SaveAs);
+        cx.simulate_new_path_selection(|_| name.map(|name| root.join(name)));
+        cx.run_until_parked();
+    };
+
+    // In both panes it is in, with its line endings; what was typed is not in the old file.
+    open("in/b.txt", cx);
+    cx.simulate_keystrokes("cmd-\\");
+    cx.simulate_input("new ");
+    save_as(None, cx);
+    assert_eq!(panes_state(&workspace, cx), "b.txt | [b.txt]");
+    assert_eq!(modified_marks(&workspace, cx), [true, true]);
+    cx.dispatch_action(SaveAs);
+    cx.simulate_new_path_selection(|directory| {
+        assert_eq!(directory, root.join("in"), "from where the file is");
+        Some(root.join("in/lib.rs"))
+    });
+    cx.run_until_parked();
+    assert_eq!(panes_state(&workspace, cx), "lib.rs | [lib.rs]");
+    assert_eq!(modified_marks(&workspace, cx), [false, false]);
+    assert_eq!(
+        (read("in/b.txt"), read("in/lib.rs")),
+        ("old\r\n".into(), "new old\r\n".into())
+    );
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("cmd-s");
+    assert_eq!(
+        (read("in/b.txt"), read("in/lib.rs")),
+        ("old\r\n".into(), "new xold\r\n".into())
+    );
+    let language = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.pane.read(cx).active_view().unwrap().entity_id();
+        workspace
+            .view_document(view, cx)
+            .unwrap()
+            .read(cx)
+            .language()
+            .cloned()
+    });
+    assert!(language.is_some_and(|language| language.to_string() == "rust"));
+    // The old file opens as another.
+    open("in/b.txt", cx);
+    assert_eq!(panes_state(&workspace, cx), "lib.rs | [lib.rs,b.txt]");
+
+    // Over itself it is a save. Over a file that is open, its tab gives way; not if that has
+    // changes of its own.
+    cx.simulate_input("1");
+    save_as(Some("in/b.txt"), cx);
+    assert_eq!(read("in/b.txt"), "1old\r\n");
+    open("a.txt", cx);
+    save_as(Some("in/b.txt"), cx);
+    assert_eq!(panes_state(&workspace, cx), "lib.rs | [lib.rs,b.txt]");
+    assert_eq!(read("in/b.txt"), "");
+    cx.simulate_input("mine");
+    open("c.txt", cx);
+    cx.simulate_input("other");
+    save_as(Some("in/b.txt"), cx);
+    let (message, why) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "Could not save b.txt");
+    assert!(why.contains("another tab"), "{why}");
+    cx.simulate_prompt_answer("OK");
+    assert_eq!(panes_state(&workspace, cx), "lib.rs | [lib.rs,b.txt,c.txt]");
+    assert_eq!((read("in/b.txt"), read("c.txt")), ("".into(), "".into()));
+}
+
+#[gpui::test]
+fn save_all_saves_every_tab_and_asks_for_the_untitled(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("save-all", &["a.txt", "b.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
+    let (workspace, cx) = open_new_window(cx);
+    let available = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.is_action_available(&SaveAll, cx))
+    };
+    assert!(!available(cx));
+    for text in ["one", "two"] {
+        cx.simulate_keystrokes("cmd-n");
+        cx.simulate_input(text);
+    }
+    for name in ["a.txt", "b.txt"] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+        cx.simulate_input(name);
+    }
+    assert!(available(cx));
+
+    // The files are written before anything is asked. Cancelled, the first stays unsaved.
+    cx.dispatch_action(SaveAll);
+    cx.run_until_parked();
+    assert_eq!(
+        (read("a.txt"), read("b.txt")),
+        ("a.txt".into(), "b.txt".into())
+    );
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(root.join("two.txt")));
+    cx.run_until_parked();
+    assert_eq!(read("two.txt"), "two");
+    assert_eq!(
+        panes_state(&workspace, cx),
+        "[Untitled-1,two.txt,a.txt,b.txt]"
+    );
+    assert_eq!(modified_marks(&workspace, cx), [true, false, false, false]);
+
+    cx.dispatch_action(SaveAll);
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(root.join("one.txt")));
+    cx.run_until_parked();
+    assert_eq!(read("one.txt"), "one");
+    assert!(!available(cx));
+}
+
+#[gpui::test]
 fn closing_a_modified_tab_asks_first(cx: &mut TestAppContext) {
     let folder = TestFolder::new("close", &["notes.txt"]);
     let path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");
@@ -5082,6 +5209,27 @@ fn unsaved_text_moves_between_a_text_backed_editor_and_the_text_editor(cx: &mut 
 }
 
 #[gpui::test]
+fn the_text_of_a_custom_editor_is_saved_elsewhere_and_stays_in_it(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("text-backed-save-as", &["a.sheet"]);
+    let (path, copy) = (folder.0.join("a.sheet"), folder.0.join("b.sheet"));
+    std::fs::write(&path, "1,2").unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    register_sheet_editor(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx);
+    });
+    edit_active(&workspace, "0,", cx);
+    cx.dispatch_action(SaveAs);
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    cx.run_until_parked();
+    assert_eq!(active_tab(&workspace, cx), ("b.sheet".into(), false));
+    let editor = workspace.read_with(cx, |it, _| it.custom_editor_showing(&copy).cloned());
+    assert_eq!(editor.unwrap(), "sheets");
+    let read = |path| std::fs::read_to_string(path).unwrap();
+    assert_eq!((read(&path), read(&copy)), ("1,2".into(), "0,1,2".into()));
+}
+
+#[gpui::test]
 fn a_custom_editor_that_keeps_its_data_is_asked_to_save_undo_and_reload(cx: &mut TestAppContext) {
     use std::{cell::RefCell, rc::Rc};
     let folder = TestFolder::new("editor-data", &["a.pic"]);
@@ -5138,6 +5286,13 @@ fn a_custom_editor_that_keeps_its_data_is_asked_to_save_undo_and_reload(cx: &mut
     cx.simulate_keystrokes("cmd-z cmd-shift-z");
     assert_eq!(taken(cx), [EditorRequest::Undo, EditorRequest::Redo]);
     assert_eq!(modified_marks(&workspace, cx), [false, true]);
+
+    // Only the editor can write its data, and only to its file.
+    let can = cx.update(|window, cx| {
+        let (save, save_as): (&dyn gpui::Action, &dyn gpui::Action) = (&Save, &SaveAs);
+        [save, save_as].map(|command| window.is_action_available(command, cx))
+    });
+    assert_eq!(can, [true, false]);
 
     // A save that did not work is told, and the changes are still unsaved; one that did
     // leaves none.
