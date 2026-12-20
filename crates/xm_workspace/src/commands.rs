@@ -1,0 +1,161 @@
+//! The commands that can be used only sometimes: Save with a text to save, Step Over while a
+//! program is stopped. Each is handled only then, for what nothing handles is disabled in the
+//! menu bar, and its key is left to whoever has the keyboard, such as a program in the terminal.
+//!
+//! A command that tells the user why it cannot go on (Start Debugging, Add Run Configuration)
+//! is not one of them: it is always handled.
+
+use gpui::{Action, AnyView, Context, Div, Window, prelude::*};
+
+use crate::debug_control::DebugControl;
+use crate::search_panel::SearchPanel;
+use crate::*;
+
+/// What a command does.
+type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+
+/// Makes `root` do `act` for the action `A`, if it can be `used`.
+fn on<A: Action>(root: Div, used: bool, act: Act, cx: &mut Context<Workspace>) -> Div {
+    root.when(used, |root| {
+        root.on_action(cx.listener(move |this, _: &A, window, cx| act(this, window, cx)))
+    })
+}
+
+impl Workspace {
+    /// Makes `root`, which is around everything in the window, handle the commands of this
+    /// module that can be used now.
+    pub(crate) fn handle_usable_commands(&self, root: Div, cx: &mut Context<Self>) -> Div {
+        let folder = self.project.is_some();
+        let root = on::<NewFile>(
+            root,
+            folder,
+            |it, w, cx| it.start_new_entry(false, w, cx),
+            cx,
+        );
+        let root = on::<NewFolder>(
+            root,
+            folder,
+            |it, w, cx| it.start_new_entry(true, w, cx),
+            cx,
+        );
+        let open: Act = |it, w, cx| it.open_settings_file(SettingsScope::Project, w, cx);
+        let settings = self.settings_project.is_some();
+        let root = on::<OpenProjectSettingsFile>(root, settings, open, cx);
+
+        // A match to go to.
+        let found = self.panel_view(SearchPanel::ID).cloned();
+        let found = found.and_then(|view| view.downcast::<SearchPanel>().ok());
+        let found = found.is_some_and(|panel| panel.read(cx).has_results());
+        let next: Act = |it, w, cx| it.step_search_result(true, w, cx);
+        let previous: Act = |it, w, cx| it.step_search_result(false, w, cx);
+        let root = on::<NextSearchResult>(root, found, next, cx);
+        let root = on::<PreviousSearchResult>(root, found, previous, cx);
+
+        // The active tab. The tab actions belong to the panes, which handle them when the focus
+        // is in one. These are reached when it is not (after a click on a dock): the action is
+        // passed to the active pane.
+        let tabs = self.pane.read(cx).tab_count();
+        let several = self.panes.len() > 1;
+        let view = self.pane.read(cx).active_view().map(AnyView::entity_id);
+        let text = view.is_some_and(|view| self.editor_of(view, cx).is_some());
+        let file = self.open_files.iter();
+        let file = file
+            .clone()
+            .find(|file| view.is_some_and(|view| file.views.contains(&view)));
+        let document = text
+            || view.is_some_and(|view| self.editor_data.contains_key(&view))
+            || file.is_some_and(|file| file.document.is_some());
+        let root = on::<Save>(root, document, |it, w, cx| it.save_active_tab(w, cx), cx);
+        let reopen: Act = |it, w, cx| it.show_reopen_with(w, cx);
+        let root = on::<ReopenWith>(root, file.is_some(), reopen, cx);
+        let root = on::<FormatDocument>(root, text, |it, _, cx| it.format_active_document(cx), cx);
+        let close: Act = |it, _, cx| it.pane.update(cx, |it, cx| it.request_close_active_tab(cx));
+        let next: Act = |it, _, cx| it.pane.update(cx, |it, cx| it.cycle_tabs(true, cx));
+        let previous: Act = |it, _, cx| it.pane.update(cx, |it, cx| it.cycle_tabs(false, cx));
+        let root = on::<CloseActiveTab>(root, tabs > 0 || several, close, cx);
+        let root = on::<ActivateNextTab>(root, tabs > 1, next, cx);
+        let root = on::<ActivatePreviousTab>(root, tabs > 1, previous, cx);
+        let move_tab: Act = |it, w, cx| it.move_tab_to_next_pane(w, cx);
+        let root = on::<MoveTabToNextPane>(root, several && tabs > 0, move_tab, cx);
+        let next: Act = |it, w, cx| it.focus_adjacent_pane(true, w, cx);
+        let previous: Act = |it, w, cx| it.focus_adjacent_pane(false, w, cx);
+        let root = on::<FocusNextPane>(root, several, next, cx);
+        let root = on::<FocusPreviousPane>(root, several, previous, cx);
+        let toggle: Act = |it, _, cx| it.toggle_secondary_side_dock(cx);
+        let secondary = self.active_secondary_panel.is_some();
+        let root = on::<ToggleSecondarySideDock>(root, secondary, toggle, cx);
+
+        // Breakpoints, which are on a line of a text.
+        let edit: [Act; 3] = [
+            |it, w, cx| it.edit_breakpoint_option(BreakpointOption::Condition, w, cx),
+            |it, w, cx| it.edit_breakpoint_option(BreakpointOption::HitCount, w, cx),
+            |it, w, cx| it.edit_breakpoint_option(BreakpointOption::LogMessage, w, cx),
+        ];
+        let toggle: Act = |it, _, cx| it.toggle_breakpoint_at_cursor(cx);
+        let root = on::<ToggleBreakpoint>(root, text, toggle, cx);
+        let root = on::<EditBreakpointCondition>(root, text, edit[0], cx);
+        let root = on::<EditBreakpointHitCount>(root, text, edit[1], cx);
+        let root = on::<EditBreakpointLogMessage>(root, text, edit[2], cx);
+
+        // What runs, or ran.
+        let last = self.last_run(cx).is_some();
+        let root = on::<RunLast>(
+            root,
+            last,
+            |it, _, cx| {
+                it.run_last(cx);
+            },
+            cx,
+        );
+        let running = self.is_anything_running();
+        let root = on::<StopRun>(
+            root,
+            running,
+            |it, _, _| {
+                it.stop_last_run();
+            },
+            cx,
+        );
+        let debugged = self.selected_session().is_some();
+        let root = on::<StopDebugging>(root, debugged, |it, _, _| it.stop_debugging(), cx);
+        let stopped = self.debug_control_applies(DebugControl::Continue);
+        let pauses = self.debug_control_applies(DebugControl::Pause);
+        let go: Act = |it, _, _| it.debug_control(DebugControl::Continue);
+        let pause: Act = |it, _, _| it.debug_control(DebugControl::Pause);
+        let over: Act = |it, _, _| it.debug_control(DebugControl::StepOver);
+        let into: Act = |it, _, _| it.debug_control(DebugControl::StepInto);
+        let out: Act = |it, _, _| it.debug_control(DebugControl::StepOut);
+        let root = on::<DebugContinue>(root, stopped, go, cx);
+        let root = on::<DebugPause>(root, pauses, pause, cx);
+        let root = on::<DebugStepOver>(root, stopped, over, cx);
+        let root = on::<DebugStepInto>(root, stopped, into, cx);
+        let root = on::<DebugStepOut>(root, stopped, out, cx);
+
+        self.handle_undo(root, document, cx)
+    }
+
+    /// Undo and Redo, with a workspace edit to take back or a `document` in the active tab.
+    fn handle_undo(&self, root: Div, document: bool, cx: &mut Context<Self>) -> Div {
+        if !document && self.made_edits.is_empty() {
+            return root;
+        }
+        // A workspace edit is undone and redone as one, before the editor takes these.
+        root.capture_action(cx.listener(|this, _: &xm_editor::Undo, window, cx| {
+            if this.travel_workspace_edit(true, window, cx) {
+                cx.stop_propagation();
+            }
+        }))
+        .capture_action(cx.listener(|this, _: &xm_editor::Redo, window, cx| {
+            if this.travel_workspace_edit(false, window, cx) {
+                cx.stop_propagation();
+            }
+        }))
+        // A text editor takes these itself; they come this far from other tabs.
+        .on_action(cx.listener(|this, _: &xm_editor::Undo, _window, cx| {
+            this.travel_active_document(true, cx)
+        }))
+        .on_action(cx.listener(|this, _: &xm_editor::Redo, _window, cx| {
+            this.travel_active_document(false, cx)
+        }))
+    }
+}

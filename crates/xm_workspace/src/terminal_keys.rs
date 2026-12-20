@@ -30,6 +30,8 @@ pub(crate) fn key_bytes(keystroke: &Keystroke, application_cursor: bool) -> Opti
     match key {
         "enter" if modifiers.alt => escape("\r"),
         "enter" => Some(b"\r".to_vec()),
+        // Next Tab and Previous Tab, also while there is no other tab to go to.
+        "tab" if modifiers.control => None,
         "tab" if modifiers.shift => escape("[Z"),
         "tab" => Some(b"\t".to_vec()),
         "escape" => Some(b"\x1b".to_vec()),
@@ -103,6 +105,7 @@ mod tests {
         assert_eq!(plain("ctrl-[").as_deref(), Some("\x1b"));
         assert_eq!(plain("ctrl-space").as_deref(), Some("\0"));
         assert_eq!(plain("ctrl-1"), None);
+        assert_eq!(plain("ctrl-tab"), None);
 
         // Text is not for this function, nor are the application's own keys.
         assert_eq!(plain("a"), None);

@@ -1,6 +1,7 @@
 //! xmide binary: wiring only. It starts the GPUI application, registers actions and the
 //! default keymap, and opens the main window.
 
+mod menus;
 mod platform;
 #[cfg(test)]
 mod tests;
@@ -8,17 +9,16 @@ mod tests;
 use std::path::PathBuf;
 
 use gpui::{
-    App, Application, Bounds, Context, Menu, MenuItem, OsAction, Window, WindowBounds,
-    WindowHandle, WindowOptions, actions, prelude::*, px, size,
+    App, Application, Bounds, Context, Window, WindowBounds, WindowHandle, WindowOptions, actions,
+    prelude::*, px, size,
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_icons::{Icon, IconAssets};
 use xm_settings::SettingsRegistry;
 use xm_workspace::{
-    BottomPanelRegistry, DebugPanel, Explorer, OpenFolder, OpenProjectSettingsFile, OpenSettings,
-    OpenSettingsFile, OutputPanel, Save, SearchPanel, SettingsScope, SidePanelRegistry,
-    StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel, ToggleBottomDock,
-    ToggleCommandPalette, ToggleSecondarySideDock, ToggleSideDock, Workspace,
+    BottomPanelRegistry, DebugPanel, Explorer, OpenSettings, OpenSettingsFile, OutputPanel,
+    SearchPanel, SettingsScope, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
+    TerminalPanel, TestsPanel, Workspace,
 };
 
 actions!(xmide, [Quit]);
@@ -221,20 +221,6 @@ fn in_a_window(
     });
 }
 
-/// The menu with the application's name, where macOS has the settings.
-fn application_menu() -> Menu {
-    Menu {
-        name: "xmide".into(),
-        items: vec![
-            MenuItem::action("Settings...", OpenSettings),
-            MenuItem::action("Open Settings File", OpenSettingsFile),
-            MenuItem::action("Open Project Settings File", OpenProjectSettingsFile),
-            MenuItem::separator(),
-            MenuItem::action("Quit xmide", Quit),
-        ],
-    }
-}
-
 fn main() {
     let application = Application::new().with_assets(IconAssets);
     application.on_reopen(reopen);
@@ -248,44 +234,7 @@ fn main() {
         if let Some(sessions) = xm_workspace::SessionStore::of_user() {
             cx.set_global(sessions);
         }
-        cx.set_menus(vec![
-            application_menu(),
-            Menu {
-                name: "File".into(),
-                items: vec![
-                    MenuItem::action("Open Folder...", OpenFolder),
-                    MenuItem::separator(),
-                    MenuItem::action("Save", Save),
-                ],
-            },
-            // The `OsAction` tells macOS which standard command an item is, so the same items
-            // also work in the system's own text fields (an open or save dialog).
-            Menu {
-                name: "Edit".into(),
-                items: vec![
-                    MenuItem::os_action("Undo", xm_editor::Undo, OsAction::Undo),
-                    MenuItem::os_action("Redo", xm_editor::Redo, OsAction::Redo),
-                    MenuItem::separator(),
-                    MenuItem::os_action("Cut", xm_editor::Cut, OsAction::Cut),
-                    MenuItem::os_action("Copy", xm_editor::Copy, OsAction::Copy),
-                    MenuItem::os_action("Paste", xm_editor::Paste, OsAction::Paste),
-                    MenuItem::separator(),
-                    MenuItem::os_action("Select All", xm_editor::SelectAll, OsAction::SelectAll),
-                ],
-            },
-            Menu {
-                name: "View".into(),
-                items: vec![
-                    MenuItem::action("Command Palette...", ToggleCommandPalette),
-                    MenuItem::separator(),
-                    MenuItem::action("Toggle Side Bar", ToggleSideDock),
-                    MenuItem::action("Toggle Secondary Side Bar", ToggleSecondarySideDock),
-                    MenuItem::action("Toggle Panel", ToggleBottomDock),
-                    MenuItem::separator(),
-                    MenuItem::action("Toggle Light/Dark Theme", xm_theme::ToggleTheme),
-                ],
-            },
-        ]);
+        cx.set_menus(menus::menus());
 
         let window = open_main_window(cx);
         if let Some(folder) = folder_argument() {

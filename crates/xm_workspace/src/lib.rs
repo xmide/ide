@@ -33,6 +33,7 @@ mod breakpoint_edit;
 mod breakpoints;
 mod close;
 mod command_palette;
+mod commands;
 mod context_menu;
 mod contributions;
 mod custom_editors;
@@ -992,11 +993,6 @@ impl Render for Workspace {
                 cx.listener(|this, _: &NewTerminal, window, cx| this.new_terminal(window, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &ToggleSecondarySideDock, _window, cx| {
-                    this.toggle_secondary_side_dock(cx)
-                }),
-            )
-            .on_action(
                 cx.listener(|this, action: &rail::ShowSidePanel, _window, cx| {
                     this.select_panel(&action.id, cx)
                 }),
@@ -1014,9 +1010,6 @@ impl Render for Workspace {
                 cx.listener(|this, _: &GoToFile, window, cx| this.toggle_go_to_file(window, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &ReopenWith, window, cx| this.show_reopen_with(window, cx)),
-            )
-            .on_action(
                 cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),
             )
             .on_action(
@@ -1024,12 +1017,6 @@ impl Render for Workspace {
                     this.replace_in_files(window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &NextSearchResult, window, cx| {
-                this.step_search_result(true, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &PreviousSearchResult, window, cx| {
-                this.step_search_result(false, window, cx)
-            }))
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),
             )
@@ -1037,35 +1024,13 @@ impl Render for Workspace {
                 cx.listener(|this, _: &RefreshExplorer, _window, cx| this.refresh_project(cx)),
             )
             .on_action(
-                cx.listener(|this, _: &NewFile, window, cx| {
-                    this.start_new_entry(false, window, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &NewFolder, window, cx| {
-                    this.start_new_entry(true, window, cx)
-                }),
-            )
-            .on_action(
                 cx.listener(|this, _: &RenameEntry, window, cx| this.start_rename(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &DeleteEntry, window, cx| this.start_delete(window, cx)),
             )
-            // The tab actions belong to the panes, which handle them when the focus is in
-            // one. These are reached when it is not (after a click on a dock): the action is
-            // passed to the active pane.
             .on_action(cx.listener(|this, _: &NewTab, _window, cx| {
                 this.pane.update(cx, |pane, cx| pane.request_new_tab(cx))
-            }))
-            .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active_tab(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &FormatDocument, _window, cx| {
-                    this.format_active_document(cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &ToggleBreakpoint, _window, cx| {
-                this.toggle_breakpoint_at_cursor(cx)
             }))
             .on_action(
                 cx.listener(|this, _: &StartDebugging, window, cx| {
@@ -1075,7 +1040,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &StartDebuggingWith, window, cx| {
                 this.start_debugging_with(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &StopDebugging, _window, _| this.stop_debugging()))
             .on_action(cx.listener(|this, _: &RefreshTests, _, cx| this.refresh_tests(cx)))
             .on_action(cx.listener(|this, chosen: &ChooseRun, _, cx| {
                 this.choose_run(chosen.0.clone(), cx);
@@ -1089,80 +1053,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenSettingsFile, window, cx| {
                 this.open_settings_file(SettingsScope::User, window, cx);
             }))
-            // Handled only with a folder open: what nothing handles is disabled in the menu.
-            .when(self.settings_project.is_some(), |root| {
-                root.on_action(
-                    cx.listener(|this, _: &OpenProjectSettingsFile, window, cx| {
-                        this.open_settings_file(SettingsScope::Project, window, cx);
-                    }),
-                )
-            })
             .on_action(cx.listener(|this, _: &EditRunConfigurations, window, cx| {
                 this.edit_run_configurations(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RunLast, _, cx| {
-                this.run_last(cx);
-            }))
-            .on_action(cx.listener(|this, _: &StopRun, _, _| {
-                this.stop_last_run();
-            }))
-            .on_action(cx.listener(|this, _: &DebugContinue, _, _| {
-                this.debug_control(DebugControl::Continue)
-            }))
-            .on_action(
-                cx.listener(|this, _: &DebugPause, _, _| this.debug_control(DebugControl::Pause)),
-            )
-            .on_action(cx.listener(|this, _: &DebugStepOver, _, _| {
-                this.debug_control(DebugControl::StepOver)
-            }))
-            .on_action(cx.listener(|this, _: &DebugStepInto, _, _| {
-                this.debug_control(DebugControl::StepInto)
-            }))
-            .on_action(
-                cx.listener(|this, _: &DebugStepOut, _, _| {
-                    this.debug_control(DebugControl::StepOut)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &EditBreakpointCondition, window, cx| {
-                    this.edit_breakpoint_option(BreakpointOption::Condition, window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &EditBreakpointHitCount, window, cx| {
-                this.edit_breakpoint_option(BreakpointOption::HitCount, window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &EditBreakpointLogMessage, window, cx| {
-                    this.edit_breakpoint_option(BreakpointOption::LogMessage, window, cx)
-                }),
-            )
-            // A workspace edit is undone and redone as one, before the editor takes these.
-            .capture_action(cx.listener(|this, _: &xm_editor::Undo, window, cx| {
-                if this.travel_workspace_edit(true, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &xm_editor::Redo, window, cx| {
-                if this.travel_workspace_edit(false, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            // A text editor takes these itself; they come this far from other tabs.
-            .on_action(cx.listener(|this, _: &xm_editor::Undo, _window, cx| {
-                this.travel_active_document(true, cx)
-            }))
-            .on_action(cx.listener(|this, _: &xm_editor::Redo, _window, cx| {
-                this.travel_active_document(false, cx)
-            }))
-            .on_action(cx.listener(|this, _: &CloseActiveTab, _window, cx| {
-                this.pane
-                    .update(cx, |pane, cx| pane.request_close_active_tab(cx))
-            }))
-            .on_action(cx.listener(|this, _: &ActivateNextTab, _window, cx| {
-                this.pane.update(cx, |pane, cx| pane.cycle_tabs(true, cx))
-            }))
-            .on_action(cx.listener(|this, _: &ActivatePreviousTab, _window, cx| {
-                this.pane.update(cx, |pane, cx| pane.cycle_tabs(false, cx))
             }))
             .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
                 this.split_active_tab(Direction::Right, window, cx);
@@ -1170,15 +1062,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
                 this.split_active_tab(Direction::Down, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &FocusNextPane, window, cx| {
-                this.focus_adjacent_pane(true, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &FocusPreviousPane, window, cx| {
-                this.focus_adjacent_pane(false, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &MoveTabToNextPane, window, cx| {
-                this.move_tab_to_next_pane(window, cx)
-            }))
+            .map(|root| self.handle_usable_commands(root, cx))
             .relative()
             .size_full()
             .flex()

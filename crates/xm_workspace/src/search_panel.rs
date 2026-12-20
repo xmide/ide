@@ -451,6 +451,11 @@ impl SearchPanel {
         Some((file.path.clone(), line.line, range))
     }
 
+    /// Whether there is a match to go to.
+    pub(crate) fn has_results(&self) -> bool {
+        !self.results.is_empty()
+    }
+
     /// Next/Previous Search Result: selects the match after (or before) the selected one,
     /// back to the first (or last) after the end. Gives its file, line and columns, for the
     /// workspace to open; `None` if there are no matches.

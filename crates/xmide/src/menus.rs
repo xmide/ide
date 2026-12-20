@@ -1,0 +1,171 @@
+//! The menus of the application: the menu bar of macOS. Elsewhere GPUI only keeps them, for the
+//! window's own main menu button (TASK-97) to read with `App::get_menus`.
+//!
+//! An item is a command of the action registry. Its shortcut is the one of the keymap, and it
+//! is disabled while nothing handles it: see `commands.rs` in `xm_workspace`.
+
+use gpui::{Menu, MenuItem, OsAction};
+use xm_editor::*;
+use xm_plugins::{InstallFromFolder, ReloadPlugins};
+use xm_theme::ToggleTheme;
+use xm_workspace::*;
+
+use crate::Quit;
+
+/// Every menu, in the order of the menu bar.
+pub fn menus() -> Vec<Menu> {
+    vec![
+        application(),
+        file(),
+        edit(),
+        selection(),
+        view(),
+        go(),
+        run(),
+        menu(
+            "Terminal",
+            vec![MenuItem::action("New Terminal", NewTerminal)],
+        ),
+    ]
+}
+
+fn menu(name: &'static str, items: Vec<MenuItem>) -> Menu {
+    Menu {
+        name: name.into(),
+        items,
+    }
+}
+
+/// The menu with the application's name, where macOS has the settings.
+fn application() -> Menu {
+    let plugins = vec![
+        MenuItem::action("Install from Folder...", InstallFromFolder),
+        MenuItem::action("Reload Plugins", ReloadPlugins),
+    ];
+    let items = vec![
+        MenuItem::action("Settings...", OpenSettings),
+        MenuItem::action("Open Settings File", OpenSettingsFile),
+        MenuItem::action("Open Project Settings File", OpenProjectSettingsFile),
+        MenuItem::separator(),
+        MenuItem::submenu(menu("Plugins", plugins)),
+        MenuItem::separator(),
+        MenuItem::action("Quit xmide", Quit),
+    ];
+    menu("xmide", items)
+}
+
+fn file() -> Menu {
+    let items = vec![
+        MenuItem::action("New Tab", NewTab),
+        MenuItem::action("New File...", NewFile),
+        MenuItem::action("New Folder...", NewFolder),
+        MenuItem::separator(),
+        MenuItem::action("Open Folder...", OpenFolder),
+        MenuItem::action("Reopen With...", ReopenWith),
+        MenuItem::separator(),
+        MenuItem::action("Save", Save),
+        MenuItem::separator(),
+        MenuItem::action("Close Tab", CloseActiveTab),
+    ];
+    menu("File", items)
+}
+
+/// The `OsAction` tells macOS which standard command an item is, so the same items also work in
+/// the system's own text fields (an open or save dialog).
+fn edit() -> Menu {
+    let items = vec![
+        MenuItem::os_action("Undo", Undo, OsAction::Undo),
+        MenuItem::os_action("Redo", Redo, OsAction::Redo),
+        MenuItem::separator(),
+        MenuItem::os_action("Cut", Cut, OsAction::Cut),
+        MenuItem::os_action("Copy", Copy, OsAction::Copy),
+        MenuItem::os_action("Paste", Paste, OsAction::Paste),
+        MenuItem::separator(),
+        MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        MenuItem::separator(),
+        MenuItem::action("Find in Files", FindInFiles),
+        MenuItem::action("Replace in Files", ReplaceInFiles),
+        MenuItem::separator(),
+        MenuItem::action("Rename Symbol", RenameSymbol),
+        MenuItem::action("Format Document", FormatDocument),
+    ];
+    menu("Edit", items)
+}
+
+fn selection() -> Menu {
+    let items = vec![
+        MenuItem::action("Select Word Left", SelectWordLeft),
+        MenuItem::action("Select Word Right", SelectWordRight),
+        MenuItem::action("Select to Line Start", SelectToLineStart),
+        MenuItem::action("Select to Line End", SelectToLineEnd),
+        MenuItem::action("Select to Top", SelectToBufferStart),
+        MenuItem::action("Select to Bottom", SelectToBufferEnd),
+        MenuItem::separator(),
+        MenuItem::action("Add Cursor Above", AddCursorAbove),
+        MenuItem::action("Add Cursor Below", AddCursorBelow),
+    ];
+    menu("Selection", items)
+}
+
+fn view() -> Menu {
+    let items = vec![
+        MenuItem::action("Command Palette...", ToggleCommandPalette),
+        MenuItem::separator(),
+        MenuItem::action("Toggle Side Bar", ToggleSideDock),
+        MenuItem::action("Toggle Secondary Side Bar", ToggleSecondarySideDock),
+        MenuItem::action("Toggle Panel", ToggleBottomDock),
+        MenuItem::separator(),
+        MenuItem::action("Split Right", SplitRight),
+        MenuItem::action("Split Down", SplitDown),
+        MenuItem::separator(),
+        MenuItem::action("Toggle Light/Dark Theme", ToggleTheme),
+    ];
+    menu("View", items)
+}
+
+fn go() -> Menu {
+    let items = vec![
+        MenuItem::action("Go to File...", GoToFile),
+        MenuItem::action("Go to Definition", GoToDefinition),
+        MenuItem::separator(),
+        MenuItem::action("Next Search Result", NextSearchResult),
+        MenuItem::action("Previous Search Result", PreviousSearchResult),
+        MenuItem::separator(),
+        MenuItem::action("Next Tab", ActivateNextTab),
+        MenuItem::action("Previous Tab", ActivatePreviousTab),
+        MenuItem::separator(),
+        MenuItem::action("Focus Next Pane", FocusNextPane),
+        MenuItem::action("Focus Previous Pane", FocusPreviousPane),
+        MenuItem::action("Move Tab to Next Pane", MoveTabToNextPane),
+    ];
+    menu("Go", items)
+}
+
+fn run() -> Menu {
+    let breakpoint = vec![
+        MenuItem::action("Edit Condition...", EditBreakpointCondition),
+        MenuItem::action("Edit Hit Count...", EditBreakpointHitCount),
+        MenuItem::action("Edit Log Message...", EditBreakpointLogMessage),
+    ];
+    let items = vec![
+        MenuItem::action("Run Last", RunLast),
+        MenuItem::action("Stop", StopRun),
+        MenuItem::separator(),
+        MenuItem::action("Start Debugging", StartDebugging),
+        MenuItem::action("Start Debugging With...", StartDebuggingWith),
+        MenuItem::action("Stop Debugging", StopDebugging),
+        MenuItem::separator(),
+        MenuItem::action("Edit Run Configurations", EditRunConfigurations),
+        MenuItem::action("Add Run Configuration...", AddRunConfiguration),
+        MenuItem::separator(),
+        MenuItem::action("Continue", DebugContinue),
+        MenuItem::action("Pause", DebugPause),
+        MenuItem::action("Step Over", DebugStepOver),
+        MenuItem::action("Step Into", DebugStepInto),
+        MenuItem::action("Step Out", DebugStepOut),
+        MenuItem::separator(),
+        MenuItem::action("Toggle Breakpoint", ToggleBreakpoint),
+        MenuItem::submenu(menu("Edit Breakpoint", breakpoint)),
+    ];
+    menu("Run", items)
+}

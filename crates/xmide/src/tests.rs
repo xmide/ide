@@ -1,8 +1,9 @@
 //! Tests of what the binary wires: the application's menu and what works with no window.
 
-use gpui::{Action, TestAppContext};
+use gpui::{Action, Menu, MenuItem, TestAppContext};
 
 use super::*;
+use xm_workspace::OpenProjectSettingsFile;
 
 /// The application as it starts, before its window, with `file` as the user's settings.
 fn start(file: PathBuf, cx: &mut TestAppContext) {
@@ -16,22 +17,146 @@ fn start(file: PathBuf, cx: &mut TestAppContext) {
     });
 }
 
-#[test]
-fn the_application_menu_has_the_settings() {
-    let items = application_menu().items.into_iter();
-    let items: Vec<_> = items
-        .filter_map(|item| match item {
-            MenuItem::Action { name, action, .. } => Some((name.to_string(), action.name())),
-            _ => None,
+/// The items of `menus` that do something, those of submenus too, with the menus they are in.
+fn items(menus: Vec<Menu>) -> Vec<(String, Box<dyn Action>)> {
+    let of_menu = |menu: Menu| {
+        let within = menu.name;
+        let items = menu.items.into_iter().flat_map(|item| match item {
+            MenuItem::Action { name, action, .. } => vec![(name.to_string(), action)],
+            MenuItem::Submenu(menu) => items(vec![menu]),
+            _ => Vec::new(),
+        });
+        let items = items.map(move |(name, action)| (format!("{within} > {name}"), action));
+        items.collect::<Vec<_>>()
+    };
+    menus.into_iter().flat_map(of_menu).collect()
+}
+
+#[gpui::test]
+fn every_item_of_the_menus_is_a_command_of_the_palette(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        xm_theme::init(cx);
+        init_actions(cx);
+        let mut seen = Vec::new();
+        for (name, action) in items(menus::menus()) {
+            let mut commands = cx.global::<ActionRegistry>().iter();
+            let command = commands.find(|command| command.build().partial_eq(&*action));
+            let title = command.expect(&name).title().to_string();
+            // Both say the same, but for what the menu says already ("Debug: ").
+            let item = name.rsplit(" > ").next().unwrap().trim_end_matches("...");
+            let same = title.contains(item) || name == "View > Command Palette...";
+            assert!(same || name == "xmide > Settings...", "{name}: {title}");
+            assert!(!seen.contains(&title), "{name} is there twice");
+            seen.push(title);
+        }
+        let names: Vec<_> = menus::menus().into_iter().map(|menu| menu.name).collect();
+        let expected = ["xmide", "File", "Edit", "Selection", "View", "Go", "Run"];
+        assert_eq!(names[..7], expected);
+        assert_eq!(names[7..], ["Terminal"]);
+    });
+}
+
+#[gpui::test]
+fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("xmide-menus-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("project")).unwrap();
+    start(folder.join("settings.toml"), cx);
+    let window = cx.update(open_main_window);
+    let disabled = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            // As GPUI asks for an item: the window first, then the application.
+            window.activate_window();
+            let mut items = items(menus::menus());
+            items.retain(|(_, action)| {
+                !window.is_action_available(&**action, cx) && !cx.is_action_available(&**action)
+            });
+            let names = items.into_iter().map(|(name, _)| name);
+            names.collect::<Vec<_>>()
         })
-        .collect();
-    let expected = [
-        ("Settings...", OpenSettings.name()),
-        ("Open Settings File", OpenSettingsFile.name()),
-        ("Open Project Settings File", OpenProjectSettingsFile.name()),
-        ("Quit xmide", Quit.name()),
-    ];
-    assert_eq!(items, expected.map(|(name, action)| (name.into(), action)));
+    };
+
+    let without_tab = disabled(cx);
+    for name in [
+        "xmide > Open Project Settings File",
+        "File > New File...",
+        "File > Reopen With...",
+        "File > Save",
+        "File > Close Tab",
+        "Edit > Undo",
+        "Edit > Copy",
+        "Edit > Format Document",
+        "Selection > Add Cursor Above",
+        "View > Toggle Secondary Side Bar",
+        "Go > Go to Definition",
+        "Go > Next Search Result",
+        "Go > Next Tab",
+        "Go > Focus Next Pane",
+        "Go > Move Tab to Next Pane",
+        "Run > Run Last",
+        "Run > Stop",
+        "Run > Stop Debugging",
+        "Run > Continue",
+        "Run > Pause",
+        "Run > Step Over",
+        "Run > Toggle Breakpoint",
+        "Run > Edit Breakpoint > Edit Condition...",
+    ] {
+        assert!(without_tab.iter().any(|it| it == name), "{name}");
+    }
+    for name in [
+        "View > Toggle Light/Dark Theme",
+        "File > New Tab",
+        "File > Open Folder...",
+        "Run > Start Debugging",
+        "Terminal > New Terminal",
+    ] {
+        assert!(without_tab.iter().all(|it| it != name), "{name}");
+    }
+
+    // With a text, a folder, a second tab and a second pane.
+    let update = |act: fn(&mut Workspace, &mut Window, &mut Context<Workspace>), cx: &mut _| {
+        window.update(cx, act).unwrap();
+    };
+    update(|it, window, cx| it.open_untitled_tab(window, cx), cx);
+    let with_tab = disabled(cx);
+    let now =
+        |name: &str| without_tab.iter().any(|it| it == name) && !with_tab.contains(&name.into());
+    for name in [
+        "File > Save",
+        "File > Close Tab",
+        "Edit > Undo",
+        "Edit > Copy",
+    ] {
+        assert!(now(name), "{name}");
+    }
+    assert!(now("Selection > Add Cursor Above") && now("Run > Toggle Breakpoint"));
+    assert!(with_tab.contains(&"Go > Next Tab".into()), "the only one");
+
+    let project = folder.join("project");
+    window
+        .update(cx, |workspace, window, cx| {
+            workspace.open_folder(&project, window, cx).unwrap();
+            workspace.open_untitled_tab(window, cx);
+            workspace.open_untitled_tab(window, cx);
+            workspace.split_active_tab(xm_workspace::Direction::Right, window, cx);
+        })
+        .unwrap();
+    let left = disabled(cx);
+    for name in [
+        "File > New File...",
+        "Go > Focus Next Pane",
+        "Go > Move Tab to Next Pane",
+    ] {
+        assert!(!left.contains(&name.into()), "{name}");
+    }
+    update(
+        |it, window, cx| it.focus_adjacent_pane(true, window, cx),
+        cx,
+    );
+    assert!(!disabled(cx).contains(&"Go > Next Tab".into()));
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[gpui::test]

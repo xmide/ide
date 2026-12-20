@@ -10234,10 +10234,24 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
         sessions.first().map(|session| session.state)
     };
     // Which of Continue, Pause, Step Over, Step Into and Step Out apply.
+    // Their commands are handled just then, and otherwise disabled in the menu.
     let applying = |cx: &mut gpui::VisualTestContext| {
-        workspace.read_with(cx, |workspace, _| {
+        cx.run_until_parked();
+        let applying = workspace.read_with(cx, |workspace, _| {
             DebugControl::ALL.map(|control| workspace.debug_control_applies(control))
-        })
+        });
+        let commands: [&dyn gpui::Action; 5] = [
+            &DebugContinue,
+            &DebugPause,
+            &DebugStepOver,
+            &DebugStepInto,
+            &DebugStepOut,
+        ];
+        let handled = |window: &mut Window, cx: &mut App| {
+            commands.map(|command| window.is_action_available(command, cx))
+        };
+        assert_eq!(cx.update(handled), applying);
+        applying
     };
     let control = |control, cx: &mut gpui::VisualTestContext| {
         workspace.update(cx, |workspace, _| workspace.debug_control(control));

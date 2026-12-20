@@ -529,17 +529,20 @@ impl Render for Pane {
         div()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewTab, _window, cx| this.request_new_tab(cx)))
-            .on_action(cx.listener(|this, _: &CloseActiveTab, _window, cx| {
-                this.request_close_active_tab(cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &ActivateNextTab, _window, cx| this.cycle_tabs(true, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &ActivatePreviousTab, _window, cx| {
-                    this.cycle_tabs(false, cx)
-                }),
-            )
+            // Without a tab, or another to go to, these are for the workspace.
+            .when(self.active.is_some(), |pane| {
+                pane.on_action(cx.listener(|this, _: &CloseActiveTab, _window, cx| {
+                    this.request_close_active_tab(cx)
+                }))
+            })
+            .when(self.tabs.len() > 1, |pane| {
+                pane.on_action(
+                    cx.listener(|this, _: &ActivateNextTab, _window, cx| this.cycle_tabs(true, cx)),
+                )
+                .on_action(cx.listener(
+                    |this, _: &ActivatePreviousTab, _window, cx| this.cycle_tabs(false, cx),
+                ))
+            })
             .size_full()
             .flex()
             .flex_col()

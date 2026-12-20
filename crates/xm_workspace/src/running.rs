@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use async_channel::Receiver;
-use gpui::{Context, SharedString, Task};
+use gpui::{App, Context, SharedString, Task};
 use xm_run::{RunEvent, RunSpec, Running};
 
 use crate::{OutputChannels, RunConfiguration, RunConfigurations, Workspace};
@@ -156,17 +156,25 @@ impl Workspace {
     /// first if it still goes. Whether it was: not if nothing was started since the
     /// folder was opened, or it can no longer be run.
     pub fn run_last(&mut self, cx: &mut Context<Self>) -> bool {
-        // The runs are in the order they were started.
-        let mut runs = self.runs.iter().rev().filter(|run| !run.is_build);
-        let Some(last) = runs.next().map(|run| run.state.clone()) else {
+        let Some(last) = self.last_run(cx) else {
             return false;
         };
-        let all = cx.try_global::<RunConfigurations>();
-        let said = all.and_then(|all| all.of(&last.owner, &last.root));
-        if !said.is_some_and(|said| said.iter().any(|it| it.id == last.id)) {
-            return false;
-        }
         self.restart_run(&last.owner, &last.root, &last.id, cx)
+    }
+
+    /// What Run Last would start, if there is something.
+    pub(crate) fn last_run(&self, cx: &App) -> Option<RunState> {
+        // The runs are in the order they were started.
+        let mut runs = self.runs.iter().rev().filter(|run| !run.is_build);
+        let last = runs.next()?.state.clone();
+        let all = cx.try_global::<RunConfigurations>()?;
+        let said = all.of(&last.owner, &last.root)?;
+        said.iter().any(|it| it.id == last.id).then_some(last)
+    }
+
+    /// Whether Run: Stop has something to stop.
+    pub(crate) fn is_anything_running(&self) -> bool {
+        self.runs.iter().any(|run| run.process.is_some())
     }
 
     /// Run: Stop: of what is running, what was started last is stopped. Whether
