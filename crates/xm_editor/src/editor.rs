@@ -204,9 +204,10 @@ impl Editor {
             editor.stop_blink(cx);
         });
         let window = window.window_handle().window_id();
-        let options = EditorOptions::of_window(window, cx);
+        let language = document.read(cx).language().cloned();
+        let options = EditorOptions::of_window(window, language.as_deref(), cx);
         document.update(cx, |document, _| {
-            document.set_default_indentation(options.indentation)
+            document.set_default_indentation(options.indentation, options.indentation_is_set)
         });
         let on_settings = Settings::global(cx)
             .map(|settings| cx.subscribe(&settings, |editor, _, _, cx| editor.update_options(cx)));
@@ -283,7 +284,8 @@ impl Editor {
 
     /// Takes what the settings say now. The line at the top of the view stays there.
     fn update_options(&mut self, cx: &mut Context<Self>) {
-        let mut options = EditorOptions::of_window(self.window, cx);
+        let language = self.document.read(cx).language().cloned();
+        let mut options = EditorOptions::of_window(self.window, language.as_deref(), cx);
         if self.single_line {
             options = options.of_field();
         }
@@ -293,7 +295,7 @@ impl Editor {
         self.scroll.y *= options.line_height / self.options.line_height;
         self.widest_line_seen = px(0.0);
         self.document.update(cx, |document, _| {
-            document.set_default_indentation(options.indentation)
+            document.set_default_indentation(options.indentation, options.indentation_is_set)
         });
         self.options = options;
         // They are placed by lines of the old height.
@@ -486,6 +488,7 @@ impl Editor {
         match event {
             DocumentEvent::ModifiedChanged => cx.emit(EditorEvent::ModifiedChanged),
             DocumentEvent::MarkersChanged => {}
+            DocumentEvent::LanguageChanged => self.update_options(cx),
             DocumentEvent::DecorationsChanged => cx.notify(),
             DocumentEvent::Changed(change) => {
                 let document = document.read(cx);

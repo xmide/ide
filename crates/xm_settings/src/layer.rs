@@ -83,7 +83,7 @@ impl Layer {
             if let Some(setting) = registry.get(&key) {
                 match setting.kind.read(value) {
                     Ok(value) => {
-                        self.values.insert(setting.key.clone(), value);
+                        self.values.insert(key.into(), value);
                     }
                     Err(reason) => self.report(Some(key), reason),
                 }

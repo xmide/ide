@@ -160,6 +160,23 @@ pub struct Setting {
     pub default: Value,
     /// What it does, for the user.
     pub description: SharedString,
+    /// Whether a language can have its own value: see [`language_key`].
+    pub per_language: bool,
+}
+
+/// The group of the values that are for one language.
+const LANGUAGES: &str = "languages";
+
+/// The key of the value the setting `key` has for `language`, a language's id:
+/// `languages.rust.editor.tab_size`.
+pub fn language_key(language: &str, key: &str) -> String {
+    format!("{LANGUAGES}.{language}.{key}")
+}
+
+/// The other way round: what follows the language in a key of that group.
+fn without_language(key: &str) -> Option<&str> {
+    let key = key.strip_prefix(LANGUAGES)?.strip_prefix('.')?;
+    key.split_once('.').map(|(_, key)| key)
 }
 
 /// Why a setting cannot be registered: a mistake of the code that declares it.
@@ -193,8 +210,11 @@ impl SettingsRegistry {
         Ok(())
     }
 
+    /// The setting `key` is of, which can be a key of a language's own value.
     pub fn get(&self, key: &str) -> Option<&Setting> {
-        self.0.get(key)
+        let of_language = || self.0.get(without_language(key)?);
+        let of_language = || of_language().filter(|it| it.per_language);
+        self.0.get(key).or_else(of_language)
     }
 
     /// The settings, by key.
@@ -204,7 +224,13 @@ impl SettingsRegistry {
 
     /// Whether there are settings in the group `name`.
     pub(crate) fn is_group(&self, name: &str) -> bool {
-        self.all().any(|it| is_in_group(&it.key, name))
+        let is_of_languages = name == LANGUAGES || is_in_group(name, LANGUAGES);
+        if !is_of_languages {
+            return self.all().any(|it| is_in_group(&it.key, name));
+        }
+        // Of any language: it may be one nobody brings yet.
+        let mut all = self.all().filter(|it| it.per_language);
+        without_language(name).is_none_or(|name| all.any(|it| is_in_group(&it.key, name)))
     }
 }
 
@@ -224,6 +250,7 @@ mod tests {
             kind,
             default,
             description: "".into(),
+            per_language: false,
         }
     }
 

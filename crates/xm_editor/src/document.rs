@@ -7,6 +7,7 @@
 
 use std::cell::Cell;
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui::{Context, EventEmitter};
 use xm_text::{Buffer, History, Indentation, Selection, Selections};
@@ -50,6 +51,8 @@ pub enum DocumentEvent {
     MarkersChanged,
     /// A feature changed how it decorates the text. See `decorations.rs`.
     DecorationsChanged,
+    /// The text is in another language than it was. See [`Document::set_language`].
+    LanguageChanged,
 }
 
 pub struct Document {
@@ -68,6 +71,10 @@ pub struct Document {
     read_indentation: Cell<Option<(u64, Option<Indentation>)>>,
     /// See [`Document::set_default_indentation`].
     default_indentation: Indentation,
+    /// The default goes before what the text tells.
+    indentation_is_set: bool,
+    /// See [`Document::set_language`].
+    language: Option<Arc<str>>,
     /// See [`Document::set_indent_after`].
     indent_after: Vec<String>,
     /// What features have put in the gutter, kept on its lines as the text changes.
@@ -88,6 +95,8 @@ impl Document {
             version: 0,
             read_indentation: Cell::new(None),
             default_indentation: INDENTATION,
+            indentation_is_set: false,
+            language: None,
             indent_after: Vec::new(),
             markers: GutterMarkers::default(),
             decorations: Decorations::default(),
@@ -102,19 +111,38 @@ impl Document {
         self.version
     }
 
-    /// How the text is indented, or the default if nothing in it tells.
+    /// How the text is indented: as the settings say for its language or, if they do not, as
+    /// the text tells, or the default if nothing in it does.
     ///
     /// What the text told when it was opened stays: indenting a block must not change what a
     /// level is. A text that did not tell, such as a new one, is read again after each
     /// change (once, however often this is asked).
     pub fn indentation(&self) -> Indentation {
-        self.told_indentation().unwrap_or(self.default_indentation)
+        let told = match self.indentation_is_set {
+            true => None,
+            false => self.told_indentation(),
+        };
+        told.unwrap_or(self.default_indentation)
     }
 
-    /// Says how the text is indented while nothing in it tells. Its editors do, from the
-    /// settings.
-    pub(crate) fn set_default_indentation(&mut self, indentation: Indentation) {
+    /// Says how the text is indented while nothing in it tells or, with `is_set`, whatever
+    /// it tells. Its editors do, from the settings.
+    pub(crate) fn set_default_indentation(&mut self, indentation: Indentation, is_set: bool) {
         self.default_indentation = indentation;
+        self.indentation_is_set = is_set;
+    }
+
+    /// The id of the language the text is in, if it is known.
+    pub fn language(&self) -> Option<&Arc<str>> {
+        self.language.as_ref()
+    }
+
+    /// Says which language the text is in: its editors have the settings of that language.
+    pub fn set_language(&mut self, language: Option<Arc<str>>, cx: &mut Context<Self>) {
+        if self.language != language {
+            self.language = language;
+            cx.emit(DocumentEvent::LanguageChanged);
+        }
     }
 
     /// Says what a line that opens a block ends with in the language of the text, besides

@@ -10,6 +10,14 @@
 //! font_size = 14
 //! ```
 //!
+//! Some settings can have a value of their own for a language, which goes before all others
+//! in its files ([`Setting::per_language`]):
+//!
+//! ```toml
+//! [languages.rust]
+//! editor.tab_size = 2
+//! ```
+//!
 //! There is a file of the user and one in each project ([`PROJECT_FILE`]). What the project
 //! says goes before what the user says, and both before the default. What is wrong in a file
 //! is a [`Problem`], and as if it were not written: the rest of the file counts.
@@ -22,6 +30,7 @@ mod layer;
 mod registry;
 mod write;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -31,7 +40,9 @@ use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, SharedString,
 use layer::{FileText, Layer, read_file};
 
 pub use layer::Problem;
-pub use registry::{FromValue, Kind, RegisterError, Setting, SettingsRegistry, Value};
+pub use registry::{
+    FromValue, Kind, RegisterError, Setting, SettingsRegistry, Value, language_key,
+};
 
 /// Where the settings of a project are, from its folder.
 pub const PROJECT_FILE: &str = ".xmide/settings.toml";
@@ -161,6 +172,19 @@ impl Settings {
             .or_else(|| self.registry.get(key).map(|setting| &setting.default))
     }
 
+    /// The value that is for `language` itself, if one of the files that count gives it one:
+    /// the project's, or else the user's.
+    pub fn value_for_language(
+        &self,
+        key: &str,
+        language: &str,
+        project: Option<&Path>,
+    ) -> Option<&Value> {
+        let key = language_key(language, key);
+        let of_project = project.and_then(|project| self.set_in(&key, Some(project)));
+        of_project.or_else(|| self.set_in(&key, None))
+    }
+
     /// The same as a Rust type. `None` also if the setting is of another type.
     pub fn get<T: FromValue>(&self, key: &str, project: Option<&Path>) -> Option<T> {
         self.value(key, project).and_then(T::from_value)
@@ -215,10 +239,17 @@ impl Settings {
         std::iter::once(None).chain(projects.map(Some)).collect()
     }
 
-    /// The value of every setting in `place`, by key.
-    fn values_in(&self, place: Option<&Path>) -> Vec<Option<Value>> {
-        let keys = self.registry.all().map(|setting| &setting.key);
-        keys.map(|key| self.value(key, place).cloned()).collect()
+    /// The value of every setting in `place`, by key, and those the languages have.
+    fn values_in(&self, place: Option<&Path>) -> BTreeMap<SharedString, Value> {
+        let settings = self.registry.all();
+        let mut values: BTreeMap<_, _> = settings
+            .map(|it| (it.key.clone(), it.default.clone()))
+            .collect();
+        let of_project = place.and_then(|project| self.layer(Some(project)));
+        for layer in self.user.iter().chain(of_project) {
+            values.extend(layer.values.clone());
+        }
+        values
     }
 
     /// Takes what was read from the files, and says what is different.
@@ -251,11 +282,10 @@ impl Settings {
 
         for (project, before) in places.into_iter().zip(before) {
             let after = self.values_in(project.as_deref());
-            let values = before.iter().zip(&after);
-            let keys: Vec<SharedString> = values
-                .zip(self.registry.all())
-                .filter(|((before, after), _)| before != after)
-                .map(|(_, setting)| setting.key.clone())
+            let keys: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+            let keys = keys.into_iter().cloned();
+            let keys: Vec<_> = keys
+                .filter(|key| before.get(key) != after.get(key))
                 .collect();
             if !keys.is_empty() {
                 cx.emit(SettingsEvent::Changed { project, keys });

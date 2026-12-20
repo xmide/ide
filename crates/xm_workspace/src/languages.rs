@@ -7,7 +7,8 @@
 //! `grammars.rs`.
 //!
 //! What has to be known of a language to write in it (what opens a block, besides a
-//! bracket) is registered there too, and the open files are told it.
+//! bracket) is registered there too, and the open files are told it, and which language
+//! they are in, for the settings it has.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -107,10 +108,11 @@ impl Workspace {
             let language = language_id(&file.path, cx);
             let endings = cx
                 .try_global::<LanguageIdRegistry>()
-                .zip(language)
-                .map(|(registry, language)| registry.endings(&language));
-            document.update(cx, |document, _| {
+                .zip(language.as_ref())
+                .map(|(registry, language)| registry.endings(language));
+            document.update(cx, |document, cx| {
                 document.set_indent_after(endings.unwrap_or_default());
+                document.set_language(language, cx);
             });
         }
     }

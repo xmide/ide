@@ -83,7 +83,7 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
             Kind::Bool,
             Set::Bool(INDENTATION != Indentation::Tab),
             "Whether the tab key inserts spaces or a tab character. A file that is indented \
-             already goes on as it is.",
+             already goes on as it is, unless this is set for its language.",
         ),
         (
             CURSOR_BLINK_KEY,
@@ -104,6 +104,7 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
             kind,
             default,
             description: description.into(),
+            per_language: [TAB_SIZE_KEY, INSERT_SPACES_KEY].contains(&key),
         })?;
     }
     Ok(())
@@ -118,6 +119,8 @@ pub struct EditorOptions {
     pub tab_size: usize,
     /// The indentation of a text that does not tell its own.
     pub indentation: Indentation,
+    /// Whether it is also that of a text that does: the settings say it for its language.
+    pub indentation_is_set: bool,
     /// Whether the cursor blinks, and how long each half of it takes.
     pub cursor_blink: bool,
     pub cursor_blink_interval: Duration,
@@ -131,6 +134,7 @@ impl Default for EditorOptions {
             line_height: LINE_HEIGHT,
             tab_size: TAB_SIZE,
             indentation: INDENTATION,
+            indentation_is_set: false,
             cursor_blink: true,
             cursor_blink_interval: CURSOR_BLINK_INTERVAL,
         }
@@ -138,14 +142,19 @@ impl Default for EditorOptions {
 }
 
 impl EditorOptions {
-    /// The options of the code editors of a window: the defaults where there are no settings.
-    pub fn of_window(window: WindowId, cx: &App) -> Self {
+    /// The options of the code editors of a window for a text in `language`, if it is in one
+    /// that is known: the defaults where there are no settings.
+    pub fn of_window(window: WindowId, language: Option<&str>, cx: &App) -> Self {
         let Some(settings) = Settings::global(cx) else {
             return Self::default();
         };
         let projects = cx.try_global::<WindowProjects>();
         let project = projects.and_then(|all| all.0.get(&window)?.upgrade());
-        let values = Values(settings.read(cx), project.as_deref());
+        let values = Values {
+            settings: settings.read(cx),
+            project: project.as_deref(),
+            language,
+        };
 
         let font_size = values.get(FONT_SIZE_KEY, f64::from(f32::from(FONT_SIZE))) as f32;
         let line_height = match values.get(LINE_HEIGHT_KEY, 0.0) as f32 {
@@ -164,6 +173,7 @@ impl EditorOptions {
                 true => Indentation::Spaces(tab_size),
                 false => Indentation::Tab,
             },
+            indentation_is_set: values.of_language(INSERT_SPACES_KEY).is_some(),
             cursor_blink: values.get(CURSOR_BLINK_KEY, true),
             cursor_blink_interval: Duration::from_millis(interval),
         }
@@ -180,12 +190,24 @@ impl EditorOptions {
     }
 }
 
-/// The settings of a project, or of no project.
-struct Values<'a>(&'a Settings, Option<&'a Path>);
+/// The settings of a project, or of no project, for a text in a language.
+struct Values<'a> {
+    settings: &'a Settings,
+    project: Option<&'a Path>,
+    language: Option<&'a str>,
+}
 
 impl Values<'_> {
+    /// The value the language has for itself.
+    fn of_language(&self, key: &str) -> Option<&Set> {
+        self.settings
+            .value_for_language(key, self.language?, self.project)
+    }
+
     fn get<T: FromValue>(&self, key: &str, default: T) -> T {
-        self.0.get(key, self.1).unwrap_or(default)
+        let own = self.of_language(key).and_then(T::from_value);
+        own.or_else(|| self.settings.get(key, self.project))
+            .unwrap_or(default)
     }
 }
 
@@ -324,6 +346,55 @@ mod tests {
         document.update(cx, |document, cx| document.reload("a\n\tb\n", cx));
         let told = document.read_with(cx, |document, _| document.indentation());
         assert_eq!(told, Indentation::Tab);
+    }
+
+    #[gpui::test]
+    fn a_language_has_its_own_indentation_which_goes_before_what_the_text_tells(
+        cx: &mut TestAppContext,
+    ) {
+        let files = Files::new("language", cx);
+        let (editor, cx) = open_editor("a\n  b\n\tc\n", cx);
+        click_in_the_editor(cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        let state = |cx: &mut VisualTestContext| {
+            let tab_size = options(&editor, cx).tab_size;
+            (tab_size, document.read_with(cx, |it, _| it.indentation()))
+        };
+        let language = |id: &str, cx: &mut VisualTestContext| {
+            document.update(cx, |it, cx| it.set_language(Some(id.into()), cx));
+            cx.run_until_parked();
+        };
+        let text = "[languages.rust.editor]\ntab_size = 8\ninsert_spaces = true\n\
+                    [languages.go.editor]\ntab_size = 3\n";
+        files.write("user.toml", text, cx);
+        assert_eq!(state(cx), (4, Indentation::Spaces(2)));
+        language("rust", cx);
+        assert_eq!(state(cx), (8, Indentation::Spaces(8)));
+        // Only how wide a tab is: the text tells the rest.
+        language("go", cx);
+        assert_eq!(state(cx), (3, Indentation::Spaces(2)));
+        language("c", cx);
+        assert_eq!(state(cx), (4, Indentation::Spaces(2)));
+
+        // An editor opened on it later has them too, and they are followed.
+        language("rust", cx);
+        let other = cx.update(|window, cx| {
+            let document = document.clone();
+            cx.new(|cx| Editor::for_document(document, window, cx))
+        });
+        assert_eq!(options(&other, cx).tab_size, 8);
+        files.write(
+            "user.toml",
+            "languages.rust.editor.insert_spaces = false",
+            cx,
+        );
+        assert_eq!(state(cx), (4, Indentation::Tab));
+        assert_eq!(options(&other, cx), options(&editor, cx));
+        let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+        assert_eq!(text, "a\n  b\n\tc\n", "what is written stays");
+        cx.simulate_keystrokes("cmd-a right tab");
+        let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+        assert_eq!(text, "a\n  b\n\tc\n\t");
     }
 
     #[gpui::test]

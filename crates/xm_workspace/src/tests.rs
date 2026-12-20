@@ -13830,6 +13830,7 @@ fn the_settings_of_the_open_folder_are_read_and_what_is_wrong_is_told(cx: &mut T
         kind: Kind::Bool,
         default: xm_settings::Value::Bool(false),
         description: "For a test.".into(),
+        per_language: false,
     };
     registry.register(wrap).unwrap();
     xm_editor::register_settings(&mut registry).unwrap();
@@ -13913,6 +13914,7 @@ fn the_settings_tab_lists_finds_and_shows_the_settings_of_each_scope(cx: &mut Te
         kind: Kind::List,
         default: Value::List(Vec::new()),
         description: "For a test.".into(),
+        per_language: false,
     };
     registry.register(names).unwrap();
     cx.update(|cx| init_settings(registry, Some(user_file.clone()), cx));
@@ -14039,6 +14041,7 @@ fn a_setting_is_changed_and_reset_in_the_settings_tab(cx: &mut TestAppContext) {
             kind,
             default,
             description,
+            per_language: false,
         };
         registry.register(setting).unwrap();
     }
@@ -14102,4 +14105,62 @@ fn a_setting_is_changed_and_reset_in_the_settings_tab(cx: &mut TestAppContext) {
     click("setting-tick-wrap", cx);
     let project = std::fs::read_to_string(&files[1]).unwrap();
     assert_eq!(project, "wrap = false\n");
+}
+
+#[gpui::test]
+fn the_files_of_a_language_have_the_indentation_set_for_it(cx: &mut TestAppContext) {
+    use xm_settings::{PROJECT_FILE, READ_INTERVAL, SettingsRegistry};
+
+    let folder = TestFolder::new("language-indentation", &["a.card", "b.txt", PROJECT_FILE]);
+    let real = folder.0.canonicalize().unwrap();
+    let text = "deck\n    card\n";
+    std::fs::write(real.join("a.card"), text).unwrap();
+    std::fs::write(real.join("b.txt"), text).unwrap();
+    let mut registry = SettingsRegistry::default();
+    xm_editor::register_settings(&mut registry).unwrap();
+    cx.update(|cx| init_settings(registry, None, cx));
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+    });
+    // What the status bar says with this file in front.
+    let status = |file: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(real.join(file), window, cx);
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.indentation_status(cx).unwrap().to_string()
+        })
+    };
+    let set = |text: &str, cx: &mut gpui::VisualTestContext| {
+        std::fs::write(real.join(PROJECT_FILE), text).unwrap();
+        cx.executor().advance_clock(READ_INTERVAL);
+        cx.run_until_parked();
+    };
+    set(
+        "languages.cards.editor = { insert_spaces = true, tab_size = 2 }\n",
+        cx,
+    );
+    // Nobody knows the language yet: the plugin that does comes later.
+    assert_eq!(status("a.card", cx), "4 spaces");
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<LanguageIdRegistry>();
+        registry.register("cards", "cards", |name| {
+            name.ends_with(".card").then_some(5)
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(status("a.card", cx), "2 spaces");
+    assert_eq!(status("b.txt", cx), "4 spaces");
+    // Followed while the file is open, and the text stays.
+    set("languages.cards.editor.insert_spaces = false\n", cx);
+    assert_eq!(status("a.card", cx), "Tab");
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.pane.read(cx).active_view().unwrap().clone();
+        view.downcast::<Editor>().unwrap()
+    });
+    assert_eq!(editor.read_with(cx, |it, _| it.buffer().text()), text);
+    set("", cx);
+    assert_eq!(status("a.card", cx), "4 spaces");
 }

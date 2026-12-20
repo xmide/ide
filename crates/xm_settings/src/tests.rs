@@ -52,6 +52,7 @@ fn open(files: &Files, cx: &mut TestAppContext) -> (Entity<Settings>, Events) {
             kind,
             default,
             description: "For a test.".into(),
+            per_language: key == "editor.size",
         };
         registry.register(setting).unwrap();
     }
@@ -269,4 +270,50 @@ fn a_value_is_written_to_the_file_of_its_place_and_applies_at_once(cx: &mut Test
     files.write(&files.user(), "wrap = \n");
     assert!(set("wrap", None, None, cx).is_err());
     assert_eq!(text(&files.user()).as_deref(), Some("wrap = \n"));
+}
+
+#[gpui::test]
+fn a_language_can_have_its_own_value(cx: &mut TestAppContext) {
+    let files = Files::new("languages");
+    let folder = files.0.join("project");
+    let text = "[languages]\nrust.editor = { size = 2, font = 'A' }\nc.editor.size = 'x'\n";
+    files.write(&files.user(), text);
+    files.write(&folder.join(PROJECT_FILE), "editor.size = 8\n");
+    let (settings, events) = open(&files, cx);
+    let project = settings.update(cx, |settings, cx| settings.open_project(&folder, cx));
+    cx.run_until_parked();
+    events.take();
+    let size = |language: &str, place: Option<&Path>, cx: &mut TestAppContext| {
+        settings.read_with(cx, |settings, _| {
+            let own = settings.value_for_language("editor.size", language, place);
+            own.map(Value::to_string)
+        })
+    };
+    // Also where the project has one for all languages.
+    assert_eq!(size("rust", None, cx), Some("2".into()));
+    assert_eq!(size("rust", Some(&folder), cx), Some("2".into()));
+    assert_eq!(size("go", Some(&folder), cx), None);
+    // The font is one for all; what is wrong is told by its whole key.
+    settings.read_with(cx, |settings, _| {
+        let mut wrong: Vec<_> = settings
+            .problems()
+            .filter_map(|it| it.key.clone())
+            .collect();
+        wrong.sort();
+        assert_eq!(
+            wrong,
+            ["languages.c.editor.size", "languages.rust.editor.font"]
+        );
+    });
+
+    let text = "[languages.rust]\neditor.size = 6\n[languages.go.editor]\nsize = 1\n";
+    files.write(&folder.join(PROJECT_FILE), text);
+    let keys = [
+        "editor.size",
+        "languages.go.editor.size",
+        "languages.rust.editor.size",
+    ];
+    assert_eq!(read_again(&events, cx), [changed(Some(&project), &keys)]);
+    assert_eq!(size("rust", Some(&folder), cx), Some("6".into()));
+    assert_eq!(size("rust", None, cx), Some("2".into()));
 }
