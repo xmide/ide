@@ -8,7 +8,6 @@ use gpui::{
     AnyElement, ClipboardItem, Context, CursorStyle, FocusHandle, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window, div, prelude::*,
 };
-use xm_editor::settings::FONT_FAMILY;
 use xm_markdown::{Look, Markdown, Place, is_for_the_system, link_tooltip};
 use xm_theme::ThemeColors;
 
@@ -175,7 +174,7 @@ impl TreeView {
         };
         let look = Look {
             font: &self.font,
-            code_font: FONT_FAMILY.into(),
+            code_font: self.code_font.clone(),
             size: self.font_size,
             colors,
         };

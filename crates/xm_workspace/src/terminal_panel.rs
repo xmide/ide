@@ -18,16 +18,18 @@ use gpui::{
     AnyElement, AnyView, App, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler,
     EntityInputHandler, FocusHandle, Font, FontStyle, FontWeight, Hsla, KeyDownEvent, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    ScrollWheelEvent, SharedString, StrikethroughStyle, Task, TextRun, UTF16Selection,
-    UnderlineStyle, WeakEntity, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
+    ScrollWheelEvent, SharedString, StrikethroughStyle, Subscription, Task, TextRun,
+    UTF16Selection, UnderlineStyle, WeakEntity, Window, canvas, div, fill, font, point, prelude::*,
+    px, rgb, size,
 };
-use xm_editor::settings::{FONT_FAMILY, FONT_SIZE, LINE_HEIGHT};
+use xm_editor::settings::observe_settings;
 use xm_terminal::{
     Cell, Color, DEFAULT_SCROLLBACK, MouseAction, MousePlace, Palette, Position, Screen,
     SelectionKind, Terminal, TerminalEvent, TerminalMouseButton, TerminalOptions,
 };
 use xm_theme::{ActiveTheme, ThemeColors};
 
+use crate::terminal_settings::TerminalFont;
 use crate::{Workspace, terminal_keys::key_bytes};
 
 /// Room between the panel's edge and the text, on each side.
@@ -85,6 +87,7 @@ pub struct TerminalPanel {
     told: Option<(usize, usize)>,
     /// The text an input method is composing, not yet sent to the shell.
     composing: Option<String>,
+    _settings: [Option<Subscription>; 2],
 }
 
 impl TerminalPanel {
@@ -128,6 +131,8 @@ impl TerminalPanel {
             held: None,
             told: None,
             composing: None,
+            // Drawn with another font, the screen is measured again.
+            _settings: observe_settings(cx, |_, cx| cx.notify()),
         };
         panel.new_terminal(cx);
         // Also the programs of terminals that are not shown may ask for the colours.
@@ -212,13 +217,14 @@ impl TerminalPanel {
         self.session().ended
     }
 
-    /// Makes the terminal shown as big as the panel, starting its shell if none runs yet.
+    /// Makes the terminals as big as the panel, starting the shell of the one shown if none
+    /// runs yet.
     fn fit(&mut self, size: xm_terminal::Size, cx: &mut Context<Self>) {
+        let terminals = self.sessions.iter().filter_map(|it| it.terminal.as_ref());
+        terminals.for_each(|terminal| terminal.resize(size));
         let session = self.session();
-        match &session.terminal {
-            Some(terminal) => terminal.resize(size),
-            None if session.problem.is_none() => self.start(size, cx),
-            None => {}
+        if session.terminal.is_none() && session.problem.is_none() {
+            self.start(size, cx);
         }
     }
 
@@ -457,9 +463,10 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         // Turning the wheel towards older lines gives a positive distance.
-        self.wheel += event.delta.pixel_delta(LINE_HEIGHT).y;
-        let lines = (self.wheel / LINE_HEIGHT).trunc();
-        self.wheel -= LINE_HEIGHT * lines;
+        let line_height = self.cell.height;
+        self.wheel += event.delta.pixel_delta(line_height).y;
+        let lines = (self.wheel / line_height).trunc();
+        self.wheel -= line_height * lines;
         if lines == 0.0 {
             return;
         }
@@ -651,7 +658,12 @@ struct CellStyle {
 
 /// `cursor` is whether the cursor is on the cell and, if so, whether the panel has the
 /// keyboard: then the cell is a solid block, otherwise a faint one.
-fn cell_style(cell: &Cell, cursor: Option<bool>, colors: &ThemeColors) -> CellStyle {
+fn cell_style(
+    cell: &Cell,
+    cursor: Option<bool>,
+    family: &SharedString,
+    colors: &ThemeColors,
+) -> CellStyle {
     let mut foreground = theme_color(cell.foreground, colors);
     let mut background =
         (cell.background != Color::Background).then(|| theme_color(cell.background, colors));
@@ -672,7 +684,7 @@ fn cell_style(cell: &Cell, cursor: Option<bool>, colors: &ThemeColors) -> CellSt
         Some(false) => background = Some(colors.editor_cursor.opacity(0.4)),
         None => {}
     }
-    let mut font = font(FONT_FAMILY);
+    let mut font = font(family.clone());
     if cell.bold {
         font.weight = FontWeight::BOLD;
     }
@@ -698,14 +710,19 @@ struct Piece {
 
 /// Cuts a line into pieces. A character that is not ASCII is a piece of its own: its glyph
 /// may be wider or narrower than its cells, and must not push its neighbours off theirs.
-fn pieces(cells: &[Cell], cursor: Option<(usize, bool)>, colors: &ThemeColors) -> Vec<Piece> {
+fn pieces(
+    cells: &[Cell],
+    cursor: Option<(usize, bool)>,
+    family: &SharedString,
+    colors: &ThemeColors,
+) -> Vec<Piece> {
     let mut pieces: Vec<Piece> = Vec::new();
     let mut alone = false;
     for (column, cell) in cells.iter().enumerate().filter(|(_, cell)| cell.width > 0) {
         let on_cursor = cursor
             .filter(|(at, _)| *at == column)
             .map(|(_, focused)| focused);
-        let style = cell_style(cell, on_cursor, colors);
+        let style = cell_style(cell, on_cursor, family, colors);
         let character = if cell.hidden { ' ' } else { cell.character };
         let was_alone = std::mem::replace(&mut alone, !character.is_ascii() || on_cursor.is_some());
         let last = pieces
@@ -730,19 +747,26 @@ fn pieces(cells: &[Cell], cursor: Option<(usize, bool)>, colors: &ThemeColors) -
     pieces
 }
 
+/// What a screen is painted with: the font, the size its cells have with it, and the colours.
+struct Look {
+    font: TerminalFont,
+    cell: gpui::Size<Pixels>,
+    colors: ThemeColors,
+}
+
 fn paint_screen(
     screen: &Screen,
     origin: Point<Pixels>,
-    cell: gpui::Size<Pixels>,
     focused: bool,
-    colors: &ThemeColors,
+    look: &Look,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let Look { font, cell, colors } = look;
     for (line, cells) in screen.lines.iter().enumerate() {
         let cursor = screen.cursor.filter(|cursor| cursor.line == line);
         let cursor = cursor.map(|cursor| (cursor.column, focused));
-        for piece in pieces(cells, cursor, colors) {
+        for piece in pieces(cells, cursor, &font.family, colors) {
             let at = origin + point(cell.width * piece.column as f32, cell.height * line as f32);
             let style = piece.style;
             if let Some(background) = style.background {
@@ -772,7 +796,7 @@ fn paint_screen(
                 }),
             };
             let text_system = window.text_system();
-            let shaped = text_system.shape_line(piece.text.into(), FONT_SIZE, &[run], None);
+            let shaped = text_system.shape_line(piece.text.into(), font.size, &[run], None);
             let _ = shaped.paint(at, cell.height, window, cx);
         }
     }
@@ -783,14 +807,14 @@ fn paint_screen(
 fn paint_composition(
     text: &str,
     at: Point<Pixels>,
-    cell: gpui::Size<Pixels>,
-    colors: &ThemeColors,
+    look: &Look,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let Look { font, cell, colors } = look;
     let run = TextRun {
         len: text.len(),
-        font: font(FONT_FAMILY),
+        font: gpui::font(font.family.clone()),
         color: colors.editor_foreground,
         background_color: None,
         underline: Some(UnderlineStyle {
@@ -801,7 +825,7 @@ fn paint_composition(
         strikethrough: None,
     };
     let text_system = window.text_system();
-    let shaped = text_system.shape_line(text.to_owned().into(), FONT_SIZE, &[run], None);
+    let shaped = text_system.shape_line(text.to_owned().into(), font.size, &[run], None);
     let area = Bounds::new(at, size(shaped.width, cell.height));
     window.paint_quad(fill(area, colors.bottom_dock_background));
     let _ = shaped.paint(at, cell.height, window, cx);
@@ -816,14 +840,20 @@ impl Render for TerminalPanel {
         let colors = xm_theme::colors(cx);
         // Width of one character, as the editor measures it: the font is monospace.
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&font(FONT_FAMILY));
-        let advance = text_system.ch_advance(font_id, FONT_SIZE).ok();
+        let terminal_font = TerminalFont::of_window(window.window_handle().window_id(), cx);
+        let font_id = text_system.resolve_font(&font(terminal_font.family.clone()));
+        let advance = text_system.ch_advance(font_id, terminal_font.size).ok();
         let cell = size(
             advance
                 .filter(|width| *width > px(0.0))
-                .unwrap_or(FONT_SIZE * 0.6),
-            LINE_HEIGHT,
+                .unwrap_or(terminal_font.size * 0.6),
+            terminal_font.line_height,
         );
+        let look = Look {
+            font: terminal_font,
+            cell,
+            colors,
+        };
 
         let focus_handle = self.focus_handle.clone();
         let focused = focus_handle.is_focused(window);
@@ -850,13 +880,13 @@ impl Render for TerminalPanel {
                     .as_ref()
                     .map(Terminal::screen);
                 if let Some(screen) = screen {
-                    paint_screen(&screen, bounds.origin, cell, focused, &colors, window, cx);
+                    paint_screen(&screen, bounds.origin, focused, &look, window, cx);
                     if let (Some(text), Some(cursor)) = (&composing, screen.cursor) {
                         let at = point(
                             cell.width * cursor.column as f32,
                             cell.height * cursor.line as f32,
                         );
-                        paint_composition(text, bounds.origin + at, cell, &colors, window, cx);
+                        paint_composition(text, bounds.origin + at, &look, window, cx);
                     }
                 }
                 let Some(dragged) = dragged else { return };
@@ -1087,6 +1117,68 @@ mod tests {
         cx.simulate_input("d");
         cx.simulate_keystrokes("enter");
         wait_for(&panel, cx, |panel| panel.text().contains("<c|d>"));
+    }
+
+    #[gpui::test]
+    fn every_terminal_follows_the_font_of_the_settings(cx: &mut TestAppContext) {
+        use xm_settings::{READ_INTERVAL, Settings, SettingsRegistry};
+
+        let file = std::env::temp_dir().join(format!("xm-terminal-font-{}", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        let mut registry = SettingsRegistry::default();
+        xm_editor::register_settings(&mut registry).unwrap();
+        crate::register_terminal_settings(&mut registry).unwrap();
+        cx.update(|cx| Settings::init(registry, Some(file.clone()), cx));
+        let (panel, cx) = panel("/bin/sh", "cat", cx);
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| panel.new_terminal(cx));
+        let write = |text: &str, cx: &mut VisualTestContext| {
+            std::fs::write(&file, text).unwrap();
+            cx.executor().advance_clock(READ_INTERVAL);
+            cx.run_until_parked();
+            let window = cx.window_handle().window_id();
+            let font = cx.update(|_, cx| TerminalFont::of_window(window, cx));
+            let sizes = panel.read_with(cx, |panel, _| {
+                assert_eq!(panel.cell.height, font.line_height);
+                let terminals = panel.sessions.iter().map(|it| it.terminal.as_ref());
+                let sizes = terminals.map(|it| it.unwrap().size());
+                sizes.collect::<Vec<_>>()
+            });
+            assert_eq!(sizes[0], sizes[1], "the one that is not shown too");
+            let (size, height) = (f32::from(font.size), f32::from(font.line_height));
+            (font.family.to_string(), size, height, sizes[0])
+        };
+        let (family, size, height, before) = write("", cx);
+        assert_eq!((family.as_str(), size, height), ("Menlo", 13.0, 20.0));
+
+        // Those of the editor, until it has its own.
+        let editor = "editor = { font_family = 'Courier', font_size = 26 }\n";
+        let (family, size, height, large) = write(editor, cx);
+        assert_eq!((family.as_str(), size, height), ("Courier", 26.0, 40.0));
+        assert_eq!(large.lines, before.lines / 2);
+        assert!(large.columns <= before.columns / 2 + 1);
+        let own = format!("{editor}terminal = {{ font_family = 'Monaco', font_size = 13 }}");
+        let (family, size, height, now) = write(&own, cx);
+        assert_eq!((family.as_str(), size, height), ("Monaco", 13.0, 20.0));
+        assert_eq!(now, before);
+
+        // The height the editor is given counts here too, but not under the size of the font.
+        for (text, expected) in [
+            ("editor.line_height = 30", (13.0, 30.0)),
+            (
+                "editor.line_height = 30\nterminal.line_height = 25",
+                (13.0, 25.0),
+            ),
+            (
+                "terminal.font_size = 26\nterminal.line_height = 10",
+                (26.0, 26.0),
+            ),
+            ("terminal.font_size = 1", (6.0, 9.0)),
+        ] {
+            let (_, size, height, _) = write(text, cx);
+            assert_eq!((size, height), expected, "{text}");
+        }
+        let _ = std::fs::remove_file(&file);
     }
 
     #[gpui::test]
@@ -1485,7 +1577,7 @@ mod tests {
         cells.extend([cell('c', 1), cell('d', 1), cell('e', 1)]);
         cells[5].inverse = true;
 
-        let cut = pieces(&cells, Some((6, true)), &colors);
+        let cut = pieces(&cells, Some((6, true)), &"Menlo".into(), &colors);
         let texts: Vec<_> = cut
             .iter()
             .map(|piece| (piece.column, piece.columns, &*piece.text))

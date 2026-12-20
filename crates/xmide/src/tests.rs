@@ -11,6 +11,7 @@ fn start(file: PathBuf, cx: &mut TestAppContext) {
         xm_theme::init(cx);
         let mut registry = SettingsRegistry::default();
         xm_editor::register_settings(&mut registry).unwrap();
+        xm_workspace::register_terminal_settings(&mut registry).unwrap();
         xm_workspace::init_settings(registry, Some(file), cx);
         init_actions(cx);
         init_contributions(cx);

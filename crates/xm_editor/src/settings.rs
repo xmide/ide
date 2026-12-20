@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use gpui::{App, Global, Pixels, SharedString, Window, WindowId, px};
+use gpui::{App, Context, Global, Pixels, SharedString, Subscription, Window, WindowId, px};
 use xm_settings::{
     FromValue, Kind, RegisterError, Setting, Settings, SettingsRegistry, Value as Set, language_key,
 };
@@ -37,7 +37,8 @@ pub const INDENTATION: Indentation = Indentation::Tab;
 
 const FONT_FAMILY_KEY: &str = "editor.font_family";
 const FONT_SIZE_KEY: &str = "editor.font_size";
-const LINE_HEIGHT_KEY: &str = "editor.line_height";
+/// Also for what is drawn with the font of the code but not in an editor.
+pub const LINE_HEIGHT_KEY: &str = "editor.line_height";
 const TAB_SIZE_KEY: &str = "editor.tab_size";
 const INSERT_SPACES_KEY: &str = "editor.insert_spaces";
 const CURSOR_BLINK_KEY: &str = "editor.cursor_blink";
@@ -148,8 +149,7 @@ impl EditorOptions {
         let Some(settings) = Settings::global(cx) else {
             return Self::default();
         };
-        let projects = cx.try_global::<WindowProjects>();
-        let project = projects.and_then(|all| all.0.get(&window)?.upgrade());
+        let project = window_project(window, cx);
         let values = Values {
             settings: settings.read(cx),
             project: project.as_deref(),
@@ -157,17 +157,14 @@ impl EditorOptions {
         };
 
         let font_size = values.get(FONT_SIZE_KEY, f64::from(f32::from(FONT_SIZE))) as f32;
-        let line_height = match values.get(LINE_HEIGHT_KEY, 0.0) as f32 {
-            0.0 => (font_size * (LINE_HEIGHT / FONT_SIZE)).round(),
-            height => height.max(font_size),
-        };
+        let line_height = line_height(px(font_size), values.get(LINE_HEIGHT_KEY, 0.0) as f32);
         let tab_size = values.get(TAB_SIZE_KEY, TAB_SIZE as i64) as usize;
         let interval = CURSOR_BLINK_INTERVAL.as_millis() as i64;
         let interval = values.get(CURSOR_BLINK_INTERVAL_KEY, interval) as u64;
         Self {
             font_family: values.get(FONT_FAMILY_KEY, FONT_FAMILY.to_owned()).into(),
             font_size: px(font_size),
-            line_height: px(line_height),
+            line_height,
             tab_size,
             indentation: match values.get(INSERT_SPACES_KEY, INDENTATION != Indentation::Tab) {
                 true => Indentation::Spaces(tab_size),
@@ -217,8 +214,7 @@ pub fn set_language_indentation(
     let values = values.map(|(key, value)| (language_key(language, key), value));
 
     let window = window.window_handle().window_id();
-    let projects = cx.try_global::<WindowProjects>();
-    let project = projects.and_then(|all| all.0.get(&window)?.upgrade());
+    let project = window_project(window, cx);
     settings.update(cx, |settings, cx| {
         let is_set = |project: &Arc<Path>| {
             let mut keys = values.iter().map(|(key, _)| key);
@@ -228,6 +224,15 @@ pub fn set_language_indentation(
         let mut values = values.iter();
         values.try_for_each(|(key, value)| settings.set(key, Some(value), project.as_deref(), cx))
     })
+}
+
+/// The height of a line of letters of `font_size`, as a setting says it: no less than the
+/// letters, and with 0 in proportion to them.
+pub fn line_height(font_size: Pixels, set: f32) -> Pixels {
+    match set {
+        0.0 => (font_size * (LINE_HEIGHT / FONT_SIZE)).round(),
+        height => px(height).max(font_size),
+    }
 }
 
 /// The settings of a project, or of no project, for a text in a language.
@@ -253,7 +258,7 @@ impl Values<'_> {
 
 /// The folder of the project each window shows.
 #[derive(Default)]
-pub(crate) struct WindowProjects(HashMap<WindowId, Weak<Path>>);
+struct WindowProjects(HashMap<WindowId, Weak<Path>>);
 
 impl Global for WindowProjects {}
 
@@ -267,6 +272,22 @@ pub fn set_window_project(window: &Window, project: Option<&Arc<Path>>, cx: &mut
         Some(project) => projects.insert(window, Arc::downgrade(project)),
         None => projects.remove(&window),
     };
+}
+
+/// The project `window` shows, as [`set_window_project`] was told.
+pub fn window_project(window: WindowId, cx: &App) -> Option<Arc<Path>> {
+    cx.try_global::<WindowProjects>()?.0.get(&window)?.upgrade()
+}
+
+/// Calls `changed` whenever the settings change, or the project a window shows: what a window
+/// is drawn with may be another now.
+pub fn observe_settings<T: 'static>(
+    cx: &mut Context<T>,
+    changed: fn(&mut T, &mut Context<T>),
+) -> [Option<Subscription>; 2] {
+    let settings = Settings::global(cx);
+    let settings = settings.map(|it| cx.subscribe(&it, move |this, _, _, cx| changed(this, cx)));
+    [settings, Some(cx.observe_global::<WindowProjects>(changed))]
 }
 
 #[cfg(test)]

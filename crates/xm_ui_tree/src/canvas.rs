@@ -16,7 +16,6 @@ use lyon::tessellation::{
     BuffersBuilder, FillOptions, FillTessellator, FillVertex, StrokeOptions, StrokeTessellator,
     StrokeVertex, VertexBuffers,
 };
-use xm_editor::settings::FONT_FAMILY;
 use xm_theme::{Color, ThemeColors};
 
 use crate::{Event, NodeId, NodeKind, PointerAction, TreeView};
@@ -383,7 +382,7 @@ impl TreeView {
             });
         }));
         let system = cx.text_system();
-        let code = system.resolve_font(&font(FONT_FAMILY));
+        let code = system.resolve_font(&font(self.code_font.clone()));
         let character = system.ch_advance(code, px(1.0)).unwrap_or(px(0.6));
         cx.emit(Event::CanvasResized {
             node: id,
@@ -391,6 +390,14 @@ impl TreeView {
             height: size.height.into(),
             character_width: character.into(),
         });
+    }
+
+    /// The font of code is another one: the plugins are told again how wide its characters
+    /// are, with the size, after the next draw.
+    pub(crate) fn forget_told_sizes(&mut self) {
+        for state in self.canvases.values_mut() {
+            state.told = Size::default();
+        }
     }
 
     /// The pointer moved, over the canvas or not.
@@ -568,7 +575,8 @@ impl TreeView {
             return crate::image::problem(place, text, colors);
         }
         let shown = shown.and_then(Result::ok);
-        let (colors, font, font_size) = (*colors, self.font.clone(), self.font_size);
+        let (colors, font_size) = (*colors, self.font_size);
+        let fonts = [self.font.clone(), font(self.code_font.clone())];
         let (wants_pointer, navigable) = (drawing.pointer, drawing.navigable);
         let view = cx.entity().downgrade();
         let listener = view.clone();
@@ -611,7 +619,7 @@ impl TreeView {
                                 }
                             }
                         } else {
-                            paint(command, camera, &colors, &font, font_size, window, cx);
+                            paint(command, camera, &colors, &fonts, font_size, window, cx);
                         }
                     }
                 });
@@ -651,7 +659,7 @@ fn paint(
     command: &Command,
     camera: Camera,
     colors: &ThemeColors,
-    base: &Font,
+    [base, code]: &[Font; 2],
     base_size: Pixels,
     window: &mut Window,
     cx: &mut App,
@@ -686,7 +694,7 @@ fn paint(
                 return;
             }
             let mut font = if *monospace {
-                font(FONT_FAMILY)
+                code.clone()
             } else {
                 base.clone()
             };
@@ -1170,6 +1178,63 @@ mod tests {
             assert!(Arc::ptr_eq(shown, last.as_ref().unwrap()));
         });
         assert_eq!(sizes.borrow().len(), 3);
+    }
+
+    #[gpui::test]
+    fn the_font_of_code_is_that_of_the_settings_and_the_plugin_is_told(cx: &mut TestAppContext) {
+        use xm_settings::{READ_INTERVAL, Settings, SettingsRegistry};
+
+        let file = std::env::temp_dir().join(format!("xm-ui-tree-font-{}", std::process::id()));
+        let mut registry = SettingsRegistry::default();
+        xm_editor::register_settings(&mut registry).unwrap();
+        std::fs::write(&file, "editor.font_family = 'Courier'").unwrap();
+        cx.update(|cx| {
+            xm_theme::init(cx);
+            Settings::init(registry, Some(file.clone()), cx);
+        });
+        let canvas = Canvas {
+            width: None,
+            height: None,
+            commands: Arc::new([]),
+            pointer: false,
+            navigable: false,
+        };
+        let node = |id, kind, children| Node { id, kind, children };
+        let tree = Tree {
+            root: 1,
+            nodes: vec![
+                node(1, NodeKind::Column, vec![2, 3]),
+                node(2, NodeKind::Markdown("`code`".into()), Vec::new()),
+                node(3, NodeKind::Canvas(canvas), Vec::new()),
+            ],
+        };
+        let told = Rc::new(RefCell::new(0));
+        let seen = told.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            cx.subscribe(&cx.entity(), move |_, _, event: &Event, _| {
+                if let Event::CanvasResized { node: 3, .. } = event {
+                    *seen.borrow_mut() += 1;
+                }
+            })
+            .detach();
+            TreeView::new(tree, window, cx).unwrap()
+        });
+        let wait = |cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(READ_INTERVAL);
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| view.code_font.to_string())
+        };
+        assert_eq!((wait(cx).as_str(), *told.borrow()), ("Courier", 1));
+        // Its characters may have another width, though the canvas has the same size.
+        std::fs::write(&file, "editor.font_family = 'Monaco'").unwrap();
+        assert_eq!((wait(cx).as_str(), *told.borrow()), ("Monaco", 2));
+        std::fs::write(
+            &file,
+            "editor.font_family = 'Monaco'\neditor.font_size = 20",
+        )
+        .unwrap();
+        assert_eq!((wait(cx).as_str(), *told.borrow()), ("Monaco", 2));
+        let _ = std::fs::remove_file(&file);
     }
 
     #[gpui::test]

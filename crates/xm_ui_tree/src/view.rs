@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, Font, Pixels, SharedString, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, Font, Pixels, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
-use xm_editor::{Editor, EditorEvent};
+use xm_editor::settings::observe_settings;
+use xm_editor::{Editor, EditorEvent, EditorOptions};
 use xm_theme::ThemeColors;
 
 #[cfg(test)]
@@ -47,9 +48,16 @@ pub struct TreeView {
     /// The font around the view, as of this draw.
     pub(crate) font: Font,
     pub(crate) font_size: Pixels,
+    /// The font of code: the editor's, in the settings of the window.
+    pub(crate) code_font: SharedString,
+    _settings: [Option<Subscription>; 2],
 }
 
 impl EventEmitter<Event> for TreeView {}
+
+fn code_font(window: &Window, cx: &App) -> SharedString {
+    EditorOptions::of_window(window.window_handle().window_id(), None, cx).font_family
+}
 
 impl TreeView {
     /// # Errors
@@ -64,6 +72,8 @@ impl TreeView {
             canvases: HashMap::new(),
             font: window.text_style().font(),
             font_size: window.rem_size(),
+            code_font: code_font(window, cx),
+            _settings: observe_settings(cx, |_, cx| cx.notify()),
         };
         cx.on_release(|view, cx| view.forget_images(cx)).detach();
         cx.observe_global::<xm_markdown::CodeHighlighter>(Self::highlight_markdowns)
@@ -277,6 +287,11 @@ impl Render for TreeView {
         let colors = xm_theme::colors(cx);
         let around = window.text_style();
         self.font = around.font();
+        let code_font = code_font(window, cx);
+        if self.code_font != code_font {
+            self.code_font = code_font;
+            self.forget_told_sizes();
+        }
         self.font_size = around.font_size.to_pixels(window.rem_size());
         div()
             .size_full()

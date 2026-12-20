@@ -105,6 +105,7 @@ mod status_popup;
 mod tabs;
 mod terminal_keys;
 mod terminal_panel;
+mod terminal_settings;
 mod test_explorer;
 mod test_markers;
 mod tests_panel;
@@ -179,6 +180,7 @@ pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use settings::{SETTINGS_FILE_VARIABLE, init_settings, user_settings_file};
 pub use settings_tab::Scope as SettingsScope;
 pub use terminal_panel::TerminalPanel;
+pub use terminal_settings::register_terminal_settings;
 pub use test_explorer::{
     TestRequest, Tests, cancel_test_run, debug_test, finish_test_run, run_tests, test_output,
 };

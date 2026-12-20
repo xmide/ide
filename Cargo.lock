@@ -8490,6 +8490,7 @@ dependencies = [
  "xm_actions",
  "xm_editor",
  "xm_markdown",
+ "xm_settings",
  "xm_text",
  "xm_theme",
 ]

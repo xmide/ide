@@ -7,7 +7,6 @@ use gpui::{
     Subscription, Task, UnderlineStyle, Window, WindowId, canvas, div, font, point, prelude::*, px,
     size,
 };
-use xm_settings::Settings;
 use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection, Selections};
 use xm_theme::Color;
 
@@ -21,7 +20,7 @@ use crate::document::{Document, DocumentEvent};
 use crate::markers::GutterPlace;
 use crate::measure::LineMeasure;
 use crate::scroll::{Scroll, ScrollLimits, revealing, visible_rows};
-use crate::settings::{EditorOptions, WindowProjects};
+use crate::settings::{EditorOptions, observe_settings};
 
 /// Empty space kept to the right of the longest line, in characters, so its end is not glued
 /// to the edge when scrolled all the way right.
@@ -209,15 +208,12 @@ impl Editor {
         document.update(cx, |document, _| {
             document.set_default_indentation(options.indentation, options.indentation_is_set)
         });
-        let on_settings = Settings::global(cx)
-            .map(|settings| cx.subscribe(&settings, |editor, _, _, cx| editor.update_options(cx)));
-        let on_project = cx.observe_global::<WindowProjects>(Self::update_options);
         Self {
             document,
             document_version,
             options,
             window,
-            _options_subscriptions: [on_settings, Some(on_project)],
+            _options_subscriptions: observe_settings(cx, Self::update_options),
             _document_subscription: document_subscription,
             highlights: Vec::new(),
             underlines: Vec::new(),

@@ -21,6 +21,7 @@ xm_theme.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 xm_actions.workspace = true
+xm_settings.workspace = true
 xm_text.workspace = true
 
 [lints]
