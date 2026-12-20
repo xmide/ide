@@ -55,7 +55,7 @@ fn every_item_of_the_menus_is_a_command_of_the_palette(cx: &mut TestAppContext) 
             .collect();
         let expected = ["xmide", "File", "Edit", "Selection", "View", "Go", "Run"];
         assert_eq!(names[..7], expected);
-        assert_eq!(names[7..], ["Terminal", "Window"]);
+        assert_eq!(names[7..], ["Terminal", "Window", "Help"]);
     });
 }
 
@@ -272,4 +272,48 @@ fn a_new_window_has_its_own_folder(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.windows() == [first.into()]);
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[gpui::test]
+fn help_opens_the_repository_and_a_new_report_without_a_window(cx: &mut TestAppContext) {
+    let file = std::env::temp_dir().join(format!("xmide-help-{}", std::process::id()));
+    start(file.join("settings.toml"), cx);
+    let items = items(menus::menus(&[]));
+    for (name, url) in [
+        ("Help > xmide Repository", "https://github.com/xmide/ide"),
+        (
+            "Help > Report a Problem",
+            "https://github.com/xmide/ide/issues/new",
+        ),
+    ] {
+        let (_, action) = items.iter().find(|(item, _)| item == name).unwrap();
+        cx.update(|cx| cx.dispatch_action(&**action));
+        assert_eq!(cx.opened_url().as_deref(), Some(url));
+    }
+    assert!(cx.windows().is_empty());
+    assert!(cx.update(|cx| cx.is_action_available(&About)));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_menu_of_the_application_has_what_macos_expects() {
+    let application = menus::menus(&[]).remove(0);
+    let name = |item: &MenuItem| match item {
+        MenuItem::Action { name, .. } => name.to_string(),
+        MenuItem::SystemMenu(menu) => menu.name.to_string(),
+        MenuItem::Submenu(menu) => menu.name.to_string(),
+        MenuItem::Separator => "-".to_string(),
+    };
+    let names: Vec<_> = application.items.iter().map(name).collect();
+    assert_eq!(names[..2], ["About xmide", "-"]);
+    let last = [
+        "Services",
+        "-",
+        "Hide xmide",
+        "Hide Others",
+        "Show All",
+        "-",
+    ];
+    assert_eq!(names[names.len() - 7..names.len() - 1], last);
+    assert_eq!(names.last().unwrap(), "Quit xmide");
 }

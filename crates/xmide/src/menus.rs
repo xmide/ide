@@ -12,7 +12,7 @@ use xm_plugins::{InstallFromFolder, ReloadPlugins};
 use xm_theme::ToggleTheme;
 use xm_workspace::*;
 
-use crate::{NewWindow, Quit};
+use crate::{About, NewWindow, OpenRepository, Quit, ReportProblem, platform};
 
 /// Every menu, in the order of the menu bar. `recent` are the folders opened last.
 pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
@@ -29,6 +29,7 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
             vec![MenuItem::action("New Terminal", NewTerminal)],
         ),
         window(),
+        help(),
     ]
 }
 
@@ -45,15 +46,18 @@ fn application() -> Menu {
         MenuItem::action("Install from Folder...", InstallFromFolder),
         MenuItem::action("Reload Plugins", ReloadPlugins),
     ];
-    let items = vec![
+    let mut items = vec![
+        MenuItem::action("About xmide", About),
+        MenuItem::separator(),
         MenuItem::action("Settings...", OpenSettings),
         MenuItem::action("Open Settings File", OpenSettingsFile),
         MenuItem::action("Open Project Settings File", OpenProjectSettingsFile),
         MenuItem::separator(),
         MenuItem::submenu(menu("Plugins", plugins)),
         MenuItem::separator(),
-        MenuItem::action("Quit xmide", Quit),
     ];
+    items.extend(platform::application_items());
+    items.push(MenuItem::action("Quit xmide", Quit));
     menu("xmide", items)
 }
 
@@ -196,4 +200,12 @@ fn window() -> Menu {
         MenuItem::action("Zoom", Zoom),
     ];
     menu("Window", items)
+}
+
+fn help() -> Menu {
+    let items = vec![
+        MenuItem::action("xmide Repository", OpenRepository),
+        MenuItem::action("Report a Problem", ReportProblem),
+    ];
+    menu("Help", items)
 }

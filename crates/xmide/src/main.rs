@@ -21,7 +21,14 @@ use xm_workspace::{
     TerminalPanel, TestsPanel, Workspace,
 };
 
-actions!(xmide, [NewWindow, Quit]);
+actions!(
+    xmide,
+    [About, NewWindow, OpenRepository, Quit, ReportProblem]
+);
+
+/// Where the code of xmide is, and a new report of a problem.
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+const NEW_REPORT: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new");
 
 /// Keys that work out of the box. User keymaps will be layered on top later.
 fn default_keymap() -> Keymap {
@@ -84,13 +91,17 @@ fn init_actions(cx: &mut App) {
     let mut registry = ActionRegistry::new();
     registry
         .register("app.quit", "Quit xmide", Quit)
+        .and_then(|()| registry.register("app.about", "About xmide", About))
         .and_then(|()| registry.register("app.new_window", "New Window", NewWindow))
+        .and_then(|()| registry.register("app.open_repository", "xmide Repository", OpenRepository))
+        .and_then(|()| registry.register("app.report_problem", "Report a Problem", ReportProblem))
+        .and_then(|()| platform::register_actions(&mut registry))
         .and_then(|()| xm_workspace::register_actions(&mut registry))
         .and_then(|()| xm_editor::register_actions(&mut registry))
         .and_then(|()| xm_theme::register_actions(&mut registry))
         .and_then(|()| xm_plugins::register_actions(&mut registry))
         .expect("built-in action ids are unique");
-    let keymap = default_keymap();
+    let keymap = platform::bind_keys(default_keymap());
     keymap
         .install(&registry, cx)
         .expect("the default keymap is valid");
@@ -99,6 +110,10 @@ fn init_actions(cx: &mut App) {
 
     // Not `cx.quit()`: the workspace first asks about unsaved changes.
     cx.on_action(|_: &Quit, cx| xm_workspace::quit(cx));
+    cx.on_action(|_: &About, cx| platform::show_about(env!("CARGO_PKG_VERSION"), cx));
+    cx.on_action(|_: &OpenRepository, cx| cx.open_url(REPOSITORY));
+    cx.on_action(|_: &ReportProblem, cx| cx.open_url(NEW_REPORT));
+    platform::handle_actions(cx);
     // Later: the active window, which the new one goes beside, is handling the action now.
     cx.on_action(|_: &NewWindow, cx| {
         cx.defer(|cx| {

@@ -5,6 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+repository = "https://github.com/xmide/ide"
 
 [workspace.dependencies]
 # Apache-2.0. The pseudo-terminal and the terminal emulation of xm_terminal (decision-31).
@@ -29,6 +30,7 @@ rustix = { version = "1", features = ["process"] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSData",
+    "NSDictionary",
     "NSError",
     "NSFileManager",
     "NSString",
