@@ -46,6 +46,7 @@ fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vi
             .bind("f4", "workspace.next_search_result")
             .bind("shift-f4", "workspace.previous_search_result")
             .bind("cmd-n", "workspace.new_tab")
+            .bind("cmd-,", "workspace.open_settings")
             .bind("cmd-s", "workspace.save")
             .bind("shift-alt-f", "workspace.format_document")
             .bind("f9", "workspace.toggle_breakpoint")
@@ -13893,4 +13894,122 @@ fn the_settings_of_the_open_folder_are_read_and_what_is_wrong_is_told(cx: &mut T
     open(&other.0, cx);
     assert_eq!(wrap(cx), Some(false), "another folder is open");
     assert_eq!(indentation(cx), "Tab");
+}
+
+#[gpui::test]
+fn the_settings_tab_lists_finds_and_shows_the_settings_of_each_scope(cx: &mut TestAppContext) {
+    use xm_settings::{Kind, PROJECT_FILE, Setting, SettingsRegistry, Value};
+
+    let home = TestFolder::new("settings-tab-user", &["settings.toml"]);
+    let folder = TestFolder::new("settings-tab", &["a.txt"]);
+    let real = folder.0.canonicalize().unwrap();
+    let user_file = home.0.join("settings.toml");
+    std::fs::write(&user_file, "editor.tab_size = 2\n").unwrap();
+    let mut registry = SettingsRegistry::default();
+    xm_editor::register_settings(&mut registry).unwrap();
+    let all = registry.all().count() + 1;
+    let names = Setting {
+        key: "files.hidden_names".into(),
+        kind: Kind::List,
+        default: Value::List(Vec::new()),
+        description: "For a test.".into(),
+    };
+    registry.register(names).unwrap();
+    cx.update(|cx| init_settings(registry, Some(user_file.clone()), cx));
+    let (workspace, cx) = open_workspace(cx);
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+    let found = |cx: &mut gpui::VisualTestContext| {
+        let tab = workspace.read_with(cx, |it, _| it.settings_tab.clone());
+        let tab = tab.and_then(|tab| tab.upgrade()).unwrap();
+        tab.read_with(cx, |tab, cx| tab.listed(tab.found(cx)))
+    };
+    let keys = |cx: &mut gpui::VisualTestContext| {
+        let rows = found(cx).into_iter();
+        rows.map(|row| row.key.to_string()).collect::<Vec<_>>()
+    };
+    let tab_size = |cx: &mut gpui::VisualTestContext| {
+        let row = found(cx).into_iter().find(|row| row.title == "Tab Size");
+        let row = row.unwrap();
+        let default = row.modified_from.map(|it| it.to_string());
+        (row.value.to_string(), default)
+    };
+
+    // The tabs, and the one in front.
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        let front = workspace.read_with(cx, |workspace, cx| {
+            let title = workspace.pane.read(cx).active_title();
+            title.unwrap().to_string()
+        });
+        (panes_state(&workspace, cx), front)
+    };
+    let in_front = |all: &str, front: &str| (format!("[{all}]"), front.to_owned());
+
+    // Once open, the same tab is gone back to.
+    cx.simulate_keystrokes("cmd-,");
+    assert_eq!(tabs(cx), in_front("Untitled-1,Settings", "Settings"));
+    cx.simulate_keystrokes("cmd-n cmd-,");
+    let all_tabs = "Untitled-1,Settings,Untitled-2";
+    assert_eq!(tabs(cx), in_front(all_tabs, "Settings"));
+
+    let rows = found(cx);
+    assert_eq!(rows.len(), all);
+    let hidden = rows.last().unwrap();
+    assert_eq!(
+        (hidden.category.as_ref(), hidden.title.as_ref()),
+        ("Files", "Hidden Names")
+    );
+    assert_eq!(hidden.value, "(empty)");
+    assert_eq!(tab_size(cx), ("2".into(), Some("4".into())));
+    assert!(
+        cx.debug_bounds("setting-modified-editor.tab_size")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("setting-modified-editor.font_size")
+            .is_none()
+    );
+
+    // There is no project to choose until a folder is open.
+    assert!(cx.debug_bounds("settings-scope-Project").is_none());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+    });
+    cx.run_until_parked();
+    click("settings-scope-Project", cx);
+    assert_eq!(tab_size(cx), ("2".into(), None), "the user's holds there");
+
+    // A category at a time.
+    click("settings-category-Files", cx);
+    assert_eq!(keys(cx), ["files.hidden_names"]);
+
+    // The search has the keyboard. By key, by title and by description, whatever the case;
+    // and what it finds shows, though another category was chosen.
+    for (query, key) in [
+        ("editor.tab_s", "editor.tab_size"),
+        ("HEIGHT line", "editor.line_height"),
+        ("monospace", "editor.font_family"),
+    ] {
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input(query);
+        cx.run_until_parked();
+        assert_eq!(keys(cx), [key], "{query}");
+    }
+
+    // The project's file is made when it is first opened, and says nothing.
+    let file = real.join(PROJECT_FILE);
+    click("settings-open-file", cx);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.lines().all(|line| line.starts_with('#')), "{text}");
+    let all_tabs = format!("{all_tabs},settings.toml");
+    assert_eq!(tabs(cx), in_front(&all_tabs, "settings.toml"));
+    // The user's is there, and stays as it is.
+    cx.simulate_keystrokes("cmd-,");
+    click("settings-scope-User", cx);
+    click("settings-open-file", cx);
+    let text = std::fs::read_to_string(&user_file).unwrap();
+    assert_eq!(text, "editor.tab_size = 2\n");
 }

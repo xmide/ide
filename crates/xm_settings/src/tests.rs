@@ -108,6 +108,22 @@ fn the_project_goes_before_the_user_and_both_before_the_default(cx: &mut TestApp
         assert_eq!(font.as_deref(), Some("Mono"));
         assert_eq!(settings.get::<bool>("editor.size", None), None);
         assert_eq!(settings.get::<bool>("nothing", None), None);
+        // What each file says by itself.
+        let set = |project| {
+            settings
+                .set_in("editor.size", project)
+                .map(Value::to_string)
+        };
+        assert_eq!(
+            (set(None), set(Some(&one))),
+            (Some("2".into()), Some("8".into()))
+        );
+        assert_eq!(set(Some(&other)), None);
+        assert_eq!(settings.file(None), Some(&*files.user()));
+        assert_eq!(
+            settings.file(Some(&other)),
+            Some(&*other.join(PROJECT_FILE))
+        );
         assert_eq!(settings.problems().count(), 0);
     });
 }

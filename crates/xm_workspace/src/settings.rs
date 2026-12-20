@@ -6,10 +6,22 @@ use std::path::{Path, PathBuf};
 use gpui::{App, Context, Window};
 use xm_settings::{Problem, Settings, SettingsEvent, SettingsRegistry};
 
+use crate::settings_tab::Scope;
+use crate::user_run_configurations::ensure_file;
 use crate::{Notification, NotificationLevel, Workspace, notify};
 
 /// Environment variable that names the user's settings file, in place of their own.
 pub const SETTINGS_FILE_VARIABLE: &str = "XMIDE_SETTINGS_FILE";
+
+/// What a settings file is made with: how it is written, all of it in comments.
+const NEW_FILE: &str = "\
+# Settings, in groups. The Settings tab lists all there are. For example:
+#
+# [editor]
+# font_size = 14
+#
+# Those in .xmide/settings.toml of a project go before the user's.
+";
 
 /// The user's settings file: the one [`SETTINGS_FILE_VARIABLE`] names, or
 /// `xmide/settings.toml` in the user's data folder. `None` if the system has no such folder.
@@ -67,5 +79,29 @@ impl Workspace {
         self.settings_project = Settings::global(cx)
             .map(|settings| settings.update(cx, |settings, cx| settings.open_project(folder, cx)));
         xm_editor::set_window_project(window, self.settings_project.as_ref(), cx);
+    }
+
+    /// Shows the settings file of `scope` in a tab, made first if there is none.
+    pub(crate) fn open_settings_file(
+        &mut self,
+        scope: Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self.settings_project.as_deref();
+        let project = project.filter(|_| scope == Scope::Project);
+        let settings = Settings::global(cx);
+        let file = settings.and_then(|it| it.read(cx).file(project).map(Path::to_path_buf));
+        let Some(file) = file else {
+            return;
+        };
+        match ensure_file(&file, NEW_FILE) {
+            Ok(()) => self.open_file(file, window, cx),
+            Err(error) => {
+                let text = format!("{} could not be written: {error}", file.display());
+                let level = NotificationLevel::Error;
+                notify(Notification::new(level, "Settings", text), cx);
+            }
+        }
     }
 }

@@ -95,6 +95,7 @@ mod search_panel;
 mod secondary_dock;
 mod session;
 mod settings;
+mod settings_tab;
 mod start_screen;
 mod status_bar;
 mod tabs;
@@ -216,6 +217,7 @@ actions!(
         NextSearchResult,
         PreviousSearchResult,
         OpenFolder,
+        OpenSettings,
         RefreshExplorer,
         NewFile,
         NewFolder,
@@ -298,6 +300,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         PreviousSearchResult,
     )?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
+    registry.register(
+        "workspace.open_settings",
+        "Preferences: Open Settings",
+        OpenSettings,
+    )?;
     registry.register(
         "workspace.refresh_explorer",
         "Refresh Explorer",
@@ -484,6 +491,8 @@ pub struct Workspace {
     project_watch: Option<project::ProjectWatch>,
     /// Keeps the settings of that folder read. See `settings.rs`.
     settings_project: Option<std::sync::Arc<std::path::Path>>,
+    /// The Settings tab, while it is open. See `settings_tab.rs`.
+    settings_tab: Option<gpui::WeakEntity<settings_tab::SettingsTab>>,
     /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
     /// open in it.
     pane: Entity<Pane>,
@@ -669,6 +678,7 @@ impl Workspace {
             project: None,
             project_watch: None,
             settings_project: None,
+            settings_tab: None,
             panes: vec![pane.clone()],
             pane_group: PaneGroup::new(pane.entity_id()),
             pane_drop: None,
@@ -1057,6 +1067,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &AddRunConfiguration, window, cx| {
                 this.add_run_configuration(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &EditRunConfigurations, window, cx| {
                 this.edit_run_configurations(window, cx);

@@ -1,6 +1,7 @@
 //! What can be set: the settings their owners declare, and the values each can have.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use gpui::SharedString;
 
@@ -12,6 +13,21 @@ pub enum Value {
     Number(f64),
     Text(String),
     List(Vec<String>),
+}
+
+/// The value as the user reads it, without the marks of TOML.
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Bool(it) => it.fmt(f),
+            Self::Integer(it) => it.fmt(f),
+            Self::Number(it) => it.fmt(f),
+            Self::Text(it) if it.is_empty() => f.write_str("(empty)"),
+            Self::Text(it) => f.write_str(it),
+            Self::List(all) if all.is_empty() => f.write_str("(empty)"),
+            Self::List(all) => f.write_str(&all.join(", ")),
+        }
+    }
 }
 
 /// A Rust type a [`Value`] can be read as.

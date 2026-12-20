@@ -129,15 +129,31 @@ impl Settings {
         project
     }
 
+    /// What the file of the project in the folder `project`, which is open, says or, with
+    /// `None`, the user's.
+    fn layer(&self, project: Option<&Path>) -> Option<&Layer> {
+        let Some(project) = project else {
+            return self.user.as_ref();
+        };
+        let is_it =
+            |(it, _): &&(Weak<Path>, Layer)| it.upgrade().is_some_and(|folder| *folder == *project);
+        self.projects.iter().find(is_it).map(|(_, layer)| layer)
+    }
+
+    /// The settings file of that project or, with `None`, the user's.
+    pub fn file(&self, project: Option<&Path>) -> Option<&Path> {
+        self.layer(project).map(|layer| layer.file.as_path())
+    }
+
+    /// The value that file gives to the setting `key`, if it does.
+    pub fn set_in(&self, key: &str, project: Option<&Path>) -> Option<&Value> {
+        self.layer(project)?.values.get(key)
+    }
+
     /// The value of the setting `key` in the project in the folder `project`, which is open,
     /// or where there is no project. `None` if there is no such setting.
     pub fn value(&self, key: &str, project: Option<&Path>) -> Option<&Value> {
-        let of_project = project.and_then(|project| {
-            let is_it = |(it, _): &&(Weak<Path>, Layer)| {
-                it.upgrade().is_some_and(|folder| *folder == *project)
-            };
-            self.projects.iter().find(is_it).map(|(_, layer)| layer)
-        });
+        let of_project = project.and_then(|project| self.layer(Some(project)));
         let mut layers = of_project.into_iter().chain(&self.user);
         layers
             .find_map(|layer| layer.values.get(key))

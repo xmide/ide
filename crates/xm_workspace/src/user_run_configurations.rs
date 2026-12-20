@@ -77,19 +77,24 @@ pub const USER_RUN_EXAMPLE: &str = r##"# Your own run configurations for this fo
 /// there is left as it is.
 pub(crate) fn ensure_user_run_file(folder: &Path) -> std::io::Result<PathBuf> {
     let path = folder.join(USER_RUN_FILE);
+    ensure_file(&path, USER_RUN_EXAMPLE)?;
+    Ok(path)
+}
+
+/// Writes the file at `path` with `text`, and the folders it is in, if there is none.
+pub(crate) fn ensure_file(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let new = std::fs::File::options()
         .write(true)
         .create_new(true)
-        .open(&path);
+        .open(path);
     match new {
-        Ok(mut file) => file.write_all(USER_RUN_EXAMPLE.as_bytes())?,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
+        Ok(mut file) => file.write_all(text.as_bytes()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
     }
-    Ok(path)
 }
 
 /// Who the user's run configurations are of, among the providers. Not a plugin's id: those
