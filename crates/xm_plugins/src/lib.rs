@@ -876,6 +876,7 @@ impl Plugins {
                 register_run(&manifest, cx);
                 register_language_servers(&manifest, &folder, cx);
                 register_debuggers(&manifest, &folder, cx);
+                register_settings(&manifest, cx);
                 // Its view tabs of an earlier run, in the folders that are open or will be.
                 let restorers = cx.default_global::<ViewTabRestorers>();
                 restorers.register(manifest.id.clone(), |saved, _, window, cx| {
@@ -1707,7 +1708,28 @@ fn register_debuggers(manifest: &Manifest, folder: &Path, cx: &mut App) {
 /// longer allow breakpoints. A
 /// window showing one of its views goes back to its first panel, and the files open in its
 /// editors are opened again as text.
+/// The plugin's settings, in Preferences and in the settings files from now on.
+fn register_settings(manifest: &Manifest, cx: &mut App) {
+    let Some(settings) = xm_settings::Settings::global(cx) else {
+        return;
+    };
+    let contributed = manifest.settings.iter();
+    let all = contributed.map(|it| convert::setting(manifest.setting_key(it), it));
+    let (id, name) = (manifest.id.as_str(), manifest.name.as_str());
+    let added = settings.update(cx, |settings, cx| {
+        settings.add_plugin(id, name, all.collect(), cx)
+    });
+    if let Err(error) = added {
+        let text = format!("The settings of {name} cannot be used: {error:?}");
+        let notification = Notification::new(NotificationLevel::Error, "Plugins", text);
+        xm_workspace::notify(notification, cx);
+    }
+}
+
 fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
+    if let Some(settings) = xm_settings::Settings::global(cx) {
+        settings.update(cx, |settings, cx| settings.remove_plugin(&manifest.id, cx));
+    }
     cx.update_global::<ActionRegistry, _>(|registry, cx| {
         for command in &manifest.commands {
             let action_id = format!("{}.{}", manifest.id, command.id);
@@ -2148,6 +2170,72 @@ mod tests {
         };
         apply(unloaded, cx);
         assert_eq!(titles(cx), [left[0].clone(), cut]);
+    }
+
+    #[gpui::test]
+    fn a_plugins_settings_are_there_while_it_is_active(cx: &mut TestAppContext) {
+        let folder =
+            std::env::temp_dir().join(format!("xm_plugins-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("settings.toml");
+        std::fs::write(&file, "acme.lint.jobs = 8\n").unwrap();
+        cx.update(|cx| {
+            xm_settings::Settings::init(xm_settings::SettingsRegistry::default(), Some(file), cx);
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+            cx.set_global(Plugins::default());
+        });
+        let manifest = r#"
+            id = "acme.lint"
+            name = "Lint"
+            version = "1.0.0"
+            api_version = "0.1"
+            entry = "lint.wasm"
+
+            [[contributes.settings]]
+            key = "jobs"
+            type = "integer"
+            min = 1
+            default = 4
+            description = "How many at once."
+
+            [[contributes.settings]]
+            key = "ratio"
+            type = "number"
+            default = 0.5
+            description = "A share."
+        "#;
+        let manifest = Box::new(Manifest::parse(manifest).unwrap());
+        let activated = PluginEvent::Activated {
+            manifest,
+            folder: PathBuf::from("/plugins/lint"),
+            icon: None,
+        };
+        apply(activated, cx);
+        // Its setting, as the file says, and with the bounds it was given or none.
+        let state = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let settings = xm_settings::Settings::global(cx).unwrap();
+                let settings = settings.read(cx);
+                let kind = settings
+                    .registry()
+                    .get("acme.lint.ratio")
+                    .map(|it| it.kind.clone());
+                let problems = settings.problems().count();
+                (settings.get::<i64>("acme.lint.jobs", None), kind, problems)
+            })
+        };
+        let any = xm_settings::Kind::Number {
+            min: f64::MIN,
+            max: f64::MAX,
+        };
+        assert_eq!(state(cx), (Some(8), Some(any), 0));
+        let unloaded = PluginEvent::Unloaded {
+            plugin_id: "acme.lint".into(),
+        };
+        apply(unloaded, cx);
+        assert_eq!(state(cx), (None, None, 0), "kept in the file, and quiet");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[gpui::test]

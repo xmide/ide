@@ -127,7 +127,8 @@ impl SettingsTab {
         let project = self.place(cx);
         let query = self.query.read(cx).buffer().text().to_lowercase();
         let row = |setting: &Setting| {
-            let (category, title) = names(&setting.key);
+            let (category, title) =
+                names(&setting.key, settings.registry().plugin_of(&setting.key));
             let text = format!("{} {category} {title} {}", setting.key, setting.description);
             let text = text.to_lowercase();
             // Every word, in any order.
@@ -478,16 +479,21 @@ impl SettingsTab {
 }
 
 /// The category and the title of a setting, from its key: `editor.font_size` is "Font Size"
-/// of "Editor".
-fn names(key: &str) -> (String, String) {
+/// of "Editor". One of a plugin, given as its id and its name, is in a category with the
+/// plugin's name: `acme.lint.check.on_save` of "Lint" is "Check On Save".
+fn names(key: &str, plugin: Option<(&SharedString, &SharedString)>) -> (String, String) {
     let words = |text: &str| {
-        let words = text.split(['_', '.']).map(|word| {
+        let words = text.split(['_', '.', '-']).map(|word| {
             let mut letters = word.chars();
             let first = letters.next().map(|first| first.to_uppercase().to_string());
             first.unwrap_or_default() + letters.as_str()
         });
         words.collect::<Vec<_>>().join(" ")
     };
+    if let Some((id, name)) = plugin {
+        let rest = key.strip_prefix(id.as_ref()).unwrap_or(key);
+        return (name.to_string(), words(rest.trim_start_matches('.')));
+    }
     match key.split_once('.') {
         Some((category, name)) => (words(category), words(name)),
         None => ("General".into(), words(key)),

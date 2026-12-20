@@ -188,9 +188,12 @@ pub enum RegisterError {
     WrongDefault(SharedString),
 }
 
-/// Every setting there is, by key.
+/// Every setting there is, by key, and the plugins that brought some, by id.
 #[derive(Clone, Debug, Default)]
-pub struct SettingsRegistry(BTreeMap<SharedString, Setting>);
+pub struct SettingsRegistry(
+    BTreeMap<SharedString, Setting>,
+    BTreeMap<SharedString, SharedString>,
+);
 
 impl SettingsRegistry {
     /// Adds a setting.
@@ -220,6 +223,65 @@ impl SettingsRegistry {
     /// The settings, by key.
     pub fn all(&self) -> impl Iterator<Item = &Setting> {
         self.0.values()
+    }
+
+    /// Adds the settings of the plugin `id`, called `name`: all, or none if one cannot be. Each
+    /// key starts with the id, as `acme.hello.check`.
+    ///
+    /// # Errors
+    /// As [`Self::register`], for the first that cannot be.
+    pub fn register_plugin(
+        &mut self,
+        id: &str,
+        name: &str,
+        settings: Vec<Setting>,
+    ) -> Result<(), RegisterError> {
+        let mut with = self.clone();
+        with.unregister_plugin(id);
+        for setting in settings {
+            if !is_in_group(&setting.key, id) {
+                return Err(RegisterError::KeyTaken(setting.key));
+            }
+            with.register(setting)?;
+        }
+        with.1.insert(id.to_owned().into(), name.to_owned().into());
+        *self = with;
+        Ok(())
+    }
+
+    /// Takes out the settings of the plugin `id`.
+    pub fn unregister_plugin(&mut self, id: &str) {
+        if self.1.remove(id).is_some() {
+            self.0.retain(|key, _| !is_in_group(key, id));
+        }
+    }
+
+    /// The id and the name of the plugin the setting `key` is of, if it is one's.
+    pub fn plugin_of(&self, key: &str) -> Option<(&SharedString, &SharedString)> {
+        self.1.iter().find(|(id, _)| is_in_group(key, id))
+    }
+
+    /// Whether `name`, a first name, is a group of the IDE's own settings.
+    fn is_core_group(&self, name: &str) -> bool {
+        let is_of_core = |it: &&Setting| self.plugin_of(&it.key).is_none();
+        name == LANGUAGES
+            || self
+                .all()
+                .filter(is_of_core)
+                .any(|it| is_in_group(&it.key, name))
+    }
+
+    /// Whether `key` can be that of a setting of a plugin that is not there now, or of a group
+    /// of its settings: its first two names are a plugin id, `publisher.name`, of no plugin that
+    /// is there, and the first is not a group of the IDE's own. Its value is kept in the file
+    /// for when the plugin comes back, and is not a mistake. With `group`, a key of one or two
+    /// names can also be the start of one.
+    pub(crate) fn is_of_absent_plugin(&self, key: &str, group: bool) -> bool {
+        let names: Vec<_> = key.split('.').collect();
+        let id = names.get(..2).map(|it| it.join("."));
+        let is_absent = id.is_none_or(|id| !self.1.contains_key(id.as_str()));
+        let long_enough = names.len() >= 3 || group;
+        long_enough && is_absent && !self.is_core_group(names[0])
     }
 
     /// Whether there are settings in the group `name`.

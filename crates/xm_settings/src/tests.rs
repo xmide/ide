@@ -317,3 +317,85 @@ fn a_language_can_have_its_own_value(cx: &mut TestAppContext) {
     assert_eq!(size("rust", Some(&folder), cx), Some("6".into()));
     assert_eq!(size("rust", None, cx), Some("2".into()));
 }
+
+#[gpui::test]
+fn a_plugins_settings_come_and_go_and_their_values_are_kept(cx: &mut TestAppContext) {
+    let files = Files::new("plugins");
+    let text = "[acme.lint]\nlevel = 'full'\ntypo = 1\n[other.tool.deep]\nx = 1\n\
+                [editr]\nsize = 1\n[editor.font]\nx = 1\n";
+    files.write(&files.user(), text);
+    let (settings, events) = open(&files, cx);
+    let reported = |settings: &Entity<Settings>, cx: &mut TestAppContext| {
+        settings.read_with(cx, |settings, _| {
+            let mut keys: Vec<_> = settings
+                .problems()
+                .filter_map(|it| it.key.clone())
+                .collect();
+            keys.sort();
+            keys
+        })
+    };
+    // No plugin: what may be of one is kept quiet, the rest is reported.
+    assert_eq!(reported(&settings, cx), ["editor.font", "editr.size"]);
+
+    let level = Setting {
+        key: "acme.lint.level".into(),
+        kind: Kind::Choice(vec!["fast".into(), "full".into()]),
+        default: Value::Text("fast".into()),
+        description: "How much.".into(),
+        per_language: false,
+    };
+    let add = |settings: &Entity<Settings>, setting: Setting, cx: &mut TestAppContext| {
+        settings.update(cx, |it, cx| {
+            it.add_plugin("acme.lint", "Lint", vec![setting], cx)
+        })
+    };
+    add(&settings, level.clone(), cx).unwrap();
+    cx.run_until_parked();
+    settings.read_with(cx, |settings, _| {
+        assert_eq!(
+            settings.get::<String>("acme.lint.level", None).as_deref(),
+            Some("full")
+        );
+        let plugin = settings.registry().plugin_of("acme.lint.level");
+        assert_eq!(
+            plugin.map(|(id, name)| (id.as_ref(), name.as_ref())),
+            Some(("acme.lint", "Lint"))
+        );
+    });
+    assert_eq!(
+        reported(&settings, cx),
+        ["acme.lint.typo", "editor.font", "editr.size"]
+    );
+    let told = events.take();
+    assert!(
+        told.contains(&changed(None, &["acme.lint.level"])),
+        "{told:?}"
+    );
+    assert!(
+        matches!(told.first(), Some(SettingsEvent::Problems(_))),
+        "{told:?}"
+    );
+
+    // Not of its own id, or a core one: nothing changes.
+    let mut wrong = level.clone();
+    wrong.key = "editor.size".into();
+    assert!(add(&settings, wrong, cx).is_err());
+    assert!(settings.read_with(cx, |it, _| it.registry().get("acme.lint.level").is_some()));
+
+    // Gone: its value stays in the file and is not reported; its setting is not there.
+    settings.update(cx, |it, cx| it.remove_plugin("acme.lint", cx));
+    cx.run_until_parked();
+    assert_eq!(reported(&settings, cx), ["editor.font", "editr.size"]);
+    assert_eq!(events.take(), [changed(None, &["acme.lint.level"])]);
+    settings.read_with(cx, |settings, _| {
+        assert_eq!(settings.get::<String>("acme.lint.level", None), None);
+        assert!(settings.registry().plugin_of("acme.lint.level").is_none());
+    });
+    assert!(
+        fs::read_to_string(files.user())
+            .unwrap()
+            .contains("level = 'full'")
+    );
+    assert_eq!(read_again(&events, cx), []);
+}

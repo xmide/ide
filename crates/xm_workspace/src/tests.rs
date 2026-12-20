@@ -14674,6 +14674,22 @@ fn the_settings_tab_lists_finds_and_shows_the_settings_of_each_scope(cx: &mut Te
     registry.register(names).unwrap();
     cx.update(|cx| init_settings(registry, Some(user_file.clone()), cx));
     let (workspace, cx) = open_workspace(cx);
+    // A plugin's: in a category of its name, named after its id.
+    let check = Setting {
+        key: "acme.lint.check.on-save".into(),
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        description: "For a test.".into(),
+        per_language: false,
+    };
+    cx.update(|_, cx| {
+        let settings = xm_settings::Settings::global(cx).unwrap();
+        let added = settings.update(cx, |it, cx| {
+            it.add_plugin("acme.lint", "Lint", vec![check], cx)
+        });
+        added.unwrap();
+    });
+    let all = all + 1;
     let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
         let bounds = cx.debug_bounds(selector).expect(selector);
         cx.simulate_click(bounds.center(), Modifiers::default());
@@ -14742,6 +14758,28 @@ fn the_settings_tab_lists_finds_and_shows_the_settings_of_each_scope(cx: &mut Te
     // A category at a time.
     click("settings-category-Files", cx);
     assert_eq!(keys(cx), ["files.hidden_names"]);
+    click("settings-category-Lint", cx);
+    let plugin = found(cx)
+        .into_iter()
+        .map(|row| (row.title.to_string(), row.key.to_string()));
+    let check = (
+        "Check On Save".to_string(),
+        "acme.lint.check.on-save".to_string(),
+    );
+    assert_eq!(plugin.collect::<Vec<_>>(), [check]);
+    // Gone with its plugin.
+    cx.update(|_, cx| {
+        let settings = xm_settings::Settings::global(cx).unwrap();
+        settings.update(cx, |it, cx| it.remove_plugin("acme.lint", cx));
+    });
+    cx.run_until_parked();
+    let rows = found(cx);
+    assert_eq!(
+        rows.len(),
+        all - 1,
+        "every other setting, as the category is gone"
+    );
+    assert!(rows.iter().all(|row| row.category != "Lint"));
 
     // The search has the keyboard. By key, by title and by description, whatever the case;
     // and what it finds shows, though another category was chosen.

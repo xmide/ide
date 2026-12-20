@@ -8404,6 +8404,7 @@ dependencies = [
  "xm_icons",
  "xm_plugin_api",
  "xm_plugin_host",
+ "xm_settings",
  "xm_text",
  "xm_theme",
  "xm_ui_tree",

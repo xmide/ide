@@ -58,6 +58,12 @@ impl Layer {
             return false;
         }
         self.text = text;
+        self.apply(registry);
+        true
+    }
+
+    /// Reads the text it has again, for the settings of `registry`.
+    pub fn apply(&mut self, registry: &SettingsRegistry) {
         self.problems.clear();
         let table = match &self.text {
             Ok(text) => parse(text.as_deref().unwrap_or_default()),
@@ -70,7 +76,6 @@ impl Layer {
             }
             Err(reason) => self.report(None, reason),
         }
-        true
     }
 
     /// Takes the values of `table`, which is the group `group` of the file.
@@ -89,6 +94,12 @@ impl Layer {
                 }
             } else if let (toml::Value::Table(inner), true) = (value, registry.is_group(&key)) {
                 self.take(inner, &key, registry);
+            } else if let (toml::Value::Table(inner), true) =
+                (value, registry.is_of_absent_plugin(&key, true))
+            {
+                self.take(inner, &key, registry);
+            } else if registry.is_of_absent_plugin(&key, false) {
+                // Kept for when its plugin comes back.
             } else {
                 self.report(Some(key), "there is no such setting".into());
             }

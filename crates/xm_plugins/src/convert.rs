@@ -395,3 +395,43 @@ pub(crate) fn run_configuration(
     };
     (kept, wrong)
 }
+
+/// A setting of a plugin, called `key` in the files, as the IDE's settings have it. Without a
+/// bound, a number can be any.
+pub(crate) fn setting(
+    key: String,
+    contributed: &xm_plugin_api::SettingContribution,
+) -> xm_settings::Setting {
+    use xm_plugin_api::{SettingKind, SettingValue};
+    use xm_settings::{Kind, Value};
+    let kind = match &contributed.kind {
+        SettingKind::Bool => Kind::Bool,
+        SettingKind::Integer { min, max } => Kind::Integer {
+            min: min.unwrap_or(i64::MIN),
+            max: max.unwrap_or(i64::MAX),
+        },
+        SettingKind::Number { min, max } => Kind::Number {
+            min: min.unwrap_or(f64::MIN),
+            max: max.unwrap_or(f64::MAX),
+        },
+        SettingKind::Text => Kind::Text,
+        SettingKind::Choice(values) => {
+            Kind::Choice(values.iter().cloned().map(Into::into).collect())
+        }
+        SettingKind::List => Kind::List,
+    };
+    let default = match &contributed.default {
+        SettingValue::Bool(it) => Value::Bool(*it),
+        SettingValue::Integer(it) => Value::Integer(*it),
+        SettingValue::Number(it) => Value::Number(*it),
+        SettingValue::Text(it) => Value::Text(it.clone()),
+        SettingValue::List(it) => Value::List(it.clone()),
+    };
+    xm_settings::Setting {
+        key: key.into(),
+        kind,
+        default,
+        description: contributed.description.clone().into(),
+        per_language: false,
+    }
+}

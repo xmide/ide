@@ -252,14 +252,64 @@ impl Settings {
         values
     }
 
-    /// Takes what was read from the files, and says what is different.
-    fn take(&mut self, read: Vec<(PathBuf, FileText)>, cx: &mut Context<Self>) {
+    /// Adds the settings of the plugin `id`, called `name`, or puts them in place of those it
+    /// had: the files are read again with them, and what changes is told.
+    ///
+    /// # Errors
+    /// As [`SettingsRegistry::register_plugin`]; nothing changes then.
+    pub fn add_plugin(
+        &mut self,
+        id: &str,
+        name: &str,
+        settings: Vec<Setting>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), RegisterError> {
+        let mut registry = self.registry.clone();
+        registry.register_plugin(id, name, settings)?;
+        self.change_registry(registry, cx);
+        Ok(())
+    }
+
+    /// Takes out the settings of the plugin `id`. Their values stay in the files, and are not
+    /// reported as mistakes.
+    pub fn remove_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut registry = self.registry.clone();
+        registry.unregister_plugin(id);
+        self.change_registry(registry, cx);
+    }
+
+    fn change_registry(&mut self, registry: SettingsRegistry, cx: &mut Context<Self>) {
+        let (places, before) = self.values_everywhere();
+        self.registry = registry;
+        let projects = self.projects.iter_mut().map(|(_, layer)| layer);
+        for layer in self.user.iter_mut().chain(projects) {
+            let problems = std::mem::take(&mut layer.problems);
+            layer.apply(&self.registry);
+            // Those told already are not told again.
+            if layer.problems.iter().any(|it| !problems.contains(it)) {
+                cx.emit(SettingsEvent::Problems(layer.problems.clone()));
+            }
+        }
+        self.tell_changes(places, before, cx);
+    }
+
+    /// Where a setting can have a value of its own, and the values there.
+    #[expect(clippy::type_complexity, reason = "said by the names")]
+    fn values_everywhere(
+        &mut self,
+    ) -> (Vec<Option<Arc<Path>>>, Vec<BTreeMap<SharedString, Value>>) {
         self.projects.retain(|(it, _)| it.strong_count() > 0);
         let places = self.places();
-        let before: Vec<_> = places
+        let before = places
             .iter()
             .map(|place| self.values_in(place.as_deref()))
             .collect();
+        (places, before)
+    }
+
+    /// Takes what was read from the files, and says what is different.
+    fn take(&mut self, read: Vec<(PathBuf, FileText)>, cx: &mut Context<Self>) {
+        let (places, before) = self.values_everywhere();
 
         let mut changed = false;
         for (file, text) in read {
@@ -276,10 +326,18 @@ impl Settings {
                 }
             }
         }
-        if !changed {
-            return;
+        if changed {
+            self.tell_changes(places, before, cx);
         }
+    }
 
+    /// Says which values are different in each place from those `before`.
+    fn tell_changes(
+        &self,
+        places: Vec<Option<Arc<Path>>>,
+        before: Vec<BTreeMap<SharedString, Value>>,
+        cx: &mut Context<Self>,
+    ) {
         for (project, before) in places.into_iter().zip(before) {
             let after = self.values_in(project.as_deref());
             let keys: BTreeSet<_> = before.keys().chain(after.keys()).collect();

@@ -14,6 +14,7 @@ xm_editor.workspace = true
 xm_icons.workspace = true
 xm_plugin_api.workspace = true
 xm_plugin_host.workspace = true
+xm_settings.workspace = true
 xm_text.workspace = true
 xm_theme.workspace = true
 xm_ui_tree.workspace = true
