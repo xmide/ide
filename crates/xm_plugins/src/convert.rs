@@ -435,3 +435,16 @@ pub(crate) fn setting(
         per_language: false,
     }
 }
+
+/// A value of the IDE's settings as a plugin is given it.
+pub(crate) fn setting_value(value: &xm_settings::Value) -> xm_plugin_api::SettingValue {
+    use xm_plugin_api::SettingValue;
+    use xm_settings::Value;
+    match value {
+        Value::Bool(it) => SettingValue::Bool(*it),
+        Value::Integer(it) => SettingValue::Integer(*it),
+        Value::Number(it) => SettingValue::Number(*it),
+        Value::Text(it) => SettingValue::Text(it.clone()),
+        Value::List(it) => SettingValue::List(it.clone()),
+    }
+}

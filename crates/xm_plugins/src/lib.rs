@@ -884,6 +884,7 @@ impl Plugins {
                     cx.update_global::<Plugins, _>(|plugins, _| plugins.restore_tab(saved, window));
                 });
                 let manifest = *manifest;
+                give_settings(&manifest, cx);
                 self.active.push(ActivePlugin { manifest, folder });
                 // Plugins are activated one at a time: these are all of this one.
                 for (plugin_id, view_id, count) in std::mem::take(&mut self.early_badges) {
@@ -1088,6 +1089,9 @@ impl Plugins {
             } => {
                 let root = root.display();
                 eprintln!("xmide: [{plugin_id}] was not asked what runs in {root}: {error}");
+            }
+            PluginEvent::SettingsChangeFailed { plugin_id, error } => {
+                eprintln!("xmide: [{plugin_id}] failed when its settings changed: {error}");
             }
             PluginEvent::ProjectCloseFailed {
                 plugin_id,
@@ -1726,6 +1730,58 @@ fn register_settings(manifest: &Manifest, cx: &mut App) {
     }
 }
 
+/// Gives the plugin the values of its settings: the user's and those of each open project.
+fn give_settings(manifest: &Manifest, cx: &mut App) {
+    let runtime = cx
+        .try_global::<Plugins>()
+        .and_then(|it| it.runtime.as_ref());
+    let (Some(runtime), Some(settings)) = (runtime, xm_settings::Settings::global(cx)) else {
+        return;
+    };
+    if manifest.settings.is_empty() {
+        return;
+    }
+    let settings = settings.read(cx);
+    let projects = settings.projects().map(Some);
+    let places = std::iter::once(None).chain(projects);
+    let in_place = |place: Option<std::sync::Arc<Path>>| {
+        let values = manifest.settings.iter().filter_map(|it| {
+            let value = settings.value(&manifest.setting_key(it), place.as_deref())?;
+            Some((it.key.clone(), convert::setting_value(value)))
+        });
+        let values = values.collect();
+        (place.map(|it| it.to_path_buf()), values)
+    };
+    runtime.set_settings(&manifest.id, places.map(in_place).collect());
+}
+
+/// Gives the running plugins the values of their settings again when one of them changes.
+fn give_settings_when_changed(cx: &mut App) {
+    let Some(settings) = xm_settings::Settings::global(cx) else {
+        return;
+    };
+    cx.subscribe(&settings, |_, event, cx| {
+        let xm_settings::SettingsEvent::Changed { keys, .. } = event else {
+            return;
+        };
+        let active = cx.try_global::<Plugins>().map(|it| it.active.as_slice());
+        let changed: Vec<Manifest> = active
+            .unwrap_or_default()
+            .iter()
+            .map(|it| &it.manifest)
+            .filter(|manifest| {
+                let id = format!("{}.", manifest.id);
+                keys.iter().any(|key| key.starts_with(&id))
+            })
+            .cloned()
+            .collect();
+        for manifest in &changed {
+            give_settings(manifest, cx);
+        }
+    })
+    .detach();
+}
+
 fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     if let Some(settings) = xm_settings::Settings::global(cx) {
         settings.update(cx, |settings, cx| settings.remove_plugin(&manifest.id, cx));
@@ -1811,6 +1867,7 @@ pub fn init_in(plugins_dir: Option<PathBuf>, cx: &mut App) {
             .run_command(&action.plugin_id, &action.command_id);
     });
     manage::handle_actions(cx);
+    give_settings_when_changed(cx);
     cx.set_global(Plugins {
         // Without a runtime nothing will ever be reported: there is nothing to wait for.
         ready: runtime.is_none(),

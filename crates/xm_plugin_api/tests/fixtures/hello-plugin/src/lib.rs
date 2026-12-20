@@ -10,7 +10,7 @@
 use std::sync::Mutex;
 
 use xm_plugin_api::guest::{
-    self, LogLevel, MessageLevel, Plugin,
+    self, LogLevel, MessageLevel, Plugin, SettingValue,
     decorations::{
         self, Color, DecorationSet, DocumentId, GutterMarker, LineText, MarkerIcon,
         RangeDecoration, RangeStyle, ThemeColor,
@@ -849,6 +849,26 @@ impl Plugin for Hello {
     fn cancel_test_run(run: tests::RunId) {
         tests::output(run, "cancelled\n");
         tests::finish(run);
+    }
+
+    /// Says which settings changed and what they are now: the user's, and in the project in
+    /// /work/a. Another plugin's cannot be read.
+    fn handle_settings_changed(keys: Vec<String>) {
+        let text = |value: Option<SettingValue>| match value {
+            Some(SettingValue::Text(it)) => it,
+            Some(SettingValue::Boolean(it)) => it.to_string(),
+            Some(_) => "something else".into(),
+            None => "none".into(),
+        };
+        let values = keys.iter().map(|key| {
+            let user = text(guest::get_setting(key, None));
+            let project = text(guest::get_setting(key, Some("/work/a/b.txt")));
+            format!("{key} = {user} / {project}")
+        });
+        let values: Vec<_> = values.collect();
+        let other = text(guest::get_setting("xmide.other.greeting", None));
+        let text = format!("Settings changed: {}; another's: {other}", values.join(", "));
+        guest::show_message(MessageLevel::Info, &text);
     }
 
     /// Says which project is closed, and whether its files can still be listed.

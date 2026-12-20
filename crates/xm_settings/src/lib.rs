@@ -233,6 +233,11 @@ impl Settings {
         layers.map(|layer| layer.file.clone()).collect()
     }
 
+    /// The folders of the projects that are open.
+    pub fn projects(&self) -> impl Iterator<Item = Arc<Path>> + '_ {
+        self.projects.iter().filter_map(|(it, _)| it.upgrade())
+    }
+
     /// Where a setting can have a value of its own: no project, and each one that is open.
     fn places(&self) -> Vec<Option<Arc<Path>>> {
         let projects = self.projects.iter().filter_map(|(it, _)| it.upgrade());

@@ -13,8 +13,8 @@ use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
 use crate::{
     EditorInstanceId, EditorRequest, HostHandler, LogLevel, MessageLevel, NotificationId,
-    OutputStream, Plugin, PluginError, PluginHost, PluginIcon, ProgressChange, SidecarEvent,
-    SidecarId, SidecarSpec, TextEdit,
+    OutputStream, Plugin, PluginError, PluginHost, PluginIcon, PluginSettings, ProgressChange,
+    SidecarEvent, SidecarId, SidecarSpec, TextEdit,
     decorations::{DecorationSet, DocumentId},
     platform,
     run::{RunConfiguration, RunDebug},
@@ -223,6 +223,9 @@ pub enum PluginEvent {
         root: PathBuf,
         error: String,
     },
+    /// A plugin failed when it was told with [`PluginRuntime::set_settings`] that some of its
+    /// settings changed.
+    SettingsChangeFailed { plugin_id: String, error: String },
     /// A plugin failed when it was told with [`PluginRuntime::close_project`] that the
     /// project at `root` is closed.
     ProjectCloseFailed {
@@ -668,6 +671,10 @@ enum Request {
         root: PathBuf,
         project: String,
     },
+    SetSettings {
+        plugin_id: String,
+        settings: PluginSettings,
+    },
     AskEditor {
         plugin_id: String,
         instance: EditorInstanceId,
@@ -1106,6 +1113,16 @@ impl PluginRuntime {
         });
     }
 
+    /// Gives the plugin the values of its settings, as [`Plugin::set_settings`]: it is told
+    /// which changed. A failure arrives as [`PluginEvent::SettingsChangeFailed`]; a plugin
+    /// that is not running is not told.
+    pub fn set_settings(&self, plugin_id: &str, settings: PluginSettings) {
+        let _ = self.requests.send(Request::SetSettings {
+            plugin_id: plugin_id.into(),
+            settings,
+        });
+    }
+
     /// Tells the plugin that the project at `root`, of the kind `project`, is not open in any
     /// window any more. The plugin is only called if it was asked about that project, and
     /// once until it is asked again. A failure arrives as
@@ -1423,6 +1440,18 @@ impl Plugins {
                         root,
                         error,
                     });
+                }
+            }
+            Request::SetSettings {
+                plugin_id,
+                settings,
+            } => {
+                if !self.running.contains_key(&plugin_id) {
+                    return;
+                }
+                let set = |plugin: &mut Plugin| plugin.set_settings(settings);
+                if let Err(error) = self.call(&plugin_id, set) {
+                    (self.emit)(PluginEvent::SettingsChangeFailed { plugin_id, error });
                 }
             }
             Request::CloseProject {

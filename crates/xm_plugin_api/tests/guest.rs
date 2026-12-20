@@ -53,6 +53,7 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
         exports,
         [
             "activate",
+            "handle-settings-changed",
             "run-command",
             "render-view",
             "handle-event",

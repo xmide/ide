@@ -35,3 +35,9 @@ debug = true
 
 [contributes.run]
 projects = ["quiet"]
+
+[[contributes.settings]]
+key = "level"
+type = "integer"
+default = 1
+description = "Nothing reads it."

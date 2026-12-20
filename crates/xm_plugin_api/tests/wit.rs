@@ -38,6 +38,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
         functions,
         [
             "close-progress",
+            "get-setting",
             "log",
             "set-view-badge",
             "show-message",
@@ -53,6 +54,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
         names(world.exports.iter()),
         [
             "activate",
+            "handle-settings-changed",
             "run-command",
             "render-view",
             "handle-event",

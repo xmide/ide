@@ -85,6 +85,7 @@ calls a method only for something the manifest declares or the plugin started:
 | `discover_tests`, `run_tests`, `debug_test`, `cancel_test_run` | `contributes.tests` |
 | `discover_run_configurations` | `contributes.run` |
 | `handle_project_closed` | `contributes.tests` and `contributes.run` |
+| `handle_settings_changed` | `contributes.settings` |
 | `handle_notification_closed` | notifications shown with `show_notification`, and progress the user cancels |
 | `handle_process_output`, `handle_process_exit` | processes the plugin started |
 
@@ -538,6 +539,29 @@ opened, or the window was closed. From then on its files cannot be read, and wha
 of it is dropped; runs of its tests that are going still have to be finished. If the project
 comes back, the plugin is asked about it again. It is not called for a project the plugin was
 never asked about, nor when the IDE quits.
+
+## Settings
+
+Options the user changes in Preferences are declared in the manifest's `contributes.settings`
+(decision-65). The plugin reads them with `get_setting` and is told when they change
+(decision-66):
+
+```rust,ignore
+fn handle_settings_changed(keys: Vec<String>) {
+    for key in keys {
+        // The user's value, and the one in the project that has this file, if it has one.
+        let user = guest::get_setting(&key, None);
+        let here = guest::get_setting(&key, Some("/work/app/src/main.rs"));
+    }
+}
+```
+
+A key is as the manifest writes it, without the plugin's id: a plugin reads only its own
+settings, and none can be written. Every value is the default where no settings file gives
+one. Until the IDE gives the values, as in `activate`, every setting has its default; right
+after `activate` the plugin is told the keys whose values differ. Later it is told each time one
+changes, for the user or in an open project; the keys may include one whose value is back to
+what it was.
 
 ## Languages
 

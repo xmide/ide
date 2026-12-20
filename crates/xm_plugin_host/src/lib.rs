@@ -22,7 +22,7 @@
 //! [`Plugin::process_output`] and [`Plugin::process_exited`].
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt, fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -35,7 +35,7 @@ use wasmtime::{
     component::{Component, HasSelf, Linker, ResourceTable},
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
-use xm_plugin_api::{Capability, MANIFEST_FILE, Manifest, ManifestError};
+use xm_plugin_api::{Capability, MANIFEST_FILE, Manifest, ManifestError, SettingValue};
 
 mod files;
 mod icon;
@@ -142,6 +142,11 @@ pub const MAX_TAB_STATE: usize = 64 * 1024;
 /// Identifies one open editor of a plugin: one tab. Chosen by whoever calls
 /// [`Plugin::open_editor`], and not to be reused while the plugin runs.
 pub type EditorInstanceId = u64;
+
+/// The values of a plugin's settings, by key without the plugin's id: the user's, with no
+/// folder, and those in each open project, with its folder. Each with the default where no
+/// file gives one.
+pub type PluginSettings = Vec<(Option<PathBuf>, BTreeMap<String, SettingValue>)>;
 
 /// Receives what a plugin asks of the IDE. One handler per loaded plugin; every call names the
 /// plugin by its manifest id.
@@ -465,6 +470,8 @@ struct State {
     test_runs: HashSet<RunId>,
     /// Those of them that are to say what to debug, and have not.
     debug_runs: HashSet<RunId>,
+    /// The values of its settings, as the IDE last gave them, or their defaults until then.
+    settings: PluginSettings,
     files_time: FilesTime,
     wasi: WasiCtx,
     table: ResourceTable,
@@ -557,6 +564,42 @@ impl bindings::xmide::plugin::host::Host for State {
     fn set_view_badge(&mut self, view_id: String, count: u32) {
         self.handler
             .set_view_badge(&self.plugin_id, &view_id, count);
+    }
+
+    fn get_setting(&mut self, key: String, path: Option<String>) -> Option<WitSettingValue> {
+        setting_in(&self.settings, &key, path.as_deref().map(Path::new)).map(to_wit)
+    }
+}
+
+use bindings::xmide::plugin::host::SettingValue as WitSettingValue;
+
+/// The value of `key` among `settings` for `path`: in the project with the longest folder that
+/// has it, else the user's.
+fn setting_in<'a>(
+    settings: &'a PluginSettings,
+    key: &str,
+    path: Option<&Path>,
+) -> Option<&'a SettingValue> {
+    let has = |folder: &Option<PathBuf>| match (folder, path) {
+        (Some(folder), Some(path)) => path.starts_with(folder),
+        _ => false,
+    };
+    let depth = |folder: &Option<PathBuf>| folder.as_ref().map_or(0, |it| it.components().count());
+    let project = settings.iter().filter(|(folder, _)| has(folder));
+    let project = project.max_by_key(|(folder, _)| depth(folder));
+    let user = settings.iter().find(|(folder, _)| folder.is_none());
+    project
+        .and_then(|(_, values)| values.get(key))
+        .or_else(|| user.and_then(|(_, values)| values.get(key)))
+}
+
+fn to_wit(value: &SettingValue) -> WitSettingValue {
+    match value {
+        SettingValue::Bool(it) => WitSettingValue::Boolean(*it),
+        SettingValue::Integer(it) => WitSettingValue::Integer(*it),
+        SettingValue::Number(it) => WitSettingValue::Number(*it),
+        SettingValue::Text(it) => WitSettingValue::Text(it.clone()),
+        SettingValue::List(it) => WitSettingValue::Texts(it.clone()),
     }
 }
 
@@ -893,6 +936,11 @@ impl PluginHost {
             projects: HashSet::new(),
             test_runs: HashSet::new(),
             debug_runs: HashSet::new(),
+            settings: {
+                let defaults = manifest.settings.iter();
+                let defaults = defaults.map(|it| (it.key.clone(), it.default.clone()));
+                vec![(None, defaults.collect())]
+            },
             may_spawn: manifest.capabilities.contains(&Capability::Process),
             handler,
             files_time: FilesTime {
@@ -1285,6 +1333,46 @@ impl Plugin {
             state.run_roots.remove(&root);
         }
         self.call(|exports, store| exports.call_handle_project_closed(store, &root, project))
+    }
+
+    /// Gives the plugin the values of its settings now, and tells it which keys changed in
+    /// any place: also a project that was not there or is gone, where a value is not the
+    /// user's. Keys the manifest does not declare are dropped. A plugin without settings, or
+    /// without a component, is not called.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn set_settings(&mut self, mut settings: PluginSettings) -> Result<(), PluginError> {
+        let declared: Vec<String> = self
+            .manifest
+            .settings
+            .iter()
+            .map(|it| it.key.clone())
+            .collect();
+        for (_, values) in &mut settings {
+            values.retain(|key, _| declared.contains(key));
+        }
+        let state = self.store.data_mut();
+        let old = std::mem::replace(&mut state.settings, settings);
+        let new = &state.settings;
+        let places: HashSet<_> = old
+            .iter()
+            .chain(new)
+            .map(|(folder, _)| folder.clone())
+            .collect();
+        let changed: Vec<String> = declared
+            .into_iter()
+            .filter(|key| {
+                places.iter().any(|folder| {
+                    let folder = folder.as_deref();
+                    setting_in(&old, key, folder) != setting_in(new, key, folder)
+                })
+            })
+            .collect();
+        if changed.is_empty() || self.exports.is_none() {
+            return Ok(());
+        }
+        self.call(|exports, store| exports.call_handle_settings_changed(store, &changed))
     }
 
     fn no_tests(&self, place: &str) -> PluginError {

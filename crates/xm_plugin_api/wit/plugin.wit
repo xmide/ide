@@ -69,6 +69,24 @@ interface host {
     /// while the view is not shown. The badge goes when the plugin is unloaded. Ignored for a
     /// view the plugin does not have.
     set-view-badge: func(view-id: string, count: u32);
+
+    /// The value of one of the plugin's settings (decision-66).
+    variant setting-value {
+        boolean(bool),
+        integer(s64),
+        number(f64),
+        text(string),
+        texts(list<string>),
+    }
+
+    /// The value of the plugin's setting `key`, as written in the manifest's
+    /// `contributes.settings`, without the plugin's id: so only the plugin's own settings can
+    /// be read. With `path`, the value in the open project whose folder has that file or
+    /// folder, which may be one of the project's own; without, or outside every project, the
+    /// user's. Either way the default where no settings file gives one. Empty for a key the
+    /// manifest does not declare. Until the IDE has given the values, as in `activate`, every
+    /// setting has its default: `handle-settings-changed` follows with those that differ.
+    get-setting: func(key: string, path: option<string>) -> option<setting-value>;
 }
 
 /// What every plugin implements.
@@ -91,6 +109,12 @@ world plugin {
 
     /// Called once, after the component is loaded and before anything else.
     export activate: func();
+
+    /// Tells the plugin that some of its settings may have another value now: `keys`, as in
+    /// `get-setting`, each once, for the user or in some open project. Also right after
+    /// `activate`, for those whose values differ from their defaults. Never called for a
+    /// plugin without `contributes.settings`.
+    export handle-settings-changed: func(keys: list<string>);
 
     /// Runs one of the commands the plugin's manifest declares in `contributes.commands`.
     /// `id` is the command id as written in the manifest, without the plugin id prefix.

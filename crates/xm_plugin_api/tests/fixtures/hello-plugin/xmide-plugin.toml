@@ -170,3 +170,16 @@ debug = true
 # And what can be run in it.
 [contributes.run]
 projects = ["cards"]
+
+# What it greets with, for the user or in a project.
+[[contributes.settings]]
+key = "greeting"
+type = "text"
+default = "Hello"
+description = "What the plugin says first."
+
+[[contributes.settings]]
+key = "loud"
+type = "bool"
+default = false
+description = "Whether it shouts."

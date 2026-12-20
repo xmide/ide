@@ -1575,3 +1575,43 @@ fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut Tes
     assert!(cx.simulate_close());
     wait_for("the end of the last one", cx, |_| !is_running(last[0]));
 }
+
+#[gpui::test]
+fn a_plugin_is_given_its_settings_and_told_when_they_change(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-settings");
+    let folder = root.join("plugins/hello");
+    fs::create_dir_all(&folder).unwrap();
+    for file in [MANIFEST_FILE, common::WASM] {
+        fs::copy(common::fixture_folder().join(file), folder.join(file)).unwrap();
+    }
+    let file = root.join("settings.toml");
+    fs::write(&file, "xmide.hello.greeting = 'Hi'\n").unwrap();
+    cx.update(|cx| {
+        let registry = xm_settings::SettingsRegistry::default();
+        xm_settings::Settings::init(registry, Some(file), cx);
+    });
+    start(&root.join("plugins"), cx);
+    let told = |text: &str| format!("Info Hello: Settings changed: {text}; another's: none");
+    let mut seen = Vec::new();
+    wait_for("the settings of the file", cx, |cx| {
+        seen = notifications(cx);
+        !seen.is_empty()
+    });
+    assert_eq!(seen, [told("greeting = Hi / Hi")]);
+
+    // Changed in Preferences: the plugin is told.
+    cx.update(|cx| {
+        let settings = xm_settings::Settings::global(cx).unwrap();
+        let value = xm_settings::Value::Bool(true);
+        let set = settings.update(cx, |it, cx| {
+            it.set("xmide.hello.loud", Some(&value), None, cx)
+        });
+        set.unwrap();
+    });
+    wait_for("the change", cx, |cx| {
+        seen = notifications(cx);
+        seen.len() > 1
+    });
+    assert_eq!(seen[1..], [told("loud = true / true")]);
+    let _ = fs::remove_dir_all(&root);
+}

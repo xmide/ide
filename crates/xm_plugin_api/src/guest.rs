@@ -39,8 +39,8 @@ use view::{Event, Node, NodeKind, Tree};
 
 /// The functions the IDE gives to every plugin: the `host` interface.
 pub use bindings::xmide::plugin::host::{
-    LogLevel, MessageLevel, NotificationId, close_progress, log, set_view_badge, show_message,
-    show_notification, show_progress, update_progress, update_view,
+    LogLevel, MessageLevel, NotificationId, SettingValue, close_progress, get_setting, log,
+    set_view_badge, show_message, show_notification, show_progress, update_progress, update_view,
 };
 
 /// What a plugin implements: the exports of the `plugin` world (decision-62).
@@ -148,6 +148,10 @@ pub trait Plugin {
     /// window any more: what is kept of it can be forgotten.
     fn handle_project_closed(root: String, project: String) {}
 
+    /// Some of the plugin's settings may have another value: read them again with
+    /// [`get_setting`].
+    fn handle_settings_changed(keys: Vec<String>) {}
+
     /// A notification shown with [`show_notification`] is gone: `action` is the button the user
     /// chose, if any. Also called, without one, when the user cancels a [`show_progress`].
     fn handle_notification_closed(notification: NotificationId, action: Option<u32>) {}
@@ -248,6 +252,10 @@ impl<P: Plugin> bindings::Guest for P {
 
     fn handle_project_closed(root: String, project: String) {
         <P as Plugin>::handle_project_closed(root, project)
+    }
+
+    fn handle_settings_changed(keys: Vec<String>) {
+        <P as Plugin>::handle_settings_changed(keys)
     }
 
     fn handle_notification_closed(notification: NotificationId, action: Option<u32>) {

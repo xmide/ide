@@ -3,6 +3,7 @@
 mod common;
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -11,7 +12,7 @@ use std::{
 
 use common::{WASM, fixture_folder, fixture_folder_of, folder_with_manifest};
 
-use xm_plugin_api::MANIFEST_FILE;
+use xm_plugin_api::{MANIFEST_FILE, SettingValue};
 use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, HostHandler, Limits, LogLevel, MessageLevel, OutputStream,
     Plugin, PluginError, PluginHost, ProgressChange, TextEdit,
@@ -308,6 +309,8 @@ fn a_plugin_that_implements_nothing_answers_everything() {
     plugin.process_exited(1, Some(0)).unwrap();
     plugin.discover_tests(root, "quiet").unwrap();
     plugin.project_closed(root, "quiet").unwrap();
+    let level = BTreeMap::from([("level".to_string(), SettingValue::Integer(2))]);
+    plugin.set_settings(vec![(None, level)]).unwrap();
     plugin.discover_tests(root, "quiet").unwrap();
     plugin.cancel_test_run(7).unwrap();
     assert!(recorder.calls().is_empty(), "{:?}", recorder.calls());
@@ -820,6 +823,48 @@ fn a_plugin_is_asked_what_can_be_run_in_a_project() {
          shuffle (Shuffle): bin/shuffle [] in Some(\"/cards/tools\") with []",
     ];
     assert_eq!(recorder.calls()[start..], expected);
+}
+
+#[test]
+fn a_plugin_reads_its_own_settings_and_is_told_which_changed() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let text = |it: &str| SettingValue::Text(it.into());
+    let values = |greeting: &str, loud: bool| {
+        BTreeMap::from([
+            ("greeting".to_string(), text(greeting)),
+            ("loud".to_string(), SettingValue::Bool(loud)),
+            // Not of the manifest: dropped.
+            ("other".to_string(), text("x")),
+        ])
+    };
+    let told = |text: &str| {
+        format!("xmide.hello message MessageLevel::Info: Settings changed: {text}; another's: none")
+    };
+    let since = |start: usize| recorder.calls()[start..].to_vec();
+
+    // From the defaults: only what differs. The project's value is for its files.
+    let start = recorder.calls().len();
+    let project = (Some(PathBuf::from("/work/a")), values("Hi", false));
+    plugin
+        .set_settings(vec![(None, values("Hello", true)), project.clone()])
+        .unwrap();
+    assert_eq!(
+        since(start),
+        [told("greeting = Hello / Hi, loud = true / false")]
+    );
+
+    // The same again: not told. The project gone: its value is the user's again.
+    let start = recorder.calls().len();
+    plugin
+        .set_settings(vec![(None, values("Hello", true)), project])
+        .unwrap();
+    assert!(since(start).is_empty());
+    plugin
+        .set_settings(vec![(None, values("Hello", true))])
+        .unwrap();
+    let back = "greeting = Hello / Hello, loud = true / true";
+    assert_eq!(since(start), [told(back)]);
 }
 
 #[test]
