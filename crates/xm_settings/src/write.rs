@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use toml_edit::{Array, Document, DocumentMut, Item, TableLike};
+use toml_edit::{Array, Document, DocumentMut, InlineTable, Item, TableLike};
 
 use crate::Value;
 
@@ -40,23 +40,42 @@ pub(crate) fn with_value(text: &str, key: &str, value: Option<&Value>) -> Result
         return Ok(format!("{}{value}{}", &text[..old.start], &text[old.end..]));
     }
     let (group, name) = key.rsplit_once('.').unwrap_or(("", key));
-    let first = key.split('.').next().unwrap_or_default();
-    let has_group = !group.is_empty() && document.as_table().contains_key(first);
-    if has_group || (group.is_empty() && !document.as_table().is_empty()) {
+    let has_group = match group {
+        "" => !document.as_table().is_empty(),
+        _ => has_group(document.as_table(), group),
+    };
+    if has_group {
         return edited(text, |table| insert(table, key, value));
     }
     // At the end, not by the library: in a file of only comments it would go before them.
     let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut text = text.to_owned();
+    let mut added = text.to_owned();
     if !text.is_empty() {
         let is_ended = text.ends_with('\n');
-        text += if is_ended { "" } else { end };
-        text += end;
+        added += if is_ended { "" } else { end };
+        added += end;
     }
     if !group.is_empty() {
-        text += &format!("[{group}]{end}");
+        added += &format!("[{group}]{end}");
     }
-    Ok(text + &format!("{name} = {value}{end}"))
+    added += &format!("{name} = {value}{end}");
+    // A group around it may be written in a way that takes no header for what is in it.
+    let is_there = Document::parse(added.as_str())
+        .is_ok_and(|document| matches!(find(document.as_table(), key, false), Ok(Some(_))));
+    match is_there {
+        true => Ok(added),
+        false => edited(text, |table| insert(table, key, value)),
+    }
+}
+
+/// Whether `table` has the group `group`, however it is written.
+fn has_group(table: &dyn TableLike, group: &str) -> bool {
+    let mut inner = table
+        .iter()
+        .filter_map(|(name, item)| Some((name, item.as_table_like()?)));
+    inner.any(|(name, inner)| {
+        name == group || inside(group, name).is_some_and(|rest| has_group(inner, rest))
+    })
 }
 
 /// The setting `key` of `table`, however its groups are written: as headers, with dots, in
@@ -122,7 +141,14 @@ fn insert(table: &mut dyn TableLike, key: &str, mut value: toml_edit::Value) -> 
         let inner = inner.ok_or_else(|| format!("the file has '{name}' as a value"))?;
         return insert(inner, rest, value);
     }
-    table.insert(key, Item::Value(value));
+    // The groups that are not there yet, the innermost first.
+    let mut names = key.split('.').rev();
+    let name = names.next().unwrap_or(key);
+    let (name, value) = names.fold((name, value), |(name, value), group| {
+        let inner = InlineTable::from_iter([(name, value)]);
+        (group, inner.into())
+    });
+    table.insert(name, Item::Value(value));
     Ok(())
 }
 
@@ -202,6 +228,31 @@ mod tests {
             set("[files]\nx = 1\n", "size", 4),
             "size = 4\n[files]\nx = 1\n"
         );
+    }
+
+    #[test]
+    fn a_group_inside_another_is_made_when_it_is_not_there() {
+        let key = "languages.rust.editor.size";
+        let header = "\n[languages.rust.editor]\nsize = 2\n";
+        for text in [
+            "# Mine\n[languages.go.editor]\nsize = 1\n",
+            "[languages]\ngo.editor.size = 1\n\n[editor]\nsize = 3\n",
+            "languages.go.editor.size = 1\n",
+            "[languages.rust]\nfiles.x = 1\n",
+        ] {
+            assert_eq!(set(text, key, 2), format!("{text}{header}"));
+        }
+        // Where it is there already, and where it cannot have a header.
+        assert_eq!(
+            set("[languages.rust]\neditor.font = 'A'\n", key, 2),
+            "[languages.rust]\neditor.font = 'A'\neditor.size = 2\n"
+        );
+        assert_eq!(
+            set("languages = { go = { size = 1 } }\n", key, 2),
+            "languages = { go = { size = 1 }, rust = { editor = { size = 2 } } }\n"
+        );
+        let wrong = with_value("languages = 1\n", key, Some(&Value::Integer(2)));
+        assert_eq!(wrong.unwrap_err(), "the file has 'languages' as a value");
     }
 
     #[test]

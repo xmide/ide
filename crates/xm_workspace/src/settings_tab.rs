@@ -104,6 +104,14 @@ impl SettingsTab {
         }
     }
 
+    /// Shows the settings that match `query`, of every category.
+    fn search(&mut self, query: &str, cx: &mut Context<Self>) {
+        let document = self.query.read(cx).document().clone();
+        document.update(cx, |document, cx| document.reload(query, cx));
+        self.category = None;
+        cx.notify();
+    }
+
     /// The project of the window, if it has one.
     fn project(&self, cx: &App) -> Option<Arc<Path>> {
         let workspace = self.workspace.upgrade()?;
@@ -559,5 +567,18 @@ impl Workspace {
         self.settings_tab = Some(tab.downgrade());
         let built = CustomEditorView::new(tab, cx);
         self.open_view_tab("Settings", built, window, cx);
+    }
+
+    /// The same, with `query` searched in it.
+    pub(crate) fn open_settings_at(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(window, cx);
+        if let Some(tab) = self.settings_tab.as_ref().and_then(WeakEntity::upgrade) {
+            tab.update(cx, |tab, cx| tab.search(query, cx));
+        }
     }
 }

@@ -58,6 +58,7 @@ mod fuzzy_path;
 mod go_to_file;
 mod grammars;
 mod icon_button;
+mod indentation_popup;
 mod kept;
 mod language_server_status;
 mod language_servers;
@@ -98,6 +99,7 @@ mod settings;
 mod settings_tab;
 mod start_screen;
 mod status_bar;
+mod status_popup;
 mod tabs;
 mod terminal_keys;
 mod terminal_panel;
@@ -527,8 +529,8 @@ pub struct Workspace {
     /// breakpoint's options is being typed in. See `breakpoint_edit.rs`.
     breakpoint_menu: Option<(Entity<ContextMenu>, Subscription)>,
     breakpoint_edit: Option<breakpoint_edit::BreakpointEdit>,
-    /// The list of language servers, while it is open. See `language_servers_popup.rs`.
-    servers_popup: Option<language_servers_popup::ServersPopup>,
+    /// The popup of an item of the status bar, while one is open.
+    status_popup: Option<status_popup::StatusPopup>,
     /// The field a symbol's new name is being typed in. See `lsp_rename.rs`.
     rename_edit: Option<lsp_rename::RenameEdit>,
     /// Changes shown for the user to choose. See `edit_preview.rs`.
@@ -707,7 +709,7 @@ impl Workspace {
             session: Session::default(),
             breakpoints: Breakpoints::default(),
             breakpoint_menu: None,
-            servers_popup: None,
+            status_popup: None,
             breakpoint_edit: None,
             rename_edit: None,
             edit_preview: None,
@@ -1181,7 +1183,7 @@ impl Render for Workspace {
             .children(self.render_palette_overlay(window, cx))
             .children(self.render_bottom_dock_menu(cx))
             .children(self.render_header_menu(cx))
-            .children(self.render_servers_popup(window, cx))
+            .children(self.render_status_popup(window, cx))
             .children(
                 self.breakpoint_menu
                     .as_ref()

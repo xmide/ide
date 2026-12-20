@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use gpui::{App, Global, Pixels, SharedString, Window, WindowId, px};
 use xm_settings::{
-    FromValue, Kind, RegisterError, Setting, Settings, SettingsRegistry, Value as Set,
+    FromValue, Kind, RegisterError, Setting, Settings, SettingsRegistry, Value as Set, language_key,
 };
 use xm_text::Indentation;
 
@@ -188,6 +188,46 @@ impl EditorOptions {
             ..Self::default()
         }
     }
+}
+
+/// Has the texts in `language` indented this way, with tabs `tab_size` columns wide if it is
+/// with tabs: in the settings of the project of `window` if they say something of it for the
+/// language, as those go first, or else in the user's.
+///
+/// # Errors
+/// Why it could not be written, for the user.
+pub fn set_language_indentation(
+    language: &str,
+    indentation: Indentation,
+    tab_size: usize,
+    window: &Window,
+    cx: &mut App,
+) -> Result<(), String> {
+    let settings = Settings::global(cx).ok_or("there are no settings")?;
+    let (inserts_spaces, size) = match indentation {
+        Indentation::Tab => (false, tab_size),
+        Indentation::Spaces(count) => (true, count),
+    };
+    let size = i64::try_from(size).map_err(|error| error.to_string())?;
+    // The size first: alone, it does not go before what a text tells.
+    let values = [
+        (TAB_SIZE_KEY, Set::Integer(size)),
+        (INSERT_SPACES_KEY, Set::Bool(inserts_spaces)),
+    ];
+    let values = values.map(|(key, value)| (language_key(language, key), value));
+
+    let window = window.window_handle().window_id();
+    let projects = cx.try_global::<WindowProjects>();
+    let project = projects.and_then(|all| all.0.get(&window)?.upgrade());
+    settings.update(cx, |settings, cx| {
+        let is_set = |project: &Arc<Path>| {
+            let mut keys = values.iter().map(|(key, _)| key);
+            keys.any(|key| settings.set_in(key, Some(project)).is_some())
+        };
+        let project = project.filter(is_set);
+        let mut values = values.iter();
+        values.try_for_each(|(key, value)| settings.set(key, Some(value), project.as_deref(), cx))
+    })
 }
 
 /// The settings of a project, or of no project, for a text in a language.

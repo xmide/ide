@@ -131,6 +131,11 @@ impl GrammarRegistry {
             .retain(|grammar| &*grammar.declared.owner != owner);
     }
 
+    /// What the language `id` is called for the user, if it has a grammar.
+    pub(crate) fn language_name(&self, id: &str) -> Option<&str> {
+        self.of_language(id).map(|it| &*it.declared.language_name)
+    }
+
     /// The grammar used for the language `id`: the first one declared.
     fn of_language(&self, id: &str) -> Option<&Entry> {
         let mut grammars = self.grammars.iter();

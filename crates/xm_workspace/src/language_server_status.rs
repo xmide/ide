@@ -8,6 +8,7 @@ use xm_theme::ThemeColors;
 
 use crate::language_servers::Running;
 use crate::owner_icons::render_owner_icon;
+use crate::status_popup::StatusPopupKind;
 use crate::{LanguageServerState, Workspace};
 
 /// The colour of the dot that tells the state of a server.
@@ -109,7 +110,9 @@ impl Workspace {
             .id("language-servers")
             .debug_selector(|| "language-servers".into())
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_servers_popup(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_status_popup(StatusPopupKind::LanguageServers, window, cx)
+            }));
         Some(item.flex().items_center().gap_2().children(marks))
     }
 }

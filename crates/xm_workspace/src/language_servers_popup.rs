@@ -1,22 +1,11 @@
 //! The popup of the language servers item of the status bar: the servers of the window, to
 //! stop them, start them again and read what they print.
 
-use gpui::{
-    App, Context, Div, FocusHandle, KeyDownEvent, MouseButton, SharedString, Subscription, Window,
-    div, prelude::*, px,
-};
+use gpui::{AnyElement, App, Context, Div, SharedString, Window, div, prelude::*, px};
 
 use crate::language_server_status::state_color;
 use crate::language_servers::Running;
 use crate::{LanguageServerState, OutputPanel, Workspace};
-
-/// The popup while it is open.
-pub(crate) struct ServersPopup {
-    focus_handle: FocusHandle,
-    /// What had the keyboard, to give it back.
-    before: Option<FocusHandle>,
-    _blur: Subscription,
-}
 
 /// A server as a row of the popup.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,44 +29,12 @@ fn state_name(state: LanguageServerState) -> &'static str {
 }
 
 impl Workspace {
-    pub(crate) fn toggle_servers_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.servers_popup.is_some() {
-            self.close_servers_popup(window, cx);
-            return;
-        }
-        let before = window.focused(cx);
-        let focus_handle = cx.focus_handle();
-        focus_handle.focus(window);
-        // The keyboard went elsewhere, and stays there.
-        let blur = cx.on_blur(&focus_handle, window, |this, _, cx| {
-            this.servers_popup = None;
-            cx.notify();
-        });
-        self.servers_popup = Some(ServersPopup {
-            focus_handle,
-            before,
-            _blur: blur,
-        });
-        cx.notify();
-    }
-
-    fn close_servers_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(popup) = self.servers_popup.take() else {
-            return;
-        };
-        match popup.before {
-            Some(before) => before.focus(window),
-            None => self.focus_active_tab(window, cx),
-        }
-        cx.notify();
-    }
-
     /// Shows what a server printed, in the Output panel.
     fn show_server_output(&mut self, serial: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(channel) = self.server_channel(serial) else {
             return;
         };
-        self.close_servers_popup(window, cx);
+        self.close_status_popup(window, cx);
         let id = SharedString::from(OutputPanel::ID);
         self.show_bottom_panel(&id, window, cx);
         let view = self.bottom_panel_views.get(&id);
@@ -155,13 +112,8 @@ impl Workspace {
             .child(output)
     }
 
-    /// The popup over the item, and behind it what takes a click anywhere else.
-    pub(crate) fn render_servers_popup(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let popup = self.servers_popup.as_ref()?;
+    /// What the popup shows.
+    pub(crate) fn server_lines(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let colors = xm_theme::colors(cx);
         let (active, others): (Vec<_>, Vec<_>) = {
             let rows = self.server_rows(cx).into_iter();
@@ -179,30 +131,6 @@ impl Workspace {
         if lines.is_empty() {
             lines.push(div().px_2().py_1().child("No language servers."));
         }
-        let list = xm_theme::popup(cx)
-            .id("language-servers-popup")
-            .debug_selector(|| "language-servers-popup".into())
-            .track_focus(&popup.focus_handle)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.close_servers_popup(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            // A press inside is not one on what is behind.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .occlude()
-            .absolute()
-            .right(px(8.0))
-            .bottom(xm_theme::sizes(cx).status_bar_height + px(4.0))
-            .w(px(400.0))
-            .max_h(window.viewport_size().height - xm_theme::sizes(cx).status_bar_height - px(60.0))
-            .overflow_y_scroll()
-            .p(xm_theme::POPUP_PADDING)
-            .text_xs()
-            .children(lines);
-        let behind = div().absolute().inset_0().occlude();
-        let close = cx.listener(|this, _, window, cx| this.close_servers_popup(window, cx));
-        Some(behind.on_any_mouse_down(close).child(list))
+        lines.into_iter().map(Div::into_any_element).collect()
     }
 }

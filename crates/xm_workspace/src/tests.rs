@@ -13204,7 +13204,7 @@ fn the_servers_popup_stops_restarts_and_shows_the_output_of_a_server(cx: &mut Te
         log.lines().filter(of_it).count()
     };
     let is_open = |cx: &mut gpui::VisualTestContext| {
-        workspace.read_with(cx, |it, _| it.servers_popup.is_some())
+        workspace.read_with(cx, |it, _| it.status_popup.is_some())
     };
     let click = |selector: String, cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
@@ -13219,10 +13219,14 @@ fn the_servers_popup_stops_restarts_and_shows_the_output_of_a_server(cx: &mut Te
     let lib = serials[0];
 
     // Escape and a click outside close it, and the keyboard goes back to the editor.
+    let editor = workspace.read_with(cx, |it, cx| it.active_editor(cx).unwrap());
+    let has_keyboard = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| editor.focus_handle(cx).is_focused(window))
+    };
     click("language-servers".into(), cx);
-    assert!(is_open(cx));
+    assert!(is_open(cx) && !has_keyboard(cx));
     cx.simulate_keystrokes("escape");
-    assert!(!is_open(cx));
+    assert!(!is_open(cx) && has_keyboard(cx));
     click("language-servers".into(), cx);
     cx.simulate_click(gpui::point(px(300.0), px(200.0)), Modifiers::default());
     assert!(!is_open(cx));
@@ -14163,4 +14167,130 @@ fn the_files_of_a_language_have_the_indentation_set_for_it(cx: &mut TestAppConte
     assert_eq!(editor.read_with(cx, |it, _| it.buffer().text()), text);
     set("", cx);
     assert_eq!(status("a.card", cx), "4 spaces");
+}
+
+#[gpui::test]
+fn the_indentation_of_a_language_is_chosen_in_the_status_bar(cx: &mut TestAppContext) {
+    use xm_settings::{PROJECT_FILE, SettingsRegistry};
+    use xm_text::Indentation;
+
+    let home = TestFolder::new("indentation-popup-user", &["settings.toml"]);
+    let user = home.0.join("settings.toml");
+    std::fs::write(&user, "# Mine\n[languages.other.editor]\ntab_size = 3\n").unwrap();
+    let folder = TestFolder::new("indentation-popup", &["a.card", "b.card", "c.txt"]);
+    let real = folder.0.canonicalize().unwrap();
+    let text = "deck\n   card\n";
+    for file in ["a.card", "b.card", "c.txt"] {
+        std::fs::write(real.join(file), text).unwrap();
+    }
+    let mut registry = SettingsRegistry::default();
+    xm_editor::register_settings(&mut registry).unwrap();
+    cx.update(|cx| {
+        init_settings(registry, Some(user.clone()), cx);
+        let registry = cx.default_global::<LanguageIdRegistry>();
+        registry.register("cards", "cards", |name| {
+            name.ends_with(".card").then_some(5)
+        });
+    });
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        for file in ["c.txt", "b.card", "a.card"] {
+            workspace.open_file(real.join(file), window, cx);
+        }
+    });
+    cx.run_until_parked();
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+    let is_open = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.status_popup.is_some())
+    };
+    let choices = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, cx| it.indentation_choices(cx))
+    };
+    let status = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, cx| it.indentation_status(cx).unwrap().to_string())
+    };
+    let read = |file: &std::path::Path| std::fs::read_to_string(file).unwrap();
+
+    // What the file has is there to be ticked, also if it is not a usual one.
+    let shown = choices(cx).unwrap();
+    assert_eq!((shown.language_name.as_ref(), shown.tab_size), ("cards", 4));
+    assert_eq!(shown.current, Indentation::Spaces(3));
+    let mut all = [2, 3, 4, 8].map(Indentation::Spaces).to_vec();
+    all.push(Indentation::Tab);
+    assert_eq!(shown.all(), all);
+
+    click("indentation", cx);
+    assert!(is_open(cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!is_open(cx));
+    click("indentation", cx);
+    cx.simulate_click(gpui::point(px(300.0), px(200.0)), Modifiers::default());
+    assert!(!is_open(cx));
+
+    click("indentation", cx);
+    click("indentation-8", cx);
+    assert!(!is_open(cx));
+    let expected = "# Mine\n[languages.other.editor]\ntab_size = 3\n\n\
+                    [languages.cards.editor]\ntab_size = 8\ninsert_spaces = true\n";
+    assert_eq!(read(&user), expected);
+    assert_eq!(status(cx), "8 spaces");
+    // The keyboard is back in the file, which is as it was.
+    cx.simulate_keystrokes("cmd-a right tab");
+    let editor = workspace.read_with(cx, |it, cx| it.active_editor(cx).unwrap());
+    let now = editor.read_with(cx, |it, _| it.buffer().text());
+    assert_eq!(now, format!("{text}        "));
+
+    // The other file of the language too. A tab is as wide as a level was.
+    let go_to = |file: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |it, window, cx| {
+            it.open_file(real.join(file), window, cx);
+        });
+        cx.run_until_parked();
+    };
+    go_to("b.card", cx);
+    assert_eq!(status(cx), "8 spaces");
+    click("indentation", cx);
+    click("indentation-tab", cx);
+    assert_eq!(status(cx), "Tab");
+    assert_eq!(choices(cx).unwrap().tab_size, 8);
+    assert_eq!(read(&user), expected.replace("true", "false"));
+
+    // Where the project says it for the language, it is the project's that changes.
+    let project = real.join(PROJECT_FILE);
+    std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+    std::fs::write(&project, "languages.cards.editor.tab_size = 2\n").unwrap();
+    cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+    cx.run_until_parked();
+    click("indentation", cx);
+    click("indentation-4", cx);
+    assert_eq!(status(cx), "4 spaces");
+    let expected = "languages.cards.editor.tab_size = 4\n\
+                    languages.cards.editor.insert_spaces = true\n";
+    assert_eq!(read(&project), expected);
+
+    // What cannot be written is told.
+    std::fs::write(&project, "languages = \n").unwrap();
+    click("indentation", cx);
+    click("indentation-2", cx);
+    assert_eq!(read(&project), "languages = \n");
+    let told = cx.update(|_, cx| NotificationCenter::global(cx).read(cx).shown().count());
+    assert!(told > 0);
+
+    // Of no language there is nothing to choose, only the settings for all.
+    go_to("c.txt", cx);
+    assert_eq!(choices(cx), None);
+    click("indentation", cx);
+    click("indentation-configure", cx);
+    let tab = workspace.read_with(cx, |it, _| it.settings_tab.clone());
+    let tab = tab.unwrap().upgrade().unwrap();
+    let keys = tab.read_with(cx, |tab, cx| {
+        let rows = tab.listed(tab.found(cx)).into_iter();
+        rows.map(|row| row.key.to_string()).collect::<Vec<_>>()
+    });
+    assert_eq!(keys, ["editor.insert_spaces", "editor.tab_size"]);
 }

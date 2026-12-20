@@ -1,11 +1,13 @@
 //! The status bar: the registered items, drawn at the bottom of the window, and what there is
 //! to say about the active editor.
 
-use gpui::{App, Context, Div, Entity, SharedString, div, prelude::*};
+use gpui::{App, Context, Div, Entity, MouseButton, SharedString, div, prelude::*};
 use xm_editor::Editor;
 use xm_project::{FileFormat, LineEnding};
-use xm_text::{Buffer, Indentation, Point, Selection};
+use xm_text::{Buffer, Point, Selection};
 
+use crate::indentation_popup::indentation_name;
+use crate::status_popup::StatusPopupKind;
 use crate::{StatusAlignment, StatusBarRegistry, Workspace};
 
 /// Where the cursor of `selection` is, with line and column counted from 1, and how much is
@@ -39,7 +41,7 @@ fn position_text(selection: Selection, buffer: &Buffer) -> String {
 impl Workspace {
     /// The editor of the active tab. `None` if that is not a text editor: the status bar then
     /// says nothing of what follows.
-    fn active_editor(&self, cx: &App) -> Option<Entity<Editor>> {
+    pub(crate) fn active_editor(&self, cx: &App) -> Option<Entity<Editor>> {
         let view = self.pane.read(cx).active_view()?.clone();
         view.downcast().ok()
     }
@@ -78,10 +80,7 @@ impl Workspace {
     /// How the text of the active editor is indented, or the default if it does not tell.
     pub(crate) fn indentation_status(&self, cx: &App) -> Option<SharedString> {
         let document = self.active_editor(cx)?.read(cx).document().read(cx);
-        Some(match document.indentation() {
-            Indentation::Tab => "Tab".into(),
-            Indentation::Spaces(count) => format!("{count} spaces").into(),
-        })
+        Some(indentation_name(document.indentation()))
     }
 
     /// Registered items: left ones from the left edge, right ones up to the right edge.
@@ -112,7 +111,17 @@ impl Workspace {
         });
         let line_ending = self.line_ending_status(cx);
         let encoding = self.encoding_status(cx);
-        let indentation = self.indentation_status(cx);
+        let indentation = self.indentation_status(cx).map(|indentation| {
+            let open = cx.listener(|this, _, window, cx| {
+                this.toggle_status_popup(StatusPopupKind::Indentation, window, cx)
+            });
+            div()
+                .id("indentation")
+                .debug_selector(|| "indentation".into())
+                .cursor_pointer()
+                .on_click(open)
+                .child(indentation)
+        });
 
         div()
             .h(xm_theme::sizes(cx).status_bar_height)
@@ -124,6 +133,8 @@ impl Workspace {
             .overflow_hidden()
             .text_xs()
             .text_color(colors.frame_text)
+            // A press here does not take the keyboard from where it is.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(
                 side(StatusAlignment::Left)
                     .children(problems)
