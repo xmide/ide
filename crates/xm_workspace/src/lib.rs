@@ -112,6 +112,7 @@ mod test_markers;
 mod tests_panel;
 mod text_matches;
 mod theme_choices;
+mod theme_create;
 mod themes;
 mod title_bar;
 mod user_run_configurations;
@@ -233,6 +234,7 @@ actions!(
         OpenFile,
         OpenFolder,
         ClearRecent,
+        CreateTheme,
         CloseFolder,
         CloseWindow,
         Minimise,
@@ -326,6 +328,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     registry.register("workspace.open_file", "Open File...", OpenFile)?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
     registry.register("workspace.clear_recent", "Clear Recent", ClearRecent)?;
+    registry.register(
+        "workspace.create_theme",
+        "Create Theme from Current...",
+        CreateTheme,
+    )?;
     registry.register("workspace.close_folder", "Close Folder", CloseFolder)?;
     registry.register("workspace.close_window", "Close Window", CloseWindow)?;
     registry.register("workspace.minimise", "Minimise", Minimise)?;
@@ -1054,6 +1061,9 @@ impl Render for Workspace {
             )
             .on_action(|_: &Minimise, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_action(
+                cx.listener(|this, _: &CreateTheme, window, cx| this.ask_new_theme(window, cx)),
+            )
             .on_action(cx.listener(|this, recent: &OpenRecent, window, cx| {
                 this.open_recent(&recent.0, window, cx);
             }))

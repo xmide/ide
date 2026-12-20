@@ -16,7 +16,7 @@
 
 use gpui::{Hsla, Rgba, SharedString};
 
-use crate::{SyntaxColors, Theme, ThemeColors};
+use crate::{Appearance, SyntaxColors, Theme, ThemeColors};
 
 /// The colours of a struct by the names of its fields. One that is missing here does not
 /// compile.
@@ -99,7 +99,133 @@ impl SyntaxColors {
     }
 }
 
+/// The tokens of `[colors]` in the file [`Theme::to_toml`] writes, in groups, each with what it
+/// is for. A token that is in none goes last, under "Others".
+const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Text, lines, and what stands out",
+        &["text", "text_muted", "border", "accent"],
+    ),
+    (
+        "The frame, a gradient from the top left to the bottom right, and what is on it",
+        &[
+            "frame_start",
+            "frame_end",
+            "frame_text",
+            "frame_text_muted",
+            "frame_selection_background",
+            "frame_button_background",
+            "surface_border",
+        ],
+    ),
+    (
+        "The docks and the editor. The side dock's lets the frame through",
+        &[
+            "side_dock_background",
+            "editor_background",
+            "editor_foreground",
+            "editor_line_number",
+            "editor_cursor",
+            "editor_selection",
+            "tab_bar_background",
+            "bottom_dock_background",
+        ],
+    ),
+    (
+        "What floats over the window, fields, lists and buttons",
+        &[
+            "elevated_background",
+            "elevated_border",
+            "elevated_shadow",
+            "input_background",
+            "list_selection_background",
+            "button_background",
+            "button_foreground",
+        ],
+    ),
+    (
+        "Messages, by how serious they are",
+        &[
+            "notification_info",
+            "notification_warning",
+            "notification_error",
+        ],
+    ),
+    (
+        "Debugging and tests",
+        &[
+            "breakpoint",
+            "breakpoint_disabled",
+            "debug_stopped_line",
+            "debug_chosen_frame_line",
+            "test_passed",
+            "test_failed",
+        ],
+    ),
+];
+
+/// A colour as a file writes it: `#rrggbb`, or `#rrggbbaa` if it lets what is behind through.
+fn hex(color: Hsla) -> String {
+    let Rgba { r, g, b, a } = color.to_rgb();
+    let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let rgb = format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b));
+    match byte(a) {
+        255 => rgb,
+        alpha => format!("{rgb}{alpha:02x}"),
+    }
+}
+
 impl Theme {
+    /// The theme as a file to change by hand: every colour, in groups, with comments. The name
+    /// is the one of the file; the comment at the top says which theme it was made from.
+    /// [`Self::from_toml`] reads it back as the same theme.
+    pub fn to_toml(&self) -> String {
+        let appearance = match self.appearance {
+            Appearance::Dark => "dark",
+            Appearance::Light => "light",
+        };
+        let mut text = format!(
+            "# A colour theme of xmide, called as this file, made from \"{}\". Colours are\n\
+             # \"#rrggbb\", or \"#rrggbbaa\" with how much of it is seen over what is behind.\n\
+             # What is taken out is as in the built-in {appearance} theme.\n\n\
+             appearance = \"{appearance}\"\n\n[colors]\n",
+            self.name
+        );
+        let mut colors = self.colors;
+        let mut left: Vec<_> = colors.by_name().into_iter().map(|(n, c)| (n, *c)).collect();
+        let write = |text: &mut String, left: &mut Vec<_>, comment: &str, names: &[&str]| {
+            text.push_str(&format!("\n# {comment}.\n"));
+            for name in names {
+                if let Some(at) = left.iter().position(|(it, _)| it == name) {
+                    let (name, color) = left.remove(at);
+                    text.push_str(&format!("{name} = \"{}\"\n", hex(color)));
+                }
+            }
+        };
+        for (comment, names) in GROUPS {
+            write(&mut text, &mut left, comment, names);
+        }
+        let others: Vec<_> = left.iter().map(|(name, _)| *name).collect();
+        if !others.is_empty() {
+            write(&mut text, &mut left, "Others", &others);
+        }
+        text.push_str(
+            "\n# The 16 colours programs in a terminal name: black, red, green, yellow, blue,\n\
+             # magenta, cyan and white, then their bright forms in the same order.\n\
+             terminal_ansi = [\n",
+        );
+        for row in self.colors.terminal_ansi.chunks(4) {
+            let row: Vec<_> = row.iter().map(|it| format!("\"{}\"", hex(*it))).collect();
+            text.push_str(&format!("    {},\n", row.join(", ")));
+        }
+        text.push_str("]\n\n# Code in the editor, by what it is.\n[syntax]\n");
+        let mut syntax = self.colors.syntax;
+        for (name, color) in syntax.by_name() {
+            text.push_str(&format!("{name} = \"{}\"\n", hex(*color)));
+        }
+        text
+    }
+
     /// The theme `text` describes, called `name`, and what is wrong in it: as if it were not
     /// written.
     ///
@@ -207,6 +333,29 @@ mod tests {
         expected.colors.terminal_ansi = std::array::from_fn(|it| rgb(it as u32).into());
         expected.colors.syntax.type_ = rgb(0x123456).into();
         assert_eq!(theme, expected);
+    }
+
+    #[test]
+    fn a_theme_is_written_whole_in_groups_and_read_back_the_same() {
+        for mut theme in [Theme::dark(), Theme::light()] {
+            let text = theme.to_toml();
+            assert!(
+                !text.contains("# Others"),
+                "every token is in a group:\n{text}"
+            );
+            assert!(text.contains("# Messages, by how serious they are.\nnotification_info = "));
+            let (read, problems) = Theme::from_toml(theme.name.clone(), &text).unwrap();
+            assert_eq!(problems, Vec::<String>::new());
+            // As colours of eight bits, which is what a file has.
+            assert_eq!(read.to_toml(), text);
+            let (mut colors, mut read) = (theme.colors, read.colors);
+            let named = colors.by_name().into_iter().zip(read.by_name());
+            for ((name, color), (_, back)) in named {
+                assert_eq!(hex(*color), hex(*back), "{name}");
+            }
+            theme.colors.accent = rgba(0x11223380).into();
+            assert!(theme.to_toml().contains("accent = \"#11223380\"\n"));
+        }
     }
 
     #[test]

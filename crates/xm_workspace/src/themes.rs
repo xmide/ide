@@ -15,9 +15,9 @@ use xm_theme::{ActiveTheme, Appearance, Theme, ToggleTheme, set_theme, theme};
 use crate::theme_choices::{ChooseTheme, ThemeChoices, write_choice};
 use crate::{Notification, NotificationLevel, notify};
 
-const APPEARANCE_KEY: &str = "theme.appearance";
-const DARK_KEY: &str = "theme.dark";
-const LIGHT_KEY: &str = "theme.light";
+pub(crate) const APPEARANCE_KEY: &str = "theme.appearance";
+pub(crate) const DARK_KEY: &str = "theme.dark";
+pub(crate) const LIGHT_KEY: &str = "theme.light";
 pub(crate) const ICONS_KEY: &str = "theme.icons";
 
 /// What the settings call the built-in set of file icons.
@@ -95,6 +95,8 @@ struct File {
 }
 
 struct Themes {
+    /// Where the files are.
+    folder: Option<PathBuf>,
     /// The files, by the name of their themes.
     files: BTreeMap<String, File>,
     /// What was told last of the theme the settings name, to tell it once.
@@ -104,9 +106,22 @@ struct Themes {
     _reading: Task<()>,
 }
 
-struct GlobalThemes(
-    #[expect(dead_code, reason = "kept for as long as the application")] Entity<Themes>,
-);
+struct GlobalThemes(Entity<Themes>);
+
+/// The folder of the user's colour themes, if they have one.
+pub(crate) fn themes_folder(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<GlobalThemes>()?.0.read(cx).folder.clone()
+}
+
+/// Reads the themes again now, not when it is the time for it.
+pub(crate) fn reload_themes(cx: &mut App) {
+    let Some(themes) = cx.try_global::<GlobalThemes>().map(|it| it.0.clone()) else {
+        return;
+    };
+    let folder = themes.read(cx).folder.clone();
+    let read = folder.as_deref().map(read_folder).unwrap_or_default();
+    themes.update(cx, |themes, cx| themes.take(read, cx));
+}
 
 impl Global for GlobalThemes {}
 
@@ -117,6 +132,7 @@ pub fn init_themes(folder: Option<PathBuf>, cx: &mut App) {
         return;
     };
     let themes = cx.new(|cx| Themes {
+        folder: folder.clone(),
         files: BTreeMap::new(),
         told: None,
         _settings: cx.subscribe(&settings, |themes: &mut Themes, _, event, cx| {

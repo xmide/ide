@@ -162,7 +162,15 @@ fn view(themes: &ThemeChoices) -> Menu {
         MenuItem::action("Split Down", SplitDown),
         MenuItem::separator(),
         MenuItem::action("Toggle Light/Dark Theme", ToggleTheme),
-        MenuItem::submenu(menu("Theme", theme_items(&themes.colors, ChooseTheme))),
+        MenuItem::submenu(menu("Theme", {
+            let mut items = theme_items(&themes.colors, ChooseTheme);
+            items.push(MenuItem::separator());
+            items.push(MenuItem::action(
+                "Create Theme from Current...",
+                CreateTheme,
+            ));
+            items
+        })),
         MenuItem::submenu(menu(
             "Icon Theme",
             theme_items(&themes.icons, ChooseIconTheme),

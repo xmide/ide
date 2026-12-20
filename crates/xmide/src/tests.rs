@@ -349,17 +349,18 @@ fn the_themes_are_in_the_view_menu_and_one_is_chosen_there(cx: &mut TestAppConte
         "View > Theme > xmide Dark",
         "View > Theme > xmide Light",
         "View > Theme > Paper",
+        "View > Theme > Create Theme from Current...",
         "View > Icon Theme > xmide Icons",
         "View > Icon Theme > Mine",
     ];
     assert_eq!(names, expected);
-    assert_eq!(marked, [expected[0], expected[3]]);
+    assert_eq!(marked, [expected[0], expected[4]]);
 
     // With no window.
-    for index in [2, 4] {
+    for index in [2, 5] {
         cx.update(|cx| cx.dispatch_action(&*items[index].1));
         cx.run_until_parked();
     }
-    assert_eq!(state(cx).1, [expected[2], expected[4]]);
+    assert_eq!(state(cx).1, [expected[2], expected[5]]);
     let _ = std::fs::remove_dir_all(&folder);
 }

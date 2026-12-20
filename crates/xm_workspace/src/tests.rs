@@ -2291,6 +2291,85 @@ fn the_themes_to_choose_follow_their_folders_and_the_choice_is_written(cx: &mut 
 }
 
 #[gpui::test]
+fn a_theme_is_created_from_the_one_in_use_and_its_file_opens(cx: &mut TestAppContext) {
+    let home = TestFolder::new("create-theme", &["themes/Taken.toml"]);
+    let settings = home.0.join("settings.toml");
+    std::fs::write(home.0.join("themes/Taken.toml"), "appearance = 'dark'").unwrap();
+    // The window first: it sets the built-in theme.
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        register_theme_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+        init_themes(Some(home.0.join("themes")), cx);
+    });
+    cx.dispatch_action(xm_theme::ToggleTheme);
+    cx.run_until_parked();
+    // What the one row says, or why there is none.
+    let row = |name: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("cmd-a backspace");
+        if !name.is_empty() {
+            cx.simulate_input(name);
+        }
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let (palette, _) = workspace.command_palette.as_ref().unwrap();
+            let palette = palette.read(cx);
+            let rows: Vec<_> = palette.rows().map(ToString::to_string).collect();
+            rows.first()
+                .cloned()
+                .unwrap_or(palette.nothing_matches().to_string())
+        })
+    };
+    cx.dispatch_action(CreateTheme);
+    cx.run_until_parked();
+    for (name, said) in [
+        ("", "Type the name of the new theme"),
+        ("taken", "There is a theme \"taken\" already"),
+        ("xmide dark", "There is a theme \"xmide dark\" already"),
+        ("a/b", "A name cannot have / or : nor start with a dot"),
+        (".hidden", "A name cannot have / or : nor start with a dot"),
+        ("  Mine  ", "Create \"Mine\" from \"xmide Light\""),
+    ] {
+        assert_eq!(row(name, cx), said, "{name:?}");
+    }
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    // Its file is open, and it is the theme in use: the light one, as the one it came from.
+    let file = home.0.join("themes/Mine.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text, xm_theme::Theme::light().to_toml());
+    assert!(workspace.update(cx, |workspace, cx| workspace.has_tab(&file, cx)));
+    let in_use = cx.update(|_, cx| xm_theme::theme(cx).name.to_string());
+    assert_eq!(in_use, "Mine");
+    let written = std::fs::read_to_string(&settings).unwrap();
+    assert!(written.contains("light = \"Mine\""), "{written}");
+    let told = cx.update(|_, cx| {
+        let center = crate::notifications::NotificationCenter::global(cx);
+        center.read(cx).shown().count()
+    });
+    assert_eq!(told, 0, "nothing to tell");
+
+    // Its saves are seen.
+    workspace.update_in(cx, |workspace, window, cx| {
+        let editor = workspace.pane().read(cx).active_view().cloned();
+        let editor = editor.unwrap().downcast::<Editor>().unwrap();
+        editor.update(cx, |editor, cx| {
+            let at = editor.buffer().text().find("accent = ").unwrap() + 10;
+            editor.set_selections(xm_text::Selection::new(at, at + 7).into(), cx);
+        });
+        window.focus(&editor.focus_handle(cx));
+    });
+    cx.simulate_input("#123456");
+    cx.simulate_keystrokes("cmd-s");
+    cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+    cx.run_until_parked();
+    let accent = cx.update(|_, cx| xm_theme::colors(cx).accent);
+    assert_eq!(accent, gpui::Hsla::from(gpui::rgb(0x123456)));
+}
+
+#[gpui::test]
 fn the_explorer_draws_the_icon_theme_of_the_settings(cx: &mut TestAppContext) {
     let home = TestFolder::new("icon-theme", &["icon-themes/Mine/a.svg"]);
     let folder = TestFolder::new("icon-theme-project", &["a.rs", "b.md", "src/c.rs"]);

@@ -9,10 +9,12 @@
 //! leaves alone: escape, enter, up and down.
 //!
 //! The same popup also lets the user pick one of a few things that are not actions
-//! ([`CommandPalette::pick`]): the event then carries the id of the item chosen.
+//! ([`CommandPalette::pick`]): the event then carries the id of the item chosen. Or it asks for
+//! a text ([`CommandPalette::ask`]): one row says what will be done with it, and the event
+//! carries the text.
 
 use gpui::{
-    Context, Entity, EventEmitter, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
+    App, Context, Entity, EventEmitter, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
     SharedString, Subscription, Window, div, prelude::*, px,
 };
 use xm_actions::{ActionRegistry, Keymap, display_keystrokes};
@@ -47,10 +49,15 @@ pub struct CommandPalette {
     /// Index into `matches` of the highlighted row.
     selected: usize,
     /// Said in place of the list when nothing matches.
-    nothing_matches: &'static str,
+    nothing_matches: SharedString,
+    /// When it asks for a text: what the row says will be done with it, or why it cannot be.
+    asking: Option<Check>,
     /// Listening to the query being edited; kept because dropping it stops it.
     _query_subscription: Subscription,
 }
+
+/// What a text the user typed would do, or why it cannot be used.
+type Check = Box<dyn Fn(&str, &App) -> Result<SharedString, SharedString>>;
 
 impl EventEmitter<PaletteEvent> for CommandPalette {}
 
@@ -91,6 +98,20 @@ impl CommandPalette {
         Self::with_rows(rows.collect(), placeholder, "Nothing matches", window, cx)
     }
 
+    /// The popup with a field for a text: `check` says what it would do, in the one row, or why
+    /// it cannot be. [`PaletteEvent::Confirmed`] carries the text, without spaces around it.
+    pub fn ask(
+        placeholder: &'static str,
+        check: impl Fn(&str, &App) -> Result<SharedString, SharedString> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut palette = Self::with_rows(Vec::new(), placeholder, "", window, cx);
+        palette.asking = Some(Box::new(check));
+        palette.update_matches(cx);
+        palette
+    }
+
     fn with_rows(
         commands: Vec<Command>,
         placeholder: &'static str,
@@ -115,7 +136,8 @@ impl CommandPalette {
             query_editor,
             matches: Vec::new(),
             selected: 0,
-            nothing_matches,
+            nothing_matches: nothing_matches.into(),
+            asking: None,
             _query_subscription: query_subscription,
         };
         palette.update_matches(cx);
@@ -129,6 +151,11 @@ impl CommandPalette {
             .map(|&command| &self.commands[command].title)
     }
 
+    /// What is said in place of the rows when there are none.
+    pub fn nothing_matches(&self) -> &SharedString {
+        &self.nothing_matches
+    }
+
     /// The editor the query is typed in.
     pub fn query_editor(&self) -> &Entity<Editor> {
         &self.query_editor
@@ -137,6 +164,26 @@ impl CommandPalette {
     /// Recomputes the matching rows after the query changed; the best match is selected.
     fn update_matches(&mut self, cx: &mut Context<Self>) {
         let query = self.query_editor.read(cx).buffer().text();
+        if let Some(check) = &self.asking {
+            let text = query.trim();
+            (self.commands, self.matches) = match check(text, cx) {
+                Ok(title) => {
+                    let id = text.to_owned().into();
+                    let row = Command {
+                        id,
+                        title,
+                        keystrokes: None,
+                    };
+                    (vec![row], vec![0])
+                }
+                Err(reason) => {
+                    self.nothing_matches = reason;
+                    (Vec::new(), Vec::new())
+                }
+            };
+            self.selected = 0;
+            return;
+        }
         let titles = self.commands.iter().map(|command| command.title.as_ref());
         self.matches = fuzzy_filter(&query, titles);
         self.selected = 0;
@@ -217,7 +264,7 @@ impl Render for CommandPalette {
                         .px(px(10.0))
                         .py_1()
                         .text_color(colors.text_muted)
-                        .child(self.nothing_matches),
+                        .child(self.nothing_matches.clone()),
                 )
             })
             .children(rows)
