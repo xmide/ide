@@ -14021,6 +14021,49 @@ fn the_settings_tab_lists_finds_and_shows_the_settings_of_each_scope(cx: &mut Te
 }
 
 #[gpui::test]
+fn the_settings_files_open_by_command_and_a_projects_only_with_a_folder(cx: &mut TestAppContext) {
+    use xm_settings::{PROJECT_FILE, SettingsRegistry};
+
+    let home = TestFolder::new("settings-files-user", &[]);
+    let folder = TestFolder::new("settings-files", &["a.txt"]);
+    let real = folder.0.canonicalize().unwrap();
+    let user_file = home.0.join("settings.toml");
+    let file = user_file.clone();
+    cx.update(|cx| init_settings(SettingsRegistry::default(), Some(file), cx));
+    let (workspace, cx) = open_workspace(cx);
+    let available = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            [
+                window.is_action_available(&OpenSettingsFile, cx),
+                window.is_action_available(&OpenProjectSettingsFile, cx),
+            ]
+        })
+    };
+    let title = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |it, cx| it.pane().read(cx).active_title().cloned())
+    };
+
+    assert_eq!(available(cx), [true, false]);
+    cx.dispatch_action(OpenProjectSettingsFile);
+    assert_eq!(title(cx).unwrap(), "Untitled-1");
+    assert!(!user_file.exists(), "not the user's in its place");
+    cx.dispatch_action(OpenSettingsFile);
+    assert_eq!(title(cx).unwrap(), "settings.toml");
+    assert!(user_file.exists());
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+    });
+    assert_eq!(available(cx), [true, true]);
+    assert!(!real.join(PROJECT_FILE).exists());
+    cx.dispatch_action(OpenProjectSettingsFile);
+    assert_eq!(title(cx).unwrap(), "settings.toml");
+    assert!(real.join(PROJECT_FILE).exists());
+}
+
+#[gpui::test]
 fn a_setting_is_changed_and_reset_in_the_settings_tab(cx: &mut TestAppContext) {
     use xm_settings::{Kind, PROJECT_FILE, Setting, SettingsRegistry, Value};
 

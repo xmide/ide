@@ -19,7 +19,7 @@ use crate::go_to_file::check_box;
 
 /// Whose settings are shown: each has a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Scope {
+pub enum Scope {
     User,
     Project,
 }

@@ -82,7 +82,7 @@ impl Workspace {
     }
 
     /// Shows the settings file of `scope` in a tab, made first if there is none.
-    pub(crate) fn open_settings_file(
+    pub fn open_settings_file(
         &mut self,
         scope: Scope,
         window: &mut Window,

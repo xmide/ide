@@ -2,20 +2,23 @@
 //! default keymap, and opens the main window.
 
 mod platform;
+#[cfg(test)]
+mod tests;
 
 use std::path::PathBuf;
 
 use gpui::{
-    App, Application, Bounds, Menu, MenuItem, OsAction, WindowBounds, WindowHandle, WindowOptions,
-    actions, prelude::*, px, size,
+    App, Application, Bounds, Context, Menu, MenuItem, OsAction, Window, WindowBounds,
+    WindowHandle, WindowOptions, actions, prelude::*, px, size,
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_icons::{Icon, IconAssets};
 use xm_settings::SettingsRegistry;
 use xm_workspace::{
-    BottomPanelRegistry, DebugPanel, Explorer, OpenFolder, OutputPanel, Save, SearchPanel,
-    SidePanelRegistry, StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel,
-    ToggleBottomDock, ToggleCommandPalette, ToggleSecondarySideDock, ToggleSideDock, Workspace,
+    BottomPanelRegistry, DebugPanel, Explorer, OpenFolder, OpenProjectSettingsFile, OpenSettings,
+    OpenSettingsFile, OutputPanel, Save, SearchPanel, SettingsScope, SidePanelRegistry,
+    StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel, ToggleBottomDock,
+    ToggleCommandPalette, ToggleSecondarySideDock, ToggleSideDock, Workspace,
 };
 
 actions!(xmide, [Quit]);
@@ -88,6 +91,17 @@ fn init_actions(cx: &mut App) {
 
     // Not `cx.quit()`: the workspace first asks about unsaved changes.
     cx.on_action(|_: &Quit, cx| xm_workspace::quit(cx));
+    // A window handles these itself; they come here when there is none.
+    cx.on_action(|_: &OpenSettings, cx| {
+        in_a_window(cx, |workspace, window, cx| {
+            workspace.open_settings(window, cx)
+        });
+    });
+    cx.on_action(|_: &OpenSettingsFile, cx| {
+        in_a_window(cx, |workspace, window, cx| {
+            workspace.open_settings_file(SettingsScope::User, window, cx);
+        });
+    });
 
     // Code in Markdown, in a hover or a plugin's view, has the languages files have.
     xm_workspace::colour_code_blocks(cx);
@@ -191,6 +205,36 @@ fn reopen(cx: &mut App) {
     cx.activate(true);
 }
 
+/// Shows a window, opened if there is none, and does `act` in it.
+fn in_a_window(
+    cx: &mut App,
+    act: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) {
+    // Later: a window that is handling the action now cannot be updated.
+    cx.defer(|cx| {
+        reopen(cx);
+        let mut windows = cx.windows().into_iter();
+        if let Some(window) = windows.find_map(|window| window.downcast::<Workspace>()) {
+            // Fails only for a window that is closing.
+            let _ = window.update(cx, act);
+        }
+    });
+}
+
+/// The menu with the application's name, where macOS has the settings.
+fn application_menu() -> Menu {
+    Menu {
+        name: "xmide".into(),
+        items: vec![
+            MenuItem::action("Settings...", OpenSettings),
+            MenuItem::action("Open Settings File", OpenSettingsFile),
+            MenuItem::action("Open Project Settings File", OpenProjectSettingsFile),
+            MenuItem::separator(),
+            MenuItem::action("Quit xmide", Quit),
+        ],
+    }
+}
+
 fn main() {
     let application = Application::new().with_assets(IconAssets);
     application.on_reopen(reopen);
@@ -205,10 +249,7 @@ fn main() {
             cx.set_global(sessions);
         }
         cx.set_menus(vec![
-            Menu {
-                name: "xmide".into(),
-                items: vec![MenuItem::action("Quit xmide", Quit)],
-            },
+            application_menu(),
             Menu {
                 name: "File".into(),
                 items: vec![

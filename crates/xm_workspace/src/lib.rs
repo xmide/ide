@@ -174,6 +174,7 @@ pub use running::{RunState, RunStatus};
 pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use settings::{SETTINGS_FILE_VARIABLE, init_settings, user_settings_file};
+pub use settings_tab::Scope as SettingsScope;
 pub use terminal_panel::TerminalPanel;
 pub use test_explorer::{
     TestRequest, Tests, cancel_test_run, debug_test, finish_test_run, run_tests, test_output,
@@ -220,6 +221,8 @@ actions!(
         PreviousSearchResult,
         OpenFolder,
         OpenSettings,
+        OpenSettingsFile,
+        OpenProjectSettingsFile,
         RefreshExplorer,
         NewFile,
         NewFolder,
@@ -306,6 +309,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.open_settings",
         "Preferences: Open Settings",
         OpenSettings,
+    )?;
+    registry.register(
+        "workspace.open_settings_file",
+        "Preferences: Open Settings File",
+        OpenSettingsFile,
+    )?;
+    registry.register(
+        "workspace.open_project_settings_file",
+        "Preferences: Open Project Settings File",
+        OpenProjectSettingsFile,
     )?;
     registry.register(
         "workspace.refresh_explorer",
@@ -1073,6 +1086,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenSettingsFile, window, cx| {
+                this.open_settings_file(SettingsScope::User, window, cx);
+            }))
+            // Handled only with a folder open: what nothing handles is disabled in the menu.
+            .when(self.settings_project.is_some(), |root| {
+                root.on_action(
+                    cx.listener(|this, _: &OpenProjectSettingsFile, window, cx| {
+                        this.open_settings_file(SettingsScope::Project, window, cx);
+                    }),
+                )
+            })
             .on_action(cx.listener(|this, _: &EditRunConfigurations, window, cx| {
                 this.edit_run_configurations(window, cx);
             }))
