@@ -23,7 +23,7 @@
 //! of as far as source goes, for whoever looks for something by name
 //! ([`find_roots`](crate::find_roots)).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -48,6 +48,15 @@ pub enum FileChange {
     Deleted,
 }
 
+/// Why a file is only listed because the ignored files are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HiddenBy {
+    /// A `.gitignore` or another file of ignore rules names it, or a folder it is in.
+    IgnoreFile,
+    /// The `excludes` the index was given (`files.exclude`) match it.
+    Exclude,
+}
+
 /// The files of a folder, listed in the background and kept up to date.
 pub struct FileIndex {
     state: Arc<State>,
@@ -67,6 +76,9 @@ struct State {
     excludes: Mutex<Arc<Vec<String>>>,
     /// The last list, replaced whole when a new one is ready.
     files: Mutex<Arc<Vec<String>>>,
+    /// Of `files`, those listed only because the ignored files are, and why; replaced with
+    /// `files`.
+    hidden: Mutex<Arc<HashMap<String, HiddenBy>>>,
     /// The files and folders git does not ignore, replaced with `files`.
     entries: Mutex<Arc<Vec<String>>>,
     /// The directories that list was read from, as absolute paths.
@@ -106,6 +118,7 @@ impl FileIndex {
             include_ignored: AtomicBool::new(include_ignored),
             excludes: Mutex::new(Arc::new(excludes)),
             files: Mutex::default(),
+            hidden: Mutex::default(),
             entries: Mutex::default(),
             directories: Mutex::default(),
             touched: Mutex::default(),
@@ -132,6 +145,12 @@ impl FileIndex {
     /// directories whatever the system uses, sorted. Cheap: the list is shared, not copied.
     pub fn files(&self) -> Arc<Vec<String>> {
         lock(&self.state.files).clone()
+    }
+
+    /// Of [`Self::files`], those listed only because the ignored files are, and why they would
+    /// not be otherwise: empty unless they are listed. Replaced with the files.
+    pub fn hidden(&self) -> Arc<HashMap<String, HiddenBy>> {
+        lock(&self.state.hidden).clone()
     }
 
     /// The files and the folders of the project that git does not ignore, whether
@@ -218,6 +237,7 @@ impl State {
                     return;
                 };
                 *lock(&self.directories) = listing.directories;
+                *lock(&self.hidden) = Arc::new(listing.hidden);
                 *lock(&self.files) = Arc::new(listing.files);
                 *lock(&self.entries) = Arc::new(listing.entries);
                 self.version.fetch_add(1, Ordering::Release);
@@ -270,6 +290,19 @@ impl State {
         if self.include_ignored.load(Ordering::Relaxed) {
             // The entries stay those git does not ignore; the files are all of them.
             let all = self.walk(false)?;
+            let excludes = Excludes::new(&self.root, &lock(&self.excludes));
+            let is_shown = |file: &String| listing.files.binary_search(file).is_ok();
+            let extra = all.files.iter().filter(|file| !is_shown(file));
+            listing.hidden = extra
+                .map(|file| {
+                    let path = self.root.join(file);
+                    let why = match excludes.excludes(&path, false) {
+                        true => HiddenBy::Exclude,
+                        false => HiddenBy::IgnoreFile,
+                    };
+                    (file.clone(), why)
+                })
+                .collect();
             listing.files = all.files;
             listing.directories = all.directories;
         }
@@ -376,6 +409,8 @@ impl State {
 struct Listing {
     /// The files to open.
     files: Vec<String>,
+    /// Those listed only because the ignored files are, and why.
+    hidden: HashMap<String, HiddenBy>,
     /// The files and the folders, a `.git` included.
     entries: Vec<String>,
     /// The directories that were read, as absolute paths.
@@ -583,6 +618,29 @@ mod tests {
                 .iter()
                 .any(|entry| entry.starts_with("src/ui"))
         );
+        index.set_include_ignored(false);
+
+        // Why each extra file is listed.
+        index.set_include_ignored(true);
+        let start = Instant::now();
+        while !index.files().iter().any(|file| file == "build.log") {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(20));
+        }
+        let hidden = index.hidden();
+        let mut hidden: Vec<_> = hidden
+            .iter()
+            .map(|(file, why)| (file.as_str(), *why))
+            .collect();
+        hidden.sort_unstable_by_key(|(file, _)| *file);
+        let expected = [
+            ("build.log", HiddenBy::IgnoreFile),
+            ("src/ui/.gitignore", HiddenBy::Exclude),
+            ("src/ui/generated.rs", HiddenBy::Exclude),
+            ("src/ui/panel.rs", HiddenBy::Exclude),
+            ("target/debug/xmide", HiddenBy::IgnoreFile),
+        ];
+        assert_eq!(hidden, expected);
         index.set_include_ignored(false);
 
         // Changed: listed again.

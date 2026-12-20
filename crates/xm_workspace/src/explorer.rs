@@ -41,6 +41,7 @@ use xm_project::{EntryId, Excludes, Listing, Worktree};
 use xm_text::Selection;
 
 use crate::file_moves::Moved;
+use crate::icon_button::Tooltip;
 use crate::{
     ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder, PanelButton,
     RenameEntry, ToggleExcludedFiles, Workspace,
@@ -830,8 +831,10 @@ impl Explorer {
                     .pr_2()
                     .whitespace_nowrap()
                     .when(dimmed, |line| {
+                        let says = || Tooltip("Hidden by files.exclude".into());
                         line.opacity(0.5)
                             .debug_selector(move || format!("explorer-dimmed-{row}"))
+                            .tooltip(move |_, cx| cx.new(|_| says()).into())
                     })
                     .when(selected, |row| row.bg(colors.list_selection_background))
                     .hover(|style| style.bg(colors.border))

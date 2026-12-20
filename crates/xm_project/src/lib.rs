@@ -31,7 +31,7 @@ pub use file::{
     FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile, file_stamp,
     read_text_file, write_text_file,
 };
-pub use index::{FileChange, FileIndex};
+pub use index::{FileChange, FileIndex, HiddenBy};
 pub use platform::{move_to_trash, user_data_dir};
 pub use recent::RecentFolders;
 pub use roots::{Marks, ProjectKind, ProjectRoot, find_roots};

@@ -76,7 +76,11 @@ impl Workspace {
             .file_index
             .as_ref()
             .is_some_and(|index| index.includes_ignored());
-        let finder = cx.new(|cx| FileFinder::new(files, recent, include_ignored, window, cx));
+        let hidden = self.file_index.as_ref().map(|index| index.hidden());
+        let finder = cx.new(|cx| {
+            let finder = FileFinder::new(files, recent, include_ignored, window, cx);
+            finder.with_hidden(hidden.unwrap_or_default())
+        });
         let subscription = cx.subscribe_in(&finder, window, Self::on_finder_event);
         self.file_finder = Some((finder, subscription));
         cx.notify();
@@ -170,8 +174,10 @@ impl Workspace {
         if let (Some((finder, _)), Some(index)) = (&self.file_finder, &self.file_index)
             && finder.read(cx).version() != index.version()
         {
-            let (files, version) = (index.files(), index.version());
-            finder.update(cx, |finder, cx| finder.set_files(files, version, cx));
+            let (files, hidden, version) = (index.files(), index.hidden(), index.version());
+            finder.update(cx, |finder, cx| {
+                finder.set_files(files, hidden, version, cx)
+            });
         }
     }
 

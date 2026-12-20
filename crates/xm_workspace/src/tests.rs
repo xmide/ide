@@ -2959,7 +2959,7 @@ fn the_explorer_hides_what_files_exclude_names_unless_asked_to_show_it_dimmed(
         "settings.toml",
     ];
     assert_eq!(explorer_rows(&explorer, cx), all);
-    assert!(cx.debug_bounds("explorer-dimmed-0").is_some());
+    says_what_it_does("explorer-dimmed-0", "Hidden by files.exclude", cx);
     right_click(explorer_row(8), cx);
     let menu = explorer.read_with(cx, |explorer, cx| explorer.context_menu_labels(cx));
     assert_eq!(
@@ -4637,6 +4637,14 @@ fn go_to_file_and_find_in_files_leave_out_what_the_settings_exclude(cx: &mut Tes
     });
     let all = ["dist/b.rs", "notes.md", "settings.toml", "src/a.rs"];
     expect_finder_rows(&all, &workspace, cx);
+    // Those shown only because of the tick say what hid them.
+    let reasons = workspace.read_with(cx, |workspace, cx| {
+        let (finder, _) = workspace.file_finder.as_ref().unwrap();
+        finder.read(cx).reasons()
+    });
+    let exclude = Some("files.exclude");
+    assert_eq!(reasons, [exclude, None, exclude, None]);
+    assert!(cx.debug_bounds("go-to-file-hidden-0").is_some());
     workspace.update(cx, |workspace, cx| {
         let (finder, _) = workspace.file_finder.as_ref().unwrap();
         finder.update(cx, |finder, cx| finder.toggle_include_ignored(cx));

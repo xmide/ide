@@ -25,6 +25,7 @@ use gpui::{
     prelude::*, px,
 };
 use xm_editor::{Editor, EditorEvent};
+use xm_project::HiddenBy;
 
 use crate::fuzzy_path::filter_paths;
 
@@ -88,6 +89,8 @@ pub struct FileFinder {
     recent: Arc<Vec<String>>,
     /// Whether "Include ignored files" is ticked.
     include_ignored: bool,
+    /// Of `files`, those listed only because it is, and what hid them.
+    hidden: Arc<HashMap<String, HiddenBy>>,
     /// Where the user types what to look for.
     query_editor: Entity<Editor>,
     /// The best matches of the query, best first.
@@ -130,6 +133,7 @@ impl FileFinder {
             version: version.unwrap_or(0),
             recent,
             include_ignored,
+            hidden: Arc::default(),
             query_editor,
             matches: Vec::new(),
             selected: 0,
@@ -140,6 +144,12 @@ impl FileFinder {
         finder
     }
 
+    /// What hid the files listed only because ignored files are, as the index says.
+    pub fn with_hidden(mut self, hidden: Arc<HashMap<String, HiddenBy>>) -> Self {
+        self.hidden = hidden;
+        self
+    }
+
     /// The version of the index the list of files came from.
     pub fn version(&self) -> u64 {
         self.version
@@ -147,8 +157,15 @@ impl FileFinder {
 
     /// Takes a new list from the index: files were created or deleted, or the first
     /// listing is done.
-    pub fn set_files(&mut self, files: Arc<Vec<String>>, version: u64, cx: &mut Context<Self>) {
+    pub fn set_files(
+        &mut self,
+        files: Arc<Vec<String>>,
+        hidden: Arc<HashMap<String, HiddenBy>>,
+        version: u64,
+        cx: &mut Context<Self>,
+    ) {
         self.files = Some(files);
+        self.hidden = hidden;
         self.version = version;
         self.update_matches(cx);
     }
@@ -168,6 +185,13 @@ impl FileFinder {
             .iter()
             .map(|found| found.path.as_ref())
             .collect()
+    }
+
+    /// What each row says hid it, if it is shown only because ignored files are.
+    #[cfg(test)]
+    pub(crate) fn reasons(&self) -> Vec<Option<&'static str>> {
+        let reason = |found: &FoundFile| self.hidden.get(found.path.as_ref()).map(|it| reason(*it));
+        self.matches.iter().map(reason).collect()
     }
 
     /// Filters the files with the query, in the background; the rows change when it is
@@ -249,6 +273,14 @@ impl FileFinder {
 }
 
 /// The box of a checkbox, with `mark` in it: nothing while it is not ticked.
+/// What hid a file, in a few words.
+fn reason(hidden_by: HiddenBy) -> &'static str {
+    match hidden_by {
+        HiddenBy::IgnoreFile => "ignore file",
+        HiddenBy::Exclude => "files.exclude",
+    }
+}
+
 pub(crate) fn check_box(mark: &'static str, cx: &App) -> Div {
     let colors = xm_theme::colors(cx);
     let ticked = !mark.is_empty();
@@ -324,9 +356,12 @@ impl Render for FileFinder {
                 Some((at..at + character.len_utf8(), matched))
             });
             let path = StyledText::new(found.path.clone()).with_highlights(highlights);
+            let hidden_by = self.hidden.get(found.path.as_ref()).map(|it| reason(*it));
             xm_theme::popup_row(row == self.selected, cx)
                 .py_1()
                 .overflow_hidden()
+                .justify_between()
+                .gap_2()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
@@ -334,6 +369,13 @@ impl Render for FileFinder {
                     }),
                 )
                 .child(path)
+                .children(hidden_by.map(|why| {
+                    div()
+                        .flex_none()
+                        .text_color(colors.text_muted)
+                        .debug_selector(move || format!("go-to-file-hidden-{row}"))
+                        .child(why)
+                }))
         });
         let rows: Vec<_> = rows.collect();
 

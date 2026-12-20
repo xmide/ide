@@ -45,7 +45,7 @@ pub(crate) fn no_row_button() -> Div {
 }
 
 /// A few words beside the pointer.
-struct Tooltip(SharedString);
+pub(crate) struct Tooltip(pub(crate) SharedString);
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
