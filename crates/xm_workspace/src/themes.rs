@@ -17,6 +17,10 @@ use crate::{Notification, NotificationLevel, notify};
 const APPEARANCE_KEY: &str = "theme.appearance";
 const DARK_KEY: &str = "theme.dark";
 const LIGHT_KEY: &str = "theme.light";
+pub(crate) const ICONS_KEY: &str = "theme.icons";
+
+/// What the settings call the built-in set of file icons.
+pub(crate) const BUILT_IN_ICONS: &str = "xmide Icons";
 
 /// The name of each appearance in the settings and in the themes.
 fn name_of(appearance: Appearance) -> &'static str {
@@ -59,6 +63,13 @@ pub fn register_theme_settings(registry: &mut SettingsRegistry) -> Result<(), Re
             Kind::Text,
             Value::Text(Theme::light().name.into()),
             "The light theme, named in the same way.",
+        ),
+        (
+            ICONS_KEY,
+            Kind::Text,
+            Value::Text(BUILT_IN_ICONS.into()),
+            "The icons of files: the built-in ones, or the name of a folder of the folder \
+             icon-themes, beside the user's settings file.",
         ),
     ];
     for (key, kind, default, description) in settings {
@@ -238,7 +249,7 @@ impl Themes {
     }
 }
 
-fn tell(text: String, cx: &mut App) {
+pub(crate) fn tell(text: String, cx: &mut App) {
     notify(
         Notification::new(NotificationLevel::Warning, "Themes", text),
         cx,

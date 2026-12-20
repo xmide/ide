@@ -10,12 +10,14 @@
 //! (decision-47), so one that is here stays.
 
 mod file_icons;
+mod icon_theme;
 
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Hsla, Pixels, Result, SharedString, Styled, Svg, svg};
 
-pub use file_icons::{FileIcon, file_icon, file_icon_image, folder_icon};
+pub use file_icons::{FileIcon, Picture, file_icon, folder_icon};
+pub use icon_theme::{IconTheme, IconThemeSources, ReadIconTheme, ThemeIcon};
 
 /// Names each icon, with its file.
 macro_rules! icons {

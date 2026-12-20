@@ -14,7 +14,9 @@
 //! draws them when it is built: `file`, `folder` and `folder-open` are written here as its
 //! generator writes them (`src/core/generator`), with its own shapes and its grey.
 
-use gpui::{Img, Pixels, Styled, img};
+use gpui::{Img, Pixels, SharedString, Styled, img};
+
+use crate::{IconTheme, ThemeIcon};
 
 /// Names each picture, with its file.
 macro_rules! file_icons {
@@ -146,13 +148,44 @@ impl FileIcon {
     }
 }
 
-/// The picture of a directory, open or closed: the same for all of them.
-pub const fn folder_icon(is_open: bool) -> FileIcon {
-    if is_open {
-        FileIcon::FolderOpen
-    } else {
-        FileIcon::Folder
+/// The picture of a file or a directory: one of the built-in set, or of the icon theme.
+#[derive(Clone, Debug)]
+pub enum Picture {
+    BuiltIn(FileIcon),
+    OfTheme(ThemeIcon),
+}
+
+impl Picture {
+    /// Its name in the set, or its file in the theme.
+    pub fn name(&self) -> SharedString {
+        match self {
+            Self::BuiltIn(icon) => icon.name().into(),
+            Self::OfTheme(icon) => icon.name.clone(),
+        }
     }
+
+    /// It, in a square of `size`, in its own colours: those for a light theme if `is_light`.
+    pub fn image(&self, size: Pixels, is_light: bool) -> Img {
+        let image = match self {
+            Self::BuiltIn(icon) => img(icon.path_in(is_light)),
+            Self::OfTheme(icon) if is_light => img(icon.light.clone()),
+            Self::OfTheme(icon) => img(icon.dark.clone()),
+        };
+        image.flex_none().size(size)
+    }
+}
+
+/// The picture of a directory, open or closed: the same for all of them. That of the icon
+/// theme the user chose, if it has one.
+pub fn folder_icon(is_open: bool, theme: Option<&IconTheme>) -> Picture {
+    let of_theme = theme.and_then(|theme| theme.of_folder(is_open));
+    let built_in = match is_open {
+        true => FileIcon::FolderOpen,
+        false => FileIcon::Folder,
+    };
+    of_theme.map_or(Picture::BuiltIn(built_in), |it| {
+        Picture::OfTheme(it.clone())
+    })
 }
 
 /// Files known by their whole name, in small letters.
@@ -331,11 +364,17 @@ const BY_EXTENSION: &[(&str, FileIcon)] = &[
 
 /// The picture of the file called `name`, in either case: the one place that says it.
 ///
-/// What comes first wins: the icon theme the user chose and a plugin's icon for its files
-/// will go here, in front (TASK-26, TASK-82); then the built-in set, by the whole name and
-/// then by the extension; then [`FileIcon::GENERIC`].
-pub fn file_icon(name: &str) -> FileIcon {
-    built_in(name).unwrap_or(FileIcon::GENERIC)
+/// What comes first wins: the icon theme the user chose; the built-in set, by the whole name
+/// and then by the extension; then the picture of any file, the theme's if it has one or
+/// [`FileIcon::GENERIC`]. A plugin's icon for its files will go between the first two
+/// (TASK-82).
+pub fn file_icon(name: &str, theme: Option<&IconTheme>) -> Picture {
+    let of_theme = |icon: &ThemeIcon| Picture::OfTheme(icon.clone());
+    let chosen = theme.and_then(|theme| theme.of_file(name)).map(of_theme);
+    chosen
+        .or_else(|| built_in(name).map(Picture::BuiltIn))
+        .or_else(|| theme?.of_any_file().map(of_theme))
+        .unwrap_or(Picture::BuiltIn(FileIcon::GENERIC))
 }
 
 /// The picture the built-in set has for a file with this name.
@@ -359,19 +398,16 @@ fn built_in(name: &str) -> Option<FileIcon> {
     of(BY_EXTENSION, extension).filter(|_| !before.is_empty())
 }
 
-/// The picture, of a file or of a directory, in a square of `size`, in its own colours:
-/// those for a light theme if `is_light`.
-pub fn file_icon_image(icon: FileIcon, size: Pixels, is_light: bool) -> Img {
-    img(icon.path_in(is_light)).flex_none().size(size)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_file_has_the_picture_of_its_whole_name_then_of_its_extension_then_any() {
-        let icon = |name: &str| file_icon(name);
+        let icon = |name: &str| match file_icon(name, None) {
+            Picture::BuiltIn(icon) => icon,
+            Picture::OfTheme(_) => unreachable!("there is no theme"),
+        };
         // The whole name comes before the extension.
         assert_eq!(icon("Cargo.lock"), FileIcon::Lock);
         assert_eq!(icon("package-lock.json"), FileIcon::Lock);
@@ -405,8 +441,6 @@ mod tests {
         assert_eq!(FileIcon::Toml.path_in(false), "file_icons/toml.svg");
         assert_eq!(FileIcon::Toml.path_in(true), "file_icons/toml_light.svg");
         assert_eq!(FileIcon::Rust.path_in(true), FileIcon::Rust.path());
-        assert_eq!(folder_icon(true), FileIcon::FolderOpen);
-        assert_eq!(folder_icon(false), FileIcon::Folder);
         // Anything else is a file like any other: no dot, a dot first, a dot last.
         for name in ["notes", ".rs", ".zshrc", "odd.", "a.unknown", "rs", ""] {
             assert_eq!(icon(name), FileIcon::GENERIC, "{name:?}");

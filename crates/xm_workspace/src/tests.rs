@@ -2209,6 +2209,85 @@ fn the_theme_is_the_one_of_the_settings_and_follows_its_file(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_explorer_draws_the_icon_theme_of_the_settings(cx: &mut TestAppContext) {
+    let home = TestFolder::new("icon-theme", &["icon-themes/Mine/a.svg"]);
+    let folder = TestFolder::new("icon-theme-project", &["a.rs", "b.md", "src/c.rs"]);
+    let settings = home.0.join("settings.toml");
+    let theme = home.0.join("icon-themes/Mine/icons.toml");
+    let write = |file: &std::path::Path, text: &str| std::fs::write(file, text).unwrap();
+    write(
+        &home.0.join("icon-themes/Mine/a.svg"),
+        "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'/>",
+    );
+    write(&theme, "folder = 'a.svg'\nextensions = { rs = 'a.svg' }");
+    write(&settings, "theme.icons = 'Mine'");
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        register_theme_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+        init_icon_themes(Some(home.0.join("icon-themes")), cx);
+    });
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    // The pictures of src, a.rs and b.md; and what was told since the last time.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+        cx.run_until_parked();
+        let theme = cx.update(|_, cx| icon_themes::icon_theme(cx));
+        let theme = theme.as_deref();
+        let names = [
+            xm_icons::folder_icon(false, theme).name(),
+            xm_icons::file_icon("a.rs", theme).name(),
+            xm_icons::file_icon("b.md", theme).name(),
+        ];
+        let told = cx.update(|_, cx| {
+            let center = crate::notifications::NotificationCenter::global(cx);
+            center.update(cx, |center, cx| {
+                let shown = center.shown().map(|(id, it)| (id, it.text.to_string()));
+                let (ids, texts): (Vec<_>, Vec<_>) = shown.unzip();
+                ids.into_iter().for_each(|id| center.dismiss(id, cx));
+                texts.join(" ")
+            })
+        });
+        (names.join(" "), told)
+    };
+    let quiet = |names: &str| (names.to_string(), String::new());
+    assert_eq!(state(cx), quiet("a.svg a.svg markdown"));
+    for drawn in ["0-a.svg", "1-a.svg", "2-markdown"] {
+        let drawn: &'static str = format!("explorer-icon-{drawn}").leak();
+        assert!(cx.debug_bounds(drawn).is_some(), "{drawn}");
+    }
+    assert!(cx.debug_bounds("explorer-icon-2-a.svg").is_none());
+
+    // The file of the theme changes, and then cannot be read for a moment.
+    write(&theme, "extensions = { md = 'a.svg', rs = 'no.svg' }");
+    let (names, told) = state(cx);
+    assert_eq!(names, "folder rust a.svg");
+    assert!(told.contains("no.svg: there is no such file"), "{told}");
+    let drawn = cx.debug_bounds("explorer-icon-2-a.svg");
+    assert!(drawn.is_some(), "the Explorer is drawn again");
+    write(&theme, "extensions = ");
+    let (names, told) = state(cx);
+    assert_eq!(names, "folder rust a.svg");
+    assert!(told.contains("\"Mine\" cannot be read: line 1"), "{told}");
+
+    // Another theme is chosen, which is not there until later; and the built-in set.
+    for name in ["Other", "../icon-themes/Mine"] {
+        write(&settings, &format!("theme.icons = '{name}'"));
+        let (names, told) = state(cx);
+        assert_eq!(names, "folder rust markdown");
+        assert!(told.contains("There is no icon theme"), "{told}");
+    }
+    write(&theme, "folder = 'a.svg'");
+    write(&settings, "theme.icons = 'Mine'");
+    assert_eq!(state(cx), quiet("a.svg rust markdown"));
+    write(&settings, "");
+    assert_eq!(state(cx), quiet("folder rust markdown"));
+}
+
+#[gpui::test]
 fn the_folders_opened_last_are_kept_and_opened_again(cx: &mut TestAppContext) {
     let sessions = TestFolder::new("recent-sessions", &[]);
     let folders = TestFolder::new("recent", &["a/a.txt", "b/b.txt", "c/c.txt"]);

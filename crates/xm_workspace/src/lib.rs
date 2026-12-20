@@ -59,6 +59,7 @@ mod fuzzy_path;
 mod go_to_file;
 mod grammars;
 mod icon_button;
+mod icon_themes;
 mod indentation_popup;
 mod kept;
 mod language_server_status;
@@ -153,6 +154,7 @@ pub use explorer::Explorer;
 pub use file_tab::FileMessage;
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
 pub use grammars::{DeclaredGrammar, GrammarRegistry, colour_code_blocks, highlight_code};
+pub use icon_themes::init_icon_themes;
 pub use language_servers::{
     DeclaredLanguageServer, LanguageServerRegistry, LanguageServerState, RunningLanguageServer,
 };

@@ -152,9 +152,11 @@ fn init_settings(cx: &mut App) {
         .and_then(|()| xm_workspace::register_theme_settings(&mut registry))
         .expect("built-in settings are right");
     let file = xm_workspace::user_settings_file();
-    let themes = file.as_ref().map(|file| file.with_file_name("themes"));
+    let beside = |name| file.as_ref().map(|file| file.with_file_name(name));
+    let (themes, icon_themes) = (beside("themes"), beside("icon-themes"));
     xm_workspace::init_settings(registry, file, cx);
     xm_workspace::init_themes(themes, cx);
+    xm_workspace::init_icon_themes(icon_themes, cx);
 }
 
 /// Registers what the shell shows before any plugin exists.

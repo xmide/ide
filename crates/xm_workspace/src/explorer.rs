@@ -33,7 +33,7 @@ use gpui::{
     uniform_list,
 };
 use xm_editor::{Editor, EditorEvent};
-use xm_icons::{FileIcon, Icon, file_icon, file_icon_image, folder_icon};
+use xm_icons::{Icon, Picture, file_icon, folder_icon};
 use xm_project::{EntryId, Listing, Worktree};
 use xm_text::Selection;
 
@@ -664,8 +664,16 @@ impl Explorer {
         // First what each row shows, read from the project; then the elements, which need
         // `cx` again for their click handlers.
         type Target = Option<EntryId>;
-        type Picture = Option<FileIcon>;
-        type Line = (usize, Option<EntryId>, Target, &'static str, Picture, Shown);
+        let icons = crate::icon_themes::icon_theme(cx);
+        let icons = icons.as_deref();
+        type Line = (
+            usize,
+            Option<EntryId>,
+            Target,
+            &'static str,
+            Option<Picture>,
+            Shown,
+        );
         let shown: Vec<Line> = {
             let Some(project) = workspace.read(cx).project() else {
                 return Vec::new();
@@ -682,8 +690,8 @@ impl Explorer {
                         };
                         // After the mark: of a file by its name, of a directory one for all.
                         let picture = Some(match entry.is_directory() {
-                            true => folder_icon(self.expanded.contains(id)),
-                            false => file_icon(entry.name()),
+                            true => folder_icon(self.expanded.contains(id), icons),
+                            false => file_icon(entry.name(), icons),
                         });
                         let name = Shown::Label(entry.name().to_string().into());
                         // Dropped on a file: into the directory the file is in.
@@ -713,9 +721,10 @@ impl Explorer {
                 let row = first + index;
                 let is_light = xm_theme::theme(cx).appearance == xm_theme::Appearance::Light;
                 let picture = picture.map(|icon| {
+                    let image = icon.image(ICON_SIZE, is_light);
                     div()
                         .debug_selector(move || format!("explorer-icon-{row}-{}", icon.name()))
-                        .child(file_icon_image(icon, ICON_SIZE, is_light))
+                        .child(image)
                 });
                 let dragged = match &shown {
                     Shown::Label(name) => entry.map(|id| DraggedEntry {
