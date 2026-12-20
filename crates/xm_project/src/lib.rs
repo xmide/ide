@@ -26,6 +26,7 @@ pub use breakpoints::{
     Breakpoint, BreakpointId, BreakpointShown, BreakpointState, Breakpoints, DebugSessionId,
     SavedBreakpoint,
 };
+pub use excludes::Excludes;
 pub use file::{
     FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile, file_stamp,
     read_text_file, write_text_file,

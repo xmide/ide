@@ -21,6 +21,9 @@
 //!
 //! A right-click on an entry selects it and opens a menu of what can be done to it; on empty
 //! space, of what can be done in the root.
+//!
+//! What `files.exclude` leaves out is not shown, with what is in it, unless the window shows
+//! excluded files (Toggle Excluded Files): they are dimmed then.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -34,13 +37,13 @@ use gpui::{
 };
 use xm_editor::{Editor, EditorEvent};
 use xm_icons::{Icon, Picture, file_icon, folder_icon};
-use xm_project::{EntryId, Listing, Worktree};
+use xm_project::{EntryId, Excludes, Listing, Worktree};
 use xm_text::Selection;
 
 use crate::file_moves::Moved;
 use crate::{
     ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder, PanelButton,
-    RenameEntry, Workspace,
+    RenameEntry, ToggleExcludedFiles, Workspace,
 };
 
 /// How far each level of the tree is pushed to the right.
@@ -130,11 +133,17 @@ fn name_error(name: &str, parent: &Path, original: Option<&str>) -> Option<Share
 }
 
 /// The rows to show, top to bottom: the root's entries, and under each expanded directory
-/// its own, one level deeper. Only reads what the worktree has already loaded.
-pub(crate) fn visible_rows(worktree: &Worktree, expanded: &HashSet<EntryId>) -> Vec<Row> {
+/// its own, one level deeper, but for what `hidden` leaves out. Only reads what the worktree
+/// has already loaded.
+pub(crate) fn visible_rows(
+    worktree: &Worktree,
+    expanded: &HashSet<EntryId>,
+    hidden: &Excludes,
+) -> Vec<Row> {
     fn add_directory(
         worktree: &Worktree,
         expanded: &HashSet<EntryId>,
+        hidden: &Excludes,
         directory: EntryId,
         depth: usize,
         rows: &mut Vec<Row>,
@@ -146,14 +155,18 @@ pub(crate) fn visible_rows(worktree: &Worktree, expanded: &HashSet<EntryId>) -> 
             });
         }
         for &id in worktree.children(directory) {
+            let entry = worktree.entry(id);
+            if hidden.excludes(entry.path(), entry.is_directory()) {
+                continue;
+            }
             rows.push(Row::Entry { id, depth });
             if expanded.contains(&id) {
-                add_directory(worktree, expanded, id, depth + 1, rows);
+                add_directory(worktree, expanded, hidden, id, depth + 1, rows);
             }
         }
     }
     let mut rows = Vec::new();
-    add_directory(worktree, expanded, worktree.root(), 0, &mut rows);
+    add_directory(worktree, expanded, hidden, worktree.root(), 0, &mut rows);
     rows
 }
 
@@ -175,6 +188,13 @@ pub struct Explorer {
     name_edit: Option<NameEdit>,
     /// The right-click menu while it is open, with the subscription that closes it.
     context_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// What `files.exclude` leaves out, as the workspace last said; whether it is shown; and
+    /// what that makes of the patterns, for the project.
+    exclude_patterns: Vec<String>,
+    show_excluded: bool,
+    excludes: (Option<(PathBuf, Vec<String>)>, Excludes),
+    /// Redraws when `files.exclude` changes.
+    _settings_subscription: Option<Subscription>,
     /// Redraws when the workspace changes (a folder was opened); kept because dropping a
     /// subscription stops it.
     _workspace_subscription: Option<Subscription>,
@@ -190,6 +210,13 @@ impl Explorer {
         let subscription = workspace
             .upgrade()
             .map(|workspace| cx.observe(&workspace, |_, _, cx| cx.notify()));
+        let settings = xm_settings::Settings::global(cx).map(|settings| {
+            cx.subscribe(&settings, |_, _, event, cx| {
+                if crate::excludes::changes(event, &[crate::excludes::FILES_EXCLUDE_KEY]) {
+                    cx.notify();
+                }
+            })
+        });
         Self {
             workspace,
             expanded: HashSet::new(),
@@ -200,6 +227,10 @@ impl Explorer {
             focus_handle: cx.focus_handle(),
             name_edit: None,
             context_menu: None,
+            exclude_patterns: Vec::new(),
+            show_excluded: false,
+            excludes: (None, Excludes::default()),
+            _settings_subscription: settings,
             _workspace_subscription: subscription,
         }
     }
@@ -271,7 +302,22 @@ impl Explorer {
             self.name_edit = None;
             self.project_path = Some(path.to_path_buf());
         }
-        self.rows = visible_rows(project, &self.expanded);
+        let made_for = Some((path.to_path_buf(), self.exclude_patterns.clone()));
+        if self.excludes.0 != made_for {
+            self.excludes = (made_for, Excludes::new(path, &self.exclude_patterns));
+        }
+        let none = Excludes::default();
+        let hidden = if self.show_excluded {
+            &none
+        } else {
+            &self.excludes.1
+        };
+        self.rows = visible_rows(project, &self.expanded, hidden);
+    }
+
+    /// Whether the entry at `path` is shown only because excluded files are.
+    fn is_excluded(&self, path: &Path, is_dir: bool) -> bool {
+        self.show_excluded && self.excludes.1.excludes(path, is_dir)
     }
 
     /// Whether the tree has the keyboard: the tree itself, not a name field in it.
@@ -516,6 +562,11 @@ impl Explorer {
             items.push(ContextMenuItem::new("Rename...", RenameEntry));
             items.push(ContextMenuItem::new("Delete", DeleteEntry));
         }
+        let toggle = match self.show_excluded {
+            true => "Hide Excluded Files",
+            false => "Show Excluded Files",
+        };
+        items.push(ContextMenuItem::new(toggle, ToggleExcludedFiles));
         let menu = cx.new(|cx| ContextMenu::new(items, position, window, cx));
         let subscription =
             cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
@@ -674,10 +725,22 @@ impl Explorer {
             Option<Picture>,
             Shown,
         );
+        // Shown only because excluded files are.
+        let dimmed_rows: Vec<bool>;
         let shown: Vec<Line> = {
             let Some(project) = workspace.read(cx).project() else {
                 return Vec::new();
             };
+            dimmed_rows = self.rows[range.clone()]
+                .iter()
+                .map(|row| match row {
+                    Row::Entry { id, .. } => {
+                        let entry = project.entry(*id);
+                        self.is_excluded(entry.path(), entry.is_directory())
+                    }
+                    _ => false,
+                })
+                .collect();
             self.rows[range]
                 .iter()
                 .map(|row| match row {
@@ -719,6 +782,7 @@ impl Explorer {
             .enumerate()
             .map(|(index, (depth, entry, target, marker, picture, shown))| {
                 let row = first + index;
+                let dimmed = dimmed_rows[index];
                 let is_light = xm_theme::theme(cx).appearance == xm_theme::Appearance::Light;
                 let picture = picture.map(|icon| {
                     let image = icon.image(ICON_SIZE, is_light);
@@ -765,6 +829,10 @@ impl Explorer {
                     .pl(px(8.0) + INDENT * depth as f32)
                     .pr_2()
                     .whitespace_nowrap()
+                    .when(dimmed, |line| {
+                        line.opacity(0.5)
+                            .debug_selector(move || format!("explorer-dimmed-{row}"))
+                    })
                     .when(selected, |row| row.bg(colors.list_selection_background))
                     .hover(|style| style.bg(colors.border))
                     .when_some(entry, |row, id| {
@@ -860,7 +928,9 @@ impl Explorer {
                 Row::Entry { id, depth } => {
                     let entry = project.entry(*id);
                     let end = if entry.is_directory() { "/" } else { "" };
-                    format!("{}{}{end}", "  ".repeat(*depth), entry.name())
+                    let dimmed = self.is_excluded(entry.path(), entry.is_directory());
+                    let dimmed = if dimmed { " (excluded)" } else { "" };
+                    format!("{}{}{end}{dimmed}", "  ".repeat(*depth), entry.name())
                 }
                 Row::Unreadable { depth, .. } => format!("{}(unreadable)", "  ".repeat(*depth)),
                 Row::NameField { depth } => {
@@ -882,7 +952,10 @@ impl Explorer {
 impl Render for Explorer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project = self.workspace.upgrade().and_then(|workspace| {
-            self.read_rows(workspace.read(cx).project()?);
+            let workspace = workspace.read(cx);
+            self.exclude_patterns = workspace.file_excludes(cx);
+            self.show_excluded = workspace.show_excluded_files;
+            self.read_rows(workspace.project()?);
             Some(())
         });
         if project.is_none() {
@@ -980,7 +1053,7 @@ mod tests {
         let entry = |id, depth| Row::Entry { id, depth };
         let mut expanded = HashSet::new();
         assert_eq!(
-            visible_rows(&worktree, &expanded),
+            visible_rows(&worktree, &expanded, &Excludes::default()),
             [entry(src, 0), entry(readme, 0)]
         );
 
@@ -988,7 +1061,7 @@ mod tests {
         let (deep, main) = (worktree.children(src)[0], worktree.children(src)[1]);
         expanded.insert(src);
         assert_eq!(
-            visible_rows(&worktree, &expanded),
+            visible_rows(&worktree, &expanded, &Excludes::default()),
             [
                 entry(src, 0),
                 entry(deep, 1),
@@ -1003,12 +1076,12 @@ mod tests {
         expanded.insert(deep);
         expanded.remove(&src);
         assert_eq!(
-            visible_rows(&worktree, &expanded),
+            visible_rows(&worktree, &expanded, &Excludes::default()),
             [entry(src, 0), entry(readme, 0)]
         );
         expanded.insert(src);
         assert_eq!(
-            visible_rows(&worktree, &expanded),
+            visible_rows(&worktree, &expanded, &Excludes::default()),
             [
                 entry(src, 0),
                 entry(deep, 1),

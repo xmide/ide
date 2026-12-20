@@ -7,11 +7,12 @@ use std::path::Path;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
-/// Patterns that leave files out, for the project at a root.
-pub(crate) struct Excludes(Option<Gitignore>);
+/// Patterns that leave files out, for the project at a root. The default leaves nothing out.
+#[derive(Clone, Debug, Default)]
+pub struct Excludes(Option<Gitignore>);
 
 impl Excludes {
-    pub(crate) fn new(root: &Path, patterns: &[String]) -> Self {
+    pub fn new(root: &Path, patterns: &[String]) -> Self {
         if patterns.is_empty() {
             return Self(None);
         }
@@ -24,7 +25,7 @@ impl Excludes {
 
     /// Whether the file or folder at `path`, under the root, is left out, also by a folder it
     /// is in. The root itself never is.
-    pub(crate) fn excludes(&self, path: &Path, is_dir: bool) -> bool {
+    pub fn excludes(&self, path: &Path, is_dir: bool) -> bool {
         let Some(matcher) = &self.0 else {
             return false;
         };

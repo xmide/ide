@@ -245,6 +245,7 @@ actions!(
         OpenSettingsFile,
         OpenProjectSettingsFile,
         RefreshExplorer,
+        ToggleExcludedFiles,
         NewFile,
         NewFolder,
         RenameEntry,
@@ -358,6 +359,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.refresh_explorer",
         "Refresh Explorer",
         RefreshExplorer,
+    )?;
+    registry.register(
+        "workspace.toggle_excluded_files",
+        "Toggle Excluded Files",
+        ToggleExcludedFiles,
     )?;
     registry.register("workspace.new_file", "New File in Folder...", NewFile)?;
     registry.register("workspace.new_folder", "New Folder...", NewFolder)?;
@@ -542,6 +548,8 @@ pub struct Workspace {
     project_watch: Option<project::ProjectWatch>,
     /// Keeps the settings of that folder read. See `settings.rs`.
     settings_project: Option<std::sync::Arc<std::path::Path>>,
+    /// The Explorer shows, dimmed, what `files.exclude` leaves out.
+    pub(crate) show_excluded_files: bool,
     /// The Settings tab, while it is open. See `settings_tab.rs`.
     settings_tab: Option<gpui::WeakEntity<settings_tab::SettingsTab>>,
     /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
@@ -733,6 +741,7 @@ impl Workspace {
             project: None,
             project_watch: None,
             settings_project: None,
+            show_excluded_files: false,
             settings_tab: None,
             panes: vec![pane.clone()],
             pane_group: PaneGroup::new(pane.entity_id()),
@@ -1079,6 +1088,10 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &RenameEntry, window, cx| this.start_rename(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ToggleExcludedFiles, _window, cx| {
+                this.show_excluded_files = !this.show_excluded_files;
+                cx.notify();
+            }))
             .on_action(
                 cx.listener(|this, _: &DeleteEntry, window, cx| this.start_delete(window, cx)),
             )

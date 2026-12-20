@@ -2876,7 +2876,14 @@ fn the_explorer_context_menu_acts_on_the_entry_right_clicked(cx: &mut TestAppCon
         cx.run_until_parked();
         explorer.read_with(cx, |explorer, cx| explorer.context_menu_labels(cx))
     };
-    let entry_items = ["New File...", "New Folder...", "Rename...", "Delete"].map(String::from);
+    let entry_items = [
+        "New File...",
+        "New Folder...",
+        "Rename...",
+        "Delete",
+        "Show Excluded Files",
+    ]
+    .map(String::from);
 
     // On an entry: it is selected, and the menu has what applies to it. Escape closes it.
     right_click(explorer_row(1), cx);
@@ -2897,7 +2904,7 @@ fn the_explorer_context_menu_acts_on_the_entry_right_clicked(cx: &mut TestAppCon
 
     // Delete asks first, as from its key.
     right_click(explorer_row(1), cx);
-    cx.simulate_keystrokes("up enter");
+    cx.simulate_keystrokes("up up enter");
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
@@ -2906,7 +2913,8 @@ fn the_explorer_context_menu_acts_on_the_entry_right_clicked(cx: &mut TestAppCon
     // On empty space: only what applies to the root. A click outside closes it.
     let empty = explorer_row(8);
     right_click(empty, cx);
-    assert_eq!(menu(cx), Some(entry_items[..2].to_vec()));
+    let root_items = [&entry_items[..2], &entry_items[4..]].concat();
+    assert_eq!(menu(cx), Some(root_items));
     cx.simulate_click(point(px(700.0), px(300.0)), Modifiers::default());
     assert_eq!(menu(cx), None);
 
@@ -2919,6 +2927,54 @@ fn the_explorer_context_menu_acts_on_the_entry_right_clicked(cx: &mut TestAppCon
     cx.simulate_keystrokes("enter");
     assert!(folder.0.join("todo.txt").is_file());
     std::fs::remove_dir_all(&folder.0).unwrap();
+}
+
+#[gpui::test]
+fn the_explorer_hides_what_files_exclude_names_unless_asked_to_show_it_dimmed(
+    cx: &mut TestAppContext,
+) {
+    let files = ["src/main.rs", "dist/app.js", "build.log", "settings.toml"];
+    let folder = TestFolder::new("explorer-excludes", &files);
+    let settings = folder.0.join("settings.toml");
+    let write = |text: &str| std::fs::write(&settings, text).unwrap();
+    write("files.exclude = ['dist/', '*.log']\n");
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        register_exclude_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+    });
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "settings.toml"]);
+
+    // Shown, dimmed; and the menu says how to hide them again.
+    cx.dispatch_action(ToggleExcludedFiles);
+    let all = [
+        "dist/ (excluded)",
+        "src/",
+        "build.log (excluded)",
+        "settings.toml",
+    ];
+    assert_eq!(explorer_rows(&explorer, cx), all);
+    assert!(cx.debug_bounds("explorer-dimmed-0").is_some());
+    right_click(explorer_row(8), cx);
+    let menu = explorer.read_with(cx, |explorer, cx| explorer.context_menu_labels(cx));
+    assert_eq!(
+        menu.unwrap().last().map(String::as_str),
+        Some("Hide Excluded Files")
+    );
+    cx.simulate_keystrokes("escape");
+    cx.dispatch_action(ToggleExcludedFiles);
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "settings.toml"]);
+
+    // The setting changes: the Explorer follows.
+    write("files.exclude = ['src']\n");
+    cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+    let rest = ["dist/", "build.log", "settings.toml"];
+    assert_eq!(explorer_rows(&explorer, cx), rest);
 }
 
 #[gpui::test]
