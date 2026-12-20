@@ -249,12 +249,29 @@ impl Explorer {
     pub const KEY_CONTEXT: &str = "Explorer";
 
     /// The selected entry, if it is on screen.
+    ///
+    /// For a command that can come while the Explorer is hidden, [`Self::read_rows`] first.
     pub(crate) fn selected_entry(&self) -> Option<EntryId> {
         let shown = |id: EntryId| {
             let is_it = |row: &Row| matches!(row, Row::Entry { id: e, .. } if *e == id);
             self.rows.iter().any(is_it)
         };
         self.selected.filter(|&id| shown(id))
+    }
+
+    /// Brings the rows, and the selection with them, in step with `project`. Drawing does it;
+    /// a command that comes while the Explorer is hidden has to, as the folder may have
+    /// changed since.
+    pub(crate) fn read_rows(&mut self, project: &Worktree) {
+        let path = project.entry(project.root()).path();
+        if self.project_path.as_deref() != Some(path) {
+            // Another folder: the ids of the old one are not ours to use.
+            self.expanded.clear();
+            self.selected = None;
+            self.name_edit = None;
+            self.project_path = Some(path.to_path_buf());
+        }
+        self.rows = visible_rows(project, &self.expanded);
     }
 
     /// Whether the tree has the keyboard: the tree itself, not a name field in it.
@@ -277,6 +294,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> EntryId {
+        self.read_rows(project);
         // The selection, if it is still on screen: a directory, or the one a file is in.
         let parent = match self.selected_entry() {
             Some(id) if project.entry(id).is_directory() => id,
@@ -318,6 +336,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.read_rows(project);
         let Some(id) = self.selected_entry() else {
             return;
         };
@@ -854,27 +873,17 @@ impl Explorer {
 impl Render for Explorer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project = self.workspace.upgrade().and_then(|workspace| {
-            let project = workspace.read(cx).project()?;
-            let root = project.entry(project.root());
-            let path = root.path().to_path_buf();
-            if self.project_path.as_ref() != Some(&path) {
-                // Another folder: the ids of the old one are not ours to use.
-                self.expanded.clear();
-                self.selected = None;
-                self.name_edit = None;
-                self.project_path = Some(path);
-            }
-            Some(visible_rows(project, &self.expanded))
+            self.read_rows(workspace.read(cx).project()?);
+            Some(())
         });
-        let Some(rows) = project else {
+        if project.is_none() {
             self.rows.clear();
             self.expanded.clear();
             self.selected = None;
             self.name_edit = None;
             self.project_path = None;
             return self.render_prompt(cx);
-        };
-        self.rows = rows;
+        }
         if let Some(name_edit) = &self.name_edit {
             let row_of = |entry: EntryId| {
                 let is_it = |row: &Row| matches!(row, Row::Entry { id, .. } if *id == entry);

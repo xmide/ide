@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{Context, PathPromptOptions, Task, Window};
@@ -283,6 +283,35 @@ impl Workspace {
             self.watch_loaded_directories();
             // The Explorer draws again when the workspace says it changed.
             cx.notify();
+        }
+    }
+
+    /// Lets the user choose one or several files with the system's dialog, then opens them.
+    /// Nothing happens if they cancel.
+    pub fn prompt_for_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |workspace, cx| {
+            let Ok(Ok(Some(paths))) = answer.await else {
+                return;
+            };
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.open_files(&paths, window, cx);
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Opens each file in a tab, in that order: the last one is in front.
+    pub fn open_files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        for path in paths {
+            self.open_file(path, window, cx);
         }
     }
 

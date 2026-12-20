@@ -220,6 +220,7 @@ actions!(
         ReplaceInFiles,
         NextSearchResult,
         PreviousSearchResult,
+        OpenFile,
         OpenFolder,
         OpenSettings,
         OpenSettingsFile,
@@ -305,6 +306,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Previous Search Result",
         PreviousSearchResult,
     )?;
+    registry.register("workspace.open_file", "Open File...", OpenFile)?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
     registry.register(
         "workspace.open_settings",
@@ -326,11 +328,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Refresh Explorer",
         RefreshExplorer,
     )?;
-    registry.register("workspace.new_file", "New File...", NewFile)?;
+    registry.register("workspace.new_file", "New File in Folder...", NewFile)?;
     registry.register("workspace.new_folder", "New Folder...", NewFolder)?;
     registry.register("workspace.rename_entry", "Rename...", RenameEntry)?;
     registry.register("workspace.delete_entry", "Delete", DeleteEntry)?;
-    registry.register("workspace.new_tab", "New Tab", NewTab)?;
+    registry.register("workspace.new_tab", "New File", NewTab)?;
     registry.register("workspace.save", "Save", Save)?;
     registry.register(
         "workspace.format_document",
@@ -1016,6 +1018,9 @@ impl Render for Workspace {
                 cx.listener(|this, _: &ReplaceInFiles, window, cx| {
                     this.replace_in_files(window, cx)
                 }),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenFile, window, cx| this.prompt_for_files(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),

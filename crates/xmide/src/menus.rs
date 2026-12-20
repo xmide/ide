@@ -56,10 +56,11 @@ fn application() -> Menu {
 
 fn file() -> Menu {
     let items = vec![
-        MenuItem::action("New Tab", NewTab),
-        MenuItem::action("New File...", NewFile),
+        MenuItem::action("New File", NewTab),
+        MenuItem::action("New File in Folder...", NewFile),
         MenuItem::action("New Folder...", NewFolder),
         MenuItem::separator(),
+        MenuItem::action("Open File...", OpenFile),
         MenuItem::action("Open Folder...", OpenFolder),
         MenuItem::action("Reopen With...", ReopenWith),
         MenuItem::separator(),

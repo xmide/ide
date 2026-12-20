@@ -2078,6 +2078,83 @@ fn new_files_and_folders_are_named_in_the_explorer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn new_files_go_in_the_folder_that_is_open_also_with_the_explorer_hidden(cx: &mut TestAppContext) {
+    let first = TestFolder::new("new-hidden-a", &["deep/er/x.txt", "src/main.rs"]);
+    let second = TestFolder::new("new-hidden-b", &["b.txt"]);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    let open = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(path, window, cx).unwrap()
+        });
+        cx.run_until_parked();
+    };
+    let hide = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.side_dock.is_visible());
+            workspace.toggle_side_dock(cx);
+        });
+        cx.run_until_parked();
+    };
+    let create = |name: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+
+    // Nothing selected: in the project's folder. Then in the one selected before hiding.
+    open(&first.0, cx);
+    hide(cx);
+    cx.dispatch_action(NewFile);
+    create("top.txt", cx);
+    assert!(first.0.join("top.txt").is_file());
+    let rows = explorer_rows(&explorer, cx);
+    let src = rows.iter().position(|row| row == "src/").unwrap();
+    cx.simulate_click(explorer_row(src), Modifiers::default());
+    hide(cx);
+    cx.dispatch_action(NewFolder);
+    create("bin", cx);
+    assert!(first.0.join("src/bin").is_dir());
+
+    // What was selected is of no use in another folder, opened with the Explorer hidden.
+    hide(cx);
+    open(&second.0, cx);
+    if workspace.read_with(cx, |workspace, _| workspace.side_dock.is_visible()) {
+        hide(cx);
+    }
+    cx.dispatch_action(NewFile);
+    create("c.txt", cx);
+    assert!(second.0.join("c.txt").is_file());
+}
+
+#[gpui::test]
+fn the_files_chosen_are_opened_with_or_without_a_folder(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("open-files", &["a.txt", "b.txt", "in/c.txt"]);
+    let (workspace, cx) = open_new_window(cx);
+    let open = |names: &[&str], cx: &mut gpui::VisualTestContext| {
+        let paths: Vec<_> = names.iter().map(|name| folder.0.join(name)).collect();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_files(&paths, window, cx)
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.pane().read(cx);
+            (pane.tab_count(), pane.active_title().unwrap().to_string())
+        })
+    };
+    assert_eq!(open(&["a.txt", "b.txt"], cx), (2, "b.txt".into()));
+    // One that is open has its tab already.
+    assert_eq!(open(&["b.txt", "a.txt"], cx), (2, "a.txt".into()));
+    let inside = folder.0.join("in");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&inside, window, cx).unwrap()
+    });
+    let (count, title) = open(&["in/c.txt", "b.txt"], cx);
+    assert_eq!(title, "b.txt", "from outside the folder too");
+    assert!(count >= 2);
+}
+
+#[gpui::test]
 fn entries_are_renamed_in_the_explorer_and_their_tabs_follow(cx: &mut TestAppContext) {
     let folder = TestFolder::new(
         "explorer-rename",

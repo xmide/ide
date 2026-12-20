@@ -80,7 +80,8 @@ fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
     let without_tab = disabled(cx);
     for name in [
         "xmide > Open Project Settings File",
-        "File > New File...",
+        "File > New File in Folder...",
+        "File > New Folder...",
         "File > Reopen With...",
         "File > Save",
         "File > Close Tab",
@@ -107,7 +108,8 @@ fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
     }
     for name in [
         "View > Toggle Light/Dark Theme",
-        "File > New Tab",
+        "File > New File",
+        "File > Open File...",
         "File > Open Folder...",
         "Run > Start Debugging",
         "Terminal > New Terminal",
@@ -145,7 +147,7 @@ fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
         .unwrap();
     let left = disabled(cx);
     for name in [
-        "File > New File...",
+        "File > New File in Folder...",
         "Go > Focus Next Pane",
         "Go > Move Tab to Next Pane",
     ] {

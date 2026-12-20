@@ -35,6 +35,7 @@ impl Workspace {
         let (Some(project), Some(explorer)) = (&self.project, explorer) else {
             return;
         };
+        explorer.update(cx, |explorer, _| explorer.read_rows(project));
         let Some(id) = explorer.read(cx).selected_entry() else {
             return;
         };

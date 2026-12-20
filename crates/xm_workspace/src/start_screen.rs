@@ -18,7 +18,7 @@ fn entries() -> [(Icon, &'static str, &'static str, Box<dyn Action>); 4] {
         ),
         (
             Icon::FilePlus,
-            "New Tab",
+            "New File",
             "workspace.new_tab",
             Box::new(NewTab),
         ),
