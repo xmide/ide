@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{Context, PathPromptOptions, Task, Window};
-use xm_project::{EntryId, FileIndex, FolderWatcher, Worktree};
+use xm_project::{Breakpoints, EntryId, FileIndex, FolderWatcher, Session, Worktree};
 
 use crate::file_moves::{Moved, is_taken};
 use crate::{Dock, Explorer, Workspace};
@@ -14,6 +14,9 @@ use crate::{Dock, Explorer, Workspace};
 /// How often the workspace looks whether the project's folder changed. Changes that come
 /// together (a build writing a hundred files) are then one refresh, not a hundred.
 pub(crate) const WATCH_INTERVAL: Duration = Duration::from_millis(300);
+
+/// What the system calls a window without a folder.
+const NO_FOLDER_TITLE: &str = "xmide";
 
 /// The system's watch on the project's folder, and the task that acts on what it reports.
 /// Dropping it ends both.
@@ -258,13 +261,7 @@ impl Workspace {
         if std::mem::take(&mut self.docks_await_folder) {
             self.docks().into_iter().for_each(Dock::show);
         }
-        self.forget_project_roots(cx);
-        self.forget_test_roots(cx);
-        self.forget_run_roots(cx);
-        self.stop_runs(cx);
-        self.stop_language_servers(cx);
-        self.stop_debug_sessions(cx);
-        self.underline_diagnostics(cx);
+        self.end_work_of_folder(cx);
         self.start_project_watch(window, cx);
         // The title the system knows the window by: the Window menu, Mission Control.
         window.set_window_title(self.project_name().unwrap_or_default());
@@ -272,6 +269,38 @@ impl Workspace {
         self.remember_recent_folder(cx);
         cx.notify();
         Ok(())
+    }
+
+    /// The folder that was open is left, for another or for none: what ran in it ends.
+    fn end_work_of_folder(&mut self, cx: &mut Context<Self>) {
+        self.forget_project_roots(cx);
+        self.forget_test_roots(cx);
+        self.forget_run_roots(cx);
+        self.stop_runs(cx);
+        self.stop_language_servers(cx);
+        self.stop_debug_sessions(cx);
+        self.underline_diagnostics(cx);
+    }
+
+    /// The window has no folder any more, once its session is written down. The tabs stay.
+    pub(crate) fn leave_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_session(cx);
+        self.project = None;
+        self.project_watch = None;
+        self.file_index = None;
+        self.close_project_settings(window, cx);
+        self.end_work_of_folder(cx);
+        self.session = Session::default();
+        self.saved_views.clear();
+        self.wanted_bottom_panel = None;
+        self.breakpoints = Breakpoints::default();
+        self.debug_choices.clear();
+        self.chosen_run = None;
+        // As in a new window: they show with the next folder.
+        self.docks().into_iter().for_each(Dock::hide);
+        self.docks_await_folder = true;
+        window.set_window_title(NO_FOLDER_TITLE);
+        cx.notify();
     }
 
     /// Reads the project's folder again, so that what other programs created, renamed or

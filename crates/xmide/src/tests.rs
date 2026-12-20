@@ -55,7 +55,7 @@ fn every_item_of_the_menus_is_a_command_of_the_palette(cx: &mut TestAppContext) 
             .collect();
         let expected = ["xmide", "File", "Edit", "Selection", "View", "Go", "Run"];
         assert_eq!(names[..7], expected);
-        assert_eq!(names[7..], ["Terminal"]);
+        assert_eq!(names[7..], ["Terminal", "Window"]);
     });
 }
 
@@ -91,6 +91,7 @@ fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
         "File > Save As...",
         "File > Save All",
         "File > Close Tab",
+        "File > Close Folder",
         "Edit > Undo",
         "Edit > Copy",
         "Edit > Format Document",
@@ -115,6 +116,8 @@ fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
     for name in [
         "View > Toggle Light/Dark Theme",
         "File > New File",
+        "File > New Window",
+        "File > Close Window",
         "File > Open File...",
         "File > Open Folder...",
         "Run > Start Debugging",
@@ -221,5 +224,52 @@ fn a_recent_folder_opens_from_the_menu_in_a_new_window_if_there_is_none(cx: &mut
     let open = window.read_with(cx, |it, _| it.project_name().map(str::to_string));
     assert_eq!(open.unwrap().as_deref(), Some("site"));
     cx.update(|cx| assert_eq!(xm_workspace::RecentFolders::folders(cx), [site]));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[gpui::test]
+fn a_new_window_has_its_own_folder(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("xmide-windows-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("site")).unwrap();
+    std::fs::create_dir_all(folder.join("blog")).unwrap();
+    start(folder.join("settings.toml"), cx);
+    let first = cx.update(open_main_window);
+    let open = |window: WindowHandle<Workspace>, name: &str, cx: &mut TestAppContext| {
+        let opened = window.update(cx, |workspace, window, cx| {
+            workspace.open_folder(folder.join(name), window, cx)
+        });
+        opened.unwrap().unwrap();
+        cx.run_until_parked();
+    };
+    let name = |window: WindowHandle<Workspace>, cx: &mut TestAppContext| {
+        let name = window.read_with(cx, |it, _| it.project_name().map(str::to_string));
+        name.unwrap()
+    };
+    open(first, "site", cx);
+    first
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.update(|cx| cx.dispatch_action(&NewWindow));
+    cx.run_until_parked();
+    let windows = cx.windows().into_iter();
+    let mut windows = windows.filter_map(|window| window.downcast::<Workspace>());
+    let second = windows.find(|window| *window != first).unwrap();
+    assert_eq!(name(second, cx), None);
+    open(second, "blog", cx);
+    assert_eq!(name(first, cx).as_deref(), Some("site"));
+    assert_eq!(name(second, cx).as_deref(), Some("blog"));
+    let bounds = |window: WindowHandle<Workspace>, cx: &mut TestAppContext| {
+        window.update(cx, |_, window, _| window.bounds()).unwrap()
+    };
+    let (below, size) = (bounds(second, cx), bounds(first, cx).size);
+    assert_eq!(
+        below.origin,
+        bounds(first, cx).origin + point(px(28.0), px(28.0))
+    );
+    assert_eq!(below.size, size);
+
+    cx.dispatch_action(second.into(), xm_workspace::CloseWindow);
+    cx.run_until_parked();
+    assert!(cx.windows() == [first.into()]);
     let _ = std::fs::remove_dir_all(&folder);
 }

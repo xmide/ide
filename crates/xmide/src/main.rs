@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use gpui::{
     App, Application, Bounds, Context, Window, WindowBounds, WindowHandle, WindowOptions, actions,
-    prelude::*, px, size,
+    point, prelude::*, px, size,
 };
 use xm_actions::{ActionRegistry, Keymap};
 use xm_icons::{Icon, IconAssets};
@@ -21,7 +21,7 @@ use xm_workspace::{
     TerminalPanel, TestsPanel, Workspace,
 };
 
-actions!(xmide, [Quit]);
+actions!(xmide, [NewWindow, Quit]);
 
 /// Keys that work out of the box. User keymaps will be layered on top later.
 fn default_keymap() -> Keymap {
@@ -45,6 +45,10 @@ fn default_keymap() -> Keymap {
         .bind("cmd-o", "workspace.open_file")
         .bind("cmd-k cmd-o", "workspace.open_folder")
         .bind("cmd-n", "workspace.new_tab")
+        .bind("cmd-shift-n", "app.new_window")
+        .bind("cmd-shift-w", "workspace.close_window")
+        .bind("cmd-k f", "workspace.close_folder")
+        .bind("cmd-m", "workspace.minimise")
         .bind("cmd-,", "workspace.open_settings")
         .bind("cmd-s", "workspace.save")
         .bind("cmd-shift-s", "workspace.save_as")
@@ -80,6 +84,7 @@ fn init_actions(cx: &mut App) {
     let mut registry = ActionRegistry::new();
     registry
         .register("app.quit", "Quit xmide", Quit)
+        .and_then(|()| registry.register("app.new_window", "New Window", NewWindow))
         .and_then(|()| xm_workspace::register_actions(&mut registry))
         .and_then(|()| xm_editor::register_actions(&mut registry))
         .and_then(|()| xm_theme::register_actions(&mut registry))
@@ -94,6 +99,13 @@ fn init_actions(cx: &mut App) {
 
     // Not `cx.quit()`: the workspace first asks about unsaved changes.
     cx.on_action(|_: &Quit, cx| xm_workspace::quit(cx));
+    // Later: the active window, which the new one goes beside, is handling the action now.
+    cx.on_action(|_: &NewWindow, cx| {
+        cx.defer(|cx| {
+            open_main_window(cx);
+            cx.activate(true);
+        });
+    });
     // A window handles these itself; they come here when there is none.
     cx.on_action(|_: &OpenSettings, cx| {
         in_a_window(cx, |workspace, window, cx| {
@@ -185,8 +197,15 @@ fn folder_argument() -> Option<PathBuf> {
     (!argument.to_string_lossy().starts_with('-')).then(|| PathBuf::from(argument))
 }
 
+/// Opens a window without a folder: in the middle of the screen, or a little below and to the
+/// right of the active one, for both to be seen.
 fn open_main_window(cx: &mut App) -> WindowHandle<Workspace> {
-    let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+    let active = cx.active_window();
+    let active = active.and_then(|it| it.update(cx, |_, window, _| window.bounds()).ok());
+    let bounds = match active {
+        Some(active) => Bounds::new(active.origin + point(px(28.0), px(28.0)), active.size),
+        None => Bounds::centered(None, size(px(1200.0), px(800.0)), cx),
+    };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(xm_workspace::title_bar_options("xmide")),

@@ -2006,6 +2006,108 @@ fn the_explorer_is_walked_with_the_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn closing_the_folder_asks_first_and_its_tabs_come_back_with_it(cx: &mut TestAppContext) {
+    let sessions = TestFolder::new("close-folder-sessions", &[]);
+    let folder = TestFolder::new("close-folder", &["a.txt", "b.txt", "c.txt"]);
+    let root = folder.0.canonicalize().unwrap();
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let (workspace, cx) = open_new_window(cx);
+    let open = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(&root, window, cx).unwrap()
+        });
+        cx.run_until_parked();
+    };
+    let answer = |file: &str, button: &str, cx: &mut gpui::VisualTestContext| {
+        let (message, _) = cx.pending_prompt().expect("there are unsaved changes");
+        assert!(message.contains(file), "{message}");
+        cx.simulate_prompt_answer(button);
+        cx.run_until_parked();
+    };
+    open(cx);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+        if name != "c.txt" {
+            cx.simulate_input(name);
+        }
+    }
+    // The first file is in two panes, and is asked about once.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(root.join("a.txt"), window, cx);
+        workspace.split_active_tab(Direction::Right, window, cx);
+        workspace.toggle_breakpoint(&root.join("b.txt"), 0, cx);
+    });
+    cx.run_until_parked();
+    let before = panes_state(&workspace, cx);
+
+    // Cancelled on the second: everything is still open.
+    cx.dispatch_action(CloseFolder);
+    cx.run_until_parked();
+    answer("a.txt", "Save", cx);
+    answer("b.txt", "Cancel", cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(workspace.read_with(cx, |it, _| it.project().is_some()));
+    assert_eq!(
+        panes_state(&workspace, cx).replace(['[', ']'], ""),
+        before.replace(['[', ']'], "")
+    );
+
+    // As a new window then, with nothing of the folder.
+    cx.dispatch_action(CloseFolder);
+    cx.run_until_parked();
+    answer("b.txt", "Don't Save", cx);
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.is_start_screen_shown(cx));
+        assert!(workspace.open_files.is_empty() && workspace.settings_project.is_none());
+        assert_eq!(workspace.breakpoints.files().count(), 0);
+        assert!(!workspace.side_dock.is_visible());
+    });
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    assert_eq!((read("a.txt"), read("b.txt")), ("a.txt".into(), "".into()));
+    let available = cx.update(|window, cx| window.is_action_available(&CloseFolder, cx));
+    assert!(!available);
+
+    // Its tabs come back with it, the one that was not saved too, as it is on disk.
+    open(cx);
+    assert_eq!(panes_state(&workspace, cx), "[a.txt,b.txt,c.txt]");
+    assert_eq!(modified_marks(&workspace, cx), [false; 3]);
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.breakpoints.files().count(), 1);
+        assert!(workspace.side_dock.is_visible());
+    });
+}
+
+#[gpui::test]
+fn quitting_asks_about_the_changes_of_every_window(cx: &mut TestAppContext) {
+    let (first, window) = open_workspace(cx);
+    window.simulate_input("one");
+    let (second, window) = cx.add_window_view(Workspace::new);
+    window.update(|window, cx| {
+        second.update(cx, |it, cx| it.open_untitled_tab(window, cx));
+    });
+    window.simulate_input("two");
+    let modified = |cx: &mut gpui::VisualTestContext| {
+        let of = |it: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            it.read_with(cx, |it, cx| it.modified_views(cx).len())
+        };
+        (of(&first, cx), of(&second, cx))
+    };
+    assert_eq!(modified(window), (1, 1));
+    window.update(|_, cx| quit(cx));
+    window.run_until_parked();
+    window.simulate_prompt_answer("Don't Save");
+    window.run_until_parked();
+    assert!(window.has_pending_prompt(), "about the other window");
+    assert_eq!(modified(window).0 + modified(window).1, 1);
+    window.simulate_prompt_answer("Cancel");
+    window.run_until_parked();
+    assert_eq!(window.windows().len(), 2);
+    assert_eq!(modified(window).0 + modified(window).1, 1);
+}
+
+#[gpui::test]
 fn the_folders_opened_last_are_kept_and_opened_again(cx: &mut TestAppContext) {
     let sessions = TestFolder::new("recent-sessions", &[]);
     let folders = TestFolder::new("recent", &["a/a.txt", "b/b.txt", "c/c.txt"]);

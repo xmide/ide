@@ -81,6 +81,12 @@ impl Workspace {
         xm_editor::set_window_project(window, self.settings_project.as_ref(), cx);
     }
 
+    /// The folder was closed: only the user's settings are left.
+    pub(crate) fn close_project_settings(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.settings_project = None;
+        xm_editor::set_window_project(window, None, cx);
+    }
+
     /// Shows the settings file of `scope` in a tab, made first if there is none.
     pub fn open_settings_file(
         &mut self,

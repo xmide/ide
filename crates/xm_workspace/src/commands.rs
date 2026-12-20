@@ -42,13 +42,14 @@ impl Workspace {
         let settings = self.settings_project.is_some();
         let root = on::<OpenProjectSettingsFile>(root, settings, open, cx);
 
+        let root = on::<CloseFolder>(root, folder, |it, w, cx| it.close_folder(w, cx), cx);
         let recent = !RecentFolders::folders(cx).is_empty();
         let root = on::<ClearRecent>(root, recent, |it, _, cx| it.clear_recent(cx), cx);
 
         // A match to go to.
         let found = self.panel_view(SearchPanel::ID).cloned();
         let found = found.and_then(|view| view.downcast::<SearchPanel>().ok());
-        let found = found.is_some_and(|panel| panel.read(cx).has_results());
+        let found = folder && found.is_some_and(|panel| panel.read(cx).has_results());
         let next: Act = |it, w, cx| it.step_search_result(true, w, cx);
         let previous: Act = |it, w, cx| it.step_search_result(false, w, cx);
         let root = on::<NextSearchResult>(root, found, next, cx);

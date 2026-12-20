@@ -225,6 +225,10 @@ actions!(
         OpenFile,
         OpenFolder,
         ClearRecent,
+        CloseFolder,
+        CloseWindow,
+        Minimise,
+        Zoom,
         OpenSettings,
         OpenSettingsFile,
         OpenProjectSettingsFile,
@@ -314,6 +318,10 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     registry.register("workspace.open_file", "Open File...", OpenFile)?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
     registry.register("workspace.clear_recent", "Clear Recent", ClearRecent)?;
+    registry.register("workspace.close_folder", "Close Folder", CloseFolder)?;
+    registry.register("workspace.close_window", "Close Window", CloseWindow)?;
+    registry.register("workspace.minimise", "Minimise", Minimise)?;
+    registry.register("workspace.zoom", "Zoom", Zoom)?;
     registry.register(
         "workspace.open_settings",
         "Preferences: Open Settings",
@@ -1033,6 +1041,11 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &OpenFile, window, cx| this.prompt_for_files(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
+            )
+            .on_action(|_: &Minimise, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action(cx.listener(|this, recent: &OpenRecent, window, cx| {
                 this.open_recent(&recent.0, window, cx);
             }))

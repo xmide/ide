@@ -12,7 +12,7 @@ use xm_plugins::{InstallFromFolder, ReloadPlugins};
 use xm_theme::ToggleTheme;
 use xm_workspace::*;
 
-use crate::Quit;
+use crate::{NewWindow, Quit};
 
 /// Every menu, in the order of the menu bar. `recent` are the folders opened last.
 pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
@@ -28,6 +28,7 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
             "Terminal",
             vec![MenuItem::action("New Terminal", NewTerminal)],
         ),
+        window(),
     ]
 }
 
@@ -67,6 +68,7 @@ fn file(recent: &[PathBuf]) -> Menu {
     open_recent.push(MenuItem::action("Clear Recent", ClearRecent));
     let items = vec![
         MenuItem::action("New File", NewTab),
+        MenuItem::action("New Window", NewWindow),
         MenuItem::action("New File in Folder...", NewFile),
         MenuItem::action("New Folder...", NewFolder),
         MenuItem::separator(),
@@ -80,6 +82,8 @@ fn file(recent: &[PathBuf]) -> Menu {
         MenuItem::action("Save All", SaveAll),
         MenuItem::separator(),
         MenuItem::action("Close Tab", CloseActiveTab),
+        MenuItem::action("Close Folder", CloseFolder),
+        MenuItem::action("Close Window", CloseWindow),
     ];
     menu("File", items)
 }
@@ -182,4 +186,14 @@ fn run() -> Menu {
         MenuItem::submenu(menu("Edit Breakpoint", breakpoint)),
     ];
     menu("Run", items)
+}
+
+/// By this name GPUI gives the menu to macOS, which adds the open windows to it: choosing one
+/// brings it to the front.
+fn window() -> Menu {
+    let items = vec![
+        MenuItem::action("Minimise", Minimise),
+        MenuItem::action("Zoom", Zoom),
+    ];
+    menu("Window", items)
 }

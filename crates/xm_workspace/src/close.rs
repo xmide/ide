@@ -51,10 +51,34 @@ impl Workspace {
             self.close_view(view, window, cx);
             return Task::ready(true);
         }
+        let asking = self.ask_to_save(view, window, cx);
+        cx.spawn_in(window, async move |workspace, cx| {
+            asking.await
+                && workspace
+                    .update_in(cx, |workspace, window, cx| {
+                        workspace.close_view(view, window, cx)
+                    })
+                    .is_ok()
+        })
+    }
+
+    /// Asks whether to save the changes of the tab showing `view`, which is shown, and does.
+    /// The answer is whether they can be let go now: `false` if the user cancelled or the
+    /// save did not work.
+    fn ask_to_save(
+        &mut self,
+        view: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let Some(pane) = self.pane_of(view, cx) else {
+            return Task::ready(true);
+        };
+        self.activate_pane(&pane, cx);
         // Show the tab the question is about.
-        self.update_pane(window, cx, |pane| pane.activate_tab(index));
-        let pane = self.pane.read(cx);
-        let title = pane.title(index).cloned().unwrap_or_default();
+        self.update_pane(window, cx, |pane| pane.activate_view(view));
+        let title = self.pane.read(cx).active_title().cloned();
+        let title = title.unwrap_or_default();
 
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -65,29 +89,74 @@ impl Workspace {
         );
         cx.spawn_in(window, async move |workspace, cx| {
             // The index of the button, in the order given above.
-            let save = match answer.await {
-                Ok(0) => true,
-                Ok(1) => false,
+            match answer.await {
+                Ok(0) => {}
+                Ok(1) => return true,
                 _ => return false,
-            };
-            if save {
-                let Ok(saving) = workspace.update_in(cx, |workspace, window, cx| {
-                    workspace.save_view(view, window, cx)
-                }) else {
-                    return false;
+            }
+            let saving = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.save_view(view, window, cx)
+            });
+            // Cancelled in the save dialog, or the file could not be written: the changes
+            // are still only here.
+            match saving {
+                Ok(saving) => saving.await,
+                Err(_) => false,
+            }
+        })
+    }
+
+    /// Close Folder: the window is left as a new one, without a folder or tabs. The user is
+    /// first asked about every text with unsaved changes, and nothing is closed if they
+    /// cancel. What is open is remembered, to open it again with the folder.
+    pub fn close_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.is_none() {
+            return;
+        }
+        // A text in two tabs is asked about once.
+        let (mut views, mut asked) = (self.modified_views(cx), Vec::new());
+        views.retain(|view| {
+            let document = self.view_document(*view, cx);
+            let again = document.is_some() && asked.contains(&document);
+            asked.push(document);
+            !again
+        });
+        cx.spawn_in(window, async move |workspace, cx| {
+            for view in views {
+                let asking = workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.ask_to_save(view, window, cx)
+                });
+                let Ok(asking) = asking else {
+                    return;
                 };
-                // Cancelled in the save dialog, or the file could not be written: the
-                // changes are still only here, so the tab stays.
-                if !saving.await {
-                    return false;
+                if !asking.await {
+                    return;
                 }
             }
-            workspace
-                .update_in(cx, |workspace, window, cx| {
-                    workspace.close_view(view, window, cx)
-                })
-                .is_ok()
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.leave_folder(window, cx);
+                for pane in workspace.panes.clone() {
+                    let pane = pane.read(cx);
+                    let views = (0..pane.tab_count()).filter_map(|index| pane.view(index));
+                    let views: Vec<_> = views.map(|view| view.entity_id()).collect();
+                    for view in views {
+                        workspace.close_view(view, window, cx);
+                    }
+                }
+                workspace.forget_closed_tabs(cx);
+                workspace.sync_decorators(cx);
+                // Nothing of what is closed can be undone.
+                workspace.forget_made_edits();
+            });
         })
+        .detach();
+    }
+
+    /// Close Window: as its red button does.
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_should_close(window, cx) {
+            window.remove_window();
+        }
     }
 
     /// Closes every tab that has unsaved changes, asking about each in turn. The answer is
@@ -184,6 +253,10 @@ pub fn quit(cx: &mut App) {
     cx.spawn(async move |cx| {
         for window in &windows {
             let Ok(closing) = window.update(cx, |workspace, window, cx| {
+                // The question may be in a window that is behind another.
+                if !workspace.modified_views(cx).is_empty() {
+                    window.activate_window();
+                }
                 workspace.close_modified_tabs(window, cx)
             }) else {
                 // The window is gone already.
