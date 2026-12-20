@@ -3,7 +3,7 @@
 use gpui::{Action, Menu, MenuItem, TestAppContext};
 
 use super::*;
-use xm_workspace::OpenProjectSettingsFile;
+use xm_workspace::{OpenProjectSettingsFile, recent_folder_label};
 
 /// The application as it starts, before its window, with `file` as the user's settings.
 fn start(file: PathBuf, cx: &mut TestAppContext) {
@@ -38,7 +38,7 @@ fn every_item_of_the_menus_is_a_command_of_the_palette(cx: &mut TestAppContext) 
         xm_theme::init(cx);
         init_actions(cx);
         let mut seen = Vec::new();
-        for (name, action) in items(menus::menus()) {
+        for (name, action) in items(menus::menus(&[])) {
             let mut commands = cx.global::<ActionRegistry>().iter();
             let command = commands.find(|command| command.build().partial_eq(&*action));
             let title = command.expect(&name).title().to_string();
@@ -49,7 +49,10 @@ fn every_item_of_the_menus_is_a_command_of_the_palette(cx: &mut TestAppContext) 
             assert!(!seen.contains(&title), "{name} is there twice");
             seen.push(title);
         }
-        let names: Vec<_> = menus::menus().into_iter().map(|menu| menu.name).collect();
+        let names: Vec<_> = menus::menus(&[])
+            .into_iter()
+            .map(|menu| menu.name)
+            .collect();
         let expected = ["xmide", "File", "Edit", "Selection", "View", "Go", "Run"];
         assert_eq!(names[..7], expected);
         assert_eq!(names[7..], ["Terminal"]);
@@ -68,7 +71,7 @@ fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
         cx.update(|window, cx| {
             // As GPUI asks for an item: the window first, then the application.
             window.activate_window();
-            let mut items = items(menus::menus());
+            let mut items = items(menus::menus(&[]));
             items.retain(|(_, action)| {
                 !window.is_action_available(&**action, cx) && !cx.is_action_available(&**action)
             });
@@ -82,6 +85,7 @@ fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
         "xmide > Open Project Settings File",
         "File > New File in Folder...",
         "File > New Folder...",
+        "File > Open Recent > Clear Recent",
         "File > Reopen With...",
         "File > Save",
         "File > Save As...",
@@ -193,5 +197,29 @@ fn the_settings_open_in_a_new_window_if_there_is_none(cx: &mut TestAppContext) {
         });
         assert_eq!(shown.unwrap().unwrap(), title);
     }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[gpui::test]
+fn a_recent_folder_opens_from_the_menu_in_a_new_window_if_there_is_none(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("xmide-open-recent-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("site")).unwrap();
+    let site = folder.join("site").canonicalize().unwrap();
+    start(folder.join("settings.toml"), cx);
+    let recent = [site.clone(), folder.join("blog")];
+    let items = items(menus::menus(&recent));
+    let names = items.iter().filter(|(name, _)| name.contains("Recent > "));
+    let names: Vec<_> = names.map(|(name, _)| name.clone()).collect();
+    let label = |folder| format!("File > Open Recent > {}", recent_folder_label(folder));
+    let clear = "File > Open Recent > Clear Recent".to_string();
+    assert_eq!(names, [label(&recent[0]), label(&recent[1]), clear]);
+
+    let (_, action) = items.iter().find(|(name, _)| *name == names[0]).unwrap();
+    cx.update(|cx| cx.dispatch_action(&**action));
+    cx.run_until_parked();
+    let window = cx.windows()[0].downcast::<Workspace>().unwrap();
+    let open = window.read_with(cx, |it, _| it.project_name().map(str::to_string));
+    assert_eq!(open.unwrap().as_deref(), Some("site"));
+    cx.update(|cx| assert_eq!(xm_workspace::RecentFolders::folders(cx), [site]));
     let _ = std::fs::remove_dir_all(&folder);
 }

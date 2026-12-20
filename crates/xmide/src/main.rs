@@ -16,8 +16,8 @@ use xm_actions::{ActionRegistry, Keymap};
 use xm_icons::{Icon, IconAssets};
 use xm_settings::SettingsRegistry;
 use xm_workspace::{
-    BottomPanelRegistry, DebugPanel, Explorer, OpenSettings, OpenSettingsFile, OutputPanel,
-    SearchPanel, SettingsScope, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
+    BottomPanelRegistry, DebugPanel, Explorer, OpenRecent, OpenSettings, OpenSettingsFile,
+    OutputPanel, SearchPanel, SettingsScope, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
     TerminalPanel, TestsPanel, Workspace,
 };
 
@@ -103,6 +103,13 @@ fn init_actions(cx: &mut App) {
     cx.on_action(|_: &OpenSettingsFile, cx| {
         in_a_window(cx, |workspace, window, cx| {
             workspace.open_settings_file(SettingsScope::User, window, cx);
+        });
+    });
+
+    cx.on_action(|recent: &OpenRecent, cx| {
+        let folder = recent.0.clone();
+        in_a_window(cx, move |workspace, window, cx| {
+            workspace.open_recent(&folder, window, cx);
         });
     });
 
@@ -224,6 +231,11 @@ fn in_a_window(
     });
 }
 
+/// The menu bar, with the folders opened last: set again whenever they change.
+fn set_menus(cx: &mut App) {
+    cx.set_menus(menus::menus(xm_workspace::RecentFolders::folders(cx)));
+}
+
 fn main() {
     let application = Application::new().with_assets(IconAssets);
     application.on_reopen(reopen);
@@ -237,7 +249,10 @@ fn main() {
         if let Some(sessions) = xm_workspace::SessionStore::of_user() {
             cx.set_global(sessions);
         }
-        cx.set_menus(menus::menus());
+        xm_workspace::RecentFolders::init(cx);
+        set_menus(cx);
+        cx.observe_global::<xm_workspace::RecentFolders>(set_menus)
+            .detach();
 
         let window = open_main_window(cx);
         if let Some(folder) = folder_argument() {

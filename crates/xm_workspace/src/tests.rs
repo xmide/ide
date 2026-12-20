@@ -1509,7 +1509,9 @@ fn the_side_panel_has_a_header_with_the_project_and_the_buttons_of_the_panel(
     };
     assert!(in_panel(cx));
     click("project-switcher", cx);
-    assert_eq!(menu(cx), Some(vec!["Open Folder...".to_string()]));
+    let open = recent_folder_label(&folder.0.canonicalize().unwrap());
+    let items = ["Open Folder...", &open, "Clear Recent"].map(String::from);
+    assert_eq!(menu(cx), Some(items.to_vec()));
     cx.simulate_keystrokes("escape");
     assert_eq!(menu(cx), None);
 
@@ -2001,6 +2003,66 @@ fn the_explorer_is_walked_with_the_keyboard(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down enter");
     cx.run_until_parked();
     assert_eq!(active_tab(&workspace, cx).0, "main.rs");
+}
+
+#[gpui::test]
+fn the_folders_opened_last_are_kept_and_opened_again(cx: &mut TestAppContext) {
+    let sessions = TestFolder::new("recent-sessions", &[]);
+    let folders = TestFolder::new("recent", &["a/a.txt", "b/b.txt", "c/c.txt"]);
+    let root = folders.0.canonicalize().unwrap();
+    let [a, b, c] = ["a", "b", "c"].map(|name| root.join(name));
+    cx.update(|cx| {
+        cx.set_global(SessionStore(sessions.0.clone()));
+        RecentFolders::init(cx);
+    });
+    let (workspace, cx) = open_workspace(cx);
+    let recent = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|_, cx| RecentFolders::folders(cx).to_vec())
+    };
+    let name = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.project_name().unwrap().to_string())
+    };
+    let clears = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.is_action_available(&ClearRecent, cx))
+    };
+    assert!(recent(cx).is_empty() && !clears(cx));
+    // However it is spelled, a folder is there once.
+    for folder in [&a, &b, &c, &root.join("a/../b")] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(folder, window, cx).unwrap()
+        });
+    }
+    assert_eq!(recent(cx), [&b, &c, &a].map(Clone::clone));
+
+    // Chosen from the list; what was typed stays in its tab, as with Open Folder.
+    cx.simulate_input("draft");
+    cx.dispatch_action(OpenRecent(a.clone()));
+    assert_eq!(recent(cx), [&a, &b, &c].map(Clone::clone));
+    assert_eq!(name(cx), "a");
+    assert!(modified_marks(&workspace, cx).contains(&true));
+
+    // One that is gone is told and leaves the list; the open folder stays.
+    std::fs::remove_dir_all(&c).unwrap();
+    cx.dispatch_action(OpenRecent(c));
+    assert_eq!(recent(cx), [&a, &b].map(Clone::clone));
+    assert_eq!(name(cx), "a");
+    let told = cx.update(|_, cx| {
+        let shown = crate::notifications::NotificationCenter::global(cx);
+        let texts = shown.read(cx).shown().map(|(_, it)| it.text.to_string());
+        texts.collect::<Vec<_>>().join(" ")
+    });
+    assert!(told.contains("is not there any more"), "{told}");
+
+    // The next run has them, and none after Clear Recent.
+    cx.update(|_, cx| RecentFolders::init(cx));
+    assert_eq!(recent(cx), [&a, &b].map(Clone::clone));
+    assert!(clears(cx));
+    cx.dispatch_action(ClearRecent);
+    assert!(recent(cx).is_empty() && !clears(cx));
+    cx.update(|_, cx| RecentFolders::init(cx));
+    assert!(recent(cx).is_empty());
 }
 
 #[gpui::test]

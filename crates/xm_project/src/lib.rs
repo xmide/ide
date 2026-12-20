@@ -14,6 +14,7 @@ mod breakpoints;
 mod file;
 mod index;
 mod platform;
+mod recent;
 mod roots;
 mod search;
 mod session;
@@ -30,6 +31,7 @@ pub use file::{
 };
 pub use index::{FileChange, FileIndex};
 pub use platform::{move_to_trash, user_data_dir};
+pub use recent::RecentFolders;
 pub use roots::{Marks, ProjectKind, ProjectRoot, find_roots};
 pub use search::{
     FileMatches, LineMatch, Replacer, SearchError, SearchQuery, SearchScope, TextSearch,

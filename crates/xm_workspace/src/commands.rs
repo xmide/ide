@@ -42,6 +42,9 @@ impl Workspace {
         let settings = self.settings_project.is_some();
         let root = on::<OpenProjectSettingsFile>(root, settings, open, cx);
 
+        let recent = !RecentFolders::folders(cx).is_empty();
+        let root = on::<ClearRecent>(root, recent, |it, _, cx| it.clear_recent(cx), cx);
+
         // A match to go to.
         let found = self.panel_view(SearchPanel::ID).cloned();
         let found = found.and_then(|view| view.downcast::<SearchPanel>().ok());

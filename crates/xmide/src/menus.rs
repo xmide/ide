@@ -4,6 +4,8 @@
 //! An item is a command of the action registry. Its shortcut is the one of the keymap, and it
 //! is disabled while nothing handles it: see `commands.rs` in `xm_workspace`.
 
+use std::path::PathBuf;
+
 use gpui::{Menu, MenuItem, OsAction};
 use xm_editor::*;
 use xm_plugins::{InstallFromFolder, ReloadPlugins};
@@ -12,11 +14,11 @@ use xm_workspace::*;
 
 use crate::Quit;
 
-/// Every menu, in the order of the menu bar.
-pub fn menus() -> Vec<Menu> {
+/// Every menu, in the order of the menu bar. `recent` are the folders opened last.
+pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
     vec![
         application(),
-        file(),
+        file(recent),
         edit(),
         selection(),
         view(),
@@ -54,7 +56,15 @@ fn application() -> Menu {
     menu("xmide", items)
 }
 
-fn file() -> Menu {
+fn file(recent: &[PathBuf]) -> Menu {
+    let folder = |folder: &PathBuf| {
+        MenuItem::action(recent_folder_label(folder), OpenRecent(folder.clone()))
+    };
+    let mut open_recent: Vec<_> = recent.iter().map(folder).collect();
+    if !recent.is_empty() {
+        open_recent.push(MenuItem::separator());
+    }
+    open_recent.push(MenuItem::action("Clear Recent", ClearRecent));
     let items = vec![
         MenuItem::action("New File", NewTab),
         MenuItem::action("New File in Folder...", NewFile),
@@ -62,6 +72,7 @@ fn file() -> Menu {
         MenuItem::separator(),
         MenuItem::action("Open File...", OpenFile),
         MenuItem::action("Open Folder...", OpenFolder),
+        MenuItem::submenu(menu("Open Recent", open_recent)),
         MenuItem::action("Reopen With...", ReopenWith),
         MenuItem::separator(),
         MenuItem::action("Save", Save),

@@ -856,11 +856,13 @@ fn a_view_tab_with_a_state_comes_back_when_its_folder_is_opened_again(cx: &mut T
             (titles.join(", "), line.unwrap_or_default())
         })
     };
-    // What is written down for the folder: its one session file.
-    let session = || {
-        let file = fs::read_dir(&sessions).ok()?.next()?.ok()?.path();
-        fs::read_to_string(file).ok()
+    // What is written down for the folder: its one session file, beside the recent folders.
+    let session_file = || {
+        let files = fs::read_dir(&sessions).ok()?.flatten();
+        let mut files = files.map(|file| file.path());
+        files.find(|file| !file.ends_with("recent.toml"))
     };
+    let session = || fs::read_to_string(session_file()?).ok();
 
     // Signed, the card has a state: it is in the folder's session, with its plugin.
     let (first, window) = open(cx);
@@ -890,13 +892,7 @@ fn a_view_tab_with_a_state_comes_back_when_its_folder_is_opened_again(cx: &mut T
 
     // A state the plugin cannot read: the user is told, and there is no tab.
     let unreadable = written.replace("state = \"1\"", "state = \"many\"");
-    let file = fs::read_dir(&sessions)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    fs::write(file, unreadable).unwrap();
+    fs::write(session_file().unwrap(), unreadable).unwrap();
     let (third, _) = open(cx);
     wait_for("the refusal", cx, |cx| {
         let refused = "The tab \"Card (1)\" was not opened again";

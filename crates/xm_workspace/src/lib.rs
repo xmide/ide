@@ -85,6 +85,7 @@ mod platform;
 mod project;
 mod project_roots;
 mod rail;
+mod recent_folders;
 mod replace;
 mod run_compounds;
 mod run_configurations;
@@ -166,6 +167,7 @@ pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use panel_header::{PanelButton, PanelButtonAction};
 pub use placeholder_panel::PlaceholderPanel;
 pub use project_roots::{OpenProjects, ProjectKindRegistry};
+pub use recent_folders::{OpenRecent, RecentFolders, recent_folder_label};
 pub use run_compounds::{CompoundMember, RunCompound};
 pub use run_configurations::{
     BuildStep, RunConfiguration, RunConfigurations, RunDebug, RunDiscovery,
@@ -222,6 +224,7 @@ actions!(
         PreviousSearchResult,
         OpenFile,
         OpenFolder,
+        ClearRecent,
         OpenSettings,
         OpenSettingsFile,
         OpenProjectSettingsFile,
@@ -310,6 +313,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     )?;
     registry.register("workspace.open_file", "Open File...", OpenFile)?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
+    registry.register("workspace.clear_recent", "Clear Recent", ClearRecent)?;
     registry.register(
         "workspace.open_settings",
         "Preferences: Open Settings",
@@ -624,6 +628,9 @@ impl Workspace {
         .detach();
 
         Self::observe_notifications(cx);
+        // Clear Recent can be used, or not any more.
+        cx.observe_global::<RecentFolders>(|_, cx| cx.notify())
+            .detach();
         bottom_dock::keep_panel_commands(cx);
 
         // Quitting drops nothing, and a language server left running would stay.
@@ -1026,6 +1033,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &OpenFile, window, cx| this.prompt_for_files(window, cx)),
             )
+            .on_action(cx.listener(|this, recent: &OpenRecent, window, cx| {
+                this.open_recent(&recent.0, window, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),
             )

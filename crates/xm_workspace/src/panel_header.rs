@@ -13,7 +13,7 @@ use xm_icons::{Icon, icon};
 
 use crate::icon_button::icon_button;
 use crate::window_frame::SURFACE_BORDER;
-use crate::{ContextMenu, ContextMenuItem, OpenFolder, SidePanelRegistry, Workspace};
+use crate::{ContextMenu, ContextMenuItem, SidePanelRegistry, Workspace};
 
 const SWITCHER_HEIGHT: Pixels = px(28.0);
 const PADDING: Pixels = px(10.0);
@@ -151,7 +151,7 @@ impl Workspace {
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     window.prevent_default();
-                    let items = vec![ContextMenuItem::new("Open Folder...", OpenFolder)];
+                    let items = this.project_menu(cx);
                     this.open_header_menu(items, menu_at, window, cx);
                 }),
             )

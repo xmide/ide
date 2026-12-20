@@ -269,6 +269,7 @@ impl Workspace {
         // The title the system knows the window by: the Window menu, Mission Control.
         window.set_window_title(self.project_name().unwrap_or_default());
         self.restore_session(window, cx);
+        self.remember_recent_folder(cx);
         cx.notify();
         Ok(())
     }
