@@ -66,6 +66,8 @@ pub struct Document {
     kept_indentation: Option<Indentation>,
     /// What the text told last while there is none kept, and for which version.
     read_indentation: Cell<Option<(u64, Option<Indentation>)>>,
+    /// See [`Document::set_default_indentation`].
+    default_indentation: Indentation,
     /// See [`Document::set_indent_after`].
     indent_after: Vec<String>,
     /// What features have put in the gutter, kept on its lines as the text changes.
@@ -85,6 +87,7 @@ impl Document {
             history: History::new(),
             version: 0,
             read_indentation: Cell::new(None),
+            default_indentation: INDENTATION,
             indent_after: Vec::new(),
             markers: GutterMarkers::default(),
             decorations: Decorations::default(),
@@ -99,13 +102,19 @@ impl Document {
         self.version
     }
 
-    /// How the text is indented, or [`INDENTATION`] if nothing in it tells.
+    /// How the text is indented, or the default if nothing in it tells.
     ///
     /// What the text told when it was opened stays: indenting a block must not change what a
     /// level is. A text that did not tell, such as a new one, is read again after each
     /// change (once, however often this is asked).
     pub fn indentation(&self) -> Indentation {
-        self.told_indentation().unwrap_or(INDENTATION)
+        self.told_indentation().unwrap_or(self.default_indentation)
+    }
+
+    /// Says how the text is indented while nothing in it tells. Its editors do, from the
+    /// settings.
+    pub(crate) fn set_default_indentation(&mut self, indentation: Indentation) {
+        self.default_indentation = indentation;
     }
 
     /// Says what a line that opens a block ends with in the language of the text, besides

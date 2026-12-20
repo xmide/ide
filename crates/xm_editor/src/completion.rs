@@ -19,6 +19,7 @@ use xm_text::{Buffer, Movement, Selection};
 
 use crate::editor::{Editor, EditorEvent};
 use crate::popup::{Side, beside_line};
+use crate::settings::{FONT_SIZE, LINE_HEIGHT};
 
 /// The most items shown at once; the list moves to keep the chosen one in sight.
 const MAX_ROWS: usize = 8;
@@ -308,6 +309,9 @@ impl Editor {
         let popup = xm_theme::popup(cx)
             .debug_selector(|| "completions".into())
             .occlude()
+            // Not the size of the code: the rows have theirs.
+            .text_size(FONT_SIZE)
+            .line_height(LINE_HEIGHT)
             .min_w(px(200.0))
             .max_w(px(480.0))
             .p(PADDING)

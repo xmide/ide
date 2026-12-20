@@ -33,7 +33,7 @@ use crate::decorations::{DecorationClicked, DecorationOwner};
 use crate::editor::{Editor, EditorEvent};
 use crate::measure::LineMeasure;
 use crate::popup::{Side, beside_line};
-use crate::settings::{FONT_FAMILY, FONT_SIZE, LINE_HEIGHT};
+use crate::settings::{FONT_SIZE, LINE_HEIGHT};
 
 /// How long the pointer rests on a word before hover is asked for.
 pub const HOVER_DELAY: Duration = Duration::from_millis(400);
@@ -111,7 +111,7 @@ impl Editor {
     ) -> Option<(Range<usize>, usize)> {
         let x = position.x - self.text_origin.x;
         let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
-        let line = (y / f32::from(LINE_HEIGHT)).floor();
+        let line = (y / f32::from(self.options.line_height)).floor();
         if x < px(0.0) || line < 0.0 || line as usize >= self.buffer.line_count() {
             return None;
         }
@@ -137,7 +137,7 @@ impl Editor {
     ) -> Option<DrawnText> {
         let x = position.x - self.text_origin.x + px(self.scroll.x);
         let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
-        let line = (y / f32::from(LINE_HEIGHT)).floor();
+        let line = (y / f32::from(self.options.line_height)).floor();
         if x < px(0.0) || line < 0.0 || line as usize >= self.buffer.line_count() {
             return None;
         }
@@ -168,7 +168,8 @@ impl Editor {
         let mut left = measure.width();
         for (owner, after) in decorations.owned_texts_after(line) {
             left += self.char_width * crate::editor::LINE_TEXT_GAP as f32;
-            let width = LineMeasure::new(&after.text, self.char_width, window).width();
+            let width =
+                LineMeasure::new(&after.text, self.char_width, &self.options, window).width();
             if (left..left + width).contains(&x) {
                 let (owner, place) = (owner.clone(), start + text.len());
                 return Some(DrawnText {
@@ -375,7 +376,7 @@ impl Editor {
         let font = window.text_style().font();
         let look = Look {
             font: &font,
-            code_font: FONT_FAMILY,
+            code_font: self.options.font_family.clone(),
             size: FONT_SIZE,
             colors: &colors,
         };
@@ -393,7 +394,7 @@ impl Editor {
                     let blocks = div().flex().flex_col().children(blocks);
                     lines.push(blocks.line_height(window.text_style().line_height));
                 }
-                None => lines.extend(plain_lines(&answer.text)),
+                None => lines.extend(plain_lines(&answer.text, &self.options.font_family)),
             }
         }
         let shown = Rc::new(shown);
@@ -410,6 +411,9 @@ impl Editor {
         let room = place.max_height(window.viewport_size().height);
         let popup = xm_theme::popup(cx)
             .id("hover-popup")
+            // Not the size of the code, which can be very large.
+            .text_size(FONT_SIZE)
+            .line_height(LINE_HEIGHT)
             .debug_selector(|| "hover-popup".into())
             .occlude()
             .max_w(px(560.0))
@@ -450,7 +454,7 @@ fn web_link_at(shown: &[Shown], position: gpui::Point<Pixels>) -> Option<Arc<str
 }
 
 /// The lines of a plain text. Those between lines that start with three backticks are code.
-fn plain_lines(text: &str) -> Vec<Div> {
+fn plain_lines(text: &str, code_font: &SharedString) -> Vec<Div> {
     let mut code = false;
     let mut lines = Vec::new();
     for line in text.lines() {
@@ -466,7 +470,7 @@ fn plain_lines(text: &str) -> Vec<Div> {
         };
         let row = div().child(shown);
         lines.push(match code {
-            true => row.font_family(FONT_FAMILY).whitespace_nowrap(),
+            true => row.font_family(code_font.clone()).whitespace_nowrap(),
             false => row,
         });
     }

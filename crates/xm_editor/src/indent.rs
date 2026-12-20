@@ -16,7 +16,6 @@ use xm_text::{Indentation, Point, Selection, Selections};
 use crate::display::display_column;
 use crate::document::Change;
 use crate::editor::{Editor, EditorEvent};
-use crate::settings::TAB_SIZE;
 
 /// What opens a block in the text of any language, and what closes it.
 const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
@@ -206,7 +205,7 @@ impl Editor {
             let range = selection.range();
             let start = self.buffer.offset_to_point(range.start).unwrap_or_default();
             let line = self.buffer.line_text(start.line).unwrap_or_default();
-            let into_level = display_column(&line, start.column, TAB_SIZE) % level;
+            let into_level = display_column(&line, start.column, self.options.tab_size) % level;
             (range, &level_text[into_level..])
         };
         self.replace_each(self.selections.iter().map(edit).collect(), cx);
@@ -224,7 +223,7 @@ impl Editor {
     /// selected line and of the line of each cursor.
     pub(crate) fn outdent(&mut self, cx: &mut Context<Self>) {
         let level = match self.document().read(cx).indentation() {
-            Indentation::Tab => TAB_SIZE,
+            Indentation::Tab => self.options.tab_size,
             Indentation::Spaces(level) => level,
         };
         let taken = |line: &str| match line.starts_with('\t') {

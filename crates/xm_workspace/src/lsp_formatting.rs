@@ -5,16 +5,16 @@ use std::ops::Range;
 
 use gpui::{AnyView, Context};
 use serde_json::{Value, json};
-use xm_editor::settings::TAB_SIZE;
 use xm_lsp::{PositionEncoding, formatting_edits, provides_formatting};
 use xm_text::Indentation;
 
 use crate::Workspace;
 
-/// The options of a formatting request for a text indented so.
-fn formatting_options(indentation: Indentation) -> Value {
+/// The options of a formatting request for a text indented so, a tab being drawn as wide as
+/// `tab_size`.
+fn formatting_options(indentation: Indentation, tab_size: usize) -> Value {
     match indentation {
-        Indentation::Tab => json!({"tabSize": TAB_SIZE, "insertSpaces": false}),
+        Indentation::Tab => json!({"tabSize": tab_size, "insertSpaces": false}),
         Indentation::Spaces(count) => json!({"tabSize": count, "insertSpaces": true}),
     }
 }
@@ -48,7 +48,10 @@ impl Workspace {
         };
         let encoding = PositionEncoding::chosen(capabilities);
         let document = editor.read(cx).document().clone();
-        let options = formatting_options(document.read(cx).indentation());
+        let options = formatting_options(
+            document.read(cx).indentation(),
+            editor.read(cx).options().tab_size,
+        );
         let params = json!({"textDocument": {"uri": open.synced.uri()}, "options": options});
         let text = open.synced.text().to_string();
         // The answer comes on a thread of the server's.
@@ -82,8 +85,8 @@ mod tests {
     #[test]
     fn the_server_is_asked_for_the_indentation_of_the_text() {
         let tabs = json!({"tabSize": 4, "insertSpaces": false});
-        assert_eq!(formatting_options(Indentation::Tab), tabs);
+        assert_eq!(formatting_options(Indentation::Tab, 4), tabs);
         let spaces = json!({"tabSize": 2, "insertSpaces": true});
-        assert_eq!(formatting_options(Indentation::Spaces(2)), spaces);
+        assert_eq!(formatting_options(Indentation::Spaces(2), 4), spaces);
     }
 }

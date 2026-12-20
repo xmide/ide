@@ -4,8 +4,10 @@ use gpui::{
     App, ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EventEmitter,
     FocusHandle, Focusable, HighlightStyle, HitboxBehavior, Hsla, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent, SharedString, Size, StyledText,
-    Subscription, Task, UnderlineStyle, Window, canvas, div, font, point, prelude::*, px, size,
+    Subscription, Task, UnderlineStyle, Window, WindowId, canvas, div, font, point, prelude::*, px,
+    size,
 };
+use xm_settings::Settings;
 use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection, Selections};
 use xm_theme::Color;
 
@@ -19,7 +21,7 @@ use crate::document::{Document, DocumentEvent};
 use crate::markers::GutterPlace;
 use crate::measure::LineMeasure;
 use crate::scroll::{Scroll, ScrollLimits, revealing, visible_rows};
-use crate::settings::{CURSOR_BLINK_INTERVAL, FONT_FAMILY, FONT_SIZE, LINE_HEIGHT, TAB_SIZE};
+use crate::settings::{EditorOptions, WindowProjects};
 
 /// Empty space kept to the right of the longest line, in characters, so its end is not glued
 /// to the edge when scrolled all the way right.
@@ -94,6 +96,11 @@ pub struct Editor {
     document_version: u64,
     /// Listening to the document; kept because dropping a subscription stops it.
     _document_subscription: Subscription,
+    /// What the settings say, in the window this is in. See `settings.rs`.
+    pub(crate) options: EditorOptions,
+    window: WindowId,
+    /// Listening to the settings, and to which project the window shows.
+    _options_subscriptions: [Option<Subscription>; 2],
     /// A text field instead of a code editor: one line, no line numbers. See
     /// [`Editor::single_line`].
     pub(crate) single_line: bool,
@@ -196,9 +203,20 @@ impl Editor {
         let on_blur = cx.on_blur(&focus_handle, window, |editor, _window, cx| {
             editor.stop_blink(cx);
         });
+        let window = window.window_handle().window_id();
+        let options = EditorOptions::of_window(window, cx);
+        document.update(cx, |document, _| {
+            document.set_default_indentation(options.indentation)
+        });
+        let on_settings = Settings::global(cx)
+            .map(|settings| cx.subscribe(&settings, |editor, _, _, cx| editor.update_options(cx)));
+        let on_project = cx.observe_global::<WindowProjects>(Self::update_options);
         Self {
             document,
             document_version,
+            options,
+            window,
+            _options_subscriptions: [on_settings, Some(on_project)],
             _document_subscription: document_subscription,
             highlights: Vec::new(),
             underlines: Vec::new(),
@@ -245,10 +263,46 @@ impl Editor {
     /// and tab; whoever owns it sees those keys (GPUI's `on_key_down` on an element around
     /// it) and learns about the text with [`EditorEvent::Edited`].
     pub fn single_line(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let editor = Self::new(Buffer::new(), window, cx);
         Self {
             single_line: true,
-            ..Self::new(Buffer::new(), window, cx)
+            options: editor.options.clone().of_field(),
+            ..editor
         }
+    }
+
+    /// What the settings say for this editor.
+    pub fn options(&self) -> &EditorOptions {
+        &self.options
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cursor_is_hidden(&self) -> bool {
+        self.cursor_hidden
+    }
+
+    /// Takes what the settings say now. The line at the top of the view stays there.
+    fn update_options(&mut self, cx: &mut Context<Self>) {
+        let mut options = EditorOptions::of_window(self.window, cx);
+        if self.single_line {
+            options = options.of_field();
+        }
+        if options == self.options {
+            return;
+        }
+        self.scroll.y *= options.line_height / self.options.line_height;
+        self.widest_line_seen = px(0.0);
+        self.document.update(cx, |document, _| {
+            document.set_default_indentation(options.indentation)
+        });
+        self.options = options;
+        // They are placed by lines of the old height.
+        self.hide_hover(cx);
+        self.hide_completions(cx);
+        if self.blink_task.is_some() {
+            self.restart_blink(cx);
+        }
+        cx.notify();
     }
 
     /// Makes this an editor the user reads and cannot write in, or back. Read-only, nothing
@@ -267,7 +321,7 @@ impl Editor {
     /// has not been drawn yet.
     pub fn shows_end(&self) -> bool {
         let height = f32::from(self.text_area.height);
-        let end = self.buffer.line_count() as f32 * f32::from(LINE_HEIGHT);
+        let end = self.buffer.line_count() as f32 * f32::from(self.options.line_height);
         height <= 0.0 || self.scroll.y + height >= end - 1.0
     }
 
@@ -498,7 +552,15 @@ impl Editor {
         cx: &App,
     ) -> LineMeasure<'a> {
         let document = self.document.read(cx);
-        measure_line(&self.buffer, document, line, text, char_width, window)
+        measure_line(
+            &self.buffer,
+            document,
+            line,
+            text,
+            char_width,
+            &self.options,
+            window,
+        )
     }
 
     /// The position in the text at a point of the window. `nearest` picks the closest
@@ -514,7 +576,7 @@ impl Editor {
     ) -> usize {
         let x = f32::from(position.x - self.text_origin.x) + self.scroll.x;
         let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
-        let line = (y / f32::from(LINE_HEIGHT)).max(0.0) as usize;
+        let line = (y / f32::from(self.options.line_height)).max(0.0) as usize;
         let line = line.min(self.buffer.line_count() - 1);
         let line_text = self.buffer.line_text(line).unwrap_or_default();
         let line_start = self.buffer.point_to_offset(Point::new(line, 0));
@@ -527,7 +589,7 @@ impl Editor {
             // Every character is one cell (a tab, a few): the place is a matter of counting.
             let cells = x / f32::from(self.char_width).max(1.0);
             let cells = if nearest { cells } else { cells.floor() };
-            column_at(&line_text, cells, TAB_SIZE)
+            column_at(&line_text, cells, self.options.tab_size)
         } else {
             // Characters of any width: look at where each place a cursor can be is drawn.
             let mut stops = Vec::new();
@@ -807,15 +869,21 @@ impl Editor {
         self.cursor_hidden = false;
         // Runs alongside the editor, on the main thread, until the task is dropped or the
         // editor is gone (then `update` fails).
+        let (blinks, interval) = (
+            self.options.cursor_blink,
+            self.options.cursor_blink_interval,
+        );
         self.blink_task = Some(cx.spawn(async move |editor, cx| {
             loop {
-                cx.background_executor().timer(CURSOR_BLINK_INTERVAL).await;
+                cx.background_executor().timer(interval).await;
                 let toggled = editor.update(cx, |editor, cx| {
                     // A blink means nothing was typed for a whole interval: that pause
-                    // ends the undo step.
+                    // ends the undo step, also for a cursor that stays as it is.
                     editor.close_undo_group(cx);
-                    editor.cursor_hidden = !editor.cursor_hidden;
-                    cx.notify();
+                    if blinks {
+                        editor.cursor_hidden = !editor.cursor_hidden;
+                        cx.notify();
+                    }
                 });
                 if toggled.is_err() {
                     break;
@@ -847,7 +915,7 @@ impl Editor {
         self.hide_completions(cx);
         // Another line is under the pointer now; the next move of the mouse says which.
         self.set_gutter_hover(None, cx);
-        let delta = event.delta.pixel_delta(LINE_HEIGHT);
+        let delta = event.delta.pixel_delta(self.options.line_height);
         let scrolled =
             self.scroll
                 .scrolled_by(-f32::from(delta.x), -f32::from(delta.y), self.scroll_limits);
@@ -861,17 +929,19 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
-        let line_height = f32::from(LINE_HEIGHT);
+        let options = self.options.clone();
+        let (row_height, tab_size) = (options.line_height, options.tab_size);
+        let line_height = f32::from(row_height);
         let line_count = self.buffer.line_count();
 
         // Width of one character. The font is monospace, so one measurement is enough.
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&font(FONT_FAMILY));
+        let font_id = text_system.resolve_font(&font(options.font_family.clone()));
         let char_width = text_system
-            .ch_advance(font_id, FONT_SIZE)
+            .ch_advance(font_id, options.font_size)
             .ok()
             .filter(|width| *width > px(0.0))
-            .unwrap_or(FONT_SIZE * 0.6);
+            .unwrap_or(options.font_size * 0.6);
         self.char_width = char_width;
 
         // Before the first paint the text area has not been measured; the window is at least
@@ -890,7 +960,9 @@ impl Render for Editor {
             let line_text = self.buffer.line_text(cursor.line).unwrap_or_default();
             let document = self.document.read(cx);
             let (buffer, line) = (&self.buffer, cursor.line);
-            let measure = measure_line(buffer, document, line, &line_text, char_width, window);
+            let measure = measure_line(
+                buffer, document, line, &line_text, char_width, &options, window,
+            );
             (cursor.line, measure.x(cursor.column))
         };
         // The view follows the primary one.
@@ -925,7 +997,7 @@ impl Render for Editor {
         );
         self.visible_lines = visible.rows.clone();
         let first_number = visible.rows.start + 1;
-        let lines = display_lines(&self.buffer, visible.rows.clone(), TAB_SIZE);
+        let lines = display_lines(&self.buffer, visible.rows.clone(), tab_size);
 
         // The spans that touch the visible text, found once so each line only looks at these.
         let offset_of_line = |line: usize| {
@@ -971,19 +1043,19 @@ impl Render for Editor {
                 }
                 let text = self.buffer.line_text(line).unwrap_or_default();
                 let start = offset_of_line(line);
-                let coloured = line_runs(&text, start, &highlights, TAB_SIZE);
+                let coloured = line_runs(&text, start, &highlights, tab_size);
                 let lined = underlines
                     .iter()
                     .map(|line| (line.range.clone(), line.color));
-                let lined = line_parts(&text, start, lined, TAB_SIZE);
+                let lined = line_parts(&text, start, lined, tab_size);
                 let runs = merged_runs(&coloured, &lined);
                 let runs: Vec<_> = runs
                     .into_iter()
                     .map(|(range, kind, line)| (range, (kind, line)))
                     .collect();
-                let decorations = document.decorations.line_styles(&text, start, TAB_SIZE);
+                let decorations = document.decorations.line_styles(&text, start, tab_size);
                 let selected = selected.iter().map(|range| (range.clone(), ()));
-                let selected = line_parts(&text, start, selected, TAB_SIZE);
+                let selected = line_parts(&text, start, selected, tab_size);
                 let decorations = merged_runs(&decorations, &selected).into_iter();
                 let decorations: Vec<_> = decorations
                     .filter_map(|(range, style, selected)| {
@@ -1031,7 +1103,7 @@ impl Render for Editor {
                         color: Some(color.unwrap_or(colors.text_muted)),
                         ..HighlightStyle::default()
                     };
-                    let at = drawn_offset(&text, inline.offset.saturating_sub(start), TAB_SIZE);
+                    let at = drawn_offset(&text, inline.offset.saturating_sub(start), tab_size);
                     (at, inline.text.as_ref(), style)
                 });
                 let insertions: Vec<_> = insertions.collect();
@@ -1106,7 +1178,7 @@ impl Render for Editor {
 
         // Every row, in both columns, has the same fixed height, which keeps a number next
         // to its line even when the line is empty.
-        let row = || div().h(LINE_HEIGHT).flex_none();
+        let row = || div().h(row_height).flex_none();
         // Both columns are drawn shifted up by the hidden part of the first row.
         let shift_up = px(-visible.offset);
 
@@ -1124,7 +1196,7 @@ impl Render for Editor {
             xm_theme::tooltip(cx)
                 .absolute()
                 .left(marker_width)
-                .top(LINE_HEIGHT * row as f32 + shift_up)
+                .top(row_height * row as f32 + shift_up)
                 .child(text)
         });
         let gutter = div()
@@ -1233,10 +1305,10 @@ impl Render for Editor {
             .map(|(line, x)| {
                 div()
                     .absolute()
-                    .top(LINE_HEIGHT * (line - visible.rows.start) as f32)
+                    .top(row_height * (line - visible.rows.start) as f32)
                     .left(x)
                     .w(CURSOR_WIDTH)
-                    .h(LINE_HEIGHT)
+                    .h(row_height)
                     .bg(colors.editor_cursor)
             })
             .collect();
@@ -1265,10 +1337,10 @@ impl Render for Editor {
                 selection_rows.push(
                     div()
                         .absolute()
-                        .top(LINE_HEIGHT * row as f32)
+                        .top(row_height * row as f32)
                         .left(left)
                         .w(right - left + line_ending)
-                        .h(LINE_HEIGHT)
+                        .h(row_height)
                         .bg(colors.editor_selection),
                 );
             }
@@ -1285,7 +1357,7 @@ impl Render for Editor {
             Some(
                 div()
                     .absolute()
-                    .top(LINE_HEIGHT * (row + 1) as f32 - px(2.0))
+                    .top(row_height * (row + 1) as f32 - px(2.0))
                     .left(from)
                     .w((to - from).max(px(0.0)))
                     .h(px(1.0))
@@ -1351,13 +1423,13 @@ impl Render for Editor {
             // A text field is one row, drawn on whatever is behind it; a code editor fills
             // its area and has line numbers.
             .map(|root| match single_line {
-                true => root.h(LINE_HEIGHT),
+                true => root.h(row_height),
                 false => root.h_full().bg(colors.editor_background).child(gutter),
             })
             .text_color(colors.editor_foreground)
-            .font_family(FONT_FAMILY)
-            .text_size(FONT_SIZE)
-            .line_height(LINE_HEIGHT)
+            .font_family(options.font_family)
+            .text_size(options.font_size)
+            .line_height(row_height)
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(text)
             .children(marker_tooltip)
@@ -1371,9 +1443,10 @@ fn measure_line<'a>(
     line: usize,
     text: &'a str,
     char_width: Pixels,
+    options: &EditorOptions,
     window: &Window,
 ) -> LineMeasure<'a> {
-    let measure = LineMeasure::new(text, char_width, window);
+    let measure = LineMeasure::new(text, char_width, options, window);
     let decorations = &document.decorations;
     if !decorations.has_inline() {
         return measure;
@@ -1383,7 +1456,7 @@ fn measure_line<'a>(
     let insets = inline.map(|inline| {
         let column = text.floor_char_boundary(inline.offset.saturating_sub(start));
         // Measured like a line of its own: in the same font, at the same size.
-        let width = LineMeasure::new(&inline.text, char_width, window).width();
+        let width = LineMeasure::new(&inline.text, char_width, options, window).width();
         (column.min(text.len()), width)
     });
     measure.with_insets(insets.collect())
@@ -1401,6 +1474,7 @@ impl Focusable for Editor {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::settings::{CURSOR_BLINK_INTERVAL, LINE_HEIGHT};
     use gpui::{
         Entity, Modifiers, ScrollDelta, TestAppContext, TouchPhase, VisualTestContext, point,
     };

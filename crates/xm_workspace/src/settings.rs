@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Context};
+use gpui::{App, Context, Window};
 use xm_settings::{Problem, Settings, SettingsEvent, SettingsRegistry};
 
 use crate::{Notification, NotificationLevel, Workspace, notify};
@@ -57,9 +57,15 @@ fn describe(problem: &Problem) -> String {
 
 impl Workspace {
     /// The settings of `folder`, which was opened, are read from now on, and those of the
-    /// folder that was open are not.
-    pub(crate) fn open_project_settings(&mut self, folder: &Path, cx: &mut Context<Self>) {
+    /// folder that was open are not. The editors of the window follow.
+    pub(crate) fn open_project_settings(
+        &mut self,
+        folder: &Path,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         self.settings_project = Settings::global(cx)
             .map(|settings| settings.update(cx, |settings, cx| settings.open_project(folder, cx)));
+        xm_editor::set_window_project(window, self.settings_project.as_ref(), cx);
     }
 }

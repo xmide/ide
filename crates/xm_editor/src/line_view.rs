@@ -18,7 +18,6 @@ use std::ops::Range;
 use gpui::{AnyElement, AnyView, Context, Corner, anchored, deferred, div, point, prelude::*, px};
 
 use crate::editor::Editor;
-use crate::settings::LINE_HEIGHT;
 
 pub(crate) struct LineView {
     line: usize,
@@ -56,7 +55,7 @@ impl Editor {
             .line_view
             .as_ref()
             .filter(|shown| rows.contains(&shown.line))?;
-        let top = LINE_HEIGHT * (shown.line + 1) as f32 - px(self.scroll.y);
+        let top = self.options.line_height * (shown.line + 1) as f32 - px(self.scroll.y);
         // A line cut off by the bottom of the editor has nothing under it to draw on.
         if top >= self.text_area.height {
             return None;
@@ -80,6 +79,7 @@ mod tests {
 
     use super::*;
     use crate::editor::tests::open_editor;
+    use crate::settings::LINE_HEIGHT;
 
     /// A box two lines high.
     struct Note;

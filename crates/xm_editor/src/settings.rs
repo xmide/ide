@@ -1,8 +1,19 @@
-//! Editor settings. Constants for now; they become user settings with profiles (M7).
+//! Editor settings: what they are, their defaults, and their values in a window.
+//!
+//! The settings are registered with [`register_settings`]. An editor has the [`EditorOptions`]
+//! of the project its window shows ([`set_window_project`]) and follows every change of them.
+//! The constants are the defaults, and what is drawn at a fixed size is drawn with: text
+//! fields, popups.
 
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use gpui::{Pixels, px};
+use gpui::{App, Global, Pixels, SharedString, Window, WindowId, px};
+use xm_settings::{
+    FromValue, Kind, RegisterError, Setting, Settings, SettingsRegistry, Value as Set,
+};
 use xm_text::Indentation;
 
 /// Font the code is drawn in. Must be monospace: the editor relies on every character having
@@ -23,3 +34,347 @@ pub const TAB_SIZE: usize = 4;
 
 /// The indentation of a text that does not tell its own.
 pub const INDENTATION: Indentation = Indentation::Tab;
+
+const FONT_FAMILY_KEY: &str = "editor.font_family";
+const FONT_SIZE_KEY: &str = "editor.font_size";
+const LINE_HEIGHT_KEY: &str = "editor.line_height";
+const TAB_SIZE_KEY: &str = "editor.tab_size";
+const INSERT_SPACES_KEY: &str = "editor.insert_spaces";
+const CURSOR_BLINK_KEY: &str = "editor.cursor_blink";
+const CURSOR_BLINK_INTERVAL_KEY: &str = "editor.cursor_blink_interval";
+
+/// Adds the editor's settings to the registry.
+///
+/// # Errors
+/// If one of their keys is taken.
+pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), RegisterError> {
+    let number = |min, max| Kind::Number { min, max };
+    let integer = |min, max| Kind::Integer { min, max };
+    let blink_interval = CURSOR_BLINK_INTERVAL.as_millis() as i64;
+    let settings = [
+        (
+            FONT_FAMILY_KEY,
+            Kind::Text,
+            Set::Text(FONT_FAMILY.into()),
+            "The font of the code. It must be monospace.",
+        ),
+        (
+            FONT_SIZE_KEY,
+            number(6.0, 72.0),
+            Set::Number(f32::from(FONT_SIZE).into()),
+            "The size of the code, in pixels.",
+        ),
+        (
+            LINE_HEIGHT_KEY,
+            number(0.0, 200.0),
+            Set::Number(0.0),
+            "The height of a line of code, in pixels, and no less than the size of the font. \
+             With 0 it follows the size of the font.",
+        ),
+        (
+            TAB_SIZE_KEY,
+            integer(1, 16),
+            Set::Integer(TAB_SIZE as i64),
+            "How many columns there are between tab stops, and how many spaces a level of \
+             indentation is where spaces are inserted.",
+        ),
+        (
+            INSERT_SPACES_KEY,
+            Kind::Bool,
+            Set::Bool(INDENTATION != Indentation::Tab),
+            "Whether the tab key inserts spaces or a tab character. A file that is indented \
+             already goes on as it is.",
+        ),
+        (
+            CURSOR_BLINK_KEY,
+            Kind::Bool,
+            Set::Bool(true),
+            "Whether the cursor blinks.",
+        ),
+        (
+            CURSOR_BLINK_INTERVAL_KEY,
+            integer(100, 5000),
+            Set::Integer(blink_interval),
+            "How long the cursor is shown, and then hidden, while it blinks, in milliseconds.",
+        ),
+    ];
+    for (key, kind, default, description) in settings {
+        registry.register(Setting {
+            key: key.into(),
+            kind,
+            default,
+            description: description.into(),
+        })?;
+    }
+    Ok(())
+}
+
+/// What an editor is drawn with and how it behaves, from the settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditorOptions {
+    pub font_family: SharedString,
+    pub font_size: Pixels,
+    pub line_height: Pixels,
+    pub tab_size: usize,
+    /// The indentation of a text that does not tell its own.
+    pub indentation: Indentation,
+    /// Whether the cursor blinks, and how long each half of it takes.
+    pub cursor_blink: bool,
+    pub cursor_blink_interval: Duration,
+}
+
+impl Default for EditorOptions {
+    fn default() -> Self {
+        Self {
+            font_family: FONT_FAMILY.into(),
+            font_size: FONT_SIZE,
+            line_height: LINE_HEIGHT,
+            tab_size: TAB_SIZE,
+            indentation: INDENTATION,
+            cursor_blink: true,
+            cursor_blink_interval: CURSOR_BLINK_INTERVAL,
+        }
+    }
+}
+
+impl EditorOptions {
+    /// The options of the code editors of a window: the defaults where there are no settings.
+    pub fn of_window(window: WindowId, cx: &App) -> Self {
+        let Some(settings) = Settings::global(cx) else {
+            return Self::default();
+        };
+        let projects = cx.try_global::<WindowProjects>();
+        let project = projects.and_then(|all| all.0.get(&window)?.upgrade());
+        let values = Values(settings.read(cx), project.as_deref());
+
+        let font_size = values.get(FONT_SIZE_KEY, f64::from(f32::from(FONT_SIZE))) as f32;
+        let line_height = match values.get(LINE_HEIGHT_KEY, 0.0) as f32 {
+            0.0 => (font_size * (LINE_HEIGHT / FONT_SIZE)).round(),
+            height => height.max(font_size),
+        };
+        let tab_size = values.get(TAB_SIZE_KEY, TAB_SIZE as i64) as usize;
+        let interval = CURSOR_BLINK_INTERVAL.as_millis() as i64;
+        let interval = values.get(CURSOR_BLINK_INTERVAL_KEY, interval) as u64;
+        Self {
+            font_family: values.get(FONT_FAMILY_KEY, FONT_FAMILY.to_owned()).into(),
+            font_size: px(font_size),
+            line_height: px(line_height),
+            tab_size,
+            indentation: match values.get(INSERT_SPACES_KEY, INDENTATION != Indentation::Tab) {
+                true => Indentation::Spaces(tab_size),
+                false => Indentation::Tab,
+            },
+            cursor_blink: values.get(CURSOR_BLINK_KEY, true),
+            cursor_blink_interval: Duration::from_millis(interval),
+        }
+    }
+
+    /// The same for a text field: as tall as the rows and boxes fields are in, whatever the
+    /// size of the code. Only its cursor is as the settings say.
+    pub(crate) fn of_field(self) -> Self {
+        Self {
+            cursor_blink: self.cursor_blink,
+            cursor_blink_interval: self.cursor_blink_interval,
+            ..Self::default()
+        }
+    }
+}
+
+/// The settings of a project, or of no project.
+struct Values<'a>(&'a Settings, Option<&'a Path>);
+
+impl Values<'_> {
+    fn get<T: FromValue>(&self, key: &str, default: T) -> T {
+        self.0.get(key, self.1).unwrap_or(default)
+    }
+}
+
+/// The folder of the project each window shows.
+#[derive(Default)]
+pub(crate) struct WindowProjects(HashMap<WindowId, Weak<Path>>);
+
+impl Global for WindowProjects {}
+
+/// Says which project `window` shows, as [`Settings::open_project`] gave it: its editors
+/// have the settings of that project from now on, for as long as it is kept.
+pub fn set_window_project(window: &Window, project: Option<&Arc<Path>>, cx: &mut App) {
+    let projects = &mut cx.default_global::<WindowProjects>().0;
+    projects.retain(|_, project| project.strong_count() > 0);
+    let window = window.window_handle().window_id();
+    match project {
+        Some(project) => projects.insert(window, Arc::downgrade(project)),
+        None => projects.remove(&window),
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use gpui::{AppContext, Entity, TestAppContext, VisualContext, VisualTestContext};
+    use xm_settings::{PROJECT_FILE, READ_INTERVAL};
+
+    use super::*;
+    use crate::Editor;
+    use crate::editor::tests::{click_in_the_editor, open_editor};
+
+    /// A folder with the user's settings in it, deleted with it. It is a project too.
+    struct Files(PathBuf);
+
+    impl Files {
+        /// Makes the folder, and the application's settings from it.
+        fn new(name: &str, cx: &mut TestAppContext) -> Self {
+            let name = format!("xm_editor-{name}-{}", std::process::id());
+            let files = Self(std::env::temp_dir().join(name));
+            std::fs::create_dir_all(files.0.join(".xmide")).unwrap();
+            let mut registry = SettingsRegistry::default();
+            register_settings(&mut registry).unwrap();
+            cx.update(|cx| Settings::init(registry, Some(files.0.join("user.toml")), cx));
+            files
+        }
+
+        /// Writes a file and waits for its settings to be read and the editors drawn.
+        fn write(&self, file: &str, text: &str, cx: &mut VisualTestContext) {
+            std::fs::write(self.0.join(file), text).unwrap();
+            cx.executor().advance_clock(READ_INTERVAL);
+            cx.run_until_parked();
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn options(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> EditorOptions {
+        editor.read_with(cx, |editor, _| editor.options().clone())
+    }
+
+    #[gpui::test]
+    fn without_a_value_in_a_file_the_options_are_the_constants(cx: &mut TestAppContext) {
+        let _files = Files::new("defaults", cx);
+        let (editor, cx) = open_editor("", cx);
+        assert_eq!(options(&editor, cx), EditorOptions::default());
+    }
+
+    #[gpui::test]
+    fn open_editors_follow_the_settings(cx: &mut TestAppContext) {
+        let files = Files::new("follow", cx);
+        let (editor, cx) = open_editor(&"\tline\n".repeat(200), cx);
+        let field = cx.update(|window, cx| cx.new(|cx| Editor::single_line(window, cx)));
+        editor.update(cx, |editor, cx| {
+            editor.scroll.y = 50.0 * f32::from(LINE_HEIGHT);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let drawn = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |it, _| (it.char_width, it.visible_lines()))
+        };
+        let (width, lines) = drawn(cx);
+        assert_eq!(lines.start, 50);
+
+        let text = "[editor]\nfont_family = 'Courier'\nfont_size = 26\ntab_size = 2\n";
+        files.write("user.toml", text, cx);
+        let now = options(&editor, cx);
+        assert_eq!(
+            (now.font_family.as_ref(), now.font_size),
+            ("Courier", px(26.0))
+        );
+        assert_eq!((now.line_height, now.tab_size), (px(40.0), 2));
+        // Larger letters, half the lines, and the same one at the top.
+        let (larger, fewer) = drawn(cx);
+        assert_eq!(larger, width * 2.0);
+        assert_eq!((fewer.start, fewer.len() < lines.len()), (50, true));
+        assert_eq!(options(&field, cx), EditorOptions::default());
+
+        // A line is never lower than its letters.
+        files.write(
+            "user.toml",
+            "editor = { font_size = 26, line_height = 10 }",
+            cx,
+        );
+        assert_eq!(options(&editor, cx).line_height, px(26.0));
+        files.write("user.toml", "editor.line_height = 30", cx);
+        assert_eq!(options(&editor, cx).line_height, px(30.0));
+        files.write("user.toml", "", cx);
+        assert_eq!(options(&editor, cx), EditorOptions::default());
+    }
+
+    #[gpui::test]
+    fn the_tab_key_inserts_what_the_settings_say_unless_the_text_tells(cx: &mut TestAppContext) {
+        let files = Files::new("tab", cx);
+        let (editor, cx) = open_editor("", cx);
+        click_in_the_editor(cx);
+        let text = |cx: &mut VisualTestContext| editor.read_with(cx, |it, _| it.buffer().text());
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text(cx), "\t");
+        cx.simulate_keystrokes("backspace");
+
+        files.write(
+            "user.toml",
+            "editor = { insert_spaces = true, tab_size = 3 }",
+            cx,
+        );
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text(cx), "   ");
+        cx.simulate_keystrokes("cmd-a backspace");
+
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        document.update(cx, |document, cx| document.reload("a\n\tb\n", cx));
+        let told = document.read_with(cx, |document, _| document.indentation());
+        assert_eq!(told, Indentation::Tab);
+    }
+
+    #[gpui::test]
+    fn the_cursor_blinks_as_the_settings_say(cx: &mut TestAppContext) {
+        let files = Files::new("blink", cx);
+        let (editor, cx) = open_editor("text", cx);
+        click_in_the_editor(cx);
+        // Moving the cursor starts the timer: the window of a test is not active, and tells
+        // no editor that it has the focus.
+        cx.simulate_keystrokes("right");
+        let hidden_after = |time: u64, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(time));
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| editor.cursor_is_hidden())
+        };
+        files.write("user.toml", "editor.cursor_blink_interval = 2000", cx);
+        assert!(!hidden_after(1900, cx));
+        assert!(hidden_after(200, cx));
+        // Hidden when the setting changes: it must not stay so.
+        files.write("user.toml", "editor.cursor_blink = false", cx);
+        for _ in 0..5 {
+            assert!(!hidden_after(500, cx));
+        }
+    }
+
+    #[gpui::test]
+    fn the_editors_of_a_window_have_the_settings_of_its_project(cx: &mut TestAppContext) {
+        let files = Files::new("project", cx);
+        let (editor, cx) = open_editor("", cx);
+        files.write("user.toml", "editor.tab_size = 2", cx);
+        files.write(PROJECT_FILE, "editor.tab_size = 8", cx);
+        let size = |cx: &mut VisualTestContext| options(&editor, cx).tab_size;
+        assert_eq!(size(cx), 2);
+
+        let settings = cx.update(|_, cx| Settings::global(cx)).unwrap();
+        let project = settings.update(cx, |it, cx| it.open_project(&files.0, cx));
+        cx.update(|window, cx| set_window_project(window, Some(&project), cx));
+        cx.run_until_parked();
+        assert_eq!(size(cx), 8);
+        files.write(PROJECT_FILE, "editor.tab_size = 6", cx);
+        assert_eq!(size(cx), 6);
+
+        // Another window has no project.
+        let window = cx.cx.add_empty_window().window_handle();
+        let other = window.update(cx, |_, window, cx| {
+            cx.new(|cx| Editor::new("".into(), window, cx))
+        });
+        assert_eq!(options(&other.unwrap(), cx).tab_size, 2);
+
+        cx.update(|window, cx| set_window_project(window, None, cx));
+        cx.run_until_parked();
+        assert_eq!(size(cx), 2);
+    }
+}

@@ -13831,6 +13831,7 @@ fn the_settings_of_the_open_folder_are_read_and_what_is_wrong_is_told(cx: &mut T
         description: "For a test.".into(),
     };
     registry.register(wrap).unwrap();
+    xm_editor::register_settings(&mut registry).unwrap();
     let user_file = other.0.join("settings.toml");
     std::fs::write(&user_file, "nothing = 1\n").unwrap();
     cx.update(|cx| init_settings(registry, Some(user_file.clone()), cx));
@@ -13877,10 +13878,19 @@ fn the_settings_of_the_open_folder_are_read_and_what_is_wrong_is_told(cx: &mut T
         (Some(false), vec![at_start, expected])
     );
 
-    std::fs::write(&file, "wrap = true\n").unwrap();
+    // The tab that is open since before the folder follows it, as the status bar does.
+    let indentation = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.indentation_status(cx).unwrap().to_string()
+        })
+    };
+    assert_eq!(indentation(cx), "Tab");
+    let text = "wrap = true\neditor = { insert_spaces = true, tab_size = 2 }\n";
+    std::fs::write(&file, text).unwrap();
     cx.executor().advance_clock(READ_INTERVAL);
     cx.run_until_parked();
-    assert_eq!(wrap(cx), Some(true));
+    assert_eq!((wrap(cx), &*indentation(cx)), (Some(true), "2 spaces"));
     open(&other.0, cx);
     assert_eq!(wrap(cx), Some(false), "another folder is open");
+    assert_eq!(indentation(cx), "Tab");
 }

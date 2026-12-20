@@ -4,7 +4,7 @@
 //! can be typed in, and text can be selected with the keyboard. Only the lines on screen are
 //! built each frame, so the size of the file does not matter.
 //!
-//! - `settings`: font size, line height, tab size. Constants until user settings exist.
+//! - `settings`: font, sizes, tab key, cursor: the settings of the user, and their defaults.
 //! - `platform`: what differs per operating system (the default monospace font).
 //! - `display`: turning buffer lines into what is drawn (tab expansion), without any GPUI.
 //! - `document`: the text itself, its saved state and undo history, shared by the editors
@@ -45,3 +45,4 @@ pub use document::{Change, Document, DocumentEvent};
 pub use editor::{Editor, EditorEvent, Underline, ViewPosition};
 pub use hover::HOVER_DELAY;
 pub use markers::{GutterMarker, GutterPlace, MarkerIcon, MarkerLook, MarkerOwner};
+pub use settings::{EditorOptions, register_settings, set_window_project};

@@ -8,7 +8,6 @@ use gpui::{
 };
 
 use crate::editor::Editor;
-use crate::settings::LINE_HEIGHT;
 
 /// What is left free between a popup and the edges of the window.
 const MARGIN: Pixels = px(4.0);
@@ -61,10 +60,10 @@ impl LinePlace {
 impl Editor {
     /// The place of a popup about what is `x` into the text of `line`.
     pub(crate) fn line_place(&self, line: usize, x: Pixels, side: Side) -> LinePlace {
-        let top = self.text_origin.y + LINE_HEIGHT * line as f32 - px(self.scroll.y);
+        let top = self.text_origin.y + self.options.line_height * line as f32 - px(self.scroll.y);
         LinePlace {
             x: self.text_origin.x + x - px(self.scroll.x),
-            line: top..top + LINE_HEIGHT,
+            line: top..top + self.options.line_height,
             editor_top: self.text_origin.y,
             side,
         }

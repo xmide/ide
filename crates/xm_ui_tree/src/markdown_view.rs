@@ -175,7 +175,7 @@ impl TreeView {
         };
         let look = Look {
             font: &self.font,
-            code_font: FONT_FAMILY,
+            code_font: FONT_FAMILY.into(),
             size: self.font_size,
             colors,
         };

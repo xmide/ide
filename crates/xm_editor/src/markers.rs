@@ -23,7 +23,6 @@ use xm_theme::{Color, ThemeColors};
 
 use crate::document::{Change, Document, DocumentEvent};
 use crate::editor::{Editor, EditorEvent};
-use crate::settings::LINE_HEIGHT;
 
 /// Width of one owner's lane in the gutter.
 pub(crate) const LANE_WIDTH: Pixels = px(16.0);
@@ -202,7 +201,7 @@ impl Editor {
     ) -> Option<GutterPlace> {
         let x = position.x - (self.text_origin.x - self.gutter_width);
         let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
-        let line = (y / f32::from(LINE_HEIGHT)).floor();
+        let line = (y / f32::from(self.options.line_height)).floor();
         if x < px(0.0) || line < 0.0 || line as usize >= self.buffer.line_count() {
             return None;
         }
@@ -251,7 +250,11 @@ impl Editor {
                 {
                     tooltip = Some((line - rows.start, text));
                 }
-                let cell = div().h(LINE_HEIGHT).flex().items_center().justify_center();
+                let cell = div()
+                    .h(self.options.line_height)
+                    .flex()
+                    .items_center()
+                    .justify_center();
                 cell.children(shown.map(|look| icon(look, marker.is_none(), &colors)))
             });
             column = column.child(div().w(LANE_WIDTH).flex_none().children(cells));
@@ -291,6 +294,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::LINE_HEIGHT;
 
     const OWNER: MarkerOwner = MarkerOwner {
         order: 0,

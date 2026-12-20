@@ -94,8 +94,8 @@ fn init_actions(cx: &mut App) {
 
 /// Registers the settings of the core and reads the user's file.
 fn init_settings(cx: &mut App) {
-    // None yet: each crate registers its own here, as with the actions.
-    let registry = SettingsRegistry::default();
+    let mut registry = SettingsRegistry::default();
+    xm_editor::register_settings(&mut registry).expect("built-in settings are right");
     xm_workspace::init_settings(registry, xm_workspace::user_settings_file(), cx);
 }
 

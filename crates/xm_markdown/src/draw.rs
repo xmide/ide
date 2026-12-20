@@ -36,7 +36,7 @@ pub struct Look<'a> {
     /// The font of the text around it.
     pub font: &'a Font,
     /// The family of the font of code.
-    pub code_font: &'static str,
+    pub code_font: SharedString,
     /// The size of a paragraph. Headings are larger.
     pub size: Pixels,
     pub colors: &'a ThemeColors,
@@ -340,7 +340,7 @@ fn runs(block: &Block, selected: Option<Range<usize>>, look: &Look) -> Vec<TextR
             (None, None) => colors.text,
         };
         let mut font = match is_code || *code {
-            true => font(look.code_font),
+            true => font(look.code_font.clone()),
             false => look.font.clone(),
         };
         let bold = matches!(
@@ -397,7 +397,7 @@ mod tests {
     fn look<'a>(font: &'a Font, colors: &'a ThemeColors) -> Look<'a> {
         Look {
             font,
-            code_font: "Code",
+            code_font: "Code".into(),
             size: px(16.0),
             colors,
         }

@@ -8,6 +8,7 @@ publish = false
 gpui.workspace = true
 xm_actions.workspace = true
 xm_markdown.workspace = true
+xm_settings.workspace = true
 xm_text.workspace = true
 xm_theme.workspace = true
 
