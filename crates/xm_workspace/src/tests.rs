@@ -2108,6 +2108,107 @@ fn quitting_asks_about_the_changes_of_every_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_theme_is_the_one_of_the_settings_and_follows_its_file(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("themes", &["themes/Ocean.toml", "themes/notes.txt"]);
+    let (settings, ocean) = (
+        folder.0.join("settings.toml"),
+        folder.0.join("themes/Ocean.toml"),
+    );
+    let write = |file: &std::path::Path, text: &str| std::fs::write(file, text).unwrap();
+    write(
+        &ocean,
+        "appearance = 'dark'\ncolors.accent = '#0000ff'\ncolors.pink = 1",
+    );
+    write(&settings, "# mine\n[theme]\ndark = 'Ocean'\n");
+    cx.update(|cx| {
+        xm_theme::init(cx);
+        let mut registry = xm_settings::SettingsRegistry::default();
+        register_theme_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+        init_themes(Some(folder.0.join("themes")), cx);
+    });
+    // The name of the theme in use and its accent; and what was told since the last time.
+    let state = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let theme = xm_theme::theme(cx).clone();
+            let center = crate::notifications::NotificationCenter::global(cx);
+            let told = center.update(cx, |center, cx| {
+                let shown = center.shown().map(|(id, it)| (id, it.text.to_string()));
+                let (ids, texts): (Vec<_>, Vec<_>) = shown.unzip();
+                ids.into_iter().for_each(|id| center.dismiss(id, cx));
+                texts.join(" ")
+            });
+            (theme.name.to_string(), theme.colors.accent, told)
+        })
+    };
+    let blue = |shade: u32| gpui::Hsla::from(gpui::rgb(shade));
+    let (dark, light) = (xm_theme::Theme::dark(), xm_theme::Theme::light());
+    cx.update(|cx| {
+        assert_eq!(
+            xm_theme::theme(cx).name.as_ref(),
+            "Ocean",
+            "before any window"
+        )
+    });
+    let (name, accent, told) = state(cx);
+    assert_eq!((name.as_str(), accent), ("Ocean", blue(0x0000ff)));
+    assert!(
+        told.contains("Ocean.toml: 'colors.pink' is ignored"),
+        "{told}"
+    );
+
+    // Its file is changed, and then is not TOML for a moment.
+    write(&ocean, "appearance = 'dark'\ncolors.accent = '#0000aa'");
+    assert_eq!(state(cx), ("Ocean".into(), blue(0x0000aa), String::new()));
+    write(&ocean, "appearance = 'dark'\ncolors.accent = ");
+    let (name, accent, told) = state(cx);
+    assert_eq!((name.as_str(), accent), ("Ocean", blue(0x0000aa)));
+    assert!(told.contains("Ocean.toml cannot be read: line 2"), "{told}");
+    write(&ocean, "appearance = 'dark'\ncolors.accent = '#0000aa'");
+    state(cx);
+
+    // Toggle is kept in the settings, and comes back to the user's theme.
+    cx.update(|cx| cx.dispatch_action(&xm_theme::ToggleTheme));
+    assert_eq!(state(cx).0, light.name.as_ref());
+    let text = std::fs::read_to_string(&settings).unwrap();
+    assert!(text.starts_with("# mine") && text.contains("appearance = \"light\""));
+    cx.update(|cx| cx.dispatch_action(&xm_theme::ToggleTheme));
+    assert_eq!(state(cx).0, "Ocean");
+
+    // One that cannot be is told once, and the built-in one is used.
+    write(
+        &settings,
+        "theme = { appearance = 'light', light = 'Ocean' }",
+    );
+    let (name, _, told) = state(cx);
+    assert_eq!(name, light.name.as_ref());
+    assert!(told.contains("\"Ocean\" is not a light theme."), "{told}");
+    write(&settings, "theme.dark = 'Ocean'");
+    assert_eq!(state(cx).0, "Ocean");
+    std::fs::remove_file(&ocean).unwrap();
+    let (name, _, told) = state(cx);
+    assert_eq!(name, dark.name.as_ref());
+    assert!(told.contains("There is no dark theme \"Ocean\"."), "{told}");
+    assert_eq!(state(cx).2, "");
+    // And used as soon as it is there.
+    write(&ocean, "appearance = 'dark'");
+    assert_eq!(
+        state(cx),
+        ("Ocean".into(), dark.colors.accent, String::new())
+    );
+
+    // Where the settings cannot be written, the theme changes all the same.
+    write(&settings, "theme = [");
+    state(cx);
+    cx.update(|cx| cx.dispatch_action(&xm_theme::ToggleTheme));
+    let (name, _, told) = state(cx);
+    assert_eq!(name, light.name.as_ref());
+    assert!(told.contains("will not be kept"), "{told}");
+}
+
+#[gpui::test]
 fn the_folders_opened_last_are_kept_and_opened_again(cx: &mut TestAppContext) {
     let sessions = TestFolder::new("recent-sessions", &[]);
     let folders = TestFolder::new("recent", &["a/a.txt", "b/b.txt", "c/c.txt"]);

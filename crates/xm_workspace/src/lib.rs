@@ -110,6 +110,7 @@ mod test_explorer;
 mod test_markers;
 mod tests_panel;
 mod text_matches;
+mod themes;
 mod title_bar;
 mod user_run_configurations;
 mod window_frame;
@@ -186,6 +187,7 @@ pub use test_explorer::{
 };
 pub use test_markers::TEST_MARKERS;
 pub use tests_panel::{TestRow, TestSaid, TestsPanel};
+pub use themes::{init_themes, register_theme_settings};
 pub use title_bar::title_bar_options;
 pub use user_run_configurations::{
     USER_RUN_FILE, USER_RUN_OWNER, parse_user_file, parse_user_runs,

@@ -11,11 +11,12 @@
 //! The sizes that several parts of the window share are the theme's too ([`ThemeSizes`], read
 //! with [`sizes`]).
 //!
-//! Only the two built-in themes exist for now. Loading and creating user themes comes later.
+//! Two themes are built in. Others are read from TOML, with [`Theme::from_toml`].
 
 mod builtin;
 mod color;
 mod controls;
+mod file;
 mod popup;
 
 use std::sync::Arc;

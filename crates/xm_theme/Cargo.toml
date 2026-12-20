@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 gpui.workspace = true
+toml.workspace = true
 xm_actions.workspace = true
 xm_text.workspace = true
 

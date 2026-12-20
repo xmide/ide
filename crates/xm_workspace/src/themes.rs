@@ -1,0 +1,246 @@
+//! The colour themes of the user: the files of a folder, as `xm_theme` reads them, each called
+//! as its file. The settings say which dark theme and which light one the user wants, and
+//! which of the two is in use. The files are read over and over, as those of the settings are,
+//! so a change is seen while it is made.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
+use xm_settings::{
+    Kind, READ_INTERVAL, RegisterError, Setting, Settings, SettingsEvent, SettingsRegistry, Value,
+};
+use xm_theme::{Appearance, Theme, ToggleTheme, set_theme, theme};
+
+use crate::{Notification, NotificationLevel, notify};
+
+const APPEARANCE_KEY: &str = "theme.appearance";
+const DARK_KEY: &str = "theme.dark";
+const LIGHT_KEY: &str = "theme.light";
+
+/// The name of each appearance in the settings and in the themes.
+fn name_of(appearance: Appearance) -> &'static str {
+    match appearance {
+        Appearance::Dark => "dark",
+        Appearance::Light => "light",
+    }
+}
+
+fn built_in(appearance: Appearance) -> Theme {
+    match appearance {
+        Appearance::Dark => Theme::dark(),
+        Appearance::Light => Theme::light(),
+    }
+}
+
+/// Adds the settings of the themes to the registry.
+///
+/// # Errors
+/// If one of their keys is taken.
+pub fn register_theme_settings(registry: &mut SettingsRegistry) -> Result<(), RegisterError> {
+    let names = [Appearance::Dark, Appearance::Light].map(name_of);
+    let settings = [
+        (
+            APPEARANCE_KEY,
+            Kind::Choice(names.map(Into::into).to_vec()),
+            Value::Text(names[0].into()),
+            "Whether the dark or the light theme is in use. The themes are the same in every \
+             window: what a project says of them does not count.",
+        ),
+        (
+            DARK_KEY,
+            Kind::Text,
+            Value::Text(Theme::dark().name.into()),
+            "The dark theme: the built-in one, or the name of a file of the folder themes, \
+             beside the user's settings file, without its .toml.",
+        ),
+        (
+            LIGHT_KEY,
+            Kind::Text,
+            Value::Text(Theme::light().name.into()),
+            "The light theme, named in the same way.",
+        ),
+    ];
+    for (key, kind, default, description) in settings {
+        registry.register(Setting {
+            key: key.into(),
+            kind,
+            default,
+            description: description.into(),
+            per_language: false,
+        })?;
+    }
+    Ok(())
+}
+
+/// A file with a theme.
+struct File {
+    /// What it says, or why it cannot be read.
+    text: Result<String, String>,
+    /// The last theme that could be read from it: it is not TOML at every moment while it is
+    /// written by hand.
+    theme: Option<Theme>,
+}
+
+struct Themes {
+    /// The files, by the name of their themes.
+    files: BTreeMap<String, File>,
+    /// What was told last of the theme the settings name, to tell it once.
+    told: Option<String>,
+    _settings: Subscription,
+    _reading: Task<()>,
+}
+
+struct GlobalThemes(
+    #[expect(dead_code, reason = "kept for as long as the application")] Entity<Themes>,
+);
+
+impl Global for GlobalThemes {}
+
+/// Takes the theme the settings say, from now on, with the themes there are in `folder`. Call
+/// it after the settings and `xm_theme` are there.
+pub fn init_themes(folder: Option<PathBuf>, cx: &mut App) {
+    let Some(settings) = Settings::global(cx) else {
+        return;
+    };
+    let themes = cx.new(|cx| Themes {
+        files: BTreeMap::new(),
+        told: None,
+        _settings: cx.subscribe(&settings, |themes: &mut Themes, _, event, cx| {
+            if matches!(event, SettingsEvent::Changed { project: None, .. }) {
+                themes.apply(cx);
+            }
+        }),
+        _reading: match folder.clone() {
+            Some(folder) => cx.spawn(async move |themes, cx| {
+                loop {
+                    cx.background_executor().timer(READ_INTERVAL).await;
+                    let folder = folder.clone();
+                    let read = cx.background_spawn(async move { read_folder(&folder) });
+                    let read = read.await;
+                    if themes.update(cx, |it, cx| it.take(read, cx)).is_err() {
+                        return;
+                    }
+                }
+            }),
+            None => Task::ready(()),
+        },
+    });
+    // Not by the task: the first window is drawn with the user's theme.
+    themes.update(cx, |themes, cx| {
+        themes.take(folder.as_deref().map(read_folder).unwrap_or_default(), cx);
+        themes.apply(cx);
+    });
+    cx.set_global(GlobalThemes(themes));
+
+    // Goes before the one of `xm_theme`, which is left with it where it cannot be written.
+    cx.on_action(move |_: &ToggleTheme, cx| {
+        let next = match theme(cx).appearance {
+            Appearance::Dark => Appearance::Light,
+            Appearance::Light => Appearance::Dark,
+        };
+        let value = Value::Text(name_of(next).into());
+        let set = settings.update(cx, |it, cx| it.set(APPEARANCE_KEY, Some(&value), None, cx));
+        if let Err(reason) = set {
+            tell(format!("The theme will not be kept: {reason}."), cx);
+            cx.propagate();
+        }
+    });
+}
+
+/// The text of each theme in `folder`, by name.
+fn read_folder(folder: &Path) -> BTreeMap<String, Result<String, String>> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let files = entries.map(|entry| entry.path());
+    let files = files.filter(|file| file.extension().is_some_and(|it| it == "toml"));
+    files
+        .filter_map(|file| {
+            let name = file.file_stem()?.to_str()?.to_owned();
+            let text = std::fs::read_to_string(&file).map_err(|error| error.to_string());
+            Some((name, text))
+        })
+        .collect()
+}
+
+impl Themes {
+    /// Takes what the files of the folder have now, and tells what is wrong in those that
+    /// changed.
+    fn take(&mut self, read: BTreeMap<String, Result<String, String>>, cx: &mut Context<Self>) {
+        let before = self.files.len();
+        self.files.retain(|name, _| read.contains_key(name));
+        let mut changed = self.files.len() != before;
+        let mut problems = Vec::new();
+        for (name, text) in read {
+            let known = self.files.get_mut(&name);
+            if known.as_ref().is_some_and(|known| known.text == text) {
+                continue;
+            }
+            changed = true;
+            let is_built_in = [Theme::dark(), Theme::light()]
+                .iter()
+                .any(|it| it.name.as_ref() == name);
+            let parsed = match &text {
+                _ if is_built_in => Err("a built-in theme has this name".into()),
+                Ok(text) => Theme::from_toml(name.clone(), text),
+                Err(reason) => Err(reason.clone()),
+            };
+            let theme = match parsed {
+                Ok((theme, wrong)) => {
+                    problems.extend(wrong.iter().map(|wrong| format!("{name}.toml: {wrong}")));
+                    Some(theme)
+                }
+                Err(reason) => {
+                    problems.push(format!("{name}.toml cannot be read: {reason}"));
+                    known.and_then(|known| known.theme.take())
+                }
+            };
+            self.files.insert(name, File { text, theme });
+        }
+        if !problems.is_empty() {
+            tell(problems.join("\n"), cx);
+        }
+        if changed {
+            self.apply(cx);
+        }
+    }
+
+    /// Puts in use the theme the settings say, or the built-in one if it cannot be.
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        let Some(settings) = Settings::global(cx) else {
+            return;
+        };
+        let text = |key| settings.read(cx).get::<String>(key, None);
+        let (appearance, key) = match text(APPEARANCE_KEY).as_deref() {
+            Some("light") => (Appearance::Light, LIGHT_KEY),
+            _ => (Appearance::Dark, DARK_KEY),
+        };
+        let mut chosen = built_in(appearance);
+        let mut problem = None;
+        if let Some(name) = text(key).filter(|name| *name != chosen.name.as_ref()) {
+            let wanted = name_of(appearance);
+            match self.files.get(&name).map(|file| &file.theme) {
+                Some(Some(theme)) if theme.appearance == appearance => chosen = theme.clone(),
+                Some(Some(_)) => problem = Some(format!("\"{name}\" is not a {wanted} theme.")),
+                // Told when the file was read.
+                Some(None) => {}
+                None => problem = Some(format!("There is no {wanted} theme \"{name}\".")),
+            }
+        }
+        if self.told != problem {
+            self.told.clone_from(&problem);
+            if let Some(problem) = problem {
+                tell(format!("{problem} The built-in one is in use."), cx);
+            }
+        }
+        if **theme(cx) != chosen {
+            set_theme(chosen, cx);
+        }
+    }
+}
+
+fn tell(text: String, cx: &mut App) {
+    notify(
+        Notification::new(NotificationLevel::Warning, "Themes", text),
+        cx,
+    );
+}
