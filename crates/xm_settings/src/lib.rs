@@ -20,6 +20,7 @@
 
 mod layer;
 mod registry;
+mod write;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -163,6 +164,36 @@ impl Settings {
     /// The same as a Rust type. `None` also if the setting is of another type.
     pub fn get<T: FromValue>(&self, key: &str, project: Option<&Path>) -> Option<T> {
         self.value(key, project).and_then(T::from_value)
+    }
+
+    /// Writes `value` as that of the setting `key` in the file of `project`, which is open,
+    /// or the user's, and applies it. With `None` the setting is taken out of that file. The
+    /// file is made if there is none, and the rest of it stays as it is.
+    ///
+    /// # Errors
+    /// Why not, for the user; nothing is written then. The setting cannot have that value, or
+    /// the file is not one it can be written in.
+    pub fn set(
+        &mut self,
+        key: &str,
+        value: Option<&Value>,
+        project: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let setting = self.registry.get(key).ok_or("there is no such setting")?;
+        value.map_or(Ok(()), |value| setting.kind.check(value))?;
+        let file = self.file(project).ok_or("there is no file for it")?;
+        let file = file.to_path_buf();
+        // As it is now, which may not have been read yet.
+        let old = read_file(&file)?;
+        let text = write::with_value(old.as_deref().unwrap_or_default(), key, value)?;
+        if old.as_ref() != Some(&text) {
+            let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+            let written = folder.and_then(|()| std::fs::write(&file, &text));
+            written.map_err(|error| format!("the file could not be written: {error}"))?;
+        }
+        self.take(vec![(file, Ok(Some(text)))], cx);
+        Ok(())
     }
 
     /// What is wrong in the files now.

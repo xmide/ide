@@ -64,6 +64,9 @@ serde = { version = "1", features = ["derive"] }
 # MIT OR Apache-2.0. Already built for wasmtime; the messages of a language server (xm_lsp).
 serde_json = "1"
 toml = "1"
+# MIT OR Apache-2.0. Already built for GPUI's macros; changes a settings file and keeps its
+# comments and layout (xm_settings).
+toml_edit = "0.25"
 # The wasm feature runs grammars that are WebAssembly files (TASK-191): it brings
 # tree-sitter's own wasmtime (48, Apache-2.0 WITH LLVM-exception) beside the plugins' one.
 tree-sitter = { version = "0.27", features = ["wasm"] }

@@ -13962,7 +13962,7 @@ fn the_settings_tab_lists_finds_and_shows_the_settings_of_each_scope(cx: &mut Te
         (hidden.category.as_ref(), hidden.title.as_ref()),
         ("Files", "Hidden Names")
     );
-    assert_eq!(hidden.value, "(empty)");
+    assert_eq!(hidden.value, Value::List(Vec::new()));
     assert_eq!(tab_size(cx), ("2".into(), Some("4".into())));
     assert!(
         cx.debug_bounds("setting-modified-editor.tab_size")
@@ -14012,4 +14012,94 @@ fn the_settings_tab_lists_finds_and_shows_the_settings_of_each_scope(cx: &mut Te
     click("settings-open-file", cx);
     let text = std::fs::read_to_string(&user_file).unwrap();
     assert_eq!(text, "editor.tab_size = 2\n");
+}
+
+#[gpui::test]
+fn a_setting_is_changed_and_reset_in_the_settings_tab(cx: &mut TestAppContext) {
+    use xm_settings::{Kind, PROJECT_FILE, Setting, SettingsRegistry, Value};
+
+    let home = TestFolder::new("settings-change-user", &["settings.toml"]);
+    let folder = TestFolder::new("settings-change", &["a.txt"]);
+    let real = folder.0.canonicalize().unwrap();
+    let files = [home.0.join("settings.toml"), real.join(PROJECT_FILE)];
+    std::fs::write(&files[0], "# Mine\nsize = 2 # small\n").unwrap();
+    let mut registry = SettingsRegistry::default();
+    let choice = Kind::Choice(vec!["lf".into(), "crlf".into()]);
+    for (key, kind, default) in [
+        ("ending", choice, Value::Text("lf".into())),
+        ("font", Kind::Text, Value::Text("Mono".into())),
+        ("names", Kind::List, Value::List(vec!["a".into()])),
+        ("size", Kind::Integer { min: 1, max: 16 }, Value::Integer(4)),
+        ("wrap", Kind::Bool, Value::Bool(false)),
+    ] {
+        let description = "For a test.".into();
+        let key = key.into();
+        let setting = Setting {
+            key,
+            kind,
+            default,
+            description,
+        };
+        registry.register(setting).unwrap();
+    }
+    cx.update(|cx| init_settings(registry, Some(files[0].clone()), cx));
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_resize(gpui::size(px(1000.0), px(1400.0)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_settings(window, cx);
+    });
+    cx.run_until_parked();
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+    // Types in a field in place of what it has, and ends with that key.
+    let enter = |field, text: &str, end: &str, cx: &mut gpui::VisualTestContext| {
+        click(field, cx);
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_input(text);
+        cx.simulate_keystrokes(end);
+        cx.run_until_parked();
+    };
+    let user = || std::fs::read_to_string(&files[0]).unwrap();
+    let refused = |cx: &mut gpui::VisualTestContext| {
+        let tab = workspace.read_with(cx, |it, _| it.settings_tab.clone());
+        tab.unwrap().read_with(cx, |tab, _| tab.refused()).unwrap()
+    };
+
+    enter("setting-field-size", "12", "enter", cx);
+    assert_eq!(user(), "# Mine\nsize = 12 # small\n");
+    click("setting-tick-wrap", cx);
+    click("setting-choice-ending-crlf", cx);
+    enter("setting-field-names", "{b,c}", "enter", cx);
+    enter("setting-field-names", "d", "enter", cx);
+    click("setting-remove-names-0", cx);
+    let expected = "# Mine\nsize = 12 # small\nwrap = true\nending = \"crlf\"\n\
+                    names = [\"{b,c}\", \"d\"]\n";
+    assert_eq!(user(), expected);
+
+    // Refused, with nothing written; escape goes back to the value.
+    enter("setting-field-size", "99", "enter", cx);
+    let reason = "expected a whole number from 1 to 16, found 99";
+    assert_eq!(refused(cx), [("size".to_owned(), reason.to_owned())]);
+    assert_eq!(user(), expected);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(refused(cx), []);
+    enter("setting-field-size", "3", "escape enter", cx);
+    assert_eq!(user(), expected);
+
+    click("setting-reset-size", cx);
+    click("setting-reset-names", cx);
+    assert_eq!(user(), "# Mine\nwrap = true\nending = \"crlf\"\n");
+
+    // What was typed is for the scope it was typed in, and the next has its own file.
+    enter("setting-field-font", "Other", "left", cx);
+    click("settings-scope-Project", cx);
+    assert!(user().ends_with("font = \"Other\"\n"), "{}", user());
+    assert!(!files[1].exists());
+    click("setting-tick-wrap", cx);
+    let project = std::fs::read_to_string(&files[1]).unwrap();
+    assert_eq!(project, "wrap = false\n");
 }

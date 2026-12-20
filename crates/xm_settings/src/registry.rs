@@ -117,8 +117,25 @@ impl Kind {
         }
     }
 
+    /// The value the user means by what they typed. A list is not typed as one text.
+    ///
+    /// # Errors
+    /// As [`Self::check`].
+    pub fn parse(&self, text: &str) -> Result<Value, String> {
+        let number = text.trim();
+        let typed = match self {
+            Self::Integer { .. } => number.parse::<i64>().ok().map(Into::into),
+            Self::Number { .. } => number.parse::<f64>().ok().map(Into::into),
+            _ => None,
+        };
+        self.read(&typed.unwrap_or_else(|| text.into()))
+    }
+
     /// Whether a setting of this kind can have this value.
-    fn allows(&self, value: &Value) -> bool {
+    ///
+    /// # Errors
+    /// What it can have instead, for the user.
+    pub fn check(&self, value: &Value) -> Result<(), String> {
         let written = match value.clone() {
             Value::Bool(it) => it.into(),
             Value::Integer(it) => it.into(),
@@ -126,7 +143,10 @@ impl Kind {
             Value::Text(it) => it.into(),
             Value::List(it) => it.into(),
         };
-        self.read(&written).as_ref() == Ok(value)
+        match self.read(&written)? {
+            read if read == *value => Ok(()),
+            _ => Err(format!("expected {}", self.expected())),
+        }
     }
 }
 
@@ -166,7 +186,7 @@ impl SettingsRegistry {
         if self.get(&key).is_some() || self.is_group(&key) || self.all().any(is_inside) {
             return Err(RegisterError::KeyTaken(key));
         }
-        if !setting.kind.allows(&setting.default) {
+        if setting.kind.check(&setting.default).is_err() {
             return Err(RegisterError::WrongDefault(key));
         }
         self.0.insert(key, setting);

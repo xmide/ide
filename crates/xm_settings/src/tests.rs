@@ -233,3 +233,40 @@ fn a_change_of_a_file_is_told_where_it_changes_something(cx: &mut TestAppContext
     cx.run_until_parked();
     assert_eq!(events.take(), [changed(Some(&project), &["editor.font"])]);
 }
+
+#[gpui::test]
+fn a_value_is_written_to_the_file_of_its_place_and_applies_at_once(cx: &mut TestAppContext) {
+    let files = Files::new("set");
+    let folder = files.0.join("project");
+    let (settings, events) = open(&files, cx);
+    let project = settings.update(cx, |settings, cx| settings.open_project(&folder, cx));
+    let set = |key: &str, value: Option<Value>, place: Option<&Path>, cx: &mut TestAppContext| {
+        settings.update(cx, |it, cx| it.set(key, value.as_ref(), place, cx))
+    };
+    let text = |file: &Path| fs::read_to_string(file).ok();
+    let in_project = folder.join(PROJECT_FILE);
+
+    // Neither file is there.
+    set("wrap", Some(Value::Bool(true)), None, cx).unwrap();
+    assert_eq!(text(&files.user()).as_deref(), Some("wrap = true\n"));
+    let expected = [changed(None, &["wrap"]), changed(Some(&project), &["wrap"])];
+    assert_eq!(events.take(), expected);
+    let size = Some(Value::Integer(8));
+    set("editor.size", size, Some(&folder), cx).unwrap();
+    assert_eq!(text(&in_project).as_deref(), Some("[editor]\nsize = 8\n"));
+    assert_eq!(events.take(), [changed(Some(&project), &["editor.size"])]);
+    // Reading the files again finds nothing new.
+    assert_eq!(read_again(&events, cx), []);
+
+    let wrong = set("editor.size", Some(Value::Integer(17)), Some(&folder), cx);
+    let reason = "expected a whole number from 1 to 16, found 17";
+    assert_eq!(wrong, Err(reason.into()));
+    assert_eq!(text(&in_project).as_deref(), Some("[editor]\nsize = 8\n"));
+    set("editor.size", None, Some(&folder), cx).unwrap();
+    assert_eq!(text(&in_project).as_deref(), Some("[editor]\n"));
+
+    // Changed by hand a moment ago, and not finished.
+    files.write(&files.user(), "wrap = \n");
+    assert!(set("wrap", None, None, cx).is_err());
+    assert_eq!(text(&files.user()).as_deref(), Some("wrap = \n"));
+}

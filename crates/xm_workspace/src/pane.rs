@@ -60,6 +60,8 @@ pub struct Pane {
     controls: Option<AnyView>,
     /// Holds the keyboard focus while there is no tab to hold it.
     focus_handle: FocusHandle,
+    /// Around the view of the active tab, to know whether the keyboard is in it.
+    content_focus: FocusHandle,
     tabs: Vec<Tab>,
     /// Index of the tab whose content is shown. `None` only when there are no tabs.
     active: Option<usize>,
@@ -80,6 +82,7 @@ impl Pane {
     pub fn new(cx: &mut App) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
+            content_focus: cx.focus_handle(),
             tabs: Vec::new(),
             active: None,
             controls: None,
@@ -93,6 +96,13 @@ impl Pane {
         self.active_focus_handle()
             .unwrap_or(&self.focus_handle)
             .clone()
+    }
+
+    /// Whether something in the view of the active tab has the keyboard: what takes it when
+    /// the tab is gone to, or another, such as one of its text fields that was clicked.
+    pub(crate) fn has_focus_inside(&self, window: &Window, cx: &App) -> bool {
+        let inside = &self.content_focus;
+        inside.contains_focused(window, cx) && !inside.is_focused(window)
     }
 
     /// The New Tab action, and the `+` button: the owner decides what the tab contains.
@@ -487,6 +497,7 @@ impl Render for Pane {
             .min_h_0()
             .overflow_hidden()
             .bg(colors.editor_background)
+            .track_focus(&self.content_focus)
             .capture_any_mouse_down(move |event, window, cx| activate(event, window, cx));
         let content = match self.active {
             // The view gets the whole area and lays itself out.

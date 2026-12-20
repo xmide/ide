@@ -45,6 +45,8 @@ impl Workspace {
                     PaneEvent::NewTabRequested => this.open_untitled_tab(window, cx),
                     PaneEvent::CloseRequested(view) => this.request_close(*view, window, cx),
                     PaneEvent::ClosePaneRequested => this.remove_empty_pane(pane, window, cx),
+                    // What was pressed may have taken the keyboard: it keeps it.
+                    PaneEvent::Activated if pane.read(cx).has_focus_inside(window, cx) => {}
                     PaneEvent::ActiveTabChanged | PaneEvent::Activated => {
                         this.focus_active_tab(window, cx)
                     }
