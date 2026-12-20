@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{Menu, MenuItem, OsAction};
+use gpui::{Action, Menu, MenuItem, OsAction, SharedString};
 use xm_editor::*;
 use xm_plugins::{InstallFromFolder, ReloadPlugins};
 use xm_theme::ToggleTheme;
@@ -14,14 +14,15 @@ use xm_workspace::*;
 
 use crate::{About, NewWindow, OpenRepository, Quit, ReportProblem, platform};
 
-/// Every menu, in the order of the menu bar. `recent` are the folders opened last.
-pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
+/// Every menu, in the order of the menu bar. `recent` are the folders opened last, and
+/// `themes` those that can be chosen.
+pub fn menus(recent: &[PathBuf], themes: &ThemeChoices) -> Vec<Menu> {
     vec![
         application(),
         file(recent),
         edit(),
         selection(),
-        view(),
+        view(themes),
         go(),
         run(),
         menu(
@@ -129,7 +130,27 @@ fn selection() -> Menu {
     menu("Selection", items)
 }
 
-fn view() -> Menu {
+/// The themes of one sort, the built-in ones first. The one in use is marked by
+/// `platform::check`, as GPUI has no mark for an item.
+fn theme_items<A: Action>(list: &ThemeList, choose: fn(SharedString) -> A) -> Vec<MenuItem> {
+    let item = |name: &SharedString| MenuItem::action(name.clone(), choose(name.clone()));
+    let mut items: Vec<_> = list.built_in.iter().map(item).collect();
+    if !list.of_user.is_empty() {
+        items.push(MenuItem::separator());
+        items.extend(list.of_user.iter().map(item));
+    }
+    items
+}
+
+/// Where the items of the themes in use are: the menu, the submenu and the item.
+pub fn in_use(themes: &ThemeChoices) -> [[&str; 3]; 2] {
+    [
+        ["View", "Theme", &themes.colors.in_use],
+        ["View", "Icon Theme", &themes.icons.in_use],
+    ]
+}
+
+fn view(themes: &ThemeChoices) -> Menu {
     let items = vec![
         MenuItem::action("Command Palette...", ToggleCommandPalette),
         MenuItem::separator(),
@@ -141,6 +162,11 @@ fn view() -> Menu {
         MenuItem::action("Split Down", SplitDown),
         MenuItem::separator(),
         MenuItem::action("Toggle Light/Dark Theme", ToggleTheme),
+        MenuItem::submenu(menu("Theme", theme_items(&themes.colors, ChooseTheme))),
+        MenuItem::submenu(menu(
+            "Icon Theme",
+            theme_items(&themes.icons, ChooseIconTheme),
+        )),
     ];
     menu("View", items)
 }

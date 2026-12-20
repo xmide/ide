@@ -48,7 +48,7 @@ mod macos {
     use objc2::{MainThreadMarker, runtime::AnyObject};
     use objc2_app_kit::{
         NSAboutPanelOptionApplicationIcon, NSAboutPanelOptionApplicationName,
-        NSAboutPanelOptionApplicationVersion, NSApplication,
+        NSAboutPanelOptionApplicationVersion, NSApplication, NSControlStateValueOn,
     };
     use objc2_foundation::{NSDictionary, NSString};
     use xm_actions::{ActionRegistry, DuplicateActionId, Keymap};
@@ -83,6 +83,25 @@ mod macos {
             MenuItem::action("Show All", ShowAll),
             MenuItem::separator(),
         ]
+    }
+
+    /// Puts a check mark on items of the menu bar, each given by its menu, its submenu and its
+    /// name, after the menus were set.
+    pub fn check(items: &[[&str; 3]]) {
+        let Some(main_thread) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(bar) = NSApplication::sharedApplication(main_thread).mainMenu() else {
+            return;
+        };
+        for path in items {
+            let [menu, submenu, name] = path.map(NSString::from_str);
+            let menu = bar.itemWithTitle(&menu).and_then(|it| it.submenu());
+            let submenu = menu.and_then(|it| it.itemWithTitle(&submenu)?.submenu());
+            if let Some(item) = submenu.and_then(|it| it.itemWithTitle(&name)) {
+                item.setState(NSControlStateValueOn);
+            }
+        }
     }
 
     /// The system's own panel. Outside an application bundle it knows neither the name nor the
@@ -135,6 +154,10 @@ mod other {
     pub fn application_items() -> Vec<MenuItem> {
         Vec::new()
     }
+
+    /// The menus are not shown on this system yet: the mark is for what will show them
+    /// (TASK-97).
+    pub fn check(_: &[[&str; 3]]) {}
 
     /// The name and the version, in a notification.
     pub fn show_about(version: &str, cx: &mut App) {

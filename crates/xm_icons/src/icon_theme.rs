@@ -134,6 +134,11 @@ impl IconTheme {
         (sources, read)
     }
 
+    /// Whether `folder` is the one of a theme, whatever it says.
+    pub fn is_in(folder: &Path) -> bool {
+        folder.join(THEME_FILE).is_file()
+    }
+
     /// The picture for the file called `name`, if the theme knows it.
     pub(crate) fn of_file(&self, name: &str) -> Option<&ThemeIcon> {
         let name = name.to_lowercase();

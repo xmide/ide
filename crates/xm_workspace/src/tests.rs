@@ -2209,6 +2209,88 @@ fn the_theme_is_the_one_of_the_settings_and_follows_its_file(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_themes_to_choose_follow_their_folders_and_the_choice_is_written(cx: &mut TestAppContext) {
+    let home = TestFolder::new("choices", &["themes/Paper.toml", "icon-themes/Empty/a.svg"]);
+    let settings = home.0.join("settings.toml");
+    let write = |file: &str, text: &str| std::fs::write(home.0.join(file), text).unwrap();
+    write("themes/Paper.toml", "appearance = 'light'");
+    cx.update(|cx| {
+        xm_theme::init(cx);
+        let mut registry = xm_settings::SettingsRegistry::default();
+        register_theme_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+        init_themes(Some(home.0.join("themes")), cx);
+        init_icon_themes(Some(home.0.join("icon-themes")), cx);
+    });
+    cx.run_until_parked();
+    let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = changes.clone();
+    cx.update(|cx| {
+        cx.observe_global::<ThemeChoices>(move |_| count.set(count.get() + 1))
+            .detach();
+    });
+    // The user's themes and the one in use, of colours and of icons.
+    let state = |cx: &mut TestAppContext| {
+        for _ in 0..2 {
+            cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+            cx.run_until_parked();
+        }
+        let choices = cx.update(|cx| cx.global::<ThemeChoices>().clone());
+        let text = |list: &ThemeList| format!("{} / {}", list.of_user.join(","), list.in_use);
+        [text(&choices.colors), text(&choices.icons)]
+    };
+    assert_eq!(state(cx), ["Paper / xmide Dark", " / xmide Icons"]);
+    assert_eq!(changes.get(), 0, "told only when something changes");
+
+    // Some are added: one that cannot be read cannot be chosen.
+    write("themes/Night.toml", "appearance = 'dark'");
+    write("themes/Wrong.toml", "appearance = 'blue'");
+    write("icon-themes/Empty/icons.toml", "");
+    let added = ["Night,Paper / xmide Dark", "Empty / xmide Icons"];
+    assert_eq!(state(cx), added);
+
+    // A light one is chosen: it is the light theme, and that is the appearance in use.
+    let choose = |name: &str, cx: &mut TestAppContext| {
+        let name = SharedString::from(name.to_owned());
+        cx.update(|cx| cx.dispatch_action(&ChooseTheme(name)));
+    };
+    choose("Paper", cx);
+    cx.update(|cx| cx.dispatch_action(&ChooseIconTheme("Empty".into())));
+    assert_eq!(state(cx), ["Night,Paper / Paper", "Empty / Empty"]);
+    let written: toml::Table = std::fs::read_to_string(&settings).unwrap().parse().unwrap();
+    let theme = written["theme"].as_table().unwrap();
+    let value = |key: &str| theme.get(key).and_then(|it| it.as_str());
+    let keys = ["appearance", "light", "icons", "dark"];
+    let expected = [Some("light"), Some("Paper"), Some("Empty"), None];
+    assert_eq!(keys.map(value), expected);
+    choose("Night", cx);
+    assert_eq!(state(cx)[0], "Night,Paper / Night");
+    cx.update(|cx| cx.dispatch_action(&xm_theme::ToggleTheme));
+    assert_eq!(state(cx)[0], "Night,Paper / Paper", "the light one it had");
+    choose("xmide Dark", cx);
+    assert_eq!(state(cx)[0], "Night,Paper / xmide Dark");
+
+    // Those in use are removed.
+    choose("Paper", cx);
+    state(cx);
+    std::fs::remove_file(home.0.join("themes/Paper.toml")).unwrap();
+    std::fs::remove_dir_all(home.0.join("icon-themes/Empty")).unwrap();
+    assert_eq!(state(cx), ["Night / xmide Light", " / xmide Icons"]);
+
+    // It cannot be written: the user is told, and nothing changes.
+    write("settings.toml", "theme = [");
+    state(cx);
+    choose("Night", cx);
+    assert_eq!(state(cx)[0], "Night / xmide Light");
+    let told = cx.update(|cx| {
+        let center = crate::notifications::NotificationCenter::global(cx);
+        let texts = center.read(cx).shown().map(|(_, it)| it.text.to_string());
+        texts.collect::<Vec<_>>().join(" ")
+    });
+    assert!(told.contains("The theme could not be chosen"), "{told}");
+}
+
+#[gpui::test]
 fn the_explorer_draws_the_icon_theme_of_the_settings(cx: &mut TestAppContext) {
     let home = TestFolder::new("icon-theme", &["icon-themes/Mine/a.svg"]);
     let folder = TestFolder::new("icon-theme-project", &["a.rs", "b.md", "src/c.rs"]);

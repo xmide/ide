@@ -39,7 +39,7 @@ fn every_item_of_the_menus_is_a_command_of_the_palette(cx: &mut TestAppContext) 
         xm_theme::init(cx);
         init_actions(cx);
         let mut seen = Vec::new();
-        for (name, action) in items(menus::menus(&[])) {
+        for (name, action) in items(menus::menus(&[], &ThemeChoices::default())) {
             let mut commands = cx.global::<ActionRegistry>().iter();
             let command = commands.find(|command| command.build().partial_eq(&*action));
             let title = command.expect(&name).title().to_string();
@@ -50,7 +50,7 @@ fn every_item_of_the_menus_is_a_command_of_the_palette(cx: &mut TestAppContext) 
             assert!(!seen.contains(&title), "{name} is there twice");
             seen.push(title);
         }
-        let names: Vec<_> = menus::menus(&[])
+        let names: Vec<_> = menus::menus(&[], &ThemeChoices::default())
             .into_iter()
             .map(|menu| menu.name)
             .collect();
@@ -72,7 +72,7 @@ fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
         cx.update(|window, cx| {
             // As GPUI asks for an item: the window first, then the application.
             window.activate_window();
-            let mut items = items(menus::menus(&[]));
+            let mut items = items(menus::menus(&[], &ThemeChoices::default()));
             items.retain(|(_, action)| {
                 !window.is_action_available(&**action, cx) && !cx.is_action_available(&**action)
             });
@@ -211,7 +211,7 @@ fn a_recent_folder_opens_from_the_menu_in_a_new_window_if_there_is_none(cx: &mut
     let site = folder.join("site").canonicalize().unwrap();
     start(folder.join("settings.toml"), cx);
     let recent = [site.clone(), folder.join("blog")];
-    let items = items(menus::menus(&recent));
+    let items = items(menus::menus(&recent, &ThemeChoices::default()));
     let names = items.iter().filter(|(name, _)| name.contains("Recent > "));
     let names: Vec<_> = names.map(|(name, _)| name.clone()).collect();
     let label = |folder| format!("File > Open Recent > {}", recent_folder_label(folder));
@@ -279,7 +279,7 @@ fn a_new_window_has_its_own_folder(cx: &mut TestAppContext) {
 fn help_opens_the_repository_and_a_new_report_without_a_window(cx: &mut TestAppContext) {
     let file = std::env::temp_dir().join(format!("xmide-help-{}", std::process::id()));
     start(file.join("settings.toml"), cx);
-    let items = items(menus::menus(&[]));
+    let items = items(menus::menus(&[], &ThemeChoices::default()));
     for (name, url) in [
         ("Help > xmide Repository", "https://github.com/xmide/ide"),
         (
@@ -298,7 +298,7 @@ fn help_opens_the_repository_and_a_new_report_without_a_window(cx: &mut TestAppC
 #[cfg(target_os = "macos")]
 #[test]
 fn the_menu_of_the_application_has_what_macos_expects() {
-    let application = menus::menus(&[]).remove(0);
+    let application = menus::menus(&[], &ThemeChoices::default()).remove(0);
     let name = |item: &MenuItem| match item {
         MenuItem::Action { name, .. } => name.to_string(),
         MenuItem::SystemMenu(menu) => menu.name.to_string(),
@@ -317,4 +317,49 @@ fn the_menu_of_the_application_has_what_macos_expects() {
     ];
     assert_eq!(names[names.len() - 7..names.len() - 1], last);
     assert_eq!(names.last().unwrap(), "Quit xmide");
+}
+
+#[gpui::test]
+fn the_themes_are_in_the_view_menu_and_one_is_chosen_there(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("xmide-theme-menu-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("icon-themes/Mine")).unwrap();
+    std::fs::create_dir_all(folder.join("themes")).unwrap();
+    std::fs::write(folder.join("icon-themes/Mine/icons.toml"), "").unwrap();
+    std::fs::write(folder.join("themes/Paper.toml"), "appearance = 'light'").unwrap();
+    cx.update(|cx| {
+        xm_theme::init(cx);
+        let mut registry = SettingsRegistry::default();
+        xm_workspace::register_theme_settings(&mut registry).unwrap();
+        xm_workspace::init_settings(registry, Some(folder.join("settings.toml")), cx);
+        xm_workspace::init_themes(Some(folder.join("themes")), cx);
+        xm_workspace::init_icon_themes(Some(folder.join("icon-themes")), cx);
+    });
+    cx.run_until_parked();
+    // The items of both submenus, and where the marks go.
+    let state = |cx: &mut TestAppContext| {
+        let themes = cx.update(|cx| cx.global::<ThemeChoices>().clone());
+        let mut items = items(menus::menus(&[], &themes));
+        items.retain(|(name, _)| name.contains("Theme > "));
+        let marked = menus::in_use(&themes).map(|path| path.join(" > "));
+        (items, marked)
+    };
+    let (items, marked) = state(cx);
+    let names: Vec<_> = items.iter().map(|(name, _)| name.as_str()).collect();
+    let expected = [
+        "View > Theme > xmide Dark",
+        "View > Theme > xmide Light",
+        "View > Theme > Paper",
+        "View > Icon Theme > xmide Icons",
+        "View > Icon Theme > Mine",
+    ];
+    assert_eq!(names, expected);
+    assert_eq!(marked, [expected[0], expected[3]]);
+
+    // With no window.
+    for index in [2, 4] {
+        cx.update(|cx| cx.dispatch_action(&*items[index].1));
+        cx.run_until_parked();
+    }
+    assert_eq!(state(cx).1, [expected[2], expected[4]]);
+    let _ = std::fs::remove_dir_all(&folder);
 }

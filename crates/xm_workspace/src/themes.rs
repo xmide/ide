@@ -10,8 +10,9 @@ use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
 use xm_settings::{
     Kind, READ_INTERVAL, RegisterError, Setting, Settings, SettingsEvent, SettingsRegistry, Value,
 };
-use xm_theme::{Appearance, Theme, ToggleTheme, set_theme, theme};
+use xm_theme::{ActiveTheme, Appearance, Theme, ToggleTheme, set_theme, theme};
 
+use crate::theme_choices::{ChooseTheme, ThemeChoices, write_choice};
 use crate::{Notification, NotificationLevel, notify};
 
 const APPEARANCE_KEY: &str = "theme.appearance";
@@ -99,6 +100,7 @@ struct Themes {
     /// What was told last of the theme the settings name, to tell it once.
     told: Option<String>,
     _settings: Subscription,
+    _active: Subscription,
     _reading: Task<()>,
 }
 
@@ -122,6 +124,8 @@ pub fn init_themes(folder: Option<PathBuf>, cx: &mut App) {
                 themes.apply(cx);
             }
         }),
+        // Also when it is not by the settings.
+        _active: cx.observe_global::<ActiveTheme>(|themes: &mut Themes, cx| themes.list(cx)),
         _reading: match folder.clone() {
             Some(folder) => cx.spawn(async move |themes, cx| {
                 loop {
@@ -141,6 +145,25 @@ pub fn init_themes(folder: Option<PathBuf>, cx: &mut App) {
     themes.update(cx, |themes, cx| {
         themes.take(folder.as_deref().map(read_folder).unwrap_or_default(), cx);
         themes.apply(cx);
+        themes.list(cx);
+    });
+    let files = themes.clone();
+    cx.on_action(move |ChooseTheme(name), cx| {
+        let mut built_in = [Theme::dark(), Theme::light()].into_iter();
+        let chosen = built_in.find(|theme| theme.name == *name);
+        let chosen = chosen.or_else(|| {
+            let mut of_user = files.read(cx).themes();
+            of_user.find(|theme| theme.name == *name).cloned()
+        });
+        let Some(chosen) = chosen else {
+            return;
+        };
+        let key = match chosen.appearance {
+            Appearance::Dark => DARK_KEY,
+            Appearance::Light => LIGHT_KEY,
+        };
+        let appearance = name_of(chosen.appearance);
+        write_choice(&[(key, name), (APPEARANCE_KEY, appearance)], cx);
     });
     cx.set_global(GlobalThemes(themes));
 
@@ -212,7 +235,24 @@ impl Themes {
         }
         if changed {
             self.apply(cx);
+            self.list(cx);
         }
+    }
+
+    /// The themes that could be read, by name.
+    fn themes(&self) -> impl Iterator<Item = &Theme> {
+        self.files.values().filter_map(|file| file.theme.as_ref())
+    }
+
+    /// Says which themes there are and which is in use, for the user to choose.
+    fn list(&mut self, cx: &mut Context<Self>) {
+        let of_user = self.themes().map(|theme| theme.name.clone()).collect();
+        let in_use = theme(cx).name.clone();
+        ThemeChoices::update(cx, |choices| {
+            choices.colors.built_in = vec![Theme::dark().name, Theme::light().name];
+            choices.colors.of_user = of_user;
+            choices.colors.in_use = in_use;
+        });
     }
 
     /// Puts in use the theme the settings say, or the built-in one if it cannot be.

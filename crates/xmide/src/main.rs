@@ -18,7 +18,7 @@ use xm_settings::SettingsRegistry;
 use xm_workspace::{
     BottomPanelRegistry, DebugPanel, Explorer, OpenRecent, OpenSettings, OpenSettingsFile,
     OutputPanel, SearchPanel, SettingsScope, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
-    TerminalPanel, TestsPanel, Workspace,
+    TerminalPanel, TestsPanel, ThemeChoices, Workspace,
 };
 
 actions!(
@@ -273,9 +273,12 @@ fn in_a_window(
     });
 }
 
-/// The menu bar, with the folders opened last: set again whenever they change.
+/// The menu bar, with the folders opened last and the themes: set again whenever they change.
 fn set_menus(cx: &mut App) {
-    cx.set_menus(menus::menus(xm_workspace::RecentFolders::folders(cx)));
+    let themes = cx.try_global::<ThemeChoices>().cloned().unwrap_or_default();
+    let recent = xm_workspace::RecentFolders::folders(cx);
+    cx.set_menus(menus::menus(recent, &themes));
+    platform::check(&menus::in_use(&themes));
 }
 
 fn main() {
@@ -295,6 +298,7 @@ fn main() {
         set_menus(cx);
         cx.observe_global::<xm_workspace::RecentFolders>(set_menus)
             .detach();
+        cx.observe_global::<ThemeChoices>(set_menus).detach();
 
         let window = open_main_window(cx);
         if let Some(folder) = folder_argument() {

@@ -111,6 +111,7 @@ mod test_explorer;
 mod test_markers;
 mod tests_panel;
 mod text_matches;
+mod theme_choices;
 mod themes;
 mod title_bar;
 mod user_run_configurations;
@@ -189,6 +190,7 @@ pub use test_explorer::{
 };
 pub use test_markers::TEST_MARKERS;
 pub use tests_panel::{TestRow, TestSaid, TestsPanel};
+pub use theme_choices::{ChooseIconTheme, ChooseTheme, ThemeChoices, ThemeList};
 pub use themes::{init_themes, register_theme_settings};
 pub use title_bar::title_bar_options;
 pub use user_run_configurations::{
