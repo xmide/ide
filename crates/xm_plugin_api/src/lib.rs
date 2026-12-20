@@ -18,5 +18,6 @@ pub use manifest::{
     DebugAdapterContribution, DebugConfiguration, DebugRequest, DebuggerContribution,
     EditorContribution, EditorPriority, GrammarContribution, ICONS, LanguageContribution,
     LanguageServerContribution, LaunchFields, MANIFEST_FILE, MAX_VIEW_BUTTONS, Manifest,
-    ManifestError, ProjectContribution, ViewButton, ViewContribution, ViewLocation,
+    ManifestError, ProjectContribution, SettingContribution, SettingKind, SettingValue, ViewButton,
+    ViewContribution, ViewLocation,
 };

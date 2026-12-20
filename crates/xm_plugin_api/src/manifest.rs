@@ -118,6 +118,17 @@
 //! [contributes.run]            # optional, once: the plugin finds what can be run in some
 //!                              # projects (decision-36)
 //! projects = ["cargo"]         # the project kinds, declared above, in whose roots it does
+//!
+//! [[contributes.settings]]     # optional, any number: options the user changes in
+//!                              # Preferences (decision-65)
+//! key = "check.on-save"        # unique in this plugin; the setting is "acme.hello.check.on-save".
+//!                              # Names of lowercase letters, digits, '-' and '_', between dots
+//! type = "bool"                # bool, integer, number, text, choice or list (of texts)
+//! default = true               # of that type: for a choice one of its values
+//! description = "Checks the file each time it is saved."  # what it does, for the user
+//! values = ["fast", "full"]    # only for a choice, and needed: at least two, each once
+//! min = 1                      # optional, only for an integer or a number, and so is max:
+//! max = 10                     # the default must be between them
 //! ```
 //!
 //! Unknown keys are refused rather than ignored, so a typo is found when the plugin is
@@ -600,6 +611,184 @@ pub struct RunContribution {
     pub projects: Vec<String>,
 }
 
+/// The values a setting a plugin contributes can have.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SettingKind {
+    Bool,
+    /// A whole number, from `min` to `max` where they are given.
+    Integer {
+        min: Option<i64>,
+        max: Option<i64>,
+    },
+    /// Any number, from `min` to `max` where they are given.
+    Number {
+        min: Option<f64>,
+        max: Option<f64>,
+    },
+    Text,
+    /// One of these texts, at least two.
+    Choice(Vec<String>),
+    /// A list of texts.
+    List,
+}
+
+/// The value of a setting a plugin contributes: the same sorts of values as the IDE's own.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SettingValue {
+    Bool(bool),
+    Integer(i64),
+    Number(f64),
+    Text(String),
+    List(Vec<String>),
+}
+
+/// An option of the plugin the user changes in Preferences (decision-65).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingContribution {
+    /// Its name in this plugin, unique; in the settings files it is
+    /// [`Manifest::setting_key`].
+    pub key: String,
+    pub kind: SettingKind,
+    /// Its value where no settings file gives one; one the kind allows.
+    pub default: SettingValue,
+    /// What it does, for the user.
+    pub description: String,
+}
+
+/// Whether `key` is names of lowercase letters, digits, '-' and '_', between dots, each
+/// starting with a letter.
+fn is_setting_key(key: &str) -> bool {
+    key.split('.').all(|name| {
+        let mut chars = name.chars();
+        chars.next().is_some_and(|first| first.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    })
+}
+
+/// The setting at `field` (`contributes.settings[0]`), checked.
+fn check_setting(field: &str, raw: RawSetting) -> Result<SettingContribution, ManifestError> {
+    let field = |key: &str| format!("{field}.{key}");
+    if !is_setting_key(&raw.key) {
+        let message = format!(
+            "'{}' must be names of lowercase letters, digits, '-' and '_', between dots",
+            raw.key
+        );
+        return Err(invalid(field("key"), message));
+    }
+    check_title(field("description"), &raw.description)?;
+    let is_number = matches!(raw.kind.as_str(), "integer" | "number");
+    if !is_number && (raw.min.is_some() || raw.max.is_some()) {
+        let key = if raw.min.is_some() { "min" } else { "max" };
+        return Err(invalid(field(key), "only an integer or a number has one"));
+    }
+    if raw.kind != "choice" && raw.values.is_some() {
+        return Err(invalid(field("values"), "only a choice has values"));
+    }
+    let integer = |key: &str, value: &Option<toml::Value>| match value {
+        None => Ok(None),
+        Some(toml::Value::Integer(it)) => Ok(Some(*it)),
+        Some(_) => Err(invalid(field(key), "must be a whole number")),
+    };
+    let number = |key: &str, value: &Option<toml::Value>| match value {
+        None => Ok(None),
+        Some(toml::Value::Integer(it)) => Ok(Some(*it as f64)),
+        Some(toml::Value::Float(it)) if it.is_finite() => Ok(Some(*it)),
+        Some(_) => Err(invalid(field(key), "must be a number")),
+    };
+    let kind = match raw.kind.as_str() {
+        "bool" => SettingKind::Bool,
+        "integer" => SettingKind::Integer {
+            min: integer("min", &raw.min)?,
+            max: integer("max", &raw.max)?,
+        },
+        "number" => SettingKind::Number {
+            min: number("min", &raw.min)?,
+            max: number("max", &raw.max)?,
+        },
+        "text" => SettingKind::Text,
+        "choice" => {
+            let values = raw.values.unwrap_or_default();
+            if values.len() < 2 {
+                return Err(invalid(
+                    field("values"),
+                    "a choice needs at least two values",
+                ));
+            }
+            for (at, value) in values.iter().enumerate() {
+                let field = field(&format!("values[{at}]"));
+                check_title(field.clone(), value)?;
+                if values[..at].contains(value) {
+                    return Err(invalid(field, format!("'{value}' is listed twice")));
+                }
+            }
+            SettingKind::Choice(values)
+        }
+        "list" => SettingKind::List,
+        other => {
+            let message =
+                format!("'{other}' is not a type: bool, integer, number, text, choice, list");
+            return Err(invalid(field("type"), message));
+        }
+    };
+    let below = |min: Option<f64>, max: Option<f64>| min.zip(max).is_some_and(|(a, b)| a > b);
+    let is_empty = match kind {
+        SettingKind::Integer { min, max } => {
+            below(min.map(|it| it as f64), max.map(|it| it as f64))
+        }
+        SettingKind::Number { min, max } => below(min, max),
+        _ => false,
+    };
+    if is_empty {
+        return Err(invalid(field("max"), "must not be less than min"));
+    }
+    let default = setting_value(&kind, raw.default).ok_or_else(|| {
+        let message = match &kind {
+            SettingKind::Bool => "must be true or false".to_string(),
+            SettingKind::Integer { .. } => "must be a whole number between min and max".into(),
+            SettingKind::Number { .. } => "must be a number between min and max".into(),
+            SettingKind::Text => "must be a text".into(),
+            SettingKind::Choice(_) => "must be one of the values".into(),
+            SettingKind::List => "must be a list of texts".into(),
+        };
+        invalid(field("default"), message)
+    })?;
+    Ok(SettingContribution {
+        key: raw.key,
+        kind,
+        default,
+        description: raw.description,
+    })
+}
+
+/// `value` as a value of `kind`, if it is one.
+fn setting_value(kind: &SettingKind, value: toml::Value) -> Option<SettingValue> {
+    let within = |it: f64, min: Option<f64>, max: Option<f64>| {
+        min.is_none_or(|min| it >= min) && max.is_none_or(|max| it <= max)
+    };
+    match (kind, value) {
+        (SettingKind::Bool, toml::Value::Boolean(it)) => Some(SettingValue::Bool(it)),
+        (SettingKind::Integer { min, max }, toml::Value::Integer(it)) => {
+            let fits = min.is_none_or(|min| it >= min) && max.is_none_or(|max| it <= max);
+            fits.then_some(SettingValue::Integer(it))
+        }
+        (SettingKind::Number { min, max }, toml::Value::Integer(it)) => {
+            within(it as f64, *min, *max).then_some(SettingValue::Number(it as f64))
+        }
+        (SettingKind::Number { min, max }, toml::Value::Float(it)) => {
+            (it.is_finite() && within(it, *min, *max)).then_some(SettingValue::Number(it))
+        }
+        (SettingKind::Text, toml::Value::String(it)) => Some(SettingValue::Text(it)),
+        (SettingKind::Choice(values), toml::Value::String(it)) => {
+            values.contains(&it).then_some(SettingValue::Text(it))
+        }
+        (SettingKind::List, toml::Value::Array(all)) => {
+            let texts = all.into_iter().map(|it| it.as_str().map(str::to_owned));
+            texts.collect::<Option<_>>().map(SettingValue::List)
+        }
+        _ => None,
+    }
+}
+
 /// Whether the whole of `name` is what `pattern` describes: `*` is any run of characters,
 /// `?` is one, anything else is itself in either case.
 fn pattern_matches(pattern: &str, name: &str) -> bool {
@@ -660,6 +849,7 @@ pub struct Manifest {
     pub decorations: Option<DecorationsContribution>,
     pub tests: Option<TestsContribution>,
     pub run: Option<RunContribution>,
+    pub settings: Vec<SettingContribution>,
 }
 
 /// Why a manifest cannot be used.
@@ -720,6 +910,21 @@ struct RawContributions {
     decorations: Option<RawDecorations>,
     tests: Option<RawTests>,
     run: Option<RawRun>,
+    #[serde(default)]
+    settings: Vec<RawSetting>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSetting {
+    key: String,
+    #[serde(rename = "type")]
+    kind: String,
+    default: toml::Value,
+    description: String,
+    values: Option<Vec<String>>,
+    min: Option<toml::Value>,
+    max: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -1484,6 +1689,17 @@ impl Manifest {
             None => None,
         };
 
+        let mut seen = HashSet::new();
+        let mut settings = Vec::new();
+        for (index, raw) in raw.contributes.settings.into_iter().enumerate() {
+            let field = format!("contributes.settings[{index}]");
+            if !seen.insert(raw.key.clone()) {
+                let message = format!("'{}' is used twice", raw.key);
+                return Err(invalid(format!("{field}.key"), message));
+            }
+            settings.push(check_setting(&field, raw)?);
+        }
+
         // Without a component nobody answers: only what the IDE does by itself.
         if entry.is_none() {
             let calls = [
@@ -1493,6 +1709,7 @@ impl Manifest {
                 ("decorations", decorations.is_some()),
                 ("tests", tests.is_some()),
                 ("run", run.is_some()),
+                ("settings", !settings.is_empty()),
             ];
             if let Some((what, _)) = calls.iter().find(|(_, contributed)| *contributed) {
                 let message = format!("contributes.{what} needs the plugin's component: name it");
@@ -1519,7 +1736,13 @@ impl Manifest {
             decorations,
             tests,
             run,
+            settings,
         })
+    }
+
+    /// The name in the settings files of the plugin's setting `setting`.
+    pub fn setting_key(&self, setting: &SettingContribution) -> String {
+        format!("{}.{}", self.id, setting.key)
     }
 
     /// The id of the action that runs the plugin's command `command`.
@@ -1674,6 +1897,46 @@ projects = ["dotnet", "cargo"]
 
 [contributes.run]
 projects = ["cargo"]
+
+[[contributes.settings]]
+key = "check.on-save"
+type = "bool"
+default = true
+description = "Checks the file each time it is saved."
+
+[[contributes.settings]]
+key = "level"
+type = "choice"
+values = ["fast", "full"]
+default = "full"
+description = "How much is checked."
+
+[[contributes.settings]]
+key = "jobs"
+type = "integer"
+min = 1
+max = 64
+default = 4
+description = "How many checks run at once."
+
+[[contributes.settings]]
+key = "ratio"
+type = "number"
+max = 1
+default = 0
+description = "A share."
+
+[[contributes.settings]]
+key = "extra_args"
+type = "list"
+default = ["--all"]
+description = "Given to the checker."
+
+[[contributes.settings]]
+key = "path"
+type = "text"
+default = ""
+description = "Where the checker is."
 "#;
 
     /// The table of `FULL` that says where the plugin finds what can be run.
@@ -1689,6 +1952,171 @@ projects = ["cargo"]
     fn changed(from: &str, to: &str) -> String {
         assert!(FULL.contains(from), "{from}");
         FULL.replacen(from, to, 1)
+    }
+
+    #[test]
+    fn the_settings_of_a_plugin_are_read_with_their_names_in_the_files() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        let keys: Vec<_> = manifest
+            .settings
+            .iter()
+            .map(|it| manifest.setting_key(it))
+            .collect();
+        let expected = [
+            "acme.hello.check.on-save",
+            "acme.hello.level",
+            "acme.hello.jobs",
+            "acme.hello.ratio",
+            "acme.hello.extra_args",
+            "acme.hello.path",
+        ];
+        assert_eq!(keys, expected);
+        let kinds: Vec<_> = manifest
+            .settings
+            .iter()
+            .map(|it| (&it.kind, &it.default))
+            .collect();
+        let level = SettingKind::Choice(vec!["fast".into(), "full".into()]);
+        let jobs = SettingKind::Integer {
+            min: Some(1),
+            max: Some(64),
+        };
+        let ratio = SettingKind::Number {
+            min: None,
+            max: Some(1.0),
+        };
+        let (full, all) = (SettingValue::Text("full".into()), vec!["--all".to_string()]);
+        let expected = [
+            (&SettingKind::Bool, &SettingValue::Bool(true)),
+            (&level, &full),
+            (&jobs, &SettingValue::Integer(4)),
+            (&ratio, &SettingValue::Number(0.0)),
+            (&SettingKind::List, &SettingValue::List(all)),
+            (&SettingKind::Text, &SettingValue::Text(String::new())),
+        ];
+        assert_eq!(kinds, expected);
+        assert_eq!(
+            manifest.settings[0].description,
+            "Checks the file each time it is saved."
+        );
+    }
+
+    #[test]
+    fn what_is_wrong_in_a_setting_is_refused_with_its_field() {
+        let first = "key = \"check.on-save\"\ntype = \"bool\"\ndefault = true\n";
+        let jobs = "type = \"integer\"\nmin = 1\nmax = 64\ndefault = 4\n";
+        let level = "values = [\"fast\", \"full\"]\ndefault = \"full\"\n";
+        let cases = [
+            (
+                changed(first, "key = \"Check\"\ntype = \"bool\"\ndefault = true\n"),
+                "contributes.settings[0].key",
+                "names of lowercase",
+            ),
+            (
+                changed(first, "key = \"a..b\"\ntype = \"bool\"\ndefault = true\n"),
+                "contributes.settings[0].key",
+                "names of lowercase",
+            ),
+            (
+                changed("key = \"level\"", "key = \"check.on-save\""),
+                "contributes.settings[1].key",
+                "used twice",
+            ),
+            (
+                changed(
+                    first,
+                    "key = \"check.on-save\"\ntype = \"yes\"\ndefault = true\n",
+                ),
+                "contributes.settings[0].type",
+                "not a type",
+            ),
+            (
+                changed(
+                    first,
+                    "key = \"check.on-save\"\ntype = \"bool\"\ndefault = 1\n",
+                ),
+                "contributes.settings[0].default",
+                "true or false",
+            ),
+            (
+                changed(
+                    first,
+                    "key = \"check.on-save\"\ntype = \"bool\"\nmin = 1\ndefault = true\n",
+                ),
+                "contributes.settings[0].min",
+                "only an integer",
+            ),
+            (
+                changed(
+                    first,
+                    "key = \"check.on-save\"\ntype = \"bool\"\nvalues = [\"a\", \"b\"]\ndefault = true\n",
+                ),
+                "contributes.settings[0].values",
+                "only a choice",
+            ),
+            (
+                changed(
+                    jobs,
+                    "type = \"integer\"\nmin = 1\nmax = 64\ndefault = 65\n",
+                ),
+                "contributes.settings[2].default",
+                "between min and max",
+            ),
+            (
+                changed(
+                    jobs,
+                    "type = \"integer\"\nmin = 1.5\nmax = 64\ndefault = 4\n",
+                ),
+                "contributes.settings[2].min",
+                "whole number",
+            ),
+            (
+                changed(jobs, "type = \"integer\"\nmin = 9\nmax = 2\ndefault = 4\n"),
+                "contributes.settings[2].max",
+                "less than min",
+            ),
+            (
+                changed(level, "values = [\"fast\"]\ndefault = \"fast\"\n"),
+                "contributes.settings[1].values",
+                "at least two",
+            ),
+            (
+                changed(level, "values = [\"fast\", \"fast\"]\ndefault = \"fast\"\n"),
+                "contributes.settings[1].values[1]",
+                "listed twice",
+            ),
+            (
+                changed(level, "values = [\"fast\", \"full\"]\ndefault = \"slow\"\n"),
+                "contributes.settings[1].default",
+                "one of the values",
+            ),
+            (
+                changed("default = [\"--all\"]", "default = [1]"),
+                "contributes.settings[4].default",
+                "list of texts",
+            ),
+            (
+                changed("description = \"A share.\"", "description = \" \""),
+                "contributes.settings[3].description",
+                "must not be empty",
+            ),
+        ];
+        for (text, field, message) in cases {
+            let (refused, said) = refusal(&text);
+            assert_eq!(refused, field, "{said}");
+            assert!(said.contains(message), "{field}: {said}");
+        }
+        let only_settings = "id = \"acme.hello\"\nname = \"Hello\"\nversion = \"1.0.0\"\n\
+            api_version = \"0.1\"\n[[contributes.settings]]\n\
+            key = \"a\"\ntype = \"bool\"\ndefault = true\ndescription = \"A\"\n";
+        let (field, message) = refusal(only_settings);
+        assert_eq!(
+            (field.as_str(), message.as_str()),
+            (
+                "entry",
+                "contributes.settings needs the plugin's component: name it"
+            )
+        );
     }
 
     fn refusal(text: &str) -> (String, String) {
