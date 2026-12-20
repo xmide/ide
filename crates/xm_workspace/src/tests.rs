@@ -2818,7 +2818,7 @@ fn save_as_writes_another_file_and_the_tabs_go_on_with_it(cx: &mut TestAppContex
     let (message, why) = cx.pending_prompt().unwrap();
     assert_eq!(message, "Could not save b.txt");
     assert!(why.contains("another tab"), "{why}");
-    cx.simulate_prompt_answer("OK");
+    cx.simulate_prompt_answer("Ok");
     assert_eq!(panes_state(&workspace, cx), "lib.rs | [lib.rs,b.txt,c.txt]");
     assert_eq!((read("in/b.txt"), read("c.txt")), ("".into(), "".into()));
 }
