@@ -314,6 +314,7 @@ impl Workspace {
         let Some(taken) = taken else {
             return;
         };
+        let left = self.window_of_pane(&source);
         // The pane it leaves goes while its area is the one in use: it may be of another
         // window, which goes with its last pane.
         self.activate_pane(&source, cx);
@@ -331,6 +332,7 @@ impl Workspace {
         });
         self.activate_pane(&target, cx);
         self.focus_active_tab(window, cx);
+        self.keep_keyboard_in(left, window, cx);
     }
 
     /// Follows the mouse while a divider is held: the divider goes where the pointer is, as

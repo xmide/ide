@@ -199,6 +199,41 @@ impl Workspace {
         self.areas().filter(|area| area.detached).count()
     }
 
+    /// The window that draws `pane`.
+    pub(crate) fn window_of_pane(&self, pane: &Entity<Pane>) -> Option<AnyWindowHandle> {
+        let area = self.areas().find(|area| area.panes.contains(pane));
+        area.map(|area| area.window)
+    }
+
+    /// A tab went from the window `left` to another, where the user is now. What had the
+    /// keyboard in `left` may be the view that went, and keys and commands reach a window
+    /// through what has the keyboard in it: it goes to the tab its pane shows now, or to
+    /// the pane. The window does not come to the front. `window` is the one at hand.
+    pub(crate) fn keep_keyboard_in(
+        &self,
+        left: Option<AnyWindowHandle>,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let Some(area) = self.areas().find(|area| Some(area.window) == left) else {
+            // It went with its last tab.
+            return;
+        };
+        if area.window == self.area.window {
+            return;
+        }
+        let (its, target) = (area.window, area.pane.read(cx).focus_target());
+        if its == window.window_handle() {
+            target.focus(window);
+            return;
+        }
+        // Once this window is done with what it is doing.
+        let later = cx.to_async().spawn(async move |cx| {
+            let _ = its.update(cx, |_, window, _| target.focus(window));
+        });
+        later.detach();
+    }
+
     /// `window`, one of this Workspace's, came to the front: the user is in its area.
     pub(crate) fn window_activated(&mut self, window: &Window, cx: &mut Context<Self>) {
         let its = window.window_handle();
@@ -298,6 +333,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let left = self.window_of_pane(source);
         let mut area = EditorArea::new(window, cx);
         area.detached = true;
         let pane = area.pane.clone();
@@ -314,6 +350,7 @@ impl Workspace {
         self.remove_empty_pane(source, window, cx);
         self.activate_pane(&pane, cx);
         self.focus_active_tab(window, cx);
+        self.keep_keyboard_in(left, window, cx);
         window.activate_window();
         cx.notify();
     }

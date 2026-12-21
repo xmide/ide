@@ -18155,3 +18155,57 @@ fn a_folder_opens_with_the_other_windows_it_had(cx: &mut TestAppContext) {
     assert_eq!(state(&mut main), ("a b".into(), 1, true));
     assert_eq!(windows(&mut main), 2);
 }
+
+#[gpui::test]
+fn the_window_a_tab_leaves_still_takes_commands(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("window-left", &["a.txt", "b.txt", "c.txt"]);
+    let root = folder.0.canonicalize().unwrap();
+    let (workspace, main) = open_new_window(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        workspace.update_in(&mut main, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+    }
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.main_area().pane.read(cx);
+            let title = |index| pane.title(index).unwrap().to_string();
+            (0..pane.tab_count()).map(title).collect::<Vec<_>>()
+        })
+    };
+    // The user comes back to the main window without a click in it, as with cmd-`, and
+    // closes the tab it shows.
+    let back = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.window_activated(window, cx)
+        });
+        cx.dispatch_action(CloseActiveTab);
+    };
+    // c to a window of its own: the main one, not clicked, closes the tab it shows now.
+    main.dispatch_action(MoveTabToNewWindow);
+    assert_eq!(tabs(&mut main), ["a.txt", "b.txt"]);
+    back(&mut main);
+    assert_eq!(tabs(&mut main), ["a.txt"]);
+
+    // The same after a tab is dropped in the other window, as when it is dragged there.
+    workspace.update_in(&mut main, |workspace, window, cx| {
+        workspace.open_file(root.join("b.txt"), window, cx)
+    });
+    assert_eq!(tabs(&mut main), ["a.txt", "b.txt"]);
+    let other_window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut other = gpui::VisualTestContext::from_window(other_window, &main);
+    workspace.update_in(&mut other, |workspace, window, cx| {
+        let source = workspace.main_area().pane.clone();
+        let area = workspace.areas().find(|area| area.detached).unwrap();
+        let target = area.pane.clone();
+        let view = source.read(cx).view(1).unwrap().entity_id();
+        let tab = DraggedTab::new(source.entity_id(), view, "b.txt".into());
+        workspace.drop_tab(&tab, &target, None, None, window, cx);
+    });
+    assert_eq!(tabs(&mut main), ["a.txt"]);
+    back(&mut main);
+    assert_eq!(tabs(&mut main), [] as [&str; 0]);
+}
