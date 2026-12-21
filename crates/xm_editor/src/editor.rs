@@ -3,9 +3,9 @@ use std::ops::Range;
 use gpui::{
     App, ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EventEmitter,
     FocusHandle, Focusable, HighlightStyle, HitboxBehavior, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent, SharedString, Size, StyledText,
-    Subscription, Task, UnderlineStyle, Window, WindowId, canvas, div, font, point, prelude::*, px,
-    size,
+    MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent, SharedString, Size, StrikethroughStyle,
+    StyledText, Subscription, Task, UnderlineStyle, Window, WindowId, canvas, div, font, point,
+    prelude::*, px, size,
 };
 use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection, Selections};
 use xm_theme::Color;
@@ -45,6 +45,9 @@ pub struct Underline {
     pub range: Range<usize>,
     pub color: Hsla,
 }
+
+/// How much of its colour faded text loses.
+const FADED: f32 = 0.45;
 
 /// Where an editor is in its text: what is selected (or where the cursor is) and how far the
 /// text is scrolled. Taken from one editor with [`Editor::view_position`] and given to
@@ -111,6 +114,10 @@ pub struct Editor {
     highlights: Vec<HighlightSpan>,
     /// What to underline, sorted by where each starts. See [`Editor::set_underlines`].
     underlines: Vec<Underline>,
+    /// What to draw faded and what struck through, each sorted by where it starts. See
+    /// [`Editor::set_faded`] and [`Editor::set_struck`].
+    faded: Vec<Range<usize>>,
+    struck: Vec<Range<usize>>,
     /// How each line was styled when last drawn, for tests to look at.
     #[cfg(test)]
     pub(crate) drawn_styles: DrawnStyles,
@@ -217,6 +224,8 @@ impl Editor {
             _document_subscription: document_subscription,
             highlights: Vec::new(),
             underlines: Vec::new(),
+            faded: Vec::new(),
+            struck: Vec::new(),
             #[cfg(test)]
             drawn_styles: Default::default(),
             #[cfg(test)]
@@ -445,6 +454,36 @@ impl Editor {
         underlines.sort_by_key(|underline| underline.range.start);
         if underlines != self.underlines {
             self.underlines = underlines;
+            cx.notify();
+        }
+    }
+
+    /// Stretches of the text drawn in a weaker colour, as code that is not used is shown.
+    /// Kept and cut like [`Self::underlines`], over which they lie.
+    pub fn faded(&self) -> &[Range<usize>] {
+        &self.faded
+    }
+
+    /// See [`Self::faded`]: this replaces them.
+    pub fn set_faded(&mut self, mut faded: Vec<Range<usize>>, cx: &mut Context<Self>) {
+        faded.sort_by_key(|range| range.start);
+        if faded != self.faded {
+            self.faded = faded;
+            cx.notify();
+        }
+    }
+
+    /// Stretches of the text drawn with a line through them, as deprecated code is shown.
+    /// Kept and cut like [`Self::underlines`], over which they lie.
+    pub fn struck(&self) -> &[Range<usize>] {
+        &self.struck
+    }
+
+    /// See [`Self::struck`]: this replaces them.
+    pub fn set_struck(&mut self, mut struck: Vec<Range<usize>>, cx: &mut Context<Self>) {
+        struck.sort_by_key(|range| range.start);
+        if struck != self.struck {
+            self.struck = struck;
             cx.notify();
         }
     }
@@ -1022,6 +1061,13 @@ impl Render for Editor {
             .iter()
             .filter(|underline| touches(&underline.range))
             .collect();
+        let shown = |ranges: &[Range<usize>]| -> Vec<Range<usize>> {
+            let shown = ranges.iter().filter(|range| touches(range));
+            shown.cloned().collect()
+        };
+        let (faded, struck) = (shown(&self.faded), shown(&self.struck));
+        let plain =
+            highlights.is_empty() && underlines.is_empty() && faded.is_empty() && struck.is_empty();
         let document = self.document.read(cx);
         let decorated = document.decorations.has_ranges();
         let inlaid = document.decorations.has_inline();
@@ -1037,7 +1083,7 @@ impl Render for Editor {
             .iter()
             .zip(visible.rows.clone())
             .map(|(drawn, line)| {
-                if highlights.is_empty() && underlines.is_empty() && !decorated && !inlaid {
+                if plain && !decorated && !inlaid {
                     return StyledText::new(drawn.clone());
                 }
                 let text = self.buffer.line_text(line).unwrap_or_default();
@@ -1088,7 +1134,37 @@ impl Render for Editor {
                     };
                     (range, style)
                 });
-                let runs: Vec<_> = runs.collect();
+                let mut runs: Vec<_> = runs.collect();
+                // Over whatever else the text has.
+                let faint = HighlightStyle {
+                    fade_out: Some(FADED),
+                    ..HighlightStyle::default()
+                };
+                let through = HighlightStyle {
+                    strikethrough: Some(StrikethroughStyle {
+                        thickness: px(1.0),
+                        color: None,
+                    }),
+                    ..HighlightStyle::default()
+                };
+                for (ranges, over) in [(&faded, faint), (&struck, through)] {
+                    let ranges = ranges.iter().map(|range| (range.clone(), ()));
+                    let ranges = line_parts(&text, start, ranges, tab_size);
+                    if ranges.is_empty() {
+                        continue;
+                    }
+                    let merged = merged_runs(&runs, &ranges).into_iter();
+                    let laid =
+                        |(range, style, is_over): (_, Option<HighlightStyle>, Option<()>)| {
+                            let style = style.unwrap_or_default();
+                            let style = match is_over {
+                                Some(()) => style.highlight(over),
+                                None => style,
+                            };
+                            (range, style)
+                        };
+                    runs = merged.map(laid).collect();
+                }
                 #[cfg(test)]
                 self.drawn_styles.borrow_mut().insert(line, runs.clone());
                 // The texts features put inside the line: drawn with it, in its row.
@@ -2385,6 +2461,48 @@ pub(crate) mod tests {
         editor.update(cx, |editor, cx| editor.set_underlines(Vec::new(), cx));
         cx.run_until_parked();
         assert!(editor.read_with(cx, |editor, _| editor.underlines().is_empty()));
+    }
+
+    #[gpui::test]
+    fn faded_and_struck_text_keeps_what_else_it_has(cx: &mut TestAppContext) {
+        use xm_text::SyntaxKind::Keyword;
+        let (editor, cx) = open_editor("let one\ntwo\n", cx);
+        let red = gpui::hsla(0.0, 1.0, 0.5, 1.0);
+        editor.update(cx, |editor, cx| {
+            editor.set_highlights(vec![HighlightSpan::new(0..3, Keyword)], cx);
+            let line = Underline {
+                range: 4..7,
+                color: red,
+            };
+            editor.set_underlines(vec![line], cx);
+            // Over both lines, given out of order and one inside the other.
+            editor.set_faded(vec![5..6, 1..10], cx);
+            editor.set_struck(vec![6..7, 5000..5001], cx);
+        });
+        cx.run_until_parked();
+        // Each run of a line: whether it has a colour of its own, a line under it, is faded
+        // and has a line through it.
+        let drawn = |line: usize, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                let styles = editor.drawn_styles.borrow();
+                let runs = styles.get(&line).cloned().unwrap_or_default().into_iter();
+                let short = |(range, style): (Range<usize>, HighlightStyle)| {
+                    let (own, under) = (style.color.is_some(), style.underline.is_some());
+                    let faded = style.fade_out == Some(FADED);
+                    (range, [own, under, faded, style.strikethrough.is_some()])
+                };
+                runs.map(short).collect::<Vec<_>>()
+            })
+        };
+        let first = [
+            (0..1, [true, false, false, false]),
+            (1..3, [true, false, true, false]),
+            (3..4, [false, false, true, false]),
+            (4..6, [false, true, true, false]),
+            (6..7, [false, true, true, true]),
+        ];
+        assert_eq!(drawn(0, cx), first);
+        assert_eq!(drawn(1, cx), [(0..2, [false, false, true, false])]);
     }
 
     #[gpui::test]

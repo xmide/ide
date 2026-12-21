@@ -7471,7 +7471,7 @@ fn the_problems_of_a_file_are_kept_whole_whether_it_is_open_or_not(cx: &mut Test
     let link = Some("https://example.com/308");
     assert_eq!(problem.code_link.as_deref(), link);
     let unnecessary = xm_lsp::lsp_types::DiagnosticTag::UNNECESSARY;
-    assert_eq!(problem.tags, [unnecessary]);
+    assert_eq!(problem.tags, std::slice::from_ref(&unnecessary));
     assert_eq!(problem.related[0].message, "because of this");
 
     // Opened: underlined with what is known, for the server says nothing more. The one past
@@ -7493,10 +7493,40 @@ fn the_problems_of_a_file_are_kept_whole_whether_it_is_open_or_not(cx: &mut Test
     assert_eq!(listed(cx), expected((1, 0), (2, 0)));
     assert_eq!(whole(cx), problem);
 
+    // It is about code that is not needed, so that is faded as well as underlined.
+    let faded_and_struck = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.active_editor(cx).unwrap().read(cx);
+            (editor.faded().to_vec(), editor.struck().to_vec())
+        })
+    };
+    let code = std::ops::Range { start: 7, end: 10 };
+    assert_eq!(faded_and_struck(cx), (vec![code.clone()], vec![]));
+    // A hint is shown by its tag alone. Deprecated code is struck through.
+    let rate = |severity, tag, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let mut open = workspace.language_servers[0].documents.iter_mut();
+            let open = open.find(|open| open.path == quiet).unwrap();
+            let problem = &mut open.diagnostics[0].problem;
+            (problem.severity, problem.tags) = (severity, vec![tag]);
+            workspace.underline_diagnostics(cx);
+        })
+    };
+    let deprecated = xm_lsp::lsp_types::DiagnosticTag::DEPRECATED;
+    rate(Severity::Hint, unnecessary.clone(), cx);
+    assert!(underlined(cx).is_empty());
+    assert_eq!(faded_and_struck(cx), (vec![code.clone()], vec![]));
+    rate(Severity::Warning, deprecated, cx);
+    assert_eq!(underlined(cx), vec![code.clone()]);
+    assert_eq!(faded_and_struck(cx), (vec![], vec![code]));
+    rate(Severity::Error, unnecessary, cx);
+
     // Edited, saved and closed: they stay with the file, where the edit took them.
     cx.simulate_keystrokes("cmd-up");
     cx.simulate_input("ab\n");
     tick(cx);
+    assert_eq!(faded_and_struck(cx).0, underlined(cx));
+    assert_eq!(underlined(cx)[0].start, 10);
     cx.simulate_keystrokes("cmd-s cmd-w");
     tick(cx);
     let open = workspace.read_with(cx, |workspace, _| workspace.open_files.len());

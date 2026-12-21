@@ -10,11 +10,12 @@ use std::ops::Range;
 use std::path::Path;
 
 use lsp_types::{
-    ClientCapabilities, DidChangeWatchedFilesClientCapabilities, FailureHandlingKind,
-    GeneralClientCapabilities, HoverClientCapabilities, MarkupKind, PrepareSupportDefaultBehavior,
-    RenameClientCapabilities, ResourceOperationKind, ServerCapabilities,
-    TextDocumentClientCapabilities, TextDocumentSyncCapability, TextDocumentSyncClientCapabilities,
-    TextDocumentSyncKind, Uri, WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
+    ClientCapabilities, DiagnosticTag, DidChangeWatchedFilesClientCapabilities,
+    FailureHandlingKind, GeneralClientCapabilities, HoverClientCapabilities, MarkupKind,
+    PrepareSupportDefaultBehavior, PublishDiagnosticsClientCapabilities, RenameClientCapabilities,
+    ResourceOperationKind, ServerCapabilities, TagSupport, TextDocumentClientCapabilities,
+    TextDocumentSyncCapability, TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri,
+    WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
     WorkspaceFileOperationsClientCapabilities, WorkspaceSymbolClientCapabilities,
 };
 use serde_json::{Value, json};
@@ -42,6 +43,13 @@ pub fn client_capabilities() -> ClientCapabilities {
                 prepare_support: Some(true),
                 prepare_support_default_behavior: Some(PrepareSupportDefaultBehavior::IDENTIFIER),
                 ..RenameClientCapabilities::default()
+            }),
+            // Without this a server may leave the tags out.
+            publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
+                tag_support: Some(TagSupport {
+                    value_set: vec![DiagnosticTag::UNNECESSARY, DiagnosticTag::DEPRECATED],
+                }),
+                ..PublishDiagnosticsClientCapabilities::default()
             }),
             ..TextDocumentClientCapabilities::default()
         }),
@@ -224,6 +232,13 @@ impl SyncedDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_client_says_it_knows_unnecessary_and_deprecated_code() {
+        let said = serde_json::to_value(client_capabilities()).unwrap();
+        let tags = &said["textDocument"]["publishDiagnostics"]["tagSupport"];
+        assert_eq!(*tags, json!({"valueSet": [1, 2]}));
+    }
 
     #[test]
     fn the_client_says_which_workspace_edits_it_makes() {

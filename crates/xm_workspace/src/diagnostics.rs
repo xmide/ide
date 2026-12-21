@@ -336,7 +336,8 @@ impl Workspace {
     }
 
     /// Gives every editor of an open file the underlines of the file's diagnostics as they
-    /// are now: none, for a file without any.
+    /// are now: none, for a file without any. Code that is not needed is faded as well, and
+    /// deprecated code struck through; a hint that says so is shown by that alone.
     pub(crate) fn underline_diagnostics(&mut self, cx: &mut Context<Self>) {
         let colors = xm_theme::colors(cx);
         let color = |severity: Severity| match severity {
@@ -351,17 +352,36 @@ impl Workspace {
                 range: diagnostic.range,
                 color: color(diagnostic.problem.severity),
             };
-            let shown = |diagnostic: &Diagnostic| !diagnostic.range.is_empty();
+            let tagged = |tag: DiagnosticTag| -> Vec<Range<usize>> {
+                let tagged = diagnostics
+                    .iter()
+                    .filter(|it| it.problem.tags.contains(&tag));
+                tagged.map(|it| it.range.clone()).collect()
+            };
+            let faded = tagged(DiagnosticTag::UNNECESSARY);
+            let struck = tagged(DiagnosticTag::DEPRECATED);
+            let shown = |it: &Diagnostic| {
+                let by_tag = it.problem.severity == Severity::Hint
+                    && [DiagnosticTag::UNNECESSARY, DiagnosticTag::DEPRECATED]
+                        .iter()
+                        .any(|tag| it.problem.tags.contains(tag));
+                !it.range.is_empty() && !by_tag
+            };
             let diagnostics = diagnostics.into_iter().filter(shown);
             let underlines: Vec<Underline> = diagnostics.map(underline).collect();
             let editors = file
                 .views
                 .iter()
                 .filter_map(|view| self.editor_of(*view, cx));
-            lined.extend(editors.map(|editor| (editor, underlines.clone())));
+            let marks = (underlines, faded, struck);
+            lined.extend(editors.map(|editor| (editor, marks.clone())));
         }
-        for (editor, underlines) in lined {
-            editor.update(cx, |editor, cx| editor.set_underlines(underlines, cx));
+        for (editor, (underlines, faded, struck)) in lined {
+            editor.update(cx, |editor, cx| {
+                editor.set_underlines(underlines, cx);
+                editor.set_faded(faded, cx);
+                editor.set_struck(struck, cx);
+            });
         }
         // The list and the counts of the problems too.
         cx.notify();
