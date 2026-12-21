@@ -20,6 +20,7 @@ mod roots;
 mod search;
 mod session;
 mod watch;
+mod window_place;
 mod worktree;
 
 pub use breakpoints::{
@@ -43,4 +44,5 @@ pub use session::{
     DebugChoice, SESSIONS_DIR_VARIABLE, Session, SessionPanes, SessionTab, sessions_dir,
 };
 pub use watch::FolderWatcher;
+pub use window_place::WindowPlace;
 pub use worktree::{Entry, EntryId, EntryKind, Listing, Worktree};

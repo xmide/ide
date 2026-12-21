@@ -234,17 +234,25 @@ fn folder_argument() -> Option<PathBuf> {
     (!argument.to_string_lossy().starts_with('-')).then(|| PathBuf::from(argument))
 }
 
-/// Opens a window without a folder: in the middle of the screen, or a little below and to the
-/// right of the active one, for both to be seen.
+/// Opens a window without a folder: where the window used last was, or in the middle of the
+/// screen the first time; with a window open, a little below and to the right of the active
+/// one, for both to be seen.
 fn open_main_window(cx: &mut App) -> WindowHandle<Workspace> {
     let active = cx.active_window();
     let active = active.and_then(|it| it.update(cx, |_, window, _| window.bounds()).ok());
-    let bounds = match active {
-        Some(active) => Bounds::new(active.origin + point(px(28.0), px(28.0)), active.size),
-        None => Bounds::centered(None, size(px(1200.0), px(800.0)), cx),
+    let (bounds, display_id) = match active {
+        Some(active) => {
+            let bounds = Bounds::new(active.origin + point(px(28.0), px(28.0)), active.size);
+            (WindowBounds::Windowed(bounds), None)
+        }
+        None => xm_workspace::saved_window_place(cx).unwrap_or_else(|| {
+            let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+            (WindowBounds::Windowed(bounds), None)
+        }),
     };
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(bounds),
+        display_id,
         titlebar: Some(xm_workspace::title_bar_options("xmide")),
         window_min_size: Some(size(px(480.0), px(320.0))),
         ..Default::default()

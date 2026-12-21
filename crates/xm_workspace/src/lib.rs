@@ -127,6 +127,7 @@ mod themes;
 mod title_bar;
 mod user_run_configurations;
 mod window_frame;
+mod window_place;
 mod workspace_edit;
 
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
@@ -212,6 +213,7 @@ pub use title_bar::title_bar_options;
 pub use user_run_configurations::{
     USER_RUN_FILE, USER_RUN_OWNER, parse_user_file, parse_user_runs,
 };
+pub use window_place::saved_window_place;
 pub use xm_tests::{
     RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState, TestSummary,
 };
@@ -631,6 +633,8 @@ pub struct Workspace {
     /// While the files of the last time are being opened again: not the time to write down
     /// what is open.
     restoring_session: bool,
+    /// Writes down where the window is, after a pause. See `window_place.rs`.
+    place_writer: Option<gpui::Task<()>>,
     /// What each view tab that has a state is opened again from: its owner and the state.
     view_states: HashMap<EntityId, (String, String)>,
     /// The view tabs that were open in the folder the last time and wait for their owner.
@@ -680,6 +684,8 @@ impl Workspace {
 
         let area = EditorArea::new(window, cx);
         area.pane.update(cx, |pane, _| pane.set_active(true));
+        cx.observe_window_bounds(window, Self::window_moved)
+            .detach();
         let this = cx.weak_entity();
         let run_controls = cx.new(|cx| run_controls::RunControls::new(this, cx));
 
@@ -821,6 +827,7 @@ impl Workspace {
             rename_edit: None,
             edit_preview: None,
             restoring_session: false,
+            place_writer: None,
             view_states: HashMap::new(),
             saved_views: Vec::new(),
             untitled_count: 0,

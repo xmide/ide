@@ -17957,3 +17957,66 @@ fn what_runs_is_run_and_stopped_from_a_dock_window(cx: &mut TestAppContext) {
     dock.dispatch_action(StopRun);
     wait(&["serve Stopped"], &mut dock);
 }
+
+#[gpui::test]
+fn where_the_window_is_left_is_remembered_for_the_next_run(cx: &mut TestAppContext) {
+    let sessions = TestFolder::new("window-place", &[]);
+    // Without a place to remember in, nothing is known.
+    assert!(cx.update(|cx| crate::saved_window_place(cx)).is_none());
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    assert!(cx.update(|cx| crate::saved_window_place(cx)).is_none());
+    let (_workspace, cx) = open_new_window(cx);
+    let saved = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|_, cx| crate::saved_window_place(cx))
+    };
+    let screen = cx.update(|window, cx| window.display(cx).unwrap());
+
+    // Resized: written once it is left so, not before.
+    cx.simulate_resize(gpui::size(px(900.0), px(700.0)));
+    assert!(saved(cx).is_none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.simulate_resize(gpui::size(px(1000.0), px(640.0)));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    assert!(saved(cx).is_none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    let (bounds, display) = saved(cx).expect("written");
+    let at = cx.update(|window, _| window.bounds());
+    assert_eq!(at.size, gpui::size(px(1000.0), px(640.0)));
+    assert!(bounds == gpui::WindowBounds::Windowed(at));
+    assert_eq!(display, Some(screen.id()));
+
+    // Bigger than the screen is now, or on a screen that is not there: wholly on one that is.
+    let file = sessions.0.join("window.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains(&screen.uuid().unwrap().to_string()), "{text}");
+    let write = |screen: &str, x: f32, width: f32| {
+        let place = xm_project::WindowPlace {
+            screen: Some(screen.to_owned()),
+            x,
+            y: 2000.0,
+            width,
+            height: 600.0,
+            full_screen: false,
+        };
+        place.save(&sessions.0).unwrap();
+    };
+    let all = screen.bounds();
+    write(&screen.uuid().unwrap().to_string(), 1800.0, 800.0);
+    let (bounds, _) = saved(cx).unwrap();
+    let gpui::WindowBounds::Windowed(bounds) = bounds else {
+        panic!("not full screen");
+    };
+    assert_eq!(bounds.bottom_right(), all.bottom_right());
+    assert_eq!(bounds.size, gpui::size(px(800.0), px(600.0)));
+    write("a screen that was unplugged", 5000.0, 800.0);
+    let (bounds, display) = saved(cx).unwrap();
+    let gpui::WindowBounds::Windowed(bounds) = bounds else {
+        panic!("not full screen");
+    };
+    assert_eq!(bounds.center(), all.center());
+    assert_eq!(display, Some(screen.id()));
+}
