@@ -3114,6 +3114,104 @@ fn the_explorer_shows_files_under_the_file_the_settings_nest_them_in(cx: &mut Te
 }
 
 #[gpui::test]
+fn the_file_of_the_active_tab_is_revealed_in_the_explorer(cx: &mut TestAppContext) {
+    let many: Vec<String> = (0..60).map(|at| format!("many/f{at:02}.txt")).collect();
+    let mut files = vec![
+        "src/deep/file.rs",
+        "lib/service.dart",
+        "lib/service.g.dart",
+        "dist/app.js",
+        "settings.toml",
+    ];
+    files.extend(many.iter().map(String::as_str));
+    let folder = TestFolder::new("explorer-reveal", &files);
+    let other = TestFolder::new("explorer-reveal-other", &["out.txt"]);
+    let root = folder.0.canonicalize().unwrap();
+    let settings = root.join("settings.toml");
+    let text = "files.exclude = ['dist/']\n[explorer.file_nesting]\nenabled = true\n\
+                patterns = { \"*.dart\" = [\"${capture}.g.dart\"] }\n";
+    std::fs::write(&settings, text).unwrap();
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        register_exclude_settings(&mut registry).unwrap();
+        crate::register_file_nesting_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+    });
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap()
+    });
+    let top = ["lib/", "many/", "src/", "settings.toml"];
+    assert_eq!(explorer_rows(&explorer, cx), top);
+    // Opens a file and reveals it; gives what is selected in the tree.
+    let reveal = |path: std::path::PathBuf, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path, window, cx);
+            workspace.select_panel(&"search".into(), cx);
+        });
+        cx.dispatch_action(crate::RevealActiveFile);
+        cx.run_until_parked();
+        explorer.read_with(cx, |explorer, cx| explorer.selected_label(cx))
+    };
+
+    // The folders above it are read and opened, the Explorer comes back and has the keys.
+    assert_eq!(
+        reveal(root.join("src/deep/file.rs"), cx).as_deref(),
+        Some("file.rs")
+    );
+    let deep = [
+        "lib/",
+        "many/",
+        "src/",
+        "  deep/",
+        "    file.rs",
+        "settings.toml",
+    ];
+    assert_eq!(explorer_rows(&explorer, cx), deep);
+    let shown = workspace.read_with(cx, |it, _| it.is_panel_on_screen(&"explorer".into()));
+    assert!(shown);
+    assert!(explorer.update_in(cx, |explorer, window, _| explorer.is_tree_focused(window)));
+
+    // Under another file: that one is opened too.
+    assert_eq!(
+        reveal(root.join("lib/service.g.dart"), cx).as_deref(),
+        Some("service.g.dart")
+    );
+    assert_eq!(
+        explorer_rows(&explorer, cx)[..3],
+        ["lib/", "  service.dart", "    service.g.dart"]
+    );
+
+    // Hidden by files.exclude, or not in the folder: nothing changes, also not the panel.
+    let before = explorer_rows(&explorer, cx);
+    for path in [root.join("dist/app.js"), other.0.join("out.txt")] {
+        assert_eq!(reveal(path, cx).as_deref(), Some("service.g.dart"));
+        assert_eq!(explorer_rows(&explorer, cx), before);
+        let shown = workspace.read_with(cx, |it, _| it.is_panel_on_screen(&"explorer".into()));
+        assert!(!shown);
+    }
+    // Shown dimmed, it is revealed like any other.
+    cx.dispatch_action(ToggleExcludedFiles);
+    assert_eq!(
+        reveal(root.join("dist/app.js"), cx).as_deref(),
+        Some("app.js (excluded)")
+    );
+    cx.dispatch_action(ToggleExcludedFiles);
+
+    // Far down a long folder: the tree scrolls to it.
+    assert_eq!(
+        explorer.read_with(cx, |explorer, _| explorer.scrolled()),
+        0.0
+    );
+    assert_eq!(
+        reveal(root.join("many/f55.txt"), cx).as_deref(),
+        Some("f55.txt")
+    );
+    assert!(explorer.read_with(cx, |explorer, _| explorer.scrolled()) > 0.0);
+}
+
+#[gpui::test]
 fn what_an_active_plugin_leaves_out_is_left_out_unless_the_user_brings_it_back(
     cx: &mut TestAppContext,
 ) {

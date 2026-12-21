@@ -249,6 +249,7 @@ actions!(
         OpenProjectSettingsFile,
         RefreshExplorer,
         ToggleExcludedFiles,
+        RevealActiveFile,
         NewFile,
         NewFolder,
         RenameEntry,
@@ -367,6 +368,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.toggle_excluded_files",
         "Toggle Excluded Files",
         ToggleExcludedFiles,
+    )?;
+    registry.register(
+        "workspace.reveal_active_file",
+        "Reveal Active File in Explorer",
+        RevealActiveFile,
     )?;
     registry.register("workspace.new_file", "New File in Folder...", NewFile)?;
     registry.register("workspace.new_folder", "New Folder...", NewFolder)?;
@@ -1095,6 +1101,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &RenameEntry, window, cx| this.start_rename(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &RevealActiveFile, window, cx| {
+                this.reveal_active_file(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleExcludedFiles, _window, cx| {
                 this.show_excluded_files = !this.show_excluded_files;
                 cx.notify();

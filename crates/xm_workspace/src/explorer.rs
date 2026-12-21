@@ -237,6 +237,8 @@ pub struct Explorer {
     /// The selection was put on an entry that is to be seen: if it is under a file that is
     /// not expanded, that file is, the next time the rows are read.
     show_selected: bool,
+    /// The tree is to scroll to the selection the next time it is drawn.
+    scroll_to_selected: bool,
     /// The keyboard focus of the tree.
     focus_handle: FocusHandle,
     /// The entry being created or renamed, while its name is typed.
@@ -287,6 +289,7 @@ impl Explorer {
             nesting: FileNesting::default(),
             under: HashMap::new(),
             show_selected: false,
+            scroll_to_selected: false,
             focus_handle: cx.focus_handle(),
             name_edit: None,
             context_menu: None,
@@ -450,6 +453,29 @@ impl Explorer {
         });
         cx.notify();
         parent
+    }
+
+    /// Selects `entry` and brings it into view: the directories above it are expanded, and
+    /// the file it is under, if file nesting puts it under one. The tree takes the keyboard.
+    pub(crate) fn reveal(
+        &mut self,
+        entry: EntryId,
+        project: &Worktree,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.read_rows(project);
+        self.name_edit = None;
+        let above = std::iter::successors(project.entry(entry).parent(), |id| {
+            project.entry(*id).parent()
+        });
+        self.expanded
+            .extend(above.filter(|id| *id != project.root()));
+        self.selected = Some(entry);
+        self.show_selected = true;
+        self.scroll_to_selected = true;
+        self.focus_handle.focus(window);
+        cx.notify();
     }
 
     /// Rename: shows the name field in place of the selected entry, with its name, the part
@@ -1079,6 +1105,15 @@ impl Render for Explorer {
             if let Some(message) = &name_edit.error {
                 let message = message.clone();
                 self.rows.insert(at + 1, Row::NameError { depth, message });
+            }
+        }
+
+        if std::mem::take(&mut self.scroll_to_selected) {
+            let is_it =
+                |row: &Row| matches!(row, Row::Entry { id, .. } if Some(*id) == self.selected);
+            if let Some(row) = self.rows.iter().position(is_it) {
+                self.scroll_handle
+                    .scroll_to_item(row, ScrollStrategy::Center);
             }
         }
 

@@ -88,6 +88,62 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Reveal Active File in Explorer: shows the Explorer with the file of the active tab
+    /// selected and in view, the folders above it read and expanded. Nothing happens if the
+    /// tab shows no file, if the file is not in the open folder, or if `files.exclude` hides
+    /// it and excluded files are not shown.
+    pub(crate) fn reveal_active_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = self
+            .pane
+            .read(cx)
+            .active_view()
+            .map(|view| view.entity_id())
+        else {
+            return;
+        };
+        let of_tab = |file: &&crate::file_tab::OpenFile| file.views.contains(&active);
+        let Some(path) = self
+            .open_files
+            .iter()
+            .find(of_tab)
+            .map(|file| file.path.clone())
+        else {
+            return;
+        };
+        let Some(root) = self
+            .project
+            .as_ref()
+            .map(|it| it.entry(it.root()).path().to_path_buf())
+        else {
+            return;
+        };
+        // As the folder spells it, if the tab was opened by another name for the same file.
+        let path = match path.starts_with(&root) {
+            true => path,
+            false => path.canonicalize().unwrap_or(path),
+        };
+        let hidden = xm_project::Excludes::new(&root, &self.file_excludes(cx));
+        if !self.show_excluded_files && hidden.excludes(&path, false) {
+            return;
+        }
+        // Reads the folders on the way.
+        let Some(entry) = self.entry_at(&path) else {
+            return;
+        };
+        self.active_panel = Some(Explorer::ID.into());
+        self.side_dock.show();
+        let explorer = self.active_panel_view(window, cx);
+        let Some(Ok(explorer)) = explorer.map(|view| view.downcast::<Explorer>()) else {
+            return;
+        };
+        if let Some(project) = &self.project {
+            explorer.update(cx, |explorer, cx| {
+                explorer.reveal(entry, project, window, cx)
+            });
+        }
+        cx.notify();
+    }
+
     /// Renames the entry `id` to `name`, in the same directory, with what refers to it: see
     /// `file_moves.rs`. Open files at that path, or inside it for a directory, go on at the
     /// new path.
