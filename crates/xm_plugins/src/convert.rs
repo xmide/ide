@@ -446,5 +446,7 @@ pub(crate) fn setting_value(value: &xm_settings::Value) -> xm_plugin_api::Settin
         Value::Number(it) => SettingValue::Number(*it),
         Value::Text(it) => SettingValue::Text(it.clone()),
         Value::List(it) => SettingValue::List(it.clone()),
+        // Not one a plugin can declare, so none is ever asked for.
+        Value::Map(_) => SettingValue::List(Vec::new()),
     }
 }

@@ -15100,6 +15100,103 @@ fn a_setting_is_changed_and_reset_in_the_settings_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_names_of_a_map_are_added_changed_and_removed_in_the_settings_tab(cx: &mut TestAppContext) {
+    use xm_settings::{Kind, PROJECT_FILE, Setting, SettingsRegistry, Value};
+
+    let home = TestFolder::new("settings-map-user", &["settings.toml"]);
+    let folder = TestFolder::new("settings-map", &["a.txt"]);
+    let real = folder.0.canonicalize().unwrap();
+    let files = [home.0.join("settings.toml"), real.join(PROJECT_FILE)];
+    std::fs::write(&files[0], "# Mine\n").unwrap();
+    let mut registry = SettingsRegistry::default();
+    let default = [("*.md".to_owned(), Value::Text("view".into()))];
+    for (key, lists, default) in [("nests", true, vec![]), ("opens", false, default.to_vec())] {
+        let setting = Setting {
+            key: key.into(),
+            kind: Kind::Map { lists },
+            default: Value::Map(default.into_iter().collect()),
+            description: "For a test.".into(),
+            per_language: false,
+        };
+        registry.register(setting).unwrap();
+    }
+    cx.update(|cx| init_settings(registry, Some(files[0].clone()), cx));
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_resize(gpui::size(px(1000.0), px(1400.0)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_settings(window, cx);
+    });
+    cx.run_until_parked();
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+    let enter = |field, text: &str, cx: &mut gpui::VisualTestContext| {
+        click(field, cx);
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+    let read = |file: usize| std::fs::read_to_string(&files[file]).unwrap();
+    // The names with a cross: the test's bounds of what is drawn no more are kept.
+    let own = |cx: &mut gpui::VisualTestContext| {
+        let tab = workspace.read_with(cx, |it, _| it.settings_tab.clone());
+        tab.unwrap()
+            .read_with(cx, |tab, cx| tab.own_names("opens", cx))
+            .unwrap()
+    };
+
+    // What the default has is shown, with no cross: it is in no file.
+    assert!(cx.debug_bounds("setting-entry-opens-*.md").is_some());
+    assert!(cx.debug_bounds("setting-remove-opens-*.md").is_none());
+    assert!(cx.debug_bounds("setting-reset-opens").is_none());
+
+    enter("setting-field-opens", "*.png = image", cx);
+    enter("setting-field-opens", " *.md=text ", cx);
+    enter(
+        "setting-field-nests",
+        "*.dart = $1.g.dart, $1.part.dart",
+        cx,
+    );
+    let expected = "# Mine\n\nopens = { \"*.png\" = \"image\", \"*.md\" = \"text\" }\n\
+                    nests = { \"*.dart\" = [\"$1.g.dart\", \"$1.part.dart\"] }\n";
+    assert_eq!(read(0), expected);
+    // Changed by its name, and removed.
+    enter("setting-field-opens", "*.png = viewer", cx);
+    click("setting-remove-opens-*.md", cx);
+    assert_eq!(
+        read(0),
+        expected.replace("\"image\", \"*.md\" = \"text\"", "\"viewer\"")
+    );
+    assert_eq!(own(cx), ["*.png"], "*.md is the default's again");
+
+    // Not a name and a value: told, and nothing written.
+    enter("setting-field-opens", "nothing", cx);
+    let tab = workspace.read_with(cx, |it, _| it.settings_tab.clone());
+    let refused = tab.unwrap().read_with(cx, |tab, _| tab.refused()).unwrap();
+    let reason = "write it as name = value".to_owned();
+    assert_eq!(refused, [("opens".to_owned(), reason)]);
+    cx.simulate_keystrokes("escape");
+
+    // In the project the user's names are shown, and only its own can be removed there.
+    click("settings-scope-Project", cx);
+    assert_eq!(own(cx), [""; 0]);
+    enter("setting-field-opens", "a = b", cx);
+    assert_eq!(read(1), "opens = { a = \"b\" }\n");
+    assert_eq!(own(cx), ["a"]);
+    click("setting-remove-opens-a", cx);
+    assert_eq!(read(1), "opens = {}\n");
+    click("setting-reset-opens", cx);
+    assert_eq!(read(1), "");
+    click("settings-scope-User", cx);
+    click("setting-reset-nests", cx);
+    assert!(!read(0).contains("nests"));
+}
+
+#[gpui::test]
 fn the_files_of_a_language_have_the_indentation_set_for_it(cx: &mut TestAppContext) {
     use xm_settings::{PROJECT_FILE, READ_INTERVAL, SettingsRegistry};
 

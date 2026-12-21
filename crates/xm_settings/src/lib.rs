@@ -163,7 +163,8 @@ impl Settings {
     }
 
     /// The value of the setting `key` in the project in the folder `project`, which is open,
-    /// or where there is no project. `None` if there is no such setting.
+    /// or where there is no project. `None` if there is no such setting. Of a map this is
+    /// only what one file says: all of it is [`Self::map`].
     pub fn value(&self, key: &str, project: Option<&Path>) -> Option<&Value> {
         let of_project = project.and_then(|project| self.layer(Some(project)));
         let mut layers = of_project.into_iter().chain(&self.user);
@@ -183,6 +184,22 @@ impl Settings {
         let key = language_key(language, key);
         let of_project = project.and_then(|project| self.set_in(&key, Some(project)));
         of_project.or_else(|| self.set_in(&key, None))
+    }
+
+    /// All that the map `key` has there, by name: what its default has, then what the user's
+    /// file says, then the project's. A name that a later one also has takes its value.
+    pub fn map(&self, key: &str, project: Option<&Path>) -> BTreeMap<String, Value> {
+        let default = self.registry.get(key).map(|setting| &setting.default);
+        let of_project = project.and_then(|project| self.layer(Some(project)));
+        let layers = self.user.iter().chain(of_project);
+        let set = layers.filter_map(|layer| layer.values.get(key));
+        let mut all = BTreeMap::new();
+        for value in default.into_iter().chain(set) {
+            if let Value::Map(more) = value {
+                all.extend(more.clone());
+            }
+        }
+        all
     }
 
     /// The same as a Rust type. `None` also if the setting is of another type.
@@ -206,11 +223,54 @@ impl Settings {
     ) -> Result<(), String> {
         let setting = self.registry.get(key).ok_or("there is no such setting")?;
         value.map_or(Ok(()), |value| setting.kind.check(value))?;
+        self.write(project, |text| write::with_value(text, key, value), cx)
+    }
+
+    /// Writes `value` as what the map `key` has for `name` in the file of `project`, which
+    /// is open, or the user's, and applies it; with `None`, takes the name out of that file.
+    /// What the map has for other names there, and the rest of the file, stay as they are.
+    ///
+    /// # Errors
+    /// As [`Self::set`], and if the setting is not a map.
+    pub fn set_entry(
+        &mut self,
+        key: &str,
+        name: &str,
+        value: Option<&Value>,
+        project: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let setting = self.registry.get(key).ok_or("there is no such setting")?;
+        if !matches!(setting.kind, Kind::Map { .. }) {
+            return Err("it is not a setting with names".into());
+        }
+        if name.is_empty() {
+            return Err("a name is needed".into());
+        }
+        if let Some(value) = value {
+            let one = Value::Map([(name.to_owned(), value.clone())].into());
+            setting.kind.check(&one)?;
+        }
+        self.write(
+            project,
+            |text| write::with_entry(text, key, name, value),
+            cx,
+        )
+    }
+
+    /// Makes `change` in the text of the file of `project`, or of the user's, and takes what
+    /// it says then.
+    fn write(
+        &mut self,
+        project: Option<&Path>,
+        change: impl FnOnce(&str) -> Result<String, String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let file = self.file(project).ok_or("there is no file for it")?;
         let file = file.to_path_buf();
         // As it is now, which may not have been read yet.
         let old = read_file(&file)?;
-        let text = write::with_value(old.as_deref().unwrap_or_default(), key, value)?;
+        let text = change(old.as_deref().unwrap_or_default())?;
         if old.as_ref() != Some(&text) {
             let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
             let written = folder.and_then(|()| std::fs::write(&file, &text));
@@ -252,7 +312,13 @@ impl Settings {
             .collect();
         let of_project = place.and_then(|project| self.layer(Some(project)));
         for layer in self.user.iter().chain(of_project) {
-            values.extend(layer.values.clone());
+            for (key, value) in &layer.values {
+                match (values.get_mut(key), value) {
+                    // As `Self::map`: a change in either file is one of the map.
+                    (Some(Value::Map(all)), Value::Map(more)) => all.extend(more.clone()),
+                    _ => drop(values.insert(key.clone(), value.clone())),
+                }
+            }
         }
         values
     }

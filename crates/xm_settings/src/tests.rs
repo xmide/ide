@@ -399,3 +399,115 @@ fn a_plugins_settings_come_and_go_and_their_values_are_kept(cx: &mut TestAppCont
     );
     assert_eq!(read_again(&events, cx), []);
 }
+
+#[gpui::test]
+fn a_map_has_what_each_file_says_for_a_name_and_one_name_is_written(cx: &mut TestAppContext) {
+    let files = Files::new("map");
+    let one = files.0.join("one");
+    files.write(&files.user(), "# Mine\n[opens]\n\"*.md\" = \"text\"\n");
+    files.write(&one.join(PROJECT_FILE), "nests = 1\nopens = { a = [] }\n");
+    let text = |it: &str| Value::Text(it.into());
+    let mut registry = SettingsRegistry::default();
+    for (key, lists, default) in [
+        (
+            "opens",
+            false,
+            vec![
+                ("*.md".to_owned(), text("view")),
+                ("b".to_owned(), text("c")),
+            ],
+        ),
+        ("nests", true, vec![]),
+    ] {
+        let setting = Setting {
+            key: key.into(),
+            kind: Kind::Map { lists },
+            default: Value::Map(default.into_iter().collect()),
+            description: "For a test.".into(),
+            per_language: false,
+        };
+        registry.register(setting).unwrap();
+    }
+    let settings = cx.update(|cx| Settings::init(registry, Some(files.user()), cx));
+    let events = Events::default();
+    cx.update(|cx| {
+        let events = events.clone();
+        let told = move |_, event: &SettingsEvent, _: &mut App| {
+            events.borrow_mut().push(event.clone());
+        };
+        cx.subscribe(&settings, told).detach();
+    });
+    let one = settings.update(cx, |settings, cx| settings.open_project(&one, cx));
+    let opens = |project: Option<&Arc<Path>>, cx: &mut TestAppContext| {
+        let map = settings.read_with(cx, |it, _| it.map("opens", project.map(|it| &**it)));
+        Value::Map(map).to_string()
+    };
+    assert_eq!(opens(None, cx), "*.md = text; b = c");
+    // What is not a map of its kind is a problem, and as if it were not written.
+    let problems: Vec<_> = settings.read_with(cx, |settings, _| {
+        let problems = settings.problems();
+        problems
+            .map(|it| (it.key.clone().unwrap(), it.reason.clone()))
+            .collect()
+    });
+    let reasons = [
+        ("nests", "expected names with a list of texts each, found 1"),
+        (
+            "opens",
+            "expected names with a text in quotes each, found { a = [] }",
+        ),
+    ];
+    let reasons = reasons.map(|(key, reason)| (key.to_owned(), reason.to_owned()));
+    assert_eq!(problems, reasons);
+    events.take();
+
+    // One name, in the project: the user's file is as it was, and its other names count.
+    let set =
+        |name: &str, value: Option<&str>, project: Option<&Arc<Path>>, cx: &mut TestAppContext| {
+            let value = value.map(text);
+            let project = project.map(|it| &**it);
+            settings.update(cx, |it, cx| {
+                it.set_entry("opens", name, value.as_ref(), project, cx)
+            })
+        };
+    assert_eq!(set("b", Some("d"), Some(&one), cx), Ok(()));
+    assert_eq!(
+        fs::read_to_string(one.join(PROJECT_FILE)).unwrap(),
+        "nests = 1\nopens = { a = [], b = \"d\" }\n"
+    );
+    assert_eq!(opens(Some(&one), cx), "*.md = text; b = c", "still not one");
+    events.take();
+    files.write(&one.join(PROJECT_FILE), "opens = { b = \"d\" }\n");
+    assert_eq!(read_again(&events, cx), [changed(Some(&one), &["opens"])]);
+    assert_eq!(opens(Some(&one), cx), "*.md = text; b = d");
+    assert_eq!(opens(None, cx), "*.md = text; b = c");
+
+    // A change of the user's is one of the map in the project too; a name taken out goes
+    // back to what is under it.
+    assert_eq!(set("e", Some("f"), None, cx), Ok(()));
+    let user = fs::read_to_string(files.user()).unwrap();
+    assert_eq!(user, "# Mine\n[opens]\n\"*.md\" = \"text\"\ne = \"f\"\n");
+    assert_eq!(
+        events.take(),
+        [changed(None, &["opens"]), changed(Some(&one), &["opens"])]
+    );
+    assert_eq!(set("*.md", None, None, cx), Ok(()));
+    assert_eq!(opens(Some(&one), cx), "*.md = view; b = d; e = f");
+
+    events.take();
+
+    // Refused, with nothing written.
+    let list = Value::List(vec![]);
+    let refused = settings.update(cx, |it, cx| {
+        it.set_entry("opens", "x", Some(&list), None, cx)
+    });
+    assert_eq!(
+        refused.unwrap_err(),
+        "expected names with a text in quotes each, found { x = [] }"
+    );
+    assert_eq!(
+        set("", Some("x"), None, cx).unwrap_err(),
+        "a name is needed"
+    );
+    assert_eq!(events.take(), []);
+}

@@ -13,6 +13,8 @@ pub enum Value {
     Number(f64),
     Text(String),
     List(Vec<String>),
+    /// A text or a list of texts for each of its names: see [`Kind::Map`].
+    Map(BTreeMap<String, Value>),
 }
 
 /// The value as the user reads it, without the marks of TOML.
@@ -26,6 +28,11 @@ impl fmt::Display for Value {
             Self::Text(it) => f.write_str(it),
             Self::List(all) if all.is_empty() => f.write_str("(empty)"),
             Self::List(all) => f.write_str(&all.join(", ")),
+            Self::Map(all) if all.is_empty() => f.write_str("(empty)"),
+            Self::Map(all) => {
+                let all = all.iter().map(|(name, value)| format!("{name} = {value}"));
+                f.write_str(&all.collect::<Vec<_>>().join("; "))
+            }
         }
     }
 }
@@ -69,6 +76,12 @@ pub enum Kind {
     Choice(Vec<SharedString>),
     /// A list of texts.
     List,
+    /// A text for each of the names the user gives, or with `lists` a list of texts: a table
+    /// in the files. What the project's file says is added to what the user's says, name by
+    /// name ([`crate::Settings::map`]), not put in its place.
+    Map {
+        lists: bool,
+    },
 }
 
 impl Kind {
@@ -98,6 +111,13 @@ impl Kind {
                 let texts = all.iter().map(|it| it.as_str().map(str::to_owned));
                 texts.collect::<Option<_>>().map(Value::List)
             }
+            (Self::Map { lists }, toml::Value::Table(all)) => {
+                let inner = if *lists { Self::List } else { Self::Text };
+                let read =
+                    |(name, value): (&String, _)| Some((name.clone(), inner.read(value).ok()?));
+                let all = all.iter().map(read);
+                all.collect::<Option<_>>().map(Value::Map)
+            }
             _ => None,
         };
         read.ok_or_else(|| format!("expected {}, found {value}", self.expected()))
@@ -114,6 +134,8 @@ impl Kind {
                 format!("one of {}", all.join(", "))
             }
             Self::List => "a list of texts".into(),
+            Self::Map { lists: false } => "names with a text in quotes each".into(),
+            Self::Map { lists: true } => "names with a list of texts each".into(),
         }
     }
 
@@ -136,16 +158,26 @@ impl Kind {
     /// # Errors
     /// What it can have instead, for the user.
     pub fn check(&self, value: &Value) -> Result<(), String> {
-        let written = match value.clone() {
-            Value::Bool(it) => it.into(),
-            Value::Integer(it) => it.into(),
-            Value::Number(it) => it.into(),
-            Value::Text(it) => it.into(),
-            Value::List(it) => it.into(),
-        };
-        match self.read(&written)? {
+        match self.read(&written(value))? {
             read if read == *value => Ok(()),
             _ => Err(format!("expected {}", self.expected())),
+        }
+    }
+}
+
+/// A value as a file gives it.
+fn written(value: &Value) -> toml::Value {
+    match value.clone() {
+        Value::Bool(it) => it.into(),
+        Value::Integer(it) => it.into(),
+        Value::Number(it) => it.into(),
+        Value::Text(it) => it.into(),
+        Value::List(it) => it.into(),
+        Value::Map(all) => {
+            let all = all
+                .iter()
+                .map(|(name, value)| (name.clone(), written(value)));
+            toml::Value::Table(all.collect())
         }
     }
 }

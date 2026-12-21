@@ -20,8 +20,14 @@ struct Found {
 /// # Errors
 /// Why it cannot be done, for the user: the text is not TOML, or has something else there.
 pub(crate) fn with_value(text: &str, key: &str, value: Option<&Value>) -> Result<String, String> {
-    let wrong = |error: toml_edit::TomlError| format!("the file is not TOML: {}", error.message());
-    let document = Document::parse(text).map_err(wrong)?;
+    let document = Document::parse(text).map_err(not_toml)?;
+    // A map may be written as a group, with a header or with dots.
+    if matches!(value, None | Some(Value::Map(_))) && is_table(document.as_table(), key) {
+        return edited(text, |table| {
+            remove(table, key)?;
+            value.map_or(Ok(()), |value| insert(table, key, to_toml(value)))
+        });
+    }
     let found = find(document.as_table(), key, false)?;
     let Some(value) = value else {
         return match found {
@@ -66,6 +72,64 @@ pub(crate) fn with_value(text: &str, key: &str, value: Option<&Value>) -> Result
         true => Ok(added),
         false => edited(text, |table| insert(table, key, value)),
     }
+}
+
+fn not_toml(error: toml_edit::TomlError) -> String {
+    format!("the file is not TOML: {}", error.message())
+}
+
+/// `text` with `value` as what the map `key` has for `name` or, with `None`, without that
+/// name in it. The map is made if it is not there.
+///
+/// # Errors
+/// As [`with_value`].
+pub(crate) fn with_entry(
+    text: &str,
+    key: &str,
+    name: &str,
+    value: Option<&Value>,
+) -> Result<String, String> {
+    let mut document: DocumentMut = text.parse().map_err(not_toml)?;
+    if item_mut(document.as_table_mut(), key).is_none() {
+        let Some(value) = value else {
+            return Ok(text.to_owned());
+        };
+        let one = Value::Map([(name.to_owned(), value.clone())].into());
+        return with_value(text, key, Some(&one));
+    }
+    edited(text, |table| {
+        let item = item_mut(table, key);
+        if let Some(map) = item.and_then(Item::as_table_like_mut) {
+            match value {
+                Some(value) => drop(map.insert(name, Item::Value(to_toml(value)))),
+                None => drop(map.remove(name)),
+            }
+            // In braces, this puts the spaces of a new one as those of the others.
+            map.fmt();
+            return Ok(());
+        }
+        Err(format!("the file has '{key}' as a value"))
+    })
+}
+
+/// What `table` has as `key`, a value or a group, however its groups are written.
+fn item_mut<'a>(table: &'a mut dyn TableLike, key: &str) -> Option<&'a mut Item> {
+    if table.contains_key(key) {
+        return table.get_mut(key);
+    }
+    let (name, rest) = group_of(&*table, key)?;
+    item_mut(table.get_mut(&name)?.as_table_like_mut()?, rest)
+}
+
+/// Whether `table` has `key` as a group that is not in braces.
+fn is_table(table: &dyn TableLike, key: &str) -> bool {
+    table.iter().any(|(name, item)| match inside(key, name) {
+        _ if name == key => item.is_table(),
+        Some(rest) => item
+            .as_table_like()
+            .is_some_and(|inner| is_table(inner, rest)),
+        None => false,
+    })
 }
 
 /// Whether `table` has the group `group`, however it is written.
@@ -171,6 +235,12 @@ fn to_toml(value: &Value) -> toml_edit::Value {
         Value::Number(it) => (*it).into(),
         Value::Text(it) => it.as_str().into(),
         Value::List(all) => all.iter().map(String::as_str).collect::<Array>().into(),
+        Value::Map(all) => {
+            let all = all
+                .iter()
+                .map(|(name, value)| (name.as_str(), to_toml(value)));
+            InlineTable::from_iter(all).into()
+        }
     }
 }
 
@@ -276,6 +346,82 @@ mod tests {
         assert!(wrong("a = \n").starts_with("the file is not TOML: "));
         assert_eq!(wrong("[a.b]\nc = 1\n"), "the file has 'b' as a group");
         assert_eq!(wrong("a = 1\n"), "the file has 'a' as a value");
+    }
+
+    #[test]
+    fn a_name_of_a_map_is_written_and_taken_out_where_the_map_is() {
+        let text = |value: &str| Value::Text(value.into());
+        let entry = |file: &str, name: &str, value: Option<&str>| {
+            let value = value.map(text);
+            with_entry(file, "a.opens", name, value.as_ref()).unwrap()
+        };
+        // The map is made, in its group if there is one.
+        assert_eq!(
+            entry("", "*.md", Some("text")),
+            "[a]\nopens = { \"*.md\" = \"text\" }\n"
+        );
+        assert_eq!(
+            entry("# Mine\n[a]\nx = 1 # one\n", "b", Some("c")),
+            "# Mine\n[a]\nx = 1 # one\nopens = { b = \"c\" }\n"
+        );
+        // In braces, under a header and with dots: one more, another value, one less.
+        for (file, added, changed, left) in [
+            (
+                "[a]\nopens = { b = \"c\" } # all\nx = 1\n",
+                "[a]\nopens = { b = \"c\", \"*.md\" = \"text\" } # all\nx = 1\n",
+                "[a]\nopens = { b = \"d\" } # all\nx = 1\n",
+                "[a]\nopens = {} # all\nx = 1\n",
+            ),
+            (
+                "# Mine\n[a.opens]\nb = \"c\"\n\n[z]\nx = 1\n",
+                "# Mine\n[a.opens]\nb = \"c\"\n\"*.md\" = \"text\"\n\n[z]\nx = 1\n",
+                "# Mine\n[a.opens]\nb = \"d\"\n\n[z]\nx = 1\n",
+                "# Mine\n[a.opens]\n\n[z]\nx = 1\n",
+            ),
+            (
+                "[a]\nx = 1\nopens.b = \"c\"\n",
+                "[a]\nx = 1\nopens.b = \"c\"\nopens.\"*.md\" = \"text\"\n",
+                "[a]\nx = 1\nopens.b = \"d\"\n",
+                "[a]\nx = 1\n",
+            ),
+        ] {
+            assert_eq!(entry(file, "*.md", Some("text")), added);
+            assert_eq!(entry(file, "b", Some("d")), changed);
+            assert_eq!(entry(file, "b", None), left);
+            assert_eq!(entry(file, "other", None), file);
+        }
+        assert_eq!(entry("x = 1\n", "b", None), "x = 1\n");
+        let wrong = with_entry("[a]\nopens = 1\n", "a.opens", "b", Some(&text("c")));
+        assert_eq!(wrong.unwrap_err(), "the file has 'a.opens' as a value");
+    }
+
+    #[test]
+    fn a_whole_map_is_written_and_taken_out_however_it_is_written() {
+        let lists = |all: &[(&str, &[&str])]| {
+            let list = |it: &[&str]| Value::List(it.iter().map(|one| (*one).into()).collect());
+            let all = all
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), list(value)));
+            Value::Map(all.collect())
+        };
+        let map = lists(&[("*.dart", &["$1.g.dart", "$1.part.dart"]), ("b", &[])]);
+        let written = "nests = { \"*.dart\" = [\"$1.g.dart\", \"$1.part.dart\"], b = [] }\n";
+        assert_eq!(with_value("", "nests", Some(&map)).unwrap(), written);
+        assert_eq!(
+            with_value("nests = { c = [] }\n", "nests", Some(&map)).unwrap(),
+            written
+        );
+        let headed = "x = 1\n\n[nests]\nc = []\n\n[z]\ny = 2\n";
+        let left: toml::Table = with_value(headed, "nests", None).unwrap().parse().unwrap();
+        assert_eq!(left, "x = 1\n[z]\ny = 2\n".parse().unwrap());
+        let set: toml::Table = with_value(headed, "nests", Some(&map))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            set,
+            format!("x = 1\n{written}[z]\ny = 2\n").parse().unwrap()
+        );
     }
 
     #[test]

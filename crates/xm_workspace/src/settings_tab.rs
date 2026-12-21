@@ -40,11 +40,11 @@ pub(crate) struct Row {
 
 impl Row {
     /// What its text field has while nothing is typed, if it has one: the value or, for a
-    /// list, nothing, as the field is for one more.
+    /// list or a map, nothing, as the field is for one more.
     fn field_text(&self) -> Option<String> {
         match (&self.kind, &self.value) {
             (Kind::Bool | Kind::Choice(_), _) => None,
-            (Kind::List, _) => Some(String::new()),
+            (Kind::List | Kind::Map { .. }, _) => Some(String::new()),
             (_, Value::Text(text)) => Some(text.clone()),
             (_, value) => Some(value.to_string()),
         }
@@ -137,14 +137,17 @@ impl SettingsTab {
             }
             let place = project.as_deref();
             let modified = settings.set_in(&setting.key, place).is_some();
-            let value = settings.value(&setting.key, place)?;
+            let value = match setting.kind {
+                Kind::Map { .. } => Value::Map(settings.map(&setting.key, place)),
+                _ => settings.value(&setting.key, place)?.clone(),
+            };
             Some(Row {
                 category: category.into(),
                 title: title.into(),
                 key: setting.key.clone(),
                 description: setting.description.clone(),
                 kind: setting.kind.clone(),
-                value: value.clone(),
+                value,
                 modified_from: modified.then(|| setting.default.to_string().into()),
             })
         };
@@ -196,6 +199,25 @@ impl SettingsTab {
         self.answer(key, set, cx);
     }
 
+    /// Writes what a map has for `name` to the file of the scope, or takes the name out of
+    /// it.
+    fn set_entry(
+        &mut self,
+        key: &SharedString,
+        name: &str,
+        value: Option<&Value>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = Settings::global(cx) else {
+            return;
+        };
+        let place = self.place(cx);
+        let set = settings.update(cx, |it, cx| {
+            it.set_entry(key, name, value, place.as_deref(), cx)
+        });
+        self.answer(key, set, cx);
+    }
+
     fn answer(&mut self, key: &SharedString, set: Result<(), String>, cx: &mut Context<Self>) {
         match set {
             Ok(()) => {
@@ -212,7 +234,7 @@ impl SettingsTab {
     }
 
     /// Takes what was typed in the field of a setting, if anything was: as its value or, for
-    /// a list, as one more in it.
+    /// a list, as one more in it, or for a map, as what it has for a name.
     fn take_typed(&mut self, key: &SharedString, cx: &mut Context<Self>) {
         let (Some(field), Some(settings)) = (self.fields.get(key), Settings::global(cx)) else {
             return;
@@ -226,6 +248,12 @@ impl SettingsTab {
         let Some(setting) = settings.registry().get(key) else {
             return;
         };
+        if let Kind::Map { lists } = setting.kind {
+            return match typed_entry(&text, lists) {
+                Ok((name, value)) => self.set_entry(key, &name, Some(&value), cx),
+                Err(reason) => self.answer(key, Err(reason), cx),
+            };
+        }
         let value = match settings.value(key, place.as_deref()) {
             Some(Value::List(all)) => {
                 let all = all.iter().cloned().chain([text]);
@@ -249,8 +277,10 @@ impl SettingsTab {
             let field = self.fields.entry(key.clone()).or_insert_with(|| {
                 let editor = cx.new(|cx| {
                     let mut editor = Editor::single_line(window, cx);
-                    if row.kind == Kind::List {
-                        editor.set_placeholder("Add");
+                    match row.kind {
+                        Kind::List => editor.set_placeholder("Add"),
+                        Kind::Map { .. } => editor.set_placeholder("name = value"),
+                        _ => {}
                     }
                     editor
                 });
@@ -337,10 +367,69 @@ impl SettingsTab {
                 let more = self.render_field(key, cx);
                 line().children(items).children(more).into_any_element()
             }
+            (Kind::Map { .. }, Value::Map(all)) => {
+                let entries = all
+                    .iter()
+                    .map(|(name, value)| self.render_entry(key, name, value, cx));
+                let entries: Vec<_> = entries.collect();
+                let rows = div().flex().flex_col().items_start().gap(px(4.0));
+                rows.children(entries)
+                    .children(self.render_field(key, cx))
+                    .into_any_element()
+            }
             _ => line()
                 .children(self.render_field(key, cx))
                 .into_any_element(),
         }
+    }
+
+    /// The names the map `key` has in the file of the scope: those that can be taken out.
+    pub(crate) fn own_names(&self, key: &str, cx: &App) -> Vec<String> {
+        let place = self.place(cx);
+        let settings = Settings::global(cx);
+        let set = settings.and_then(|all| all.read(cx).set_in(key, place.as_deref()).cloned());
+        match set {
+            Some(Value::Map(here)) => here.into_keys().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// One name of a map with what it has for it. The cross takes it out of the file of the
+    /// scope, so one that comes from elsewhere has none: it is changed by typing its name.
+    fn render_entry(
+        &self,
+        key: &SharedString,
+        name: &str,
+        value: &Value,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let place = self.place(cx);
+        let is_here = self.own_names(key, cx).iter().any(|own| own == name);
+        let muted = xm_theme::colors(cx).text_muted;
+        let (key, name) = (key.clone(), name.to_owned());
+        let selector = format!("setting-entry-{key}-{name}");
+        let entry = div().flex().items_center().gap_2();
+        let entry = entry.debug_selector(move || selector);
+        let entry = entry
+            .child(name.clone())
+            .child(div().text_color(muted).child("="))
+            .child(value.to_string());
+        if !is_here {
+            let from = if place.is_some() {
+                "not of the project"
+            } else {
+                "default"
+            };
+            return entry.child(div().text_color(muted).child(format!("({from})")));
+        }
+        let selector = format!("setting-remove-{key}-{name}");
+        let remove = xm_theme::button(false, cx)
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.set_entry(&key, &name, None, cx)))
+            .child("\u{d7}");
+        entry.child(remove)
     }
 
     fn render_row(&self, row: Row, cx: &mut Context<Self>) -> Div {
@@ -476,6 +565,22 @@ impl SettingsTab {
             .overflow_y_scroll()
             .children(entries)
     }
+}
+
+/// What `name = value` typed in the field of a map says: with `lists`, the value is a list,
+/// its texts with commas between them.
+fn typed_entry(text: &str, lists: bool) -> Result<(String, Value), String> {
+    let parts = text.split_once('=');
+    let (name, value) = parts.ok_or("write it as name = value")?;
+    let value = value.trim();
+    let value = match lists {
+        true => {
+            let all = value.split(',').map(str::trim).filter(|it| !it.is_empty());
+            Value::List(all.map(str::to_owned).collect())
+        }
+        false => Value::Text(value.to_owned()),
+    };
+    Ok((name.trim().to_owned(), value))
 }
 
 /// The category and the title of a setting, from its key: `editor.font_size` is "Font Size"
