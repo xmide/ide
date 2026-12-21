@@ -1,0 +1,285 @@
+//! A window detached from the main one: tabs, and nothing else (decision-69).
+//!
+//! It is not a Workspace. It belongs to the Workspace of the window its first tab came from,
+//! which keeps what is of the project: the open files and their documents, saving, the
+//! language servers. So a file open in both windows is one document. What the window has of
+//! its own is an [`EditorArea`], which the Workspace keeps beside that of its own window.
+//!
+//! The area the user is in is the one the Workspace has in `area`: the others wait in
+//! `other_areas`. They change places when a pane of another window is made the active one,
+//! by a press in it or by its window coming to the front, so whatever is done with "the
+//! active pane" is done where the user is, and with the window they are in.
+//!
+//! The root of the window is a [`DetachedWindow`]: it draws the pane of its area, holds the
+//! focus of its window and takes the Workspace's commands that can be used now, which are
+//! given its own window.
+
+use gpui::{
+    AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+};
+
+use crate::editor_area::EditorArea;
+use crate::{Pane, Workspace};
+
+/// What a detached window draws. See the module.
+pub struct DetachedWindow {
+    workspace: Entity<Workspace>,
+    /// Has the keyboard when nothing in the pane does.
+    focus_handle: FocusHandle,
+}
+
+impl DetachedWindow {
+    fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // What is usable, and which pane is in use, is the Workspace's to say.
+        cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                let workspace = this.workspace.clone();
+                workspace.update(cx, |workspace, cx| workspace.window_activated(window, cx));
+            }
+        })
+        .detach();
+        let closing = workspace.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            let closing = closing.update(cx, |workspace, cx| {
+                workspace.detached_window_should_close(window, cx)
+            });
+            closing.unwrap_or(true)
+        });
+        Self {
+            workspace,
+            focus_handle: cx.focus_handle(),
+        }
+    }
+}
+
+impl Focusable for DetachedWindow {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for DetachedWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = xm_theme::colors(cx);
+        let its = window.window_handle();
+        let (root, pane) = self.workspace.update(cx, |workspace, cx| {
+            let root = workspace.handle_usable_commands(div(), cx);
+            let area = workspace.areas().find(|area| area.window == its);
+            (root, area.map(|area| area.pane.clone()))
+        });
+        root.track_focus(&self.focus_handle)
+            .size_full()
+            .bg(colors.editor_background)
+            .text_color(colors.text)
+            .text_sm()
+            .children(pane)
+    }
+}
+
+impl Workspace {
+    /// The area in use, then the others.
+    pub(crate) fn areas(&self) -> impl Iterator<Item = &EditorArea> {
+        std::iter::once(&self.area).chain(&self.other_areas)
+    }
+
+    /// The panes of every window of this Workspace, those of the one in use first.
+    pub(crate) fn all_panes(&self) -> Vec<Entity<Pane>> {
+        let panes = self.areas().flat_map(|area| &area.panes);
+        panes.cloned().collect()
+    }
+
+    /// The area of this Workspace's own window.
+    pub(crate) fn main_area(&self) -> &EditorArea {
+        let main = self.areas().find(|area| !area.detached);
+        main.expect("the main window has an area")
+    }
+
+    pub(crate) fn main_area_mut(&mut self) -> &mut EditorArea {
+        let areas = std::iter::once(&mut self.area).chain(&mut self.other_areas);
+        let main = areas.into_iter().find(|area| !area.detached);
+        main.expect("the main window has an area")
+    }
+
+    /// How many windows are detached from this one.
+    pub fn detached_window_count(&self) -> usize {
+        self.areas().filter(|area| area.detached).count()
+    }
+
+    /// `window`, one of this Workspace's, came to the front: the user is in its area.
+    pub(crate) fn window_activated(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let its = window.window_handle();
+        let pane = self.areas().find(|area| area.window == its);
+        if let Some(pane) = pane.map(|area| area.pane.clone()) {
+            self.activate_pane(&pane, cx);
+        }
+    }
+
+    /// Whether Move Tab to New Window would do anything: there is a tab, and it is not
+    /// alone in a detached window already.
+    pub(crate) fn can_move_tab_to_new_window(&self, cx: &App) -> bool {
+        let tabs = self.area.pane.read(cx).tab_count();
+        tabs > 1 || (tabs == 1 && !self.area.detached)
+    }
+
+    /// The Move Tab to New Window action: the active tab goes to a window of its own, which
+    /// draws nothing else, and the user with it. It is the same tab, with its view.
+    pub fn move_tab_to_new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_move_tab_to_new_window(cx) {
+            return;
+        }
+        let source = self.area.pane.clone();
+        let Some(view) = source.read(cx).active_view().map(|view| view.entity_id()) else {
+            return;
+        };
+        let title = source.read(cx).active_title().cloned().unwrap_or_default();
+        // Beside the window it leaves, and smaller: it has no docks.
+        let from = window.bounds();
+        let extent = size(
+            from.size.width.min(px(900.0)),
+            from.size.height.min(px(640.0)),
+        );
+        let bounds = Bounds::new(from.origin + point(px(56.0), px(56.0)), extent);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title),
+                ..Default::default()
+            }),
+            window_min_size: Some(size(px(320.0), px(200.0))),
+            ..Default::default()
+        };
+        // Once this is done: the window's root and its pane are made by this Workspace.
+        let workspace = cx.entity();
+        cx.defer(move |cx| {
+            let opened = cx.open_window(options, |window, cx| {
+                let root = cx.new(|cx| DetachedWindow::new(workspace.clone(), window, cx));
+                workspace.update(cx, |workspace, cx| {
+                    workspace.adopt_tab(&source, view, window, cx)
+                });
+                root
+            });
+            if let Err(error) = opened {
+                eprintln!("xmide: cannot open a window for the tab: {error}");
+            }
+        });
+    }
+
+    /// Gives `window`, just opened, an area with the tab of `source` that shows `view`.
+    fn adopt_tab(
+        &mut self,
+        source: &Entity<Pane>,
+        view: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut area = EditorArea::new(window, cx);
+        area.detached = true;
+        let pane = area.pane.clone();
+        let taken = source.update(cx, |source, cx| {
+            cx.notify();
+            source.take_tab(source.index_of(view)?)
+        });
+        if let Some(taken) = taken {
+            pane.update(cx, |pane, _| pane.add_tab(taken));
+        }
+        self.other_areas.push(area);
+        // The pane it left may be empty: before the new one is the one in use.
+        self.remove_empty_pane(source, window, cx);
+        self.activate_pane(&pane, cx);
+        self.focus_active_tab(window, cx);
+        window.activate_window();
+        cx.notify();
+    }
+
+    /// If `pane`, which has no tab left, is the pane of a detached window: closes that
+    /// window and forgets its area. The user is then in the main window.
+    pub(crate) fn close_detached_window_of(
+        &mut self,
+        pane: &Entity<Pane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let of_pane = |area: &EditorArea| area.detached && area.panes.contains(pane);
+        if !self.areas().any(of_pane) {
+            return false;
+        }
+        let main = self.main_area().pane.clone();
+        self.activate_pane(&main, cx);
+        let Some(at) = self.other_areas.iter().position(of_pane) else {
+            return false;
+        };
+        let its = self.other_areas.remove(at).window;
+        self.forget_closed_tabs(cx);
+        Self::remove_window(its, window, cx);
+        self.focus_active_tab(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Closes the window `its`, which may be `window`, the one that is being worked in.
+    fn remove_window(its: AnyWindowHandle, window: &mut Window, cx: &mut App) {
+        if its == window.window_handle() {
+            window.remove_window();
+        } else {
+            // Another window: when this one is done, as it may be drawing.
+            cx.defer(move |cx| {
+                let _ = its.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+    }
+
+    /// The system asks this when the user closes a detached window. Its tabs are closed as
+    /// they are one by one, asking about unsaved changes; the window goes with the last
+    /// one, so the answer here is always no.
+    fn detached_window_should_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let its = window.window_handle();
+        let Some(area) = self.areas().find(|area| area.window == its) else {
+            return true;
+        };
+        let views: Vec<_> = area
+            .panes
+            .iter()
+            .flat_map(|pane| {
+                let pane = pane.read(cx);
+                let views = (0..pane.tab_count()).filter_map(|index| pane.view(index));
+                views.map(|view| view.entity_id()).collect::<Vec<_>>()
+            })
+            .collect();
+        if views.is_empty() {
+            let pane = area.pane.clone();
+            return !self.close_detached_window_of(&pane, window, cx);
+        }
+        cx.spawn_in(window, async move |workspace, cx| {
+            for view in views {
+                let closing = workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.close_tab_asking(view, window, cx)
+                });
+                // The user keeps one: the window stays, with what is left.
+                let Ok(closing) = closing else {
+                    return;
+                };
+                if !closing.await {
+                    return;
+                }
+            }
+        })
+        .detach();
+        false
+    }
+
+    /// Closes the windows detached from this one, which is closing. Their tabs have been
+    /// asked about already.
+    pub(crate) fn close_detached_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let main = self.main_area().pane.clone();
+        self.activate_pane(&main, cx);
+        for area in std::mem::take(&mut self.other_areas) {
+            Self::remove_window(area.window, window, cx);
+        }
+    }
+}
