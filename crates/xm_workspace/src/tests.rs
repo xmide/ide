@@ -39,6 +39,8 @@ fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vi
             .bind("cmd-shift-p", "workspace.toggle_command_palette")
             .bind("cmd-shift-o", "workspace.go_to_file")
             .bind("cmd-p", "workspace.search_everywhere")
+            .bind("ctrl--", "workspace.go_back")
+            .bind("ctrl-shift--", "workspace.go_forward")
             .bind_in(
                 Explorer::KEY_CONTEXT,
                 "cmd-backspace",
@@ -18456,4 +18458,100 @@ fn search_everywhere_lists_files_commands_and_symbols_in_groups(cx: &mut TestApp
     assert_eq!(open(cx), (false, true, false));
     cx.dispatch_action(SearchEverywhere);
     assert_eq!(open(cx), (false, false, true));
+}
+
+#[gpui::test]
+fn go_back_and_go_forward_go_through_the_places_visited(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("places", &["a.txt", "b.txt", "c.txt"]);
+    let root = folder.0.canonicalize().unwrap();
+    let lines: String = (0..300).map(|line| format!("line {line}\n")).collect();
+    std::fs::write(root.join("a.txt"), lines).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+        cx.run_until_parked();
+    };
+    // The cursor of the active editor goes to the start of `line`, counted from one.
+    let move_to = |line: usize, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let editor = workspace.active_editor(cx).unwrap();
+            editor.update(cx, |editor, cx| {
+                let at = xm_text::Point::new(line - 1, 0);
+                let offset = editor.buffer().point_to_offset(at).unwrap();
+                editor.set_selections(xm_text::Selection::cursor(offset).into(), cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    let at = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let title = workspace.pane().read(cx).active_title().cloned();
+            let position = workspace.position_status(cx);
+            format!(
+                "{} {}",
+                title.unwrap_or_default(),
+                position.unwrap_or_default()
+            )
+        })
+    };
+    let can = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let back = window.is_action_available(&GoBack, cx);
+            (back, window.is_action_available(&GoForward, cx))
+        })
+    };
+    let press = |what: &'static str, cx: &mut gpui::VisualTestContext| {
+        let at = cx.debug_bounds(what).expect(what).center();
+        cx.simulate_click(at, Modifiers::default());
+    };
+
+    // Nowhere to go; and a few lines down is still the same place.
+    open("a.txt", cx);
+    assert_eq!(can(cx), (false, false));
+    move_to(4, cx);
+    assert_eq!(can(cx), (false, false));
+    press("title-go-back", cx);
+    assert_eq!(at(cx), "a.txt 4:1");
+    // A jump, and another file.
+    move_to(201, cx);
+    assert_eq!(can(cx), (true, false));
+    open("b.txt", cx);
+
+    cx.simulate_keystrokes("ctrl--");
+    assert_eq!(at(cx), "a.txt 201:1");
+    assert_eq!(can(cx), (true, true));
+    cx.simulate_keystrokes("ctrl--");
+    assert_eq!(at(cx), "a.txt 4:1");
+    assert_eq!(can(cx), (false, true));
+    cx.simulate_keystrokes("ctrl--");
+    assert_eq!(at(cx), "a.txt 4:1");
+    cx.simulate_keystrokes("ctrl-shift--");
+    assert_eq!(at(cx), "a.txt 201:1");
+    // The buttons do the same.
+    press("title-go-forward", cx);
+    assert_eq!(at(cx), "b.txt 1:1");
+    assert_eq!(can(cx), (true, false));
+    press("title-go-back", cx);
+    assert_eq!(at(cx), "a.txt 201:1");
+    says_what_it_does("title-go-forward", "Go Forward", cx);
+
+    // Somewhere new: no way forward any more. A file that was closed is opened again.
+    open("c.txt", cx);
+    assert_eq!(can(cx), (true, false));
+    open("a.txt", cx);
+    cx.dispatch_action(CloseActiveTab);
+    assert_eq!(at(cx), "b.txt 1:1");
+    cx.simulate_keystrokes("ctrl--");
+    assert_eq!(at(cx), "a.txt 201:1");
+
+    // One that is gone is passed over: c, which was before this, and with it the place
+    // that is the one the user is at.
+    std::fs::remove_file(root.join("c.txt")).unwrap();
+    cx.simulate_keystrokes("ctrl--");
+    assert_eq!(at(cx), "a.txt 4:1");
+    assert_eq!(can(cx), (false, true));
 }

@@ -88,6 +88,7 @@ mod pane_group;
 mod panel_header;
 mod panes;
 mod placeholder_panel;
+mod places;
 mod platform;
 mod problem_marks;
 mod problem_steps;
@@ -245,6 +246,8 @@ actions!(
         ToggleCommandPalette,
         GoToFile,
         SearchEverywhere,
+        GoBack,
+        GoForward,
         ReopenWith,
         FindInFiles,
         ReplaceInFiles,
@@ -338,6 +341,8 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Search Everywhere...",
         SearchEverywhere,
     )?;
+    registry.register("workspace.go_back", "Go Back", GoBack)?;
+    registry.register("workspace.go_forward", "Go Forward", GoForward)?;
     registry.register("workspace.reopen_with", "Reopen With...", ReopenWith)?;
     registry.register("workspace.find_in_files", "Find in Files", FindInFiles)?;
     registry.register(
@@ -544,6 +549,8 @@ pub struct Workspace {
     file_finder: Option<(Entity<FileFinder>, Subscription)>,
     /// The popup that looks for files, commands and symbols at once, while it is open.
     search_everywhere: Option<(Entity<search_everywhere::SearchEverywhere>, Subscription)>,
+    /// The places the user has been, to go back to. See `places.rs`.
+    places: places::Places,
     /// The kinds of file (`*.png`) the user was asked about, as several default editors are
     /// for them, and answered or closed the list: not asked again in this window.
     asked_editors: HashSet<String>,
@@ -776,6 +783,7 @@ impl Workspace {
             command_palette: None,
             file_finder: None,
             search_everywhere: None,
+            places: places::Places::default(),
             asked_editors: HashSet::new(),
             file_index: None,
             project_roots: project_roots::FoundRoots::default(),
@@ -900,6 +908,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<Editor> {
         let editor = cx.new(|cx| Editor::for_document(document, window, cx));
+        // Its cursor may have moved: see `places.rs`.
+        cx.observe(&editor, |this, _, cx| this.note_place(cx))
+            .detach();
         // The pane draws the tab but cannot ask its view anything, so the editor's state
         // is passed on. The subscription ends by itself when the tab closes and the editor
         // is dropped.

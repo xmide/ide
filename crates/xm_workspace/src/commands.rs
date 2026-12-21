@@ -105,6 +105,9 @@ impl Workspace {
         let root = on::<GoToFile>(root, true, |it, w, cx| it.toggle_go_to_file(w, cx), cx);
         let everywhere: Act = |it, w, cx| it.toggle_search_everywhere(w, cx);
         let root = on::<SearchEverywhere>(root, true, everywhere, cx);
+        let (back, forward) = (self.places.can_go(true), self.places.can_go(false));
+        let root = on::<GoBack>(root, back, |it, w, cx| it.go_to_place(true, w, cx), cx);
+        let root = on::<GoForward>(root, forward, |it, w, cx| it.go_to_place(false, w, cx), cx);
         let root = on::<CloseWindow>(root, true, |it, w, cx| it.close_window(w, cx), cx);
         // In whichever window: the active pane is of the one they are used in.
         let right: Act = |it, w, cx| drop(it.split_active_tab(Direction::Right, w, cx));

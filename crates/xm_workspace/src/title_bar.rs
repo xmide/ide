@@ -94,7 +94,12 @@ impl Workspace {
                     .pl(start)
                     .pr_2()
                     .flex()
-                    .children(switcher),
+                    .items_center()
+                    .children(switcher)
+                    // Beside the field.
+                    .child(div().flex_1())
+                    .child(self.render_place_button(true, cx))
+                    .child(self.render_place_button(false, cx)),
             )
             .child(self.render_search_field(field, cx))
             .child(

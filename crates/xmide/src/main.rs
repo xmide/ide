@@ -41,6 +41,8 @@ fn default_keymap() -> Keymap {
         .bind("cmd-shift-p", "workspace.toggle_command_palette")
         .bind("cmd-shift-o", "workspace.go_to_file")
         .bind("cmd-p", "workspace.search_everywhere")
+        .bind("ctrl--", "workspace.go_back")
+        .bind("ctrl-shift--", "workspace.go_forward")
         .bind_in(
             Explorer::KEY_CONTEXT,
             "cmd-backspace",
