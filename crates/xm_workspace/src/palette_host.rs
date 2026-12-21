@@ -181,7 +181,8 @@ impl Workspace {
         }
     }
 
-    /// The popup that is open, if any, on a layer over the whole window.
+    /// The popup that is open, if any, on a layer over the whole of `window`, if that is the
+    /// window the user is in: the one it was asked from.
     /// It is where the search field of the title bar is, over it.
     pub(crate) fn render_palette_overlay(
         &self,
@@ -193,6 +194,9 @@ impl Workspace {
         let finder = self.file_finder.as_ref();
         let finder = finder.map(|(finder, _)| AnyView::from(finder.clone()));
         let popup = palette.or(finder)?;
+        if self.area.window != window.window_handle() {
+            return None;
+        }
         let available = window.viewport_size().width;
         let width = search_field_width(available).max(MIN_WIDTH.min(available - px(16.0)));
         let top = search_field_top(xm_theme::sizes(cx).title_bar_height);

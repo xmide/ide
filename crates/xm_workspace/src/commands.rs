@@ -93,6 +93,12 @@ impl Workspace {
         let root = on::<CloseActiveTab>(root, tabs > 0 || several, close, cx);
         let root = on::<ActivateNextTab>(root, tabs > 1, next, cx);
         let root = on::<ActivatePreviousTab>(root, tabs > 1, previous, cx);
+        // Of every window of this Workspace, the detached ones too: they are done in the one
+        // they are used in.
+        let palette: Act = |it, w, cx| it.toggle_command_palette(w, cx);
+        let root = on::<ToggleCommandPalette>(root, true, palette, cx);
+        let root = on::<GoToFile>(root, true, |it, w, cx| it.toggle_go_to_file(w, cx), cx);
+        let root = on::<CloseWindow>(root, true, |it, w, cx| it.close_window(w, cx), cx);
         // In whichever window: the active pane is of the one they are used in.
         let right: Act = |it, w, cx| drop(it.split_active_tab(Direction::Right, w, cx));
         let down: Act = |it, w, cx| drop(it.split_active_tab(Direction::Down, w, cx));

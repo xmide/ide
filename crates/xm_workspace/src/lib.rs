@@ -1078,12 +1078,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, action: &HideBottomPanel, window, cx| {
                 this.hide_bottom_panel(&action.id, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
-                this.toggle_command_palette(window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &GoToFile, window, cx| this.toggle_go_to_file(window, cx)),
-            )
             .on_action(
                 cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),
             )
@@ -1094,9 +1088,6 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &OpenFile, window, cx| this.prompt_for_files(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
             )
             .on_action(|_: &Minimise, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())

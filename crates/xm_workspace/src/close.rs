@@ -152,9 +152,15 @@ impl Workspace {
         .detach();
     }
 
-    /// Close Window: as its red button does.
+    /// Close Window: as its red button does, in the main window or in a detached one.
     pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.window_should_close(window, cx) {
+        let its = window.window_handle();
+        let detached = self.areas().any(|area| area.detached && area.window == its);
+        let closes = match detached {
+            true => self.detached_window_should_close(window, cx),
+            false => self.window_should_close(window, cx),
+        };
+        if closes {
             window.remove_window();
         }
     }

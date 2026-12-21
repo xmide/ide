@@ -16,16 +16,19 @@
 
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable, MouseButton,
-    MouseMoveEvent, MouseUpEvent, TitlebarOptions, Window, WindowBounds, WindowOptions, div, point,
-    prelude::*, px, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, Window, WindowBounds,
+    WindowControlArea, WindowOptions, div, point, prelude::*, px, size,
 };
 
 use crate::editor_area::EditorArea;
-use crate::{Pane, Workspace};
+use crate::window_frame::frame_background;
+use crate::{Minimise, Pane, Workspace, Zoom, platform};
 
 /// What a detached window draws. See the module.
 pub struct DetachedWindow {
     workspace: Entity<Workspace>,
+    /// What the window is called, for the system: its active tab, as told last.
+    title: Option<SharedString>,
     /// Has the keyboard when nothing in the pane does.
     focus_handle: FocusHandle,
 }
@@ -50,6 +53,7 @@ impl DetachedWindow {
         });
         Self {
             workspace,
+            title: None,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -66,7 +70,7 @@ impl Render for DetachedWindow {
         let colors = xm_theme::colors(cx);
         let its = window.window_handle();
         let workspace = self.workspace.clone();
-        let (root, panes) = workspace.update(cx, |workspace, cx| {
+        let (root, panes, title, popup) = workspace.update(cx, |workspace, cx| {
             let root = workspace.handle_usable_commands(div(), cx);
             let root = root
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -76,16 +80,49 @@ impl Render for DetachedWindow {
                     MouseButton::Left,
                     cx.listener(|this, _: &MouseUpEvent, window, cx| this.end_drags(window, cx)),
                 );
-            (root, workspace.render_panes(its, cx))
+            let area = workspace.areas().find(|area| area.window == its);
+            let title = area.and_then(|area| area.pane.read(cx).active_title().cloned());
+            let popup = workspace.render_palette_overlay(window, cx);
+            (root, workspace.render_panes(its, cx), title, popup)
         });
+        // The system lists the window by this name.
+        if self.title != title {
+            window.set_window_title(title.as_ref().map_or("xmide", |title| title.as_ref()));
+            self.title.clone_from(&title);
+        }
+        // The strip the system leaves to us: the frame's colours, and the window is moved
+        // by it.
+        let strip = div()
+            .debug_selector(|| "detached-title".into())
+            .h(xm_theme::sizes(cx).title_bar_height)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(frame_background(&colors))
+            .text_color(colors.frame_text)
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(
+                MouseButton::Left,
+                |event: &MouseDownEvent, window, _| match event.click_count {
+                    2 => window.titlebar_double_click(),
+                    _ => platform::start_window_move(window),
+                },
+            )
+            .children(title);
         root.track_focus(&self.focus_handle)
+            .on_action(|_: &Minimise, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(colors.editor_background)
             .text_color(colors.text)
             .text_sm()
+            .child(strip)
             .child(panes)
+            .children(popup)
     }
 }
 
@@ -179,10 +216,8 @@ impl Workspace {
         let bounds = Bounds::new(from.origin + point(px(56.0), px(56.0)), extent);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(title),
-                ..Default::default()
-            }),
+            // Its strip is drawn here, in the theme, as that of the main window is.
+            titlebar: Some(crate::title_bar_options(title)),
             window_min_size: Some(size(px(320.0), px(200.0))),
             ..Default::default()
         };
@@ -270,7 +305,7 @@ impl Workspace {
     /// The system asks this when the user closes a detached window. Its tabs are closed as
     /// they are one by one, asking about unsaved changes; the window goes with the last
     /// one, so the answer here is always no.
-    fn detached_window_should_close(
+    pub(crate) fn detached_window_should_close(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

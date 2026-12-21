@@ -16434,3 +16434,104 @@ fn a_detached_window_splits_its_area_and_has_tabs_dragged_inside_it(cx: &mut Tes
     assert_eq!(state(&mut main), "[a]");
     assert_eq!(main.update(|_, cx| cx.windows().len()), 1);
 }
+
+#[gpui::test]
+fn a_detached_window_has_the_palette_a_title_bar_and_its_window_commands(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("detached-palette", &["a.txt", "b.txt", "c.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, main) = open_new_window(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    workspace.update_in(main, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            workspace.open_file(root.join(name), window, cx);
+        }
+    });
+    main.dispatch_action(MoveTabToNewWindow);
+    main.run_until_parked();
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    let window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut other = gpui::VisualTestContext::from_window(window, &main);
+    let panes = |detached: bool, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let area = workspace.areas().find(|area| area.detached == detached);
+            let panes = area.unwrap().panes.iter();
+            let titles = |pane: &Entity<Pane>| {
+                let pane = pane.read(cx);
+                let titles = (0..pane.tab_count()).map(|index| pane.title(index).unwrap());
+                titles
+                    .map(|title| title.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            panes.map(titles).collect::<Vec<_>>().join(" | ")
+        })
+    };
+    let open = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            (
+                workspace.command_palette.is_some(),
+                workspace.file_finder.is_some(),
+            )
+        })
+    };
+
+    // Its own strip, with the title of its tab, which the system is told too.
+    assert!(other.debug_bounds("detached-title").is_some());
+    assert!(main.debug_bounds("detached-title").is_none());
+    assert_eq!(other.window_title().as_deref(), Some("b.txt"));
+
+    // The palette opens in the window it is asked from, and what is chosen is done there.
+    other.simulate_keystrokes("cmd-shift-p");
+    other.run_until_parked();
+    assert_eq!(open(&mut other), (true, false));
+    assert!(other.debug_bounds("palette").is_some());
+    main.update(|window, _| window.refresh());
+    main.run_until_parked();
+    assert!(main.debug_bounds("palette").is_none());
+    other.simulate_input("split down");
+    other.simulate_keystrokes("enter");
+    assert_eq!(panes(true, &mut other), "b.txt | b.txt");
+    assert_eq!(panes(false, &mut other), "a.txt");
+    assert_eq!(open(&mut other), (false, false));
+    // Go to File too: the file opens beside the tab the user is in.
+    other.simulate_keystrokes("cmd-shift-o");
+    other.run_until_parked();
+    assert_eq!(open(&mut other), (false, true));
+    assert!(other.debug_bounds("palette").is_some());
+    other.simulate_input("c.txt");
+    other.run_until_parked();
+    other.simulate_keystrokes("enter");
+    assert_eq!(panes(true, &mut other), "b.txt | b.txt c.txt");
+    assert_eq!(other.window_title().as_deref(), Some("c.txt"));
+
+    // Going to another window closes what was being chosen.
+    other.simulate_keystrokes("cmd-shift-p");
+    other.run_until_parked();
+    assert_eq!(open(&mut other), (true, false));
+    let size = main.update(|window, _| window.viewport_size());
+    main.simulate_click(
+        point(size.width * 0.6, size.height * 0.4),
+        Modifiers::default(),
+    );
+    main.run_until_parked();
+    assert_eq!(open(&mut main), (false, false));
+    // And the palette opens in the main window, where it was.
+    main.simulate_keystrokes("cmd-shift-p");
+    main.run_until_parked();
+    assert!(main.debug_bounds("palette").is_some());
+    main.simulate_keystrokes("escape");
+
+    // Close Window closes the detached one, with its tabs, and not the main one.
+    let at = other.debug_bounds("tab-c.txt").unwrap().center();
+    other.simulate_click(at, Modifiers::default());
+    other.dispatch_action(CloseWindow);
+    other.run_until_parked();
+    main.run_until_parked();
+    assert_eq!(main.update(|_, cx| cx.windows().len()), 1);
+    assert_eq!(panes(false, &mut main), "a.txt");
+    workspace.read_with(&main, |workspace, _| {
+        assert_eq!(workspace.detached_window_count(), 0)
+    });
+}
