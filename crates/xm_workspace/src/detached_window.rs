@@ -234,7 +234,7 @@ impl Workspace {
     }
 
     /// Opens a window of its own for the tab of `source` that shows `view`, if it is not
-    /// alone in one already: with its strip under `at`, a place on the screen, or beside
+    /// alone in one already: with its strip under `at`, a place of the desktop, or beside
     /// `window`, the one it is dragged or sent from.
     pub(crate) fn detach_tab(
         &mut self,
@@ -257,12 +257,17 @@ impl Workspace {
             from.size.width.min(px(900.0)),
             from.size.height.min(px(640.0)),
         );
-        let origin = match at {
-            Some(at) => at - point(px(120.0), px(16.0)),
-            None => from.origin + point(px(56.0), px(56.0)),
+        // On the screen of the place, or of the window it leaves.
+        let at = at.map(|at| at - point(px(120.0), px(16.0)));
+        let beside = from.origin + point(px(56.0), px(56.0));
+        let own = window.display(cx).map(|screen| screen.id());
+        let (display_id, origin) = match at.and_then(|at| platform::opening_at(at, cx)) {
+            Some((screen, origin)) => (Some(screen), origin),
+            None => (own, beside),
         };
         let bounds = Bounds::new(origin, extent);
         let options = WindowOptions {
+            display_id,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // Its strip is drawn here, in the theme, as that of the main window is.
             titlebar: Some(crate::title_bar_options(title)),

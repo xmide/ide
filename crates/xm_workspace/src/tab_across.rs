@@ -7,16 +7,19 @@
 //! or the middle it joins that pane, near an edge it gets a pane split off on that side.
 //! Over no window at all it gets a new one, there (decision-69). Over what is not a pane,
 //! such as a side bar, it stays where it was.
+//!
+//! The places are those of the desktop, all the screens together: a window says where it is
+//! on its own screen, so the place of that screen is added. See `platform.rs`.
 
 use gpui::{
-    AnyWindowHandle, Bounds, Context, Div, DragMoveEvent, MouseButton, MouseUpEvent, Pixels, Point,
-    Window, point, prelude::*, size,
+    AnyWindowHandle, App, Bounds, Context, Div, DragMoveEvent, MouseButton, MouseUpEvent, Pixels,
+    Point, Window, point, prelude::*, size,
 };
 
 use crate::pane::DraggedTab;
 use crate::pane_drop::{PaneDrop, drop_side};
 use crate::tabs::EDITOR_TABS_HEIGHT;
-use crate::{Pane, Workspace};
+use crate::{Pane, Workspace, platform};
 
 /// Where a tab let go at a place on the screen lands.
 enum Landing {
@@ -31,6 +34,11 @@ enum Landing {
 /// Whether `position`, as `window` gives it in a mouse event, is in the window.
 fn is_inside(position: Point<Pixels>, window: &Window) -> bool {
     Bounds::new(Point::default(), window.bounds().size).contains(&position)
+}
+
+/// Where `window` is on the desktop.
+fn on_desktop(window: &Window, cx: &App) -> Bounds<Pixels> {
+    Bounds::new(platform::window_origin(window, cx), window.bounds().size)
 }
 
 impl Workspace {
@@ -56,8 +64,10 @@ impl Workspace {
         let its = from.window_handle();
         let found = windows.into_iter().find_map(|handle| {
             let bounds = match handle == its {
-                true => from.bounds(),
-                false => handle.update(cx, |_, window, _| window.bounds()).ok()?,
+                true => on_desktop(from, cx),
+                false => handle
+                    .update(cx, |_, window, cx| on_desktop(window, cx))
+                    .ok()?,
             };
             bounds
                 .contains(&place)
@@ -90,7 +100,7 @@ impl Workspace {
     /// The tab dragged from `window` is at `position` there: the pane of another window it
     /// would land in shows it.
     fn show_landing(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
-        let place = window.bounds().origin + position;
+        let place = platform::window_origin(window, cx) + position;
         let landing = match is_inside(position, window) {
             true => Landing::Window,
             false => self.landing(place, window, cx),
@@ -131,7 +141,7 @@ impl Workspace {
         let Some(tab) = tab.filter(|_| cx.has_active_drag() && !is_inside(position, window)) else {
             return;
         };
-        let place = window.bounds().origin + position;
+        let place = platform::window_origin(window, cx) + position;
         let pane_of = |this: &Self, id| {
             this.all_panes()
                 .into_iter()
