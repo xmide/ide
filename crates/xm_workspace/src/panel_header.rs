@@ -116,7 +116,7 @@ impl Workspace {
         }
         // Its menu goes under it.
         let menu_at = point(
-            sizes.rail_width + SURFACE_BORDER + PADDING,
+            self.rail_width(cx) + SURFACE_BORDER + PADDING,
             sizes.title_bar_height + SURFACE_BORDER + PADDING + SWITCHER_HEIGHT + px(4.0),
         );
         div()

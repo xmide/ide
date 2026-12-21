@@ -62,7 +62,7 @@ impl Workspace {
         match position {
             // The side dock starts right after the rail.
             DockPosition::Side => {
-                let dock_left = sizes.rail_width + SURFACE_BORDER;
+                let dock_left = self.rail_width(cx) + SURFACE_BORDER;
                 self.side_dock.drag_to(event.position.x - dock_left);
             }
             // The bottom dock ends where the status bar begins.

@@ -18209,3 +18209,83 @@ fn the_window_a_tab_leaves_still_takes_commands(cx: &mut TestAppContext) {
     back(&mut main);
     assert_eq!(tabs(&mut main), [] as [&str; 0]);
 }
+
+#[gpui::test]
+fn a_setting_shows_the_rail_with_icons_only(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("rail-labels", &["settings.toml"]);
+    let settings = folder.0.join("settings.toml");
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        crate::register_rail_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+    });
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let panels = cx.default_global::<SidePanelRegistry>();
+        let build = |_, _: &mut Window, cx: &mut App| cx.new(|_| gpui::Empty).into();
+        for (id, title) in [("acme.one", "One"), ("acme.two", "Two")] {
+            let icon = PanelIcon::Owner {
+                id: "acme".into(),
+                name: "Acme Tools".into(),
+            };
+            panels.register(id, title, icon, build).unwrap();
+        }
+        cx.global_mut::<SidePanelRegistry>()
+            .set_badge("search", Some(1234));
+    });
+    let set = |text: &str, cx: &mut gpui::VisualTestContext| {
+        std::fs::write(&settings, text).unwrap();
+        cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+        cx.run_until_parked();
+    };
+    let bounds = |what: &'static str, cx: &mut gpui::VisualTestContext| cx.debug_bounds(what);
+    // Room for the IDE's four and More, with their names.
+    cx.simulate_resize(gpui::size(px(1200.0), px(480.0)));
+    cx.run_until_parked();
+    let wide = sizes().rail_width;
+    let entry = bounds("rail-entry-search", cx).unwrap();
+    assert_eq!((entry.size.width, entry.size.height), (wide, px(64.0)));
+    assert!(bounds("rail-label-search", cx).is_some());
+    assert!(bounds("rail-entry-more", cx).is_some());
+    let switcher = bounds("project-switcher", cx).unwrap().left();
+
+    // Without them, at once: narrower, lower, and what is after the rail moves with it.
+    set("rail.labels = false\n", cx);
+    let entry = bounds("rail-entry-search", cx).unwrap();
+    assert_eq!((entry.size.width, entry.size.height), (px(52.0), px(44.0)));
+    let icon = bounds("rail-icon-search", cx).unwrap();
+    assert_eq!(icon.center().x, px(26.0));
+    assert!(bounds("rail-entry-acme.two", cx).is_some());
+    let badge = bounds("rail-badge-search", cx).unwrap();
+    assert!(badge.right() <= px(52.0), "{badge:?}");
+    let moved = switcher - bounds("project-switcher", cx).unwrap().left();
+    assert_eq!(moved, wide - px(52.0));
+    // The name is said beside the pointer.
+    says_what_it_does("rail-entry-search", "Search", cx);
+    // A click still shows the panel.
+    let at = bounds("rail-entry-search", cx).unwrap().center();
+    cx.simulate_click(at, Modifiers::default());
+    let active = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.active_panel.clone())
+    };
+    assert_eq!(active(cx).unwrap().as_ref(), "search");
+
+    // The lower entries are what More counts with: all six fit where five did not, and in a
+    // lower window its menu opens beside the narrower rail.
+    assert!(bounds("rail-entry-more", cx).is_none());
+    cx.simulate_resize(gpui::size(px(1200.0), px(330.0)));
+    cx.run_until_parked();
+    let more = bounds("rail-entry-more", cx).unwrap();
+    cx.simulate_click(more.center(), Modifiers::default());
+    cx.run_until_parked();
+    // Where the wider rail would still be.
+    let row = bounds("menu-row-0", cx).unwrap();
+    assert!(row.left() > more.right() && row.left() < wide, "{row:?}");
+    assert!(row.top() >= more.top(), "{row:?}");
+    cx.simulate_keystrokes("escape");
+
+    // With the names again.
+    set("", cx);
+    assert!(bounds("rail-label-search", cx).is_some());
+    assert_eq!(bounds("rail-entry-search", cx).unwrap().size.width, wide);
+}

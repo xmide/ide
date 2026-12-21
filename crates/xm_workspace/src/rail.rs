@@ -2,19 +2,30 @@
 //! with its icon, its name and the count it has set, and at the bottom a button that
 //! switches between light and dark. The panels that do not fit are in the menu of one more
 //! entry, More.
+//!
+//! The setting `rail.labels` takes the names away: the rail is narrower, its entries are
+//! lower, so more of them fit, and the name of a panel is said beside the pointer.
 
 use gpui::{
     Action, AnyElement, App, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels,
-    SharedString, div, point, prelude::*, px,
+    SharedString, Stateful, div, point, prelude::*, px,
 };
 use xm_icons::{Icon, icon};
+use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 use xm_theme::{Appearance, ThemeColors, ToggleTheme};
 
 use crate::activity_bar::PanelDock;
+use crate::icon_button::Tooltip;
 use crate::owner_icons::render_owner_icon;
 use crate::{ContextMenuItem, PanelIcon, SidePanel, Workspace};
 
+const LABELS_KEY: &str = "rail.labels";
+
+/// Of an entry with its name, and without.
 const ENTRY_HEIGHT: Pixels = px(64.0);
+const ICON_ENTRY_HEIGHT: Pixels = px(44.0);
+/// Of the rail without names (decision-39). With them it is as wide as the theme says.
+const ICON_RAIL_WIDTH: Pixels = px(52.0);
 const ICON_SIZE: Pixels = px(22.0);
 /// Of a round button at the bottom.
 const BUTTON_SIZE: Pixels = px(36.0);
@@ -33,25 +44,51 @@ pub(crate) struct ShowSidePanel {
     pub(crate) id: SharedString,
 }
 
-/// How tall `entries` are, with a divider or not.
-fn entries_height(entries: usize, divider: bool) -> Pixels {
+/// Registers the setting of the rail.
+///
+/// # Errors
+/// If its key is taken.
+pub fn register_rail_settings(registry: &mut SettingsRegistry) -> Result<(), RegisterError> {
+    registry.register(Setting {
+        key: LABELS_KEY.into(),
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        description: "Whether the rail shows the name of each panel under its icon. Without \
+                      the names the rail is narrower."
+            .into(),
+        per_language: false,
+    })
+}
+
+/// How tall an entry is, with its name or without.
+fn entry_height(labels: bool) -> Pixels {
+    match labels {
+        true => ENTRY_HEIGHT,
+        false => ICON_ENTRY_HEIGHT,
+    }
+}
+
+/// How tall `entries` are, each `entry` tall, with a divider or not.
+fn entries_height(entries: usize, divider: bool, entry: Pixels) -> Pixels {
     let divider = match divider {
         true => DIVIDER_HEIGHT + DIVIDER_MARGIN * 2.0,
         false => px(0.0),
     };
-    ENTRY_HEIGHT * entries as f32 + divider
+    entry * entries as f32 + divider
 }
 
 /// Which of `count` panels the rail has room for in `height`, by their place: all of them,
 /// or the first ones that fit with More after them. The active one is always there: it takes
 /// the place of the last one if it would not be. Those before `built_in` are the IDE's, with
-/// a divider after them if there are others.
+/// a divider after them if there are others. Each entry is `entry` tall.
 fn panels_that_fit(
     count: usize,
     built_in: usize,
     active: Option<usize>,
     height: Pixels,
+    entry: Pixels,
 ) -> Vec<usize> {
+    let entries_height = |entries, divider| entries_height(entries, divider, entry);
     let has_divider = |shown: &[usize]| {
         shown.iter().any(|&place| place < built_in) && shown.iter().any(|&place| place >= built_in)
     };
@@ -116,6 +153,35 @@ pub(crate) fn render_badge(count: usize, colors: &ThemeColors) -> Div {
 }
 
 impl Workspace {
+    /// The rail follows its setting from now on.
+    pub(crate) fn keep_rail_setting(cx: &mut Context<Self>) {
+        if let Some(settings) = Settings::global(cx) {
+            cx.subscribe(&settings, |_, _, event, cx| {
+                if crate::excludes::changes(event, &[LABELS_KEY]) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// Whether the entries of the rail have their names under them.
+    fn rail_has_labels(&self, cx: &App) -> bool {
+        let project = self.settings_project.as_deref();
+        let settings = Settings::global(cx);
+        let wanted =
+            settings.and_then(|settings| settings.read(cx).get::<bool>(LABELS_KEY, project));
+        wanted != Some(false)
+    }
+
+    /// How wide the rail is: what comes after it starts there.
+    pub(crate) fn rail_width(&self, cx: &App) -> Pixels {
+        match self.rail_has_labels(cx) {
+            true => xm_theme::sizes(cx).rail_width,
+            false => ICON_RAIL_WIDTH,
+        }
+    }
+
     /// The rail of a window this tall.
     pub(crate) fn render_rail(&self, window_height: Pixels, cx: &mut Context<Self>) -> Div {
         let theme = xm_theme::theme(cx);
@@ -136,7 +202,10 @@ impl Workspace {
         let panels: Vec<SidePanel> = built_in.into_iter().chain(of_plugins).collect();
         let active = self.active_panel.as_ref();
         let active = panels.iter().position(|panel| Some(&panel.id) == active);
-        let shown = panels_that_fit(panels.len(), built_in_count, active, room);
+        let labels = self.rail_has_labels(cx);
+        let width = self.rail_width(cx);
+        let entry = entry_height(labels);
+        let shown = panels_that_fit(panels.len(), built_in_count, active, room, entry);
         let (mut built_in, mut of_plugins, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
         for (place, panel) in panels.into_iter().enumerate() {
             match (shown.contains(&place), place < built_in_count) {
@@ -147,7 +216,7 @@ impl Workspace {
         }
         let has_divider = !built_in.is_empty() && !of_plugins.is_empty();
         let more = (!hidden.is_empty()).then(|| {
-            let over = entries_height(shown.len(), has_divider);
+            let over = entries_height(shown.len(), has_divider, entry);
             self.render_more(hidden, sizes.title_bar_height + TOP_PADDING + over, cx)
         });
         let divider = has_divider.then(|| {
@@ -176,7 +245,7 @@ impl Workspace {
             .child(icon(other_theme, px(18.0), colors.frame_text));
 
         div()
-            .w(sizes.rail_width)
+            .w(width)
             .flex_none()
             .flex()
             .flex_col()
@@ -210,9 +279,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_open = self.is_more_open();
-        let menu_at = point(xm_theme::sizes(cx).rail_width + px(4.0), top);
+        let menu_at = point(self.rail_width(cx) + px(4.0), top);
         let picture = PanelIcon::Drawing(Icon::Ellipsis);
-        rail_entry("more", "More".into(), &picture, None, is_open, cx).on_mouse_down(
+        let labels = self.rail_has_labels(cx);
+        rail_entry("more", "More".into(), &picture, None, (is_open, labels), cx).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                 // The menu has the keyboard: the press does not give it to the workspace.
@@ -243,7 +313,7 @@ impl Workspace {
     }
 
     /// The entry of a panel. A click selects the panel.
-    fn render_rail_entry(&self, panel: SidePanel, cx: &mut Context<Self>) -> Div {
+    fn render_rail_entry(&self, panel: SidePanel, cx: &mut Context<Self>) -> Stateful<Div> {
         // It looks active only while its panel is actually on screen.
         let is_active = self.is_panel_on_screen(&panel.id);
         let SidePanel {
@@ -253,22 +323,24 @@ impl Workspace {
             badge,
             ..
         } = panel;
-        rail_entry(&id, title, &icon, badge, is_active, cx).on_mouse_down(
+        let labels = self.rail_has_labels(cx);
+        rail_entry(&id, title, &icon, badge, (is_active, labels), cx).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, _window, cx| this.select_panel(&id, cx)),
         )
     }
 }
 
-/// An icon, with its badge, over a name.
+/// An icon, with its badge, over a name; or, without `labels`, the icon alone, which says
+/// the name beside the pointer.
 fn rail_entry(
     id: &str,
     title: SharedString,
     picture: &PanelIcon,
     badge: Option<usize>,
-    is_active: bool,
+    (is_active, labels): (bool, bool),
     cx: &App,
-) -> Div {
+) -> Stateful<Div> {
     let colors = xm_theme::colors(cx);
     let (color, weight) = match is_active {
         true => (colors.frame_text, FontWeight::BOLD),
@@ -282,18 +354,35 @@ fn rail_entry(
         selector("badge"),
     );
     let badge = badge.map(|number| {
-        render_badge(number, &colors)
+        let badge = render_badge(number, &colors)
             .debug_selector(|| count)
             .absolute()
-            .top(px(-4.0))
-            .left(px(23.0))
+            .top(px(-4.0));
+        match labels {
+            true => badge.left(px(23.0)),
+            // The narrow rail ends close to the icon: however wide, it stays inside.
+            false => badge.right(px(-6.0)),
+        }
     });
     let picture = render_panel_icon(picture, ICON_SIZE, color, cx);
     let picture = div().debug_selector(|| image).child(picture);
+    let name = labels.then(|| {
+        div()
+            .debug_selector(|| label)
+            .max_w_full()
+            .px(px(3.0))
+            .truncate()
+            .font_weight(weight)
+            .child(title.clone())
+    });
     div()
+        .id(SharedString::from(entry.clone()))
         .debug_selector(|| entry)
         .w_full()
-        .h(ENTRY_HEIGHT)
+        .h(entry_height(labels))
+        .when(!labels, |this| {
+            this.tooltip(move |_, cx| cx.new(|_| Tooltip(title.clone())).into())
+        })
         .flex_none()
         .flex()
         .flex_col()
@@ -320,15 +409,7 @@ fn rail_entry(
                 .child(picture)
                 .children(badge),
         )
-        .child(
-            div()
-                .debug_selector(|| label)
-                .max_w_full()
-                .px(px(3.0))
-                .truncate()
-                .font_weight(weight)
-                .child(title),
-        )
+        .children(name)
 }
 
 #[cfg(test)]
@@ -345,7 +426,8 @@ mod tests {
     #[test]
     fn the_panels_that_do_not_fit_are_the_last_ones_but_never_the_active_one() {
         // Four of the IDE's and three of plugins.
-        let shown = |active, height| panels_that_fit(7, 4, active, height);
+        let shown = |active, height| panels_that_fit(7, 4, active, height, ENTRY_HEIGHT);
+        let entries_height = |entries, divider| entries_height(entries, divider, ENTRY_HEIGHT);
         let all = entries_height(7, true);
         assert_eq!(shown(Some(6), all), [0, 1, 2, 3, 4, 5, 6]);
         // One pixel less, and there has to be room for More too.
@@ -359,7 +441,10 @@ mod tests {
         assert_eq!(shown(Some(5), entries_height(2, false)), [5]);
         assert_eq!(shown(Some(5), px(0.0)), [5]);
         assert_eq!(shown(None, px(0.0)), [0]);
-        assert_eq!(panels_that_fit(1, 1, None, px(0.0)), [0]);
-        assert!(panels_that_fit(0, 0, None, px(0.0)).is_empty());
+        assert_eq!(panels_that_fit(1, 1, None, px(0.0), ENTRY_HEIGHT), [0]);
+        assert!(panels_that_fit(0, 0, None, px(0.0), ENTRY_HEIGHT).is_empty());
+        // Lower entries: more of them in the same height.
+        let lower = panels_that_fit(7, 4, None, all - px(1.0), ICON_ENTRY_HEIGHT);
+        assert_eq!(lower, [0, 1, 2, 3, 4, 5, 6]);
     }
 }

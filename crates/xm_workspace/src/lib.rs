@@ -189,6 +189,7 @@ pub use placeholder_panel::PlaceholderPanel;
 pub use problem_marks::register_problem_settings;
 pub use problems_panel::ProblemsPanel;
 pub use project_roots::{OpenProjects, ProjectKindRegistry};
+pub use rail::register_rail_settings;
 pub use recent_folders::{OpenRecent, RecentFolders, recent_folder_label};
 pub use run_compounds::{CompoundMember, RunCompound};
 pub use run_configurations::{
@@ -714,6 +715,7 @@ impl Workspace {
         Self::observe_notifications(cx);
         Self::keep_file_excludes(cx);
         Self::keep_problem_marks(cx);
+        Self::keep_rail_setting(cx);
         // Clear Recent can be used, or not any more.
         cx.observe_global::<RecentFolders>(|_, cx| cx.notify())
             .detach();
@@ -1065,7 +1067,7 @@ impl Render for Workspace {
         // The docks and the editor area, left to right.
         let mut body = div().flex().flex_row();
         // What is left for the docks at the sides, the left one first.
-        let around = sizes.rail_width + sizes.surface_margin + SURFACE_BORDER * 2.0;
+        let around = self.rail_width(cx) + sizes.surface_margin + SURFACE_BORDER * 2.0;
         let mut available = viewport.width - around - EDITOR_AREA_MIN_WIDTH;
         let side_out = self.is_dock_out(activity_bar::PanelDock::Side);
         if self.side_dock.is_visible() && !side_out {
