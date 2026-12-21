@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
-use gpui::{Context, SharedString};
+use gpui::Context;
 use xm_editor::{Change, Underline};
 use xm_lsp::lsp_types::{
     self, DiagnosticRelatedInformation, DiagnosticSeverity, DiagnosticTag, NumberOrString,
@@ -144,17 +144,34 @@ pub struct ListedProblem<'a> {
 enum Place<'a> {
     /// The byte of the text of an open file.
     InText(&'a str, usize, PositionEncoding),
-    Published(Position),
+    Published(Position, PositionEncoding),
 }
+
+/// A line and a character, from zero, and how characters are counted there.
+pub(crate) type ProblemPlace = (Position, PositionEncoding);
 
 impl ListedProblem<'_> {
     /// The line and character it starts at, from zero, in the units of its server. In an
     /// open file the lines are counted now, so ask only for what is shown.
     pub fn start(&self) -> Position {
+        self.place().0
+    }
+
+    pub(crate) fn place(&self) -> ProblemPlace {
         match self.place {
-            Place::InText(text, offset, encoding) => encoding.position(text, offset),
-            Place::Published(position) => position,
+            Place::InText(text, offset, encoding) => (encoding.position(text, offset), encoding),
+            Place::Published(position, encoding) => (position, encoding),
         }
+    }
+
+    /// What puts the problems of a file in order: the worst first, then as they are in the
+    /// text. Unlike [`start`](Self::start) it does not count lines.
+    pub(crate) fn order(&self) -> (Severity, usize, u32) {
+        let (first, second) = match self.place {
+            Place::InText(_, offset, _) => (offset, 0),
+            Place::Published(at, _) => (at.line as usize, at.character),
+        };
+        (self.problem.severity, first, second)
     }
 }
 
@@ -253,24 +270,30 @@ impl Workspace {
     }
 
     /// The problems the language servers of this window report, in all the files they
-    /// looked at, by file: the path in the open folder as that folder really is. Those of
-    /// a file are in the order its servers gave them.
+    /// looked at, and what the IDE itself finds in a file of its own that is open, by file:
+    /// the path in the open folder as that folder really is. Those of a file are in the
+    /// order they were given.
     pub fn problems(&self) -> BTreeMap<&Path, Vec<ListedProblem<'_>>> {
         let mut files: BTreeMap<&Path, Vec<ListedProblem<'_>>> = BTreeMap::new();
+        if let Some((path, place, problem)) = self.listed_run_file_problem() {
+            let place = Place::Published(place.0, place.1);
+            files.insert(path, vec![ListedProblem { problem, place }]);
+        }
         for running in &self.language_servers {
+            // Without a server it has no problems.
+            let Some(server) = &running.server else {
+                continue;
+            };
+            let encoding = encoding_of(server);
             for (path, published) in &running.problems {
                 let listed = |it| {
                     let Diagnostic { range, problem }: &Published = it;
-                    let place = Place::Published(range.start);
+                    let place = Place::Published(range.start, encoding);
                     ListedProblem { problem, place }
                 };
                 let file = files.entry(path).or_default();
                 file.extend(published.iter().map(listed));
             }
-            let Some(server) = &running.server else {
-                continue;
-            };
-            let encoding = encoding_of(server);
             for open in running.documents.iter() {
                 if open.diagnostics.is_empty() {
                     continue;
@@ -298,11 +321,11 @@ impl Workspace {
         })
     }
 
-    /// What the status bar says of the problems: nothing while no language server runs.
-    pub(crate) fn problems_status(&self) -> Option<SharedString> {
-        let (errors, warnings) = self.problem_counts();
-        let running = !self.language_servers.is_empty();
-        running.then(|| format!("Errors: {errors}  Warnings: {warnings}").into())
+    /// The errors and warnings the status bar shows: nothing while there are none and no
+    /// language server runs.
+    pub(crate) fn problems_status(&self) -> Option<(usize, usize)> {
+        let counts = self.problem_counts();
+        (!self.language_servers.is_empty() || counts != (0, 0)).then_some(counts)
     }
 
     /// Gives every editor of an open file the underlines of the file's diagnostics as they
@@ -331,6 +354,8 @@ impl Workspace {
         for (editor, underlines) in lined {
             editor.update(cx, |editor, cx| editor.set_underlines(underlines, cx));
         }
+        // The list and the counts of the problems too.
+        cx.notify();
     }
 }
 

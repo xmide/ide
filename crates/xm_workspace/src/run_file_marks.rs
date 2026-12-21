@@ -6,11 +6,13 @@
 //! edit, so the mark is there before the file is saved and goes as soon as it is right.
 //! What is listed in the Run and Debug panel is still what the saved file says.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{Context, EntityId};
 
-use crate::diagnostics::Problem;
+use xm_lsp::PositionEncoding;
+
+use crate::diagnostics::{Problem, ProblemPlace};
 use crate::user_run_configurations::{USER_RUN_FILE, user_file_problem};
 use crate::{Diagnostic, Workspace};
 
@@ -44,10 +46,22 @@ impl Workspace {
         let problem = problem
             .filter(|it| !it.range.is_empty())
             .map(|it| (path, it));
-        if problem != self.run_file_problem {
+        let encoding = PositionEncoding::Utf32;
+        let start = problem.as_ref().map_or(0, |(_, it)| it.range.start);
+        let place = (encoding.position(&text, start), encoding);
+        if problem != self.run_file_problem || place != self.run_file_problem_place {
+            self.run_file_problem_place = place;
             self.run_file_problem = problem;
             self.underline_diagnostics(cx);
         }
+    }
+
+    /// What is wrong in that file, for the list of problems: its path, where and what.
+    /// Only while it is open, as only then it is looked at.
+    pub(crate) fn listed_run_file_problem(&self) -> Option<(&Path, ProblemPlace, &Problem)> {
+        let (path, found) = self.run_file_problem.as_ref()?;
+        let is_open = self.open_files.iter().any(|file| file.path == *path);
+        is_open.then_some((path, self.run_file_problem_place, &found.problem))
     }
 
     /// What is wrong in the file at `path`, if it is the user's file of run configurations.

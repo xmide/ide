@@ -88,6 +88,7 @@ mod panel_header;
 mod panes;
 mod placeholder_panel;
 mod platform;
+mod problems_panel;
 mod project;
 mod project_roots;
 mod rail;
@@ -181,6 +182,7 @@ pub use pane::{DetachedTab, DraggedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use panel_header::{PanelButton, PanelButtonAction};
 pub use placeholder_panel::PlaceholderPanel;
+pub use problems_panel::ProblemsPanel;
 pub use project_roots::{OpenProjects, ProjectKindRegistry};
 pub use recent_folders::{OpenRecent, RecentFolders, recent_folder_label};
 pub use run_compounds::{CompoundMember, RunCompound};
@@ -553,6 +555,8 @@ pub struct Workspace {
     run_roots: run_configurations::RunRoots,
     /// What is wrong in the user's file of run configurations, while it is open.
     run_file_problem: run_file_marks::RunFileProblem,
+    /// Where that is, by line and character.
+    run_file_problem_place: diagnostics::ProblemPlace,
     /// What the user chose to run with the buttons beside the tabs.
     chosen_run: Option<RunChoice>,
     /// Those buttons: see [`Workspace::place_run_controls`].
@@ -750,6 +754,7 @@ impl Workspace {
             test_roots: test_explorer::TestRoots::default(),
             run_roots: run_configurations::RunRoots::default(),
             run_file_problem: None,
+            run_file_problem_place: Default::default(),
             chosen_run: None,
             run_controls,
             runs: Vec::new(),

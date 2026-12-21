@@ -86,6 +86,8 @@ impl Workspace {
     /// Registered items: left ones from the left edge, right ones up to the right edge.
     pub(crate) fn render_status_bar(&self, cx: &mut Context<Self>) -> Div {
         let language_servers = self.render_language_servers_item(cx);
+        // The problems found in the files of this window, after the items on the left.
+        let problems = self.render_problems_status(cx);
         let colors = xm_theme::colors(cx);
         let side = |alignment| {
             let items: Vec<SharedString> = cx
@@ -99,8 +101,6 @@ impl Workspace {
                 .unwrap_or_default();
             div().flex().items_center().gap_4().children(items)
         };
-        // The problems the language servers of this window found, after the items on the left.
-        let problems = self.problems_status();
         // And what is being debugged from it.
         let debugging = self.debug_status();
         // On the right, before the items there.

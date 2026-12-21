@@ -7383,7 +7383,7 @@ fn diagnostics_are_underlined_follow_edits_and_are_counted(cx: &mut TestAppConte
     let status = |cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |workspace, _| workspace.problems_status().unwrap())
     };
-    assert_eq!(status(cx), "Errors: 2  Warnings: 2");
+    assert_eq!(status(cx), (2, 2));
 
     // They stay on their text when it moves, at once.
     cx.simulate_input("ab");
@@ -7397,7 +7397,7 @@ fn diagnostics_are_underlined_follow_edits_and_are_counted(cx: &mut TestAppConte
     // None left in the file: the underlines go, and what is counted is the other files'.
     cx.simulate_input("!");
     assert_eq!(look((1, 2), cx), (Vec::new(), Vec::new()));
-    assert_eq!(status(cx), "Errors: 1  Warnings: 2");
+    assert_eq!(status(cx), (1, 2));
 }
 
 #[gpui::test]
@@ -7518,6 +7518,146 @@ fn the_problems_of_a_file_are_kept_whole_whether_it_is_open_or_not(cx: &mut Test
     expect_project_roots(&workspace, &[], cx);
     tick(cx);
     assert_eq!(listed(cx), []);
+}
+
+#[gpui::test]
+fn the_problems_panel_lists_them_by_file_and_goes_to_them(cx: &mut TestAppContext) {
+    let files = ["app/cards.toml", "app/a.card", "app/quiet.card"];
+    let folder = TestFolder::new("problems-panel", &files);
+    let (first, quiet) = (folder.0.join("app/a.card"), folder.0.join("app/quiet.card"));
+    std::fs::write(&first, "héllo wörld\nsecond line\n").unwrap();
+    std::fs::write(&quiet, "héllo\nwörld\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let id = SharedString::from(ProblemsPanel::ID);
+    cx.update(|_, cx| {
+        let says = ["--diagnose".to_owned(), "--diagnose-beside".to_owned()];
+        declare_card_server(&says, cx);
+        let panels = cx.default_global::<BottomPanelRegistry>();
+        let icon = xm_icons::Icon::TriangleAlert;
+        panels
+            .register(id.clone(), "Problems", icon, ProblemsPanel::build())
+            .unwrap();
+        panels.set_focus(&id, ProblemsPanel::focus());
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&first, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+
+    // Nothing is wrong yet: no count in the tab.
+    assert!(cx.debug_bounds("dock-tab-badge-problems").is_none());
+    // What the workspace does every `WATCH_INTERVAL`, until there are so many problems.
+    let wait = |counts: (usize, usize), cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while workspace.read_with(cx, |workspace, _| workspace.problem_counts()) != counts {
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "timed out waiting for {counts:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+        }
+    };
+    wait((3, 3), cx);
+    assert!(cx.debug_bounds("dock-tab-badge-problems").is_some());
+
+    // The counts of the status bar show the panel and give it the keyboard.
+    workspace.update(cx, |workspace, cx| workspace.toggle_bottom_dock(cx));
+    cx.run_until_parked();
+    let click = |name: &'static str, cx: &mut gpui::VisualTestContext| {
+        let place = cx.debug_bounds(name).expect(name).center();
+        cx.simulate_click(place, gpui::Modifiers::default());
+    };
+    click("problems-status", cx);
+    let shown = workspace.read_with(cx, |workspace, _| workspace.active_bottom_panel().cloned());
+    assert_eq!(shown, Some(id.clone()));
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (_, view) = workspace.bottom_panel_views.get(&id).unwrap();
+            let panel = view.clone().downcast::<ProblemsPanel>().unwrap();
+            panel.read(cx).row_texts(cx)
+        })
+    };
+    let expected = [
+        "a.card",
+        "Error an error 1:2",
+        "Warning a warning 2:1",
+        "a.card.other",
+        "Error an error 1:2",
+        "Warning a warning 2:1",
+        "quiet.card",
+        "Error an error 2:1",
+        "Warning a warning 91:6",
+    ];
+    assert_eq!(rows(cx), expected);
+    assert!(cx.debug_bounds("problem-row-0").is_some());
+
+    // The keyboard walks them, and closes a file and opens it again.
+    cx.simulate_keystrokes("down down");
+    assert_eq!(rows(cx)[1], "> Error an error 1:2");
+    cx.simulate_keystrokes("left");
+    assert_eq!(rows(cx)[0], "> a.card");
+    cx.simulate_keystrokes("left");
+    assert_eq!(rows(cx)[..2], ["> a.card", "a.card.other"]);
+    cx.simulate_keystrokes("right down down");
+    assert_eq!(rows(cx)[2], "> Warning a warning 2:1");
+
+    // Enter goes to it: what is typed is typed there. The row is the same one, on its new
+    // line, and stays so when the file gets problems of its own before it.
+    let cursor = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.position_status(cx).unwrap().to_string()
+        })
+    };
+    cx.simulate_keystrokes("enter");
+    assert_eq!(cursor(cx), "2:1");
+    cx.simulate_keystrokes("up enter");
+    workspace.update(cx, |workspace, cx| workspace.sync_documents(cx));
+    assert_eq!(rows(cx)[2], "> Warning a warning 3:1");
+
+    // A click closes a file, or opens the one of a problem and leaves the keyboard in the list.
+    click("problem-row-3", cx);
+    assert_eq!(rows(cx)[3..5], ["> a.card.other", "quiet.card"]);
+    click("problem-row-5", cx);
+    assert_eq!(cursor(cx), "2:1");
+    let active = workspace.read_with(cx, |workspace, _| {
+        workspace.open_files.last().unwrap().path.clone()
+    });
+    assert_eq!(active, quiet.canonicalize().unwrap());
+    cx.simulate_keystrokes("up");
+    assert_eq!(rows(cx)[4], "> quiet.card");
+
+    // A file with warnings only is after those with errors, and the row stays selected.
+    // Of thousands, only those on screen are drawn.
+    workspace.update(cx, |workspace, cx| {
+        let running = &mut workspace.language_servers[0];
+        let mut one = Problem::error("of many".into(), "fake");
+        one.severity = Severity::Warning;
+        let many = vec![
+            Diagnostic {
+                range: Default::default(),
+                problem: one
+            };
+            20_000
+        ];
+        running.problems.insert("/a/many.card".into(), many);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let texts = rows(cx);
+    assert_eq!(texts.len(), 20_008);
+    assert_eq!(texts[4], "> quiet.card");
+    assert_eq!(texts[7], "many.card");
+    assert!(cx.debug_bounds("problem-row-0").is_some());
+    assert!(cx.debug_bounds("problem-row-10000").is_none());
+
+    // The servers stop, and nothing is left of it.
+    workspace.update(cx, |workspace, cx| workspace.stop_language_servers(cx));
+    cx.run_until_parked();
+    assert_eq!(rows(cx), Vec::<String>::new());
 }
 
 #[gpui::test]
@@ -15305,6 +15445,16 @@ fn what_is_wrong_in_the_users_run_file_is_marked_where_it_is(cx: &mut TestAppCon
     };
     let message = "run 1: 'program' must not be empty".to_owned();
     assert_eq!(found(&file, cx), [(0..7, message, Severity::Error)]);
+    // It is one of the problems of the window, counted without any language server.
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let problems = workspace.problems();
+            let start = problems.get(&*file).map(|it| (it.len(), it[0].start()));
+            let place = start.map(|(count, at)| (count, at.line, at.character));
+            (place, workspace.problems_status())
+        })
+    };
+    assert_eq!(listed(cx), (Some((1, 0, 0)), Some((1, 0))));
     assert_eq!(found(&other, cx), []);
     assert_eq!(underlined(cx), [(0, 7)]);
     // Hover on it says why, and who says it.
@@ -15336,9 +15486,18 @@ fn what_is_wrong_in_the_users_run_file_is_marked_where_it_is(cx: &mut TestAppCon
     };
     assert_eq!((range.clone(), message.contains("string")), (29..30, true));
     assert_eq!(underlined(cx), [(29, 30)]);
+    assert_eq!(listed(cx), (Some((1, 2, 10)), Some((1, 0))));
     edit("program = 7", "program = \"a\"", cx);
     assert_eq!(found(&file, cx), []);
     assert_eq!(underlined(cx), []);
+    assert_eq!(listed(cx), (None, None));
+    // Wrong again, and closed: nobody looks at it any more.
+    edit("program = \"a\"", "program = 7", cx);
+    assert_eq!(listed(cx).1, Some((1, 0)));
+    workspace.update(cx, |workspace, _| {
+        workspace.open_files.retain(|it| it.path != file)
+    });
+    assert_eq!(listed(cx), (None, None));
 }
 
 #[gpui::test]
