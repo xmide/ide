@@ -267,6 +267,9 @@ impl Explorer {
         let subscription = workspace
             .upgrade()
             .map(|workspace| cx.observe(&workspace, |_, _, cx| cx.notify()));
+        // A plugin that comes or goes may bring or take the pictures of its files.
+        cx.observe_global::<crate::LanguageIcons>(|_, cx| cx.notify())
+            .detach();
         let settings = xm_settings::Settings::global(cx).map(|settings| {
             cx.subscribe(&settings, |_, _, event, cx| {
                 let keys = [
@@ -869,7 +872,10 @@ impl Explorer {
                         // After the mark: of a file by its name, of a directory one for all.
                         let picture = Some(match entry.is_directory() {
                             true => folder_icon(self.expanded.contains(id), icons),
-                            false => file_icon(entry.name(), icons),
+                            false => {
+                                let of_plugin = crate::language_icon(entry.name(), cx);
+                                file_icon(entry.name(), icons, of_plugin.as_ref())
+                            }
                         });
                         let name = Shown::Label(entry.name().to_string().into());
                         // Dropped on a file: into the directory the file is in.

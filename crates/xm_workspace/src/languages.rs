@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{App, Context, Global};
+use xm_icons::ThemeIcon;
 
 use crate::Workspace;
 
@@ -88,6 +89,43 @@ impl LanguageIdRegistry {
         }
         best.map(|(_, entry)| entry.id.clone())
     }
+}
+
+/// The pictures plugins give the files of their languages, in the order they were given
+/// (decision-68).
+#[derive(Default)]
+pub struct LanguageIcons {
+    /// Whose it is, of which language, and the picture.
+    icons: Vec<(Arc<str>, Arc<str>, ThemeIcon)>,
+}
+
+impl Global for LanguageIcons {}
+
+impl LanguageIcons {
+    /// Gives the files of the language `id` the picture `icon`, as `owner` has it.
+    pub fn register(&mut self, owner: &str, id: &str, icon: ThemeIcon) {
+        self.icons.push((owner.into(), id.into(), icon));
+    }
+
+    /// Removes what `owner` registered, as when a plugin is unloaded.
+    pub fn unregister_owner(&mut self, owner: &str) {
+        self.icons.retain(|(of, ..)| &**of != owner);
+    }
+
+    /// The picture of the files of the language `id`: of several, the one given first.
+    pub fn for_language(&self, id: &str) -> Option<&ThemeIcon> {
+        let mut of_language = self.icons.iter().filter(|(_, of, _)| &**of == id);
+        of_language.next().map(|(.., icon)| icon)
+    }
+}
+
+/// The picture a plugin gives a file called `name`: which language it is in is settled
+/// first, by its name, and then that language's picture is looked for.
+pub fn language_icon(name: &str, cx: &App) -> Option<ThemeIcon> {
+    let language = cx.try_global::<LanguageIdRegistry>()?.for_name(name)?;
+    cx.try_global::<LanguageIcons>()?
+        .for_language(&language)
+        .cloned()
 }
 
 /// The id of the language the file at `path` is written in (`rust`), going by its name, as

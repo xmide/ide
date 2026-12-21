@@ -379,7 +379,7 @@ mod tests {
         let (_, theme, problems) = folder.read();
         assert_eq!(problems, Vec::<String>::new());
         assert_eq!(theme.images().len(), 7);
-        let of = |name: &str| file_icon(name, Some(&theme)).name();
+        let of = |name: &str| file_icon(name, Some(&theme), None).name();
         for (name, picture) in [
             ("cargo.lock", "lock.svg"),
             (".gitignore", "lock.svg"),
@@ -397,12 +397,28 @@ mod tests {
         assert_eq!(folder_icon(false, Some(&theme)).name(), "dir.svg");
         assert_eq!(folder_icon(true, Some(&theme)).name(), "dir.svg");
         assert_eq!(folder_icon(true, None).name(), "folder-open");
-        assert_eq!(file_icon("odd", None).name(), FileIcon::GENERIC.name());
+        assert_eq!(
+            file_icon("odd", None, None).name(),
+            FileIcon::GENERIC.name()
+        );
 
         // Blue goes first; its shape is the one of the file.
-        let Picture::OfTheme(rust) = file_icon("main.rs", Some(&theme)) else {
+        let Picture::OfTheme(rust) = file_icon("main.rs", Some(&theme), None) else {
             panic!("the theme has it");
         };
+        // A plugin's picture for the file: after what the theme has for its name, before
+        // the built-in set and the theme's picture of any file.
+        let plugin = ThemeIcon {
+            name: "of-plugin".into(),
+            ..rust.clone()
+        };
+        let with = |name: &str, theme| file_icon(name, theme, Some(&plugin)).name();
+        assert_eq!(with("main.rs", Some(&theme)), "rust.svg");
+        assert_eq!(with("notes.md", Some(&theme)), "of-plugin");
+        assert_eq!(with("odd", Some(&theme)), "of-plugin");
+        assert_eq!(with("main.rs", None), "of-plugin");
+        let of_plugin = file_icon("odd", None, Some(&plugin));
+        assert!(matches!(of_plugin, Picture::OfPlugin(_)));
         assert_eq!(rust.dark.as_bytes(0).unwrap()[..4], [0, 0, 255, 255]);
         assert_eq!(rust.light.as_bytes(0).unwrap()[..4], [255, 0, 0, 255]);
         let size = rust.dark.size(0);

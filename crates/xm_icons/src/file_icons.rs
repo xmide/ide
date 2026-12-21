@@ -148,11 +148,13 @@ impl FileIcon {
     }
 }
 
-/// The picture of a file or a directory: one of the built-in set, or of the icon theme.
+/// The picture of a file or a directory: one of the built-in set, of the icon theme, or
+/// the one a plugin gives the files of a language.
 #[derive(Clone, Debug)]
 pub enum Picture {
     BuiltIn(FileIcon),
     OfTheme(ThemeIcon),
+    OfPlugin(ThemeIcon),
 }
 
 impl Picture {
@@ -160,7 +162,7 @@ impl Picture {
     pub fn name(&self) -> SharedString {
         match self {
             Self::BuiltIn(icon) => icon.name().into(),
-            Self::OfTheme(icon) => icon.name.clone(),
+            Self::OfTheme(icon) | Self::OfPlugin(icon) => icon.name.clone(),
         }
     }
 
@@ -168,8 +170,8 @@ impl Picture {
     pub fn image(&self, size: Pixels, is_light: bool) -> Img {
         let image = match self {
             Self::BuiltIn(icon) => img(icon.path_in(is_light)),
-            Self::OfTheme(icon) if is_light => img(icon.light.clone()),
-            Self::OfTheme(icon) => img(icon.dark.clone()),
+            Self::OfTheme(icon) | Self::OfPlugin(icon) if is_light => img(icon.light.clone()),
+            Self::OfTheme(icon) | Self::OfPlugin(icon) => img(icon.dark.clone()),
         };
         image.flex_none().size(size)
     }
@@ -364,14 +366,15 @@ const BY_EXTENSION: &[(&str, FileIcon)] = &[
 
 /// The picture of the file called `name`, in either case: the one place that says it.
 ///
-/// What comes first wins: the icon theme the user chose; the built-in set, by the whole name
-/// and then by the extension; then the picture of any file, the theme's if it has one or
-/// [`FileIcon::GENERIC`]. A plugin's icon for its files will go between the first two
-/// (TASK-82).
-pub fn file_icon(name: &str, theme: Option<&IconTheme>) -> Picture {
+/// What comes first wins: the icon theme the user chose; `of_plugin`, the picture a plugin
+/// gives the files of the language this one is in (decision-68); the built-in set, by the
+/// whole name and then by the extension; then the picture of any file, the theme's if it has
+/// one or [`FileIcon::GENERIC`].
+pub fn file_icon(name: &str, theme: Option<&IconTheme>, of_plugin: Option<&ThemeIcon>) -> Picture {
     let of_theme = |icon: &ThemeIcon| Picture::OfTheme(icon.clone());
     let chosen = theme.and_then(|theme| theme.of_file(name)).map(of_theme);
     chosen
+        .or_else(|| of_plugin.cloned().map(Picture::OfPlugin))
         .or_else(|| built_in(name).map(Picture::BuiltIn))
         .or_else(|| theme?.of_any_file().map(of_theme))
         .unwrap_or(Picture::BuiltIn(FileIcon::GENERIC))
@@ -404,9 +407,9 @@ mod tests {
 
     #[test]
     fn a_file_has_the_picture_of_its_whole_name_then_of_its_extension_then_any() {
-        let icon = |name: &str| match file_icon(name, None) {
+        let icon = |name: &str| match file_icon(name, None, None) {
             Picture::BuiltIn(icon) => icon,
-            Picture::OfTheme(_) => unreachable!("there is no theme"),
+            Picture::OfTheme(_) | Picture::OfPlugin(_) => unreachable!("there is none"),
         };
         // The whole name comes before the extension.
         assert_eq!(icon("Cargo.lock"), FileIcon::Lock);

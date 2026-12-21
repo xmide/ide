@@ -65,6 +65,9 @@
 //!                              # it, the id with '_' for '-'
 //! indent_after = [":"]         # optional: what a line that opens a block ends with, besides
 //!                              # an opening bracket (decision-45)
+//! icon = "icons/rust.svg"      # optional: the picture of its files where files are listed,
+//! icon_dark = "icons/rust-dark.svg"  # and another for dark themes: as the plugin's own
+//!                              # icon above (decision-68)
 //!
 //! [[contributes.language-servers]]  # optional, any number: language servers the IDE
 //!                              # starts itself (decision-29); needs the capability "process"
@@ -358,6 +361,11 @@ pub struct LanguageContribution {
     pub name: Option<String>,
     /// What its files are coloured with, if the plugin brings it (decision-57).
     pub grammar: Option<GrammarContribution>,
+    /// The picture of its files where files are listed, as the plugin's own icon is given:
+    /// a `.svg` or a `.png` inside the plugin's folder (decision-68).
+    pub icon: Option<PathBuf>,
+    /// That picture for dark themes, if it is not the same one.
+    pub icon_dark: Option<PathBuf>,
 }
 
 /// A language's tree-sitter grammar and the query that says what to colour: files inside
@@ -1015,6 +1023,8 @@ struct RawLanguage {
     grammar_name: Option<String>,
     highlights: Option<String>,
     injections: Option<String>,
+    icon: Option<String>,
+    icon_dark: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1560,12 +1570,25 @@ impl Manifest {
                 }
                 (None, None) => None,
             };
+            let icon = language.icon.as_deref();
+            let icon = icon
+                .map(|icon| check_icon(&field("icon"), icon))
+                .transpose()?;
+            let icon_dark = language.icon_dark.as_deref();
+            let icon_dark = icon_dark.map(|icon| check_icon(&field("icon_dark"), icon));
+            let icon_dark = icon_dark.transpose()?;
+            if icon.is_none() && icon_dark.is_some() {
+                let message = "needs an icon for light themes too";
+                return Err(invalid(field("icon_dark"), message));
+            }
             languages.push(LanguageContribution {
                 id: language.id,
                 patterns: language.patterns,
                 indent_after: language.indent_after,
                 name: language.name,
                 grammar,
+                icon,
+                icon_dark,
             });
         }
 
@@ -1807,14 +1830,17 @@ impl Manifest {
     }
 
     /// The files of the plugin's folder the manifest names, besides the component: the
-    /// icons, and the grammars and queries of its languages.
+    /// icons, and the grammars, queries and icons of its languages.
     pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        let of_languages = self.languages.iter();
+        let of_languages = of_languages.flat_map(|it| it.icon.iter().chain(&it.icon_dark));
         let grammars = self.languages.iter().filter_map(|it| it.grammar.as_ref());
         let grammars = grammars.flat_map(|it| {
             let queries = [&it.file, &it.highlights].into_iter();
             queries.chain(&it.injections)
         });
-        self.icon.iter().chain(&self.icon_dark).chain(grammars)
+        let icons = self.icon.iter().chain(&self.icon_dark);
+        icons.chain(grammars).chain(of_languages)
     }
 }
 
@@ -2407,6 +2433,41 @@ entry = "tiny.wasm"
         assert!(manifest.editors.is_empty());
         assert!(manifest.projects.is_empty() && manifest.languages.is_empty());
         assert!(manifest.language_servers.is_empty() && manifest.debuggers.is_empty());
+    }
+
+    #[test]
+    fn a_language_can_have_an_icon_for_its_files_and_another_for_dark_themes() {
+        let name = "name = \"Rust\"\n";
+        let with = |keys: &str| Manifest::parse(&changed(name, &format!("{name}{keys}\n")));
+        let none = Manifest::parse(FULL).unwrap();
+        assert_eq!(
+            (&none.languages[0].icon, &none.languages[0].icon_dark),
+            (&None, &None)
+        );
+        let one = with("icon = \"icons/rust.svg\"").unwrap();
+        let rust = &one.languages[0];
+        assert_eq!(rust.icon.as_deref(), Some(Path::new("icons/rust.svg")));
+        assert_eq!(rust.icon_dark, None);
+        let two = with("icon = \"a.png\"\nicon_dark = \"b.svg\"").unwrap();
+        let rust = &two.languages[0];
+        assert_eq!(rust.icon_dark.as_deref(), Some(Path::new("b.svg")));
+        // They are installed with the plugin.
+        let files: Vec<_> = two.files().collect();
+        assert!(
+            files.contains(&&PathBuf::from("a.png")) && files.contains(&&PathBuf::from("b.svg"))
+        );
+
+        for (keys, key) in [
+            ("icon = \"../rust.svg\"", "icon"),
+            ("icon = \"rust.jpeg\"", "icon"),
+            ("icon = \"a.svg\"\nicon_dark = \"/tmp/b.svg\"", "icon_dark"),
+            ("icon_dark = \"b.svg\"", "icon_dark"),
+        ] {
+            let Err(ManifestError::Invalid { field, .. }) = with(keys) else {
+                panic!("{keys} was taken");
+            };
+            assert_eq!(field, format!("contributes.languages[0].{key}"));
+        }
     }
 
     #[test]

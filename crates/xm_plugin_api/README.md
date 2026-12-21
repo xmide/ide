@@ -597,6 +597,27 @@ ending that starts with a letter, a digit or `_` is a whole word: `do` is not fo
 Spaces at the end of a line do not count, but anything else after the ending does, such as
 a comment.
 
+### File icons
+
+A language can have a picture for its files, drawn beside them in the Explorer (decision-68):
+
+```toml
+[[contributes.languages]]
+id = "python"
+patterns = ["*.py"]
+icon = "icons/python.svg"            # optional
+icon_dark = "icons/python-dark.svg"  # optional, only with an icon: for dark themes
+```
+
+They are given like the plugin's own icon: a square `.svg` or `.png` in the plugin's folder,
+of at most 256 KB, and one that is missing or wrong keeps the plugin from loading. It is
+shown small, at about 15 points, so a simple drawing works best.
+
+The picture is of the language: every file of that language has it, also those another
+plugin knows by other names. If two plugins give the same language a picture, the one loaded
+first has it. It goes before the logo the IDE has of its own for those files, and after the
+icon theme the user chose.
+
 ### Syntax colours
 
 A language's files are coloured with a [tree-sitter](https://tree-sitter.github.io) grammar

@@ -912,6 +912,7 @@ impl PluginHost {
         })?;
 
         let icon = PluginIcon::load(&manifest, folder)?;
+        let language_icons = PluginIcon::of_languages(&manifest, folder)?;
 
         // A plugin without a component is its manifest and its files: nothing is run.
         let entry = manifest.entry_path(folder);
@@ -980,6 +981,7 @@ impl PluginHost {
         Ok(Plugin {
             manifest,
             icon,
+            language_icons,
             store,
             exports,
             budget,
@@ -1004,6 +1006,7 @@ fn ticks(budget: Duration) -> u64 {
 pub struct Plugin {
     manifest: Manifest,
     icon: Option<PluginIcon>,
+    language_icons: Vec<(String, PluginIcon)>,
     store: Store<State>,
     /// `None` for a plugin without a component, which is never called.
     exports: Option<bindings::Plugin>,
@@ -1023,6 +1026,12 @@ impl Plugin {
     #[must_use]
     pub fn icon(&self) -> Option<&PluginIcon> {
         self.icon.as_ref()
+    }
+
+    /// The icons the manifest gives its languages, by the language's id.
+    #[must_use]
+    pub fn language_icons(&self) -> &[(String, PluginIcon)] {
+        &self.language_icons
     }
 
     /// Whether a call crashed or overran. A failed plugin is not run again: every call returns

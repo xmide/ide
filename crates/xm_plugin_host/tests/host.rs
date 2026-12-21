@@ -1086,6 +1086,33 @@ fn load_errors_name_the_file_and_the_reason() {
     fs::write(&icon, vec![b' '; 300 * 1024]).unwrap();
     refused("it is 300 KB; the limit is 256 KB");
 
+    // The icon of a language is read with the plugin too, and a wrong one keeps it out.
+    let keys = "[[contributes.languages]]\nid = \"card\"\npatterns = [\"*.card\"]\n\
+                icon = \"images/card.svg\"\n";
+    let with_language = format!("{manifest}\n{keys}");
+    let no_icon = folder_with_manifest("no-language-icon", &with_language);
+    let icon = no_icon.join("images/card.svg");
+    let _ = fs::remove_file(&icon);
+    match load_error(&no_icon) {
+        PluginError::Icon { path, .. } => assert_eq!(path, icon),
+        other => panic!("expected an icon error, got {other:?}"),
+    }
+    // With the picture there, the fixture loads and has it for that language, drawn as the
+    // plugin's own would be, the same for dark themes.
+    fs::create_dir_all(icon.parent().unwrap()).unwrap();
+    let square = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'/>";
+    fs::write(&icon, square).unwrap();
+    let wasm = "hello_plugin.wasm";
+    fs::copy(fixture_folder().join(wasm), no_icon.join(wasm)).unwrap();
+    let host = PluginHost::new();
+    let plugin = host.load(&no_icon, Box::new(Recorder::default()));
+    let plugin = plugin.expect("the fixture loads with the icon of a language");
+    let [(language, picture)] = plugin.language_icons() else {
+        panic!("one language has an icon");
+    };
+    assert_eq!((language.as_str(), picture.light.size), ("card", 64));
+    assert_eq!(picture.light, picture.dark);
+
     let no_entry = folder_with_manifest("no-entry", &manifest);
     match load_error(&no_entry) {
         PluginError::Component { path, .. } => assert_eq!(path, no_entry.join("hello_plugin.wasm")),

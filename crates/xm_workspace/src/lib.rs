@@ -165,7 +165,7 @@ pub use icon_themes::init_icon_themes;
 pub use language_servers::{
     DeclaredLanguageServer, LanguageServerRegistry, LanguageServerState, RunningLanguageServer,
 };
-pub use languages::{LanguageIdRegistry, language_id};
+pub use languages::{LanguageIcons, LanguageIdRegistry, language_icon, language_id};
 pub use lsp_symbols::ProjectSymbol;
 pub use notifications::{
     INFO_LIFETIME, Notification, NotificationCenter, NotificationLevel, Progress, notify,

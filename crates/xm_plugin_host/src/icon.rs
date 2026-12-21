@@ -41,16 +41,37 @@ impl PluginIcon {
         let Some(icon) = &manifest.icon else {
             return Ok(None);
         };
+        Self::read(folder, icon, manifest.icon_dark.as_deref()).map(Some)
+    }
+
+    /// The icons `manifest` gives its languages, by the language's id (decision-68).
+    pub(crate) fn of_languages(
+        manifest: &Manifest,
+        folder: &Path,
+    ) -> Result<Vec<(String, Self)>, PluginError> {
+        let with_icon = manifest
+            .languages
+            .iter()
+            .filter_map(|language| Some((language, language.icon.as_ref()?)));
+        let read = with_icon.map(|(language, icon)| {
+            let icon = Self::read(folder, icon, language.icon_dark.as_deref())?;
+            Ok((language.id.clone(), icon))
+        });
+        read.collect()
+    }
+
+    /// The picture in the file `icon` of `folder`, and the one for dark themes in `dark`.
+    fn read(folder: &Path, icon: &Path, dark: Option<&Path>) -> Result<Self, PluginError> {
         let read = |file: &Path| {
             let path = folder.join(file);
             read_icon(&path).map_err(|reason| PluginError::Icon { path, reason })
         };
         let light = read(icon)?;
-        let dark = match &manifest.icon_dark {
+        let dark = match dark {
             Some(dark) => read(dark)?,
             None => light.clone(),
         };
-        Ok(Some(Self { light, dark }))
+        Ok(Self { light, dark })
     }
 }
 

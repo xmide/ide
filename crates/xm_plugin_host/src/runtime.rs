@@ -59,6 +59,12 @@ pub enum PluginEvent {
         folder: PathBuf,
         icon: Option<PluginIcon>,
     },
+    /// The icons a plugin gives its languages, by the language's id: just before its
+    /// [`Self::Activated`], and only if it gives any.
+    LanguageIcons {
+        plugin_id: String,
+        icons: Vec<(String, PluginIcon)>,
+    },
     /// The plugin in `folder` could not be loaded or activated, and is not running.
     Problem { folder: PathBuf, error: String },
     /// The answer to [`PluginRuntime::unload`]: the plugin is gone, with the processes it
@@ -1211,12 +1217,19 @@ impl Plugins {
             Ok(()) => {
                 let manifest = plugin.manifest().clone();
                 let icon = plugin.icon().cloned();
+                let language_icons = plugin.language_icons().to_vec();
                 let running = Running {
                     plugin,
                     folder: folder.clone(),
                     instance,
                 };
                 self.running.insert(manifest.id.clone(), running);
+                if !language_icons.is_empty() {
+                    (self.emit)(PluginEvent::LanguageIcons {
+                        plugin_id: manifest.id.clone(),
+                        icons: language_icons,
+                    });
+                }
                 let manifest = Box::new(manifest);
                 (self.emit)(PluginEvent::Activated {
                     manifest,

@@ -56,11 +56,12 @@ use xm_workspace::{
     BottomPanelRegistry, BreakpointLanguages, CustomEditorData, CustomEditorRegistry,
     CustomEditorView, DebugArguments, DebugLaunchFields, DebugStart, DebuggerRegistry,
     DeclaredDebugConfiguration, DeclaredDebugger, DeclaredGrammar, DeclaredLanguageServer,
-    DecoratorRegistry, DocumentNews, EditorRequest, GrammarRegistry, LanguageIdRegistry,
-    LanguageServerRegistry, Notification, NotificationCenter, NotificationLevel, OpenProjects,
-    OutputChannels, OwnerIcon, OwnerIcons, PanelButton, PanelIcon, PanelProjects, Progress,
-    ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId, SavedView,
-    SecondarySidePanelRegistry, SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
+    DecoratorRegistry, DocumentNews, EditorRequest, GrammarRegistry, LanguageIcons,
+    LanguageIdRegistry, LanguageServerRegistry, Notification, NotificationCenter,
+    NotificationLevel, OpenProjects, OutputChannels, OwnerIcon, OwnerIcons, PanelButton, PanelIcon,
+    PanelProjects, Progress, ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId,
+    SavedView, SecondarySidePanelRegistry, SidePanelRegistry, TestRequest, Tests, ViewTabRestorers,
+    Workspace,
 };
 
 mod convert;
@@ -892,6 +893,17 @@ impl Plugins {
                     self.badge_arrived(plugin_id, view_id, count, cx);
                 }
             }
+            PluginEvent::LanguageIcons { plugin_id, icons } => {
+                let registry = cx.default_global::<LanguageIcons>();
+                for (language, icon) in icons {
+                    let icon = xm_icons::ThemeIcon {
+                        name: format!("{plugin_id}/{language}").into(),
+                        light: render_image(icon.light),
+                        dark: render_image(icon.dark),
+                    };
+                    registry.register(&plugin_id, &language, icon);
+                }
+            }
             PluginEvent::Problem { folder, error } => {
                 eprintln!("xmide: plugin in {} not started: {error}", folder.display());
                 let text = format!(
@@ -1612,6 +1624,10 @@ fn register_run(manifest: &Manifest, cx: &mut App) {
 /// plugin's id: a file with one of a language's names is then a file of that language. Its
 /// grammar, if the plugin brings one, is read when the first of them is opened.
 fn register_languages(manifest: &Manifest, folder: &Path, cx: &mut App) {
+    // Which files a picture is for may be other now: whoever draws them looks again.
+    if !manifest.languages.is_empty() {
+        cx.default_global::<LanguageIcons>();
+    }
     for contributed in &manifest.languages {
         let language = contributed.clone();
         let matches = move |name: &str| language.matches(name);
@@ -1828,6 +1844,8 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
             .unregister_owner(&manifest.id);
     }
     if !manifest.languages.is_empty() {
+        cx.default_global::<LanguageIcons>()
+            .unregister_owner(&manifest.id);
         cx.default_global::<LanguageIdRegistry>()
             .unregister_owner(&manifest.id);
         cx.default_global::<GrammarRegistry>()
@@ -2686,6 +2704,67 @@ mod tests {
         names.sort_unstable();
         assert_eq!(xm_plugin_api::ICONS, names);
         assert!(names.iter().all(|name| Icon::named(name).is_some()));
+    }
+
+    #[gpui::test]
+    fn the_files_of_a_language_have_the_icon_a_plugin_gives_it(cx: &mut TestAppContext) {
+        use xm_plugin_host::{IconImage, PluginIcon};
+
+        cx.update(|cx| {
+            xm_theme::init(cx);
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+            cx.set_global(Plugins::default());
+        });
+        // A plugin with the language `card`, by these names, and an icon for it.
+        let load = |id: &str, patterns: &str, cx: &mut TestAppContext| {
+            let manifest = format!(
+                "id = \"{id}\"\nname = \"Cards\"\nversion = \"0.1.0\"\napi_version = \"0.1\"\n\
+                 [[contributes.languages]]\nid = \"card\"\npatterns = [{patterns}]\n\
+                 icon = \"card.svg\"\n"
+            );
+            let image = IconImage {
+                size: 1,
+                rgba: vec![255, 0, 0, 255],
+            };
+            let icon = PluginIcon {
+                light: image.clone(),
+                dark: image,
+            };
+            let icons = PluginEvent::LanguageIcons {
+                plugin_id: id.into(),
+                icons: vec![("card".into(), icon)],
+            };
+            apply(icons, cx);
+            let activated = PluginEvent::Activated {
+                manifest: Box::new(Manifest::parse(&manifest).unwrap()),
+                folder: PathBuf::from("/plugins").join(id),
+                icon: None,
+            };
+            apply(activated, cx);
+        };
+        let unload = |id: &str, cx: &mut TestAppContext| {
+            let plugin_id = id.to_owned();
+            apply(PluginEvent::Unloaded { plugin_id }, cx);
+        };
+        let of = |name: &str, cx: &mut TestAppContext| {
+            let icon = cx.update(|cx| xm_workspace::language_icon(name, cx));
+            icon.map(|icon| icon.name.to_string())
+        };
+
+        assert_eq!(of("a.card", cx), None);
+        load("acme.cards", "\"*.card\"", cx);
+        assert_eq!(of("a.card", cx).as_deref(), Some("acme.cards/card"));
+        assert_eq!(of("a.txt", cx), None);
+        // Another plugin with the same language: the files it knows by other names have
+        // the picture of the first that gave the language one, and its own when that goes.
+        load("acme.decks", "\"*.deck\"", cx);
+        assert_eq!(of("a.deck", cx).as_deref(), Some("acme.cards/card"));
+        unload("acme.cards", cx);
+        assert_eq!(of("a.card", cx), None);
+        assert_eq!(of("a.deck", cx).as_deref(), Some("acme.decks/card"));
+        unload("acme.decks", cx);
+        assert_eq!(of("a.deck", cx), None);
     }
 
     #[gpui::test]

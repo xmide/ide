@@ -2370,6 +2370,57 @@ fn a_theme_is_created_from_the_one_in_use_and_its_file_opens(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_explorer_draws_the_icon_a_plugin_gives_the_files_of_a_language(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("language-icons", &["a.card", "b.rs"]);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    assert_eq!(explorer_rows(&explorer, cx), ["a.card", "b.rs"]);
+    let drawn = |name: &str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let name: &'static str = format!("explorer-icon-{name}").leak();
+        cx.debug_bounds(name).is_some()
+    };
+    // No plugin: the built-in set, which has nothing for a card.
+    assert!(drawn("0-file", cx) && drawn("1-rust", cx));
+    assert!(!drawn("0-cards/card", cx) && !drawn("1-cards/rust", cx));
+
+    // A plugin comes with pictures for both languages: before the built-in set, with no
+    // other reason to draw the tree again.
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        languages.register("cards", "rust", |name| name.ends_with(".rs").then_some(3));
+        let frame = || image::Frame::new(image::RgbaImage::new(1, 1));
+        let image = || std::sync::Arc::new(gpui::RenderImage::new(vec![frame()]));
+        for language in ["card", "rust"] {
+            let icon = xm_icons::ThemeIcon {
+                name: format!("cards/{language}").into(),
+                light: image(),
+                dark: image(),
+            };
+            cx.default_global::<crate::LanguageIcons>()
+                .register("cards", language, icon);
+        }
+    });
+    assert!(drawn("0-cards/card", cx) && drawn("1-cards/rust", cx));
+
+    // It goes: the tree is drawn again without them.
+    cx.update(|_, cx| {
+        cx.default_global::<LanguageIdRegistry>()
+            .unregister_owner("cards");
+        cx.default_global::<crate::LanguageIcons>()
+            .unregister_owner("cards");
+    });
+    cx.run_until_parked();
+    let pictures =
+        cx.update(|_, cx| ["a.card", "b.rs"].map(|name| crate::language_icon(name, cx).is_none()));
+    assert_eq!(pictures, [true, true]);
+}
+
+#[gpui::test]
 fn the_explorer_draws_the_icon_theme_of_the_settings(cx: &mut TestAppContext) {
     let home = TestFolder::new("icon-theme", &["icon-themes/Mine/a.svg"]);
     let folder = TestFolder::new("icon-theme-project", &["a.rs", "b.md", "src/c.rs"]);
@@ -2400,8 +2451,8 @@ fn the_explorer_draws_the_icon_theme_of_the_settings(cx: &mut TestAppContext) {
         let theme = theme.as_deref();
         let names = [
             xm_icons::folder_icon(false, theme).name(),
-            xm_icons::file_icon("a.rs", theme).name(),
-            xm_icons::file_icon("b.md", theme).name(),
+            xm_icons::file_icon("a.rs", theme, None).name(),
+            xm_icons::file_icon("b.md", theme, None).name(),
         ];
         let told = cx.update(|_, cx| {
             let center = crate::notifications::NotificationCenter::global(cx);
