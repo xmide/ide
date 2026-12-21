@@ -1,19 +1,25 @@
 //! The problems language servers find: kept, counted and shown under the text.
 //!
-//! A server publishes the diagnostics of one file at a time, all of them each time. For a
-//! file that is open they are kept with the document the server was told of
-//! ([`OpenDocument`](crate::document_sync::OpenDocument)), as ranges of its text that move
-//! with every edit until the server publishes again; the file's editors underline them in
-//! the colour of their severity. For every file, open or not, the errors and warnings are
-//! counted, and the status bar shows the sum for the folder.
+//! A server publishes the diagnostics of one file at a time, all of them each time. They are
+//! kept whole for every file, open or not. For a file that is open they are with the
+//! document the server was told of ([`OpenDocument`](crate::document_sync::OpenDocument)),
+//! as ranges of its text that move with every edit until the server publishes again; the
+//! file's editors underline them in the colour of their severity. For any other file they
+//! are with the server, at the lines and characters it gave. A file that opens or closes
+//! takes them from one place to the other. [`Workspace::problems`] gives them all by file,
+//! and the status bar counts them.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
 use gpui::{Context, SharedString};
 use xm_editor::{Change, Underline};
-use xm_lsp::PositionEncoding;
-use xm_lsp::lsp_types::{DiagnosticSeverity, PublishDiagnosticsParams};
+use xm_lsp::lsp_types::{
+    self, DiagnosticRelatedInformation, DiagnosticSeverity, DiagnosticTag, NumberOrString,
+    Position, PublishDiagnosticsParams,
+};
+use xm_lsp::{LanguageServer, PositionEncoding, file_path};
 
 use crate::Workspace;
 
@@ -26,23 +32,129 @@ pub enum Severity {
     Hint,
 }
 
-/// A problem a language server found in an open file.
+/// What is said of a problem, wherever it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Diagnostic {
-    /// Where, in bytes of the file's text as it is now. Never empty.
-    pub range: Range<usize>,
+pub struct Problem {
     pub severity: Severity,
     pub message: String,
     /// What found it (`rustc`, `clippy`), if the server says.
     pub source: Option<String>,
+    /// Its name or number for what found it (`E0308`).
+    pub code: Option<String>,
+    /// The address of a page about the code.
+    pub code_link: Option<String>,
+    /// Whether it is about code that is not needed, or deprecated.
+    pub tags: Vec<DiagnosticTag>,
+    /// Other places that have to do with it, each with what is said there.
+    pub related: Vec<DiagnosticRelatedInformation>,
+}
+
+impl Problem {
+    /// An error that `source` found, with nothing more to say than `message`.
+    pub(crate) fn error(message: String, source: &str) -> Self {
+        Self {
+            severity: Severity::Error,
+            message,
+            source: Some(source.to_owned()),
+            code: None,
+            code_link: None,
+            tags: Vec::new(),
+            related: Vec::new(),
+        }
+    }
+}
+
+/// A problem and where it is: in bytes of the text of an open file as it is now, or, as
+/// [`Published`], in the lines and characters of the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic<R = Range<usize>> {
+    pub range: R,
+    pub problem: Problem,
+}
+
+/// A problem of a file that is not open.
+pub(crate) type Published = Diagnostic<lsp_types::Range>;
+
+impl Published {
+    fn new(given: lsp_types::Diagnostic) -> Self {
+        let severity = match given.severity {
+            Some(DiagnosticSeverity::WARNING) => Severity::Warning,
+            Some(DiagnosticSeverity::INFORMATION) => Severity::Information,
+            Some(DiagnosticSeverity::HINT) => Severity::Hint,
+            // One without a severity is for the client to rate: an error.
+            _ => Severity::Error,
+        };
+        let code = given.code.map(|code| match code {
+            NumberOrString::Number(number) => number.to_string(),
+            NumberOrString::String(name) => name,
+        });
+        Self {
+            range: given.range,
+            problem: Problem {
+                severity,
+                message: given.message,
+                source: given.source,
+                code,
+                code_link: given.code_description.map(|about| about.href.to_string()),
+                tags: given.tags.unwrap_or_default(),
+                related: given.related_information.unwrap_or_default(),
+            },
+        }
+    }
+
+    /// The problem in `text`, that of its file. A place the text does not have is the
+    /// nearest one it has; the range is only empty if there is no character to give it.
+    pub(crate) fn in_text(self, text: &str, encoding: PositionEncoding) -> Diagnostic {
+        let start = encoding.offset(text, self.range.start);
+        let end = encoding.offset(text, self.range.end);
+        Diagnostic {
+            range: widened(text, start..end.max(start)),
+            problem: self.problem,
+        }
+    }
 }
 
 impl Diagnostic {
     /// The diagnostic after `change` was made to the text. `None` if nothing is left of
     /// its text.
     pub(crate) fn moved(mut self, change: &Change) -> Option<Self> {
+        let had_text = !self.range.is_empty();
         self.range = change.moved(self.range.start)..change.moved(self.range.end);
-        (!self.range.is_empty()).then_some(self)
+        (!had_text || !self.range.is_empty()).then_some(self)
+    }
+
+    /// The problem by lines and characters of `text`, as its server counts them.
+    pub(crate) fn published(self, text: &str, encoding: PositionEncoding) -> Published {
+        let position = |offset| encoding.position(text, offset);
+        Diagnostic {
+            range: lsp_types::Range::new(position(self.range.start), position(self.range.end)),
+            problem: self.problem,
+        }
+    }
+}
+
+/// One of the problems [`Workspace::problems`] lists.
+#[derive(Clone, Copy, Debug)]
+pub struct ListedProblem<'a> {
+    pub problem: &'a Problem,
+    place: Place<'a>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Place<'a> {
+    /// The byte of the text of an open file.
+    InText(&'a str, usize, PositionEncoding),
+    Published(Position),
+}
+
+impl ListedProblem<'_> {
+    /// The line and character it starts at, from zero, in the units of its server. In an
+    /// open file the lines are counted now, so ask only for what is shown.
+    pub fn start(&self) -> Position {
+        match self.place {
+            Place::InText(text, offset, encoding) => encoding.position(text, offset),
+            Place::Published(position) => position,
+        }
     }
 }
 
@@ -66,6 +178,14 @@ pub(crate) fn widened(text: &str, range: Range<usize>) -> Range<usize> {
     }
 }
 
+/// How `server` counts characters.
+pub(crate) fn encoding_of(server: &LanguageServer) -> PositionEncoding {
+    let capabilities = server.capabilities();
+    capabilities
+        .map(PositionEncoding::chosen)
+        .unwrap_or_default()
+}
+
 impl Workspace {
     /// A server published the diagnostics of a file. They replace the ones it published
     /// for that file before. Diagnostics for a version of an open document that is not the
@@ -86,57 +206,36 @@ impl Workspace {
         let Some(server) = &running.server else {
             return;
         };
-        let is_open =
-            |open: &&mut crate::document_sync::OpenDocument| open.synced.uri() == &params.uri;
-        let open = running.documents.iter_mut().find(is_open);
+        // A problem is of a file: what has no path is nowhere to be shown.
+        let Some(path) = file_path(&params.uri) else {
+            return;
+        };
+        let mut documents = running.documents.iter_mut();
+        let open = documents.find(|open| open.real_path == path);
         let version = open.as_ref().map(|open| open.synced.version());
         if params.version.is_some() && version.is_some() && params.version != version {
             return;
         }
 
-        // A diagnostic without a severity is for the client to rate: an error.
-        let severity = |diagnostic: &xm_lsp::lsp_types::Diagnostic| match diagnostic.severity {
-            Some(DiagnosticSeverity::WARNING) => Severity::Warning,
-            Some(DiagnosticSeverity::INFORMATION) => Severity::Information,
-            Some(DiagnosticSeverity::HINT) => Severity::Hint,
-            _ => Severity::Error,
-        };
-        let count = |wanted: Severity| {
-            let has = |diagnostic: &&xm_lsp::lsp_types::Diagnostic| severity(diagnostic) == wanted;
-            params.diagnostics.iter().filter(has).count()
-        };
-        let uri = params.uri.as_str().to_owned();
-        match (count(Severity::Error), count(Severity::Warning)) {
-            (0, 0) => running.problems.remove(&uri),
-            counts => running.problems.insert(uri, counts),
-        };
-
+        let published = params.diagnostics.into_iter().map(Published::new);
         if let Some(open) = open {
-            let capabilities = server.capabilities();
-            let encoding = capabilities
-                .map(PositionEncoding::chosen)
-                .unwrap_or_default();
+            let encoding = encoding_of(server);
             let text = open.synced.text();
-            let diagnostic = |diagnostic: &xm_lsp::lsp_types::Diagnostic| {
-                let start = encoding.offset(text, diagnostic.range.start);
-                let end = encoding.offset(text, diagnostic.range.end);
-                let range = widened(text, start..end.max(start));
-                (!range.is_empty()).then(|| Diagnostic {
-                    range,
-                    severity: severity(diagnostic),
-                    message: diagnostic.message.clone(),
-                    source: diagnostic.source.clone(),
-                })
-            };
-            open.diagnostics = params.diagnostics.iter().filter_map(diagnostic).collect();
+            open.diagnostics = published.map(|it| it.in_text(text, encoding)).collect();
             self.underline_diagnostics(cx);
+        } else {
+            let published: Vec<Published> = published.collect();
+            match published.is_empty() {
+                true => running.problems.remove(&path),
+                false => running.problems.insert(path, published),
+            };
         }
         cx.notify();
     }
 
     /// The diagnostics of the open file at `path`, from all its servers, in the order of
-    /// the text; with them, what the IDE itself finds wrong in a file of its own
-    /// (`run_file_marks.rs`).
+    /// the text, but for those with no text to be shown on; with them, what the IDE itself
+    /// finds wrong in a file of its own (`run_file_marks.rs`).
     pub fn diagnostics_of(&self, path: &Path) -> Vec<Diagnostic> {
         let documents = self
             .language_servers
@@ -144,21 +243,59 @@ impl Workspace {
             .flat_map(|running| &running.documents);
         let of_file = documents.filter(|open| open.path == path);
         let mut diagnostics: Vec<Diagnostic> = of_file
-            .flat_map(|open| open.diagnostics.iter().cloned())
+            .flat_map(|open| &open.diagnostics)
+            .filter(|diagnostic| !diagnostic.range.is_empty())
+            .cloned()
             .collect();
         diagnostics.extend(self.run_file_problem_of(path));
-        diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.severity));
+        diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.problem.severity));
         diagnostics
     }
 
-    /// How many errors and warnings the language servers of this window report, in all the
-    /// files they looked at.
+    /// The problems the language servers of this window report, in all the files they
+    /// looked at, by file: the path in the open folder as that folder really is. Those of
+    /// a file are in the order its servers gave them.
+    pub fn problems(&self) -> BTreeMap<&Path, Vec<ListedProblem<'_>>> {
+        let mut files: BTreeMap<&Path, Vec<ListedProblem<'_>>> = BTreeMap::new();
+        for running in &self.language_servers {
+            for (path, published) in &running.problems {
+                let listed = |it| {
+                    let Diagnostic { range, problem }: &Published = it;
+                    let place = Place::Published(range.start);
+                    ListedProblem { problem, place }
+                };
+                let file = files.entry(path).or_default();
+                file.extend(published.iter().map(listed));
+            }
+            let Some(server) = &running.server else {
+                continue;
+            };
+            let encoding = encoding_of(server);
+            for open in running.documents.iter() {
+                if open.diagnostics.is_empty() {
+                    continue;
+                }
+                let listed = |it| {
+                    let Diagnostic { range, problem }: &Diagnostic = it;
+                    let place = Place::InText(open.synced.text(), range.start, encoding);
+                    ListedProblem { problem, place }
+                };
+                let file = files.entry(&open.real_path).or_default();
+                file.extend(open.diagnostics.iter().map(listed));
+            }
+        }
+        files
+    }
+
+    /// How many of the [`problems`](Self::problems) are errors, and how many warnings.
     pub fn problem_counts(&self) -> (usize, usize) {
-        let counts = self
-            .language_servers
-            .iter()
-            .flat_map(|running| running.problems.values());
-        counts.fold((0, 0), |sum, counts| (sum.0 + counts.0, sum.1 + counts.1))
+        let problems = self.problems();
+        let severities = problems.values().flatten().map(|it| it.problem.severity);
+        severities.fold((0, 0), |(errors, warnings), severity| match severity {
+            Severity::Error => (errors + 1, warnings),
+            Severity::Warning => (errors, warnings + 1),
+            Severity::Information | Severity::Hint => (errors, warnings),
+        })
     }
 
     /// What the status bar says of the problems: nothing while no language server runs.
@@ -182,7 +319,7 @@ impl Workspace {
             let diagnostics = self.diagnostics_of(&file.path);
             let underline = |diagnostic: Diagnostic| Underline {
                 range: diagnostic.range,
-                color: color(diagnostic.severity),
+                color: color(diagnostic.problem.severity),
             };
             let underlines: Vec<Underline> = diagnostics.into_iter().map(underline).collect();
             let editors = file
@@ -205,9 +342,7 @@ mod tests {
     fn a_diagnostic_follows_the_edits_around_it() {
         let diagnostic = |range: Range<usize>| Diagnostic {
             range,
-            severity: Severity::Error,
-            message: "wrong".into(),
-            source: None,
+            problem: Problem::error("wrong".into(), "test"),
         };
         let moved = |range: Range<usize>, change: Change| {
             diagnostic(range).moved(&change).map(|moved| moved.range)
@@ -223,6 +358,8 @@ mod tests {
         assert_eq!(moved(10..14, change(10..14, 0)), None);
         // What is typed over exactly its text takes its place.
         assert_eq!(moved(10..14, change(10..14, 2)), Some(10..12));
+        // One that had no text from the start (an empty file) is not gone for that.
+        assert_eq!(moved(0..0, change(0..0, 3)), Some(0..0));
     }
 
     #[test]

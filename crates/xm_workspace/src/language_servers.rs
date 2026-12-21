@@ -19,7 +19,7 @@
 //! would have.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{Context, Global, SharedString, Task};
@@ -29,6 +29,7 @@ use xm_lsp::{
 };
 use xm_project::{FileChange, ProjectRoot};
 
+use crate::diagnostics::Published;
 use crate::document_sync::{OpenDocument, RoutedFile};
 use crate::{Notification, NotificationLevel, OutputChannels, Workspace, notify};
 
@@ -125,9 +126,9 @@ pub(crate) struct Running {
     pub(crate) root: String,
     /// The id of its output channel.
     channel: SharedString,
-    /// The errors and warnings it reports, for each file that has any, by the file's URI.
-    /// See `diagnostics.rs`.
-    pub(crate) problems: HashMap<String, (usize, usize)>,
+    /// What it finds wrong in the files that are not among its `documents`, for each that
+    /// has any. See `diagnostics.rs`.
+    pub(crate) problems: HashMap<PathBuf, Vec<Published>>,
     /// Which start of this workspace it was, to tell its events from those of an earlier
     /// server for the same root.
     pub(crate) serial: u64,

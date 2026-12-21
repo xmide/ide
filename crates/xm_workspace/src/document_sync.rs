@@ -17,7 +17,7 @@ use gpui::{App, Context, Entity};
 use xm_editor::{Change, Document};
 use xm_lsp::SyncedDocument;
 
-use crate::diagnostics::Diagnostic;
+use crate::diagnostics::{Diagnostic, Published, encoding_of};
 use crate::file_tab::OpenFile;
 use crate::language_servers::LanguageServerState;
 use crate::{Workspace, language_id};
@@ -39,6 +39,8 @@ pub(crate) struct RoutedFile {
 pub(crate) struct OpenDocument {
     /// The file's path as its tab has it.
     pub(crate) path: PathBuf,
+    /// The path the server knows it by. See [`RoutedFile`].
+    pub(crate) real_path: PathBuf,
     /// The version of the editor's document the server was last told of.
     seen: u64,
     pub(crate) synced: SyncedDocument,
@@ -100,7 +102,14 @@ impl Workspace {
                 match files.iter().any(|file| file.path == open.path) {
                     true => documents.push(open),
                     false => {
-                        moved |= !open.diagnostics.is_empty();
+                        // What is wrong in it still is: it stays with the server.
+                        if !open.diagnostics.is_empty() {
+                            moved = true;
+                            let (text, encoding) = (open.synced.text(), encoding_of(server));
+                            let published = open.diagnostics.into_iter();
+                            let published = published.map(|it| it.published(text, encoding));
+                            running.problems.insert(open.real_path, published.collect());
+                        }
                         open.synced.close(server);
                     }
                 }
@@ -125,12 +134,22 @@ impl Workspace {
                     None => {
                         let synced =
                             SyncedDocument::open(server, &file.real_path, &file.language, text());
-                        documents.extend(synced.map(|synced| OpenDocument {
+                        let Some(synced) = synced else {
+                            continue;
+                        };
+                        // What the server already said of it is shown at once.
+                        let known = running.problems.remove(&file.real_path);
+                        moved |= known.is_some();
+                        let encoding = encoding_of(server);
+                        let in_text = |it: Published| it.in_text(synced.text(), encoding);
+                        let known = known.into_iter().flatten().map(in_text).collect();
+                        documents.push(OpenDocument {
                             path: file.path.clone(),
+                            real_path: file.real_path.clone(),
                             seen: document.version(),
                             synced,
-                            diagnostics: Vec::new(),
-                        }));
+                            diagnostics: known,
+                        });
                     }
                 }
             }

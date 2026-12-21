@@ -7314,7 +7314,13 @@ fn diagnostics_are_underlined_follow_edits_and_are_counted(cx: &mut TestAppConte
             cx.run_until_parked();
             let found = workspace.update(cx, |workspace, cx| {
                 let short = |found: Diagnostic| -> Found {
-                    (found.range, found.severity, found.message, found.source)
+                    let problem = found.problem;
+                    (
+                        found.range,
+                        problem.severity,
+                        problem.message,
+                        problem.source,
+                    )
                 };
                 let found: Vec<Found> = workspace
                     .diagnostics_of(&file)
@@ -7392,6 +7398,126 @@ fn diagnostics_are_underlined_follow_edits_and_are_counted(cx: &mut TestAppConte
     cx.simulate_input("!");
     assert_eq!(look((1, 2), cx), (Vec::new(), Vec::new()));
     assert_eq!(status(cx), "Errors: 1  Warnings: 2");
+}
+
+#[gpui::test]
+fn the_problems_of_a_file_are_kept_whole_whether_it_is_open_or_not(cx: &mut TestAppContext) {
+    let files = ["app/cards.toml", "app/a.card", "app/quiet.card"];
+    let folder = TestFolder::new("problems-kept", &files);
+    let (first, quiet) = (folder.0.join("app/a.card"), folder.0.join("app/quiet.card"));
+    std::fs::write(&quiet, "héllo\nwörld\n").unwrap();
+    let real_quiet = folder.0.canonicalize().unwrap().join("app/quiet.card");
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&["--diagnose-beside".to_owned()], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&first, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+
+    // What the workspace does every `WATCH_INTERVAL`.
+    let tick = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_language_servers(cx);
+            workspace.sync_documents(cx);
+        });
+        cx.run_until_parked();
+    };
+    let wait_for_problems = |cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while workspace.read_with(cx, |workspace, _| workspace.problem_counts()) != (1, 1) {
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "timed out waiting for the problems");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            tick(cx);
+        }
+    };
+    // Each problem listed: its file, its message and the line and character it starts at.
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let mut listed = Vec::new();
+            for (path, problems) in workspace.problems() {
+                for it in problems {
+                    let (start, message) = (it.start(), it.problem.message.clone());
+                    let place = (start.line, start.character);
+                    listed.push((path.to_path_buf(), message, place));
+                }
+            }
+            listed
+        })
+    };
+    let expected = |error: (u32, u32), warning: (u32, u32)| {
+        vec![
+            (real_quiet.clone(), "an error".to_owned(), error),
+            (real_quiet.clone(), "a warning".to_owned(), warning),
+        ]
+    };
+
+    // Of a file that is not open: where the server says, with all it says.
+    wait_for_problems(cx);
+    assert_eq!(listed(cx), expected((1, 0), (90, 5)));
+    let whole = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let problems = workspace.problems();
+            problems.values().next().unwrap()[0].problem.clone()
+        })
+    };
+    let problem = whole(cx);
+    assert_eq!(problem.severity, Severity::Error);
+    assert_eq!(problem.source.as_deref(), Some("fake"));
+    assert_eq!(problem.code.as_deref(), Some("308"));
+    let link = Some("https://example.com/308");
+    assert_eq!(problem.code_link.as_deref(), link);
+    let unnecessary = xm_lsp::lsp_types::DiagnosticTag::UNNECESSARY;
+    assert_eq!(problem.tags, [unnecessary]);
+    assert_eq!(problem.related[0].message, "because of this");
+
+    // Opened: underlined with what is known, for the server says nothing more. The one past
+    // the end of the text is listed at its end, with nothing there to underline.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&quiet, window, cx);
+    });
+    tick(cx);
+    let underlined = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let mut files = workspace.open_files.iter();
+            let view = files.find(|file| file.path == quiet).unwrap().views[0];
+            let editor = workspace.editor_of(view, cx).unwrap();
+            let lines = editor.read(cx).underlines().to_vec();
+            lines.into_iter().map(|it| it.range).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(underlined(cx), vec![7..10]);
+    assert_eq!(listed(cx), expected((1, 0), (2, 0)));
+    assert_eq!(whole(cx), problem);
+
+    // Edited, saved and closed: they stay with the file, where the edit took them.
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("ab\n");
+    tick(cx);
+    cx.simulate_keystrokes("cmd-s cmd-w");
+    tick(cx);
+    let open = workspace.read_with(cx, |workspace, _| workspace.open_files.len());
+    assert_eq!(open, 1);
+    assert_eq!(listed(cx), expected((2, 0), (3, 0)));
+    assert_eq!(whole(cx), problem);
+
+    // Stopped, the server has none; started again, it has what it says then.
+    let serial = workspace.read_with(cx, |workspace, _| workspace.language_servers[0].serial);
+    workspace.update(cx, |workspace, cx| {
+        workspace.stop_language_server(serial, cx)
+    });
+    assert_eq!(listed(cx), []);
+    workspace.update(cx, |workspace, cx| {
+        workspace.restart_language_server(serial, cx)
+    });
+    wait_for_problems(cx);
+
+    // Its project is gone, and the server and its problems with it.
+    std::fs::remove_file(folder.0.join("app/cards.toml")).unwrap();
+    expect_project_roots(&workspace, &[], cx);
+    tick(cx);
+    assert_eq!(listed(cx), []);
 }
 
 #[gpui::test]
@@ -15163,7 +15289,10 @@ fn what_is_wrong_in_the_users_run_file_is_marked_where_it_is(cx: &mut TestAppCon
     cx.run_until_parked();
     let found = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
         let found = workspace.read_with(cx, |workspace, _| workspace.diagnostics_of(path));
-        let short = |it: &Diagnostic| (it.range.clone(), it.message.clone(), it.severity);
+        let short = |it: &Diagnostic| {
+            let problem = &it.problem;
+            (it.range.clone(), problem.message.clone(), problem.severity)
+        };
         found.iter().map(short).collect::<Vec<_>>()
     };
     let underlined = |cx: &mut gpui::VisualTestContext| {

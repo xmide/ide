@@ -156,7 +156,7 @@ pub use decorators::{
     DecoratorRegistry, DocumentDecorations, DocumentNews, clear_decorations, set_decorations,
     unregister_decorator,
 };
-pub use diagnostics::{Diagnostic, Severity};
+pub use diagnostics::{Diagnostic, ListedProblem, Problem, Severity};
 pub use dock::{Dock, DockLimits};
 pub use excludes::{PluginExcludes, register_exclude_settings};
 pub use explorer::Explorer;

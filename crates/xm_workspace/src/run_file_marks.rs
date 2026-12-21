@@ -10,8 +10,9 @@ use std::path::PathBuf;
 
 use gpui::{Context, EntityId};
 
+use crate::diagnostics::Problem;
 use crate::user_run_configurations::{USER_RUN_FILE, user_file_problem};
-use crate::{Diagnostic, Severity, Workspace};
+use crate::{Diagnostic, Workspace};
 
 impl Workspace {
     /// The file shown in `view` was opened or edited: if it is the user's file of run
@@ -38,9 +39,7 @@ impl Workspace {
         let text = document.read(cx).buffer().text();
         let problem = user_file_problem(&text, &folder).map(|(range, message)| Diagnostic {
             range: crate::diagnostics::widened(&text, range),
-            severity: Severity::Error,
-            message,
-            source: Some("xmide".into()),
+            problem: Problem::error(message, "xmide"),
         });
         let problem = problem
             .filter(|it| !it.range.is_empty())

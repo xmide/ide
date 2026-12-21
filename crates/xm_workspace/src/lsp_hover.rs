@@ -70,8 +70,9 @@ impl Workspace {
 /// What the hover popup says of a diagnostic: its message, after what found it if the
 /// server said.
 fn diagnostic_text(diagnostic: &crate::Diagnostic) -> String {
-    match &diagnostic.source {
-        Some(source) => format!("{source}: {}", diagnostic.message),
-        None => diagnostic.message.clone(),
+    let problem = &diagnostic.problem;
+    match &problem.source {
+        Some(source) => format!("{source}: {}", problem.message),
+        None => problem.message.clone(),
     }
 }

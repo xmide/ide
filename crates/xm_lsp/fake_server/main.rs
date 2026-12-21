@@ -10,6 +10,9 @@
 //!   warning in it, and one of each in a file beside it that nobody opened (`<uri>.other`).
 //!   For a change that types `?`: three errors for the version before, then a warning for
 //!   `<uri>.marker`. For a change that types `!`: none, for that version.
+//! - `--diagnose-beside`: when a document is opened, publishes for the `quiet.card` beside
+//!   it an error with all that a diagnostic can have, and a warning far past its end. When
+//!   `quiet.card` itself is opened, nothing.
 //!
 //! It answers `textDocument/hover` with where it was asked (`hover at <line>:<character>`
 //! and a line of code): late on the second line of a document, and with nothing on the
@@ -108,6 +111,24 @@ fn diagnose(method: &str, params: &Value) {
     }
 }
 
+/// What `--diagnose-beside` says when the document at `uri` is opened.
+fn diagnose_beside(uri: &Value) {
+    let uri = uri.as_str().unwrap_or_default();
+    let (folder, name) = uri.rsplit_once('/').unwrap_or_default();
+    if name == "quiet.card" {
+        return;
+    }
+    let mut error = diagnostic(1, 0, 2, 1, "an error");
+    error["code"] = json!(308);
+    error["codeDescription"] = json!({"href": "https://example.com/308"});
+    error["tags"] = json!([1]);
+    let place = json!({"uri": uri, "range": error["range"]});
+    error["relatedInformation"] = json!([{"location": place, "message": "because of this"}]);
+    let warning = diagnostic(90, 5, 9, 2, "a warning");
+    let quiet = json!(format!("{folder}/quiet.card"));
+    publish(&quiet, None, json!([error, warning]));
+}
+
 fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
     let told = |argument: &str| arguments.iter().any(|given| given == argument);
@@ -144,6 +165,9 @@ fn main() {
         }
         if let (true, Some(method)) = (told("--diagnose"), method) {
             diagnose(method, &message["params"]);
+        }
+        if told("--diagnose-beside") && method == Some("textDocument/didOpen") {
+            diagnose_beside(&message["params"]["textDocument"]["uri"]);
         }
         match method {
             Some("initialize") if told("--refuse") => {
