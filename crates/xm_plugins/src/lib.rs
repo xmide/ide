@@ -1664,6 +1664,11 @@ fn register_language_servers(manifest: &Manifest, folder: &Path, cx: &mut App) {
             projects: contributed.projects.clone(),
             program: program.to_string_lossy().into_owned(),
             args: contributed.args.clone(),
+            // A checked manifest has nothing in them that JSON cannot say.
+            settings: contributed
+                .settings
+                .as_ref()
+                .map(|settings| serde_json::to_value(settings).unwrap_or_default()),
         };
         cx.default_global::<LanguageServerRegistry>()
             .register(server);

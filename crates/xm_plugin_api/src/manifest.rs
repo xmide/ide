@@ -78,6 +78,11 @@
 //!                              # with folders, inside the plugin's folder
 //! args = ["--stdio"]           # optional
 //!
+//! [contributes.language-servers.settings]  # optional: the settings the server is given, of
+//!                              # any shape without dates (decision-70). With it, also
+//!                              # empty, the server is told it can ask for them
+//! rust-analyzer.check.command = "clippy"
+//!
 //! [[contributes.debuggers]]    # optional, any number: debuggers (decision-30)
 //! id = "lldb"                  # unique in this plugin
 //! languages = ["rust"]         # the languages, declared above, in whose files
@@ -403,7 +408,7 @@ impl LanguageContribution {
 
 /// A language server the IDE starts and talks to itself (decision-29): one for each root of
 /// its project kinds that has a file of its languages open.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LanguageServerContribution {
     /// Unique within the plugin.
     pub id: String,
@@ -416,6 +421,10 @@ pub struct LanguageServerContribution {
     /// folders, which is inside the plugin's folder.
     pub program: String,
     pub args: Vec<String>,
+    /// The settings it is given (decision-70), by section. `None` for a server that is given
+    /// none and is not told that it can ask. There are no dates and only finite numbers in
+    /// them: nothing that JSON cannot say.
+    pub settings: Option<toml::Table>,
 }
 
 impl LanguageServerContribution {
@@ -1036,6 +1045,7 @@ struct RawLanguageServer {
     program: String,
     #[serde(default)]
     args: Vec<String>,
+    settings: Option<toml::Table>,
 }
 
 #[derive(Deserialize)]
@@ -1373,6 +1383,24 @@ fn check_arguments(field: &str, value: &toml::Value) -> Result<(), ManifestError
     }
 }
 
+/// The settings of a language server, or a part of them at `field`: nothing that JSON, which
+/// they are sent in, has no word for.
+fn check_server_settings(field: &str, value: &toml::Value) -> Result<(), ManifestError> {
+    match value {
+        toml::Value::Array(values) => values.iter().enumerate().try_for_each(|(index, value)| {
+            check_server_settings(&format!("{field}[{index}]"), value)
+        }),
+        toml::Value::Table(table) => table
+            .iter()
+            .try_for_each(|(key, value)| check_server_settings(&format!("{field}.{key}"), value)),
+        toml::Value::Datetime(_) => Err(invalid(field, "a date cannot be a setting")),
+        toml::Value::Float(number) if !number.is_finite() => {
+            Err(invalid(field, "a setting must be a finite number"))
+        }
+        _ => Ok(()),
+    }
+}
+
 impl Manifest {
     /// Reads and checks the text of an `xmide-plugin.toml`.
     pub fn parse(text: &str) -> Result<Self, ManifestError> {
@@ -1608,12 +1636,16 @@ impl Manifest {
             let list = "contributes.projects";
             check_references(&field("projects"), &server.projects, list, declared)?;
             check_program(field("program"), &server.program)?;
+            for (key, value) in server.settings.iter().flatten() {
+                check_server_settings(&field(&format!("settings.{key}")), value)?;
+            }
             language_servers.push(LanguageServerContribution {
                 id: server.id,
                 languages: server.languages,
                 projects: server.projects,
                 program: server.program,
                 args: server.args,
+                settings: server.settings,
             });
         }
 
@@ -1935,6 +1967,10 @@ languages = ["cmake", "rust"]
 projects = ["dotnet", "cargo"]
 program = "bin/build-ls"
 args = ["--stdio", "--quiet"]
+
+[contributes.language-servers.settings]
+build.jobs = 4
+build.targets = ["all", { name = "docs", weight = 0.5 }]
 
 [[contributes.debuggers]]
 id = "lldb"
@@ -2783,6 +2819,15 @@ entry = "tiny.wasm"
                 ),
                 "contributes.debuggers[1].launch",
             ),
+            // The settings of a language server are sent as JSON.
+            (
+                changed("build.jobs = 4", "build.jobs = 1979-05-27"),
+                "contributes.language-servers[1].settings.build.jobs",
+            ),
+            (
+                changed("weight = 0.5", "weight = inf"),
+                "contributes.language-servers[1].settings.build.targets[1].weight",
+            ),
             // A language server is a program the IDE runs for the plugin.
             (changed("\"process\", ", ""), "capabilities"),
         ];
@@ -2876,6 +2921,20 @@ entry = "tiny.wasm"
         assert_eq!(build.languages, ["cmake", "rust"]);
         assert_eq!(build.projects, ["dotnet", "cargo"]);
         assert_eq!(build.args, ["--stdio", "--quiet"]);
+        // Its settings are as written; without any it is not the same as with an empty table.
+        assert_eq!(analyzer.settings, None);
+        let settings = build.settings.as_ref().unwrap();
+        assert_eq!(settings["build"]["jobs"].as_integer(), Some(4));
+        assert_eq!(
+            settings["build"]["targets"][1]["name"].as_str(),
+            Some("docs")
+        );
+        let text = changed(
+            "program = \"rust-analyzer\"",
+            "program = \"ra\"\nsettings = {}",
+        );
+        let empty = &Manifest::parse(&text).unwrap().language_servers[0].settings;
+        assert_eq!(*empty, Some(toml::Table::new()));
 
         // A name is for PATH, a path with folders is the plugin's own, and a path from the
         // root is itself.

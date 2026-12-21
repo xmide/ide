@@ -737,6 +737,19 @@ of its languages is opened there, in the folder of the root. A file is told only
 server of its own root, so two projects in one folder never see each other's files. The
 user sees the servers that run, and what they print, from the status bar.
 
+A server that has settings is given them in the manifest, named and nested as the server's own
+documentation says:
+
+```toml
+[contributes.language-servers.settings]   # right after its [[contributes.language-servers]]
+rust-analyzer.check.command = "clippy"
+```
+
+They are the same in every project. The server is sent all of them once it has started
+(`workspace/didChangeConfiguration`), and each section it asks for (`workspace/configuration`),
+null for one that is not there. They can hold anything but dates. A server without this table is
+not told that it can ask; an empty one (`settings = {}`) says that it can.
+
 The plugin's code is not called for any of this.
 
 ## Debuggers

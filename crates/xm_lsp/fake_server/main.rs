@@ -49,6 +49,10 @@
 //!   it refuses, and to `late.card` it says nothing.
 //! - `--watch`: it registers to be told of the `.card` files that change on disk, and no
 //!   longer wants to be once `last.card` is created.
+//! - `--ask-settings`: it asks for its settings, once greeted and each time it is told that
+//!   they changed: the sections `cards.size`, `cards` and `nobody.has`, and all of them. With
+//!   `--log`, it writes a line with what was `answered`, and whether the client said that it
+//!   can be asked (`offered`).
 //! - `--no-rename`: it does not say it renames.
 //! - `--no-prepare`: it does not say it answers `textDocument/prepareRename`.
 //! - `--log=<file>`: writes each `textDocument/` and `workspace/` notification it is sent to
@@ -148,6 +152,7 @@ fn main() {
 
     let mut stdin = BufReader::new(io::stdin().lock());
     let mut root = Value::Null;
+    let mut offered = Value::Null;
     let mut shut_down = false;
     while let Ok(Some(body)) = read_frame(&mut stdin) {
         let message: Value = serde_json::from_slice(&body).expect("the client sends JSON");
@@ -169,6 +174,26 @@ fn main() {
         if told("--diagnose-beside") && method == Some("textDocument/didOpen") {
             diagnose_beside(&message["params"]["textDocument"]["uri"]);
         }
+        let asks = matches!(
+            method,
+            Some("initialized" | "workspace/didChangeConfiguration")
+        );
+        if told("--ask-settings") && asks {
+            let items = json!([
+                {"scopeUri": root, "section": "cards.size"},
+                {"section": "cards"},
+                {"section": "nobody.has"},
+                {},
+            ]);
+            send(
+                json!({"jsonrpc": "2.0", "id": "s1", "method": "workspace/configuration", "params": {"items": items}}),
+            );
+        }
+        if let (Some(log), None, true) = (&mut log, method, id == "s1") {
+            let line = json!({"answered": message["result"], "offered": offered});
+            log.write_all(format!("{line}\n").as_bytes())
+                .expect("the log can be written");
+        }
         match method {
             Some("initialize") if told("--refuse") => {
                 send(
@@ -177,6 +202,7 @@ fn main() {
             }
             Some("initialize") => {
                 root = message["params"]["rootUri"].clone();
+                offered = message["params"]["capabilities"]["workspace"]["configuration"].clone();
                 let folder = env::current_dir().unwrap();
                 let rename = match (told("--no-rename"), told("--no-prepare")) {
                     (true, _) => json!(false),

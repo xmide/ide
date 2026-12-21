@@ -23,9 +23,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{Context, Global, SharedString, Task};
+use serde_json::{Value, json};
 use xm_lsp::lsp_types::FileChangeType;
 use xm_lsp::{
     FileWatchers, LanguageServer, ResponseError, ServerEvent, ServerSpec, client_capabilities,
+    configuration_answer,
 };
 use xm_project::{FileChange, ProjectRoot};
 
@@ -49,6 +51,9 @@ pub struct DeclaredLanguageServer {
     /// A path, or a name looked up in `PATH`.
     pub program: String,
     pub args: Vec<String>,
+    /// The settings it is given, an object of sections. `None` if it is given none, and then
+    /// it is not told that it can ask for them.
+    pub settings: Option<Value>,
 }
 
 impl DeclaredLanguageServer {
@@ -297,11 +302,16 @@ impl Workspace {
         };
         cx.default_global::<OutputChannels>()
             .open(channel.clone(), title);
+        let mut capabilities = client_capabilities();
+        if declared.settings.is_some() {
+            let workspace = capabilities.workspace.get_or_insert_default();
+            workspace.configuration = Some(true);
+        }
         let spec = ServerSpec {
             program: declared.program.clone(),
             args: declared.args.clone(),
             root: folder.clone(),
-            capabilities: client_capabilities(),
+            capabilities,
             ..ServerSpec::default()
         };
         // The server's events come on threads of its own.
@@ -379,12 +389,25 @@ impl Workspace {
         match event {
             ServerEvent::Ready => {
                 running.state = LanguageServerState::Ready;
+                // Before any document. Some servers take them from here, others only learn
+                // that they have to ask.
+                if let (Some(server), Some(settings)) =
+                    (&running.server, &running.declared.settings)
+                {
+                    let params = json!({"settings": settings});
+                    server.notify("workspace/didChangeConfiguration", params);
+                }
                 self.sync_documents(cx);
             }
             // Nothing else a server asks for is done yet.
             ServerEvent::Request { id, method, params } => {
-                let answer = running.watchers.answer(&method, &params);
-                let answer = answer.unwrap_or(Err(ResponseError::method_not_found(&method)));
+                let answer = if method == "workspace/configuration" {
+                    let settings = running.declared.settings.as_ref();
+                    Ok(configuration_answer(settings, &params))
+                } else {
+                    let answer = running.watchers.answer(&method, &params);
+                    answer.unwrap_or(Err(ResponseError::method_not_found(&method)))
+                };
                 if let Some(server) = &running.server {
                     server.respond(&id, answer);
                 }
@@ -483,6 +506,7 @@ mod tests {
             projects: projects.iter().map(ToString::to_string).collect(),
             program: "ls".into(),
             args: Vec::new(),
+            settings: None,
         };
         let rust = server("rust", &["cargo"]);
         assert_eq!(rust.root_for("app/src/main.rs", &roots), Some("app"));

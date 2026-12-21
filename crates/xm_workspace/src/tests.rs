@@ -7165,6 +7165,10 @@ fn fake_debug_adapter() -> &'static std::path::Path {
 /// Declares the kind of project `cards/deck` (a folder with a `cards.toml`), the language
 /// `card` (`*.card`) and the fake language server for them, started with `args`.
 fn declare_card_server(args: &[String], cx: &mut App) {
+    declare_card_server_with(args, None, cx);
+}
+
+fn declare_card_server_with(args: &[String], settings: Option<serde_json::Value>, cx: &mut App) {
     let kinds = cx.default_global::<ProjectKindRegistry>();
     let marks = |name: &str| name == "cards.toml";
     kinds.register("cards", "deck", marks).unwrap();
@@ -7178,9 +7182,76 @@ fn declare_card_server(args: &[String], cx: &mut App) {
         projects: vec!["deck".into()],
         program: fake_language_server().to_string_lossy().into_owned(),
         args: args.to_vec(),
+        settings,
     };
     cx.default_global::<LanguageServerRegistry>()
         .register(server);
+}
+
+/// What a server given `settings`, which asks for them, writes down until it is told of a
+/// document and has had `answers` answers: these, and what it was told.
+fn settings_log(
+    name: &str,
+    settings: Option<serde_json::Value>,
+    answers: usize,
+    cx: &mut TestAppContext,
+) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    use serde_json::Value;
+
+    let folder = TestFolder::new(name, &["app/cards.toml", "app/a.card"]);
+    let log_folder = TestFolder::new(&format!("{name}-log"), &["log"]);
+    let log = log_folder.0.join("log");
+    let args = [
+        "--ask-settings".to_owned(),
+        format!("--log={}", log.display()),
+    ];
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server_with(&args, settings, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(folder.0.join("app/a.card"), window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let lines = || -> Vec<Value> {
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        let lines = log.lines().map(|line| serde_json::from_str(line).unwrap());
+        lines.collect()
+    };
+    let is_answer = |line: &Value| line.get("answered").is_some();
+    wait_until(&workspace, "the answers", cx, &|_| {
+        let lines = lines();
+        lines.iter().filter(|line| is_answer(line)).count() == answers
+            && lines
+                .iter()
+                .any(|line| line["method"] == "textDocument/didOpen")
+    });
+    lines().into_iter().partition(is_answer)
+}
+
+#[gpui::test]
+fn a_language_server_is_told_its_settings_and_answered_when_it_asks(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let settings = json!({"cards": {"size": 3}, "other": true});
+    let (answers, told) = settings_log("settings", Some(settings.clone()), 2, cx);
+    let answer = json!([3, {"size": 3}, null, settings]);
+    let answer = json!({"answered": answer, "offered": true});
+    assert_eq!(answers, [answer.clone(), answer]);
+    // Before any document.
+    assert_eq!(told[0]["method"], "workspace/didChangeConfiguration");
+    assert_eq!(told[0]["params"], json!({"settings": settings}));
+    assert_eq!(told[1]["method"], "textDocument/didOpen");
+}
+
+#[gpui::test]
+fn a_language_server_without_settings_is_told_of_none(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    // Nor that it can ask; asking all the same, it is answered that nothing is set.
+    let (answers, told) = settings_log("no-settings", None, 1, cx);
+    let nothing = json!({"answered": [null, null, null, null], "offered": null});
+    assert_eq!(answers, [nothing]);
+    assert_eq!(told[0]["method"], "textDocument/didOpen");
 }
 
 #[gpui::test]

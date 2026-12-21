@@ -1444,6 +1444,14 @@ fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut Tes
         .replace(language, "id = \"greeting\"\npatterns = [\"*.card\"]")
         .replace("entry = ", "capabilities = [\"process\"]\nentry = ")
         + &server("cards-ls", fake_language_server());
+    // The one that can be started asks for its settings, and writes down the answers.
+    let log = root.join("log");
+    let settings = format!(
+        "args = [\"--ask-settings\", '--log={}']\n\
+         settings.cards = {{ size = 3, suits = [\"cups\"] }}\n",
+        log.display()
+    );
+    let manifest = manifest + &settings;
     let broken = server("broken", &root.join("no-such-server"));
     fs::write(hello.join(MANIFEST_FILE), manifest.clone() + &broken).unwrap();
     let manifest = manifest
@@ -1522,6 +1530,12 @@ fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut Tes
         "xmide.hello/cards-ls in one: Ready",
     ];
     wait_for("the server of the first root", cx, |cx| look(cx).0 == one);
+    let cards = r#"{"size":3,"suits":["cups"]}"#;
+    let answered = format!(r#""answered":[3,{cards},null,{{"cards":{cards}}}]"#);
+    wait_for("its settings", cx, |cx| {
+        look(cx);
+        fs::read_to_string(&log).is_ok_and(|log| log.contains(&answered))
+    });
 
     // Two files of another root, which is a project for both plugins: one server each, and
     // they all run at once.
