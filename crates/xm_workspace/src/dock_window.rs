@@ -9,6 +9,7 @@
 //! The root of the window is a [`DockWindow`]: it draws the dock and nothing else, holds
 //! the focus of its window and takes the dock's own commands: the bottom dock's menu and New
 //! Terminal, and for the side dock what the Explorer, the search and the tests do. The
+//! commands to run and debug are taken there as in any window. The
 //! command palette opens in it, with what can be done there, and Close Window puts the dock
 //! back. The side dock is drawn there without the
 //! project switcher, which is of the main window.
@@ -26,7 +27,7 @@ use crate::window_frame::frame_background;
 use crate::{
     CloseWindow, DeleteEntry, FindInFiles, HideBottomPanel, Minimise, NewFile, NewFolder,
     NewTerminal, RefreshExplorer, RefreshTests, RenameEntry, ReplaceInFiles, ShowBottomPanel,
-    ToggleCommandPalette, ToggleExcludedFiles, Workspace, Zoom,
+    StartDebugging, StartDebuggingWith, ToggleCommandPalette, ToggleExcludedFiles, Workspace, Zoom,
 };
 
 /// What a dock's window draws. See the module.
@@ -73,7 +74,7 @@ impl Render for DockWindow {
         let colors = xm_theme::colors(cx);
         let workspace = self.workspace.clone();
         let dock = self.dock;
-        let (title, drawn, menu) = workspace.update(cx, |workspace, cx| {
+        let (title, drawn, menu, root) = workspace.update(cx, |workspace, cx| {
             let mut panels = workspace.panels_here(dock, cx).into_iter();
             let shown = workspace.dock_panels(dock).0.clone();
             let title = panels.find(|panel| Some(&panel.id) == shown.as_ref());
@@ -86,10 +87,13 @@ impl Render for DockWindow {
                 PanelDock::Secondary => (workspace.render_secondary_dock(window, cx), None),
             };
             let popup = workspace.render_palette_overlay(window, cx);
+            // What runs is run and debugged from any window.
+            let root = workspace.handle_run_commands(div(), cx);
             (
                 title.map(|panel| panel.title),
                 drawn,
                 menu.or(popup.map(IntoElement::into_any_element)),
+                root,
             )
         });
         // The system lists the window by this name.
@@ -116,7 +120,10 @@ impl Render for DockWindow {
         }
         let (show, hide) = (workspace.clone(), workspace.clone());
         let (palette, own_focus) = (workspace.clone(), self.focus_handle.clone());
-        let root = div()
+        let root = on::<StartDebugging>(root, &workspace, |it, w, cx| it.start_debugging(w, cx));
+        let root =
+            on::<StartDebuggingWith>(root, &workspace, |it, w, cx| it.start_debugging_with(w, cx));
+        let root = root
             .track_focus(&self.focus_handle)
             .on_action(move |_: &ToggleCommandPalette, window, cx| {
                 // Something has the keyboard, to get it back and to say what can be done.

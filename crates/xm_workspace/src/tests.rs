@@ -17877,3 +17877,83 @@ fn a_folder_opens_with_the_splits_of_its_editor_area(cx: &mut TestAppContext) {
     let state = panes_state(&workspace, cx).replace(['[', ']'], "");
     assert_eq!(state, "a.txt,b.txt | b.txt");
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn what_runs_is_run_and_stopped_from_a_dock_window(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("run-in-dock", &["cards.toml"]);
+    let home = folder.0.canonicalize().unwrap();
+    let (workspace, main) = open_workspace(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    workspace.update_in(main, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.pop_out_bottom_dock(window, cx);
+    });
+    main.update(|_, cx| {
+        let serve = RunConfiguration {
+            id: "serve".into(),
+            label: "SERVE".into(),
+            program: "sh".into(),
+            args: vec!["-c".into(), "sleep 600".into()],
+            cwd: None,
+            env: Vec::new(),
+            debug: None,
+        };
+        let all = cx.default_global::<RunConfigurations>();
+        all.add_root("acme", &home);
+        assert!(all.set("acme", &home, vec![serve]));
+    });
+    main.run_until_parked();
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    let dock_window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut dock = gpui::VisualTestContext::from_window(dock_window, &main);
+    let runs = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let short = |run: &RunState| format!("{} {:?}", run.id, run.status);
+            workspace.runs().map(short).collect()
+        })
+    };
+    let wait = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while runs(cx) != expected {
+            let late = start.elapsed() > std::time::Duration::from_secs(20);
+            assert!(!late, "{:?}", runs(cx));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    // The titles the dock window's palette lists, opened with its key and closed again.
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("cmd-shift-p");
+        cx.run_until_parked();
+        let rows = workspace.read_with(cx, |workspace, cx| {
+            let (palette, _) = workspace.command_palette.as_ref().unwrap();
+            let rows = palette.read(cx).rows().map(ToString::to_string);
+            rows.collect::<Vec<_>>()
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        rows
+    };
+    let (again, stop) = ("Run: Run Last".to_string(), "Run: Stop".to_string());
+
+    // Nothing runs nor ran: neither can be used, and their keys do nothing.
+    let rows = listed(&mut dock);
+    assert!(!rows.contains(&again) && !rows.contains(&stop), "{rows:?}");
+    dock.simulate_keystrokes("ctrl-f5 ctrl-shift-f5");
+    assert!(runs(&mut dock).is_empty());
+
+    // With something running, both are listed there, and their keys work there.
+    let started = workspace.update(&mut dock, |workspace, cx| {
+        workspace.start_run("acme", &home, "serve", cx)
+    });
+    assert!(started);
+    let rows = listed(&mut dock);
+    assert!(rows.contains(&again) && rows.contains(&stop), "{rows:?}");
+    dock.simulate_keystrokes("ctrl-shift-f5");
+    wait(&["serve Stopped"], &mut dock);
+    dock.simulate_keystrokes("ctrl-f5");
+    assert_eq!(runs(&mut dock), ["serve Running"]);
+    dock.dispatch_action(StopRun);
+    wait(&["serve Stopped"], &mut dock);
+}

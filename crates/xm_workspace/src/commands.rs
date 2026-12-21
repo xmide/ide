@@ -133,6 +133,13 @@ impl Workspace {
         let root = on::<EditBreakpointHitCount>(root, text, edit[1], cx);
         let root = on::<EditBreakpointLogMessage>(root, text, edit[2], cx);
 
+        let root = self.handle_run_commands(root, cx);
+        self.handle_undo(root, document, cx)
+    }
+
+    /// Makes `root` handle the commands to run and debug that can be used now. They are
+    /// about what runs, not about a window: the root of a dock's window takes them too.
+    pub(crate) fn handle_run_commands(&self, root: Div, cx: &mut Context<Self>) -> Div {
         // What runs, or ran.
         let last = self.last_run(cx).is_some();
         let root = on::<RunLast>(
@@ -165,9 +172,7 @@ impl Workspace {
         let root = on::<DebugPause>(root, pauses, pause, cx);
         let root = on::<DebugStepOver>(root, stopped, over, cx);
         let root = on::<DebugStepInto>(root, stopped, into, cx);
-        let root = on::<DebugStepOut>(root, stopped, out, cx);
-
-        self.handle_undo(root, document, cx)
+        on::<DebugStepOut>(root, stopped, out, cx)
     }
 
     /// Undo and Redo, with a workspace edit to take back or a `document` in the active tab.
