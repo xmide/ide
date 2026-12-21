@@ -29,6 +29,7 @@ impl Workspace {
             return;
         }
         self.file_finder = None;
+        self.search_everywhere = None;
         let mut left_out = self.commands_left_out(cx);
         // A detached window has no docks nor what goes with them, and the window of a dock
         // has that dock alone: only what something in it handles now, or the application
@@ -61,6 +62,7 @@ impl Workspace {
     pub(crate) fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let palette = self.command_palette.take();
         self.file_finder = None;
+        self.search_everywhere = None;
         // The popup had the keyboard focus; give it back to the editor the user was in, or
         // to what had it in the window of a dock.
         match self.palette_in_dock.take().filter(|_| palette.is_some()) {
@@ -96,6 +98,7 @@ impl Workspace {
             return;
         }
         self.command_palette = None;
+        self.search_everywhere = None;
         let files = self.file_index.as_ref();
         let files = files.map(|index| (index.files(), index.version()));
         let recent = Arc::new(self.recent_project_files());
@@ -142,7 +145,7 @@ impl Workspace {
     }
 
     /// Opens what Go to File chose: in a new pane to the right if asked, and at a line.
-    fn open_chosen_file(
+    pub(crate) fn open_chosen_file(
         &mut self,
         path: PathBuf,
         chosen: &ChosenFile,
@@ -184,7 +187,7 @@ impl Workspace {
 
     /// The recently opened files that are in the project, most recent first, named like
     /// the index names them: from the root of the project, with `/` between directories.
-    fn recent_project_files(&self) -> Vec<String> {
+    pub(crate) fn recent_project_files(&self) -> Vec<String> {
         let Some(project) = &self.project else {
             return Vec::new();
         };
@@ -198,6 +201,12 @@ impl Workspace {
 
     /// Gives an open Go to File the index's list, when the index has a newer one.
     pub(crate) fn refresh_file_finder(&mut self, cx: &mut Context<Self>) {
+        if let (Some((popup, _)), Some(index)) = (&self.search_everywhere, &self.file_index)
+            && popup.read(cx).version() != index.version()
+        {
+            let (files, version) = (index.files(), index.version());
+            popup.update(cx, |popup, cx| popup.set_files(files, version, cx));
+        }
         if let (Some((finder, _)), Some(index)) = (&self.file_finder, &self.file_index)
             && finder.read(cx).version() != index.version()
         {
@@ -220,7 +229,9 @@ impl Workspace {
         let palette = palette.map(|(palette, _)| AnyView::from(palette.clone()));
         let finder = self.file_finder.as_ref();
         let finder = finder.map(|(finder, _)| AnyView::from(finder.clone()));
-        let popup = palette.or(finder)?;
+        let everywhere = self.search_everywhere.as_ref();
+        let everywhere = everywhere.map(|(popup, _)| AnyView::from(popup.clone()));
+        let popup = palette.or(finder).or(everywhere)?;
         // In the window of a dock, if the palette was asked from it.
         let asked_in = self.palette_in_dock.as_ref().map(|(window, _)| *window);
         let asked_in = asked_in.filter(|_| self.command_palette.is_some());

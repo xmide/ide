@@ -73,10 +73,52 @@ fn split_line(query: &str) -> (&str, Option<usize>) {
 }
 
 /// A file that matches the query.
-struct FoundFile {
-    path: SharedString,
+pub(crate) struct FoundFile {
+    pub(crate) path: SharedString,
     /// Where the characters of the query are in `path`, to highlight them.
-    positions: Vec<usize>,
+    pub(crate) positions: Vec<usize>,
+}
+
+/// The `most` files of `files` that match `query` best, best first. Among those that match
+/// equally well, the most recently opened first (`recent`, most recent first); the rest
+/// stay as they were. With nothing typed every one matches equally.
+pub(crate) fn best_files(
+    query: &str,
+    files: &[String],
+    recent: &[String],
+    most: usize,
+) -> Vec<FoundFile> {
+    let mut found = filter_paths(query, files.iter().map(String::as_str));
+    let recency: HashMap<&str, usize> = recent
+        .iter()
+        .enumerate()
+        .map(|(rank, path)| (path.as_str(), rank))
+        .collect();
+    let recency = |index: usize| recency.get(files[index].as_str()).copied();
+    found.sort_by_key(|(index, found)| {
+        let rank = recency(*index).unwrap_or(usize::MAX);
+        (std::cmp::Reverse(found.score), rank)
+    });
+    found.truncate(most);
+    let found = found.into_iter().map(|(index, found)| FoundFile {
+        path: files[index].clone().into(),
+        positions: found.positions,
+    });
+    found.collect()
+}
+
+/// `path` with the characters the query matched standing out.
+pub(crate) fn render_found_path(found: &FoundFile, cx: &App) -> StyledText {
+    let matched = HighlightStyle {
+        color: Some(xm_theme::colors(cx).accent),
+        font_weight: Some(FontWeight::BOLD),
+        ..HighlightStyle::default()
+    };
+    let highlights = found.positions.iter().filter_map(|&at| {
+        let character = found.path.get(at..)?.chars().next()?;
+        Some((at..at + character.len_utf8(), matched))
+    });
+    StyledText::new(found.path.clone()).with_highlights(highlights)
 }
 
 pub struct FileFinder {
@@ -203,27 +245,8 @@ impl FileFinder {
         let query = self.query_editor.read(cx).buffer().text();
         let query = split_line(&query).0.to_string();
         let recent = self.recent.clone();
-        let filter = cx.background_spawn(async move {
-            let mut found = filter_paths(&query, files.iter().map(String::as_str));
-            // Among equal scores, the most recently opened first; the rest stay as they were.
-            // With nothing typed every score is equal.
-            let recency: HashMap<&str, usize> = recent
-                .iter()
-                .enumerate()
-                .map(|(rank, path)| (path.as_str(), rank))
-                .collect();
-            let recency = |index: usize| recency.get(files[index].as_str()).copied();
-            found.sort_by_key(|(index, found)| {
-                let rank = recency(*index).unwrap_or(usize::MAX);
-                (std::cmp::Reverse(found.score), rank)
-            });
-            found.truncate(MAX_MATCHES);
-            let found = found.into_iter().map(|(index, found)| FoundFile {
-                path: files[index].clone().into(),
-                positions: found.positions,
-            });
-            found.collect::<Vec<_>>()
-        });
+        let filter =
+            cx.background_spawn(async move { best_files(&query, &files, &recent, MAX_MATCHES) });
         self.filtering = Some(cx.spawn(async move |finder, cx| {
             let matches = filter.await;
             let _ = finder.update(cx, |finder, cx| {
@@ -340,22 +363,12 @@ impl Render for FileFinder {
             .bg(colors.input_background)
             .child(self.query_editor.clone());
 
-        // The characters the query matched stand out.
-        let matched = HighlightStyle {
-            color: Some(colors.accent),
-            font_weight: Some(FontWeight::BOLD),
-            ..HighlightStyle::default()
-        };
         // Show a window of rows that always contains the selected one.
         let first_visible = (self.selected + 1).saturating_sub(MAX_VISIBLE_ROWS);
         let rows = self.matches.iter().enumerate();
         let rows = rows.skip(first_visible).take(MAX_VISIBLE_ROWS);
         let rows = rows.map(|(row, found)| {
-            let highlights = found.positions.iter().filter_map(|&at| {
-                let character = found.path.get(at..)?.chars().next()?;
-                Some((at..at + character.len_utf8(), matched))
-            });
-            let path = StyledText::new(found.path.clone()).with_highlights(highlights);
+            let path = render_found_path(found, cx);
             let hidden_by = self.hidden.get(found.path.as_ref()).map(|it| reason(*it));
             xm_theme::popup_row(row == self.selected, cx)
                 .py_1()

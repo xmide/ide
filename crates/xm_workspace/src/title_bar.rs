@@ -116,12 +116,12 @@ impl Workspace {
             )
     }
 
-    /// Looks like a text field, and opens the command palette in its place.
+    /// Looks like a text field, and opens the search for everything in its place.
     fn render_search_field(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
         let shortcut = cx
             .try_global::<Keymap>()
-            .and_then(|keymap| keymap.keystrokes_for("workspace.toggle_command_palette"))
+            .and_then(|keymap| keymap.keystrokes_for("workspace.search_everywhere"))
             .map(|keys| SharedString::from(display_keystrokes(keys)));
         div()
             .debug_selector(|| "title-search".into())
@@ -138,14 +138,20 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.toggle_command_palette(window, cx);
+                    this.toggle_search_everywhere(window, cx);
                     cx.stop_propagation();
-                    // The palette keeps the keyboard.
+                    // The popup keeps the keyboard.
                     window.prevent_default();
                 }),
             )
             .child(icon(Icon::Search, px(16.0), colors.frame_text))
-            .child(div().flex_1().min_w_0().truncate().child("Search commands"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child("Search files, commands and symbols"),
+            )
             .children(shortcut.map(|keys| div().flex_none().text_xs().child(keys)))
     }
 

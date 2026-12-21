@@ -104,6 +104,7 @@ mod run_file_marks;
 mod run_templates;
 mod running;
 mod save;
+mod search_everywhere;
 mod search_panel;
 mod secondary_dock;
 mod session;
@@ -243,6 +244,7 @@ actions!(
         NewTerminal,
         ToggleCommandPalette,
         GoToFile,
+        SearchEverywhere,
         ReopenWith,
         FindInFiles,
         ReplaceInFiles,
@@ -331,6 +333,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         ToggleCommandPalette,
     )?;
     registry.register("workspace.go_to_file", "Go to File...", GoToFile)?;
+    registry.register(
+        "workspace.search_everywhere",
+        "Search Everywhere...",
+        SearchEverywhere,
+    )?;
     registry.register("workspace.reopen_with", "Reopen With...", ReopenWith)?;
     registry.register("workspace.find_in_files", "Find in Files", FindInFiles)?;
     registry.register(
@@ -535,6 +542,8 @@ pub struct Workspace {
     /// The Go to File popup while it is open, kept like the command palette. Only one of
     /// the two is open at a time. See `palette_host.rs`.
     file_finder: Option<(Entity<FileFinder>, Subscription)>,
+    /// The popup that looks for files, commands and symbols at once, while it is open.
+    search_everywhere: Option<(Entity<search_everywhere::SearchEverywhere>, Subscription)>,
     /// The kinds of file (`*.png`) the user was asked about, as several default editors are
     /// for them, and answered or closed the list: not asked again in this window.
     asked_editors: HashSet<String>,
@@ -766,6 +775,7 @@ impl Workspace {
             resizing: None,
             command_palette: None,
             file_finder: None,
+            search_everywhere: None,
             asked_editors: HashSet::new(),
             file_index: None,
             project_roots: project_roots::FoundRoots::default(),

@@ -1377,7 +1377,7 @@ fn an_unsaved_tab_has_a_dot_and_any_tab_is_closed_with_its_cross(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn the_search_field_of_the_title_bar_opens_the_palette_in_its_place(cx: &mut TestAppContext) {
+fn the_search_field_of_the_title_bar_opens_the_search_in_its_place(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);
     cx.run_until_parked();
     let field = cx.debug_bounds("title-search").unwrap();
@@ -1393,13 +1393,13 @@ fn the_search_field_of_the_title_bar_opens_the_palette_in_its_place(cx: &mut Tes
     // It has the keyboard, and is over the field: a click outside closes it.
     cx.simulate_input("panel");
     workspace.read_with(cx, |workspace, cx| {
-        let (palette, _) = workspace.command_palette.as_ref().unwrap();
+        let (palette, _) = workspace.search_everywhere.as_ref().unwrap();
         let query = palette.read(cx).query_editor().read(cx);
         assert_eq!(query.buffer().text(), "panel");
     });
     cx.simulate_click(point(px(5.0), px(300.0)), Modifiers::default());
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.command_palette.is_none())
+        assert!(workspace.search_everywhere.is_none())
     });
 }
 
@@ -18288,4 +18288,145 @@ fn a_setting_shows_the_rail_with_icons_only(cx: &mut TestAppContext) {
     set("", cx);
     assert!(bounds("rail-label-search", cx).is_some());
     assert_eq!(bounds("rail-entry-search", cx).unwrap().size.width, wide);
+}
+
+#[gpui::test]
+fn search_everywhere_lists_files_commands_and_symbols_in_groups(cx: &mut TestAppContext) {
+    let roots = ["app", "lib"];
+    let files = [
+        "app/cards.toml",
+        "app/a.card",
+        "lib/cards.toml",
+        "lib/a.card",
+    ];
+    let folder = TestFolder::new("search-everywhere", &files);
+    let real = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let popup = workspace.search_everywhere.as_ref();
+            popup.map(|(popup, _)| popup.read(cx).listed())
+        })
+    };
+    let group = |name: &str, listed: &[String]| -> Vec<String> {
+        let rows = listed.iter().skip_while(|row| *row != name).skip(1);
+        rows.take_while(|row| !row.ends_with(':'))
+            .cloned()
+            .collect()
+    };
+    let active = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let title = workspace.pane().read(cx).active_title();
+            title.map(|title| title.to_string())
+        })
+    };
+
+    // No folder, so no files, and no server to ask for symbols: the commands alone.
+    cx.dispatch_action(SearchEverywhere);
+    cx.simulate_input("go to fi");
+    assert_eq!(listed(cx).unwrap()[..2], ["Commands:", "Go to File..."]);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(listed(cx), None);
+
+    cx.update(|_, cx| declare_card_server(&[], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        for root in roots {
+            workspace.open_file(real.join(root).join("a.card"), window, cx);
+        }
+    });
+    let start = std::time::Instant::now();
+    let wait = |what: &str,
+                cx: &mut gpui::VisualTestContext,
+                done: &dyn Fn(&mut gpui::VisualTestContext) -> bool| loop {
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_language_servers(cx);
+            workspace.sync_documents(cx);
+        });
+        cx.executor().advance_clock(project::WATCH_INTERVAL);
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        let waited = start.elapsed() < std::time::Duration::from_secs(30);
+        assert!(waited, "timed out waiting for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    wait("the servers and the files", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| {
+            let servers = workspace.language_servers();
+            let ready = |it: &&RunningLanguageServer| it.state == LanguageServerState::Ready;
+            let listed = workspace
+                .file_index
+                .as_ref()
+                .map(|index| index.files().len());
+            servers.iter().filter(ready).count() == roots.len() && listed == Some(files.len())
+        })
+    });
+
+    // With nothing typed: the files, those opened last first, and the commands.
+    cx.dispatch_action(SearchEverywhere);
+    let shown = listed(cx).unwrap();
+    let recent = ["lib/a.card", "app/a.card"];
+    assert_eq!(group("Files:", &shown)[..2], recent);
+    assert_eq!(group("Commands:", &shown).len(), 5);
+    assert!(group("Symbols:", &shown).is_empty());
+
+    // Typed: the three groups, in that order, the symbols as the servers answer.
+    cx.simulate_input("a");
+    wait("the symbols", cx, &|cx| {
+        group("Symbols:", &listed(cx).unwrap()).len() == 4
+    });
+    let shown = listed(cx).unwrap();
+    let names: Vec<&String> = shown.iter().filter(|row| row.ends_with(':')).collect();
+    assert_eq!(names, ["Files:", "Commands:", "Symbols:"]);
+    assert_eq!(group("Files:", &shown).len(), 4);
+    assert!(!group("Commands:", &shown).is_empty());
+    let mut symbols = group("Symbols:", &shown);
+    symbols.sort();
+    assert_eq!(symbols, ["one_app", "shared", "shared", "two_app"]);
+    assert!(cx.debug_bounds("everywhere-group-Symbols").is_some());
+    // The last row is a symbol: chosen, its file is shown.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(real.join("app/cards.toml"), window, cx)
+    });
+    let rows = shown.iter().filter(|row| !row.ends_with(':')).count();
+    let last: &'static str = format!("everywhere-row-{}", rows - 1).leak();
+    let at = cx.debug_bounds(last).unwrap().center();
+    cx.simulate_click(at, Modifiers::default());
+    assert_eq!(listed(cx), None);
+    assert_eq!(active(cx).as_deref(), Some("a.card"));
+
+    // A file, with the keyboard.
+    cx.dispatch_action(SearchEverywhere);
+    cx.simulate_input("libcardstoml");
+    wait("the file", cx, &|cx| {
+        group("Files:", &listed(cx).unwrap()) == ["lib/cards.toml"]
+    });
+    cx.simulate_keystrokes("enter");
+    assert_eq!(listed(cx), None);
+    assert_eq!(active(cx).as_deref(), Some("cards.toml"));
+
+    // A command: Go to File, which is still there for files alone, as the palette is for
+    // commands.
+    cx.dispatch_action(SearchEverywhere);
+    cx.simulate_input("go to fi");
+    wait("no file", cx, &|cx| {
+        listed(cx).unwrap()[..2] == ["Commands:", "Go to File..."]
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let open = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let finder = workspace.file_finder.is_some();
+            let palette = workspace.command_palette.is_some();
+            (finder, palette, workspace.search_everywhere.is_some())
+        })
+    };
+    assert_eq!(open(cx), (true, false, false));
+    cx.dispatch_action(ToggleCommandPalette);
+    assert_eq!(open(cx), (false, true, false));
+    cx.dispatch_action(SearchEverywhere);
+    assert_eq!(open(cx), (false, false, true));
 }

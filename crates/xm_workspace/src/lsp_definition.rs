@@ -13,11 +13,11 @@ use xm_text::Selection;
 use crate::{CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, notify};
 
 /// Where a server says a name is defined.
-struct Definition {
-    path: PathBuf,
+pub(crate) struct Definition {
+    pub(crate) path: PathBuf,
     /// Where in the file, in the units of the server that said it.
-    position: Position,
-    encoding: PositionEncoding,
+    pub(crate) position: Position,
+    pub(crate) encoding: PositionEncoding,
 }
 
 impl Workspace {
@@ -140,7 +140,7 @@ impl Workspace {
     }
 
     /// Shows the file of a definition, in its tab if it has one, with the cursor on it.
-    fn go_to_definition(
+    pub(crate) fn go_to_definition(
         &mut self,
         definition: &Definition,
         window: &mut Window,

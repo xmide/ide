@@ -32,11 +32,27 @@ pub enum PaletteEvent {
     Confirmed(SharedString),
 }
 
-struct Command {
-    id: SharedString,
-    title: SharedString,
+pub(crate) struct Command {
+    pub(crate) id: SharedString,
+    pub(crate) title: SharedString,
     /// Keys bound to the action, already formatted for display.
-    keystrokes: Option<SharedString>,
+    pub(crate) keystrokes: Option<SharedString>,
+}
+
+/// Every registered action, but for those with the ids in `left_out`.
+pub(crate) fn commands(left_out: &[SharedString], cx: &App) -> Vec<Command> {
+    let keymap = cx.try_global::<Keymap>();
+    let all = cx.try_global::<ActionRegistry>();
+    let all = all.into_iter().flat_map(|registry| registry.iter());
+    all.filter(|entry| !left_out.contains(entry.id()))
+        .map(|entry| Command {
+            id: entry.id().clone(),
+            title: entry.title().clone(),
+            keystrokes: keymap
+                .and_then(|keymap| keymap.keystrokes_for(entry.id()))
+                .map(|keystrokes| display_keystrokes(keystrokes).into()),
+        })
+        .collect()
 }
 
 pub struct CommandPalette {
@@ -64,20 +80,7 @@ impl EventEmitter<PaletteEvent> for CommandPalette {}
 impl CommandPalette {
     /// Every registered action, but for those with the ids in `left_out`.
     pub fn new(left_out: &[SharedString], window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let keymap = cx.try_global::<Keymap>();
-        let commands: Vec<Command> = cx
-            .try_global::<ActionRegistry>()
-            .into_iter()
-            .flat_map(|registry| registry.iter())
-            .filter(|entry| !left_out.contains(entry.id()))
-            .map(|entry| Command {
-                id: entry.id().clone(),
-                title: entry.title().clone(),
-                keystrokes: keymap
-                    .and_then(|keymap| keymap.keystrokes_for(entry.id()))
-                    .map(|keystrokes| display_keystrokes(keystrokes).into()),
-            })
-            .collect();
+        let commands = commands(left_out, cx);
         let placeholder = "Type the name of a command";
         Self::with_rows(commands, placeholder, "No matching commands", window, cx)
     }
