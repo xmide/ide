@@ -34,10 +34,10 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, AnyView, App, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable,
-    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, PromptLevel, ScrollStrategy,
-    SharedString, Subscription, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px,
-    uniform_list,
+    AnyElement, AnyView, App, ClickEvent, Context, DismissEvent, Div, Entity, FocusHandle,
+    Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, PromptLevel,
+    ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, WeakEntity, Window, div,
+    prelude::*, px, uniform_list,
 };
 use xm_editor::{Editor, EditorEvent};
 use xm_icons::{Icon, Picture, file_icon, folder_icon};
@@ -144,17 +144,22 @@ fn name_error(name: &str, parent: &Path, original: Option<&str>) -> Option<Share
 /// under another of those shown is under it instead, while that one is expanded. Only reads
 /// what the worktree has already loaded. Also gives, for each file that is under another,
 /// shown or not, which one.
+///
+/// With `only`, what the filter leaves: nothing but the entries at those paths, every
+/// directory among them showing its own.
 pub(crate) fn visible_rows(
     worktree: &Worktree,
     expanded: &HashSet<EntryId>,
     hidden: &Excludes,
     nesting: &FileNesting,
+    only: Option<&HashSet<PathBuf>>,
 ) -> (Vec<Row>, HashMap<EntryId, EntryId>) {
     struct Tree<'a> {
         worktree: &'a Worktree,
         expanded: &'a HashSet<EntryId>,
         hidden: &'a Excludes,
         nesting: &'a FileNesting,
+        only: Option<&'a HashSet<PathBuf>>,
         rows: Vec<Row>,
         under: HashMap<EntryId, EntryId>,
     }
@@ -169,6 +174,7 @@ pub(crate) fn visible_rows(
         let is_shown = |id: &EntryId| {
             let entry = worktree.entry(*id);
             !tree.hidden.excludes(entry.path(), entry.is_directory())
+                && tree.only.is_none_or(|only| only.contains(entry.path()))
         };
         let shown: Vec<EntryId> = worktree
             .children(directory)
@@ -194,7 +200,7 @@ pub(crate) fn visible_rows(
                 continue;
             }
             tree.rows.push(Row::Entry { id, depth });
-            if !tree.expanded.contains(&id) {
+            if !tree.expanded.contains(&id) && tree.only.is_none() {
                 continue;
             }
             match nested.remove(&id) {
@@ -212,12 +218,17 @@ pub(crate) fn visible_rows(
         expanded,
         hidden,
         nesting,
+        only,
         rows: Vec::new(),
         under: HashMap::new(),
     };
     add_directory(&mut tree, worktree.root(), 0);
     (tree.rows, tree.under)
 }
+
+/// How much of the panel the filter takes, over the tree: its field, which is as tall as
+/// every field (28), and the space under it.
+pub(crate) const FILTER_HEIGHT: Pixels = px(34.0);
 
 pub struct Explorer {
     workspace: WeakEntity<Workspace>,
@@ -244,6 +255,12 @@ pub struct Explorer {
     focus_handle: FocusHandle,
     /// The entry being created or renamed, while its name is typed.
     name_edit: Option<NameEdit>,
+    /// The field over the tree, made when it is first drawn, and what is typed in it. While
+    /// that is something, `only` has what the tree shows: the files whose name has it, and
+    /// the folders that lead to them.
+    filter_editor: Option<(Entity<Editor>, Subscription)>,
+    filter: String,
+    only: Option<HashSet<PathBuf>>,
     /// The right-click menu while it is open, with the subscription that closes it.
     context_menu: Option<(Entity<ContextMenu>, Subscription)>,
     /// What `files.exclude` leaves out, as the workspace last said; whether it is shown; and
@@ -297,6 +314,9 @@ impl Explorer {
             scroll_to_selected: false,
             focus_handle: cx.focus_handle(),
             name_edit: None,
+            filter_editor: None,
+            filter: String::new(),
+            only: None,
             context_menu: None,
             exclude_patterns: Vec::new(),
             show_excluded: false,
@@ -379,6 +399,7 @@ impl Explorer {
             self.expanded.clear();
             self.selected = None;
             self.name_edit = None;
+            self.clear_filter();
             self.project_path = Some(path.to_path_buf());
         }
         let made_for = Some((path.to_path_buf(), self.exclude_patterns.clone()));
@@ -391,14 +412,79 @@ impl Explorer {
         } else {
             &self.excludes.1
         };
-        (self.rows, self.under) = visible_rows(project, &self.expanded, hidden, &self.nesting);
+        // While the filter has a text no file is under another: each is at its own place.
+        let none_under = FileNesting::default();
+        let (nesting, only) = match &self.only {
+            Some(only) => (&none_under, Some(only)),
+            None => (&self.nesting, None),
+        };
+        (self.rows, self.under) = visible_rows(project, &self.expanded, hidden, nesting, only);
         // Where the selection was just put, under a file that is not expanded.
         let closed = self.selected.and_then(|id| self.under.get(&id).copied());
         let closed = closed.filter(|parent| self.show_selected && self.expanded.insert(*parent));
         if closed.is_some() {
-            (self.rows, self.under) = visible_rows(project, &self.expanded, hidden, &self.nesting);
+            (self.rows, self.under) = visible_rows(project, &self.expanded, hidden, nesting, only);
         }
         self.show_selected = false;
+    }
+
+    /// What is typed in the filter is `text` now: the tree shows the files with it in their
+    /// name, or all of it again.
+    fn filter_changed(&mut self, text: String, cx: &mut Context<Self>) {
+        self.filter = text.trim().to_owned();
+        self.only = match self.filter.is_empty() {
+            true => None,
+            false => {
+                let filter = self.filter.clone();
+                let found = self
+                    .workspace
+                    .update(cx, |workspace, _| workspace.filter_project_files(&filter));
+                Some(found.ok().flatten().unwrap_or_default())
+            }
+        };
+        // The first one shown is the one enter opens.
+        self.selected = None;
+        cx.notify();
+    }
+
+    /// Empties the filter: the tree is as it was, with the folders that were open. Its
+    /// field is made again, empty, the next time it is drawn.
+    fn clear_filter(&mut self) {
+        self.filter_editor = None;
+        self.filter.clear();
+        self.only = None;
+    }
+
+    /// What is typed in the filter.
+    #[cfg(test)]
+    pub(crate) fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// The field of the filter, over the tree.
+    fn render_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let editor = match &self.filter_editor {
+            Some((editor, _)) => editor.clone(),
+            None => {
+                let editor = cx.new(|cx| {
+                    let mut editor = Editor::single_line(window, cx);
+                    editor.set_placeholder("Filter files by name");
+                    editor
+                });
+                let edited = cx.subscribe(&editor, |explorer, editor, event, cx| {
+                    if matches!(event, EditorEvent::Edited) {
+                        let text = editor.read(cx).buffer().text();
+                        explorer.filter_changed(text, cx);
+                    }
+                });
+                self.filter_editor = Some((editor.clone(), edited));
+                editor
+            }
+        };
+        let field = xm_theme::field(cx)
+            .debug_selector(|| "explorer-filter".into())
+            .child(div().flex_1().min_w_0().child(editor));
+        div().h(FILTER_HEIGHT).flex_none().px(px(8.0)).child(field)
     }
 
     /// Whether the entry at `path` is shown only because excluded files are.
@@ -725,6 +811,14 @@ impl Explorer {
             cx.stop_propagation();
             return;
         }
+        // With something in the filter, also from its field: the tree is as it was.
+        if key == "escape" && !self.filter.is_empty() {
+            self.clear_filter();
+            self.focus_handle.focus(window);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let entries: Vec<EntryId> = self
             .rows
             .iter()
@@ -878,14 +972,16 @@ impl Explorer {
                     Row::Entry { id, depth } => {
                         let entry = project.entry(*id);
                         let opens = entry.is_directory() || self.has_nested(*id);
+                        // What the filter leaves is all open.
+                        let open = self.expanded.contains(id) || self.only.is_some();
                         let marker = match opens {
-                            true if self.expanded.contains(id) => "▾",
+                            true if open => "▾",
                             true => "▸",
                             false => "",
                         };
                         // After the mark: of a file by its name, of a directory one for all.
                         let picture = Some(match entry.is_directory() {
-                            true => folder_icon(self.expanded.contains(id), icons),
+                            true => folder_icon(open, icons),
                             false => {
                                 let of_plugin = crate::language_icon(entry.name(), cx);
                                 file_icon(entry.name(), icons, of_plugin.as_ref(), plugins_first)
@@ -1106,7 +1202,7 @@ impl Explorer {
 }
 
 impl Render for Explorer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project = self.workspace.upgrade().and_then(|workspace| {
             let workspace = workspace.read(cx);
             self.exclude_patterns = workspace.file_excludes(cx);
@@ -1156,6 +1252,7 @@ impl Render for Explorer {
             }
         }
 
+        let filter = self.render_filter(window, cx);
         let tree = uniform_list(
             "explorer-tree",
             self.rows.len(),
@@ -1182,6 +1279,7 @@ impl Render for Explorer {
             .on_drop(cx.listener(|this, dragged: &DraggedEntry, window, cx| {
                 this.drop_entry(dragged.id, None, window, cx)
             }))
+            .child(filter)
             .child(tree)
             .children(
                 self.context_menu
@@ -1223,7 +1321,8 @@ mod tests {
                 &worktree,
                 &expanded,
                 &Excludes::default(),
-                &FileNesting::default()
+                &FileNesting::default(),
+                None
             )
             .0,
             [entry(src, 0), entry(readme, 0)]
@@ -1237,7 +1336,8 @@ mod tests {
                 &worktree,
                 &expanded,
                 &Excludes::default(),
-                &FileNesting::default()
+                &FileNesting::default(),
+                None
             )
             .0,
             [
@@ -1258,7 +1358,8 @@ mod tests {
                 &worktree,
                 &expanded,
                 &Excludes::default(),
-                &FileNesting::default()
+                &FileNesting::default(),
+                None
             )
             .0,
             [entry(src, 0), entry(readme, 0)]
@@ -1269,7 +1370,8 @@ mod tests {
                 &worktree,
                 &expanded,
                 &Excludes::default(),
-                &FileNesting::default()
+                &FileNesting::default(),
+                None
             )
             .0,
             [

@@ -1700,14 +1700,15 @@ fn explorer_rows(explorer: &Entity<Explorer>, cx: &mut gpui::VisualTestContext) 
     explorer.read_with(cx, |explorer, cx| explorer.labels(cx))
 }
 
-/// The middle of the Explorer's row `index`: below the title bar and the panel's header,
-/// to the right of the rail.
+/// The middle of the Explorer's row `index`: below the title bar, the panel's header and
+/// the filter, to the right of the rail.
 fn explorer_row(index: usize) -> gpui::Point<Pixels> {
     gpui::point(
         px(120.0),
         sizes().title_bar_height
             + SURFACE_BORDER
             + crate::panel_header::HEADER_HEIGHT
+            + crate::explorer::FILTER_HEIGHT
             + sizes().row_height * (index as f32 + 0.5),
     )
 }
@@ -18554,4 +18555,96 @@ fn go_back_and_go_forward_go_through_the_places_visited(cx: &mut TestAppContext)
     cx.simulate_keystrokes("ctrl--");
     assert_eq!(at(cx), "a.txt 4:1");
     assert_eq!(can(cx), (false, true));
+}
+
+#[gpui::test]
+fn the_filter_of_the_explorer_shows_the_files_with_a_name_and_their_folders(
+    cx: &mut TestAppContext,
+) {
+    let files = [
+        "docs/Math.md",
+        "docs/notes.md",
+        "src/main.rs",
+        "src/util/deep/math.rs",
+        "src/util/text.rs",
+        "readme.md",
+    ];
+    let folder = TestFolder::new("explorer-filter", &files);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    // The files are listed on a thread of their own.
+    for _ in 0..400 {
+        cx.run_until_parked();
+        let listed = workspace.read_with(cx, |workspace, _| {
+            workspace
+                .file_index
+                .as_ref()
+                .map(|index| index.files().len())
+        });
+        if listed == Some(files.len()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.executor().advance_clock(project::WATCH_INTERVAL);
+    }
+    // One folder open, as the user left it.
+    cx.simulate_click(explorer_row(1), gpui::Modifiers::default());
+    let before = ["docs/", "src/", "  util/", "  main.rs", "readme.md"];
+    assert_eq!(explorer_rows(&explorer, cx), before);
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        explorer.read_with(cx, |explorer, cx| {
+            let selected = explorer.selected_label(cx);
+            (explorer.filter().to_owned(), selected.unwrap_or_default())
+        })
+    };
+
+    // Typed in the field: the files with it in their name, whichever its case, also in
+    // folders that were never opened, under the folders that lead to them.
+    let field = cx.debug_bounds("explorer-filter").unwrap();
+    cx.simulate_click(field.center(), gpui::Modifiers::default());
+    cx.simulate_input("math");
+    let found = [
+        "docs/",
+        "  Math.md",
+        "src/",
+        "  util/",
+        "    deep/",
+        "      math.rs",
+    ];
+    assert_eq!(explorer_rows(&explorer, cx), found);
+    cx.simulate_input("x");
+    assert!(explorer_rows(&explorer, cx).is_empty());
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(explorer_rows(&explorer, cx), found);
+
+    // The keyboard goes through what is shown, from the field, and enter opens a file.
+    cx.simulate_keystrokes("down");
+    assert_eq!(state(cx), ("math".to_owned(), "docs/".to_owned()));
+    cx.simulate_keystrokes("down down up down");
+    assert_eq!(state(cx).1, "src/");
+    cx.simulate_keystrokes("down down down down");
+    assert_eq!(state(cx).1, "math.rs");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let title = workspace.read_with(cx, |workspace, cx| {
+        workspace.pane().read(cx).active_title().cloned()
+    });
+    assert_eq!(title.unwrap().as_ref(), "math.rs");
+    assert_eq!(explorer_rows(&explorer, cx), found);
+
+    // Escape, in the field, clears it: the tree is as it was.
+    let field = cx.debug_bounds("explorer-filter").unwrap();
+    cx.simulate_click(field.center(), gpui::Modifiers::default());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx).0, "");
+    assert_eq!(explorer_rows(&explorer, cx), before);
+    // And it can be typed in again.
+    let field = cx.debug_bounds("explorer-filter").unwrap();
+    cx.simulate_click(field.center(), gpui::Modifiers::default());
+    cx.simulate_input("READ");
+    assert_eq!(explorer_rows(&explorer, cx), ["readme.md"]);
 }

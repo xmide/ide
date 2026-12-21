@@ -1,5 +1,6 @@
 //! The workspace's project: the folder the user opened, if any.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,48 @@ impl Workspace {
             project.load(id);
         }
         self.watch_loaded_directories();
+    }
+
+    /// The files of the project whose name has `text` in it, whichever its case, and the
+    /// folders that lead to them: what the Explorer shows while its filter has a text. The
+    /// files are those of the index, so also of folders that were never opened: those
+    /// folders are read. `None` with no folder open. Only so many files are looked at: with
+    /// more, more is to be typed.
+    pub(crate) fn filter_project_files(&mut self, text: &str) -> Option<HashSet<PathBuf>> {
+        const MOST: usize = 500;
+        let files = self.file_index.as_ref()?.files();
+        let project = self.project.as_mut()?;
+        let root = project.root();
+        let folder = project.entry(root).path().to_path_buf();
+        let text = text.to_lowercase();
+        let name = |file: &&String| file.rsplit('/').next().unwrap_or(file).to_lowercase();
+        let matched = files.iter().filter(|file| name(file).contains(&text));
+        let mut shown = HashSet::new();
+        // Sorted, so that a folder comes after the one it is in.
+        let mut folders = std::collections::BTreeSet::new();
+        for file in matched.take(MOST) {
+            shown.insert(folder.join(file));
+            let above =
+                std::iter::successors(file.rsplit_once('/'), |(above, _)| above.rsplit_once('/'));
+            folders.extend(above.map(|(above, _)| above));
+        }
+        let mut read: HashMap<&str, EntryId> = HashMap::from([("", root)]);
+        project.load(root);
+        for path in folders {
+            let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let Some(above) = read.get(above) else {
+                continue;
+            };
+            let inside = project.children(*above).iter().copied();
+            let found = inside.clone().find(|id| project.entry(*id).name() == name);
+            if let Some(found) = found {
+                project.load(found);
+                read.insert(path, found);
+                shown.insert(folder.join(path));
+            }
+        }
+        self.watch_loaded_directories();
+        Some(shown)
     }
 
     /// New File (`directory` false) or New Folder: shows the Explorer, with a field for the
