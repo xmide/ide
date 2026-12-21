@@ -152,7 +152,13 @@ impl Workspace {
                     .truncate()
                     .child("Search files, commands and symbols"),
             )
-            .children(shortcut.map(|keys| div().flex_none().text_xs().child(keys)))
+            .children(shortcut.map(|keys| {
+                div()
+                    .debug_selector(|| "title-search-keys".into())
+                    .flex_none()
+                    .text_xs()
+                    .child(keys)
+            }))
     }
 
     /// A button that shows and hides a dock; dimmed while it is hidden.

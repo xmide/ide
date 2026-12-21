@@ -38,6 +38,7 @@ fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vi
             .bind("cmd-j", "workspace.toggle_bottom_dock")
             .bind("cmd-shift-p", "workspace.toggle_command_palette")
             .bind("cmd-shift-o", "workspace.go_to_file")
+            .bind("cmd-p", "workspace.search_everywhere")
             .bind_in(
                 Explorer::KEY_CONTEXT,
                 "cmd-backspace",
@@ -1401,6 +1402,32 @@ fn the_search_field_of_the_title_bar_opens_the_search_in_its_place(cx: &mut Test
     workspace.read_with(cx, |workspace, _| {
         assert!(workspace.search_everywhere.is_none())
     });
+
+    // Its key opens it and closes it, and the keys of the other two are theirs still.
+    let open = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let everywhere = workspace.search_everywhere.is_some();
+            let finder = workspace.file_finder.is_some();
+            (everywhere, finder, workspace.command_palette.is_some())
+        })
+    };
+    cx.simulate_keystrokes("cmd-p");
+    assert_eq!(open(cx), (true, false, false));
+    cx.simulate_keystrokes("cmd-p");
+    assert_eq!(open(cx), (false, false, false));
+    cx.simulate_keystrokes("cmd-p cmd-shift-o");
+    assert_eq!(open(cx), (false, true, false));
+    cx.simulate_keystrokes("cmd-shift-p");
+    assert_eq!(open(cx), (false, false, true));
+    cx.simulate_keystrokes("escape");
+    // The field says the key.
+    assert!(cx.debug_bounds("title-search-keys").is_some());
+    let keys = cx.update(|_, cx| {
+        let keymap = cx.global::<xm_actions::Keymap>();
+        let keys = keymap.keystrokes_for("workspace.search_everywhere");
+        keys.map(|keys| xm_actions::display_keystrokes(keys))
+    });
+    assert_eq!(keys.as_deref(), Some("⌘P"));
 }
 
 #[gpui::test]
