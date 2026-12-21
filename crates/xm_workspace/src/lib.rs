@@ -134,7 +134,7 @@ pub use contributions::{
 };
 pub use custom_editors::{
     AnswerEditorRequest, BuildEditorView, CustomEditor, CustomEditorData, CustomEditorRegistry,
-    CustomEditorView, EditorMoved, EditorRequest,
+    CustomEditorView, EditorMoved, EditorRequest, register_editor_association_settings,
 };
 pub use debug_control::DebugControl;
 pub use debug_panel::{
@@ -501,6 +501,9 @@ pub struct Workspace {
     /// The Go to File popup while it is open, kept like the command palette. Only one of
     /// the two is open at a time. See `palette_host.rs`.
     file_finder: Option<(Entity<FileFinder>, Subscription)>,
+    /// The kinds of file (`*.png`) the user was asked about, as several default editors are
+    /// for them, and answered or closed the list: not asked again in this window.
+    asked_editors: HashSet<String>,
     /// The folder the user opened, if any. See `project.rs`.
     project: Option<Worktree>,
     /// Every file of that folder, listed in the background, for Go to File.
@@ -714,6 +717,7 @@ impl Workspace {
             resizing: None,
             command_palette: None,
             file_finder: None,
+            asked_editors: HashSet::new(),
             file_index: None,
             project_roots: project_roots::FoundRoots::default(),
             language_servers: Vec::new(),

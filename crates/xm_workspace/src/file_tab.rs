@@ -149,13 +149,21 @@ impl Workspace {
 
         let title = tab_title(path);
         let registry = cx.try_global::<CustomEditorRegistry>();
-        let editor = registry.and_then(|registry| match &with {
-            OpenWith::Default => registry.default_for(path),
-            OpenWith::Text => None,
+        let (editor, ask) = match &with {
+            OpenWith::Default => self.default_editor(path, cx),
+            OpenWith::Text => (None, false),
             // Only if it is for this file: a wrong id opens the file as text.
-            OpenWith::Editor(id) => registry.get(id).filter(|editor| (editor.opens)(path)),
-        });
-        let editor = editor.cloned();
+            OpenWith::Editor(id) => {
+                let editor = registry.and_then(|registry| registry.get(id));
+                (editor.filter(|editor| (editor.opens)(path)).cloned(), false)
+            }
+        };
+        // Several default editors and nothing in the settings: the first opens it, and the
+        // user is asked once for its kind which one is to, when the file is open and nothing else is
+        // being asked.
+        if ask {
+            self.ask_default_editor(path, window, cx);
+        }
         // Before reading: a change made while reading is then noticed, not missed.
         let disk = file_stamp(path);
         let mut file = OpenFile {

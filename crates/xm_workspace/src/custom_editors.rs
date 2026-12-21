@@ -4,7 +4,10 @@
 //! They come from [`CustomEditorRegistry`], a GPUI global filled by whoever has one (plugins,
 //! later). The workspace asks it when a file is opened: the first editor registered as the
 //! default for that file builds the tab's view, and the tab is otherwise a file's tab like
-//! any other. When an editor leaves the registry, the files it was showing are opened again
+//! any other. The setting `editor.associations` goes before that: it names, for a pattern
+//! of a file's name, the editor that opens it, or `text`. When several default editors
+//! claim a file that the setting says nothing of, the user is asked which one opens files of
+//! its kind, and the answer is written there. When an editor leaves the registry, the files it was showing are opened again
 //! as text. The Reopen With action lets the user move the active file between the text
 //! editor and the custom editors that are for it.
 //!
@@ -20,6 +23,7 @@
 //! says whether it has any, which marks the tab, and the workspace asks it to save, to undo
 //! and redo, and to read the file again ([`EditorRequest`]). Every tab has its own.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -28,6 +32,7 @@ use gpui::{
     SharedString, Task, Window,
 };
 use xm_project::file_stamp;
+use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 
 use xm_editor::Document;
 
@@ -38,6 +43,57 @@ use crate::{
 
 /// What Reopen With calls the editor every file can open in.
 const TEXT_EDITOR: &str = "Text Editor";
+
+/// The setting that says which editor opens the files of a name.
+pub(crate) const ASSOCIATIONS_KEY: &str = "editor.associations";
+
+/// What that setting calls the text editor.
+const TEXT_ID: &str = "text";
+
+/// The item of Reopen With that chooses the editor of the files of a kind: no editor's id.
+const SET_DEFAULT: &str = "\0default";
+
+/// Registers the setting of the editor associations.
+///
+/// # Errors
+/// If its key is taken.
+pub fn register_editor_association_settings(
+    registry: &mut SettingsRegistry,
+) -> Result<(), RegisterError> {
+    registry.register(Setting {
+        key: ASSOCIATIONS_KEY.into(),
+        kind: Kind::Map { lists: false },
+        default: Value::Map(BTreeMap::new()),
+        description: "The editor that opens the files of a name, where plugins bring more \
+                      than one: a pattern of the name, as *.png, and the id of the editor, or \
+                      text for the text editor. Reopen With writes it for you."
+            .into(),
+        per_language: false,
+    })
+}
+
+/// The pattern an answer about the file at `path` is kept under: its extension, as `*.png`,
+/// or its whole name if it has none.
+fn kind_of(path: &Path) -> String {
+    let name = tab_title(path).to_string();
+    match name.rsplit_once('.') {
+        Some((before, extension)) if !before.is_empty() => format!("*.{extension}"),
+        _ => name,
+    }
+}
+
+/// What `associations` say opens the file at `path`: the id under the longest pattern that
+/// is of its name.
+fn associated<'a>(associations: &'a BTreeMap<String, Value>, path: &Path) -> Option<&'a str> {
+    let name = tab_title(path);
+    let of_name =
+        |(pattern, _): &(&String, &Value)| crate::file_nesting::capture(pattern, &name).is_some();
+    let found = associations.iter().filter(of_name);
+    match found.max_by_key(|(pattern, _)| pattern.len())?.1 {
+        Value::Text(id) => Some(id),
+        _ => None,
+    }
+}
 
 /// What a file that has no tab yet opens in.
 pub(crate) enum OpenWith {
@@ -274,6 +330,115 @@ impl CustomEditorRegistry {
 }
 
 impl Workspace {
+    /// What the file at `path` opens in when nothing else says: the editor the settings
+    /// name for it, if it is there and for the file, or else the first default editor for
+    /// it; `None` is the text editor. Also whether the user is to be asked: several default
+    /// editors are for it, and the settings, which there are, name none that can be used.
+    pub(crate) fn default_editor(&self, path: &Path, cx: &App) -> (Option<CustomEditor>, bool) {
+        let Some(registry) = cx.try_global::<CustomEditorRegistry>() else {
+            return (None, false);
+        };
+        let settings = Settings::global(cx);
+        let project = self.settings_project.as_deref();
+        let associations = settings
+            .as_ref()
+            .map(|all| all.read(cx).map(ASSOCIATIONS_KEY, project));
+        match associations.as_ref().and_then(|all| associated(all, path)) {
+            Some(TEXT_ID) => return (None, false),
+            Some(id) => {
+                let named = registry.get(id).filter(|editor| (editor.opens)(path));
+                if let Some(editor) = named {
+                    return (Some(editor.clone()), false);
+                }
+            }
+            None => {}
+        }
+        let mut defaults = registry.for_path(path).filter(|editor| editor.is_default);
+        let first = defaults.next().cloned();
+        (first, settings.is_some() && defaults.next().is_some())
+    }
+
+    /// [`Self::show_default_editor`] once this is over, unless the user saw that question
+    /// about the kind of the file at `path` in this window, or something else is being
+    /// asked then: the next file of the kind asks.
+    pub(crate) fn ask_default_editor(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.asked_editors.contains(&kind_of(path)) {
+            return;
+        }
+        let path = path.to_path_buf();
+        cx.defer_in(window, move |this, window, cx| {
+            if this.command_palette.is_none() && this.file_finder.is_none() {
+                this.show_default_editor(&path, window, cx);
+            }
+        });
+    }
+
+    /// Asks which editor opens the files of the kind of the one at `path` from now on: the
+    /// text editor or one of those that are for it. The answer is written to the user's
+    /// settings, and the file, if it is open, is shown in that editor.
+    pub(crate) fn show_default_editor(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut items = vec![(SharedString::from(TEXT_ID), SharedString::from(TEXT_EDITOR))];
+        if let Some(registry) = cx.try_global::<CustomEditorRegistry>() {
+            let editors = registry.for_path(path);
+            items.extend(editors.map(|editor| (editor.id.clone(), editor.title.clone())));
+        }
+        self.file_finder = None;
+        let placeholder = format!("Editor that opens {} files from now on", kind_of(path));
+        let picker = cx.new(|cx| CommandPalette::pick(items, placeholder, window, cx));
+        let path = path.to_path_buf();
+        let chosen = move |this: &mut Self,
+                           _: &Entity<CommandPalette>,
+                           event: &PaletteEvent,
+                           window: &mut Window,
+                           cx: &mut Context<Self>| {
+            this.close_command_palette(window, cx);
+            // Answered or not: the user saw the question.
+            this.asked_editors.insert(kind_of(&path));
+            if let PaletteEvent::Confirmed(id) = event {
+                this.set_default_editor(&path, id, window, cx);
+            }
+        };
+        let subscription = cx.subscribe_in(&picker, window, chosen);
+        self.command_palette = Some((picker, subscription));
+        cx.notify();
+    }
+
+    /// Writes `id`, an editor's or that of the text editor, to the user's settings as what
+    /// opens the files of the kind of the one at `path`, and shows that file in it if it is
+    /// open. A file that cannot go there now, for its unsaved changes, opens in it next time.
+    fn set_default_editor(
+        &mut self,
+        path: &Path,
+        id: &SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = Settings::global(cx) else {
+            return;
+        };
+        let (kind, value) = (kind_of(path), Value::Text(id.to_string()));
+        let set = settings.update(cx, |all, cx| {
+            all.set_entry(ASSOCIATIONS_KEY, &kind, Some(&value), None, cx)
+        });
+        if let Err(reason) = set {
+            let text = format!("The editor of {kind} was not written to the settings: {reason}.");
+            let notification = Notification::new(NotificationLevel::Warning, "Reopen With", text);
+            return crate::notify(notification, cx);
+        }
+        let editor = (id.as_ref() != TEXT_ID).then(|| id.clone());
+        self.reopen_file(path, editor, window, cx);
+    }
+
     /// Opens a tab in the active pane with a new view of `editor` for the file at `path`,
     /// on the file's `document` if the editor is text-backed, and gives it the keyboard
     /// focus. Returns the view's id.
@@ -524,7 +689,7 @@ impl Workspace {
         let is_late = |file: &&OpenFile| {
             let document = self.view_document(file.views[0], cx);
             let is_modified = document.is_some_and(|document| document.read(cx).is_modified());
-            let default = registry.and_then(|registry| registry.default_for(&file.path));
+            let (default, _) = self.default_editor(&file.path, cx);
             file.custom_editor.is_none() && !file.as_text && !is_modified && default.is_some()
         };
         let gone: Vec<(PathBuf, Vec<EntityId>)> = self
@@ -533,6 +698,18 @@ impl Workspace {
             .filter(|file| is_gone(file) || is_late(file))
             .map(|file| (file.path.clone(), file.views.clone()))
             .collect();
+        // A file that stays in its editor, which is now one of several default ones for
+        // it: the user is asked, as when such a file is opened.
+        let is_claimed = |file: &&OpenFile| {
+            let stays = file.custom_editor.is_some() && !is_gone(file);
+            let is_asked = || self.asked_editors.contains(&kind_of(&file.path));
+            stays && self.default_editor(&file.path, cx).1 && !is_asked()
+        };
+        let claimed = self.open_files.iter().find(is_claimed);
+        let claimed = claimed.map(|file| file.path.clone());
+        if let Some(path) = claimed {
+            self.ask_default_editor(&path, window, cx);
+        }
         if gone.is_empty() {
             return;
         }
@@ -613,6 +790,18 @@ impl Workspace {
         Some((file.path.clone(), views, editor))
     }
 
+    /// The same for the file at `path`, its first tab first. `None` if it is not open.
+    fn open_file_at(
+        &mut self,
+        path: &Path,
+        cx: &App,
+    ) -> Option<(PathBuf, Vec<EntityId>, Option<SharedString>)> {
+        self.forget_closed_tabs(cx);
+        let file = self.open_files.iter().find(|file| file.path == path)?;
+        let editor = file.custom_editor.as_ref().map(|(id, _)| id.clone());
+        Some((file.path.clone(), file.views.clone(), editor))
+    }
+
     /// The Reopen With action: lets the user pick, among the text editor and the custom
     /// editors that are for the file of the active tab, the one to show it in. Does nothing
     /// if the active tab does not show a file.
@@ -631,6 +820,11 @@ impl Workspace {
                 *title = format!("{title} (current)").into();
             }
         }
+        // Only where the answer can be kept.
+        if Settings::global(cx).is_some() {
+            let title = format!("Choose the Editor of {} Files...", kind_of(&path));
+            items.push((SET_DEFAULT.into(), title.into()));
+        }
         self.file_finder = None;
         let placeholder = "Reopen the file with";
         let picker = cx.new(|cx| CommandPalette::pick(items, placeholder, window, cx));
@@ -648,6 +842,12 @@ impl Workspace {
     ) {
         self.close_command_palette(window, cx);
         if let PaletteEvent::Confirmed(id) = event {
+            if id.as_ref() == SET_DEFAULT {
+                if let Some((path, ..)) = self.active_file(cx) {
+                    self.show_default_editor(&path, window, cx);
+                }
+                return;
+            }
             let editor = (!id.is_empty()).then(|| id.clone());
             self.reopen_active_file(editor, window, cx);
         }
@@ -664,7 +864,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((path, views, current)) = self.active_file(cx) else {
+        if let Some((path, ..)) = self.active_file(cx) {
+            self.reopen_file(&path, editor, window, cx);
+        }
+    }
+
+    /// [`Self::reopen_active_file`] for the file at `path`, if it is open. Its tabs are the
+    /// active tab's place if that one is of the file, or else its first tab's.
+    fn reopen_file(
+        &mut self,
+        path: &Path,
+        editor: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self.active_file(cx).filter(|(active, ..)| active == path);
+        let Some((path, views, current)) = active.or_else(|| self.open_file_at(path, cx)) else {
             return;
         };
         if editor == current {

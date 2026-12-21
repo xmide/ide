@@ -5890,6 +5890,132 @@ fn edit_active(workspace: &Entity<Workspace>, text: &str, cx: &mut gpui::VisualT
 }
 
 #[gpui::test]
+fn the_user_is_asked_once_which_default_editor_opens_a_kind_of_file(cx: &mut TestAppContext) {
+    let names = [
+        "a.card", "b.card", "c.card", "d.card", "e.card", "x.deck", "y.deck",
+    ];
+    let folder = TestFolder::new("editor-associations", &names);
+    let home = TestFolder::new("editor-associations-user", &["settings.toml"]);
+    let settings = home.0.join("settings.toml");
+    std::fs::write(&settings, "# Mine\n").unwrap();
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        crate::register_editor_association_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+    });
+    let (workspace, cx) = open_workspace(cx);
+    register_card_editor("cards", true, "card", cx);
+    register_card_editor("fancy", true, "card", cx);
+    register_card_editor("plain", false, "card", cx);
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let path = folder.0.join(name);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path, window, cx)
+        });
+        cx.run_until_parked();
+    };
+    let showing = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let path = folder.0.join(name);
+        workspace.read_with(cx, |workspace, _| {
+            let editor = workspace.custom_editor_showing(path);
+            editor.map(ToString::to_string)
+        })
+    };
+    // What is asked, if anything is.
+    let asked = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+    let written = || std::fs::read_to_string(&settings).unwrap();
+
+    // The first default editor opens the file, and the user is asked. No answer: nothing
+    // is written, and the next file of the kind does not ask again.
+    open("a.card", cx);
+    assert_eq!(showing("a.card", cx).as_deref(), Some("cards"));
+    let all = ["Text Editor", "cards", "fancy", "plain"].map(str::to_owned);
+    assert_eq!(asked(cx), Some(all.to_vec()));
+    cx.simulate_keystrokes("escape");
+    open("b.card", cx);
+    assert_eq!(
+        (showing("b.card", cx).as_deref(), asked(cx)),
+        (Some("cards"), None)
+    );
+    assert_eq!(written(), "# Mine\n");
+
+    // Reopen With asks the same for the active file: the answer is written, the file goes
+    // to that editor, and the next ones open in it with no question.
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("reopen with");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        asked(cx).unwrap().last().unwrap(),
+        "Choose the Editor of *.card Files..."
+    );
+    cx.simulate_input("choose");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(asked(cx), Some(all.to_vec()));
+    cx.simulate_input("fancy");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        written(),
+        "# Mine\n\n[editor]\nassociations = { \"*.card\" = \"fancy\" }\n"
+    );
+    assert_eq!(showing("b.card", cx).as_deref(), Some("fancy"));
+    assert_eq!(
+        showing("a.card", cx).as_deref(),
+        Some("cards"),
+        "left where it is"
+    );
+    open("c.card", cx);
+    assert_eq!(
+        (showing("c.card", cx).as_deref(), asked(cx)),
+        (Some("fancy"), None)
+    );
+
+    // The text editor can be the one; the longest pattern of the name counts.
+    let write = |text: &str, cx: &mut gpui::VisualTestContext| {
+        std::fs::write(&settings, format!("[editor.associations]\n{text}\n")).unwrap();
+        cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+        cx.run_until_parked();
+    };
+    write("\"*.card\" = \"text\"\n\"*\" = \"fancy\"", cx);
+    open("d.card", cx);
+    assert_eq!((showing("d.card", cx), asked(cx)), (None, None));
+    assert_eq!(tab_kinds(&workspace, cx).last().unwrap(), "text");
+
+    // An editor that is not there, or not for the file, is as if nothing were written.
+    write("\"*.card\" = \"gone\"", cx);
+    open("e.card", cx);
+    assert_eq!(showing("e.card", cx).as_deref(), Some("cards"));
+    assert_eq!(asked(cx), None, "asked for the kind already");
+    assert!(written().contains("gone"));
+
+    // Editors that come when the file is open: one with unsaved changes stays as text, and
+    // the other goes to the first and asks.
+    open("x.deck", cx);
+    cx.simulate_input("mine");
+    open("y.deck", cx);
+    register_card_editor("decks", true, "deck", cx);
+    register_card_editor("piles", true, "deck", cx);
+    assert_eq!(showing("x.deck", cx), None);
+    assert_eq!(showing("y.deck", cx).as_deref(), Some("decks"));
+    let decks = ["Text Editor", "decks", "piles"].map(str::to_owned);
+    assert_eq!(asked(cx), Some(decks.to_vec()));
+    cx.simulate_input("piles");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(showing("y.deck", cx).as_deref(), Some("piles"));
+    assert_eq!(showing("x.deck", cx), None);
+    assert!(
+        written().contains("\"*.deck\" = \"piles\""),
+        "{}",
+        written()
+    );
+}
+
+#[gpui::test]
 fn a_text_backed_custom_editor_works_on_a_document_like_a_text_tab(cx: &mut TestAppContext) {
     let folder = TestFolder::new("text-backed", &["a.sheet", "b.sheet"]);
     let path = std::fs::canonicalize(&folder.0).unwrap().join("a.sheet");

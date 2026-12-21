@@ -125,7 +125,7 @@ impl FileNesting {
 
 /// What the first `*` of `pattern` stands for in `name`, if the name is of the pattern;
 /// nothing, if the pattern has no `*`.
-fn capture<'a>(pattern: &str, name: &'a str) -> Option<&'a str> {
+pub(crate) fn capture<'a>(pattern: &str, name: &'a str) -> Option<&'a str> {
     let Some((start, rest)) = pattern.split_once('*') else {
         return (pattern == name).then_some("");
     };

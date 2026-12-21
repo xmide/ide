@@ -86,7 +86,7 @@ impl CommandPalette {
     /// actions: [`PaletteEvent::Confirmed`] carries the id of the one chosen.
     pub fn pick(
         items: impl IntoIterator<Item = (SharedString, SharedString)>,
-        placeholder: &'static str,
+        placeholder: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -114,11 +114,12 @@ impl CommandPalette {
 
     fn with_rows(
         commands: Vec<Command>,
-        placeholder: &'static str,
+        placeholder: impl Into<SharedString>,
         nothing_matches: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let placeholder = placeholder.into();
         let query_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
             editor.set_placeholder(placeholder);
