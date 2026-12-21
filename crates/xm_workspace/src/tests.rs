@@ -16622,3 +16622,130 @@ fn a_detached_window_lists_what_can_be_done_there_and_is_asked_about_its_own_tab
     main.simulate_prompt_answer("Don't Save");
     main.run_until_parked();
 }
+
+#[gpui::test]
+fn a_tab_is_dragged_to_another_window_and_out_of_every_window(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("drag-across", &["a.txt", "b.txt", "c.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, main) = open_new_window(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        workspace.update_in(main, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+    }
+    main.dispatch_action(MoveTabToNewWindow);
+    main.run_until_parked();
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    let other_window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut other = gpui::VisualTestContext::from_window(other_window, &main);
+    // The main window is the smaller one, so each has a part the other does not cover.
+    main.simulate_resize(gpui::size(px(700.0), px(500.0)));
+    main.run_until_parked();
+
+    // The tabs of each window, the main one first; the active tab of the pane in use in
+    // brackets.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let mut areas: Vec<_> = workspace.areas().collect();
+            areas.sort_by_key(|area| area.detached);
+            let of_area = |area: &&EditorArea| {
+                let panes = area.group.panes().into_iter().map(|id| {
+                    let pane = area.panes.iter().find(|pane| pane.entity_id() == id);
+                    let pane = pane.unwrap();
+                    let used = *pane == workspace.area.pane;
+                    let pane = pane.read(cx);
+                    let tab = |index: usize| {
+                        let title = pane.title(index).unwrap().replace(".txt", "");
+                        match used && pane.active_index() == Some(index) {
+                            true => format!("[{title}]"),
+                            false => title,
+                        }
+                    };
+                    (0..pane.tab_count()).map(tab).collect::<Vec<_>>().join(" ")
+                });
+                panes.collect::<Vec<_>>().join(" | ")
+            };
+            areas.iter().map(of_area).collect::<Vec<_>>().join(" / ")
+        })
+    };
+    assert_eq!(state(&mut main), "a b / [c]");
+    let none = Modifiers::default();
+    let bounds = |cx: &mut gpui::VisualTestContext| cx.update(|window, _| window.bounds());
+    // Drags the tab `name` of the window of `cx` to `place` on the screen.
+    let drag = |name: &str, place: gpui::Point<Pixels>, cx: &mut gpui::VisualTestContext| {
+        let selector: &'static str = format!("tab-{name}.txt").leak();
+        let start = cx.debug_bounds(selector).unwrap().center();
+        let to = place - bounds(cx).origin;
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(start + point(px(10.0), px(0.0)), MouseButton::Left, none);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        cx.run_until_parked();
+    };
+    let let_go = |place: gpui::Point<Pixels>, cx: &mut gpui::VisualTestContext| {
+        let to = place - bounds(cx).origin;
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        cx.run_until_parked();
+    };
+    let (in_main, in_other) = (bounds(&mut main), bounds(&mut other));
+    let only_other = in_other.origin + point(in_other.size.width - px(40.0), px(200.0));
+    assert!(!in_main.contains(&only_other));
+    // Under the main window, in the middle of the other's pane.
+    let middle = in_other.origin + point(px(344.0), px(474.0));
+    assert!(!in_main.contains(&middle));
+
+    // To the middle of the detached window's pane, which shows where it lands meanwhile.
+    drag("b", middle, &mut main);
+    let shown = workspace.read_with(&main, |workspace, _| {
+        let area = workspace.areas().find(|area| area.detached).unwrap();
+        area.drop.map(|drop| drop.side)
+    });
+    assert_eq!(shown, Some(None));
+    let_go(middle, &mut main);
+    assert_eq!(state(&mut main), "a / c [b]");
+    assert!(other.debug_bounds("tab-b.txt").is_some());
+    // A second tab of the file goes back to the main window, on its tabs: one document in
+    // both windows, so what is typed here is read there.
+    other.dispatch_action(SplitRight);
+    assert_eq!(state(&mut main), "a / c b | [b]");
+    let area = workspace.read_with(&main, |workspace, _| workspace.main_area().bounds);
+    let tabs_of_main = in_main.origin + area.origin + point(area.size.width - px(60.0), px(8.0));
+    drag("b", tabs_of_main, &mut other);
+    let_go(tabs_of_main, &mut other);
+    assert_eq!(state(&mut main), "a [b] / c b");
+    main.simulate_input("typed ");
+    let text = workspace.read_with(&main, |workspace, cx| {
+        let area = workspace.areas().find(|area| area.detached).unwrap();
+        let view = area.pane.read(cx).view(1).unwrap();
+        let editor = view.clone().downcast::<Editor>().unwrap();
+        editor.read(cx).document().read(cx).buffer().text()
+    });
+    assert!(text.starts_with("typed "), "{text}");
+
+    // To the right edge of that pane: a split there.
+    drag("a", only_other, &mut main);
+    let_go(only_other, &mut main);
+    assert_eq!(state(&mut main), "b / c b | [a]");
+
+    // Out of every window: a window of its own, where it was let go.
+    let nowhere = in_other.bottom_right() + point(px(300.0), px(200.0));
+    drag("c", nowhere, &mut other);
+    let_go(nowhere, &mut other);
+    assert_eq!(main.update(|_, cx| cx.windows().len()), 3);
+    // The window in use is the first of the detached ones here.
+    assert_eq!(state(&mut main), "b / [c] / b | a");
+    let third_window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut third = gpui::VisualTestContext::from_window(third_window, &main);
+    assert!(bounds(&mut third).contains(&nowhere));
+    // Alone in its window, it stays there.
+    drag("c", nowhere + point(px(2000.0), px(0.0)), &mut third);
+    let_go(nowhere + point(px(2000.0), px(0.0)), &mut third);
+    assert_eq!(main.update(|_, cx| cx.windows().len()), 3);
+
+    // Back to the main window, on its tabs: the window it leaves closes with its last tab.
+    drag("c", tabs_of_main, &mut third);
+    let_go(tabs_of_main, &mut third);
+    assert_eq!(main.update(|_, cx| cx.windows().len()), 2);
+    assert_eq!(state(&mut main), "b [c] / b | a");
+}

@@ -157,33 +157,47 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.take_out_empty_pane(pane, window, cx) {
+            self.focus_active_tab(window, cx);
+        }
+    }
+
+    /// [`Self::remove_empty_pane`] without the focus, which goes where the caller says.
+    /// Returns whether the user was in the pane, and so is in another now.
+    fn take_out_empty_pane(
+        &mut self,
+        pane: &Entity<Pane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if pane.read(cx).tab_count() > 0 {
-            return;
+            return false;
         }
         // The only pane of a detached window: the window goes with its last tab.
         if self.close_detached_window_of(pane, window, cx) {
-            return;
+            return true;
         }
         let id = pane.entity_id();
         let order = self.area.group.panes();
         let Some(position) = order.iter().position(|other| *other == id) else {
-            return;
+            return false;
         };
         // False for the only pane, which stays.
         if !self.area.group.remove(id) {
-            return;
+            return false;
         }
         self.area.panes.retain(|other| other != pane);
         // Dividers are numbered again when a split goes away.
         self.area.dragged_divider = None;
-        if self.area.pane == *pane {
-            let next = order[if position == 0 { 1 } else { position - 1 }];
-            if let Some(next) = self.area.panes.iter().find(|pane| pane.entity_id() == next) {
-                self.activate_pane(&next.clone(), cx);
-            }
-            self.focus_active_tab(window, cx);
-        }
         cx.notify();
+        if self.area.pane != *pane {
+            return false;
+        }
+        let next = order[if position == 0 { 1 } else { position - 1 }];
+        if let Some(next) = self.area.panes.iter().find(|pane| pane.entity_id() == next) {
+            self.activate_pane(&next.clone(), cx);
+        }
+        true
     }
 
     /// The pane after the active one (or before it), in the order of
@@ -254,12 +268,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let source = self
-            .area
-            .panes
-            .iter()
-            .find(|pane| pane.entity_id() == tab.pane);
-        let Some(source) = source.cloned() else {
+        // It may come from another window.
+        let panes = self.all_panes().into_iter();
+        let Some(source) = panes.into_iter().find(|pane| pane.entity_id() == tab.pane) else {
             return;
         };
         let Some(from) = source.read(cx).index_of(tab.view) else {
@@ -281,17 +292,21 @@ impl Workspace {
         if source == *target && count == 1 {
             return;
         }
-        self.activate_pane(target, cx);
-        let target = match side {
-            Some(side) => self.split_pane(side, window, cx),
-            None => target.clone(),
-        };
         let taken = source.update(cx, |pane, cx| {
             cx.notify();
             pane.take_tab(from)
         });
         let Some(taken) = taken else {
             return;
+        };
+        // The pane it leaves goes while its area is the one in use: it may be of another
+        // window, which goes with its last pane.
+        self.activate_pane(&source, cx);
+        self.take_out_empty_pane(&source, window, cx);
+        self.activate_pane(target, cx);
+        let target = match side {
+            Some(side) => self.split_pane(side, window, cx),
+            None => target.clone(),
         };
         target.update(cx, |pane, cx| {
             pane.add_tab(taken);
@@ -300,7 +315,6 @@ impl Workspace {
             cx.notify();
         });
         self.activate_pane(&target, cx);
-        self.remove_empty_pane(&source, window, cx);
         self.focus_active_tab(window, cx);
     }
 

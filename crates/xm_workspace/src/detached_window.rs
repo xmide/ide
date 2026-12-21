@@ -72,6 +72,7 @@ impl Render for DetachedWindow {
         let workspace = self.workspace.clone();
         let (root, panes, title, popup) = workspace.update(cx, |workspace, cx| {
             let root = workspace.handle_usable_commands(div(), cx);
+            let root = workspace.tab_drag_across_windows(root, cx);
             let root = root
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                     this.drag_in_window(event, window, cx)
@@ -191,29 +192,57 @@ impl Workspace {
     /// Whether Move Tab to New Window would do anything: there is a tab, and it is not
     /// alone in a detached window already.
     pub(crate) fn can_move_tab_to_new_window(&self, cx: &App) -> bool {
+        self.can_detach_tab_of(&self.area.pane, cx)
+    }
+
+    /// The same of a tab of `pane`, whichever window it is in.
+    fn can_detach_tab_of(&self, pane: &Entity<Pane>, cx: &App) -> bool {
         let tabs = |pane: &Entity<Pane>| pane.read(cx).tab_count();
-        let all: usize = self.area.panes.iter().map(tabs).sum();
-        tabs(&self.area.pane) > 0 && (all > 1 || !self.area.detached)
+        let Some(area) = self.areas().find(|area| area.panes.contains(pane)) else {
+            return false;
+        };
+        let all: usize = area.panes.iter().map(tabs).sum();
+        tabs(pane) > 0 && (all > 1 || !area.detached)
     }
 
     /// The Move Tab to New Window action: the active tab goes to a window of its own, which
     /// draws nothing else, and the user with it. It is the same tab, with its view.
     pub fn move_tab_to_new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_move_tab_to_new_window(cx) {
-            return;
-        }
         let source = self.area.pane.clone();
-        let Some(view) = source.read(cx).active_view().map(|view| view.entity_id()) else {
+        if let Some(view) = source.read(cx).active_view().map(|view| view.entity_id()) {
+            self.detach_tab(source, view, None, window, cx);
+        }
+    }
+
+    /// Opens a window of its own for the tab of `source` that shows `view`, if it is not
+    /// alone in one already: with its strip under `at`, a place on the screen, or beside
+    /// `window`, the one it is dragged or sent from.
+    pub(crate) fn detach_tab(
+        &mut self,
+        source: Entity<Pane>,
+        view: gpui::EntityId,
+        at: Option<gpui::Point<gpui::Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = source.read(cx).index_of(view) else {
             return;
         };
-        let title = source.read(cx).active_title().cloned().unwrap_or_default();
-        // Beside the window it leaves, and smaller: it has no docks.
+        if !self.can_detach_tab_of(&source, cx) {
+            return;
+        }
+        let title = source.read(cx).title(index).cloned().unwrap_or_default();
+        // Smaller than the window it leaves: it has no docks.
         let from = window.bounds();
         let extent = size(
             from.size.width.min(px(900.0)),
             from.size.height.min(px(640.0)),
         );
-        let bounds = Bounds::new(from.origin + point(px(56.0), px(56.0)), extent);
+        let origin = match at {
+            Some(at) => at - point(px(120.0), px(16.0)),
+            None => from.origin + point(px(56.0), px(56.0)),
+        };
+        let bounds = Bounds::new(origin, extent);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // Its strip is drawn here, in the theme, as that of the main window is.
@@ -265,7 +294,8 @@ impl Workspace {
     }
 
     /// If `pane`, which has no tab left, is the only pane of a detached window: closes that
-    /// window and forgets its area. The user is then in the main window.
+    /// window and forgets its area. The user is then in the main window, which the caller
+    /// gives the keyboard, if it is to have it.
     pub(crate) fn close_detached_window_of(
         &mut self,
         pane: &Entity<Pane>,
@@ -285,7 +315,6 @@ impl Workspace {
         let its = self.other_areas.remove(at).window;
         self.forget_closed_tabs(cx);
         Self::remove_window(its, window, cx);
-        self.focus_active_tab(window, cx);
         cx.notify();
         true
     }
@@ -325,7 +354,9 @@ impl Workspace {
             .collect();
         if views.is_empty() {
             let pane = area.pane.clone();
-            return !self.close_detached_window_of(&pane, window, cx);
+            let closed = self.close_detached_window_of(&pane, window, cx);
+            self.focus_active_tab(window, cx);
+            return !closed;
         }
         cx.spawn_in(window, async move |workspace, cx| {
             for view in views {

@@ -108,6 +108,7 @@ mod settings_tab;
 mod start_screen;
 mod status_bar;
 mod status_popup;
+mod tab_across;
 mod tabs;
 mod terminal_keys;
 mod terminal_panel;
@@ -582,6 +583,8 @@ pub struct Workspace {
     other_areas: Vec<EditorArea>,
     /// The window the user was last asked in about unsaved changes.
     asked_in: Option<gpui::AnyWindowHandle>,
+    /// The tab being dragged, as last heard by the root of its window. See `tab_across.rs`.
+    dragged_tab: Option<DraggedTab>,
     /// The files that have a tab. See `file_tab.rs`.
     open_files: Vec<file_tab::OpenFile>,
     /// What the custom editors that keep their file's data gave for their tabs, by view. See
@@ -765,6 +768,7 @@ impl Workspace {
             area,
             other_areas: Vec::new(),
             asked_in: None,
+            dragged_tab: None,
             panel_views: HashMap::new(),
             // Its first panel becomes active when one is registered.
             active_secondary_panel: None,
@@ -1149,6 +1153,7 @@ impl Render for Workspace {
                 this.edit_run_configurations(window, cx);
             }))
             .map(|root| self.handle_usable_commands(root, cx))
+            .map(|root| self.tab_drag_across_windows(root, cx))
             .relative()
             .size_full()
             .flex()

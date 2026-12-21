@@ -37,7 +37,7 @@ pub(crate) struct PaneDrop {
 }
 
 /// The edge of `bounds` that `position` is near, or `None` if it is in the middle.
-fn drop_side(position: Point<Pixels>, bounds: Bounds<Pixels>) -> Option<Direction> {
+pub(crate) fn drop_side(position: Point<Pixels>, bounds: Bounds<Pixels>) -> Option<Direction> {
     let x = f32::from(position.x - bounds.origin.x) / f32::from(bounds.size.width);
     let y = f32::from(position.y - bounds.origin.y) / f32::from(bounds.size.height);
     [
