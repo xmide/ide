@@ -367,14 +367,24 @@ const BY_EXTENSION: &[(&str, FileIcon)] = &[
 /// The picture of the file called `name`, in either case: the one place that says it.
 ///
 /// What comes first wins: the icon theme the user chose; `of_plugin`, the picture a plugin
-/// gives the files of the language this one is in (decision-68); the built-in set, by the
-/// whole name and then by the extension; then the picture of any file, the theme's if it has
-/// one or [`FileIcon::GENERIC`].
-pub fn file_icon(name: &str, theme: Option<&IconTheme>, of_plugin: Option<&ThemeIcon>) -> Picture {
+/// gives the files of the language this one is in (decision-68), which goes before the
+/// theme's if `plugins_first`; the built-in set, by the whole name and then by the
+/// extension; then the picture of any file, the theme's if it has one or
+/// [`FileIcon::GENERIC`].
+pub fn file_icon(
+    name: &str,
+    theme: Option<&IconTheme>,
+    of_plugin: Option<&ThemeIcon>,
+    plugins_first: bool,
+) -> Picture {
     let of_theme = |icon: &ThemeIcon| Picture::OfTheme(icon.clone());
-    let chosen = theme.and_then(|theme| theme.of_file(name)).map(of_theme);
-    chosen
-        .or_else(|| of_plugin.cloned().map(Picture::OfPlugin))
+    let chosen = || theme.and_then(|theme| theme.of_file(name)).map(of_theme);
+    let given = || of_plugin.cloned().map(Picture::OfPlugin);
+    let first = match plugins_first {
+        true => given().or_else(chosen),
+        false => chosen().or_else(given),
+    };
+    first
         .or_else(|| built_in(name).map(Picture::BuiltIn))
         .or_else(|| theme?.of_any_file().map(of_theme))
         .unwrap_or(Picture::BuiltIn(FileIcon::GENERIC))
@@ -407,7 +417,7 @@ mod tests {
 
     #[test]
     fn a_file_has_the_picture_of_its_whole_name_then_of_its_extension_then_any() {
-        let icon = |name: &str| match file_icon(name, None, None) {
+        let icon = |name: &str| match file_icon(name, None, None, false) {
             Picture::BuiltIn(icon) => icon,
             Picture::OfTheme(_) | Picture::OfPlugin(_) => unreachable!("there is none"),
         };

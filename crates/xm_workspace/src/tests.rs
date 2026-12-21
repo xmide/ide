@@ -2421,6 +2421,71 @@ fn the_explorer_draws_the_icon_a_plugin_gives_the_files_of_a_language(cx: &mut T
 }
 
 #[gpui::test]
+fn the_settings_say_whether_the_icon_theme_or_the_plugins_go_first(cx: &mut TestAppContext) {
+    let home = TestFolder::new("icons-first", &["icon-themes/Mine/a.svg"]);
+    let folder = TestFolder::new("icons-first-project", &["a.rs", "b.md"]);
+    let settings = home.0.join("settings.toml");
+    let write = |file: &std::path::Path, text: &str| std::fs::write(file, text).unwrap();
+    write(
+        &home.0.join("icon-themes/Mine/a.svg"),
+        "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'/>",
+    );
+    let theme = home.0.join("icon-themes/Mine/icons.toml");
+    write(&theme, "extensions = { rs = 'a.svg' }");
+    write(&settings, "theme.icons = 'Mine'");
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        register_theme_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+        init_icon_themes(Some(home.0.join("icon-themes")), cx);
+        // A plugin with a picture for the files the theme has one for, and for others.
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "rust", |name| name.ends_with(".rs").then_some(3));
+        languages.register("cards", "md", |name| name.ends_with(".md").then_some(3));
+        let frame = || image::Frame::new(image::RgbaImage::new(1, 1));
+        let image = || std::sync::Arc::new(gpui::RenderImage::new(vec![frame()]));
+        for language in ["rust", "md"] {
+            let icon = xm_icons::ThemeIcon {
+                name: format!("cards/{language}").into(),
+                light: image(),
+                dark: image(),
+            };
+            let icons = cx.default_global::<crate::LanguageIcons>();
+            icons.register("cards", language, icon);
+        }
+    });
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let drawn = |name: &str, cx: &mut gpui::VisualTestContext| {
+        cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+        cx.run_until_parked();
+        let name: &'static str = format!("explorer-icon-{name}").leak();
+        cx.debug_bounds(name).is_some()
+    };
+    let first =
+        |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| themes::plugin_icons_first(cx));
+
+    // The theme first, which is the default: the plugin's where the theme has none, before
+    // the built-in one.
+    assert!(drawn("0-a.svg", cx) && drawn("1-cards/md", cx));
+    assert!(!drawn("0-cards/rust", cx) && !first(cx));
+
+    // The plugins first, with no restart; and back.
+    write(
+        &settings,
+        "theme.icons = 'Mine'\ntheme.icons_first = 'plugins'",
+    );
+    assert!(drawn("0-cards/rust", cx) && first(cx));
+    write(
+        &settings,
+        "theme.icons = 'Mine'\ntheme.icons_first = 'theme'",
+    );
+    assert!(drawn("0-a.svg", cx) && !first(cx));
+}
+
+#[gpui::test]
 fn the_explorer_draws_the_icon_theme_of_the_settings(cx: &mut TestAppContext) {
     let home = TestFolder::new("icon-theme", &["icon-themes/Mine/a.svg"]);
     let folder = TestFolder::new("icon-theme-project", &["a.rs", "b.md", "src/c.rs"]);
@@ -2451,8 +2516,8 @@ fn the_explorer_draws_the_icon_theme_of_the_settings(cx: &mut TestAppContext) {
         let theme = theme.as_deref();
         let names = [
             xm_icons::folder_icon(false, theme).name(),
-            xm_icons::file_icon("a.rs", theme, None).name(),
-            xm_icons::file_icon("b.md", theme, None).name(),
+            xm_icons::file_icon("a.rs", theme, None, false).name(),
+            xm_icons::file_icon("b.md", theme, None, false).name(),
         ];
         let told = cx.update(|_, cx| {
             let center = crate::notifications::NotificationCenter::global(cx);

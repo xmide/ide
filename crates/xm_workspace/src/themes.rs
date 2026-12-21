@@ -19,6 +19,18 @@ pub(crate) const APPEARANCE_KEY: &str = "theme.appearance";
 pub(crate) const DARK_KEY: &str = "theme.dark";
 pub(crate) const LIGHT_KEY: &str = "theme.light";
 pub(crate) const ICONS_KEY: &str = "theme.icons";
+pub(crate) const ICONS_FIRST_KEY: &str = "theme.icons_first";
+
+/// What `theme.icons_first` can be: the first is its default.
+const ICONS_FIRST: [&str; 2] = ["theme", "plugins"];
+
+/// Whether the pictures plugins give the files of their languages go before those of the
+/// icon theme, as the user's settings say.
+pub(crate) fn plugin_icons_first(cx: &App) -> bool {
+    let settings = Settings::global(cx);
+    let first = settings.and_then(|all| all.read(cx).get::<String>(ICONS_FIRST_KEY, None));
+    first.as_deref() == Some(ICONS_FIRST[1])
+}
 
 /// What the settings call the built-in set of file icons.
 pub(crate) const BUILT_IN_ICONS: &str = "xmide Icons";
@@ -71,6 +83,13 @@ pub fn register_theme_settings(registry: &mut SettingsRegistry) -> Result<(), Re
             Value::Text(BUILT_IN_ICONS.into()),
             "The icons of files: the built-in ones, or the name of a folder of the folder \
              icon-themes, beside the user's settings file.",
+        ),
+        (
+            ICONS_FIRST_KEY,
+            Kind::Choice(ICONS_FIRST.map(Into::into).to_vec()),
+            Value::Text(ICONS_FIRST[0].into()),
+            "Which icon a file has when both the icon theme and a plugin have one for it: \
+             the theme's, or the plugin's. The built-in ones come after both.",
         ),
     ];
     for (key, kind, default, description) in settings {

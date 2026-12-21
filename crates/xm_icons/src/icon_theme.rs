@@ -379,7 +379,7 @@ mod tests {
         let (_, theme, problems) = folder.read();
         assert_eq!(problems, Vec::<String>::new());
         assert_eq!(theme.images().len(), 7);
-        let of = |name: &str| file_icon(name, Some(&theme), None).name();
+        let of = |name: &str| file_icon(name, Some(&theme), None, false).name();
         for (name, picture) in [
             ("cargo.lock", "lock.svg"),
             (".gitignore", "lock.svg"),
@@ -398,12 +398,12 @@ mod tests {
         assert_eq!(folder_icon(true, Some(&theme)).name(), "dir.svg");
         assert_eq!(folder_icon(true, None).name(), "folder-open");
         assert_eq!(
-            file_icon("odd", None, None).name(),
+            file_icon("odd", None, None, false).name(),
             FileIcon::GENERIC.name()
         );
 
         // Blue goes first; its shape is the one of the file.
-        let Picture::OfTheme(rust) = file_icon("main.rs", Some(&theme), None) else {
+        let Picture::OfTheme(rust) = file_icon("main.rs", Some(&theme), None, false) else {
             panic!("the theme has it");
         };
         // A plugin's picture for the file: after what the theme has for its name, before
@@ -412,13 +412,20 @@ mod tests {
             name: "of-plugin".into(),
             ..rust.clone()
         };
-        let with = |name: &str, theme| file_icon(name, theme, Some(&plugin)).name();
+        let with = |name: &str, theme| file_icon(name, theme, Some(&plugin), false).name();
         assert_eq!(with("main.rs", Some(&theme)), "rust.svg");
         assert_eq!(with("notes.md", Some(&theme)), "of-plugin");
         assert_eq!(with("odd", Some(&theme)), "of-plugin");
         assert_eq!(with("main.rs", None), "of-plugin");
-        let of_plugin = file_icon("odd", None, Some(&plugin));
+        let of_plugin = file_icon("odd", None, Some(&plugin), false);
         assert!(matches!(of_plugin, Picture::OfPlugin(_)));
+        // With the plugins first, theirs goes before the theme's too. Where a plugin has
+        // none the order is as it was: the built-in set comes after both either way.
+        let first = |name: &str, plugin| file_icon(name, Some(&theme), plugin, true).name();
+        assert_eq!(first("main.rs", Some(&plugin)), "of-plugin");
+        assert_eq!(first("main.rs", None), "rust.svg");
+        assert_eq!(first("notes.md", None), "markdown");
+        assert_eq!(first("odd", None), "any.svg");
         assert_eq!(rust.dark.as_bytes(0).unwrap()[..4], [0, 0, 255, 255]);
         assert_eq!(rust.light.as_bytes(0).unwrap()[..4], [255, 0, 0, 255]);
         let size = rust.dark.size(0);

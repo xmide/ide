@@ -273,6 +273,7 @@ impl Explorer {
         let settings = xm_settings::Settings::global(cx).map(|settings| {
             cx.subscribe(&settings, |_, _, event, cx| {
                 let keys = [
+                    crate::themes::ICONS_FIRST_KEY,
                     crate::excludes::FILES_EXCLUDE_KEY,
                     file_nesting::ENABLED_KEY,
                     file_nesting::PATTERNS_KEY,
@@ -834,6 +835,7 @@ impl Explorer {
         type Target = Option<EntryId>;
         let icons = crate::icon_themes::icon_theme(cx);
         let icons = icons.as_deref();
+        let plugins_first = crate::themes::plugin_icons_first(cx);
         type Line = (
             usize,
             Option<EntryId>,
@@ -874,7 +876,7 @@ impl Explorer {
                             true => folder_icon(self.expanded.contains(id), icons),
                             false => {
                                 let of_plugin = crate::language_icon(entry.name(), cx);
-                                file_icon(entry.name(), icons, of_plugin.as_ref())
+                                file_icon(entry.name(), icons, of_plugin.as_ref(), plugins_first)
                             }
                         });
                         let name = Shown::Label(entry.name().to_string().into());
