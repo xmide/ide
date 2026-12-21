@@ -222,6 +222,9 @@ impl Workspace {
                     )
             })
             .children(tabs)
+            .when(dock == PanelDock::Bottom, |strip| {
+                strip.child(self.render_dock_window_button(cx))
+            })
     }
 
     /// The view built for a panel in this window, if it has been shown.

@@ -15,7 +15,7 @@
 //! given its own window.
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable, MouseButton,
+    AnyWindowHandle, App, Bounds, Context, Div, Entity, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, Window, WindowBounds,
     WindowControlArea, WindowOptions, div, point, prelude::*, px, size,
 };
@@ -91,26 +91,7 @@ impl Render for DetachedWindow {
             window.set_window_title(title.as_ref().map_or("xmide", |title| title.as_ref()));
             self.title.clone_from(&title);
         }
-        // The strip the system leaves to us: the frame's colours, and the window is moved
-        // by it.
-        let strip = div()
-            .debug_selector(|| "detached-title".into())
-            .h(xm_theme::sizes(cx).title_bar_height)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(frame_background(&colors))
-            .text_color(colors.frame_text)
-            .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(
-                MouseButton::Left,
-                |event: &MouseDownEvent, window, _| match event.click_count {
-                    2 => window.titlebar_double_click(),
-                    _ => platform::start_window_move(window),
-                },
-            )
-            .children(title);
+        let strip = window_title_strip(title, cx).debug_selector(|| "detached-title".into());
         root.track_focus(&self.focus_handle)
             .on_action(|_: &Minimise, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
@@ -125,6 +106,29 @@ impl Render for DetachedWindow {
             .child(panes)
             .children(popup)
     }
+}
+
+/// The strip at the top of a window that is not the main one, which the system leaves to
+/// us: the frame's colours and the window's title, and the window is moved by it.
+pub(crate) fn window_title_strip(title: Option<SharedString>, cx: &App) -> Div {
+    let colors = xm_theme::colors(cx);
+    div()
+        .h(xm_theme::sizes(cx).title_bar_height)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(frame_background(&colors))
+        .text_color(colors.frame_text)
+        .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(
+            MouseButton::Left,
+            |event: &MouseDownEvent, window, _| match event.click_count {
+                2 => window.titlebar_double_click(),
+                _ => platform::start_window_move(window),
+            },
+        )
+        .children(title)
 }
 
 impl Workspace {
@@ -320,7 +324,7 @@ impl Workspace {
     }
 
     /// Closes the window `its`, which may be `window`, the one that is being worked in.
-    fn remove_window(its: AnyWindowHandle, window: &mut Window, cx: &mut App) {
+    pub(crate) fn remove_window(its: AnyWindowHandle, window: &mut Window, cx: &mut App) {
         if its == window.window_handle() {
             window.remove_window();
         } else {
@@ -384,5 +388,6 @@ impl Workspace {
         for area in std::mem::take(&mut self.other_areas) {
             Self::remove_window(area.window, window, cx);
         }
+        self.close_dock_windows(window, cx);
     }
 }

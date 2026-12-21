@@ -50,6 +50,7 @@ mod diagnostics;
 mod disk_changes;
 mod dock;
 mod dock_resize;
+mod dock_window;
 mod document_sync;
 mod edit_preview;
 mod editor_area;
@@ -660,6 +661,8 @@ pub struct Workspace {
     secondary_dock_focus: FocusHandle,
     /// The menu of the bottom dock's tab strip while it is open. See `bottom_dock.rs`.
     bottom_dock_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// The docks that are out of the main window, each with its window. See `dock_window.rs`.
+    dock_windows: Vec<(activity_bar::PanelDock, gpui::AnyWindowHandle)>,
     /// The menu of the project switcher, of the configurations to run or of the rail's More,
     /// while it is open,
     /// kept in the same way.
@@ -798,6 +801,7 @@ impl Workspace {
             side_dock_focus: cx.focus_handle(),
             secondary_dock_focus: cx.focus_handle(),
             bottom_dock_menu: None,
+            dock_windows: Vec::new(),
             header_menu: None,
             more_menu: None,
             open_files: Vec::new(),
@@ -978,8 +982,10 @@ impl Workspace {
             (self.side_dock.is_visible(), &self.side_dock_focus),
             (self.is_secondary_dock_shown(), &self.secondary_dock_focus),
             (
-                // A preview is drawn in its place.
-                self.bottom_dock.is_visible() && self.edit_preview.is_none(),
+                // A preview is drawn in its place, and nothing while it is out.
+                self.bottom_dock.is_visible()
+                    && self.edit_preview.is_none()
+                    && !self.is_bottom_dock_out(),
                 &self.bottom_dock_focus,
             ),
         ];
@@ -1012,17 +1018,20 @@ impl Render for Workspace {
             .min_w_0()
             .child(self.render_panes(window.window_handle(), cx));
         // The handle of a dock is there even when the dock is hidden, to drag it back out.
-        center = center.child(self.resize_handle(DockPosition::Bottom, cx));
+        let out = self.is_bottom_dock_out();
+        if !out {
+            center = center.child(self.resize_handle(DockPosition::Bottom, cx));
+        }
         let bars = sizes.title_bar_height + sizes.status_bar_height;
         let around = bars + SURFACE_BORDER * 2.0;
         let available = viewport.height - around - EDITOR_AREA_MIN_HEIGHT;
         let height = self.bottom_dock.size_within(available);
         if let Some(preview) = self.render_preview(height) {
             center = center.child(preview);
-        } else if self.bottom_dock.is_visible() {
+        } else if self.bottom_dock.is_visible() && !out {
             // Its panels under their tabs, or an empty region while it has none.
             center = center.child(if self.has_bottom_panels(cx) {
-                self.render_bottom_dock(height, window, cx)
+                self.render_bottom_dock(window, cx).h(height).flex_none()
             } else {
                 region("Bottom dock", colors.bottom_dock_background)
                     .h(height)
@@ -1194,7 +1203,7 @@ impl Render for Workspace {
             .child(status_bar)
             .children(self.render_notifications(cx))
             .children(self.render_palette_overlay(window, cx))
-            .children(self.render_bottom_dock_menu(cx))
+            .children(self.render_bottom_dock_menu(cx).filter(|_| !out))
             .children(self.render_header_menu(cx))
             .children(self.render_status_popup(window, cx))
             .children(

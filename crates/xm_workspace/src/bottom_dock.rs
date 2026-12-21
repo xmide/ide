@@ -114,6 +114,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // In the window the dock is in, if it is out of this one.
+        let again = id.clone();
+        if self.in_bottom_dock_window(window, cx, move |this, window, cx| {
+            this.show_bottom_panel(&again, window, cx)
+        }) {
+            return;
+        }
         let panels = self.panels_here(PanelDock::Bottom, cx);
         let panel = panels.into_iter().find(|panel| panel.id == *id);
         let Some(focus_view) = panel.map(|panel| panel.focus_view) else {
@@ -213,11 +220,10 @@ impl Workspace {
         Some(menu.read(cx).labels())
     }
 
-    /// The dock, `height` tall: a tab per panel that is not hidden, and under them the active
+    /// The dock, as tall as its caller makes it: a tab per panel that is not hidden, and under them the active
     /// panel. Call only while it has a panel.
     pub(crate) fn render_bottom_dock(
         &mut self,
-        height: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -225,8 +231,6 @@ impl Workspace {
         let view = self.dock_panel_view(PanelDock::Bottom, window, cx);
         div()
             .track_focus(&self.bottom_dock_focus)
-            .h(height)
-            .flex_none()
             .flex()
             .flex_col()
             .overflow_hidden()

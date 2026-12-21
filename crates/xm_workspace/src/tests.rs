@@ -17478,3 +17478,111 @@ fn a_tab_is_dragged_to_another_window_and_out_of_every_window(cx: &mut TestAppCo
     assert_eq!(main.update(|_, cx| cx.windows().len()), 2);
     assert_eq!(state(&mut main), "b [c] / b | a");
 }
+
+#[gpui::test]
+fn the_bottom_dock_goes_out_to_a_window_of_its_own_and_back(cx: &mut TestAppContext) {
+    let (workspace, main) = open_workspace(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    let focused_terminal = std::rc::Rc::new(std::cell::Cell::new(0));
+    let focused = focused_terminal.clone();
+    main.update(|_, cx| {
+        let registry = cx.default_global::<BottomPanelRegistry>();
+        for (id, title) in [("output", "Output"), ("terminal", "Terminal")] {
+            let build = PlaceholderPanel::build(title);
+            registry
+                .register(id, title, xm_icons::Icon::Info, build)
+                .unwrap();
+        }
+        assert!(registry.set_focus("terminal", move |_, _, _| focused.set(focused.get() + 1)));
+        cx.refresh_windows();
+    });
+    main.run_until_parked();
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+    };
+    let views = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let views = workspace.bottom_panel_views.iter();
+            let mut views: Vec<_> = views
+                .map(|(id, (_, view))| (id.to_string(), view.entity_id()))
+                .collect();
+            views.sort();
+            views
+        })
+    };
+    let active = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.active_bottom_panel().map(ToString::to_string)
+        })
+    };
+    let windows = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.windows().len());
+    let before = views(main);
+    // Where the editor area ends in the main window: above the dock, or with none.
+    let area = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| workspace.main_area().bounds.bottom())
+    };
+    let with_dock = area(main);
+
+    // Out: a window with the dock and its tabs, and the main one without it.
+    click("dock-pop-out", main);
+    assert_eq!(windows(main), 2);
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    let dock_window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut dock = gpui::VisualTestContext::from_window(dock_window, &main);
+    assert!(workspace.read_with(&main, |workspace, _| workspace.is_bottom_dock_out()));
+    let without_dock = area(&mut main);
+    assert!(without_dock > with_dock + px(100.0));
+    assert!(dock.debug_bounds("dock-window-title").is_some());
+    assert_eq!(dock.window_title().as_deref(), Some("Output"));
+    // Its tabs choose the panel there, and the views are those it had.
+    click("dock-tab-terminal", &mut dock);
+    assert_eq!(active(&mut dock).as_deref(), Some("terminal"));
+    assert_eq!(dock.window_title().as_deref(), Some("Terminal"));
+    assert_eq!(views(&mut dock)[0], before[0]);
+
+    // Its key in the main window, and a panel's command, go to its window: it is not
+    // hidden, and the panel gets the keyboard there.
+    main.simulate_keystrokes("cmd-j");
+    main.run_until_parked();
+    let visible = workspace.read_with(&main, |workspace, _| workspace.bottom_dock.is_visible());
+    assert!(visible && windows(&mut main) == 2);
+    main.dispatch_action(ShowBottomPanel {
+        id: "terminal".into(),
+    });
+    main.run_until_parked();
+    assert_eq!(focused_terminal.get(), 1);
+    assert_eq!(area(&mut main), without_dock);
+
+    // Back with its button: where it was, as tall as it was, the panel it showed.
+    click("dock-back", &mut dock);
+    assert_eq!(windows(&mut main), 1);
+    assert_eq!(area(&mut main), with_dock);
+    assert_eq!(active(&mut main).as_deref(), Some("terminal"));
+
+    // Out again, and back by closing its window.
+    click("dock-pop-out", &mut main);
+    let dock_window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut dock = gpui::VisualTestContext::from_window(dock_window, &main);
+    assert!(dock.simulate_close());
+    // The test platform leaves the closing to us.
+    dock.update(|window, _| window.remove_window());
+    dock.run_until_parked();
+    assert!(!workspace.read_with(&main, |workspace, _| workspace.is_bottom_dock_out()));
+    assert_eq!(area(&mut main), with_dock);
+
+    // Out once more: it closes with the main window.
+    click("dock-pop-out", &mut main);
+    assert_eq!(windows(&mut main), 2);
+    let closes = main.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.window_should_close(window, cx)
+        })
+    });
+    assert!(closes);
+    main.run_until_parked();
+    assert_eq!(main.update(|_, cx| cx.windows().len()), 1);
+}

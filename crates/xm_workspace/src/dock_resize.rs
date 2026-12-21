@@ -28,6 +28,13 @@ impl Workspace {
     }
 
     pub fn toggle_bottom_dock(&mut self, cx: &mut Context<Self>) {
+        // Out of the main window: it is shown by going to its own.
+        if let Some(its) = self.dock_window(crate::activity_bar::PanelDock::Bottom) {
+            cx.defer(move |cx| {
+                let _ = its.update(cx, |_, window, _| window.activate_window());
+            });
+            return;
+        }
         self.bottom_dock.toggle();
         cx.notify();
     }
