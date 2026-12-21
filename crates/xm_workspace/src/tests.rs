@@ -7627,8 +7627,64 @@ fn the_problems_panel_lists_them_by_file_and_goes_to_them(cx: &mut TestAppContex
     assert_eq!(rows(cx), expected);
     assert!(cx.debug_bounds("problem-row-0").is_some());
 
+    // What is typed over the list keeps the problems that have it, whatever its case: in
+    // the file, the message, the source or the code.
+    let all = rows(cx);
+    let shown_of = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (_, view) = workspace.bottom_panel_views.get(&id).unwrap();
+            let panel = view.clone().downcast::<ProblemsPanel>().unwrap();
+            panel.read(cx).shown_of(cx)
+        })
+    };
+    let filter = |text: &str, cx: &mut gpui::VisualTestContext| {
+        click("problems-filter", cx);
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    };
+    assert_eq!(shown_of(cx), (6, 6));
+    assert!(cx.debug_bounds("problems-shown").is_none());
+    filter("QUIET", cx);
+    assert_eq!(rows(cx), all[6..]);
+    assert_eq!(shown_of(cx), (2, 6));
+    assert!(cx.debug_bounds("problems-shown").is_some());
+    filter("a warn", cx);
+    let warnings = [&all[0], &all[2], &all[3], &all[5], &all[6], &all[8]];
+    assert_eq!(rows(cx).iter().collect::<Vec<_>>(), warnings);
+    filter("308", cx);
+    assert_eq!(rows(cx), all[6..8]);
+    filter("fake", cx);
+    assert_eq!(rows(cx), all);
+    filter("nothing has this", cx);
+    assert_eq!((rows(cx).len(), shown_of(cx)), (0, (0, 6)));
+    // The other counts are of them all.
+    let counts = workspace.read_with(cx, |workspace, _| workspace.problem_counts());
+    assert_eq!(counts, (3, 3));
+    filter("", cx);
+    assert_eq!(rows(cx), all);
+    // A button hides those of a severity, and lists them again.
+    click("problems-errors", cx);
+    assert_eq!(rows(cx).iter().collect::<Vec<_>>(), warnings);
+    click("problems-warnings", cx);
+    assert_eq!(shown_of(cx), (0, 6));
+    click("problems-errors", cx);
+    click("problems-warnings", cx);
+    assert_eq!(rows(cx), all);
+    // From the list, a key goes to the field.
+    click("problem-row-0", cx);
+    click("problem-row-0", cx);
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("quiet");
+    assert_eq!(rows(cx).len(), 3);
+    filter("", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.show_bottom_panel(&id, window, cx);
+    });
+    cx.simulate_keystrokes("up up");
+
     // The keyboard walks them, and closes a file and opens it again.
-    cx.simulate_keystrokes("down down");
+    cx.simulate_keystrokes("down");
     assert_eq!(rows(cx)[1], "> Error an error 1:2");
     cx.simulate_keystrokes("left");
     assert_eq!(rows(cx)[0], "> a.card");

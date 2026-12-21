@@ -10,6 +10,10 @@
 //!
 //! A click on a problem shows it in its file, and Enter does and goes there; on a file, they
 //! close or open it. Up and Down walk the rows, Left and Right close and open a file.
+//!
+//! Over the list, a field keeps the problems with what is typed in it, and a button for each
+//! severity hides those of it. They are only about what is listed: the counts in the status
+//! bar and in the tab, and Go to Next Problem, are of all the problems.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -17,15 +21,17 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AnyView, App, ClickEvent, Context, FocusHandle, Hsla, KeyDownEvent, MouseButton,
-    ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, WeakEntity, Window, div,
-    prelude::*, px, uniform_list,
+    AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, Hsla,
+    KeyDownEvent, MouseButton, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle,
+    WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
+use xm_editor::{Editor, EditorEvent};
 use xm_icons::{Icon, icon};
 use xm_text::Selection;
 use xm_theme::ThemeColors;
 
 use crate::diagnostics::ProblemPlace;
+use crate::icon_button::icon_button;
 use crate::rail::render_badge;
 use crate::{ListedProblem, Problem, Severity, Workspace};
 
@@ -46,14 +52,70 @@ struct Selected {
     problem: Option<(Problem, u32)>,
 }
 
+/// The severities there is a button for, in the order of the buttons, and what the button
+/// calls them.
+const SEVERITIES: [(Severity, &str); 3] = [
+    (Severity::Error, "Errors"),
+    (Severity::Warning, "Warnings"),
+    (Severity::Information, "Information"),
+];
+
+/// Which problems are listed.
+struct Filter {
+    /// What they have in their message, source, code or file, in lower case.
+    text: String,
+    hidden: Vec<Severity>,
+    /// The open folder: files are named from it.
+    folder: Option<PathBuf>,
+}
+
+impl Filter {
+    /// Which of the problems of the file at `path` are listed, in the order of the list.
+    fn listed(&self, path: &Path, problems: &[ListedProblem]) -> Vec<usize> {
+        let has = |text: &str| text.to_lowercase().contains(&self.text);
+        let folder = self.folder.as_deref();
+        let inside = folder.and_then(|folder| path.strip_prefix(folder).ok());
+        let of_file = self.text.is_empty() || has(&inside.unwrap_or(path).to_string_lossy());
+        let keeps = |problem: &Problem| {
+            let others = [&problem.source, &problem.code];
+            is_listed(problem)
+                && !self.hidden.contains(&problem.severity)
+                && (of_file
+                    || has(&problem.message)
+                    || others.into_iter().flatten().any(|text| has(text)))
+        };
+        let mut listed: Vec<usize> = (0..problems.len())
+            .filter(|index| keeps(problems[*index].problem))
+            .collect();
+        listed.sort_by_key(|index| problems[*index].order());
+        listed
+    }
+}
+
+/// Whether the panel lists a problem when nothing is filtered: hints are left out.
+fn is_listed(problem: &Problem) -> bool {
+    problem.severity != Severity::Hint
+}
+
+/// The files of the list, each with the indexes of its problems, and how many problems
+/// there would be without the filter.
+struct Listed {
+    files: Vec<(PathBuf, Vec<usize>)>,
+    all: usize,
+}
+
 pub struct ProblemsPanel {
     workspace: WeakEntity<Workspace>,
+    filter_editor: Entity<Editor>,
+    /// The severities whose button is off.
+    hidden: Vec<Severity>,
     /// The files whose problems the user does not want to see.
     closed: HashSet<PathBuf>,
     selected: Option<Selected>,
     scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
     _changed: Option<Subscription>,
+    _filter_edited: Subscription,
 }
 
 /// The drawing and the colour a severity has, here and in the status bar.
@@ -71,17 +133,30 @@ impl ProblemsPanel {
 
     /// What to give [`SidePanelRegistry::register`](crate::SidePanelRegistry::register).
     pub fn build() -> impl Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> AnyView + 'static {
-        |workspace, _window, cx| {
+        |workspace, window, cx| {
             cx.new(|cx| {
+                let filter_editor = cx.new(|cx| {
+                    let mut editor = Editor::single_line(window, cx);
+                    editor.set_placeholder("Filter by message, source, code or file");
+                    editor
+                });
+                let edited = cx.subscribe(&filter_editor, |_, _, event, cx| {
+                    if matches!(event, EditorEvent::Edited) {
+                        cx.notify();
+                    }
+                });
                 let changed = workspace.upgrade();
                 let changed = changed.map(|it| cx.observe(&it, |_, _, cx| cx.notify()));
                 Self {
                     workspace,
+                    filter_editor,
+                    hidden: Vec::new(),
                     closed: HashSet::new(),
                     selected: None,
                     scroll_handle: UniformListScrollHandle::new(),
                     focus_handle: cx.focus_handle(),
                     _changed: changed,
+                    _filter_edited: edited,
                 }
             })
             .into()
@@ -97,25 +172,51 @@ impl ProblemsPanel {
         }
     }
 
-    /// The rows, without what they say, which is only looked up for those on screen.
-    fn rows(&self, cx: &App) -> Vec<Row> {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return Vec::new();
-        };
-        let mut files = Vec::new();
-        for (path, problems) in workspace.read(cx).problems() {
-            let mut order: Vec<usize> = (0..problems.len())
-                .filter(|index| problems[*index].problem.severity != Severity::Hint)
-                .collect();
-            order.sort_by_key(|index| problems[*index].order());
-            if let Some(worst) = order.first().map(|index| problems[*index].problem.severity) {
-                files.push((worst, path.to_path_buf(), order));
+    /// What the field and the buttons say now.
+    fn filter(&self, workspace: &Workspace, cx: &App) -> Filter {
+        let text = self.filter_editor.read(cx).buffer().text();
+        let project = workspace.project();
+        let folder = project.map(|project| project.entry(project.root()).path());
+        Filter {
+            text: text.trim().to_lowercase(),
+            hidden: self.hidden.clone(),
+            folder: folder.map(Path::to_path_buf),
+        }
+    }
+
+    fn listed(&self, cx: &App) -> Listed {
+        let (mut files, mut all) = (Vec::new(), 0);
+        if let Some(workspace) = self.workspace.upgrade() {
+            let workspace = workspace.read(cx);
+            let filter = self.filter(workspace, cx);
+            for (path, problems) in workspace.problems() {
+                all += problems.iter().filter(|it| is_listed(it.problem)).count();
+                let listed = filter.listed(path, &problems);
+                if let Some(worst) = listed
+                    .first()
+                    .map(|index| problems[*index].problem.severity)
+                {
+                    files.push((worst, path.to_path_buf(), listed));
+                }
             }
         }
         // They come by path, and stay so among those that are as bad.
         files.sort_by_key(|(worst, ..)| *worst);
+        let files = files.into_iter().map(|(_, path, listed)| (path, listed));
+        Listed {
+            files: files.collect(),
+            all,
+        }
+    }
+
+    fn rows(&self, cx: &App) -> Vec<Row> {
+        self.rows_of(self.listed(cx))
+    }
+
+    /// The rows, without what they say, which is only looked up for those on screen.
+    fn rows_of(&self, listed: Listed) -> Vec<Row> {
         let mut rows = Vec::new();
-        for (_, path, order) in files {
+        for (path, order) in listed.files {
             let is_open = !self.closed.contains(&path);
             let path: Rc<Path> = path.into();
             let row = |problem| Row {
@@ -217,7 +318,16 @@ impl ProblemsPanel {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.secondary() && modifiers.number_of_modifiers() == 1 {
+            // As in VS Code: to the filter of the list, not to the text of a file.
+            if event.keystroke.key == "f" {
+                self.filter_editor.focus_handle(cx).focus(window);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if modifiers.modified() {
             return;
         }
         let rows = self.rows(cx);
@@ -258,8 +368,8 @@ impl ProblemsPanel {
         };
         let workspace = workspace.read(cx);
         let problems = workspace.problems();
-        let project = workspace.project();
-        let folder = project.map(|project| project.entry(project.root()).path());
+        let filter = self.filter(workspace, cx);
+        let folder = filter.folder.as_deref();
         let selected = self.selected_index(rows, cx);
         let colors = xm_theme::colors(cx);
         let render = |index: usize| {
@@ -285,8 +395,7 @@ impl ProblemsPanel {
             let line = match row.problem {
                 Some(problem) => problem_row(line.pl_8(), listed.get(problem)?, &colors),
                 None => {
-                    let shown = |it: &&ListedProblem| it.problem.severity != Severity::Hint;
-                    let count = listed.iter().filter(shown).count();
+                    let count = filter.listed(&row.path, listed).len();
                     let mark = match self.closed.contains(&*row.path) {
                         true => Icon::ChevronRight,
                         false => Icon::ChevronDown,
@@ -301,6 +410,74 @@ impl ProblemsPanel {
             Some(line.into_any_element())
         };
         range.filter_map(render).collect()
+    }
+
+    /// Hides the problems of a severity, or lists them again.
+    fn toggle_severity(&mut self, severity: Severity, cx: &mut Context<Self>) {
+        match self.hidden.contains(&severity) {
+            true => self.hidden.retain(|hidden| *hidden != severity),
+            false => self.hidden.push(severity),
+        }
+        cx.notify();
+    }
+
+    /// The field, the buttons and, while something is hidden, how many problems are shown.
+    fn render_filter(&self, shown: usize, all: usize, cx: &mut Context<Self>) -> Div {
+        let colors = xm_theme::colors(cx);
+        let field = div()
+            .debug_selector(|| "problems-filter".into())
+            .flex_1()
+            .max_w(px(360.0))
+            .min_w_0()
+            .px_1()
+            .py(px(2.0))
+            .rounded_sm()
+            .bg(colors.input_background)
+            .child(self.filter_editor.clone());
+        let buttons = SEVERITIES.map(|(severity, name)| {
+            let is_hidden = self.hidden.contains(&severity);
+            let (drawing, color) = severity_icon(severity, &colors);
+            let (does, color) = match is_hidden {
+                true => ("Show", colors.text_muted),
+                false => ("Hide", color),
+            };
+            let id = format!("problems-{}", name.to_lowercase());
+            let drawn = (px(22.0), drawing, px(14.0));
+            icon_button(id.into(), format!("{does} {name}").into(), drawn, color)
+                .cursor_pointer()
+                .when(!is_hidden, |button| {
+                    button.bg(colors.list_selection_background)
+                })
+                .hover(|button| button.bg(colors.border))
+                // The keyboard stays where it is.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_severity(severity, cx)))
+        });
+        let said = (shown < all).then(|| {
+            let said = div()
+                .debug_selector(|| "problems-shown".into())
+                .flex_none()
+                .text_color(colors.text_muted);
+            said.child(format!("Showing {shown} of {all}"))
+        });
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .child(field)
+            .children(buttons)
+            .children(said)
+    }
+
+    /// How many problems are listed, and how many would be without the filter, for tests.
+    #[cfg(test)]
+    pub(crate) fn shown_of(&self, cx: &App) -> (usize, usize) {
+        let listed = self.listed(cx);
+        let shown = listed.files.iter().map(|(_, problems)| problems.len());
+        (shown.sum(), listed.all)
     }
 
     /// What the rows say, for tests: the selected one after a `>`.
@@ -412,17 +589,24 @@ impl Workspace {
 impl Render for ProblemsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
-        let rows = self.rows(cx);
+        let listed = self.listed(cx);
+        let all = listed.all;
+        let shown = listed.files.iter().map(|(_, problems)| problems.len());
+        let shown = shown.sum();
+        let rows = self.rows_of(listed);
         let none = rows.is_empty().then(|| {
             let none = div().p_2().text_color(colors.text_muted);
-            none.child("No problems have been found in this folder.")
+            none.child(match all {
+                0 => "No problems have been found in this folder.",
+                _ => "No problem is shown with this filter.",
+            })
         });
         let list = uniform_list(
             "problems",
             rows.len(),
             cx.processor(move |this, range, _, cx| this.render_rows(&rows, range, cx)),
         );
-        div()
+        let list = div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(
@@ -433,11 +617,18 @@ impl Render for ProblemsPanel {
                     cx.stop_propagation();
                 }),
             )
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .children(none)
+            .child(list.track_scroll(self.scroll_handle.clone()).flex_1());
+        div()
             .size_full()
             .flex()
             .flex_col()
             .text_xs()
-            .children(none)
-            .child(list.track_scroll(self.scroll_handle.clone()).flex_1())
+            .child(self.render_filter(shown, all, cx))
+            .child(list)
     }
 }
