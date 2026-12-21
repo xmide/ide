@@ -2978,6 +2978,142 @@ fn the_explorer_hides_what_files_exclude_names_unless_asked_to_show_it_dimmed(
 }
 
 #[gpui::test]
+fn the_explorer_shows_files_under_the_file_the_settings_nest_them_in(cx: &mut TestAppContext) {
+    let files = [
+        "lib/other.g.dart",
+        "lib/service.dart",
+        "lib/service.g.dart",
+        "lib/service.part.dart",
+        "lib/util.dart",
+        "settings.toml",
+    ];
+    let folder = TestFolder::new("explorer-nesting", &files);
+    let settings = folder.0.join("settings.toml");
+    let write = |enabled: bool, exclude: &str, cx: &mut gpui::VisualTestContext| {
+        let patterns = r#"{ "*.dart" = ["${capture}.g.dart", "${capture}.part.dart"] }"#;
+        let text = format!(
+            "files.exclude = [{exclude}]\n[explorer.file_nesting]\nenabled = {enabled}\n\
+             patterns = {patterns}\n"
+        );
+        std::fs::write(&settings, text).unwrap();
+        cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+    };
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        register_exclude_settings(&mut registry).unwrap();
+        crate::register_file_nesting_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+    });
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    write(true, "", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let click_row = |index, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_click(explorer_row(index), Modifiers::default());
+    };
+    let selected = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        explorer.read_with(cx, |explorer, cx| explorer.selected_label(cx))
+    };
+
+    // Closed at first; a file with none to go under is where it was.
+    click_row(0, cx);
+    let closed = [
+        "lib/",
+        "  other.g.dart",
+        "  service.dart",
+        "  util.dart",
+        "settings.toml",
+    ];
+    assert_eq!(explorer_rows(&explorer, cx), closed);
+    // A click opens the file, and shows what is under it; another hides it.
+    click_row(2, cx);
+    let open = [
+        "lib/",
+        "  other.g.dart",
+        "  service.dart",
+        "    service.g.dart",
+        "    service.part.dart",
+        "  util.dart",
+        "settings.toml",
+    ];
+    assert_eq!(explorer_rows(&explorer, cx), open);
+    assert_eq!(active_tab(&workspace, cx).0, "service.dart");
+    click_row(2, cx);
+    assert_eq!(explorer_rows(&explorer, cx), closed);
+    // With the keys, like a directory.
+    explorer.update_in(cx, |explorer, window, _| explorer.focus_tree(window));
+    cx.simulate_keystrokes("right");
+    assert_eq!(explorer_rows(&explorer, cx), open);
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(cx).as_deref(), Some("service.g.dart"));
+
+    // Renamed to what goes under nothing, and back while its parent is closed: it opens.
+    let rename = |name: &str, cx: &mut gpui::VisualTestContext| {
+        cx.dispatch_action(RenameEntry);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("enter");
+    };
+    rename("service.x.dart", cx);
+    let renamed = [
+        "lib/",
+        "  other.g.dart",
+        "  service.dart",
+        "    service.part.dart",
+        "  service.x.dart",
+        "  util.dart",
+        "settings.toml",
+    ];
+    assert_eq!(explorer_rows(&explorer, cx), renamed);
+    assert_eq!(selected(cx).as_deref(), Some("service.x.dart"));
+    cx.simulate_keystrokes("up up left down");
+    assert_eq!(selected(cx).as_deref(), Some("service.x.dart"));
+    rename("service.g.dart", cx);
+    assert_eq!(explorer_rows(&explorer, cx), open);
+    assert_eq!(selected(cx).as_deref(), Some("service.g.dart"));
+
+    // A hidden file stays hidden under its parent, and the files of a hidden parent show.
+    write(true, "'*.g.dart'", cx);
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        [
+            "lib/",
+            "  service.dart",
+            "    service.part.dart",
+            "  util.dart",
+            "settings.toml"
+        ]
+    );
+    write(true, "'service.dart'", cx);
+    let flat = [
+        "lib/",
+        "  other.g.dart",
+        "  service.g.dart",
+        "  service.part.dart",
+        "  util.dart",
+        "settings.toml",
+    ];
+    assert_eq!(explorer_rows(&explorer, cx), flat);
+    cx.dispatch_action(ToggleExcludedFiles);
+    let dimmed = explorer_rows(&explorer, cx);
+    assert_eq!(
+        dimmed[2..4],
+        ["  service.dart (excluded)", "    service.g.dart"]
+    );
+    cx.dispatch_action(ToggleExcludedFiles);
+
+    // Off: every file where it is.
+    write(false, "", cx);
+    let mut all = flat.to_vec();
+    all.insert(2, "  service.dart");
+    assert_eq!(explorer_rows(&explorer, cx), all);
+}
+
+#[gpui::test]
 fn what_an_active_plugin_leaves_out_is_left_out_unless_the_user_brings_it_back(
     cx: &mut TestAppContext,
 ) {

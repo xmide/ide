@@ -22,10 +22,14 @@
 //! A right-click on an entry selects it and opens a menu of what can be done to it; on empty
 //! space, of what can be done in the root.
 //!
+//! A file that the file nesting of the settings puts under another (`file_nesting.rs`) is a
+//! row under it, one level deeper, while that one is expanded: a file with others under it
+//! has the mark of a directory, and opens and closes like one.
+//!
 //! What `files.exclude` leaves out is not shown, with what is in it, unless the window shows
 //! excluded files (Toggle Excluded Files): they are dimmed then.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -41,6 +45,7 @@ use xm_project::{EntryId, Excludes, Listing, Worktree};
 use xm_text::Selection;
 
 use crate::file_moves::Moved;
+use crate::file_nesting::{self, FileNesting};
 use crate::icon_button::Tooltip;
 use crate::{
     ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder, PanelButton,
@@ -134,41 +139,83 @@ fn name_error(name: &str, parent: &Path, original: Option<&str>) -> Option<Share
 }
 
 /// The rows to show, top to bottom: the root's entries, and under each expanded directory
-/// its own, one level deeper, but for what `hidden` leaves out. Only reads what the worktree
-/// has already loaded.
+/// its own, one level deeper, but for what `hidden` leaves out. A file that `nesting` puts
+/// under another of those shown is under it instead, while that one is expanded. Only reads
+/// what the worktree has already loaded. Also gives, for each file that is under another,
+/// shown or not, which one.
 pub(crate) fn visible_rows(
     worktree: &Worktree,
     expanded: &HashSet<EntryId>,
     hidden: &Excludes,
-) -> Vec<Row> {
-    fn add_directory(
-        worktree: &Worktree,
-        expanded: &HashSet<EntryId>,
-        hidden: &Excludes,
-        directory: EntryId,
-        depth: usize,
-        rows: &mut Vec<Row>,
-    ) {
+    nesting: &FileNesting,
+) -> (Vec<Row>, HashMap<EntryId, EntryId>) {
+    struct Tree<'a> {
+        worktree: &'a Worktree,
+        expanded: &'a HashSet<EntryId>,
+        hidden: &'a Excludes,
+        nesting: &'a FileNesting,
+        rows: Vec<Row>,
+        under: HashMap<EntryId, EntryId>,
+    }
+    fn add_directory(tree: &mut Tree, directory: EntryId, depth: usize) {
+        let worktree = tree.worktree;
         if let Listing::Unreadable(reason) = worktree.entry(directory).listing() {
-            rows.push(Row::Unreadable {
+            tree.rows.push(Row::Unreadable {
                 depth,
                 reason: reason.clone(),
             });
         }
-        for &id in worktree.children(directory) {
-            let entry = worktree.entry(id);
-            if hidden.excludes(entry.path(), entry.is_directory()) {
+        let is_shown = |id: &EntryId| {
+            let entry = worktree.entry(*id);
+            !tree.hidden.excludes(entry.path(), entry.is_directory())
+        };
+        let shown: Vec<EntryId> = worktree
+            .children(directory)
+            .iter()
+            .copied()
+            .filter(is_shown)
+            .collect();
+        let mut nested: HashMap<EntryId, Vec<EntryId>> = HashMap::new();
+        if !tree.nesting.is_empty() {
+            let is_file = |id: &&EntryId| !worktree.entry(**id).is_directory();
+            let files: Vec<EntryId> = shown.iter().filter(is_file).copied().collect();
+            let names: Vec<&str> = files.iter().map(|id| worktree.entry(*id).name()).collect();
+            let parents = tree.nesting.parents(&names);
+            for (file, parent) in files.iter().zip(parents) {
+                if let Some(parent) = parent {
+                    nested.entry(files[parent]).or_default().push(*file);
+                    tree.under.insert(*file, files[parent]);
+                }
+            }
+        }
+        for id in shown {
+            if tree.under.contains_key(&id) {
                 continue;
             }
-            rows.push(Row::Entry { id, depth });
-            if expanded.contains(&id) {
-                add_directory(worktree, expanded, hidden, id, depth + 1, rows);
+            tree.rows.push(Row::Entry { id, depth });
+            if !tree.expanded.contains(&id) {
+                continue;
+            }
+            match nested.remove(&id) {
+                Some(files) => {
+                    let depth = depth + 1;
+                    let rows = files.into_iter().map(|id| Row::Entry { id, depth });
+                    tree.rows.extend(rows);
+                }
+                None => add_directory(tree, id, depth + 1),
             }
         }
     }
-    let mut rows = Vec::new();
-    add_directory(worktree, expanded, hidden, worktree.root(), 0, &mut rows);
-    rows
+    let mut tree = Tree {
+        worktree,
+        expanded,
+        hidden,
+        nesting,
+        rows: Vec::new(),
+        under: HashMap::new(),
+    };
+    add_directory(&mut tree, worktree.root(), 0);
+    (tree.rows, tree.under)
 }
 
 pub struct Explorer {
@@ -183,6 +230,13 @@ pub struct Explorer {
     scroll_handle: UniformListScrollHandle,
     /// The selected entry: what the keys and New File act on.
     selected: Option<EntryId>,
+    /// The file nesting of the settings, as the workspace last said; and, as the rows were
+    /// last read, the file each nested file is under.
+    nesting: FileNesting,
+    under: HashMap<EntryId, EntryId>,
+    /// The selection was put on an entry that is to be seen: if it is under a file that is
+    /// not expanded, that file is, the next time the rows are read.
+    show_selected: bool,
     /// The keyboard focus of the tree.
     focus_handle: FocusHandle,
     /// The entry being created or renamed, while its name is typed.
@@ -213,7 +267,12 @@ impl Explorer {
             .map(|workspace| cx.observe(&workspace, |_, _, cx| cx.notify()));
         let settings = xm_settings::Settings::global(cx).map(|settings| {
             cx.subscribe(&settings, |_, _, event, cx| {
-                if crate::excludes::changes(event, &[crate::excludes::FILES_EXCLUDE_KEY]) {
+                let keys = [
+                    crate::excludes::FILES_EXCLUDE_KEY,
+                    file_nesting::ENABLED_KEY,
+                    file_nesting::PATTERNS_KEY,
+                ];
+                if crate::excludes::changes(event, &keys) {
                     cx.notify();
                 }
             })
@@ -225,6 +284,9 @@ impl Explorer {
             rows: Vec::new(),
             scroll_handle: UniformListScrollHandle::new(),
             selected: None,
+            nesting: FileNesting::default(),
+            under: HashMap::new(),
+            show_selected: false,
             focus_handle: cx.focus_handle(),
             name_edit: None,
             context_menu: None,
@@ -263,14 +325,22 @@ impl Explorer {
 
     /// Expands a collapsed directory or collapses an expanded one. Its content is read from
     /// disk the first time; what was expanded inside it is remembered while it is collapsed.
+    /// The same for a file with others under it, which has nothing to read.
     pub(crate) fn toggle(&mut self, id: EntryId, cx: &mut Context<Self>) {
         if !self.expanded.remove(&id) {
-            self.workspace
-                .update(cx, |workspace, _| workspace.load_project_directory(id))
-                .ok();
+            if !self.has_nested(id) {
+                self.workspace
+                    .update(cx, |workspace, _| workspace.load_project_directory(id))
+                    .ok();
+            }
             self.expanded.insert(id);
         }
         cx.notify();
+    }
+
+    /// Whether the file `id` has others under it.
+    fn has_nested(&self, id: EntryId) -> bool {
+        self.under.values().any(|parent| *parent == id)
     }
 
     /// The identifier the Explorer is registered under.
@@ -313,7 +383,14 @@ impl Explorer {
         } else {
             &self.excludes.1
         };
-        self.rows = visible_rows(project, &self.expanded, hidden);
+        (self.rows, self.under) = visible_rows(project, &self.expanded, hidden, &self.nesting);
+        // Where the selection was just put, under a file that is not expanded.
+        let closed = self.selected.and_then(|id| self.under.get(&id).copied());
+        let closed = closed.filter(|parent| self.show_selected && self.expanded.insert(*parent));
+        if closed.is_some() {
+            (self.rows, self.under) = visible_rows(project, &self.expanded, hidden, &self.nesting);
+        }
+        self.show_selected = false;
     }
 
     /// Whether the entry at `path` is shown only because excluded files are.
@@ -461,7 +538,10 @@ impl Explorer {
                 self.name_edit = None;
                 match (renaming, moved) {
                     (Some(old), moved) => self.follow(old, moved, cx),
-                    (None, Moved::Done(id)) => self.selected = id,
+                    (None, Moved::Done(id)) => {
+                        self.selected = id;
+                        self.show_selected = true;
+                    }
                     (None, Moved::Waiting(_)) => {}
                 }
                 if directory || renaming.is_some() {
@@ -496,6 +576,7 @@ impl Explorer {
             }
         };
         self.selected = Some(new);
+        self.show_selected = true;
         let into = self.workspace.read_with(cx, |workspace, _| {
             let project = workspace.project()?;
             let parent = project.entry(new).parent();
@@ -644,7 +725,9 @@ impl Explorer {
                     self.scroll_handle.scroll_to_item(row, ScrollStrategy::Top);
                 }
             }
-            ("right", Some(at)) if is_directory(self, entries[at], cx) => {
+            ("right", Some(at))
+                if is_directory(self, entries[at], cx) || self.has_nested(entries[at]) =>
+            {
                 if !self.expanded.contains(&entries[at]) {
                     self.toggle(entries[at], cx);
                 }
@@ -690,6 +773,10 @@ impl Explorer {
         });
         match file {
             Some(path) => {
+                // One with files under it also shows them, or hides them, like a directory.
+                if self.has_nested(id) {
+                    self.toggle(id, cx);
+                }
                 workspace.update(cx, |workspace, cx| {
                     workspace.open_file(path, window, cx);
                 });
@@ -747,7 +834,8 @@ impl Explorer {
                 .map(|row| match row {
                     Row::Entry { id, depth } => {
                         let entry = project.entry(*id);
-                        let marker = match entry.is_directory() {
+                        let opens = entry.is_directory() || self.has_nested(*id);
+                        let marker = match opens {
                             true if self.expanded.contains(id) => "▾",
                             true => "▸",
                             false => "",
@@ -957,6 +1045,7 @@ impl Render for Explorer {
         let project = self.workspace.upgrade().and_then(|workspace| {
             let workspace = workspace.read(cx);
             self.exclude_patterns = workspace.file_excludes(cx);
+            self.nesting = workspace.file_nesting(cx);
             self.show_excluded = workspace.show_excluded_files;
             self.read_rows(workspace.project()?);
             Some(())
@@ -1056,7 +1145,13 @@ mod tests {
         let entry = |id, depth| Row::Entry { id, depth };
         let mut expanded = HashSet::new();
         assert_eq!(
-            visible_rows(&worktree, &expanded, &Excludes::default()),
+            visible_rows(
+                &worktree,
+                &expanded,
+                &Excludes::default(),
+                &FileNesting::default()
+            )
+            .0,
             [entry(src, 0), entry(readme, 0)]
         );
 
@@ -1064,7 +1159,13 @@ mod tests {
         let (deep, main) = (worktree.children(src)[0], worktree.children(src)[1]);
         expanded.insert(src);
         assert_eq!(
-            visible_rows(&worktree, &expanded, &Excludes::default()),
+            visible_rows(
+                &worktree,
+                &expanded,
+                &Excludes::default(),
+                &FileNesting::default()
+            )
+            .0,
             [
                 entry(src, 0),
                 entry(deep, 1),
@@ -1079,12 +1180,24 @@ mod tests {
         expanded.insert(deep);
         expanded.remove(&src);
         assert_eq!(
-            visible_rows(&worktree, &expanded, &Excludes::default()),
+            visible_rows(
+                &worktree,
+                &expanded,
+                &Excludes::default(),
+                &FileNesting::default()
+            )
+            .0,
             [entry(src, 0), entry(readme, 0)]
         );
         expanded.insert(src);
         assert_eq!(
-            visible_rows(&worktree, &expanded, &Excludes::default()),
+            visible_rows(
+                &worktree,
+                &expanded,
+                &Excludes::default(),
+                &FileNesting::default()
+            )
+            .0,
             [
                 entry(src, 0),
                 entry(deep, 1),
