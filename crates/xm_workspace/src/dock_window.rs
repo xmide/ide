@@ -7,8 +7,10 @@
 //! closed, by the system's button or by the one in its tabs, and with the main window.
 //!
 //! The root of the window is a [`DockWindow`]: it draws the dock and nothing else, holds
-//! the focus of its window and takes the dock's own commands: the bottom dock's menu, and
-//! for the side dock what the Explorer does. The side dock is drawn there without the
+//! the focus of its window and takes the dock's own commands: the bottom dock's menu and New
+//! Terminal, and for the side dock what the Explorer, the search and the tests do. The
+//! command palette opens in it, with what can be done there, and Close Window puts the dock
+//! back. The side dock is drawn there without the
 //! project switcher, which is of the main window.
 
 use gpui::{
@@ -22,8 +24,9 @@ use crate::detached_window::window_title_strip;
 use crate::icon_button::icon_button;
 use crate::window_frame::frame_background;
 use crate::{
-    DeleteEntry, HideBottomPanel, Minimise, NewFile, NewFolder, RefreshExplorer, RenameEntry,
-    ShowBottomPanel, ToggleExcludedFiles, Workspace, Zoom,
+    CloseWindow, DeleteEntry, FindInFiles, HideBottomPanel, Minimise, NewFile, NewFolder,
+    NewTerminal, RefreshExplorer, RefreshTests, RenameEntry, ReplaceInFiles, ShowBottomPanel,
+    ToggleCommandPalette, ToggleExcludedFiles, Workspace, Zoom,
 };
 
 /// What a dock's window draws. See the module.
@@ -82,12 +85,22 @@ impl Render for DockWindow {
                 PanelDock::Side => (workspace.render_side_dock(window, cx), None),
                 PanelDock::Secondary => (workspace.render_secondary_dock(window, cx), None),
             };
-            (title.map(|panel| panel.title), drawn, menu)
+            let popup = workspace.render_palette_overlay(window, cx);
+            (
+                title.map(|panel| panel.title),
+                drawn,
+                menu.or(popup.map(IntoElement::into_any_element)),
+            )
         });
         // The system lists the window by this name.
         if self.title != title {
             window.set_window_title(title.as_ref().map_or("xmide", |title| title.as_ref()));
             self.title.clone_from(&title);
+        }
+        // What had the keyboard may be gone, as the field a file was named in: the keys go
+        // on reaching what this window handles.
+        if window.focused(cx).is_none() {
+            self.focus_handle.focus(window);
         }
         // What the Workspace does with the window it is asked in, for this one.
         type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
@@ -102,18 +115,33 @@ impl Render for DockWindow {
             })
         }
         let (show, hide) = (workspace.clone(), workspace.clone());
+        let (palette, own_focus) = (workspace.clone(), self.focus_handle.clone());
         let root = div()
             .track_focus(&self.focus_handle)
+            .on_action(move |_: &ToggleCommandPalette, window, cx| {
+                // Something has the keyboard, to get it back and to say what can be done.
+                if window.focused(cx).is_none() {
+                    own_focus.focus(window);
+                }
+                palette.update(cx, |it, cx| it.toggle_command_palette(window, cx))
+            })
             .on_action(|_: &Minimise, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window());
+        // Closing its window is putting the dock back.
+        let back = workspace.clone();
+        let root = root.on_action(move |_: &CloseWindow, window, cx| {
+            back.update(cx, |it, cx| it.put_dock_back(dock, window, cx))
+        });
         let root = match dock {
-            PanelDock::Bottom => root
-                .on_action(move |action: &ShowBottomPanel, window, cx| {
-                    show.update(cx, |it, cx| it.show_bottom_panel(&action.id, window, cx))
-                })
-                .on_action(move |action: &HideBottomPanel, window, cx| {
-                    hide.update(cx, |it, cx| it.hide_bottom_panel(&action.id, window, cx))
-                }),
+            PanelDock::Bottom => {
+                on::<NewTerminal>(root, &workspace, |it, w, cx| it.new_terminal(w, cx))
+                    .on_action(move |action: &ShowBottomPanel, window, cx| {
+                        show.update(cx, |it, cx| it.show_bottom_panel(&action.id, window, cx))
+                    })
+                    .on_action(move |action: &HideBottomPanel, window, cx| {
+                        hide.update(cx, |it, cx| it.hide_bottom_panel(&action.id, window, cx))
+                    })
+            }
             // What the Explorer does, which the main window's root takes there.
             PanelDock::Side => {
                 let root = on::<NewFile>(root, &workspace, |it, w, cx| {
@@ -126,6 +154,11 @@ impl Render for DockWindow {
                 let root = on::<DeleteEntry>(root, &workspace, |it, w, cx| it.start_delete(w, cx));
                 let root =
                     on::<RefreshExplorer>(root, &workspace, |it, _, cx| it.refresh_project(cx));
+                // And its other panels: the search and the tests.
+                let root = on::<FindInFiles>(root, &workspace, |it, w, cx| it.find_in_files(w, cx));
+                let root =
+                    on::<ReplaceInFiles>(root, &workspace, |it, w, cx| it.replace_in_files(w, cx));
+                let root = on::<RefreshTests>(root, &workspace, |it, _, cx| it.refresh_tests(cx));
                 on::<ToggleExcludedFiles>(root, &workspace, |it, _, cx| {
                     it.show_excluded_files = !it.show_excluded_files;
                     cx.notify();
@@ -261,7 +294,14 @@ impl Workspace {
     /// The window of `dock` is closing, or about to be closed: the dock is of the main
     /// window again.
     fn dock_window_closed(&mut self, dock: PanelDock, cx: &mut Context<Self>) {
+        let its = self.dock_window(dock);
         self.dock_windows.retain(|(other, _)| *other != dock);
+        // The palette asked from it goes with it.
+        if self.palette_in_dock.as_ref().map(|(window, _)| *window) == its
+            && self.palette_in_dock.take().is_some()
+        {
+            self.command_palette = None;
+        }
         // What was open in it is of a window that goes.
         if dock == PanelDock::Bottom {
             self.bottom_dock_menu = None;

@@ -663,6 +663,9 @@ pub struct Workspace {
     bottom_dock_menu: Option<(Entity<ContextMenu>, Subscription)>,
     /// The docks that are out of the main window, each with its window. See `dock_window.rs`.
     dock_windows: Vec<(activity_bar::PanelDock, gpui::AnyWindowHandle)>,
+    /// With the command palette asked from a dock's window: that window, and what had the
+    /// keyboard there, which gets it back. See `palette_host.rs`.
+    palette_in_dock: Option<(gpui::AnyWindowHandle, Option<FocusHandle>)>,
     /// The menu of the project switcher, of the configurations to run or of the rail's More,
     /// while it is open,
     /// kept in the same way.
@@ -802,6 +805,7 @@ impl Workspace {
             secondary_dock_focus: cx.focus_handle(),
             bottom_dock_menu: None,
             dock_windows: Vec::new(),
+            palette_in_dock: None,
             header_menu: None,
             more_menu: None,
             open_files: Vec::new(),

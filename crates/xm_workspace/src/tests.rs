@@ -17680,3 +17680,74 @@ fn the_side_docks_go_out_to_windows_of_their_own_and_back(cx: &mut TestAppContex
     secondary.update(|window, _| window.remove_window());
     assert_eq!(area(&mut main), (left, right));
 }
+
+#[gpui::test]
+fn a_dock_window_has_the_palette_and_closing_it_puts_the_dock_back(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("dock-palette", &["a.txt"]);
+    let (workspace, main) = open_workspace(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    workspace.update_in(main, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.pop_out_side_dock(window, cx);
+    });
+    main.run_until_parked();
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    let side_window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut side = gpui::VisualTestContext::from_window(side_window, &main);
+    // The titles the palette lists, if it is open.
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let (palette, _) = workspace.command_palette.as_ref()?;
+            let rows = palette.read(cx).rows().map(ToString::to_string);
+            Some(rows.collect::<Vec<_>>())
+        })
+    };
+    let has = |rows: &[String], title: &str| rows.iter().any(|row| row == title);
+
+    // Its key opens it in the dock's window, and not in the main one.
+    side.simulate_keystrokes("cmd-shift-p");
+    let there = listed(&mut side).expect("open");
+    let drawn = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.render_palette_overlay(window, cx).is_some()
+            })
+        })
+    };
+    assert!(drawn(&mut side) && !drawn(&mut main));
+    // What the dock and the application do is listed; what the main window alone does
+    // is not.
+    for title in ["New File in Folder...", "Find in Files", "Close Window"] {
+        assert!(has(&there, title), "{title} is missing: {there:?}");
+    }
+    for title in ["Toggle Panel", "Split Right", "Save", "Go to File..."] {
+        assert!(!has(&there, title), "{title} in a dock window");
+    }
+    // Escape closes it, and the keyboard is still in that window: what is chosen next is
+    // done there.
+    side.simulate_keystrokes("escape");
+    assert!(listed(&mut side).is_none());
+    side.simulate_keystrokes("cmd-shift-p");
+    side.simulate_input("New File in Folder");
+    side.simulate_keystrokes("enter");
+    side.simulate_input("made.txt");
+    side.simulate_keystrokes("enter");
+    side.run_until_parked();
+    assert!(folder.0.join("made.txt").is_file());
+    // The main window's palette is its own, as before.
+    main.simulate_keystrokes("cmd-shift-p");
+    let here = listed(&mut main).expect("open");
+    assert!(drawn(&mut main) && !drawn(&mut side));
+    assert!(has(&here, "Toggle Panel") && has(&here, "Save"));
+    main.simulate_keystrokes("escape");
+
+    // Close Window in the dock's window puts the dock back.
+    side.dispatch_action(CloseWindow);
+    side.run_until_parked();
+    assert_eq!(main.update(|_, cx| cx.windows().len()), 1);
+    let out = workspace.read_with(&main, |workspace, _| {
+        workspace.is_dock_out(crate::activity_bar::PanelDock::Side)
+    });
+    assert!(!out);
+}

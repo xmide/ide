@@ -30,10 +30,13 @@ impl Workspace {
         }
         self.file_finder = None;
         let mut left_out = self.commands_left_out(cx);
-        // A detached window has no docks nor what goes with them: only what something in
-        // it handles now, or the application does, can be chosen there.
+        // A detached window has no docks nor what goes with them, and the window of a dock
+        // has that dock alone: only what something in it handles now, or the application
+        // does, can be chosen there.
         let its = window.window_handle();
-        if self.areas().any(|area| area.detached && area.window == its) {
+        let of_dock = self.dock_windows.iter().any(|(_, window)| *window == its);
+        self.palette_in_dock = of_dock.then(|| (its, window.focused(cx)));
+        if of_dock || self.areas().any(|area| area.detached && area.window == its) {
             let all = cx.try_global::<ActionRegistry>();
             let all: Vec<_> = all.into_iter().flat_map(|all| all.iter()).collect();
             let all: Vec<_> = all
@@ -56,10 +59,16 @@ impl Workspace {
 
     /// Closes whichever popup is open.
     pub(crate) fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.command_palette = None;
+        let palette = self.command_palette.take();
         self.file_finder = None;
-        // The popup had the keyboard focus; give it back to the editor the user was in.
-        self.focus_active_tab(window, cx);
+        // The popup had the keyboard focus; give it back to the editor the user was in, or
+        // to what had it in the window of a dock.
+        match self.palette_in_dock.take().filter(|_| palette.is_some()) {
+            Some((_, focused)) => focused
+                .into_iter()
+                .for_each(|focused| focused.focus(window)),
+            None => self.focus_active_tab(window, cx),
+        }
         cx.notify();
     }
 
@@ -212,7 +221,10 @@ impl Workspace {
         let finder = self.file_finder.as_ref();
         let finder = finder.map(|(finder, _)| AnyView::from(finder.clone()));
         let popup = palette.or(finder)?;
-        if self.area.window != window.window_handle() {
+        // In the window of a dock, if the palette was asked from it.
+        let asked_in = self.palette_in_dock.as_ref().map(|(window, _)| *window);
+        let asked_in = asked_in.filter(|_| self.command_palette.is_some());
+        if asked_in.unwrap_or(self.area.window) != window.window_handle() {
             return None;
         }
         let available = window.viewport_size().width;
