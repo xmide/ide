@@ -2978,6 +2978,49 @@ fn the_explorer_hides_what_files_exclude_names_unless_asked_to_show_it_dimmed(
 }
 
 #[gpui::test]
+fn what_an_active_plugin_leaves_out_is_left_out_unless_the_user_brings_it_back(
+    cx: &mut TestAppContext,
+) {
+    let files = [
+        "__pycache__/main.pyc",
+        ".venv/python",
+        "main.py",
+        "settings.toml",
+    ];
+    let folder = TestFolder::new("explorer-plugin-excludes", &files);
+    let settings = folder.0.join("settings.toml");
+    std::fs::write(&settings, "files.exclude = ['!.venv/']\n").unwrap();
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        register_exclude_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+    });
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let everything = [".venv/", "__pycache__/", "main.py", "settings.toml"];
+    assert_eq!(explorer_rows(&explorer, cx), everything);
+
+    // The plugin comes: what it names goes, but for what the user's settings bring back.
+    cx.update(|_, cx| {
+        let left_out = vec!["__pycache__/".into(), ".venv/".into()];
+        PluginExcludes::register("acme.python", left_out, Vec::new(), cx);
+    });
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        [".venv/", "main.py", "settings.toml"]
+    );
+    let excludes = workspace.read_with(cx, |workspace, cx| workspace.file_excludes(cx));
+    assert_eq!(excludes, ["__pycache__/", ".venv/", "!.venv/"]);
+
+    // It goes: all is shown again.
+    cx.update(|_, cx| PluginExcludes::unregister("acme.python", cx));
+    assert_eq!(explorer_rows(&explorer, cx), everything);
+}
+
+#[gpui::test]
 fn deleting_in_the_explorer_asks_then_closes_the_tabs_of_what_went(cx: &mut TestAppContext) {
     let folder = TestFolder::new(
         "explorer-delete",

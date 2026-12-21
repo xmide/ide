@@ -563,6 +563,20 @@ after `activate` the plugin is told the keys whose values differ. Later it is to
 changes, for the user or in an open project; the keys may include one whose value is back to
 what it was.
 
+## Excludes
+
+A plugin can leave files and folders out of the project while it is active, as the user's
+`files.exclude` and `search.exclude` settings do (decision-67). It needs no component for that:
+
+```toml
+[contributes.excludes]
+files = ["__pycache__/", ".venv/"]   # out of the Explorer, Go to File and Find in Files
+search = ["*.lock"]                  # out of Find in Files only
+```
+
+Patterns are written as in a `.gitignore`, from the root of the project. They come before the
+user's, so the user brings back what a plugin leaves out with a pattern starting with `!`.
+
 ## Languages
 
 A plugin says which files are written in a language it knows, and what the IDE has to know of

@@ -119,6 +119,12 @@
 //!                              # projects (decision-36)
 //! projects = ["cargo"]         # the project kinds, declared above, in whose roots it does
 //!
+//! [contributes.excludes]       # optional, once: files and folders left out while the plugin
+//!                              # is active, as by the user's settings (decision-67); patterns
+//!                              # as in a .gitignore, from the root of the project
+//! files = ["__pycache__/"]     # as files.exclude: Explorer, Go to File and Find in Files
+//! search = ["*.lock"]          # as search.exclude: Find in Files only
+//!
 //! [[contributes.settings]]     # optional, any number: options the user changes in
 //!                              # Preferences (decision-65)
 //! key = "check.on-save"        # unique in this plugin; the setting is "acme.hello.check.on-save".
@@ -611,6 +617,17 @@ pub struct RunContribution {
     pub projects: Vec<String>,
 }
 
+/// What a plugin leaves out of the project while it is active (decision-67): patterns as in
+/// a `.gitignore`, from the root of the project, as the user's `files.exclude` and
+/// `search.exclude`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExcludesContribution {
+    /// Left out everywhere: the Explorer, Go to File and Find in Files.
+    pub files: Vec<String>,
+    /// Left out of Find in Files only.
+    pub search: Vec<String>,
+}
+
 /// The values a setting a plugin contributes can have.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingKind {
@@ -850,6 +867,7 @@ pub struct Manifest {
     pub tests: Option<TestsContribution>,
     pub run: Option<RunContribution>,
     pub settings: Vec<SettingContribution>,
+    pub excludes: ExcludesContribution,
 }
 
 /// Why a manifest cannot be used.
@@ -912,6 +930,16 @@ struct RawContributions {
     run: Option<RawRun>,
     #[serde(default)]
     settings: Vec<RawSetting>,
+    excludes: Option<RawExcludes>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawExcludes {
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default)]
+    search: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1700,6 +1728,28 @@ impl Manifest {
             settings.push(check_setting(&field, raw)?);
         }
 
+        let excludes = match raw.contributes.excludes {
+            Some(raw) => {
+                if raw.files.is_empty() && raw.search.is_empty() {
+                    let message = "needs a pattern in files or in search";
+                    return Err(invalid("contributes.excludes", message));
+                }
+                for (list, patterns) in [("files", &raw.files), ("search", &raw.search)] {
+                    for (at, pattern) in patterns.iter().enumerate() {
+                        let field = format!("contributes.excludes.{list}[{at}]");
+                        if pattern.trim().is_empty() || pattern.contains(['\n', '\r']) {
+                            return Err(invalid(field, "must be a pattern in one line"));
+                        }
+                    }
+                }
+                ExcludesContribution {
+                    files: raw.files,
+                    search: raw.search,
+                }
+            }
+            None => ExcludesContribution::default(),
+        };
+
         // Without a component nobody answers: only what the IDE does by itself.
         if entry.is_none() {
             let calls = [
@@ -1737,6 +1787,7 @@ impl Manifest {
             tests,
             run,
             settings,
+            excludes,
         })
     }
 
@@ -1898,6 +1949,10 @@ projects = ["dotnet", "cargo"]
 [contributes.run]
 projects = ["cargo"]
 
+[contributes.excludes]
+files = ["target/", "*.orig"]
+search = ["*.lock"]
+
 [[contributes.settings]]
 key = "check.on-save"
 type = "bool"
@@ -1999,6 +2054,45 @@ description = "Where the checker is."
             manifest.settings[0].description,
             "Checks the file each time it is saved."
         );
+    }
+
+    #[test]
+    fn the_excludes_of_a_plugin_are_read_and_need_no_component() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        let expected = ExcludesContribution {
+            files: vec!["target/".into(), "*.orig".into()],
+            search: vec!["*.lock".into()],
+        };
+        assert_eq!(manifest.excludes, expected);
+        let only = "id = \"acme.py\"\nname = \"Py\"\nversion = \"1.0.0\"\n\
+                    api_version = \"0.1\"\n[contributes.excludes]\nfiles = [\"__pycache__/\"]\n";
+        assert_eq!(
+            Manifest::parse(only).unwrap().excludes.files,
+            ["__pycache__/"]
+        );
+        let table =
+            "[contributes.excludes]\nfiles = [\"target/\", \"*.orig\"]\nsearch = [\"*.lock\"]";
+        for (to, field) in [
+            ("[contributes.excludes]\nfiles = []", "contributes.excludes"),
+            (
+                "[contributes.excludes]\nsearch = [\" \"]",
+                "contributes.excludes.search[0]",
+            ),
+            (
+                "[contributes.excludes]\nfiles = [\"a\", \"b\\nc\"]",
+                "contributes.excludes.files[1]",
+            ),
+        ] {
+            assert_eq!(refusal(&changed(table, to)).0, field);
+        }
+        let unknown = changed(table, "[contributes.excludes]\nall = [\"x\"]");
+        assert!(matches!(
+            Manifest::parse(&unknown),
+            Err(ManifestError::Syntax(_))
+        ));
+        let without = only.replace("[contributes.excludes]\nfiles = [\"__pycache__/\"]\n", "");
+        let excludes = Manifest::parse(&without).unwrap().excludes;
+        assert_eq!(excludes, ExcludesContribution::default());
     }
 
     #[test]

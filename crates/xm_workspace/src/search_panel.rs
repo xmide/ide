@@ -144,7 +144,10 @@ impl SearchPanel {
                 panel.update_replacer(cx);
             }
         });
-        // What the settings leave out changed: what is found too.
+        // What the settings or the plugins leave out changed: what is found too.
+        let plugins_changed = cx.observe_global::<crate::PluginExcludes>(|panel: &mut Self, cx| {
+            panel.start_search(Duration::ZERO, cx);
+        });
         let excludes_changed = xm_settings::Settings::global(cx).map(|settings| {
             cx.subscribe(&settings, |panel: &mut Self, _, event, cx| {
                 if changes(event, &[FILES_EXCLUDE_KEY, SEARCH_EXCLUDE_KEY]) {
@@ -175,6 +178,7 @@ impl SearchPanel {
             _subscriptions: [query, include, exclude, replace]
                 .into_iter()
                 .chain(excludes_changed)
+                .chain([plugins_changed])
                 .collect(),
         }
     }

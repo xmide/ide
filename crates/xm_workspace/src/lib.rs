@@ -153,7 +153,7 @@ pub use decorators::{
 };
 pub use diagnostics::{Diagnostic, Severity};
 pub use dock::{Dock, DockLimits};
-pub use excludes::register_exclude_settings;
+pub use excludes::{PluginExcludes, register_exclude_settings};
 pub use explorer::Explorer;
 pub use file_tab::FileMessage;
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};

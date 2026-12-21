@@ -877,6 +877,7 @@ impl Plugins {
                 register_language_servers(&manifest, &folder, cx);
                 register_debuggers(&manifest, &folder, cx);
                 register_settings(&manifest, cx);
+                register_excludes(&manifest, cx);
                 // Its view tabs of an earlier run, in the folders that are open or will be.
                 let restorers = cx.default_global::<ViewTabRestorers>();
                 restorers.register(manifest.id.clone(), |saved, _, window, cx| {
@@ -1782,7 +1783,17 @@ fn give_settings_when_changed(cx: &mut App) {
     .detach();
 }
 
+/// What the plugin leaves out of the project while it is active, as the user's settings do.
+fn register_excludes(manifest: &Manifest, cx: &mut App) {
+    let excludes = &manifest.excludes;
+    if !excludes.files.is_empty() || !excludes.search.is_empty() {
+        let (files, search) = (excludes.files.clone(), excludes.search.clone());
+        xm_workspace::PluginExcludes::register(&manifest.id, files, search, cx);
+    }
+}
+
 fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
+    xm_workspace::PluginExcludes::unregister(&manifest.id, cx);
     if let Some(settings) = xm_settings::Settings::global(cx) {
         settings.update(cx, |settings, cx| settings.remove_plugin(&manifest.id, cx));
     }
@@ -2249,6 +2260,10 @@ mod tests {
             api_version = "0.1"
             entry = "lint.wasm"
 
+            [contributes.excludes]
+            files = [".lint-cache/"]
+            search = ["*.lint.json"]
+
             [[contributes.settings]]
             key = "jobs"
             type = "integer"
@@ -2287,11 +2302,25 @@ mod tests {
             max: f64::MAX,
         };
         assert_eq!(state(cx), (Some(8), Some(any), 0));
+        // What it leaves out, too.
+        let excludes = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let all = cx.try_global::<xm_workspace::PluginExcludes>()?;
+                let (files, search) = all.of_owner("acme.lint")?;
+                Some((files.to_vec(), search.to_vec()))
+            })
+        };
+        let left_out = (
+            vec![".lint-cache/".to_owned()],
+            vec!["*.lint.json".to_owned()],
+        );
+        assert_eq!(excludes(cx), Some(left_out));
         let unloaded = PluginEvent::Unloaded {
             plugin_id: "acme.lint".into(),
         };
         apply(unloaded, cx);
         assert_eq!(state(cx), (None, None, 0), "kept in the file, and quiet");
+        assert_eq!(excludes(cx), None);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
