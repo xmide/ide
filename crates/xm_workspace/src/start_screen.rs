@@ -41,8 +41,8 @@ impl Workspace {
     /// Whether the start screen is there: no folder, and only one pane, without a tab.
     pub(crate) fn is_start_screen_shown(&self, cx: &App) -> bool {
         self.project.is_none()
-            && self.area.panes.len() == 1
-            && self.area.pane.read(cx).tab_count() == 0
+            && self.main_area().panes.len() == 1
+            && self.main_area().pane.read(cx).tab_count() == 0
     }
 
     /// Drawn in place of the only pane, and has the keyboard for it: so the shortcuts work.

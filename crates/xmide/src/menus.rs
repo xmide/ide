@@ -193,6 +193,7 @@ fn go() -> Menu {
         MenuItem::action("Focus Next Pane", FocusNextPane),
         MenuItem::action("Focus Previous Pane", FocusPreviousPane),
         MenuItem::action("Move Tab to Next Pane", MoveTabToNextPane),
+        MenuItem::action("Move Tab to New Window", MoveTabToNewWindow),
     ];
     menu("Go", items)
 }

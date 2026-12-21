@@ -93,6 +93,8 @@ impl Workspace {
         let root = on::<CloseActiveTab>(root, tabs > 0 || several, close, cx);
         let root = on::<ActivateNextTab>(root, tabs > 1, next, cx);
         let root = on::<ActivatePreviousTab>(root, tabs > 1, previous, cx);
+        let detach: Act = |it, w, cx| it.move_tab_to_new_window(w, cx);
+        let root = on::<MoveTabToNewWindow>(root, self.can_move_tab_to_new_window(cx), detach, cx);
         let move_tab: Act = |it, w, cx| it.move_tab_to_next_pane(w, cx);
         let root = on::<MoveTabToNextPane>(root, several && tabs > 0, move_tab, cx);
         let next: Act = |it, w, cx| it.focus_adjacent_pane(true, w, cx);

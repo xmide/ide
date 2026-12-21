@@ -39,14 +39,14 @@ impl Workspace {
 
     /// The pane that has a tab showing `view` (`entity.entity_id()`).
     pub(crate) fn pane_of(&self, view: EntityId, cx: &App) -> Option<Entity<Pane>> {
-        let has_view = |pane: &&Entity<Pane>| pane.read(cx).has_view(view);
-        self.area.panes.iter().find(has_view).cloned()
+        let has_view = |pane: &Entity<Pane>| pane.read(cx).has_view(view);
+        self.all_panes().into_iter().find(has_view)
     }
 
     /// The views of all the tabs with unsaved changes, pane by pane.
     pub(crate) fn modified_views(&self, cx: &App) -> Vec<EntityId> {
         let modified = |pane: &Entity<Pane>| pane.read(cx).modified_views();
-        self.area.panes.iter().flat_map(modified).collect()
+        self.all_panes().iter().flat_map(modified).collect()
     }
 
     /// Makes `pane` the one the user is working in.
@@ -60,7 +60,16 @@ impl Workspace {
                 cx.notify();
             })
         };
-        set_active(&self.area.pane, false, cx);
+        let left = self.area.pane.clone();
+        // A pane of another window: its area is the one in use from now on.
+        if !self.area.panes.contains(pane) {
+            let of_pane = |area: &&mut EditorArea| area.panes.contains(pane);
+            let Some(other) = self.other_areas.iter_mut().find(of_pane) else {
+                return;
+            };
+            std::mem::swap(&mut self.area, other);
+        }
+        set_active(&left, false, cx);
         set_active(pane, true, cx);
         self.area.pane = pane.clone();
         cx.notify();
@@ -146,6 +155,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if pane.read(cx).tab_count() > 0 {
+            return;
+        }
+        // The only pane of a detached window: the window goes with its last tab.
+        if self.close_detached_window_of(pane, window, cx) {
             return;
         }
         let id = pane.entity_id();
@@ -329,8 +342,9 @@ impl Workspace {
     /// Gives the run and debug controls to the pane at the top right, and to no other. Called
     /// before drawing.
     pub(crate) fn place_run_controls(&mut self, cx: &mut Context<Self>) {
-        let corner = self.area.group.top_right();
-        for pane in &self.area.panes {
+        let area = self.main_area();
+        let corner = area.group.top_right();
+        for pane in &area.panes {
             let its = corner == Some(pane.entity_id());
             let controls = its.then(|| self.run_controls.clone().into());
             pane.update(cx, |pane, _| pane.set_controls(controls));
@@ -340,24 +354,25 @@ impl Workspace {
     /// The editor area: every pane where the group puts it, and the dividers over them.
     pub(crate) fn render_panes(&self, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
+        // Of this window, whichever the user is in.
+        let shown = self.main_area();
         // Dragging a divider needs the area's place in the window, known only when painting.
         let workspace = cx.entity();
         let measure = canvas(
             move |bounds, _window, cx| {
-                workspace.update(cx, |workspace, _| workspace.area.bounds = bounds);
+                workspace.update(cx, |workspace, _| workspace.main_area_mut().bounds = bounds);
             },
             |_, _, _, _| {},
         )
         .absolute()
         .size_full();
 
-        let panes = self
-            .area
+        let panes = shown
             .group
             .layout()
             .into_iter()
             .filter_map(|(id, area)| {
-                let pane = self.area.panes.iter().find(|pane| pane.entity_id() == id)?;
+                let pane = shown.panes.iter().find(|pane| pane.entity_id() == id)?;
                 let element = div()
                     .absolute()
                     .left(relative(area.left))
@@ -372,10 +387,10 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
 
-        let dividers = self.area.group.dividers().into_iter().map(|divider| {
+        let dividers = shown.group.dividers().into_iter().map(|divider| {
             let index = divider.index;
             let area = divider.area;
-            let dragged = self.area.dragged_divider == Some(index);
+            let dragged = shown.dragged_divider == Some(index);
             let handle = div()
                 .absolute()
                 // Presses on it are not for the panes underneath.

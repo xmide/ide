@@ -16143,172 +16143,175 @@ fn tabs_are_dragged_along_their_tab_bar_to_another_pane_and_to_an_edge(cx: &mut 
 }
 
 #[gpui::test]
-fn trial_a_pane_drawn_in_another_window(cx: &mut TestAppContext) {
-    use crate::detached_trial::DetachedTrial;
-    let folder = TestFolder::new("trial", &["a.txt", "b.txt"]);
+fn a_tab_moves_to_a_window_of_its_own_that_belongs_to_the_same_workspace(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("detached", &["a.txt", "b.txt"]);
     let root = std::fs::canonicalize(&folder.0).unwrap();
-    for forward in [false, true] {
-        println!("--- forward Save: {forward}");
-        std::fs::write(root.join("b.txt"), "").unwrap();
-        let (workspace, main) = open_new_window(cx);
-        let main_window = main.update(|window, _| window.window_handle());
-        let first = workspace.read_with(main, |workspace, _| workspace.area.pane.clone());
+    let (workspace, main) = open_new_window(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    for name in ["a.txt", "b.txt"] {
         workspace.update_in(main, |workspace, window, cx| {
-            workspace.open_file(root.join("a.txt"), window, cx)
+            workspace.open_file(root.join(name), window, cx)
         });
-        let second = workspace.update_in(main, |workspace, window, cx| {
-            let pane = workspace.split_pane(Direction::Right, window, cx);
-            workspace.open_file(root.join("b.txt"), window, cx);
-            workspace.detach_for_trial(&pane, cx);
-            workspace.activate_pane(&first, cx);
-            workspace.focus_active_tab(window, cx);
-            pane
-        });
-        main.run_until_parked();
-        let mut main = gpui::VisualTestContext::from_window(main_window, main);
-        let (space, pane) = (workspace.clone(), second.clone());
-        let handle = main.update(|_, cx| {
-            cx.open_window(Default::default(), |_, cx| {
-                cx.new(|_| DetachedTrial {
-                    workspace: space,
-                    pane,
-                    forward,
-                })
-            })
-            .unwrap()
-        });
-        let mut other = gpui::VisualTestContext::from_window(handle.into(), &main);
-        other.run_until_parked();
-        let text = |name: &str, cx: &mut gpui::VisualTestContext| {
-            workspace.read_with(cx, |workspace, cx| {
-                let file = workspace
-                    .open_files
-                    .iter()
-                    .find(|file| file.path.ends_with(name));
-                let editor = workspace.editor_of(file.unwrap().views[0], cx).unwrap();
-                editor.read(cx).document().read(cx).buffer().text()
-            })
-        };
-        let active = |cx: &mut gpui::VisualTestContext| {
-            workspace.read_with(cx, |workspace, _| {
-                if workspace.area.pane == second {
-                    "second"
-                } else {
-                    "first"
-                }
-            })
-        };
-        let focus_in = |cx: &mut gpui::VisualTestContext| {
-            let (one, two) = (first.clone(), second.clone());
-            cx.update(|window, cx| {
-                let inside = |pane: &Entity<Pane>| pane.read(cx).has_focus_inside(window, cx);
-                let focused = window.focused(cx).is_some();
-                format!(
-                    "first {} second {} any {focused}",
-                    inside(&one),
-                    inside(&two)
-                )
-            })
-        };
-        // 1. A click in the pane of the other window, then typing there.
-        let size = other.update(|window, _| window.viewport_size());
-        println!(
-            "other window size {size:?}; drawn tab: {:?}",
-            other.debug_bounds("tab-b.txt").is_some()
-        );
-        other.simulate_click(
-            point(size.width / 2.0, size.height / 2.0),
-            Modifiers::default(),
-        );
-        other.run_until_parked();
-        println!(
-            "after click in other: active pane {}; focus in other [{}]; focus in main [{}]",
-            active(&mut other),
-            focus_in(&mut other),
-            focus_in(&mut main)
-        );
-        other.simulate_input("hi");
-        println!(
-            "typed in other -> b = {:?}, a = {:?}",
-            text("b.txt", &mut other),
-            text("a.txt", &mut other)
-        );
-        // If the click did not give it the keyboard, give it by hand.
-        let target = second.read_with(&other, |pane, _| pane.focus_target());
-        other.update(|window, _| target.focus(window));
-        other.run_until_parked();
-        other.simulate_input("yo");
-        println!(
-            "typed after focusing by hand -> b = {:?}; focus in other [{}]",
-            text("b.txt", &mut other),
-            focus_in(&mut other)
-        );
-        // 2. Commands of the editor.
-        other.simulate_keystrokes("cmd-z");
-        println!("cmd-z in other -> b = {:?}", text("b.txt", &mut other));
-        // 3. Save.
-        other.simulate_input("keep");
-        other.simulate_keystrokes("cmd-s");
-        other.run_until_parked();
-        println!(
-            "cmd-s in other -> on disk {:?}; active pane {}",
-            std::fs::read_to_string(root.join("b.txt")).unwrap(),
-            active(&mut other)
-        );
-        // 4. The main window still types in its own pane?
-        main.simulate_input("M");
-        println!(
-            "typed in main -> a = {:?}, b = {:?}; focus in main [{}]",
-            text("a.txt", &mut main),
-            text("b.txt", &mut main),
-            focus_in(&mut main)
-        );
-        // 5. Workspace commands from the other window: the palette, a new tab, close tab.
-        other.simulate_keystrokes("cmd-shift-p");
-        other.run_until_parked();
-        let palette =
-            workspace.read_with(&other, |workspace, _| workspace.command_palette.is_some());
-        println!("cmd-shift-p in other -> palette open: {palette}");
-        if palette {
-            main.simulate_keystrokes("escape");
-        }
-        let counts = |cx: &mut gpui::VisualTestContext| {
-            (
-                first.read_with(cx, |pane, _| pane.tab_count()),
-                second.read_with(cx, |pane, _| pane.tab_count()),
-            )
-        };
-        other.simulate_keystrokes("cmd-n");
-        other.run_until_parked();
-        println!(
-            "cmd-n in other -> tabs (first, second) {:?}; focus in other [{}]; in main [{}]",
-            counts(&mut other),
-            focus_in(&mut other),
-            focus_in(&mut main)
-        );
-        other.simulate_input("x");
-        println!(
-            "typed in other after cmd-n -> modified views {}",
-            workspace.read_with(&other, |workspace, cx| workspace.modified_views(cx).len())
-        );
-        let target = second.read_with(&other, |pane, _| pane.focus_target());
-        other.update(|window, _| target.focus(window));
-        other.run_until_parked();
-        other.simulate_input("x");
-        println!(
-            "typed after focusing by hand -> modified views {}",
-            workspace.read_with(&other, |workspace, cx| workspace.modified_views(cx).len())
-        );
-        other.simulate_keystrokes("cmd-w");
-        other.run_until_parked();
-        println!(
-            "cmd-w in other -> tabs {:?}; prompt in other {}; prompt in main {}",
-            counts(&mut other),
-            other.has_pending_prompt(),
-            main.has_pending_prompt()
-        );
-        main.update(|window, _| window.remove_window());
-        other.update(|window, _| window.remove_window());
-        cx.run_until_parked();
     }
+    main.simulate_input("one");
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    let view_of = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let file = workspace
+                .open_files
+                .iter()
+                .find(|file| file.path.ends_with(name));
+            file.map(|file| file.views[0])
+        })
+    };
+    let text = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let view = view_of(name, cx).unwrap();
+        workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.editor_of(view, cx).unwrap();
+            editor.read(cx).document().read(cx).buffer().text()
+        })
+    };
+    // The tabs of the main window, then of each detached one; a dot for unsaved changes.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let mut areas: Vec<_> = workspace.areas().collect();
+            areas.sort_by_key(|area| area.detached);
+            let tabs = |area: &&EditorArea| {
+                let pane = area.pane.read(cx);
+                let tab = |index: usize| {
+                    let dot = if pane.is_tab_modified(index) { "*" } else { "" };
+                    format!("{}{dot}", pane.title(index).unwrap().replace(".txt", ""))
+                };
+                (0..pane.tab_count()).map(tab).collect::<Vec<_>>().join(" ")
+            };
+            let all = areas.iter().map(tabs).collect::<Vec<_>>().join(" | ");
+            let used = if workspace.area.detached {
+                "detached"
+            } else {
+                "main"
+            };
+            format!("{all} in {used}")
+        })
+    };
+    // The window opened last, which is the detached one.
+    let detached = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let window = cx.update(|_, cx| *cx.windows().last().unwrap());
+        assert!(window != main_window);
+        gpui::VisualTestContext::from_window(window, cx)
+    };
+    let windows = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.windows().len());
+    assert_eq!(state(&mut main), "a b* in main");
+    let view = view_of("b.txt", &mut main);
+
+    // The active tab goes to a window that draws its pane and no dock; the same view.
+    main.dispatch_action(MoveTabToNewWindow);
+    let mut other = detached(&mut main);
+    assert_eq!(state(&mut other), "a | b* in detached");
+    assert_eq!(view_of("b.txt", &mut other), view);
+    assert!(other.debug_bounds("tab-b.txt").is_some());
+    assert!(other.debug_bounds("rail-explorer").is_none());
+    // The keyboard is there: typing, the editor's commands, Save.
+    other.simulate_input("!");
+    assert_eq!(text("b.txt", &mut other), "one!");
+    other.simulate_keystrokes("cmd-z");
+    assert_eq!(text("b.txt", &mut other), "");
+    other.simulate_input("one");
+    other.simulate_keystrokes("cmd-s");
+    other.run_until_parked();
+    assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "one");
+    assert_eq!(state(&mut other), "a | b in detached");
+
+    // The main window types in its own pane once it is pressed in, and back.
+    let middle = |cx: &mut gpui::VisualTestContext| {
+        let size = cx.update(|window, _| window.viewport_size());
+        point(size.width * 0.6, size.height * 0.4)
+    };
+    let at = middle(&mut main);
+    main.simulate_click(at, Modifiers::default());
+    main.simulate_input("A");
+    assert_eq!(state(&mut main), "a* | b in main");
+    assert_eq!(
+        (text("a.txt", &mut main), text("b.txt", &mut main)),
+        ("A".into(), "one".into())
+    );
+    let at = middle(&mut other);
+    other.simulate_click(at, Modifiers::default());
+    other.simulate_input("B");
+    assert_eq!(state(&mut other), "a* | b* in detached");
+
+    // One document for a file in both windows: opened in the main one beside the detached.
+    workspace.update_in(&mut main, |workspace, window, cx| {
+        let main_pane = workspace.main_area().pane.clone();
+        workspace.activate_pane(&main_pane, cx);
+        workspace.split_active_tab(Direction::Right, window, cx);
+    });
+    main.run_until_parked();
+    main.simulate_input("x");
+    main.dispatch_action(MoveTabToNewWindow);
+    let mut third = detached(&mut main);
+    assert_eq!(windows(&mut main), 3);
+    third.simulate_input("y");
+    let a = text("a.txt", &mut third);
+    assert!(a.contains('x') && a.contains('y') && a.contains('A'), "{a}");
+    let of_a = view_of("a.txt", &mut third).unwrap();
+    let editors = workspace.read_with(&third, |workspace, cx| {
+        let editor = workspace.editor_of(of_a, cx).unwrap();
+        let document = editor.read(cx).document().clone();
+        workspace.editors_of_document(&document, cx).len()
+    });
+    assert_eq!(editors, 2, "the two tabs of a.txt show one document");
+
+    // New Tab and Close Tab stay in the window; it closes with its last tab, and the
+    // user is back in the main one. A changed tab that is alone with its text asks there.
+    third.simulate_keystrokes("cmd-n");
+    third.run_until_parked();
+    third.simulate_input("new");
+    let count = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.detached_window_count())
+    };
+    assert_eq!(count(&mut third), 2);
+    third.simulate_keystrokes("cmd-w");
+    third.run_until_parked();
+    assert!(third.has_pending_prompt());
+    third.simulate_prompt_answer("Don't Save");
+    third.run_until_parked();
+    // The tab of a.txt is left: the same text is in the main window, so nothing is asked.
+    third.simulate_keystrokes("cmd-w");
+    third.run_until_parked();
+    assert!(!main.has_pending_prompt());
+    assert_eq!((count(&mut main), windows(&mut main)), (1, 2));
+    assert!(state(&mut main).ends_with("in main"));
+
+    // Closing a detached window asks about its changes, as closing its tabs does.
+    assert!(!other.simulate_close());
+    other.run_until_parked();
+    other.simulate_prompt_answer("Cancel");
+    other.run_until_parked();
+    assert_eq!((count(&mut main), windows(&mut main)), (1, 2));
+    assert!(!other.simulate_close());
+    other.run_until_parked();
+    other.simulate_prompt_answer("Don't Save");
+    other.run_until_parked();
+    assert_eq!((count(&mut main), windows(&mut main)), (0, 1));
+    assert_eq!(state(&mut main), "a* in main");
+
+    // Closing the main window asks about what is in the detached one, then closes both.
+    main.dispatch_action(MoveTabToNewWindow);
+    let mut last = detached(&mut main);
+    assert_eq!(state(&mut last), " | a* in detached");
+    let closes = main.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.window_should_close(window, cx)
+        })
+    });
+    assert!(!closes);
+    main.run_until_parked();
+    while main.has_pending_prompt() {
+        main.simulate_prompt_answer("Don't Save");
+        main.run_until_parked();
+    }
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows().len()), 0);
 }

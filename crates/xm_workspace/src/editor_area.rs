@@ -9,12 +9,16 @@
 //! A pane is listened to bound to the window of its area, so the focus goes, and the
 //! questions are asked, in the window the pane is drawn in: see [`EditorArea::new_pane`].
 
-use gpui::{Bounds, Context, Entity, EntityId, Pixels, Window, prelude::*};
+use gpui::{AnyWindowHandle, Bounds, Context, Entity, EntityId, Pixels, Window, prelude::*};
 
 use crate::pane_drop::PaneDrop;
 use crate::{Pane, PaneEvent, PaneGroup, Workspace};
 
 pub(crate) struct EditorArea {
+    /// The window it is drawn in.
+    pub(crate) window: AnyWindowHandle,
+    /// It is of a window detached from the main one, which draws nothing else.
+    pub(crate) detached: bool,
     /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
     /// open in it.
     pub(crate) pane: Entity<Pane>,
@@ -35,6 +39,8 @@ impl EditorArea {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let pane = Self::new_pane(window, cx);
         Self {
+            window: window.window_handle(),
+            detached: false,
             panes: vec![pane.clone()],
             group: PaneGroup::new(pane.entity_id()),
             pane,

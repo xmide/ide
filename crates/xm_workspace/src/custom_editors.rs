@@ -725,7 +725,7 @@ impl Workspace {
             self.replace_file_tabs(&path, views, OpenWith::Default, window, cx);
         }
         // Back to the pane and the tab the user was in, if they are still there.
-        if self.area.panes.contains(&active) {
+        if self.all_panes().contains(&active) {
             self.activate_pane(&active, cx);
             if let Some(tab) = tab.filter(|tab| active.read(cx).has_view(*tab)) {
                 self.update_pane(window, cx, |pane| pane.activate_view(tab));

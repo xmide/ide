@@ -287,7 +287,7 @@ impl Workspace {
         cx: &App,
     ) -> Vec<Entity<Editor>> {
         let mut editors = Vec::new();
-        for pane in &self.area.panes {
+        for pane in &self.all_panes() {
             let pane = pane.read(cx);
             let views = (0..pane.tab_count()).filter_map(|index| pane.view(index));
             let of_document = |editor: &Entity<Editor>| editor.read(cx).document() == document;
@@ -304,7 +304,7 @@ impl Workspace {
     /// Tabs are closed inside the pane without telling us, so files whose tab is gone are
     /// forgotten when it matters, by calling this.
     pub(crate) fn forget_closed_tabs(&mut self, cx: &App) {
-        let panes = self.area.panes.clone();
+        let panes = self.all_panes();
         let has_tab = |view: &EntityId| panes.iter().any(|pane| pane.read(cx).has_view(*view));
         self.open_files.retain_mut(|file| {
             file.views.retain(has_tab);

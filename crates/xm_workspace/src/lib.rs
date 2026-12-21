@@ -45,7 +45,7 @@ mod debug_stop;
 mod debug_variables;
 mod decorators;
 mod delete;
-pub mod detached_trial;
+mod detached_window;
 mod diagnostics;
 mod disk_changes;
 mod dock;
@@ -285,7 +285,9 @@ actions!(
         SplitDown,
         FocusNextPane,
         FocusPreviousPane,
-        MoveTabToNextPane
+        MoveTabToNextPane,
+        /// Puts the active tab in a window of its own, with nothing but tabs.
+        MoveTabToNewWindow
     ]
 );
 
@@ -469,6 +471,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.move_tab_to_next_pane",
         "Move Tab to Next Pane",
         MoveTabToNextPane,
+    )?;
+    registry.register(
+        "workspace.move_tab_to_new_window",
+        "Move Tab to New Window",
+        MoveTabToNewWindow,
     )
 }
 
@@ -569,6 +576,10 @@ pub struct Workspace {
     /// The panes of this window, how they are arranged and the one in use. See
     /// `editor_area.rs`.
     area: EditorArea,
+    /// The areas of the other windows of this Workspace: of the windows detached from this
+    /// one, and the one of this window while the user is in a detached one. See
+    /// `detached_window.rs`.
+    other_areas: Vec<EditorArea>,
     /// The files that have a tab. See `file_tab.rs`.
     open_files: Vec<file_tab::OpenFile>,
     /// What the custom editors that keep their file's data gave for their tabs, by view. See
@@ -658,6 +669,7 @@ impl Workspace {
         // While the user was in another program, the project's folder may have changed.
         cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() {
+                workspace.window_activated(window, cx);
                 workspace.refresh_project(cx);
                 workspace.check_open_files(window, cx);
             }
@@ -749,6 +761,7 @@ impl Workspace {
             show_excluded_files: false,
             settings_tab: None,
             area,
+            other_areas: Vec::new(),
             panel_views: HashMap::new(),
             // Its first panel becomes active when one is registered.
             active_secondary_panel: None,
@@ -915,7 +928,21 @@ impl Workspace {
     /// Gives the keyboard focus to the active pane: to the view of its active tab, or to the
     /// pane itself if it has none.
     pub(crate) fn focus_active_tab(&self, window: &mut Window, cx: &App) {
-        self.area.pane.read(cx).focus_target().focus(window);
+        let target = self.area.pane.read(cx).focus_target();
+        let its = self.area.window;
+        if its == window.window_handle() {
+            target.focus(window);
+            return;
+        }
+        // The pane is drawn in another window: the keyboard goes to it there, and that
+        // window comes to the front, once this one is done with what it is doing.
+        let later = cx.to_async().spawn(async move |cx| {
+            let _ = its.update(cx, |_, window, _| {
+                target.focus(window);
+                window.activate_window();
+            });
+        });
+        later.detach();
     }
 
     /// Gives the keyboard to the active tab if it is inside a dock that is not going to be

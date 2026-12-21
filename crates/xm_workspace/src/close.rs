@@ -15,7 +15,7 @@ impl Workspace {
 
     /// Does what [`Self::request_close`] says. The answer, once the user has given theirs,
     /// is whether the tab is closed: `false` if they cancelled or the save did not work.
-    fn close_tab_asking(
+    pub(crate) fn close_tab_asking(
         &mut self,
         view: EntityId,
         window: &mut Window,
@@ -135,7 +135,7 @@ impl Workspace {
             }
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.leave_folder(window, cx);
-                for pane in workspace.area.panes.clone() {
+                for pane in workspace.all_panes() {
                     let pane = pane.read(cx);
                     let views = (0..pane.tab_count()).filter_map(|index| pane.view(index));
                     let views: Vec<_> = views.map(|view| view.entity_id()).collect();
@@ -202,6 +202,7 @@ impl Workspace {
             self.stop_runs(cx);
             self.close_decorated(cx);
             self.forget_made_edits();
+            self.close_detached_windows(window, cx);
             return true;
         }
         let closing = self.close_modified_tabs(window, cx);
@@ -217,6 +218,7 @@ impl Workspace {
                         workspace.stop_runs(cx);
                         workspace.close_decorated(cx);
                         workspace.forget_made_edits();
+                        workspace.close_detached_windows(window, cx);
                         window.remove_window();
                     })
                     .ok();
