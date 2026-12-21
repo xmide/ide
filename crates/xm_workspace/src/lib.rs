@@ -78,6 +78,7 @@ mod notifications;
 mod output;
 mod owner_icons;
 mod palette_host;
+pub mod detached_trial;
 mod pane;
 mod pane_drop;
 mod pane_group;

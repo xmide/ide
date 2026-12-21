@@ -16109,3 +16109,107 @@ fn tabs_are_dragged_along_their_tab_bar_to_another_pane_and_to_an_edge(cx: &mut 
     release(outside, cx);
     assert_eq!(state(cx), "c* [a] b @0");
 }
+
+#[gpui::test]
+fn trial_a_pane_drawn_in_another_window(cx: &mut TestAppContext) {
+    use crate::detached_trial::DetachedTrial;
+    let folder = TestFolder::new("trial", &["a.txt", "b.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    for forward in [false, true] {
+        println!("--- forward Save: {forward}");
+        std::fs::write(root.join("b.txt"), "").unwrap();
+        let (workspace, main) = open_new_window(cx);
+        let main_window = main.update(|window, _| window.window_handle());
+        let first = workspace.read_with(main, |workspace, _| workspace.pane.clone());
+        workspace.update_in(main, |workspace, window, cx| {
+            workspace.open_file(root.join("a.txt"), window, cx)
+        });
+        let second = workspace.update_in(main, |workspace, window, cx| {
+            let pane = workspace.split_pane(Direction::Right, window, cx);
+            workspace.open_file(root.join("b.txt"), window, cx);
+            workspace.detach_for_trial(&pane, cx);
+            workspace.activate_pane(&first, cx);
+            workspace.focus_active_tab(window, cx);
+            pane
+        });
+        main.run_until_parked();
+        let mut main = gpui::VisualTestContext::from_window(main_window, main);
+        let (space, pane) = (workspace.clone(), second.clone());
+        let handle = main.update(|_, cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|_| DetachedTrial { workspace: space, pane, forward })
+            })
+            .unwrap()
+        });
+        let mut other = gpui::VisualTestContext::from_window(handle.into(), &main);
+        other.run_until_parked();
+        let text = |name: &str, cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                let file = workspace.open_files.iter().find(|file| file.path.ends_with(name));
+                let editor = workspace.editor_of(file.unwrap().views[0], cx).unwrap();
+                editor.read(cx).document().read(cx).buffer().text()
+            })
+        };
+        let active = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| if workspace.pane == second { "second" } else { "first" })
+        };
+        let focus_in = |cx: &mut gpui::VisualTestContext| {
+            let (one, two) = (first.clone(), second.clone());
+            cx.update(|window, cx| {
+                let inside = |pane: &Entity<Pane>| pane.read(cx).has_focus_inside(window, cx);
+                let focused = window.focused(cx).is_some();
+                format!("first {} second {} any {focused}", inside(&one), inside(&two))
+            })
+        };
+        // 1. A click in the pane of the other window, then typing there.
+        let size = other.update(|window, _| window.viewport_size());
+        println!("other window size {size:?}; drawn tab: {:?}", other.debug_bounds("tab-b.txt").is_some());
+        other.simulate_click(point(size.width / 2.0, size.height / 2.0), Modifiers::default());
+        other.run_until_parked();
+        println!("after click in other: active pane {}; focus in other [{}]; focus in main [{}]", active(&mut other), focus_in(&mut other), focus_in(&mut main));
+        other.simulate_input("hi");
+        println!("typed in other -> b = {:?}, a = {:?}", text("b.txt", &mut other), text("a.txt", &mut other));
+        // If the click did not give it the keyboard, give it by hand.
+        let target = second.read_with(&other, |pane, _| pane.focus_target());
+        other.update(|window, _| target.focus(window));
+        other.run_until_parked();
+        other.simulate_input("yo");
+        println!("typed after focusing by hand -> b = {:?}; focus in other [{}]", text("b.txt", &mut other), focus_in(&mut other));
+        // 2. Commands of the editor.
+        other.simulate_keystrokes("cmd-z");
+        println!("cmd-z in other -> b = {:?}", text("b.txt", &mut other));
+        // 3. Save.
+        other.simulate_input("keep");
+        other.simulate_keystrokes("cmd-s");
+        other.run_until_parked();
+        println!("cmd-s in other -> on disk {:?}; active pane {}", std::fs::read_to_string(root.join("b.txt")).unwrap(), active(&mut other));
+        // 4. The main window still types in its own pane?
+        main.simulate_input("M");
+        println!("typed in main -> a = {:?}, b = {:?}; focus in main [{}]", text("a.txt", &mut main), text("b.txt", &mut main), focus_in(&mut main));
+        // 5. Workspace commands from the other window: the palette, a new tab, close tab.
+        other.simulate_keystrokes("cmd-shift-p");
+        other.run_until_parked();
+        let palette = workspace.read_with(&other, |workspace, _| workspace.command_palette.is_some());
+        println!("cmd-shift-p in other -> palette open: {palette}");
+        if palette { main.simulate_keystrokes("escape"); }
+        let counts = |cx: &mut gpui::VisualTestContext| {
+            (first.read_with(cx, |pane, _| pane.tab_count()), second.read_with(cx, |pane, _| pane.tab_count()))
+        };
+        other.simulate_keystrokes("cmd-n");
+        other.run_until_parked();
+        println!("cmd-n in other -> tabs (first, second) {:?}; focus in other [{}]; in main [{}]", counts(&mut other), focus_in(&mut other), focus_in(&mut main));
+        other.simulate_input("x");
+        println!("typed in other after cmd-n -> modified views {}", workspace.read_with(&other, |workspace, cx| workspace.modified_views(cx).len()));
+        let target = second.read_with(&other, |pane, _| pane.focus_target());
+        other.update(|window, _| target.focus(window));
+        other.run_until_parked();
+        other.simulate_input("x");
+        println!("typed after focusing by hand -> modified views {}", workspace.read_with(&other, |workspace, cx| workspace.modified_views(cx).len()));
+        other.simulate_keystrokes("cmd-w");
+        other.run_until_parked();
+        println!("cmd-w in other -> tabs {:?}; prompt in other {}; prompt in main {}", counts(&mut other), other.has_pending_prompt(), main.has_pending_prompt());
+        main.update(|window, _| window.remove_window());
+        other.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+}
