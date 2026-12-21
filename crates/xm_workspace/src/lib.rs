@@ -173,7 +173,7 @@ pub use notifications::{
 };
 pub use output::{MAX_CHANNEL_SIZE, OutputChannels, OutputPanel};
 pub use owner_icons::{OwnerIcon, OwnerIcons};
-pub use pane::{DetachedTab, Pane, PaneEvent};
+pub use pane::{DetachedTab, DraggedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use panel_header::{PanelButton, PanelButtonAction};
 pub use placeholder_panel::PlaceholderPanel;

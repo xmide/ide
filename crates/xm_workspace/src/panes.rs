@@ -15,7 +15,7 @@ use gpui::{
 
 use xm_editor::Editor;
 
-use crate::{Axis, Direction, Pane, PaneEvent, RESIZE_HANDLE_SIZE, Workspace};
+use crate::{Axis, Direction, DraggedTab, Pane, PaneEvent, RESIZE_HANDLE_SIZE, Workspace};
 
 /// The least a divider leaves to each side of it.
 pub(crate) const PANE_MIN_SIZE: Pixels = px(120.0);
@@ -45,6 +45,9 @@ impl Workspace {
                     PaneEvent::NewTabRequested => this.open_untitled_tab(window, cx),
                     PaneEvent::CloseRequested(view) => this.request_close(*view, window, cx),
                     PaneEvent::ClosePaneRequested => this.remove_empty_pane(pane, window, cx),
+                    PaneEvent::TabDropped { tab, at } => {
+                        this.drop_tab(tab, pane, Some(*at), None, window, cx)
+                    }
                     // What was pressed may have taken the keyboard: it keeps it.
                     PaneEvent::Activated if pane.read(cx).has_focus_inside(window, cx) => {}
                     PaneEvent::ActiveTabChanged | PaneEvent::Activated => {
@@ -244,6 +247,65 @@ impl Workspace {
         };
         target.update(cx, |pane, cx| {
             pane.add_tab(tab);
+            cx.notify();
+        });
+        self.activate_pane(&target, cx);
+        self.remove_empty_pane(&source, window, cx);
+        self.focus_active_tab(window, cx);
+    }
+
+    /// A dragged tab was dropped on `target`: before the tab that is at `at` there, or at
+    /// the end; or, with a `side`, in a new pane split off on that side of it. It is the
+    /// same tab, with its view. The pane it leaves goes away if that was its last tab, and
+    /// the user is where the tab is now. Nothing happens if it would stay where it is.
+    pub(crate) fn drop_tab(
+        &mut self,
+        tab: &DraggedTab,
+        target: &Entity<Pane>,
+        at: Option<usize>,
+        side: Option<Direction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = self.panes.iter().find(|pane| pane.entity_id() == tab.pane);
+        let Some(source) = source.cloned() else {
+            return;
+        };
+        let Some(from) = source.read(cx).index_of(tab.view) else {
+            return;
+        };
+        let count = source.read(cx).tab_count();
+        if source == *target && side.is_none() {
+            let to = Pane::place_after_drop(from, at.unwrap_or(count));
+            source.update(cx, |pane, cx| {
+                pane.move_tab(from, to);
+                pane.activate_tab(to);
+                cx.notify();
+            });
+            self.activate_pane(target, cx);
+            self.focus_active_tab(window, cx);
+            return;
+        }
+        // Its only tab, to a pane of its own beside it: as it is.
+        if source == *target && count == 1 {
+            return;
+        }
+        self.activate_pane(target, cx);
+        let target = match side {
+            Some(side) => self.split_pane(side, window, cx),
+            None => target.clone(),
+        };
+        let taken = source.update(cx, |pane, cx| {
+            cx.notify();
+            pane.take_tab(from)
+        });
+        let Some(taken) = taken else {
+            return;
+        };
+        target.update(cx, |pane, cx| {
+            pane.add_tab(taken);
+            let last = pane.tab_count() - 1;
+            pane.move_tab(last, at.unwrap_or(last));
             cx.notify();
         });
         self.activate_pane(&target, cx);

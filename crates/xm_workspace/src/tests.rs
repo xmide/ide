@@ -15955,3 +15955,157 @@ fn the_indentation_of_a_language_is_chosen_in_the_status_bar(cx: &mut TestAppCon
     });
     assert_eq!(keys, ["editor.insert_spaces", "editor.tab_size"]);
 }
+
+#[gpui::test]
+fn tabs_are_dragged_along_their_tab_bar_to_another_pane_and_to_an_edge(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("drag-tabs", &["a.txt", "b.txt", "c.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+    }
+    cx.simulate_input("draft");
+    // The tabs of each pane, the active one in brackets, with a dot if it has changes; the
+    // pane in use last.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let order = workspace.pane_group.panes();
+            let panes = order.iter().map(|id| {
+                let pane = workspace.panes.iter().find(|pane| pane.entity_id() == *id);
+                let pane = pane.unwrap().read(cx);
+                let tab = |index: usize| {
+                    let title = pane.title(index).unwrap().replace(".txt", "");
+                    let dot = if pane.is_tab_modified(index) { "*" } else { "" };
+                    match pane.active_index() == Some(index) {
+                        true => format!("[{title}{dot}]"),
+                        false => format!("{title}{dot}"),
+                    }
+                };
+                let tabs: Vec<_> = (0..pane.tab_count()).map(tab).collect();
+                tabs.join(" ")
+            });
+            let active = order
+                .iter()
+                .position(|id| *id == workspace.pane.entity_id());
+            format!(
+                "{} @{}",
+                panes.collect::<Vec<_>>().join(" | "),
+                active.unwrap()
+            )
+        })
+    };
+    let tab = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let selector: &'static str = format!("tab-{name}.txt").leak();
+        cx.debug_bounds(selector).unwrap()
+    };
+    // A place in the editor area, as fractions of its width and height.
+    let at = |x: f32, y: f32, cx: &mut gpui::VisualTestContext| {
+        let area = workspace.read_with(cx, |workspace, _| workspace.editor_area);
+        let size = area.size;
+        area.origin + point(size.width * x, size.height * y)
+    };
+    let none = Modifiers::default();
+    let pick = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let start = tab(name, cx).center();
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(start + point(px(10.0), px(0.0)), MouseButton::Left, none);
+    };
+    let carry = |to: gpui::Point<Pixels>, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        cx.run_until_parked();
+    };
+    let release = |to: gpui::Point<Pixels>, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        cx.run_until_parked();
+    };
+    let view_of_c = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let file = workspace
+                .open_files
+                .iter()
+                .find(|file| file.path.ends_with("c.txt"));
+            let view = file.unwrap().views[0];
+            assert!(workspace.editor_of(view, cx).is_some());
+            view
+        })
+    };
+    let dropped = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.pane_drop.map(|drop| drop.side))
+    };
+    assert_eq!(state(cx), "a b [c*] @0");
+    let view = view_of_c(cx);
+
+    // Along the tab bar: before the tab whose first half the pointer is over, after it
+    // over its second half; a line says where.
+    pick("c", cx);
+    let to = tab("a", cx).origin + point(px(3.0), px(10.0));
+    carry(to, cx);
+    assert!(cx.debug_bounds("tab-drop-0").is_some());
+    release(to, cx);
+    assert_eq!(state(cx), "[c*] a b @0");
+    pick("c", cx);
+    let to = tab("b", cx).center() + point(px(6.0), px(0.0));
+    carry(to, cx);
+    assert!(cx.debug_bounds("tab-drop-3").is_some());
+    release(to, cx);
+    assert_eq!(state(cx), "a b [c*] @0");
+    // Where it is already, and in the middle of its own pane: as it was.
+    pick("b", cx);
+    let to = tab("b", cx).center() + point(px(6.0), px(0.0));
+    carry(to, cx);
+    release(to, cx);
+    assert_eq!(state(cx), "a [b] c* @0");
+    pick("b", cx);
+    carry(at(0.5, 0.5, cx), cx);
+    assert_eq!(dropped(cx), None);
+    release(at(0.5, 0.5, cx), cx);
+    assert_eq!(state(cx), "a [b] c* @0");
+
+    // To an edge, also with one pane: a new pane on that side, with the same tab.
+    pick("c", cx);
+    carry(at(0.9, 0.5, cx), cx);
+    assert_eq!(dropped(cx), Some(Some(Direction::Right)));
+    release(at(0.9, 0.5, cx), cx);
+    assert_eq!(state(cx), "a [b] | [c*] @1");
+    assert_eq!(view_of_c(cx), view);
+    cx.simulate_input("!");
+    let text = workspace.read_with(cx, |workspace, cx| {
+        let editor = workspace.editor_of(view, cx).unwrap();
+        editor.read(cx).document().read(cx).buffer().text()
+    });
+    assert!(
+        text.starts_with("draft!"),
+        "the keyboard went with it: {text}"
+    );
+    // The only tab of a pane, to an edge of that pane: as it is.
+    pick("c", cx);
+    carry(at(0.75, 0.95, cx), cx);
+    assert_eq!(dropped(cx), None);
+    release(at(0.75, 0.95, cx), cx);
+    assert_eq!(state(cx), "a [b] | [c*] @1");
+
+    // To the middle of another pane: at its end. To its tabs: where the line is.
+    pick("b", cx);
+    carry(at(0.75, 0.5, cx), cx);
+    assert_eq!(dropped(cx), Some(None));
+    release(at(0.75, 0.5, cx), cx);
+    assert_eq!(state(cx), "[a] | c* [b] @1");
+    // The last tab of a pane: the pane goes with it.
+    pick("a", cx);
+    let to = tab("b", cx).origin + point(px(3.0), px(10.0));
+    carry(to, cx);
+    assert!(cx.debug_bounds("tab-drop-1").is_some());
+    assert_eq!(dropped(cx), None);
+    release(to, cx);
+    assert_eq!(state(cx), "c* [a] b @0");
+
+    // Dropped where no tab goes: nothing changes.
+    pick("a", cx);
+    let outside = point(px(20.0), px(300.0));
+    carry(outside, cx);
+    release(outside, cx);
+    assert_eq!(state(cx), "c* [a] b @0");
+}

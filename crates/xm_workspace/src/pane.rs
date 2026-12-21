@@ -13,8 +13,9 @@
 //! the owner to close it, who may first have to ask the user about those changes.
 
 use gpui::{
-    AnyView, App, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    MouseButton, MouseDownEvent, Pixels, SharedString, Window, div, prelude::*, px,
+    AnyView, App, Context, Div, DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Window, div,
+    prelude::*, px,
 };
 use xm_actions::{Keymap, display_keystrokes};
 use xm_icons::{Icon, icon};
@@ -37,6 +38,28 @@ struct Tab {
     deleted: bool,
 }
 
+/// What is carried while a tab is dragged, and drawn under the pointer: which tab it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraggedTab {
+    /// The pane it was taken from.
+    pub pane: EntityId,
+    pub view: EntityId,
+    title: SharedString,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = xm_theme::colors(cx);
+        div()
+            .px_2()
+            .py_0p5()
+            .rounded_sm()
+            .bg(colors.list_selection_background)
+            .text_color(colors.text)
+            .child(self.title.clone())
+    }
+}
+
 /// A tab taken out of a pane with [`Pane::take_tab`], on its way into another pane.
 pub struct DetachedTab(Tab);
 
@@ -48,6 +71,9 @@ pub enum PaneEvent {
     CloseRequested(EntityId),
     /// Close Tab was asked for and the pane has no tab: the owner may close the pane itself.
     ClosePaneRequested,
+    /// A tab, of this pane or of another, was dropped on the tabs of this one, to go before
+    /// the tab that is at `at` now, or at the end. The owner moves it.
+    TabDropped { tab: DraggedTab, at: usize },
     /// The mouse was pressed somewhere in the pane: the user is working here now.
     Activated,
     /// Another tab was activated, by a click or a tab action, so another view is showing. The owner
@@ -67,6 +93,9 @@ pub struct Pane {
     active: Option<usize>,
     /// This is the pane the user is working in: its active tab is marked. The owner says so.
     is_active: bool,
+    /// While a tab is dragged over the tabs: before which of them it would land, or their
+    /// number for the end.
+    tab_drop: Option<usize>,
 }
 
 impl EventEmitter<PaneEvent> for Pane {}
@@ -87,6 +116,7 @@ impl Pane {
             active: None,
             controls: None,
             is_active: false,
+            tab_drop: None,
         }
     }
 
@@ -363,7 +393,31 @@ impl Pane {
         }
     }
 
-    fn render_tab(&self, index: usize, cx: &mut Context<Self>) -> Div {
+    /// Where the tab at `from` ends up when it is dropped before the one at `at`.
+    pub(crate) fn place_after_drop(from: usize, at: usize) -> usize {
+        if at > from { at - 1 } else { at }
+    }
+
+    /// A tab is dragged, here or anywhere: the tabs it has gone past are counted, see
+    /// [`Self::pass_tab`].
+    fn start_tab_drop(&mut self, event: &DragMoveEvent<DraggedTab>, cx: &mut Context<Self>) {
+        let over = event.bounds.contains(&event.event.position);
+        if self.tab_drop.is_some() || over {
+            cx.notify();
+        }
+        self.tab_drop = over.then_some(0);
+    }
+
+    /// Heard after [`Self::start_tab_drop`], for each tab: the pointer is past its middle.
+    fn pass_tab(&mut self, event: &DragMoveEvent<DraggedTab>) {
+        if let Some(passed) = &mut self.tab_drop
+            && event.event.position.x > event.bounds.center().x
+        {
+            *passed += 1;
+        }
+    }
+
+    fn render_tab(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = xm_theme::colors(cx);
         let Tab {
             title,
@@ -428,7 +482,30 @@ impl Pane {
             .children(dot)
             .child(cross);
 
+        // Where a dragged tab would land: a line before this one, or after the last.
+        let drop = self.tab_drop.filter(|_| cx.has_active_drag());
+        let line = |selector: String| {
+            let line = div().absolute().top(px(8.0)).bottom(px(8.0)).w(px(2.0));
+            line.bg(colors.accent).debug_selector(|| selector)
+        };
+        let before =
+            (drop == Some(index)).then(|| line(format!("tab-drop-{index}")).left(px(-4.0)));
+        let last = index + 1 == self.tabs.len() && drop == Some(self.tabs.len());
+        let after = last.then(|| line(format!("tab-drop-{}", index + 1)).right(px(-4.0)));
+        let dragged = DraggedTab {
+            pane: cx.entity_id(),
+            view,
+            title: title.clone(),
+        };
+
         tab(format!("tab-{title}"), state, &colors)
+            .id(("tab", index))
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DraggedTab>, _, _| this.pass_tab(event)),
+            )
+            .children(before)
+            .children(after)
             .group(TAB)
             .on_mouse_down(
                 MouseButton::Left,
@@ -484,6 +561,19 @@ impl Render for Pane {
                 let activate = activate.clone();
                 move |event, window, cx| activate(event, window, cx)
             })
+            // Heard before those of the tabs, which are drawn after it.
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                    this.start_tab_drop(event, cx)
+                }),
+            )
+            .on_drop(cx.listener(|this, tab: &DraggedTab, _, cx| {
+                if let Some(at) = this.tab_drop.take() {
+                    let tab = tab.clone();
+                    cx.emit(PaneEvent::TabDropped { tab, at });
+                }
+                cx.notify();
+            }))
             .children((0..self.tabs.len()).map(|index| self.render_tab(index, cx)))
             .child(new_tab_button);
         let tab_bar = tab_strip(EDITOR_TABS_HEIGHT, &colors)

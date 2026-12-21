@@ -6,6 +6,11 @@
 //! The edges only split once the editor area is split: with one pane, a drop anywhere opens
 //! in it, so the files fill the editor.
 //! A folder opens as the project when none is open, and is left alone when one is.
+//!
+//! A tab dragged from a pane lands in the same places: on the whole of another pane it moves
+//! there, and on an edge of any pane it goes to a new pane split off on that side, also with
+//! one pane, as that is how a split is made with the mouse. Over the tabs of a pane it is
+//! for the pane to say where it lands: see [`Pane`].
 
 use std::path::PathBuf;
 
@@ -15,6 +20,8 @@ use gpui::{
 };
 
 use crate::explorer::DraggedEntry;
+use crate::pane::DraggedTab;
+use crate::tabs::EDITOR_TABS_HEIGHT;
 use crate::{Direction, Pane, Workspace};
 
 /// How close to an edge of a pane, as a part of its width or height, a drop splits it.
@@ -79,6 +86,22 @@ impl Workspace {
                     this.track_pane_drop(pane, event.event.position, event.bounds, cx)
                 }),
             )
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                    let tab = event.drag(cx).clone();
+                    let place =
+                        this.tab_drop_place(&tab, pane, event.event.position, event.bounds, cx);
+                    this.set_pane_drop(pane, place, cx)
+                }),
+            )
+            .on_drop(cx.listener(move |this, tab: &DraggedTab, window, cx| {
+                let drop = this.pane_drop.take().filter(|drop| drop.pane == pane);
+                let target = this.panes.iter().find(|p| p.entity_id() == pane).cloned();
+                if let (Some(drop), Some(target)) = (drop, target) {
+                    this.drop_tab(tab, &target, None, drop.side, window, cx);
+                }
+                cx.notify();
+            }))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
                 this.drop_on_pane(pane, paths.paths().to_vec(), window, cx)
             }))
@@ -98,18 +121,44 @@ impl Workspace {
         bounds: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let drop = if bounds.contains(&position) {
-            // One pane: the whole editor, never a split.
-            let split = self.panes.len() > 1;
-            Some(PaneDrop {
-                pane,
-                side: drop_side(position, bounds).filter(|_| split),
-            })
-        } else if self.pane_drop.is_some_and(|drop| drop.pane == pane) {
-            None
-        } else {
+        // One pane: the whole editor, never a split.
+        let split = self.panes.len() > 1;
+        let drop = bounds.contains(&position).then(|| PaneDrop {
+            pane,
+            side: drop_side(position, bounds).filter(|_| split),
+        });
+        self.set_pane_drop(pane, drop, cx);
+    }
+
+    /// Where the tab `tab`, dragged to `position`, would land in the pane `pane`, whose
+    /// bounds are `bounds`: nowhere over its tabs, which say so themselves, nor where it
+    /// would stay as it is.
+    fn tab_drop_place(
+        &self,
+        tab: &DraggedTab,
+        pane: EntityId,
+        position: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        cx: &Context<Self>,
+    ) -> Option<PaneDrop> {
+        let over_tabs = position.y < bounds.top() + EDITOR_TABS_HEIGHT;
+        if !bounds.contains(&position) || over_tabs {
+            return None;
+        }
+        let side = drop_side(position, bounds);
+        let own = tab.pane == pane;
+        let source = self.panes.iter().find(|p| p.entity_id() == tab.pane)?;
+        let alone = source.read(cx).tab_count() == 1;
+        let stays = own && (side.is_none() || alone);
+        (!stays).then_some(PaneDrop { pane, side })
+    }
+
+    /// What a drag move says of the pane `pane`: where a drop would land in it, or that it
+    /// is not over it.
+    fn set_pane_drop(&mut self, pane: EntityId, drop: Option<PaneDrop>, cx: &mut Context<Self>) {
+        if drop.is_none() && self.pane_drop.is_none_or(|drop| drop.pane != pane) {
             return;
-        };
+        }
         if self.pane_drop != drop {
             self.pane_drop = drop;
             cx.notify();
