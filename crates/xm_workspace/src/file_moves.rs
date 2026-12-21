@@ -13,6 +13,11 @@
 //! of one that goes to another folder, its path from the folder of its project. The names
 //! of folders are not looked for: most are words like any other.
 //!
+//! The setting `explorer.update_references_on_move` says how much of this is done: all of it
+//! (`preview`), the changes of the servers made with the move and nothing shown (`apply`),
+//! or the move alone (`never`). What is found only as text is a guess, so it is changed only
+//! from the preview: with the other two it is not looked for.
+//!
 //! Once files moved, by this or by any workspace edit, made, undone or redone, the servers
 //! that want to know are told.
 
@@ -29,6 +34,7 @@ use xm_lsp::{
     hears_of_rename, rename_files_params, workspace_edit,
 };
 use xm_project::EntryId;
+use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry};
 
 use crate::text_matches::{Found, TextMatches};
 use crate::workspace_edit::{MadeEdit, NO_SERVER};
@@ -39,6 +45,29 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 
 /// How long a move without a preview waits for the first text that names the file.
 const LOOKING: Duration = Duration::from_secs(2);
+
+pub(crate) const REFERENCES_KEY: &str = "explorer.update_references_on_move";
+
+/// What that setting can be: the first is its default.
+const ON_MOVE: [&str; 3] = ["preview", "apply", "never"];
+
+/// Registers the setting of what a move does with what refers to the file.
+///
+/// # Errors
+/// If its key is taken.
+pub fn register_file_move_settings(registry: &mut SettingsRegistry) -> Result<(), RegisterError> {
+    registry.register(Setting {
+        key: REFERENCES_KEY.into(),
+        kind: Kind::Choice(ON_MOVE.map(Into::into).to_vec()),
+        default: xm_settings::Value::Text(ON_MOVE[0].into()),
+        description: "What renaming or moving a file or folder does with what refers to it: \
+                      preview shows the changes first, with what names the file as text; \
+                      apply makes the changes of the language servers at once, which Undo \
+                      takes back; never moves the file and changes nothing else."
+            .into(),
+        per_language: false,
+    })
+}
 
 /// What became of a rename or a move that was asked for.
 pub(crate) enum Moved {
@@ -64,6 +93,8 @@ pub(crate) struct PendingMove {
     from: PathBuf,
     to: PathBuf,
     moved: Sender<EntryId>,
+    /// Whether what would change is shown first, with what names the file as text.
+    preview: bool,
 }
 
 fn name_of(path: &Path) -> String {
@@ -129,16 +160,31 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<Moved> {
+        let project = self.settings_project.as_deref();
+        let settings = Settings::global(cx);
+        let on_move = settings.and_then(|all| all.read(cx).get::<String>(REFERENCES_KEY, project));
+        let on_move = on_move.unwrap_or_else(|| ON_MOVE[0].into());
+        // Never: no server is asked, and they hear of the move as of any other.
+        if on_move == "never" {
+            return self.move_now(&from, &to, cx).map(Moved::Done);
+        }
+        let preview = on_move != "apply";
         // The servers answer about the texts as they are now.
         self.sync_documents(cx);
         let asked = self.servers_wanting(&[&from], from.is_dir(), asks_before_rename);
         let params = rename_files_params(&[(from.clone(), to.clone())]);
         let (Some(params), false) = (params, asked.is_empty()) else {
-            let Some(matches) = self.old_mentions(&from, &to, cx) else {
+            let matches = preview.then(|| self.old_mentions(&from, &to, cx));
+            let Some(matches) = matches.flatten() else {
                 return self.move_now(&from, &to, cx).map(Moved::Done);
             };
             let (moved, receiver) = async_channel::bounded(1);
-            let pending = PendingMove { from, to, moved };
+            let pending = PendingMove {
+                from,
+                to,
+                moved,
+                preview,
+            };
             self.look_and_move(pending, matches, None, window, cx);
             return Ok(Moved::Waiting(receiver));
         };
@@ -152,7 +198,12 @@ impl Workspace {
             texts.push((serial, self.texts_of_server(serial)));
         }
         let (moved, receiver) = async_channel::bounded(1);
-        let pending = PendingMove { from, to, moved };
+        let pending = PendingMove {
+            from,
+            to,
+            moved,
+            preview,
+        };
         cx.spawn_in(window, async move |this, cx| {
             let timer = cx.background_executor().timer(PATIENCE);
             let _timeout = cx.background_spawn(async move {
@@ -250,6 +301,7 @@ impl Workspace {
         };
         edits.retain(|(_, edit)| edit.operations.iter().any(changes));
         if edits.is_empty()
+            && pending.preview
             && let Some(matches) = self.old_mentions(&pending.from, &pending.to, cx)
         {
             return self.look_and_move(pending, matches, problem, window, cx);
@@ -286,20 +338,33 @@ impl Workspace {
                 overwrite: false,
                 ignore_if_exists: false,
             });
-            match self.preview_edits(edits, verb, &mut pending, window, cx) {
-                Ok(()) => {
-                    let (first, matches) = match found {
-                        Some((found, matches)) => (Some(found), Some(matches)),
-                        None => (None, self.old_mentions(&from, &to, cx)),
-                    };
-                    if let Some(matches) = matches {
-                        self.offer_matches(matches, first, cx);
+            // With no preview: the changes and the move, made as one that Undo takes back.
+            if pending.as_ref().is_some_and(|pending| !pending.preview) {
+                let plan = self.plan_workspace_edits(&edits, cx);
+                let made = plan.and_then(|plan| self.make_workspace_edit(plan, window, cx));
+                match made {
+                    Ok(made) => {
+                        self.remember(made);
+                        self.tell_moved(pending.take().expect("checked above"));
                     }
+                    Err(why) => problem = Some(why),
                 }
-                Err(why) => problem = Some(why),
+            } else {
+                match self.preview_edits(edits, verb, &mut pending, window, cx) {
+                    Ok(()) => {
+                        let (first, matches) = match found {
+                            Some((found, matches)) => (Some(found), Some(matches)),
+                            None => (None, self.old_mentions(&from, &to, cx)),
+                        };
+                        if let Some(matches) = matches {
+                            self.offer_matches(matches, first, cx);
+                        }
+                    }
+                    Err(why) => problem = Some(why),
+                }
             }
         }
-        // Still here if there is no preview.
+        // Still here if nothing was shown or made.
         if let Some(pending) = pending {
             match self.move_now(&from, &to, cx) {
                 Ok(_) => self.tell_moved(pending),

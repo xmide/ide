@@ -8589,6 +8589,106 @@ fn renaming_a_file_updates_what_refers_to_it_as_one_step(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn the_settings_say_what_a_move_does_with_what_refers_to_the_file(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+
+    let log = std::env::temp_dir().join(format!("xmide-move-setting-log-{}", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let home = TestFolder::new("move-setting-user", &["settings.toml"]);
+    let settings = home.0.join("settings.toml");
+    let set = |value: &str| {
+        let text = format!("explorer.update_references_on_move = \"{value}\"\n");
+        std::fs::write(&settings, text).unwrap();
+    };
+    set("apply");
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        crate::register_file_move_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+    });
+    let args = [
+        "--file-operations",
+        &format!("--log={}", log.display()) as &str,
+    ];
+    let (folder, workspace, editor, cx) = open_cards("move-setting", &args, cx);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    // A file that names the other as text, which no server knows of.
+    std::fs::write(root.join("app/notes.txt"), "see b.card\n").unwrap();
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let read = |name: &str| std::fs::read_to_string(root.join("app").join(name)).ok();
+        let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+        (text, read("b.card"), read("c.card"), read("notes.txt"))
+    };
+    // How many times the server was told of a move. Its log has no requests.
+    let heard = || {
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        let lines = log.lines().map(|line| serde_json::from_str(line).unwrap());
+        let told = lines.filter(|it: &Value| it["method"] == json!("workspace/didRenameFiles"));
+        told.count()
+    };
+    // Whether the move was made at once, with nobody asked.
+    let go = |from: &str, to: &str, cx: &mut gpui::VisualTestContext| {
+        let (from, to) = (root.join("app").join(from), root.join("app").join(to));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let moved = workspace.move_path(from, to, window, cx).unwrap();
+            matches!(moved, crate::file_moves::Moved::Done(_))
+        })
+    };
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.preview_rows(cx).is_some())
+    };
+    let one = |text: &str| Some(text.to_string());
+    let notes = one("see b.card\n");
+    let before = (
+        "one\ntwo\n\n".to_string(),
+        one("one more\n"),
+        None,
+        notes.clone(),
+    );
+    let after = (
+        "new\ntwo\n\n".to_string(),
+        None,
+        one("new more\n"),
+        notes.clone(),
+    );
+
+    // Apply: the changes of the server and the move, with nothing shown, as one step. What
+    // names the file as text is left alone.
+    assert!(!go("b.card", "c.card", cx), "the server is asked");
+    wait_until(&workspace, "the move", cx, &|_| {
+        root.join("app/c.card").is_file()
+    });
+    assert_eq!((state(cx), shown(cx)), (after.clone(), false));
+    wait_until(&workspace, "the server to hear", cx, &|_| heard() == 1);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_active_tab(window, cx)
+    });
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+    wait_until(&workspace, "the server to hear", cx, &|_| heard() == 2);
+
+    // Never: the file moves at once, the server is not asked, and is told.
+    set("never");
+    cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+    cx.run_until_parked();
+    assert!(go("b.card", "c.card", cx), "nobody is asked");
+    let moved = (before.0.clone(), None, one("one more\n"), notes.clone());
+    assert_eq!((state(cx), shown(cx)), (moved, false));
+    wait_until(&workspace, "the server to hear", cx, &|_| heard() == 3);
+
+    // Preview, which is also what a value that is not one of the three leaves it at.
+    assert!(go("c.card", "b.card", cx));
+    set("always");
+    cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+    cx.run_until_parked();
+    assert!(!go("b.card", "c.card", cx));
+    wait_until(&workspace, "the preview", cx, &|cx| shown(cx));
+    assert!(root.join("app/b.card").is_file());
+    wait_until(&workspace, "the server to hear", cx, &|_| heard() == 4);
+    let _ = std::fs::remove_file(&log);
+}
+
+#[gpui::test]
 fn a_move_offers_what_names_the_file(cx: &mut TestAppContext) {
     let files = ["docs/guide.md", "docs/more/x", "src/a.txt", "plain/b.txt"];
     let folder = TestFolder::new("move-mentions", &files);

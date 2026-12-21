@@ -151,6 +151,7 @@ fn init_settings(cx: &mut App) {
         .and_then(|()| xm_workspace::register_terminal_settings(&mut registry))
         .and_then(|()| xm_workspace::register_theme_settings(&mut registry))
         .and_then(|()| xm_workspace::register_exclude_settings(&mut registry))
+        .and_then(|()| xm_workspace::register_file_move_settings(&mut registry))
         .and_then(|()| xm_workspace::register_file_nesting_settings(&mut registry))
         .and_then(|()| xm_workspace::register_editor_association_settings(&mut registry))
         .expect("built-in settings are right");

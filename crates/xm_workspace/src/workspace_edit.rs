@@ -788,7 +788,7 @@ impl Workspace {
     /// Makes the planned changes: the files are created and renamed, then the files on disk
     /// are written, and all of that is taken back if some of it cannot be done; then the tabs
     /// follow their files and the open documents are changed.
-    fn make_workspace_edit(
+    pub(crate) fn make_workspace_edit(
         &mut self,
         plan: Plan,
         window: &mut Window,
