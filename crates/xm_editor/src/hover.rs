@@ -268,7 +268,7 @@ impl Editor {
     }
 
     /// Asks for hover where the cursor is: what the key does.
-    pub(crate) fn ask_hover_at_cursor(&mut self, cx: &mut Context<Self>) {
+    pub fn ask_hover_at_cursor(&mut self, cx: &mut Context<Self>) {
         self.ask_hover(self.selection().head(), cx);
     }
 

@@ -88,6 +88,7 @@ mod panel_header;
 mod panes;
 mod placeholder_panel;
 mod platform;
+mod problem_steps;
 mod problems_panel;
 mod project;
 mod project_roots;
@@ -241,6 +242,8 @@ actions!(
         ReplaceInFiles,
         NextSearchResult,
         PreviousSearchResult,
+        NextProblem,
+        PreviousProblem,
         OpenFile,
         OpenFolder,
         ClearRecent,
@@ -338,6 +341,12 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.previous_search_result",
         "Previous Search Result",
         PreviousSearchResult,
+    )?;
+    registry.register("workspace.next_problem", "Go to Next Problem", NextProblem)?;
+    registry.register(
+        "workspace.previous_problem",
+        "Go to Previous Problem",
+        PreviousProblem,
     )?;
     registry.register("workspace.open_file", "Open File...", OpenFile)?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;

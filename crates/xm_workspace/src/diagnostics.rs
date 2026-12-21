@@ -164,6 +164,14 @@ impl ListedProblem<'_> {
         }
     }
 
+    /// The byte of `text`, that of its file as it is now, it starts at.
+    pub(crate) fn offset_in(&self, text: &str) -> usize {
+        match self.place {
+            Place::InText(_, offset, _) => offset,
+            Place::Published(position, encoding) => encoding.offset(text, position),
+        }
+    }
+
     /// What puts the problems of a file in order: the worst first, then as they are in the
     /// text. Unlike [`start`](Self::start) it does not count lines.
     pub(crate) fn order(&self) -> (Severity, usize, u32) {
@@ -251,8 +259,8 @@ impl Workspace {
     }
 
     /// The diagnostics of the open file at `path`, from all its servers, in the order of
-    /// the text, but for those with no text to be shown on; with them, what the IDE itself
-    /// finds wrong in a file of its own (`run_file_marks.rs`).
+    /// the text; with them, what the IDE itself finds wrong in a file of its own
+    /// (`run_file_marks.rs`). The range of one with no text to be shown on is empty.
     pub fn diagnostics_of(&self, path: &Path) -> Vec<Diagnostic> {
         let documents = self
             .language_servers
@@ -261,7 +269,6 @@ impl Workspace {
         let of_file = documents.filter(|open| open.path == path);
         let mut diagnostics: Vec<Diagnostic> = of_file
             .flat_map(|open| &open.diagnostics)
-            .filter(|diagnostic| !diagnostic.range.is_empty())
             .cloned()
             .collect();
         diagnostics.extend(self.run_file_problem_of(path));
@@ -344,7 +351,9 @@ impl Workspace {
                 range: diagnostic.range,
                 color: color(diagnostic.problem.severity),
             };
-            let underlines: Vec<Underline> = diagnostics.into_iter().map(underline).collect();
+            let shown = |diagnostic: &Diagnostic| !diagnostic.range.is_empty();
+            let diagnostics = diagnostics.into_iter().filter(shown);
+            let underlines: Vec<Underline> = diagnostics.map(underline).collect();
             let editors = file
                 .views
                 .iter()

@@ -353,28 +353,30 @@ fn problem_row<E: ParentElement>(row: E, listed: &ListedProblem, colors: &ThemeC
 
 impl Workspace {
     /// Shows a problem of the file at `path`: the file, with the cursor where it starts.
+    /// Whether it could: the file may be gone, or not be shown as text.
     pub(crate) fn go_to_problem(
         &mut self,
         path: &Path,
         (position, encoding): ProblemPlace,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         self.open_file(path, window, cx);
         let Some(editor) = self.active_editor(cx) else {
-            return;
+            return false;
         };
         // A file that could not be opened leaves another one active.
         let view = editor.entity_id();
         let mut files = self.open_files.iter();
         let file = files.find(|file| file.views.contains(&view));
         if !file.is_some_and(|file| crate::file_tab::same_file(&file.path, path)) {
-            return;
+            return false;
         }
         editor.update(cx, |editor, cx| {
             let offset = encoding.offset(&editor.buffer().text(), position);
             editor.set_selections(Selection::cursor(offset).into(), cx);
         });
+        true
     }
 
     /// What the status bar says of the problems, and a click there shows the panel: nothing

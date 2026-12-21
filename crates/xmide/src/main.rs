@@ -49,6 +49,8 @@ fn default_keymap() -> Keymap {
         .bind("cmd-shift-h", "workspace.replace_in_files")
         .bind("f4", "workspace.next_search_result")
         .bind("shift-f4", "workspace.previous_search_result")
+        .bind("f8", "workspace.next_problem")
+        .bind("shift-f8", "workspace.previous_problem")
         .bind("cmd-o", "workspace.open_file")
         .bind("cmd-k cmd-o", "workspace.open_folder")
         .bind("cmd-n", "workspace.new_tab")

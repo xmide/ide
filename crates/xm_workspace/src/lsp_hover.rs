@@ -28,7 +28,10 @@ impl Workspace {
             return;
         };
         // What is already known about the place is said first: the diagnostics on it.
-        let on_place = |found: &crate::Diagnostic| found.range.contains(&place);
+        let on_place = |found: &crate::Diagnostic| {
+            // One without any text (an empty line) is at a place all the same.
+            found.range.contains(&place) || found.range.start == place
+        };
         let diagnostics = self.diagnostics_of(&file.path);
         let said = diagnostics.iter().filter(|found| on_place(found));
         let said: Vec<String> = said.map(diagnostic_text).collect();

@@ -32,6 +32,8 @@ fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vi
         xm_editor::register_actions(&mut registry).unwrap();
         let keymap = Keymap::new()
             .bind("cmd-b", "workspace.toggle_side_dock")
+            .bind("f8", "workspace.next_problem")
+            .bind("shift-f8", "workspace.previous_problem")
             .bind("cmd-alt-b", "workspace.toggle_secondary_side_dock")
             .bind("cmd-j", "workspace.toggle_bottom_dock")
             .bind("cmd-shift-p", "workspace.toggle_command_palette")
@@ -7658,6 +7660,89 @@ fn the_problems_panel_lists_them_by_file_and_goes_to_them(cx: &mut TestAppContex
     workspace.update(cx, |workspace, cx| workspace.stop_language_servers(cx));
     cx.run_until_parked();
     assert_eq!(rows(cx), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn the_next_and_the_previous_problem_are_gone_to_and_said(cx: &mut TestAppContext) {
+    let files = ["app/cards.toml", "app/a.card", "app/quiet.card"];
+    let folder = TestFolder::new("problem-steps", &files);
+    let (first, quiet) = (folder.0.join("app/a.card"), folder.0.join("app/quiet.card"));
+    std::fs::write(&first, "héllo wörld\nsecond line\n").unwrap();
+    std::fs::write(&quiet, "héllo\nwörld\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let says = ["--diagnose".to_owned(), "--diagnose-beside".to_owned()];
+    cx.update(|_, cx| declare_card_server(&says, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&first, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let start = std::time::Instant::now();
+    while workspace.read_with(cx, |workspace, _| workspace.problem_counts()) != (3, 3) {
+        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        assert!(waited, "timed out waiting for the problems");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_language_servers(cx);
+            workspace.sync_documents(cx);
+        });
+        cx.run_until_parked();
+    }
+    // The file that is not there is none to stop in.
+    workspace.update(cx, |workspace, cx| {
+        let problems = &mut workspace.language_servers[0].problems;
+        problems.retain(|path, _| !path.ends_with("a.card.other"));
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    // Where the cursor is, and the first line of what is said there.
+    let press = |keys: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.active_editor(cx).unwrap();
+            let editor = editor.read(cx);
+            let view = workspace.area.pane.read(cx).active_view().unwrap();
+            let view = view.entity_id();
+            let mut files = workspace.open_files.iter();
+            let file = files.find(|file| file.views.contains(&view)).unwrap();
+            let name = file.path.file_name().unwrap().to_string_lossy();
+            let said = editor.hover_text().unwrap_or_default();
+            let said = said.lines().next().unwrap_or_default();
+            let at = workspace.position_status(cx).unwrap();
+            format!("{name} {at} {said}")
+        })
+    };
+    // From the start of the first file through it, into the next one, whose second problem
+    // is past its end, and around.
+    let stops = [
+        "a.card 1:2 fake: an error",
+        "a.card 2:1 fake: a warning",
+        "quiet.card 2:1 fake: an error",
+        "quiet.card 3:1 fake: a warning",
+    ];
+    assert_eq!(press("cmd-up", cx), "a.card 1:1 ");
+    for stop in stops.iter().chain(&stops) {
+        assert_eq!(press("f8", cx), *stop);
+    }
+    // And back.
+    for stop in stops.iter().rev().skip(1).chain(stops.iter().rev()) {
+        assert_eq!(press("shift-f8", cx), *stop);
+    }
+    // From where the cursor is, not from the last stop.
+    assert_eq!(press("cmd-down f8", cx), stops[2]);
+    // Hints are not stopped at.
+    workspace.update(cx, |workspace, _| {
+        for open in &mut workspace.language_servers[0].documents {
+            for found in &mut open.diagnostics {
+                if found.problem.severity == Severity::Warning {
+                    found.problem.severity = Severity::Hint;
+                }
+            }
+        }
+    });
+    assert_eq!(press("f8", cx), stops[0]);
+    assert_eq!(press("f8", cx), stops[2]);
 }
 
 #[gpui::test]

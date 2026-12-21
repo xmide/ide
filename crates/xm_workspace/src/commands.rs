@@ -54,6 +54,11 @@ impl Workspace {
         let previous: Act = |it, w, cx| it.step_search_result(false, w, cx);
         let root = on::<NextSearchResult>(root, found, next, cx);
         let root = on::<PreviousSearchResult>(root, found, previous, cx);
+        let wrong = self.problem_counts() != (0, 0);
+        let next: Act = |it, w, cx| it.step_problem(true, w, cx);
+        let previous: Act = |it, w, cx| it.step_problem(false, w, cx);
+        let root = on::<NextProblem>(root, wrong, next, cx);
+        let root = on::<PreviousProblem>(root, wrong, previous, cx);
 
         // The active tab. The tab actions belong to the panes, which handle them when the focus
         // is in one. These are reached when it is not (after a click on a dock): the action is
