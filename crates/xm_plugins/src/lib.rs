@@ -1095,6 +1095,15 @@ impl Plugins {
                 let kept = cx.default_global::<RunConfigurations>();
                 kept.set(&plugin_id, &root, all);
             }
+            // The workspaces that run the server tell it (decision-71).
+            PluginEvent::LanguageServerSettingsSet {
+                plugin_id,
+                server,
+                root,
+                settings,
+            } => cx
+                .default_global::<LanguageServerRegistry>()
+                .set_settings(&plugin_id, &server, &root, settings),
             PluginEvent::RunDiscoveryFailed {
                 plugin_id,
                 root,

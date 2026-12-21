@@ -29,7 +29,7 @@ mod watched_files;
 mod workspace_edit;
 
 pub use completion::{Completed, completion_items, completion_triggers, provides_completion};
-pub use configuration::configuration_answer;
+pub use configuration::{configuration_answer, settings_over};
 pub use connection::{Connection, Incoming, RequestError};
 pub use definition::{definition_places, file_path, provides_definition};
 pub use file_operations::{asks_before_rename, hears_of_rename, rename_files_params};

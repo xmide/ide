@@ -20,7 +20,7 @@ use xm_plugin_api::guest::{
         TextAlign,
     },
     editor::{self, InstanceId, Request, TextEdit},
-    files,
+    files, language_servers,
     process::{self, OutputStream, ProcessId, SpawnOptions},
     run::{self, BuildStep, DebugRequest, RunConfiguration, RunDebug},
     tab,
@@ -30,6 +30,19 @@ use xm_plugin_api::guest::{
         TableColumn, TableSort, TextInput, Tree,
     },
 };
+
+/// The projects it was asked what can be run in: where its language server, if the manifest
+/// has one, is told what to greet with.
+static ROOTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Gives the server `cards-ls` the plugin's greeting in the project at `root`. The manifest of
+/// most tests has no such server, which is no news.
+fn tell_server(root: &str) {
+    if let Some(SettingValue::Text(greeting)) = guest::get_setting("greeting", Some(root)) {
+        let settings = format!(r#"{{"cards": {{"greeting": "{greeting}"}}}}"#);
+        let _ = language_servers::set_settings("cards-ls", root, &settings);
+    }
+}
 
 // Node ids of the view. They never change, so the IDE keeps the typed text across updates.
 const ROOT: NodeId = 1;
@@ -312,6 +325,21 @@ impl Plugin for Hello {
         match id.as_str() {
             "say-hello" => {
                 guest::show_message(MessageLevel::Info, "Hello from a plugin");
+                Ok(())
+            }
+            // Not in the manifest: what the IDE answers to settings it does not take.
+            "refused-settings" => {
+                let tries = [
+                    ("cards-ls", "/elsewhere", "{}"),
+                    ("nobody", "/cards", "{}"),
+                    ("plain-ls", "/cards", "{}"),
+                    ("cards-ls", "/cards", "[1]"),
+                    ("cards-ls", "/cards", "{"),
+                ];
+                for (server, root, settings) in tries {
+                    let refused = language_servers::set_settings(server, root, settings);
+                    guest::show_message(MessageLevel::Info, &format!("{refused:?}"));
+                }
                 Ok(())
             }
             // A question: the answer comes to handle_notification_closed.
@@ -854,6 +882,11 @@ impl Plugin for Hello {
     /// Says which settings changed and what they are now: the user's, and in the project in
     /// /work/a. Another plugin's cannot be read.
     fn handle_settings_changed(keys: Vec<String>) {
+        ROOTS
+            .lock()
+            .unwrap()
+            .iter()
+            .for_each(|root| tell_server(root));
         let text = |value: Option<SettingValue>| match value {
             Some(SettingValue::Text(it)) => it,
             Some(SettingValue::Boolean(it)) => it.to_string(),
@@ -867,12 +900,16 @@ impl Plugin for Hello {
         });
         let values: Vec<_> = values.collect();
         let other = text(guest::get_setting("xmide.other.greeting", None));
-        let text = format!("Settings changed: {}; another's: {other}", values.join(", "));
+        let text = format!(
+            "Settings changed: {}; another's: {other}",
+            values.join(", ")
+        );
         guest::show_message(MessageLevel::Info, &text);
     }
 
     /// Says which project is closed, and whether its files can still be listed.
     fn handle_project_closed(root: String, project: String) {
+        ROOTS.lock().unwrap().retain(|it| *it != root);
         let files = match files::list_files(&root, &[]) {
             Ok(_) => "still there",
             Err(_) => "out of reach",
@@ -887,6 +924,12 @@ impl Plugin for Hello {
             LogLevel::Debug,
             &format!("what runs of {project} in {root}"),
         );
+        tell_server(&root);
+        let mut roots = ROOTS.lock().unwrap();
+        if !roots.contains(&root) {
+            roots.push(root.clone());
+        }
+        drop(roots);
         let deal = RunConfiguration {
             id: "deal".into(),
             label: "Deal the cards".into(),

@@ -262,6 +262,18 @@ pub trait HostHandler: Send + 'static {
     ) {
     }
 
+    /// The plugin gives its language server `server` settings of its own, a JSON object, in
+    /// the project at `root`, replacing what it gave before; `None` when they are forgotten,
+    /// as the project is closed. By default it is dropped.
+    fn set_language_server_settings(
+        &mut self,
+        _plugin_id: &str,
+        _server: &str,
+        _root: &str,
+        _settings: Option<serde_json::Value>,
+    ) {
+    }
+
     /// The plugin opens a view tab: an editor instance without a file, named `instance`
     /// (chosen by the host, from [`FIRST_TAB_INSTANCE`] up), with its title and first tree.
     /// By default it is dropped, as are the three calls below.
@@ -463,6 +475,10 @@ struct State {
     test_roots: HashSet<String>,
     /// The project roots the plugin was asked what can be run in.
     run_roots: HashSet<String>,
+    /// The language servers of the manifest that take settings.
+    settable_servers: HashSet<String>,
+    /// Those the plugin gave settings to, each with the root.
+    set_servers: HashSet<(String, String)>,
     /// The projects, as a root and its kind, the plugin was asked about in either way and
     /// not told are closed.
     projects: HashSet<(String, String)>,
@@ -631,6 +647,16 @@ impl bindings::xmide::plugin::editor::Host for State {
 }
 
 impl State {
+    /// An error for a root the plugin was not asked about, or that is closed.
+    fn check_root(&self, root: &str) -> Result<(), String> {
+        match self.test_roots.contains(root) || self.run_roots.contains(root) {
+            true => Ok(()),
+            false => Err(format!(
+                "{root} is not a project the plugin was asked about"
+            )),
+        }
+    }
+
     /// Does something with the files of `root`, if the plugin was asked about it and has time
     /// left for that: until when is given to `work`.
     fn with_files<T>(
@@ -638,11 +664,7 @@ impl State {
         root: &str,
         work: impl FnOnce(&Path, Instant) -> Result<T, String>,
     ) -> Result<T, String> {
-        if !self.test_roots.contains(root) && !self.run_roots.contains(root) {
-            return Err(format!(
-                "{root} is not a project the plugin was asked about"
-            ));
-        }
+        self.check_root(root)?;
         let time = &mut self.files_time;
         if time.left.is_zero() {
             return Err(files::OUT_OF_TIME.into());
@@ -678,6 +700,31 @@ impl bindings::xmide::plugin::run::Host for State {
             self.handler
                 .set_run_configurations(plugin_id, &root, configurations);
         }
+    }
+}
+
+impl bindings::xmide::plugin::language_servers::Host for State {
+    fn set_settings(
+        &mut self,
+        server: String,
+        root: String,
+        settings: String,
+    ) -> Result<(), String> {
+        if !self.settable_servers.contains(&server) {
+            return Err(format!(
+                "{server} is not a language server with settings in the manifest"
+            ));
+        }
+        self.check_root(&root)?;
+        let settings: serde_json::Value = serde_json::from_str(&settings)
+            .map_err(|error| format!("the settings are not JSON: {error}"))?;
+        if !settings.is_object() {
+            return Err("the settings are not a JSON object".into());
+        }
+        self.handler
+            .set_language_server_settings(&self.plugin_id, &server, &root, Some(settings));
+        self.set_servers.insert((server, root));
+        Ok(())
     }
 }
 
@@ -934,6 +981,12 @@ impl PluginHost {
             documents: HashSet::new(),
             test_roots: HashSet::new(),
             run_roots: HashSet::new(),
+            settable_servers: {
+                let servers = manifest.language_servers.iter();
+                let settable = servers.filter(|server| server.settings.is_some());
+                settable.map(|server| server.id.clone()).collect()
+            },
+            set_servers: HashSet::new(),
             projects: HashSet::new(),
             test_runs: HashSet::new(),
             debug_runs: HashSet::new(),
@@ -1324,8 +1377,9 @@ impl Plugin {
     }
 
     /// Tells the plugin that the project at `root`, of the kind `project`, is not open any
-    /// more, if it was asked about it: from now on what it says of that root is dropped and
-    /// the files there are out of its reach, unless it was also asked about a project of
+    /// more, if it was asked about it: from now on what it says of that root is dropped, the
+    /// files there are out of its reach and the settings it gave its language servers there
+    /// are forgotten, unless it was also asked about a project of
     /// another kind there. What it says of runs that are going still reaches the handler.
     /// Does nothing for a project it was not asked about, or was told of already.
     ///
@@ -1340,6 +1394,11 @@ impl Plugin {
         if !state.projects.iter().any(|(other, _)| *other == root) {
             state.test_roots.remove(&root);
             state.run_roots.remove(&root);
+            for (server, _) in state.set_servers.extract_if(|(_, of)| *of == root) {
+                state
+                    .handler
+                    .set_language_server_settings(&state.plugin_id, &server, &root, None);
+            }
         }
         self.call(|exports, store| exports.call_handle_project_closed(store, &root, project))
     }

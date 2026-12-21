@@ -13,6 +13,10 @@
 //! again while its declaration and root stay. The user can also stop one, which then stays
 //! stopped, and start it again (see `language_servers_popup.rs`).
 //!
+//! A server is told its settings when it is ready, and again when they change: those of its
+//! declaration, with what its owner gave for the root ([`LanguageServerRegistry::set_settings`])
+//! laid over them.
+//!
 //! Each server has an output channel ([`OutputChannels`]) for what it prints on its standard
 //! error, where servers log, and for how it ended. The channel goes when the workspace
 //! stops the server; that of a server that failed stays to be read, as long as the server
@@ -27,7 +31,7 @@ use serde_json::{Value, json};
 use xm_lsp::lsp_types::FileChangeType;
 use xm_lsp::{
     FileWatchers, LanguageServer, ResponseError, ServerEvent, ServerSpec, client_capabilities,
-    configuration_answer,
+    configuration_answer, settings_over,
 };
 use xm_project::{FileChange, ProjectRoot};
 
@@ -54,6 +58,14 @@ pub struct DeclaredLanguageServer {
     /// The settings it is given, an object of sections. `None` if it is given none, and then
     /// it is not told that it can ask for them.
     pub settings: Option<Value>,
+}
+
+/// The settings an owner gave one of its servers in one root.
+struct GivenSettings {
+    owner: Arc<str>,
+    server: Arc<str>,
+    root: PathBuf,
+    settings: Value,
 }
 
 impl DeclaredLanguageServer {
@@ -85,6 +97,7 @@ impl DeclaredLanguageServer {
 #[derive(Default)]
 pub struct LanguageServerRegistry {
     servers: Vec<DeclaredLanguageServer>,
+    given: Vec<GivenSettings>,
 }
 
 impl Global for LanguageServerRegistry {}
@@ -97,6 +110,40 @@ impl LanguageServerRegistry {
     /// Removes every server of `owner`, as when a plugin is unloaded.
     pub fn unregister_owner(&mut self, owner: &str) {
         self.servers.retain(|server| &*server.owner != owner);
+        self.given.retain(|given| &*given.owner != owner);
+    }
+
+    /// `owner` gives its server `server` settings in the project at the folder `root`, laid
+    /// over those of the declaration, in place of what it gave before; `None` takes them
+    /// away. The workspaces that run it there tell it the next time they look.
+    pub fn set_settings(
+        &mut self,
+        owner: &str,
+        server: &str,
+        root: &Path,
+        settings: Option<Value>,
+    ) {
+        self.given.retain(|given| {
+            !(&*given.owner == owner && &*given.server == server && given.root == root)
+        });
+        self.given.extend(settings.map(|settings| GivenSettings {
+            owner: owner.into(),
+            server: server.into(),
+            root: root.into(),
+            settings,
+        }));
+    }
+
+    /// The settings `server` has in `root` now. `None` for one declared without any.
+    fn settings_of(&self, server: &DeclaredLanguageServer, root: &Path) -> Option<Value> {
+        let settings = server.settings.clone()?;
+        let is_it = |given: &&GivenSettings| {
+            given.owner == server.owner && given.server == server.id && given.root == root
+        };
+        Some(match self.given.iter().find(is_it) {
+            Some(given) => settings_over(settings, &given.settings),
+            None => settings,
+        })
     }
 }
 
@@ -129,6 +176,10 @@ pub struct RunningLanguageServer {
 pub(crate) struct Running {
     pub(crate) declared: DeclaredLanguageServer,
     pub(crate) root: String,
+    /// The same as a whole path.
+    folder: PathBuf,
+    /// The settings it was last told.
+    settings: Option<Value>,
     /// The id of its output channel.
     channel: SharedString,
     /// What it finds wrong in the files that are not among its `documents`, for each that
@@ -222,9 +273,30 @@ impl Workspace {
             self.language_servers.push(running);
             changed = true;
         }
+        self.tell_settings(cx);
         if changed {
             self.underline_diagnostics(cx);
             cx.notify();
+        }
+    }
+
+    /// Tells each ready server its settings, if they are not those it was last told.
+    fn tell_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(registry) = cx.try_global::<LanguageServerRegistry>() else {
+            return;
+        };
+        for running in &mut self.language_servers {
+            let (LanguageServerState::Ready, Some(server)) = (running.state, &running.server)
+            else {
+                continue;
+            };
+            let settings = registry.settings_of(&running.declared, &running.folder);
+            if settings != running.settings {
+                // Some servers take them from here, others only learn that they have to ask.
+                let params = json!({"settings": settings});
+                running.settings = settings;
+                server.notify("workspace/didChangeConfiguration", params);
+            }
         }
     }
 
@@ -322,6 +394,8 @@ impl Workspace {
         let mut running = Running {
             declared,
             root,
+            folder: folder.clone(),
+            settings: None,
             channel: channel.into(),
             serial,
             state: LanguageServerState::Starting,
@@ -389,21 +463,14 @@ impl Workspace {
         match event {
             ServerEvent::Ready => {
                 running.state = LanguageServerState::Ready;
-                // Before any document. Some servers take them from here, others only learn
-                // that they have to ask.
-                if let (Some(server), Some(settings)) =
-                    (&running.server, &running.declared.settings)
-                {
-                    let params = json!({"settings": settings});
-                    server.notify("workspace/didChangeConfiguration", params);
-                }
+                // Before any document.
+                self.tell_settings(cx);
                 self.sync_documents(cx);
             }
             // Nothing else a server asks for is done yet.
             ServerEvent::Request { id, method, params } => {
                 let answer = if method == "workspace/configuration" {
-                    let settings = running.declared.settings.as_ref();
-                    Ok(configuration_answer(settings, &params))
+                    Ok(configuration_answer(running.settings.as_ref(), &params))
                 } else {
                     let answer = running.watchers.answer(&method, &params);
                     answer.unwrap_or(Err(ResponseError::method_not_found(&method)))

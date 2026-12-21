@@ -7244,6 +7244,73 @@ fn a_language_server_is_told_its_settings_and_answered_when_it_asks(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_language_server_is_told_when_its_owner_gives_it_other_settings(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+
+    let folder = TestFolder::new("given-settings", &["app/cards.toml", "app/a.card"]);
+    let log = TestFolder::new("given-settings-log", &["log"]);
+    let log = log.0.join("log");
+    let args = [format!("--log={}", log.display())];
+    let (workspace, cx) = open_workspace(cx);
+    let give = |server: &str, root: &str, settings: Option<Value>, cx: &mut App| {
+        let root = folder.0.canonicalize().unwrap().join(root);
+        cx.default_global::<LanguageServerRegistry>()
+            .set_settings("cards", server, &root, settings);
+    };
+    // Given before the server is started, and for others than it.
+    cx.update(|_, cx| {
+        declare_card_server_with(&args, Some(json!({"cards": {"size": 3}})), cx);
+        give(
+            "card-ls",
+            "app",
+            Some(json!({"cards": {"suit": "cups"}})),
+            cx,
+        );
+        give("card-ls", "", Some(json!({"wrong": "root"})), cx);
+        give("other-ls", "app", Some(json!({"wrong": "server"})), cx);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(folder.0.join("app/a.card"), window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    // Every settings the servers were told, since the start.
+    let told = |count: usize, cx: &mut gpui::VisualTestContext| -> Vec<Value> {
+        let all = || -> Vec<Value> {
+            let log = std::fs::read_to_string(&log).unwrap_or_default();
+            let lines = log
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap());
+            let lines = lines.filter(|it| it["method"] == "workspace/didChangeConfiguration");
+            lines.map(|it| it["params"]["settings"].clone()).collect()
+        };
+        wait_until(&workspace, "the settings", cx, &|_| all().len() >= count);
+        all()
+    };
+    let both = json!({"cards": {"size": 3, "suit": "cups"}});
+    assert_eq!(told(1, cx), std::slice::from_ref(&both));
+
+    // Others while it runs; the same again are no news.
+    let other = Some(json!({"cards": {"size": 4}}));
+    cx.update(|_, cx| give("card-ls", "app", other.clone(), cx));
+    let four = json!({"cards": {"size": 4}});
+    assert_eq!(told(2, cx), [both.clone(), four.clone()]);
+    cx.update(|_, cx| give("card-ls", "app", other, cx));
+
+    // Started again, it is told them from the start.
+    let serial = workspace.read_with(cx, |workspace, _| workspace.language_servers[0].serial);
+    workspace.update(cx, |workspace, cx| {
+        workspace.restart_language_server(serial, cx);
+    });
+    assert_eq!(told(3, cx), [both.clone(), four.clone(), four.clone()]);
+
+    // Taken away, those of the declaration are left.
+    cx.update(|_, cx| give("card-ls", "app", None, cx));
+    let own = json!({"cards": {"size": 3}});
+    assert_eq!(told(4, cx), [both, four.clone(), four, own]);
+}
+
+#[gpui::test]
 fn a_language_server_without_settings_is_told_of_none(cx: &mut TestAppContext) {
     use serde_json::json;
 

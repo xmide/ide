@@ -169,6 +169,17 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
         "the plugin world imports the run interface"
     );
 
+    let servers = &resolve.interfaces[package.interfaces["language-servers"]];
+    let functions: Vec<&str> = servers.functions.keys().map(String::as_str).collect();
+    assert_eq!(functions, ["set-settings"]);
+    assert!(
+        world
+            .imports
+            .keys()
+            .any(|key| *key == WorldKey::Interface(package.interfaces["language-servers"])),
+        "the plugin world imports the language-servers interface"
+    );
+
     let decorations = &resolve.interfaces[package.interfaces["decorations"]];
     let functions: Vec<&str> = decorations.functions.keys().map(String::as_str).collect();
     assert_eq!(functions, ["set", "clear"]);

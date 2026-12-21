@@ -222,6 +222,14 @@ pub enum PluginEvent {
         root: PathBuf,
         configurations: Vec<RunConfiguration>,
     },
+    /// A plugin gave its language server `server` settings in the project at `root`, as
+    /// [`HostHandler::set_language_server_settings`]; `None` when they are forgotten.
+    LanguageServerSettingsSet {
+        plugin_id: String,
+        server: String,
+        root: PathBuf,
+        settings: Option<serde_json::Value>,
+    },
     /// A plugin could not be asked what can be run in `root`, as
     /// [`PluginEvent::ViewEventFailed`].
     RunDiscoveryFailed {
@@ -508,6 +516,21 @@ impl HostHandler for Forward {
             plugin_id: plugin_id.into(),
             root: root.into(),
             configurations,
+        });
+    }
+
+    fn set_language_server_settings(
+        &mut self,
+        plugin_id: &str,
+        server: &str,
+        root: &str,
+        settings: Option<serde_json::Value>,
+    ) {
+        (self.emit)(PluginEvent::LanguageServerSettingsSet {
+            plugin_id: plugin_id.into(),
+            server: server.into(),
+            root: root.into(),
+            settings,
         });
     }
 

@@ -745,12 +745,35 @@ documentation says:
 rust-analyzer.check.command = "clippy"
 ```
 
-They are the same in every project. The server is sent all of them once it has started
+These are the same in every project. The server is sent all of them once it has started
 (`workspace/didChangeConfiguration`), and each section it asks for (`workspace/configuration`),
 null for one that is not there. They can hold anything but dates. A server without this table is
 not told that it can ask; an empty one (`settings = {}`) says that it can.
 
-The plugin's code is not called for any of this.
+What depends on the project is given by the plugin's code while it runs, laid over the settings
+of the manifest, with `guest::language_servers`, from
+[`wit/language-servers.wit`](wit/language-servers.wit):
+
+```rust
+/// Gives rust-analyzer the check the user chose for the project at `root`.
+fn choose_check(root: &str) {
+    if let Some(SettingValue::Text(check)) = guest::get_setting("check", Some(root)) {
+        let settings = format!(r#"{{"rust-analyzer": {{"check": {{"command": "{check}"}}}}}}"#);
+        if let Err(error) = language_servers::set_settings("rust-analyzer", root, &settings) {
+            guest::log(LogLevel::Error, &error);
+        }
+    }
+}
+```
+
+The settings are a JSON object as text, and replace all that was given before for that server
+and project; `{}` goes back to the manifest's. The server is not started again: it is told, now
+if it runs or when it starts. This works for a server whose manifest entry has `settings`, also
+empty, and in a project the plugin was asked about with `discover_tests` or
+`discover_run_configurations`, until `handle_project_closed`. So a good place to call it is in
+one of these two, and again in `handle_settings_changed` for the projects it was asked about.
+
+Otherwise the plugin's code is not called for any of this.
 
 ## Debuggers
 
@@ -983,6 +1006,7 @@ away.
 | `tests::debug(run, how)` | Says what to debug, for a run started with `debug_test` |
 | `tests::finish(run)` | Ends a run |
 | `run::set_configurations(root, configurations)` | Says what can be run in a project |
+| `language_servers::set_settings(server, root, settings)` | Gives one of the plugin's language servers its settings in a project |
 | `files::list_files(root, patterns)` | The files of a project the IDE asked about |
 | `files::read_file(root, path)` | Reads one of them |
 | `process::spawn(options)` | Starts a process; needs the `process` capability |

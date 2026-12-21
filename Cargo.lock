@@ -8385,6 +8385,7 @@ dependencies = [
  "ignore",
  "image",
  "resvg",
+ "serde_json",
  "wasmtime 51.0.1",
  "wasmtime-wasi",
  "xm_plugin_api",

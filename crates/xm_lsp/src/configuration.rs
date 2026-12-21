@@ -20,6 +20,21 @@ pub fn configuration_answer(settings: Option<&Value>, params: &Value) -> Value {
     answers.map(Option::unwrap_or_default).collect()
 }
 
+/// The settings `over` laid over those of `base`: where both have an object under a name it is
+/// made of both, and anything else of `over` is in place of what `base` has there.
+pub fn settings_over(mut base: Value, over: &Value) -> Value {
+    match (&mut base, over) {
+        (Value::Object(under), Value::Object(over)) => {
+            for (name, value) in over {
+                let old = under.remove(name).unwrap_or_default();
+                under.insert(name.clone(), settings_over(old, value));
+            }
+            base
+        }
+        _ => over.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -55,5 +70,19 @@ mod tests {
         let none = configuration_answer(None, &json!({"items": [{"section": "size"}, {}]}));
         assert_eq!(none, json!([null, null]));
         assert_eq!(configuration_answer(None, &json!({})), json!([]));
+    }
+
+    #[test]
+    fn settings_are_laid_over_others_object_by_object() {
+        let base = json!({"a": {"b": 1, "c": [1, 2]}, "d": {"e": 1}, "f": true});
+        let over = json!({"a": {"c": [3], "g": {"h": 1}}, "d": null, "i": "new"});
+        let both = json!({
+            "a": {"b": 1, "c": [3], "g": {"h": 1}},
+            "d": null,
+            "f": true,
+            "i": "new",
+        });
+        assert_eq!(settings_over(base.clone(), &over), both);
+        assert_eq!(settings_over(base.clone(), &json!({})), base);
     }
 }

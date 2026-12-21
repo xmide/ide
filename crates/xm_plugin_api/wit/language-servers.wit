@@ -1,0 +1,28 @@
+/// Language servers: the settings a plugin gives a server of its own for one project, such as
+/// the interpreter the user chose there.
+///
+/// The manifest's `contributes.language-servers` names the servers, which the IDE starts and
+/// talks to itself. One whose entry has a table `settings`, which may be empty, is given those
+/// in every project, and what the plugin says here is laid over them (decision-71).
+///
+/// `root` is the folder of a project the IDE asked the plugin about, with `discover-tests` or
+/// `discover-run-configurations`, as it was given there, until `handle-project-closed`: the
+/// manifest's `contributes.tests` or `contributes.run` has to name its kind. Being asked is a
+/// good moment to give the settings: the server may not have started yet, and does not wait
+/// for them.
+interface language-servers {
+    /// Gives the server `server`, an id of the manifest's, its settings in the project at
+    /// `root`: a JSON object as text, named and nested as in the manifest. Where both have an
+    /// object under a name it is made of both; anything else here is in place of the
+    /// manifest's. All of it, replacing what the plugin gave before for that server and root:
+    /// `{}` goes back to the manifest's.
+    ///
+    /// A server that runs is told soon after, without being started again, and one that is
+    /// started later gets them from the start. They are kept until the project is closed or
+    /// the plugin is unloaded.
+    ///
+    /// Fails, and changes nothing, for a server the manifest does not name or that has no
+    /// `settings` there, a root the plugin was not asked about, and a text that is not a JSON
+    /// object. Needs no capability of its own.
+    set-settings: func(server: string, root: string, settings: string) -> result<_, string>;
+}

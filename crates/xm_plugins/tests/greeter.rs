@@ -1473,6 +1473,11 @@ fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut Tes
         fs::write(project.join(file), "").unwrap();
     }
 
+    cx.update(|cx| {
+        let registry = xm_settings::SettingsRegistry::default();
+        let file = Some(root.join("settings.toml"));
+        xm_settings::Settings::init(registry, file, cx);
+    });
     start(&plugins_dir, cx);
     let (workspace, cx) = cx.add_window_view(workspace_with_docks);
     workspace.update_in(cx, |workspace, window, cx| {
@@ -1530,12 +1535,27 @@ fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut Tes
         "xmide.hello/cards-ls in one: Ready",
     ];
     wait_for("the server of the first root", cx, |cx| look(cx).0 == one);
-    let cards = r#"{"size":3,"suits":["cups"]}"#;
-    let answered = format!(r#""answered":[3,{cards},null,{{"cards":{cards}}}]"#);
-    wait_for("its settings", cx, |cx| {
-        look(cx);
-        fs::read_to_string(&log).is_ok_and(|log| log.contains(&answered))
+    // Those of the manifest, with what the plugin gave for the root.
+    let answered = |greeting: &str, cx: &mut VisualTestContext| {
+        let cards = format!(r#"{{"greeting":"{greeting}","size":3,"suits":["cups"]}}"#);
+        let answered = format!(r#""answered":[3,{cards},null,{{"cards":{cards}}}]"#);
+        wait_for("its settings", cx, |cx| {
+            look(cx);
+            fs::read_to_string(&log).is_ok_and(|log| log.contains(&answered))
+        });
+    };
+    answered("Hello", cx);
+    // The plugin gives others, as its own setting changed: the same process is told.
+    let (_, before) = look(cx);
+    cx.update(|_, cx| {
+        let settings = xm_settings::Settings::global(cx).unwrap();
+        let value = xm_settings::Value::Text("Hi".into());
+        let key = "xmide.hello.greeting";
+        let set = settings.update(cx, |it, cx| it.set(key, Some(&value), None, cx));
+        set.unwrap();
     });
+    answered("Hi", cx);
+    assert_eq!(look(cx).1, before);
 
     // Two files of another root, which is a project for both plugins: one server each, and
     // they all run at once.

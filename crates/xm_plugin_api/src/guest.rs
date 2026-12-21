@@ -338,6 +338,12 @@ pub mod run {
     };
 }
 
+/// The settings of the plugin's language servers in one project: the `language-servers`
+/// interface.
+pub mod language_servers {
+    pub use super::bindings::xmide::plugin::language_servers::set_settings;
+}
+
 /// The files of the projects the IDE asked the plugin about, to list and read: the `files`
 /// interface.
 pub mod files {

@@ -133,6 +133,18 @@ impl HostHandler for Recorder {
         self.0.lock().unwrap().push(line);
     }
 
+    fn set_language_server_settings(
+        &mut self,
+        plugin_id: &str,
+        server: &str,
+        root: &str,
+        settings: Option<serde_json::Value>,
+    ) {
+        let settings = settings.map(|settings| settings.to_string());
+        let line = format!("{plugin_id} settings of {server} in {root}: {settings:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
     fn set_run_configurations(&mut self, plugin_id: &str, root: &str, all: Vec<RunConfiguration>) {
         let mut lines = vec![format!("{plugin_id} runs in {root}:")];
         for it in all {
@@ -865,6 +877,64 @@ fn a_plugin_reads_its_own_settings_and_is_told_which_changed() {
         .unwrap();
     let back = "greeting = Hello / Hello, loud = true / true";
     assert_eq!(since(start), [told(back)]);
+}
+
+#[test]
+fn a_plugin_gives_its_language_servers_settings_in_the_projects_it_was_asked_about() {
+    // The fixture with a server that takes settings, and one that does not.
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("server-settings");
+    fs::create_dir_all(&folder).unwrap();
+    fs::copy(
+        fixture_folder().join(common::WASM),
+        folder.join(common::WASM),
+    )
+    .unwrap();
+    let server = |id: &str, settings: &str| {
+        format!(
+            "\n[[contributes.language-servers]]\nid = \"{id}\"\nlanguages = [\"greeting\"]\n\
+             projects = [\"cards\"]\nprogram = \"ls\"\n{settings}\n"
+        )
+    };
+    let manifest = fs::read_to_string(fixture_folder().join(MANIFEST_FILE)).unwrap();
+    let manifest = manifest.replace("entry = ", "capabilities = [\"process\"]\nentry = ")
+        + &server("cards-ls", "settings = {}")
+        + &server("plain-ls", "");
+    fs::write(folder.join(MANIFEST_FILE), manifest).unwrap();
+    let recorder = Recorder::default();
+    let mut plugin = PluginHost::new()
+        .load(&folder, Box::new(recorder.clone()))
+        .unwrap();
+    plugin.activate().unwrap();
+    let about_servers = || -> Vec<String> {
+        let mut calls = recorder.calls();
+        calls.retain(|line| line.contains("settings of"));
+        calls
+    };
+
+    let cards = Path::new("/cards");
+    plugin.discover_run_configurations(cards, "cards").unwrap();
+    let given = |settings: &str| format!("xmide.hello settings of cards-ls in /cards: {settings}");
+    let first = given(r#"Some("{\"cards\":{\"greeting\":\"Hello\"}}")"#);
+    assert_eq!(about_servers(), std::slice::from_ref(&first));
+
+    // Refused, and nobody hears of it: a root it was not asked about, servers it cannot set,
+    // and what is not a JSON object.
+    let start = recorder.calls().len();
+    plugin.run_command("refused-settings").unwrap();
+    let refused = [
+        "/elsewhere is not a project the plugin was asked about",
+        "nobody is not a language server with settings in the manifest",
+        "plain-ls is not a language server with settings in the manifest",
+        "the settings are not a JSON object",
+        "the settings are not JSON: EOF while parsing an object at line 1 column 1",
+    ];
+    let refused = refused.map(|it| format!("xmide.hello message MessageLevel::Info: Err({it:?})"));
+    assert_eq!(recorder.calls()[start..], refused);
+
+    // The project closed, they are forgotten, once.
+    plugin.project_closed(cards, "cards").unwrap();
+    plugin.project_closed(cards, "cards").unwrap();
+    assert_eq!(about_servers(), [first, given("None")]);
 }
 
 #[test]
