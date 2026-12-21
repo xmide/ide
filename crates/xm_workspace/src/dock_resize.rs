@@ -23,16 +23,17 @@ pub(crate) enum DockPosition {
 
 impl Workspace {
     pub fn toggle_side_dock(&mut self, cx: &mut Context<Self>) {
+        // Out of the main window: it is shown by going to its own.
+        if self.front_dock_window(crate::activity_bar::PanelDock::Side, cx) {
+            return;
+        }
         self.side_dock.toggle();
         cx.notify();
     }
 
     pub fn toggle_bottom_dock(&mut self, cx: &mut Context<Self>) {
         // Out of the main window: it is shown by going to its own.
-        if let Some(its) = self.dock_window(crate::activity_bar::PanelDock::Bottom) {
-            cx.defer(move |cx| {
-                let _ = its.update(cx, |_, window, _| window.activate_window());
-            });
+        if self.front_dock_window(crate::activity_bar::PanelDock::Bottom, cx) {
             return;
         }
         self.bottom_dock.toggle();

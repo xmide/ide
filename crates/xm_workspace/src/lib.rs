@@ -979,8 +979,16 @@ impl Workspace {
     /// keyboard, and nothing that is not drawn passes them on. Called before drawing.
     fn leave_hidden_docks(&self, shown: [Option<SharedString>; 3], window: &mut Window, cx: &App) {
         let docks = [
-            (self.side_dock.is_visible(), &self.side_dock_focus),
-            (self.is_secondary_dock_shown(), &self.secondary_dock_focus),
+            // Not drawn here while it is out, as the others.
+            (
+                self.side_dock.is_visible() && !self.is_dock_out(activity_bar::PanelDock::Side),
+                &self.side_dock_focus,
+            ),
+            (
+                self.is_secondary_dock_shown()
+                    && !self.is_dock_out(activity_bar::PanelDock::Secondary),
+                &self.secondary_dock_focus,
+            ),
             (
                 // A preview is drawn in its place, and nothing while it is out.
                 self.bottom_dock.is_visible()
@@ -1044,36 +1052,26 @@ impl Render for Workspace {
         // What is left for the docks at the sides, the left one first.
         let around = sizes.rail_width + sizes.surface_margin + SURFACE_BORDER * 2.0;
         let mut available = viewport.width - around - EDITOR_AREA_MIN_WIDTH;
-        if self.side_dock.is_visible() {
+        let side_out = self.is_dock_out(activity_bar::PanelDock::Side);
+        if self.side_dock.is_visible() && !side_out {
             let width = self.side_dock.size_within(available);
             available -= width;
-            let side_dock = div()
-                .track_focus(&self.side_dock_focus)
-                .w(width)
-                .flex_none()
-                .overflow_hidden()
-                .bg(colors.side_dock_background);
-            body = body.child(match self.active_panel_view(window, cx) {
-                Some(view) => side_dock
-                    .flex()
-                    .flex_col()
-                    .child(self.render_panel_header(&view, cx))
-                    .child(div().flex_1().min_h_0().child(view)),
-                None => side_dock
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child("No panel"),
-            });
+            body = body.child(self.render_side_dock(window, cx).w(width).flex_none());
         }
-        let body = body.child(self.resize_handle(DockPosition::Side, cx));
+        if !side_out {
+            body = body.child(self.resize_handle(DockPosition::Side, cx));
+        }
         let mut body = body.child(center);
-        // The secondary side dock and its handle only exist while it has a panel.
-        if self.active_secondary_panel.is_some() {
+        // The secondary side dock and its handle only exist while it has a panel, and is
+        // not out.
+        if self.active_secondary_panel.is_some()
+            && !self.is_dock_out(activity_bar::PanelDock::Secondary)
+        {
             body = body.child(self.resize_handle(DockPosition::Secondary, cx));
             if self.secondary_dock.is_visible() {
                 let width = self.secondary_dock.size_within(available);
-                body = body.child(self.render_secondary_dock(width, window, cx));
+                let dock = self.render_secondary_dock(window, cx);
+                body = body.child(dock.w(width).flex_none());
             }
         }
 

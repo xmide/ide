@@ -11,6 +11,7 @@ use gpui::{
 };
 use xm_icons::{Icon, icon};
 
+use crate::activity_bar::PanelDock;
 use crate::icon_button::icon_button;
 use crate::window_frame::SURFACE_BORDER;
 use crate::{ContextMenu, ContextMenuItem, SidePanelRegistry, Workspace};
@@ -56,7 +57,29 @@ impl PanelButton {
 }
 
 impl Workspace {
-    /// The header over the view of the side panel on screen.
+    /// The side dock, as wide as its caller makes it: the panel on screen under its header.
+    pub(crate) fn render_side_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let colors = xm_theme::colors(cx);
+        let side_dock = div()
+            .track_focus(&self.side_dock_focus)
+            .overflow_hidden()
+            .bg(colors.side_dock_background);
+        match self.active_panel_view(window, cx) {
+            Some(view) => side_dock
+                .flex()
+                .flex_col()
+                .child(self.render_panel_header(&view, cx))
+                .child(div().flex_1().min_h_0().child(view)),
+            None => side_dock
+                .flex()
+                .items_center()
+                .justify_center()
+                .child("No panel"),
+        }
+    }
+
+    /// The header over the view of the side panel on screen. In a window of its own it is
+    /// without the project switcher, which is of the main window.
     pub(crate) fn render_panel_header(&self, view: &AnyView, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
         let sizes = xm_theme::sizes(cx);
@@ -82,7 +105,15 @@ impl Workspace {
                     on_click(&view, window, cx);
                 })
         });
-        let buttons: Vec<Stateful<Div>> = buttons.collect();
+        let mut buttons: Vec<Stateful<Div>> = buttons.collect();
+        let out = self.is_dock_out(PanelDock::Side);
+        // The button to send the dock out gives way before the project's name does, in a
+        // narrow dock with many buttons. In its own window it is the way back.
+        let taken = PADDING * 2.0 + px(27.0) * buttons.len() as f32 + px(30.0);
+        let room = self.side_dock.size_within(Pixels::MAX) - taken;
+        if out || room >= px(40.0) {
+            buttons.push(self.render_dock_window_button(PanelDock::Side, cx));
+        }
         // Its menu goes under it.
         let menu_at = point(
             sizes.rail_width + SURFACE_BORDER + PADDING,
@@ -97,10 +128,13 @@ impl Workspace {
             .items_start()
             .justify_between()
             .gap_2()
-            .child(self.render_project_switcher(menu_at, cx))
+            .when(!out, |header| {
+                header.child(self.render_project_switcher(menu_at, cx))
+            })
             .child(
                 div()
                     .h(SWITCHER_HEIGHT)
+                    .ml_auto()
                     .flex_none()
                     .flex()
                     .items_center()

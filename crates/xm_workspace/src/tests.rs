@@ -17586,3 +17586,97 @@ fn the_bottom_dock_goes_out_to_a_window_of_its_own_and_back(cx: &mut TestAppCont
     main.run_until_parked();
     assert_eq!(main.update(|_, cx| cx.windows().len()), 1);
 }
+
+#[gpui::test]
+fn the_side_docks_go_out_to_windows_of_their_own_and_back(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("side-dock-out", &["a.txt"]);
+    let (workspace, main) = open_workspace(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    workspace.update_in(main, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    main.update(|_, cx| {
+        let registry = cx.default_global::<SecondarySidePanelRegistry>();
+        let build = PlaceholderPanel::build("Chat");
+        registry
+            .register("chat", "Chat", xm_icons::Icon::Info, build)
+            .unwrap();
+        cx.refresh_windows();
+    });
+    let explorer = explorer_of(&workspace, main);
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+    };
+    // Where the editor area is in the main window: between the docks, or to the edges.
+    let area = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let bounds = workspace.read_with(cx, |workspace, _| workspace.main_area().bounds);
+        (bounds.left(), bounds.right())
+    };
+    let windows = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.windows().len());
+    let last_window = |cx: &mut gpui::VisualTestContext| {
+        let window = cx.update(|_, cx| *cx.windows().last().unwrap());
+        gpui::VisualTestContext::from_window(window, cx)
+    };
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let side = workspace.side_dock.is_visible();
+            (side, workspace.secondary_dock.is_visible())
+        })
+    };
+    let (left, right) = area(&mut main);
+
+    // The side dock out: the editor area takes its place, and its window is the Explorer.
+    click("side-dock-pop-out", &mut main);
+    assert_eq!(windows(&mut main), 2);
+    let mut side = last_window(&mut main);
+    let (without, _) = area(&mut main);
+    assert!(without < left - px(100.0), "{without:?} {left:?}");
+    assert_eq!(side.window_title().as_deref(), Some("Explorer"));
+    // What the Explorer does is done there.
+    side.dispatch_action(NewFile);
+    side.simulate_input("made.txt");
+    side.simulate_keystrokes("enter");
+    assert_eq!(explorer_rows(&explorer, &mut side), ["a.txt", "made.txt"]);
+    assert!(folder.0.join("made.txt").is_file());
+    // The new file opened in the editor, which has the keyboard: back to the tree.
+    side.run_until_parked();
+    explorer.update_in(&mut side, |explorer, window, _| explorer.focus_tree(window));
+    side.dispatch_action(RenameEntry);
+    side.run_until_parked();
+    side.simulate_keystrokes("cmd-a backspace");
+    side.simulate_input("named.txt");
+    side.simulate_keystrokes("enter");
+    assert_eq!(explorer_rows(&explorer, &mut side), ["a.txt", "named.txt"]);
+    // Its key and the rail in the main window do not hide it: they go to its window.
+    main.simulate_keystrokes("cmd-b");
+    workspace.update(&mut main, |workspace, cx| {
+        workspace.select_panel(&"explorer".into(), cx)
+    });
+    main.run_until_parked();
+    assert!(shown(&mut main).0 && windows(&mut main) == 2);
+    assert_eq!(area(&mut main).0, without);
+    // Back with its button, where and as wide as it was.
+    click("side-dock-back", &mut side);
+    assert_eq!(windows(&mut main), 1);
+    assert_eq!(area(&mut main), (left, right));
+
+    // The secondary side dock the same, and back by closing its window.
+    click("secondary-dock-pop-out", &mut main);
+    assert_eq!(windows(&mut main), 2);
+    let mut secondary = last_window(&mut main);
+    assert_eq!(secondary.window_title().as_deref(), Some("Chat"));
+    let (_, without) = area(&mut main);
+    assert!(without > right + px(100.0), "{without:?} {right:?}");
+    main.simulate_keystrokes("cmd-alt-b");
+    main.run_until_parked();
+    assert!(shown(&mut main).1 && area(&mut main).1 == without);
+    assert!(secondary.simulate_close());
+    // The test platform leaves the closing to us.
+    secondary.update(|window, _| window.remove_window());
+    assert_eq!(area(&mut main), (left, right));
+}

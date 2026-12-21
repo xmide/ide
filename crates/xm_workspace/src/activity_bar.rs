@@ -70,7 +70,10 @@ impl Workspace {
     /// What a click on an entry of the rail does: show that panel, or, if it is already the
     /// one on screen, hide the side dock.
     pub fn select_panel(&mut self, id: &SharedString, cx: &mut Context<Self>) {
-        if self.is_panel_on_screen(id) {
+        // Out of the main window: the panel is shown in the dock's own.
+        if self.front_dock_window(PanelDock::Side, cx) {
+            self.active_panel = Some(id.clone());
+        } else if self.is_panel_on_screen(id) {
             self.side_dock.toggle();
         } else {
             self.active_panel = Some(id.clone());
@@ -80,7 +83,10 @@ impl Workspace {
     }
 
     /// The active panel of a dock and the views built for its panels.
-    fn dock_panels(&mut self, dock: PanelDock) -> (&mut Option<SharedString>, &mut PanelViews) {
+    pub(crate) fn dock_panels(
+        &mut self,
+        dock: PanelDock,
+    ) -> (&mut Option<SharedString>, &mut PanelViews) {
         match dock {
             PanelDock::Side => (&mut self.active_panel, &mut self.panel_views),
             PanelDock::Secondary => (
@@ -222,8 +228,8 @@ impl Workspace {
                     )
             })
             .children(tabs)
-            .when(dock == PanelDock::Bottom, |strip| {
-                strip.child(self.render_dock_window_button(cx))
+            .when(dock != PanelDock::Side, |strip| {
+                strip.child(self.render_dock_window_button(dock, cx).ml_auto())
             })
     }
 

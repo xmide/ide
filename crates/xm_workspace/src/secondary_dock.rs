@@ -3,7 +3,7 @@
 //! [`SecondarySidePanelRegistry`](crate::SecondarySidePanelRegistry). Nothing built in adds
 //! one, so the dock is not drawn until something does; then it shows the first panel.
 
-use gpui::{Context, Div, Pixels, SharedString, Window, div, prelude::*};
+use gpui::{Context, Div, SharedString, Window, div, prelude::*, px};
 
 use crate::{Workspace, activity_bar::PanelDock};
 
@@ -21,6 +21,10 @@ impl Workspace {
     /// Hides the secondary side dock, or shows it again at the size it had. Without a panel
     /// there is nothing to show either way.
     pub fn toggle_secondary_side_dock(&mut self, cx: &mut Context<Self>) {
+        // Out of the main window: it is shown by going to its own.
+        if self.front_dock_window(PanelDock::Secondary, cx) {
+            return;
+        }
         self.secondary_dock.toggle();
         cx.notify();
     }
@@ -32,11 +36,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The dock, `width` wide: its active panel, under a row to switch panels when it has
-    /// several. Call only while it has a panel.
+    /// The dock, as wide as its caller makes it: its active panel, under a row to switch
+    /// panels when it has several. Call only while it has a panel.
     pub(crate) fn render_secondary_dock(
         &mut self,
-        width: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -45,15 +48,20 @@ impl Workspace {
         // Tabs to choose a panel only when there is more than one.
         let several = self.panels_here(PanelDock::Secondary, cx).len() > 1;
         let tabs = several.then(|| self.render_dock_tabs(PanelDock::Secondary, cx));
+        // With no row, the button to send it out or back is over the corner of the panel.
+        let button = (!several).then(|| {
+            let button = self.render_dock_window_button(PanelDock::Secondary, cx);
+            button.absolute().top(px(6.0)).right(px(8.0))
+        });
         div()
             .track_focus(&self.secondary_dock_focus)
-            .w(width)
-            .flex_none()
+            .relative()
             .flex()
             .flex_col()
             .overflow_hidden()
             .bg(colors.bottom_dock_background)
             .children(tabs)
             .child(div().flex_1().min_h_0().children(view))
+            .children(button)
     }
 }
