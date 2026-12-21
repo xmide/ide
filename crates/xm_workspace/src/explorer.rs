@@ -47,6 +47,7 @@ use xm_text::Selection;
 use crate::file_moves::Moved;
 use crate::file_nesting::{self, FileNesting};
 use crate::icon_button::Tooltip;
+use crate::problem_marks::{ProblemMark, mark_color};
 use crate::{
     ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder, PanelButton,
     RenameEntry, ToggleExcludedFiles, Workspace,
@@ -846,6 +847,8 @@ impl Explorer {
         );
         // Shown only because excluded files are.
         let dimmed_rows: Vec<bool>;
+        // The mark of what is wrong in a file, or in a directory, which has no count.
+        let marks: Vec<Option<(ProblemMark, bool)>>;
         let shown: Vec<Line> = {
             let Some(project) = workspace.read(cx).project() else {
                 return Vec::new();
@@ -860,6 +863,15 @@ impl Explorer {
                     _ => false,
                 })
                 .collect();
+            let marked = workspace.read(cx).problem_marks(cx);
+            let mark = |row: &Row| {
+                let Row::Entry { id, .. } = row else {
+                    return None;
+                };
+                let entry = project.entry(*id);
+                Some((*marked.get(entry.path())?, entry.is_directory()))
+            };
+            marks = self.rows[range.clone()].iter().map(mark).collect();
             self.rows[range]
                 .iter()
                 .map(|row| match row {
@@ -940,6 +952,25 @@ impl Explorer {
                         .text_color(colors.notification_error)
                         .child(message)
                         .into_any_element(),
+                };
+                let label = match marks[index] {
+                    None => label,
+                    Some((mark, is_directory)) => {
+                        let count = match is_directory {
+                            true => "\u{2022}".to_owned(),
+                            false => mark.count.to_string(),
+                        };
+                        let selector = format!("explorer-mark-{row}-{:?}-{count}", mark.worst);
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .gap_2()
+                            .text_color(mark_color(mark.worst, &colors))
+                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .child(div().debug_selector(|| selector).flex_none().child(count))
+                            .into_any_element()
+                    }
                 };
                 let selected = entry.is_some() && entry == self.selected;
                 div()

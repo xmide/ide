@@ -20,8 +20,9 @@ use gpui::{
 use xm_actions::{Keymap, display_keystrokes};
 use xm_icons::{Icon, icon};
 
+use crate::problem_marks::mark_color;
 use crate::tabs::{EDITOR_TABS_HEIGHT, TabState, tab, tab_strip};
-use crate::{ActivateNextTab, ActivatePreviousTab, CloseActiveTab, NewTab};
+use crate::{ActivateNextTab, ActivatePreviousTab, CloseActiveTab, NewTab, Severity};
 
 /// What the controls at the right leave to the tabs, if they can.
 const TABS_WIDTH: Pixels = px(100.0);
@@ -36,6 +37,8 @@ struct Tab {
     modified: bool,
     /// The file it shows was deleted: its title is struck through.
     deleted: bool,
+    /// The worst that is wrong in the file it shows: its title has the colour of that.
+    problem: Option<Severity>,
 }
 
 /// What is carried while a tab is dragged, and drawn under the pointer: which tab it is.
@@ -212,6 +215,7 @@ impl Pane {
             view,
             modified: false,
             deleted: false,
+            problem: None,
         });
         self.active = Some(self.tabs.len() - 1);
     }
@@ -259,6 +263,20 @@ impl Pane {
         if let Some(index) = self.index_of(view) {
             self.tabs[index].deleted = deleted;
         }
+    }
+
+    /// Marks the tab showing `view` with the worst that is wrong in its file, or with
+    /// nothing. Does nothing if no tab shows it.
+    pub(crate) fn set_problem(&mut self, view: EntityId, problem: Option<Severity>) {
+        if let Some(index) = self.index_of(view) {
+            self.tabs[index].problem = problem;
+        }
+    }
+
+    /// What the tab at `index` is marked with.
+    #[cfg(test)]
+    pub(crate) fn tab_problem(&self, index: usize) -> Option<Severity> {
+        self.tabs[index].problem
     }
 
     /// Whether the tab at `index` is marked as showing a deleted file.
@@ -424,6 +442,7 @@ impl Pane {
             view,
             modified,
             deleted,
+            problem,
             ..
         } = &self.tabs[index];
         let state = match self.active == Some(index) {
@@ -518,6 +537,9 @@ impl Pane {
             .child(
                 div()
                     .when(*deleted, |title| title.line_through())
+                    .when_some(*problem, |title, worst| {
+                        title.text_color(mark_color(worst, &colors))
+                    })
                     .child(title.clone()),
             )
             .child(close_button)

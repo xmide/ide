@@ -88,6 +88,7 @@ mod panel_header;
 mod panes;
 mod placeholder_panel;
 mod platform;
+mod problem_marks;
 mod problem_steps;
 mod problems_panel;
 mod project;
@@ -183,6 +184,7 @@ pub use pane::{DetachedTab, DraggedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use panel_header::{PanelButton, PanelButtonAction};
 pub use placeholder_panel::PlaceholderPanel;
+pub use problem_marks::register_problem_settings;
 pub use problems_panel::ProblemsPanel;
 pub use project_roots::{OpenProjects, ProjectKindRegistry};
 pub use recent_folders::{OpenRecent, RecentFolders, recent_folder_label};
@@ -696,6 +698,7 @@ impl Workspace {
 
         Self::observe_notifications(cx);
         Self::keep_file_excludes(cx);
+        Self::keep_problem_marks(cx);
         // Clear Recent can be used, or not any more.
         cx.observe_global::<RecentFolders>(|_, cx| cx.notify())
             .detach();

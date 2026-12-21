@@ -375,6 +375,7 @@ impl Workspace {
         let Some(shown) = self.areas().find(|area| area.window == its) else {
             return div();
         };
+        self.mark_tabs(cx);
         // Dragging a divider needs the area's place in the window, known only when painting.
         let workspace = cx.entity();
         let measure = canvas(

@@ -7746,6 +7746,138 @@ fn the_next_and_the_previous_problem_are_gone_to_and_said(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn files_with_problems_are_marked_in_the_explorer_and_on_their_tabs(cx: &mut TestAppContext) {
+    let files = [
+        "app/cards.toml",
+        "app/src/a.card",
+        "app/src/b.card",
+        "app/src/quiet.card",
+        "settings.toml",
+    ];
+    let folder = TestFolder::new("problem-marks", &files);
+    let settings = folder.0.join("settings.toml");
+    let first = folder.0.join("app/src/a.card");
+    std::fs::write(&first, "one\ntwo\n").unwrap();
+    std::fs::write(folder.0.join("app/src/b.card"), "one\ntwo\n").unwrap();
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        register_problem_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+    });
+    let (workspace, cx) = open_workspace(cx);
+    let says = ["--diagnose-beside".to_owned()];
+    cx.update(|_, cx| declare_card_server(&says, cx));
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&first, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let start = std::time::Instant::now();
+    while workspace.read_with(cx, |workspace, _| workspace.problem_counts()) != (1, 1) {
+        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        assert!(waited, "timed out waiting for the problems");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_language_servers(cx);
+            workspace.sync_documents(cx);
+        });
+        cx.run_until_parked();
+    }
+    // Every mark, by its path from the folder.
+    let real = folder.0.canonicalize().unwrap();
+    let marks = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let marks = workspace.problem_marks(cx);
+            let text = |(path, mark): (&&std::path::Path, &crate::problem_marks::ProblemMark)| {
+                let path = path.strip_prefix(&real).unwrap().display();
+                format!("{path} {:?} {}", mark.worst, mark.count)
+            };
+            let mut marks: Vec<String> = marks.iter().map(text).collect();
+            marks.sort();
+            marks
+        })
+    };
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.area.pane.read(cx);
+            let marked = (0..pane.tab_count()).map(|index| pane.tab_problem(index));
+            marked.collect::<Vec<_>>()
+        })
+    };
+
+    // The file, not open, and the folders above it, but not the open one.
+    let quiet = "app/src/quiet.card Error 2";
+    assert_eq!(marks(cx), ["app Error 2", "app/src Error 2", quiet]);
+    let untitled = None;
+    assert_eq!(tabs(cx), [untitled, None]);
+    // A closed folder shows it, and the file its count.
+    assert_eq!(explorer_rows(&explorer, cx), ["app/", "settings.toml"]);
+    assert!(cx.debug_bounds("explorer-mark-0-Error-\u{2022}").is_some());
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    cx.simulate_click(explorer_row(1), Modifiers::default());
+    let rows = explorer_rows(&explorer, cx);
+    assert_eq!(rows[4].trim(), "quiet.card");
+    assert!(cx.debug_bounds("explorer-mark-1-Error-\u{2022}").is_some());
+    assert!(cx.debug_bounds("explorer-mark-4-Error-2").is_some());
+    assert!(cx.debug_bounds("explorer-mark-2-Error-2").is_none());
+
+    // Opened, its tab is marked, though it names the file another way.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("app/src/quiet.card"), window, cx);
+        workspace.sync_documents(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(tabs(cx), [untitled, None, Some(Severity::Error)]);
+
+    // Of a folder it is the worst of its files, which have each their own.
+    workspace.update(cx, |workspace, cx| {
+        let mut problem = Problem::error("a warning".into(), "fake");
+        problem.severity = Severity::Warning;
+        let range = Default::default();
+        let mut hint = problem.clone();
+        hint.severity = Severity::Hint;
+        let problems = &mut workspace.language_servers[0].problems;
+        let warning = Diagnostic { range, problem };
+        problems.insert(real.join("app/src/b.card"), vec![warning]);
+        // A hint alone is nothing to mark.
+        let hint = Diagnostic {
+            range,
+            problem: hint,
+        };
+        problems.insert(real.join("app/cards.toml"), vec![hint]);
+        cx.notify();
+    });
+    let both = [
+        "app Error 3",
+        "app/src Error 3",
+        "app/src/b.card Warning 1",
+        quiet,
+    ];
+    assert_eq!(marks(cx), both);
+
+    // The setting turns them off, and on again.
+    std::fs::write(&settings, "problems.mark_files = false\n").unwrap();
+    cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(marks(cx), Vec::<String>::new());
+    assert_eq!(tabs(cx), [untitled, None, None]);
+    std::fs::write(&settings, "").unwrap();
+    cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(tabs(cx), [untitled, None, Some(Severity::Error)]);
+
+    // The problems go, and the marks with them.
+    let serial = workspace.read_with(cx, |workspace, _| workspace.language_servers[0].serial);
+    workspace.update(cx, |workspace, cx| {
+        workspace.stop_language_server(serial, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(marks(cx), Vec::<String>::new());
+    assert_eq!(tabs(cx), [untitled, None, None]);
+}
+
+#[gpui::test]
 fn hover_asks_the_language_server_and_shows_its_answer(cx: &mut TestAppContext) {
     let folder = TestFolder::new("lsp-hover", &["app/cards.toml", "app/a.card"]);
     let file = folder.0.join("app/a.card");
