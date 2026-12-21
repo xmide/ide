@@ -16315,3 +16315,122 @@ fn a_tab_moves_to_a_window_of_its_own_that_belongs_to_the_same_workspace(cx: &mu
     cx.run_until_parked();
     assert_eq!(cx.update(|cx| cx.windows().len()), 0);
 }
+
+#[gpui::test]
+fn a_detached_window_splits_its_area_and_has_tabs_dragged_inside_it(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("detached-splits", &["a.txt", "c.txt", "d.txt", "e.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, main) = open_new_window(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    for name in ["a.txt", "c.txt"] {
+        workspace.update_in(main, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+    }
+    main.dispatch_action(MoveTabToNewWindow);
+    main.run_until_parked();
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    let window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut other = gpui::VisualTestContext::from_window(window, &main);
+    for name in ["d.txt", "e.txt"] {
+        workspace.update_in(&mut other, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+    }
+    // The panes of the main window, then of the detached one, as their groups have them;
+    // the active tab of the pane in use in brackets.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let mut areas: Vec<_> = workspace.areas().collect();
+            areas.sort_by_key(|area| area.detached);
+            let of_area = |area: &&EditorArea| {
+                let panes = area.group.panes().into_iter().map(|id| {
+                    let pane = area.panes.iter().find(|pane| pane.entity_id() == id);
+                    let pane = pane.unwrap();
+                    let used = *pane == workspace.area.pane;
+                    let pane = pane.read(cx);
+                    let tab = |index: usize| {
+                        let title = pane.title(index).unwrap().replace(".txt", "");
+                        match used && pane.active_index() == Some(index) {
+                            true => format!("[{title}]"),
+                            false => title,
+                        }
+                    };
+                    (0..pane.tab_count()).map(tab).collect::<Vec<_>>().join(" ")
+                });
+                panes.collect::<Vec<_>>().join(" | ")
+            };
+            areas.iter().map(of_area).collect::<Vec<_>>().join(" / ")
+        })
+    };
+    assert_eq!(state(&mut other), "a / c d [e]");
+    let none = Modifiers::default();
+    let tab = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let selector: &'static str = format!("tab-{name}.txt").leak();
+        cx.debug_bounds(selector).unwrap()
+    };
+    let at = |x: f32, y: f32, cx: &mut gpui::VisualTestContext| {
+        let size = cx.update(|window, _| window.viewport_size());
+        point(size.width * x, size.height * y)
+    };
+    let drag = |name: &str, to: gpui::Point<Pixels>, cx: &mut gpui::VisualTestContext| {
+        let start = tab(name, cx).center();
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(start + point(px(10.0), px(0.0)), MouseButton::Left, none);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        cx.run_until_parked();
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        cx.run_until_parked();
+    };
+
+    // Along its tab bar, and to an edge: the split is in the detached window.
+    let to = tab("c", &mut other).origin + point(px(3.0), px(10.0));
+    drag("e", to, &mut other);
+    assert_eq!(state(&mut other), "a / [e] c d");
+    let to = at(0.9, 0.5, &mut other);
+    drag("d", to, &mut other);
+    assert_eq!(state(&mut other), "a / e c | [d]");
+    assert!(main.debug_bounds("tab-d.txt").is_none());
+
+    // Its divider is dragged, and not that of the main window, which has none.
+    let ratio = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let area = workspace.areas().find(|area| area.detached).unwrap();
+            area.group.dividers()[0].ratio
+        })
+    };
+    assert!((ratio(&mut other) - 0.5).abs() < 0.001);
+    let (from, to) = (at(0.5, 0.5, &mut other), at(0.7, 0.5, &mut other));
+    other.simulate_mouse_down(from, MouseButton::Left, none);
+    other.simulate_mouse_move(to, MouseButton::Left, none);
+    other.simulate_mouse_up(to, MouseButton::Left, none);
+    assert!(
+        (ratio(&mut other) - 0.7).abs() < 0.01,
+        "{}",
+        ratio(&mut other)
+    );
+
+    // The commands between panes stay in the window; Split Right splits it too.
+    other.dispatch_action(FocusNextPane);
+    assert_eq!(state(&mut other), "a / e [c] | d");
+    other.dispatch_action(MoveTabToNextPane);
+    assert_eq!(state(&mut other), "a / e | d [c]");
+    other.dispatch_action(SplitDown);
+    assert_eq!(state(&mut other), "a / e | d c | [c]");
+    other.simulate_keystrokes("cmd-w");
+    assert_eq!(state(&mut other), "a / e | d [c]");
+
+    // To the middle of another pane; a pane left empty goes, the window stays.
+    let to = at(0.85, 0.5, &mut other);
+    drag("e", to, &mut other);
+    assert_eq!(state(&mut other), "a / d c [e]");
+    assert_eq!(other.update(|_, cx| cx.windows().len()), 2);
+    // Its last tab gone, the window goes.
+    for _ in 0..3 {
+        other.simulate_keystrokes("cmd-w");
+        other.run_until_parked();
+    }
+    assert_eq!(state(&mut main), "[a]");
+    assert_eq!(main.update(|_, cx| cx.windows().len()), 1);
+}

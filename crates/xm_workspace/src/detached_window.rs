@@ -15,8 +15,9 @@
 //! given its own window.
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable, MouseButton,
+    MouseMoveEvent, MouseUpEvent, TitlebarOptions, Window, WindowBounds, WindowOptions, div, point,
+    prelude::*, px, size,
 };
 
 use crate::editor_area::EditorArea;
@@ -64,17 +65,27 @@ impl Render for DetachedWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
         let its = window.window_handle();
-        let (root, pane) = self.workspace.update(cx, |workspace, cx| {
+        let workspace = self.workspace.clone();
+        let (root, panes) = workspace.update(cx, |workspace, cx| {
             let root = workspace.handle_usable_commands(div(), cx);
-            let area = workspace.areas().find(|area| area.window == its);
-            (root, area.map(|area| area.pane.clone()))
+            let root = root
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                    this.drag_in_window(event, window, cx)
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, window, cx| this.end_drags(window, cx)),
+                );
+            (root, workspace.render_panes(its, cx))
         });
         root.track_focus(&self.focus_handle)
             .size_full()
+            .flex()
+            .flex_col()
             .bg(colors.editor_background)
             .text_color(colors.text)
             .text_sm()
-            .children(pane)
+            .child(panes)
     }
 }
 
@@ -96,10 +107,34 @@ impl Workspace {
         main.expect("the main window has an area")
     }
 
-    pub(crate) fn main_area_mut(&mut self) -> &mut EditorArea {
-        let areas = std::iter::once(&mut self.area).chain(&mut self.other_areas);
-        let main = areas.into_iter().find(|area| !area.detached);
-        main.expect("the main window has an area")
+    /// The area drawn in the window `its`.
+    pub(crate) fn area_of_mut(&mut self, its: AnyWindowHandle) -> Option<&mut EditorArea> {
+        let mut areas = std::iter::once(&mut self.area).chain(&mut self.other_areas);
+        areas.find(|area| area.window == its)
+    }
+
+    /// The mouse moved in `window` with something held: a divider follows it.
+    pub(crate) fn drag_in_window(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let area = self.area_of_mut(window.window_handle());
+        if area.is_some_and(|area| area.dragged_divider.is_some()) {
+            self.window_activated(window, cx);
+            self.drag_divider(event, cx);
+        }
+    }
+
+    /// The mouse was let go in `window`: what was dragged there is no longer.
+    pub(crate) fn end_drags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(area) = self.area_of_mut(window.window_handle()) {
+            area.dragged_divider = None;
+            // A drag that ended anywhere but on a pane.
+            area.drop = None;
+        }
+        cx.notify();
     }
 
     /// How many windows are detached from this one.
@@ -119,8 +154,9 @@ impl Workspace {
     /// Whether Move Tab to New Window would do anything: there is a tab, and it is not
     /// alone in a detached window already.
     pub(crate) fn can_move_tab_to_new_window(&self, cx: &App) -> bool {
-        let tabs = self.area.pane.read(cx).tab_count();
-        tabs > 1 || (tabs == 1 && !self.area.detached)
+        let tabs = |pane: &Entity<Pane>| pane.read(cx).tab_count();
+        let all: usize = self.area.panes.iter().map(tabs).sum();
+        tabs(&self.area.pane) > 0 && (all > 1 || !self.area.detached)
     }
 
     /// The Move Tab to New Window action: the active tab goes to a window of its own, which
@@ -193,7 +229,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// If `pane`, which has no tab left, is the pane of a detached window: closes that
+    /// If `pane`, which has no tab left, is the only pane of a detached window: closes that
     /// window and forgets its area. The user is then in the main window.
     pub(crate) fn close_detached_window_of(
         &mut self,
@@ -201,7 +237,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let of_pane = |area: &EditorArea| area.detached && area.panes.contains(pane);
+        let of_pane =
+            |area: &EditorArea| area.detached && area.panes.len() == 1 && area.panes.contains(pane);
         if !self.areas().any(of_pane) {
             return false;
         }

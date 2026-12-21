@@ -986,7 +986,7 @@ impl Render for Workspace {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(self.render_panes(cx));
+            .child(self.render_panes(window.window_handle(), cx));
         // The handle of a dock is there even when the dock is hidden, to drag it back out.
         center = center.child(self.resize_handle(DockPosition::Bottom, cx));
         let bars = sizes.title_bar_height + sizes.status_bar_height;
@@ -1154,12 +1154,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &EditRunConfigurations, window, cx| {
                 this.edit_run_configurations(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
-                this.split_active_tab(Direction::Right, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
-                this.split_active_tab(Direction::Down, window, cx);
-            }))
             .map(|root| self.handle_usable_commands(root, cx))
             .relative()
             .size_full()
@@ -1170,16 +1164,13 @@ impl Render for Workspace {
             .text_sm()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.drag_resize(event, window, cx);
-                this.drag_divider(event, cx);
+                this.drag_in_window(event, window, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                cx.listener(|this, _: &MouseUpEvent, window, cx| {
                     this.resizing = None;
-                    this.area.dragged_divider = None;
-                    // A drag that ended anywhere but on a pane.
-                    this.area.drop = None;
-                    cx.notify();
+                    this.end_drags(window, cx);
                 }),
             )
             .child(self.render_title_bar(window, cx))

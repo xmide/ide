@@ -59,11 +59,10 @@ impl Workspace {
         &self,
         element: Div,
         pane: EntityId,
+        drop: Option<PaneDrop>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let highlight = self
-            .area
-            .drop
+        let highlight = drop
             .filter(|drop| drop.pane == pane && cx.has_active_drag())
             .map(|drop| {
                 let colors = xm_theme::colors(cx);
@@ -77,11 +76,13 @@ impl Workspace {
                 }
             });
         element
-            .on_drag_move(
-                cx.listener(move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+            .on_drag_move(cx.listener(
+                move |this, event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                    // From another program: no press said which window the user is in.
+                    this.window_activated(window, cx);
                     this.track_pane_drop(pane, event.event.position, event.bounds, cx)
-                }),
-            )
+                },
+            ))
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<DraggedEntry>, _, cx| {
                     this.track_pane_drop(pane, event.event.position, event.bounds, cx)

@@ -9,8 +9,8 @@
 //! closed or moved out, unless it is the only pane: that one stays, empty.
 
 use gpui::{
-    App, Context, Div, Entity, EntityId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Window, canvas, div, prelude::*, px, relative,
+    AnyWindowHandle, App, Context, Div, Entity, EntityId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Window, canvas, div, prelude::*, px, relative,
 };
 
 use xm_editor::Editor;
@@ -351,16 +351,22 @@ impl Workspace {
         }
     }
 
-    /// The editor area: every pane where the group puts it, and the dividers over them.
-    pub(crate) fn render_panes(&self, cx: &mut Context<Self>) -> Div {
+    /// The editor area of the window `its`, whichever the user is in: every pane where the
+    /// group puts it, and the dividers over them.
+    pub(crate) fn render_panes(&self, its: AnyWindowHandle, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
-        // Of this window, whichever the user is in.
-        let shown = self.main_area();
+        let Some(shown) = self.areas().find(|area| area.window == its) else {
+            return div();
+        };
         // Dragging a divider needs the area's place in the window, known only when painting.
         let workspace = cx.entity();
         let measure = canvas(
             move |bounds, _window, cx| {
-                workspace.update(cx, |workspace, _| workspace.main_area_mut().bounds = bounds);
+                workspace.update(cx, |workspace, _| {
+                    if let Some(area) = workspace.area_of_mut(its) {
+                        area.bounds = bounds;
+                    }
+                });
             },
             |_, _, _, _| {},
         )
@@ -379,11 +385,13 @@ impl Workspace {
                     .top(relative(area.top))
                     .w(relative(area.right - area.left))
                     .h(relative(area.bottom - area.top))
-                    .map(|place| match self.is_start_screen_shown(cx) {
-                        true => place.child(self.render_start_screen(cx)),
-                        false => place.child(pane.clone()),
-                    });
-                Some(self.pane_drop_target(element, id, cx))
+                    .map(
+                        |place| match !shown.detached && self.is_start_screen_shown(cx) {
+                            true => place.child(self.render_start_screen(cx)),
+                            false => place.child(pane.clone()),
+                        },
+                    );
+                Some(self.pane_drop_target(element, id, shown.drop, cx))
             })
             .collect::<Vec<_>>();
 
@@ -403,7 +411,9 @@ impl Workspace {
                 .hover(|style| style.bg(colors.accent))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        // A press on it is in no pane: the user is in this window all the same.
+                        this.window_activated(window, cx);
                         this.area.dragged_divider = Some(index);
                         cx.notify();
                     }),

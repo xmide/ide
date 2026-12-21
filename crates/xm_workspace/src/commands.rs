@@ -93,6 +93,11 @@ impl Workspace {
         let root = on::<CloseActiveTab>(root, tabs > 0 || several, close, cx);
         let root = on::<ActivateNextTab>(root, tabs > 1, next, cx);
         let root = on::<ActivatePreviousTab>(root, tabs > 1, previous, cx);
+        // In whichever window: the active pane is of the one they are used in.
+        let right: Act = |it, w, cx| drop(it.split_active_tab(Direction::Right, w, cx));
+        let down: Act = |it, w, cx| drop(it.split_active_tab(Direction::Down, w, cx));
+        let root = on::<SplitRight>(root, true, right, cx);
+        let root = on::<SplitDown>(root, true, down, cx);
         let detach: Act = |it, w, cx| it.move_tab_to_new_window(w, cx);
         let root = on::<MoveTabToNewWindow>(root, self.can_move_tab_to_new_window(cx), detach, cx);
         let move_tab: Act = |it, w, cx| it.move_tab_to_next_pane(w, cx);
