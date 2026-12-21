@@ -2076,10 +2076,11 @@ fn closing_the_folder_asks_first_and_its_tabs_come_back_with_it(cx: &mut TestApp
     let available = cx.update(|window, cx| window.is_action_available(&CloseFolder, cx));
     assert!(!available);
 
-    // Its tabs come back with it, the one that was not saved too, as it is on disk.
+    // Its tabs come back with it, in the panes they were in, the one that was not saved
+    // too, as it is on disk.
     open(cx);
-    assert_eq!(panes_state(&workspace, cx), "[a.txt,b.txt,c.txt]");
-    assert_eq!(modified_marks(&workspace, cx), [false; 3]);
+    assert_eq!(panes_state(&workspace, cx), "[a.txt,b.txt,c.txt] | a.txt");
+    assert_eq!(modified_marks(&workspace, cx), [false; 4]);
     workspace.read_with(cx, |workspace, _| {
         assert_eq!(workspace.breakpoints.files().count(), 1);
         assert!(workspace.side_dock.is_visible());
@@ -17750,4 +17751,129 @@ fn a_dock_window_has_the_palette_and_closing_it_puts_the_dock_back(cx: &mut Test
         workspace.is_dock_out(crate::activity_bar::PanelDock::Side)
     });
     assert!(!out);
+}
+
+#[gpui::test]
+fn a_folder_opens_with_the_splits_of_its_editor_area(cx: &mut TestAppContext) {
+    let sessions = TestFolder::new("splits-sessions", &[]);
+    let folder = TestFolder::new("splits", &["a.txt", "b.txt", "c.txt", "d.txt"]);
+    let root = folder.0.canonicalize().unwrap();
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let (workspace, cx) = open_new_window(cx);
+    let open_folder = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(&root, window, cx).unwrap()
+        });
+        cx.run_until_parked();
+    };
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+    };
+    // (the share of the first part of each split, the active tab of each pane)
+    let shape = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let dividers = workspace.area.group.dividers();
+            let ratios: Vec<_> = dividers.iter().map(|it| (it.axis, it.ratio)).collect();
+            let order = workspace.area.group.panes();
+            let shown = order.iter().map(|id| {
+                let pane = workspace
+                    .panes()
+                    .iter()
+                    .find(|pane| pane.entity_id() == *id);
+                pane.unwrap()
+                    .read(cx)
+                    .active_title()
+                    .map(ToString::to_string)
+            });
+            (ratios, shown.collect::<Vec<_>>())
+        })
+    };
+    // Goes to the tab `title` of the pane that is `pane` in the layout.
+    let go = |pane: usize, title: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let id = workspace.area.group.panes()[pane];
+            let panes = workspace.panes().iter();
+            let pane = panes
+                .clone()
+                .find(|pane| pane.entity_id() == id)
+                .unwrap()
+                .clone();
+            pane.update(cx, |pane, cx| {
+                let index = (0..pane.tab_count())
+                    .find(|index| pane.title(*index).is_some_and(|it| it.as_ref() == title));
+                pane.activate_tab(index.unwrap());
+                cx.notify();
+            });
+            workspace.activate_pane(&pane, cx);
+            workspace.focus_active_tab(window, cx);
+        });
+        cx.run_until_parked();
+    };
+    open_folder(cx);
+    // a and b at the left; at the right b again over c and d, the user on c.
+    open("a.txt", cx);
+    open("b.txt", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.split_active_tab(Direction::Right, window, cx);
+        workspace.split_pane(Direction::Down, window, cx);
+        workspace.area.group.set_ratio(0, 0.3);
+        workspace.area.group.set_ratio(1, 0.6);
+    });
+    open("d.txt", cx);
+    open("c.txt", cx);
+    open("a.txt", cx);
+    cx.simulate_input("typed ");
+    cx.simulate_keystrokes("cmd-s");
+    go(2, "c.txt", cx);
+    let before = panes_state(&workspace, cx);
+    assert_eq!(before, "a.txt,b.txt | b.txt | [d.txt,c.txt]");
+    let shape_before = shape(cx);
+    assert_eq!(shape_before.1[0].as_deref(), Some("a.txt"));
+
+    // Closed and opened again: the same panes, as big, each with its tabs and the one it
+    // showed, and the user where they were.
+    let close = |cx: &mut gpui::VisualTestContext| {
+        cx.dispatch_action(CloseFolder);
+        cx.run_until_parked();
+        if cx.has_pending_prompt() {
+            cx.simulate_prompt_answer("Save");
+            cx.run_until_parked();
+        }
+        assert_eq!(panes_state(&workspace, cx), "[]");
+    };
+    close(cx);
+    open_folder(cx);
+    assert_eq!(panes_state(&workspace, cx), before);
+    assert_eq!(shape(cx), shape_before);
+    // The file of two panes is one document.
+    go(1, "b.txt", cx);
+    cx.simulate_input("both ");
+    let texts = workspace.read_with(cx, |workspace, cx| {
+        let editors = workspace.panes().iter().filter_map(|pane| {
+            let pane = pane.read(cx);
+            let index = (0..pane.tab_count()).find(|index| {
+                pane.title(*index)
+                    .is_some_and(|title| title.as_ref() == "b.txt")
+            })?;
+            pane.view(index)?.clone().downcast::<Editor>().ok()
+        });
+        let text = |editor: Entity<Editor>| editor.read(cx).document().read(cx).buffer().text();
+        editors.map(text).collect::<Vec<_>>()
+    });
+    assert_eq!(texts.len(), 2);
+    assert!(
+        texts.iter().all(|text| text.starts_with("both ")),
+        "{texts:?}"
+    );
+    cx.simulate_keystrokes("cmd-s");
+
+    // The files of a pane gone: the pane is not made, and the rest is as it was.
+    close(cx);
+    std::fs::remove_file(root.join("c.txt")).unwrap();
+    std::fs::remove_file(root.join("d.txt")).unwrap();
+    open_folder(cx);
+    let state = panes_state(&workspace, cx).replace(['[', ']'], "");
+    assert_eq!(state, "a.txt,b.txt | b.txt");
 }

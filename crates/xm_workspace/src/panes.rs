@@ -107,29 +107,45 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Pane> {
-        let source = self.area.pane.read(cx);
-        let title = source.active_title().cloned();
-        let editor = source
-            .active_view()
-            .and_then(|view| view.clone().downcast::<Editor>().ok());
-        let custom = source
-            .active_view()
-            .and_then(|view| self.custom_editor_of(view.entity_id(), cx));
+        let view = self.area.pane.read(cx).active_view();
+        let view = view.map(|view| view.entity_id());
         let pane = self.split_pane(side, window, cx);
-        let Some(title) = title else {
-            return pane;
+        if let Some(view) = view {
+            self.copy_tab_here(view, window, cx);
+        }
+        pane
+    }
+
+    /// Opens in the active pane one more tab of what the tab showing `view` shows, in
+    /// whichever pane that is: as [`Self::split_active_tab`] says. Nothing if it is neither
+    /// an editor nor a custom editor.
+    pub(crate) fn copy_tab_here(
+        &mut self,
+        view: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.pane_of(view, cx) else {
+            return;
         };
-        if let Some((custom, path)) = custom {
+        let source = source.read(cx);
+        let index = source.index_of(view);
+        let Some(title) = index.and_then(|index| source.title(index).cloned()) else {
+            return;
+        };
+        let shown = index.and_then(|index| source.view(index));
+        let editor = shown.and_then(|view| view.clone().downcast::<Editor>().ok());
+        if let Some((custom, path)) = self.custom_editor_of(view, cx) {
             let file = self.open_files.iter().find(|file| file.path == path);
             let document = file.and_then(|file| file.document.clone());
             let copy = self.open_custom_tab(&custom, &path, document.as_ref(), title, window, cx);
             if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
                 file.views.push(copy);
             }
-            return pane;
+            return;
         }
         let Some(editor) = editor else {
-            return pane;
+            return;
         };
         let document = editor.read(cx).document().clone();
         let copy = self.open_document_tab(title.to_string(), document, window, cx);
@@ -145,7 +161,6 @@ impl Workspace {
             copy.set_highlights(spans, cx);
             copy.set_view_position(position, cx);
         });
-        pane
     }
 
     /// Takes `pane` out of the editor area if it has no tab left and is not the only pane.

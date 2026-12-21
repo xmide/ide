@@ -172,7 +172,12 @@ impl Workspace {
     /// The mouse was let go in `window`: what was dragged there is no longer.
     pub(crate) fn end_drags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(area) = self.area_of_mut(window.window_handle()) {
-            area.dragged_divider = None;
+            // How big the parts are is remembered with the folder.
+            if area.dragged_divider.take().is_some() {
+                self.save_session(cx);
+            }
+        }
+        if let Some(area) = self.area_of_mut(window.window_handle()) {
             // A drag that ended anywhere but on a pane.
             area.drop = None;
         }

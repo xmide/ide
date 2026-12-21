@@ -70,6 +70,32 @@ impl SessionTab {
     }
 }
 
+/// How the editor area was split: a pane, or two parts side by side or one over the other,
+/// each a pane or split again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SessionPanes {
+    Split {
+        /// One part over the other, and not side by side.
+        vertical: bool,
+        /// The share of the first part, in thousandths.
+        ratio: u16,
+        /// The left or top part.
+        first: Box<SessionPanes>,
+        second: Box<SessionPanes>,
+    },
+    Pane {
+        /// Its tabs: each a place in [`Session::tabs`]. A file can be in several panes.
+        tabs: Vec<usize>,
+        /// Which of `tabs` it showed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active: Option<usize>,
+        /// The user was in this pane.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        used: bool,
+    },
+}
+
 /// The tabs that were open in a folder, in order.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -88,6 +114,9 @@ pub struct Session {
     pub hidden_bottom_panels: Vec<String>,
     #[serde(default)]
     pub tabs: Vec<SessionTab>,
+    /// How the editor area was split, if it was. A session without it opens in one pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panes: Option<SessionPanes>,
     /// The folder's breakpoints; `line` is counted from 0. See `breakpoints.rs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub breakpoints: Vec<SavedBreakpoint>,
@@ -152,6 +181,11 @@ fn file_of(sessions: &Path, folder: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    fn pane(tabs: &[usize], active: Option<usize>, used: bool) -> SessionPanes {
+        let tabs = tabs.to_vec();
+        SessionPanes::Pane { tabs, active, used }
+    }
+
     fn tab(file: &str) -> SessionTab {
         SessionTab::File { file: file.into() }
     }
@@ -192,12 +226,25 @@ mod tests {
                 debugger: "lldb".into(),
                 configuration: "Debug tests".into(),
             }],
+            // Side by side, the part at the right split again in two.
+            panes: Some(SessionPanes::Split {
+                vertical: false,
+                ratio: 300,
+                first: Box::new(pane(&[0, 2], Some(1), false)),
+                second: Box::new(SessionPanes::Split {
+                    vertical: true,
+                    ratio: 500,
+                    first: Box::new(pane(&[2], Some(0), true)),
+                    second: Box::new(pane(&[], None, false)),
+                }),
+            }),
             ..Session::default()
         };
         session.save(&sessions, &site).unwrap();
         // However the folder is spelled, it is the same folder.
         let loaded = Session::load(&sessions, &site.join("../site")).unwrap();
         assert_eq!((loaded.active, &loaded.tabs), (Some(1), &session.tabs));
+        assert_eq!(loaded.panes, session.panes);
         assert_eq!(loaded.bottom_panel.as_deref(), Some("terminal"));
         assert_eq!(loaded.hidden_bottom_panels, ["output"]);
         assert_eq!(loaded.breakpoints, session.breakpoints);

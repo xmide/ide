@@ -48,6 +48,25 @@ enum Node<P> {
     },
 }
 
+fn fold<P: Copy, T>(
+    node: &Node<P>,
+    pane: &mut impl FnMut(P) -> T,
+    split: &mut impl FnMut(Axis, f32, T, T) -> T,
+) -> T {
+    match node {
+        Node::Pane(id) => pane(*id),
+        Node::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let (first, second) = (fold(first, pane, split), fold(second, pane, split));
+            split(*axis, *ratio, first, second)
+        }
+    }
+}
+
 /// A part of the editor area, with the whole area being the square from (0, 0) to (1, 1).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
@@ -125,6 +144,17 @@ impl<P: Copy + PartialEq> PaneGroup<P> {
     /// `pane` is not in the group or is the only one left.
     pub fn remove(&mut self, pane: P) -> bool {
         remove(&mut self.root, pane)
+    }
+
+    /// Reads the arrangement from the panes up: `pane` says what a pane is, and `split` what
+    /// two parts are, given their axis, the share of the first and what each part is. The
+    /// splits are told in the order their dividers are numbered in, backwards.
+    pub fn fold<T>(
+        &self,
+        pane: &mut impl FnMut(P) -> T,
+        split: &mut impl FnMut(Axis, f32, T, T) -> T,
+    ) -> T {
+        fold(&self.root, pane, split)
     }
 
     /// Where each pane is, in the order of [`Self::panes`].

@@ -39,6 +39,8 @@ pub use search::{
     FileMatches, LineMatch, Replacer, SearchError, SearchQuery, SearchScope, TextSearch,
     line_starts,
 };
-pub use session::{DebugChoice, SESSIONS_DIR_VARIABLE, Session, SessionTab, sessions_dir};
+pub use session::{
+    DebugChoice, SESSIONS_DIR_VARIABLE, Session, SessionPanes, SessionTab, sessions_dir,
+};
 pub use watch::FolderWatcher;
 pub use worktree::{Entry, EntryId, EntryKind, Listing, Worktree};
