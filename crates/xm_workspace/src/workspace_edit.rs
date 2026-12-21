@@ -937,7 +937,12 @@ impl Workspace {
         let explorer = self.panel_view(Explorer::ID).cloned();
         let explorer = explorer.and_then(|view| view.downcast::<Explorer>().ok());
         let explorer = explorer.filter(|explorer| explorer.read(cx).is_tree_focused(window));
-        let view = self.pane.read(cx).active_view().map(AnyView::entity_id);
+        let view = self
+            .area
+            .pane
+            .read(cx)
+            .active_view()
+            .map(AnyView::entity_id);
         let editor = view.and_then(|view| self.editor_of(view, cx));
         let editor = editor.filter(|it| it.focus_handle(cx).contains_focused(window, cx));
         let active = editor.map(|editor| (editor.read(cx).document().clone(), editor));

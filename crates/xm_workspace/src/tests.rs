@@ -236,7 +236,7 @@ fn untitled_tabs_are_numbered_and_numbers_are_not_reused(cx: &mut TestAppContext
 #[gpui::test]
 fn key_bindings_open_cycle_and_close_tabs(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);
-    let pane = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    let pane = workspace.read_with(cx, |workspace, _| workspace.area.pane.clone());
     // (number of tabs, index of the active one)
     let tabs = |cx: &mut gpui::VisualTestContext| {
         pane.read_with(cx, |pane, _| (pane.tab_count(), pane.active_index()))
@@ -371,7 +371,7 @@ fn docks_and_editor_area_are_one_surface_in_the_frame(cx: &mut TestAppContext) {
                 true => dock.size_within(px(2000.0)) + RESIZE_HANDLE_SIZE,
                 false => RESIZE_HANDLE_SIZE,
             };
-            let (border, area) = (SURFACE_BORDER, workspace.editor_area);
+            let (border, area) = (SURFACE_BORDER, workspace.area.bounds);
             assert_eq!(area.left(), place.left() + border + taken(side));
             assert_eq!(area.right(), place.right() - border);
             assert_eq!(area.top(), place.top() + border);
@@ -611,7 +611,12 @@ fn a_hidden_side_dock_does_not_keep_the_keyboard(cx: &mut TestAppContext) {
     let state = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
         workspace.update_in(cx, |workspace, window, cx| {
-            let in_tab = workspace.pane.read(cx).focus_target().is_focused(window);
+            let in_tab = workspace
+                .area
+                .pane
+                .read(cx)
+                .focus_target()
+                .is_focused(window);
             let side = workspace.side_dock.is_visible();
             (side, workspace.is_secondary_dock_shown(), in_tab)
         })
@@ -742,7 +747,7 @@ fn the_secondary_side_dock_is_there_only_while_it_has_panels(cx: &mut TestAppCon
 
 fn focused_tab(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Option<usize> {
     workspace.update_in(cx, |workspace, window, cx| {
-        let pane = workspace.pane.read(cx);
+        let pane = workspace.area.pane.read(cx);
         match pane.active_focus_handle() {
             Some(focus_handle) => {
                 assert!(focus_handle.is_focused(window));
@@ -772,7 +777,7 @@ fn the_focus_follows_the_active_tab(cx: &mut TestAppContext) {
     assert_eq!(focused_tab(&workspace, cx), Some(1));
 
     // What a click on a tab, on its close button and on `+` do.
-    let pane = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    let pane = workspace.read_with(cx, |workspace, _| workspace.area.pane.clone());
     pane.update(cx, |pane, cx| {
         pane.activate_tab(0);
         cx.emit(PaneEvent::ActiveTabChanged);
@@ -809,7 +814,7 @@ fn closing_the_command_palette_returns_the_focus_to_the_editor(cx: &mut TestAppC
     let (workspace, cx) = open_workspace(cx);
     let editor_is_focused = |cx: &mut gpui::VisualTestContext| {
         workspace.update_in(cx, |workspace, window, cx| {
-            let focus_handle = workspace.pane.read(cx).active_focus_handle().cloned();
+            let focus_handle = workspace.area.pane.read(cx).active_focus_handle().cloned();
             focus_handle.is_some_and(|focus_handle| focus_handle.is_focused(window))
         })
     };
@@ -852,7 +857,7 @@ fn workspace_shortcuts_work_while_an_editor_has_focus(cx: &mut TestAppContext) {
 #[gpui::test]
 fn typing_marks_the_tab_of_that_editor_as_modified(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);
-    let pane = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    let pane = workspace.read_with(cx, |workspace, _| workspace.area.pane.clone());
     let marks = |cx: &mut gpui::VisualTestContext| -> Vec<bool> {
         pane.read_with(cx, |pane, _| {
             (0..pane.tab_count())
@@ -956,7 +961,7 @@ fn opening_a_folder_makes_it_the_project(cx: &mut TestAppContext) {
             .map(|name| name.to_string_lossy().into_owned())
     );
     workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.pane.read(cx).tab_count(), 1)
+        assert_eq!(workspace.area.pane.read(cx).tab_count(), 1)
     });
 
     std::fs::remove_dir_all(&folder).unwrap();
@@ -1838,7 +1843,7 @@ fn a_file_reached_through_another_path_goes_to_its_tab(cx: &mut TestAppContext) 
     std::os::unix::fs::symlink(folder.0.join("sub"), folder.0.join("link")).unwrap();
     let (workspace, cx) = open_workspace(cx);
     let tabs = |cx: &mut gpui::VisualTestContext| {
-        workspace.read_with(cx, |workspace, cx| workspace.pane.read(cx).tab_count())
+        workspace.read_with(cx, |workspace, cx| workspace.area.pane.read(cx).tab_count())
     };
     let open = |path: std::path::PathBuf, cx: &mut gpui::VisualTestContext| {
         workspace.update_in(cx, |workspace, window, cx| {
@@ -1876,7 +1881,7 @@ fn clicking_a_file_in_the_explorer_opens_it_in_a_tab(cx: &mut TestAppContext) {
     std::fs::write(folder.0.join("notes.txt"), "héllo\r\nworld\r\n").unwrap();
     std::fs::write(folder.0.join("picture.bin"), [0xff, 0xd8, 0xff]).unwrap();
     let (workspace, cx) = open_workspace(cx);
-    let pane = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    let pane = workspace.read_with(cx, |workspace, _| workspace.area.pane.clone());
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_folder(&folder.0, window, cx).unwrap()
     });
@@ -3388,7 +3393,7 @@ fn deleting_in_the_explorer_asks_then_closes_the_tabs_of_what_went(cx: &mut Test
     let tabs = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, cx| {
-            let pane = workspace.pane.read(cx);
+            let pane = workspace.area.pane.read(cx);
             (0..pane.tab_count())
                 .map(|index| {
                     let title = pane.title(index).unwrap().to_string();
@@ -3464,7 +3469,7 @@ fn deleting_in_the_explorer_asks_then_closes_the_tabs_of_what_went(cx: &mut Test
 /// (title of the active tab, whether it shows as modified)
 fn active_tab(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> (String, bool) {
     workspace.read_with(cx, |workspace, cx| {
-        let pane = workspace.pane.read(cx);
+        let pane = workspace.area.pane.read(cx);
         let index = pane.active_index().unwrap();
         (
             pane.active_title().unwrap().to_string(),
@@ -3561,7 +3566,13 @@ fn the_status_bar_tells_the_line_separator_and_encoding(cx: &mut TestAppContext)
     let position = workspace.read_with(cx, |workspace, cx| workspace.position_status(cx));
     assert_eq!(position, Some("1:2".into()));
     let text = workspace.read_with(cx, |workspace, cx| {
-        let view = workspace.pane.read(cx).active_view().unwrap().entity_id();
+        let view = workspace
+            .area
+            .pane
+            .read(cx)
+            .active_view()
+            .unwrap()
+            .entity_id();
         workspace
             .editor_of(view, cx)
             .unwrap()
@@ -3694,7 +3705,7 @@ fn saving_an_untitled_tab_asks_where(cx: &mut TestAppContext) {
         workspace.open_file(&path, window, cx)
     });
     assert_eq!(
-        workspace.read_with(cx, |workspace, cx| workspace.pane.read(cx).tab_count()),
+        workspace.read_with(cx, |workspace, cx| workspace.area.pane.read(cx).tab_count()),
         1
     );
 }
@@ -3743,7 +3754,13 @@ fn save_as_writes_another_file_and_the_tabs_go_on_with_it(cx: &mut TestAppContex
         ("old\r\n".into(), "new xold\r\n".into())
     );
     let language = workspace.read_with(cx, |workspace, cx| {
-        let view = workspace.pane.read(cx).active_view().unwrap().entity_id();
+        let view = workspace
+            .area
+            .pane
+            .read(cx)
+            .active_view()
+            .unwrap()
+            .entity_id();
         workspace
             .view_document(view, cx)
             .unwrap()
@@ -3832,7 +3849,7 @@ fn closing_a_modified_tab_asks_first(cx: &mut TestAppContext) {
     let path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");
     let (workspace, cx) = open_workspace(cx);
     let tab_count = |cx: &mut gpui::VisualTestContext| {
-        workspace.read_with(cx, |workspace, cx| workspace.pane.read(cx).tab_count())
+        workspace.read_with(cx, |workspace, cx| workspace.area.pane.read(cx).tab_count())
     };
     let answer = |button: &str, cx: &mut gpui::VisualTestContext| {
         let (message, _) = cx.pending_prompt().expect("closing should have asked");
@@ -3870,7 +3887,7 @@ fn closing_a_modified_tab_asks_first(cx: &mut TestAppContext) {
     cx.simulate_input("more ");
     cx.simulate_keystrokes("ctrl-tab");
     workspace.update(cx, |workspace, cx| {
-        workspace.pane.update(cx, |pane, cx| {
+        workspace.area.pane.update(cx, |pane, cx| {
             let notes = pane
                 .index_of(pane.active_view().unwrap().entity_id())
                 .unwrap()
@@ -3925,7 +3942,7 @@ fn closing_the_window_or_quitting_asks_about_unsaved_changes(cx: &mut TestAppCon
     let window_count = |cx: &mut gpui::VisualTestContext| cx.windows().len();
     let titles = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
         workspace.read_with(cx, |workspace, cx| {
-            let pane = workspace.pane.read(cx);
+            let pane = workspace.area.pane.read(cx);
             (0..pane.tab_count())
                 .map(|index| pane.title(index).unwrap().to_string())
                 .collect()
@@ -3994,7 +4011,7 @@ fn files_in_a_known_language_are_highlighted(cx: &mut TestAppContext) {
     // (text, kind) of the first highlighted piece of the active editor.
     let first_piece = |cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| {
-            let view = workspace.pane.read(cx).active_view().unwrap().clone();
+            let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
             let editor = view.downcast::<Editor>().unwrap().read(cx);
             let span = editor.highlights().first()?.clone();
             Some((editor.buffer().text()[span.range].to_string(), span.kind))
@@ -4031,7 +4048,7 @@ fn files_in_a_known_language_are_highlighted(cx: &mut TestAppContext) {
 fn the_editor_area_splits_into_panes_with_one_active(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, point};
     let (workspace, cx) = open_workspace(cx);
-    let first = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    let first = workspace.read_with(cx, |workspace, _| workspace.area.pane.clone());
     let second = workspace.update_in(cx, |workspace, window, cx| {
         workspace.split_pane(Direction::Right, window, cx)
     });
@@ -4049,12 +4066,12 @@ fn the_editor_area_splits_into_panes_with_one_active(cx: &mut TestAppContext) {
                 .map(|p| p.read(cx).is_active())
                 .collect();
             assert_eq!(marked.iter().filter(|marked| **marked).count(), 1);
-            if workspace.pane == first { 1 } else { 2 }
+            if workspace.area.pane == first { 1 } else { 2 }
         });
         (counts.0, counts.1, active)
     };
     // A place in the editor area, as fractions of its width and height.
-    let area = workspace.read_with(cx, |workspace, _| workspace.editor_area);
+    let area = workspace.read_with(cx, |workspace, _| workspace.area.bounds);
     let at = |x: f32, y: f32| {
         point(
             area.origin.x + area.size.width * x,
@@ -4079,7 +4096,7 @@ fn the_editor_area_splits_into_panes_with_one_active(cx: &mut TestAppContext) {
 
     // Dragging the divider resizes the two panes, each keeping a minimum width.
     let ratio = |cx: &mut gpui::VisualTestContext| {
-        workspace.read_with(cx, |workspace, _| workspace.pane_group.dividers()[0].ratio)
+        workspace.read_with(cx, |workspace, _| workspace.area.group.dividers()[0].ratio)
     };
     let minimum = f32::from(panes::PANE_MIN_SIZE) / f32::from(area.size.width);
     cx.simulate_mouse_down(at(0.5, 0.5), MouseButton::Left, Modifiers::default());
@@ -4108,7 +4125,7 @@ fn tabs_in_a_pane_that_is_not_active_are_still_looked_after(cx: &mut TestAppCont
     let folder = TestFolder::new("panes", &["notes.txt"]);
     let path = std::fs::canonicalize(&folder.0).unwrap().join("notes.txt");
     let (workspace, cx) = open_workspace(cx);
-    let first = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    let first = workspace.read_with(cx, |workspace, _| workspace.area.pane.clone());
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_file(&path, window, cx)
     });
@@ -4117,7 +4134,7 @@ fn tabs_in_a_pane_that_is_not_active_are_still_looked_after(cx: &mut TestAppCont
         workspace.split_pane(Direction::Down, window, cx)
     });
     let active = |cx: &mut gpui::VisualTestContext| {
-        workspace.read_with(cx, |workspace, _| workspace.pane.clone())
+        workspace.read_with(cx, |workspace, _| workspace.area.pane.clone())
     };
     assert!(active(cx) == second);
 
@@ -4148,7 +4165,7 @@ fn tabs_in_a_pane_that_is_not_active_are_still_looked_after(cx: &mut TestAppCont
 fn tab_actions_go_to_the_pane_with_the_focus(cx: &mut TestAppContext) {
     use gpui::{Modifiers, point, px};
     let (workspace, cx) = open_workspace(cx);
-    let first = workspace.read_with(cx, |workspace, _| workspace.pane.clone());
+    let first = workspace.read_with(cx, |workspace, _| workspace.area.pane.clone());
     let second = workspace.update_in(cx, |workspace, window, cx| {
         workspace.split_pane(Direction::Right, window, cx)
     });
@@ -4205,12 +4222,12 @@ fn panes_state(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) 
             let titles: Vec<_> = (0..pane.tab_count())
                 .map(|index| pane.title(index).unwrap().to_string())
                 .collect();
-            match *id == workspace.pane.entity_id() {
+            match *id == workspace.area.pane.entity_id() {
                 true => format!("[{}]", titles.join(",")),
                 false => titles.join(","),
             }
         };
-        let order = workspace.pane_group.panes();
+        let order = workspace.area.group.panes();
         assert_eq!(order.len(), workspace.panes().len());
         order.iter().map(describe).collect::<Vec<_>>().join(" | ")
     })
@@ -4227,7 +4244,7 @@ fn files_dragged_onto_the_editor_area_open_there_or_in_a_split(cx: &mut TestAppC
         workspace.open_folder(&folder.0, window, cx).unwrap()
     });
     explorer_of(&workspace, cx);
-    let area = workspace.read_with(cx, |workspace, _| workspace.editor_area);
+    let area = workspace.read_with(cx, |workspace, _| workspace.area.bounds);
     let at = |x: f32, y: f32| {
         point(
             area.origin.x + area.size.width * x,
@@ -4235,7 +4252,7 @@ fn files_dragged_onto_the_editor_area_open_there_or_in_a_split(cx: &mut TestAppC
         )
     };
     let drop_target = |cx: &mut gpui::VisualTestContext| {
-        workspace.read_with(cx, |workspace, _| workspace.pane_drop.map(|drop| drop.side))
+        workspace.read_with(cx, |workspace, _| workspace.area.drop.map(|drop| drop.side))
     };
 
     // While dragging, where it would land is known. With one pane, that is the whole
@@ -4302,7 +4319,7 @@ fn a_folder_dropped_with_no_project_opens_and_a_binary_file_shows_why_not(cx: &m
     std::fs::write(folder.0.join("image.bin"), [0xff, 0xfe, 0x00, 0x80]).unwrap();
     let (workspace, cx) = open_workspace(cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        let pane = workspace.pane.clone();
+        let pane = workspace.area.pane.clone();
         let paths = vec![folder.0.clone(), folder.0.join("image.bin")];
         workspace.drop_paths(paths, &pane, None, window, cx);
     });
@@ -4316,7 +4333,7 @@ fn a_folder_dropped_with_no_project_opens_and_a_binary_file_shows_why_not(cx: &m
     // The tab says why the file cannot be shown, instead of showing it broken.
     assert_eq!(active_tab(&workspace, cx).0, "image.bin");
     let is_editor = workspace.read_with(cx, |workspace, cx| {
-        let view = workspace.pane.read(cx).active_view().unwrap().clone();
+        let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
         view.downcast::<xm_editor::Editor>().is_ok()
     });
     assert!(!is_editor);
@@ -4466,7 +4483,7 @@ fn enter_goes_by_the_language_a_file_has_now(cx: &mut TestAppContext) {
         cx.simulate_input("to:");
         cx.simulate_keystrokes("enter");
         let text = workspace.read_with(cx, |workspace, cx| {
-            let view = workspace.pane.read(cx).active_view().unwrap().clone();
+            let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
             let editor = view.downcast::<Editor>().unwrap();
             editor.read(cx).buffer().text()
         });
@@ -4920,7 +4937,7 @@ fn go_to_file_opens_at_a_line_and_in_a_split(cx: &mut TestAppContext) {
     assert_eq!(panes_state(&workspace, cx), "lib.rs | [lib.rs] | main.rs");
     cx.simulate_input("y");
     let lib = workspace.read_with(cx, |workspace, cx| {
-        let view = workspace.pane.read(cx).active_view().unwrap().clone();
+        let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
         let editor = view.downcast::<Editor>().unwrap().read(cx);
         (editor.buffer().text(), editor.selection().head())
     });
@@ -5219,7 +5236,7 @@ fn active_selection(
     cx: &mut gpui::VisualTestContext,
 ) -> (String, std::ops::Range<usize>) {
     workspace.read_with(cx, |workspace, cx| {
-        let pane = workspace.pane.read(cx);
+        let pane = workspace.area.pane.read(cx);
         let title = pane.active_title().unwrap().to_string();
         let editor = pane
             .active_view()
@@ -5993,7 +6010,7 @@ fn reopen_with_moves_the_active_file_between_the_editors_that_are_for_it(cx: &mu
     assert_eq!(showing("a.card", cx), None);
     assert_eq!(focused_tab(&workspace, cx), Some(0));
     workspace.read_with(cx, |workspace, cx| {
-        let view = workspace.pane.read(cx).active_view().unwrap().clone();
+        let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
         let editor = view.downcast::<Editor>().unwrap();
         assert_eq!(editor.read(cx).buffer().text(), "ace of spades");
     });
@@ -6081,7 +6098,7 @@ fn register_sheet_editor(cx: &mut gpui::VisualTestContext) {
 /// The text of the active tab, shown by a [`Sheet`] or by a text editor.
 fn active_text(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> String {
     workspace.read_with(cx, |workspace, cx| {
-        let view = workspace.pane.read(cx).active_view().unwrap().clone();
+        let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
         let document = match view.downcast::<Sheet>() {
             Ok(sheet) => sheet.read(cx).document.clone(),
             Err(view) => {
@@ -6096,7 +6113,13 @@ fn active_text(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) 
 /// Changes the text of the active tab the way a custom editor would: on the document.
 fn edit_active(workspace: &Entity<Workspace>, text: &str, cx: &mut gpui::VisualTestContext) {
     workspace.update(cx, |workspace, cx| {
-        let view = workspace.pane.read(cx).active_view().unwrap().entity_id();
+        let view = workspace
+            .area
+            .pane
+            .read(cx)
+            .active_view()
+            .unwrap()
+            .entity_id();
         let document = workspace.view_document(view, cx).unwrap();
         document.update(cx, |document, cx| document.replace(&[(0..0, text)], cx));
     });
@@ -6287,7 +6310,7 @@ fn a_text_backed_custom_editor_works_on_a_document_like_a_text_tab(cx: &mut Test
         workspace.open_file(folder.0.join("b.sheet"), window, cx);
     });
     workspace.read_with(cx, |workspace, cx| {
-        let view = workspace.pane.read(cx).active_view().unwrap().clone();
+        let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
         assert!(view.downcast::<Sheet>().is_err());
         assert_eq!(
             workspace.custom_editor_showing(folder.0.join("b.sheet")),
@@ -6997,7 +7020,12 @@ fn a_panel_for_a_kind_of_project_is_shown_only_where_there_is_one(cx: &mut TestA
     cx.run_until_parked();
     let in_tab = |cx: &mut gpui::VisualTestContext| {
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.pane.read(cx).focus_target().is_focused(window)
+            workspace
+                .area
+                .pane
+                .read(cx)
+                .focus_target()
+                .is_focused(window)
         })
     };
     assert!(!in_tab(cx));
@@ -7571,7 +7599,7 @@ fn go_to_definition_asks_the_language_server_and_goes_there(cx: &mut TestAppCont
     // The file of the active tab and where the cursor is in it.
     let cursor = |cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| {
-            let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let view = workspace.area.pane.read(cx).active_view().cloned().unwrap();
             let id = view.entity_id();
             let editor = view.downcast::<Editor>().unwrap().read(cx);
             let of_view = |file: &&file_tab::OpenFile| file.views.contains(&id);
@@ -8105,7 +8133,7 @@ fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestApp
     // is created over shows that one.
     let tabs = |cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| {
-            let pane = workspace.pane.read(cx);
+            let pane = workspace.area.pane.read(cx);
             let tab = |at| (pane.title(at).unwrap().to_string(), pane.is_tab_deleted(at));
             (0..pane.tab_count()).map(tab).collect::<Vec<_>>()
         })
@@ -11401,7 +11429,7 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
     // The file of the active tab, the line of its cursor, and the lines marked in `b`.
     let place = |cx: &mut gpui::VisualTestContext| {
         workspace.update(cx, |workspace, cx| {
-            let editor = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let editor = workspace.area.pane.read(cx).active_view().cloned().unwrap();
             let editor = editor.downcast::<Editor>().unwrap();
             let view = editor.entity_id();
             let mut files = workspace.open_files.iter();
@@ -11543,7 +11571,7 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
     // The file of the active tab and the line of its cursor.
     let place = |cx: &mut gpui::VisualTestContext| {
         workspace.update(cx, |workspace, cx| {
-            let editor = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let editor = workspace.area.pane.read(cx).active_view().cloned().unwrap();
             let editor = editor.downcast::<Editor>().unwrap();
             let view = editor.entity_id();
             let mut files = workspace.open_files.iter();
@@ -11973,7 +12001,7 @@ fn what_is_chosen_beside_the_tabs_is_run_stopped_and_debugged(cx: &mut TestAppCo
     });
     cx.simulate_resize(gpui::size(px(740.0), px(600.0)));
     cx.run_until_parked();
-    let area = workspace.read_with(cx, |workspace, _| workspace.editor_area);
+    let area = workspace.read_with(cx, |workspace, _| workspace.area.bounds);
     let half = area.left() + area.size.width / 2.0;
     assert!(area.right() - half < px(210.0), "{area:?}");
     let name = cx.debug_bounds("run-choice").unwrap();
@@ -12960,7 +12988,7 @@ fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestApp
     click("test-row-3", cx);
     let place = |cx: &mut gpui::VisualTestContext| {
         workspace.update(cx, |workspace, cx| {
-            let editor = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let editor = workspace.area.pane.read(cx).active_view().cloned().unwrap();
             let editor = editor.downcast::<Editor>().unwrap();
             let editor = editor.read(cx);
             let cursor = editor.buffer().offset_to_point(editor.selection().head());
@@ -13213,7 +13241,7 @@ fn the_tests_of_an_open_file_have_gutter_markers_that_run_them(cx: &mut TestAppC
         cx.run_until_parked();
     }
     let editor = workspace.read_with(cx, |workspace, cx| {
-        let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+        let view = workspace.area.pane.read(cx).active_view().cloned().unwrap();
         view.downcast::<Editor>().unwrap()
     });
     // The markers of the file: the line, the glyph and what each says.
@@ -14835,7 +14863,7 @@ fn the_users_run_file_is_opened_and_written_with_an_example_if_missing(cx: &mut 
     // The button of the panel shows the one that is there, as the user left it.
     std::fs::write(&file, "[[run]]\nname = \"Mine\"\nprogram = \"true\"\n").unwrap();
     workspace.update_in(cx, |workspace, window, cx| {
-        let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+        let view = workspace.area.pane.read(cx).active_view().cloned().unwrap();
         workspace.close_view(view.entity_id(), window, cx);
     });
     cx.run_until_parked();
@@ -15052,7 +15080,7 @@ fn a_run_configuration_is_added_to_the_users_file_from_a_template(cx: &mut TestA
     cx.run_until_parked();
     let shown = |cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| {
-            let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let view = workspace.area.pane.read(cx).active_view().cloned().unwrap();
             let editor = view.downcast::<Editor>().unwrap().read(cx);
             let head = editor.selections().primary().head();
             let line = editor.buffer().offset_to_point(head).unwrap().line;
@@ -15140,7 +15168,7 @@ fn what_is_wrong_in_the_users_run_file_is_marked_where_it_is(cx: &mut TestAppCon
     };
     let underlined = |cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| {
-            let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let view = workspace.area.pane.read(cx).active_view().cloned().unwrap();
             let editor = view.downcast::<Editor>().unwrap().read(cx);
             let ends = |it: &xm_editor::Underline| (it.range.start, it.range.end);
             editor.underlines().iter().map(ends).collect::<Vec<_>>()
@@ -15153,7 +15181,7 @@ fn what_is_wrong_in_the_users_run_file_is_marked_where_it_is(cx: &mut TestAppCon
     // Hover on it says why, and who says it.
     cx.simulate_keystrokes("cmd-k cmd-i");
     let said = workspace.read_with(cx, |workspace, cx| {
-        let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+        let view = workspace.area.pane.read(cx).active_view().cloned().unwrap();
         view.downcast::<Editor>().unwrap().read(cx).hover_text()
     });
     let expected = "xmide: run 1: 'program' must not be empty";
@@ -15163,7 +15191,7 @@ fn what_is_wrong_in_the_users_run_file_is_marked_where_it_is(cx: &mut TestAppCon
     // It follows what is typed, before it is saved: another mistake, then none.
     let edit = |from: &str, to: &str, cx: &mut gpui::VisualTestContext| {
         workspace.update(cx, |workspace, cx| {
-            let view = workspace.pane.read(cx).active_view().cloned().unwrap();
+            let view = workspace.area.pane.read(cx).active_view().cloned().unwrap();
             let editor = view.downcast::<Editor>().unwrap();
             let document = editor.read(cx).document().clone();
             document.update(cx, |document, cx| {
@@ -15446,7 +15474,7 @@ fn the_settings_tab_lists_finds_and_shows_the_settings_of_each_scope(cx: &mut Te
     // The tabs, and the one in front.
     let tabs = |cx: &mut gpui::VisualTestContext| {
         let front = workspace.read_with(cx, |workspace, cx| {
-            let title = workspace.pane.read(cx).active_title();
+            let title = workspace.area.pane.read(cx).active_title();
             title.unwrap().to_string()
         });
         (panes_state(&workspace, cx), front)
@@ -15822,7 +15850,7 @@ fn the_files_of_a_language_have_the_indentation_set_for_it(cx: &mut TestAppConte
     set("languages.cards.editor.insert_spaces = false\n", cx);
     assert_eq!(status("a.card", cx), "Tab");
     let editor = workspace.read_with(cx, |workspace, cx| {
-        let view = workspace.pane.read(cx).active_view().unwrap().clone();
+        let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
         view.downcast::<Editor>().unwrap()
     });
     assert_eq!(editor.read_with(cx, |it, _| it.buffer().text()), text);
@@ -15972,9 +16000,13 @@ fn tabs_are_dragged_along_their_tab_bar_to_another_pane_and_to_an_edge(cx: &mut 
     let state = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, cx| {
-            let order = workspace.pane_group.panes();
+            let order = workspace.area.group.panes();
             let panes = order.iter().map(|id| {
-                let pane = workspace.panes.iter().find(|pane| pane.entity_id() == *id);
+                let pane = workspace
+                    .area
+                    .panes
+                    .iter()
+                    .find(|pane| pane.entity_id() == *id);
                 let pane = pane.unwrap().read(cx);
                 let tab = |index: usize| {
                     let title = pane.title(index).unwrap().replace(".txt", "");
@@ -15989,7 +16021,7 @@ fn tabs_are_dragged_along_their_tab_bar_to_another_pane_and_to_an_edge(cx: &mut 
             });
             let active = order
                 .iter()
-                .position(|id| *id == workspace.pane.entity_id());
+                .position(|id| *id == workspace.area.pane.entity_id());
             format!(
                 "{} @{}",
                 panes.collect::<Vec<_>>().join(" | "),
@@ -16003,7 +16035,7 @@ fn tabs_are_dragged_along_their_tab_bar_to_another_pane_and_to_an_edge(cx: &mut 
     };
     // A place in the editor area, as fractions of its width and height.
     let at = |x: f32, y: f32, cx: &mut gpui::VisualTestContext| {
-        let area = workspace.read_with(cx, |workspace, _| workspace.editor_area);
+        let area = workspace.read_with(cx, |workspace, _| workspace.area.bounds);
         let size = area.size;
         area.origin + point(size.width * x, size.height * y)
     };
@@ -16033,7 +16065,7 @@ fn tabs_are_dragged_along_their_tab_bar_to_another_pane_and_to_an_edge(cx: &mut 
         })
     };
     let dropped = |cx: &mut gpui::VisualTestContext| {
-        workspace.read_with(cx, |workspace, _| workspace.pane_drop.map(|drop| drop.side))
+        workspace.read_with(cx, |workspace, _| workspace.area.drop.map(|drop| drop.side))
     };
     assert_eq!(state(cx), "a b [c*] @0");
     let view = view_of_c(cx);
@@ -16120,7 +16152,7 @@ fn trial_a_pane_drawn_in_another_window(cx: &mut TestAppContext) {
         std::fs::write(root.join("b.txt"), "").unwrap();
         let (workspace, main) = open_new_window(cx);
         let main_window = main.update(|window, _| window.window_handle());
-        let first = workspace.read_with(main, |workspace, _| workspace.pane.clone());
+        let first = workspace.read_with(main, |workspace, _| workspace.area.pane.clone());
         workspace.update_in(main, |workspace, window, cx| {
             workspace.open_file(root.join("a.txt"), window, cx)
         });
@@ -16137,7 +16169,11 @@ fn trial_a_pane_drawn_in_another_window(cx: &mut TestAppContext) {
         let (space, pane) = (workspace.clone(), second.clone());
         let handle = main.update(|_, cx| {
             cx.open_window(Default::default(), |_, cx| {
-                cx.new(|_| DetachedTrial { workspace: space, pane, forward })
+                cx.new(|_| DetachedTrial {
+                    workspace: space,
+                    pane,
+                    forward,
+                })
             })
             .unwrap()
         });
@@ -16145,36 +16181,68 @@ fn trial_a_pane_drawn_in_another_window(cx: &mut TestAppContext) {
         other.run_until_parked();
         let text = |name: &str, cx: &mut gpui::VisualTestContext| {
             workspace.read_with(cx, |workspace, cx| {
-                let file = workspace.open_files.iter().find(|file| file.path.ends_with(name));
+                let file = workspace
+                    .open_files
+                    .iter()
+                    .find(|file| file.path.ends_with(name));
                 let editor = workspace.editor_of(file.unwrap().views[0], cx).unwrap();
                 editor.read(cx).document().read(cx).buffer().text()
             })
         };
         let active = |cx: &mut gpui::VisualTestContext| {
-            workspace.read_with(cx, |workspace, _| if workspace.pane == second { "second" } else { "first" })
+            workspace.read_with(cx, |workspace, _| {
+                if workspace.area.pane == second {
+                    "second"
+                } else {
+                    "first"
+                }
+            })
         };
         let focus_in = |cx: &mut gpui::VisualTestContext| {
             let (one, two) = (first.clone(), second.clone());
             cx.update(|window, cx| {
                 let inside = |pane: &Entity<Pane>| pane.read(cx).has_focus_inside(window, cx);
                 let focused = window.focused(cx).is_some();
-                format!("first {} second {} any {focused}", inside(&one), inside(&two))
+                format!(
+                    "first {} second {} any {focused}",
+                    inside(&one),
+                    inside(&two)
+                )
             })
         };
         // 1. A click in the pane of the other window, then typing there.
         let size = other.update(|window, _| window.viewport_size());
-        println!("other window size {size:?}; drawn tab: {:?}", other.debug_bounds("tab-b.txt").is_some());
-        other.simulate_click(point(size.width / 2.0, size.height / 2.0), Modifiers::default());
+        println!(
+            "other window size {size:?}; drawn tab: {:?}",
+            other.debug_bounds("tab-b.txt").is_some()
+        );
+        other.simulate_click(
+            point(size.width / 2.0, size.height / 2.0),
+            Modifiers::default(),
+        );
         other.run_until_parked();
-        println!("after click in other: active pane {}; focus in other [{}]; focus in main [{}]", active(&mut other), focus_in(&mut other), focus_in(&mut main));
+        println!(
+            "after click in other: active pane {}; focus in other [{}]; focus in main [{}]",
+            active(&mut other),
+            focus_in(&mut other),
+            focus_in(&mut main)
+        );
         other.simulate_input("hi");
-        println!("typed in other -> b = {:?}, a = {:?}", text("b.txt", &mut other), text("a.txt", &mut other));
+        println!(
+            "typed in other -> b = {:?}, a = {:?}",
+            text("b.txt", &mut other),
+            text("a.txt", &mut other)
+        );
         // If the click did not give it the keyboard, give it by hand.
         let target = second.read_with(&other, |pane, _| pane.focus_target());
         other.update(|window, _| target.focus(window));
         other.run_until_parked();
         other.simulate_input("yo");
-        println!("typed after focusing by hand -> b = {:?}; focus in other [{}]", text("b.txt", &mut other), focus_in(&mut other));
+        println!(
+            "typed after focusing by hand -> b = {:?}; focus in other [{}]",
+            text("b.txt", &mut other),
+            focus_in(&mut other)
+        );
         // 2. Commands of the editor.
         other.simulate_keystrokes("cmd-z");
         println!("cmd-z in other -> b = {:?}", text("b.txt", &mut other));
@@ -16182,32 +16250,63 @@ fn trial_a_pane_drawn_in_another_window(cx: &mut TestAppContext) {
         other.simulate_input("keep");
         other.simulate_keystrokes("cmd-s");
         other.run_until_parked();
-        println!("cmd-s in other -> on disk {:?}; active pane {}", std::fs::read_to_string(root.join("b.txt")).unwrap(), active(&mut other));
+        println!(
+            "cmd-s in other -> on disk {:?}; active pane {}",
+            std::fs::read_to_string(root.join("b.txt")).unwrap(),
+            active(&mut other)
+        );
         // 4. The main window still types in its own pane?
         main.simulate_input("M");
-        println!("typed in main -> a = {:?}, b = {:?}; focus in main [{}]", text("a.txt", &mut main), text("b.txt", &mut main), focus_in(&mut main));
+        println!(
+            "typed in main -> a = {:?}, b = {:?}; focus in main [{}]",
+            text("a.txt", &mut main),
+            text("b.txt", &mut main),
+            focus_in(&mut main)
+        );
         // 5. Workspace commands from the other window: the palette, a new tab, close tab.
         other.simulate_keystrokes("cmd-shift-p");
         other.run_until_parked();
-        let palette = workspace.read_with(&other, |workspace, _| workspace.command_palette.is_some());
+        let palette =
+            workspace.read_with(&other, |workspace, _| workspace.command_palette.is_some());
         println!("cmd-shift-p in other -> palette open: {palette}");
-        if palette { main.simulate_keystrokes("escape"); }
+        if palette {
+            main.simulate_keystrokes("escape");
+        }
         let counts = |cx: &mut gpui::VisualTestContext| {
-            (first.read_with(cx, |pane, _| pane.tab_count()), second.read_with(cx, |pane, _| pane.tab_count()))
+            (
+                first.read_with(cx, |pane, _| pane.tab_count()),
+                second.read_with(cx, |pane, _| pane.tab_count()),
+            )
         };
         other.simulate_keystrokes("cmd-n");
         other.run_until_parked();
-        println!("cmd-n in other -> tabs (first, second) {:?}; focus in other [{}]; in main [{}]", counts(&mut other), focus_in(&mut other), focus_in(&mut main));
+        println!(
+            "cmd-n in other -> tabs (first, second) {:?}; focus in other [{}]; in main [{}]",
+            counts(&mut other),
+            focus_in(&mut other),
+            focus_in(&mut main)
+        );
         other.simulate_input("x");
-        println!("typed in other after cmd-n -> modified views {}", workspace.read_with(&other, |workspace, cx| workspace.modified_views(cx).len()));
+        println!(
+            "typed in other after cmd-n -> modified views {}",
+            workspace.read_with(&other, |workspace, cx| workspace.modified_views(cx).len())
+        );
         let target = second.read_with(&other, |pane, _| pane.focus_target());
         other.update(|window, _| target.focus(window));
         other.run_until_parked();
         other.simulate_input("x");
-        println!("typed after focusing by hand -> modified views {}", workspace.read_with(&other, |workspace, cx| workspace.modified_views(cx).len()));
+        println!(
+            "typed after focusing by hand -> modified views {}",
+            workspace.read_with(&other, |workspace, cx| workspace.modified_views(cx).len())
+        );
         other.simulate_keystrokes("cmd-w");
         other.run_until_parked();
-        println!("cmd-w in other -> tabs {:?}; prompt in other {}; prompt in main {}", counts(&mut other), other.has_pending_prompt(), main.has_pending_prompt());
+        println!(
+            "cmd-w in other -> tabs {:?}; prompt in other {}; prompt in main {}",
+            counts(&mut other),
+            other.has_pending_prompt(),
+            main.has_pending_prompt()
+        );
         main.update(|window, _| window.remove_window());
         other.update(|window, _| window.remove_window());
         cx.run_until_parked();

@@ -137,7 +137,7 @@ impl Workspace {
             .iter()
             .find(|file| same_file(&file.path, path))
         {
-            let here = |view: &&EntityId| self.pane.read(cx).has_view(**view);
+            let here = |view: &&EntityId| self.area.pane.read(cx).has_view(**view);
             let view = *file.views.iter().find(here).unwrap_or(&file.views[0]);
             // Its tab may be in another pane: go there.
             if let Some(pane) = self.pane_of(view, cx) {
@@ -220,7 +220,7 @@ impl Workspace {
                     focus_handle: cx.focus_handle(),
                 });
                 let view = message.entity_id();
-                self.pane.update(cx, |pane, cx| {
+                self.area.pane.update(cx, |pane, cx| {
                     pane.open_tab(title, message, cx);
                     cx.notify();
                 });
@@ -287,7 +287,7 @@ impl Workspace {
         cx: &App,
     ) -> Vec<Entity<Editor>> {
         let mut editors = Vec::new();
-        for pane in &self.panes {
+        for pane in &self.area.panes {
             let pane = pane.read(cx);
             let views = (0..pane.tab_count()).filter_map(|index| pane.view(index));
             let of_document = |editor: &Entity<Editor>| editor.read(cx).document() == document;
@@ -304,7 +304,7 @@ impl Workspace {
     /// Tabs are closed inside the pane without telling us, so files whose tab is gone are
     /// forgotten when it matters, by calling this.
     pub(crate) fn forget_closed_tabs(&mut self, cx: &App) {
-        let panes = self.panes.clone();
+        let panes = self.area.panes.clone();
         let has_tab = |view: &EntityId| panes.iter().any(|pane| pane.read(cx).has_view(*view));
         self.open_files.retain_mut(|file| {
             file.views.retain(has_tab);

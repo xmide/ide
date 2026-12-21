@@ -14,7 +14,13 @@ impl Workspace {
     /// asks where to save, with the system's dialog. Does nothing if the active tab does
     /// not show a text.
     pub fn save_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.pane.read(cx).active_view().map(AnyView::entity_id) {
+        if let Some(view) = self
+            .area
+            .pane
+            .read(cx)
+            .active_view()
+            .map(AnyView::entity_id)
+        {
             self.save_view(view, window, cx).detach();
         }
     }
@@ -88,7 +94,12 @@ impl Workspace {
     /// active tab does not show a text of ours: a custom editor that keeps the file's data
     /// saves it only where it was.
     pub fn save_active_tab_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = self.pane.read(cx).active_view().map(AnyView::entity_id);
+        let view = self
+            .area
+            .pane
+            .read(cx)
+            .active_view()
+            .map(AnyView::entity_id);
         let document = view.and_then(|view| Some((view, self.view_document(view, cx)?)));
         if let Some((view, document)) = document {
             self.save_document_as(view, document, window, cx).detach();

@@ -375,7 +375,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         self.open_file(file, window, cx);
-        let editor = self.pane.read(cx).active_view().cloned();
+        let editor = self.area.pane.read(cx).active_view().cloned();
         let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
             return false;
         };

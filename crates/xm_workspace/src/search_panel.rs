@@ -1087,7 +1087,7 @@ impl Workspace {
     }
 
     fn show_search(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let view = self.pane.read(cx).active_view().cloned();
+        let view = self.area.pane.read(cx).active_view().cloned();
         let editor = view.and_then(|view| view.downcast::<Editor>().ok());
         let selected = editor.and_then(|editor| {
             let editor = editor.read(cx);
@@ -1123,7 +1123,7 @@ impl Workspace {
         };
         let path = project.entry(project.root()).path().join(relative);
         self.open_file(path, window, cx);
-        let view = self.pane.read(cx).active_view().cloned();
+        let view = self.area.pane.read(cx).active_view().cloned();
         let Some(editor) = view.and_then(|view| view.downcast::<Editor>().ok()) else {
             return;
         };

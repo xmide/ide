@@ -15,7 +15,8 @@ use gpui::{
 
 use xm_editor::Editor;
 
-use crate::{Axis, Direction, DraggedTab, Pane, PaneEvent, RESIZE_HANDLE_SIZE, Workspace};
+use crate::editor_area::EditorArea;
+use crate::{Axis, Direction, DraggedTab, Pane, RESIZE_HANDLE_SIZE, Workspace};
 
 /// The least a divider leaves to each side of it.
 pub(crate) const PANE_MIN_SIZE: Pixels = px(120.0);
@@ -31,58 +32,26 @@ pub(crate) fn ratio_within(offset: f32, size: f32, min: f32) -> f32 {
 }
 
 impl Workspace {
-    /// Makes a pane and listens to it. The pane reports what happened in it; the workspace
-    /// decides what a new tab contains, whether a tab may close and where the focus goes.
-    pub(crate) fn new_pane(window: &mut Window, cx: &mut Context<Self>) -> Entity<Pane> {
-        let pane = cx.new(|cx| Pane::new(cx));
-        cx.subscribe_in(
-            &pane,
-            window,
-            |this, pane, event: &PaneEvent, window, cx| {
-                // Whatever happened, it happened in that pane: the user is there.
-                this.activate_pane(pane, cx);
-                match event {
-                    PaneEvent::NewTabRequested => this.open_untitled_tab(window, cx),
-                    PaneEvent::CloseRequested(view) => this.request_close(*view, window, cx),
-                    PaneEvent::ClosePaneRequested => this.remove_empty_pane(pane, window, cx),
-                    PaneEvent::TabDropped { tab, at } => {
-                        this.drop_tab(tab, pane, Some(*at), None, window, cx)
-                    }
-                    // What was pressed may have taken the keyboard: it keeps it.
-                    PaneEvent::Activated if pane.read(cx).has_focus_inside(window, cx) => {}
-                    PaneEvent::ActiveTabChanged | PaneEvent::Activated => {
-                        this.focus_active_tab(window, cx)
-                    }
-                }
-            },
-        )
-        .detach();
-        // A tab opened, closed, moved or gone to: what is open is written down again.
-        cx.observe(&pane, |this, _, cx| this.save_session(cx))
-            .detach();
-        pane
-    }
-
     /// Every pane of the editor area, in the order they were made.
     pub fn panes(&self) -> &[Entity<Pane>] {
-        &self.panes
+        &self.area.panes
     }
 
     /// The pane that has a tab showing `view` (`entity.entity_id()`).
     pub(crate) fn pane_of(&self, view: EntityId, cx: &App) -> Option<Entity<Pane>> {
         let has_view = |pane: &&Entity<Pane>| pane.read(cx).has_view(view);
-        self.panes.iter().find(has_view).cloned()
+        self.area.panes.iter().find(has_view).cloned()
     }
 
     /// The views of all the tabs with unsaved changes, pane by pane.
     pub(crate) fn modified_views(&self, cx: &App) -> Vec<EntityId> {
         let modified = |pane: &Entity<Pane>| pane.read(cx).modified_views();
-        self.panes.iter().flat_map(modified).collect()
+        self.area.panes.iter().flat_map(modified).collect()
     }
 
     /// Makes `pane` the one the user is working in.
     pub(crate) fn activate_pane(&mut self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
-        if self.pane == *pane {
+        if self.area.pane == *pane {
             return;
         }
         let set_active = |pane: &Entity<Pane>, is_active, cx: &mut Context<Self>| {
@@ -91,9 +60,9 @@ impl Workspace {
                 cx.notify();
             })
         };
-        set_active(&self.pane, false, cx);
+        set_active(&self.area.pane, false, cx);
         set_active(pane, true, cx);
-        self.pane = pane.clone();
+        self.area.pane = pane.clone();
         cx.notify();
     }
 
@@ -105,10 +74,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Pane> {
-        let pane = Self::new_pane(window, cx);
-        self.pane_group
-            .split(self.pane.entity_id(), side, pane.entity_id());
-        self.panes.push(pane.clone());
+        let pane = EditorArea::new_pane(window, cx);
+        self.area
+            .group
+            .split(self.area.pane.entity_id(), side, pane.entity_id());
+        self.area.panes.push(pane.clone());
         self.activate_pane(&pane, cx);
         self.focus_active_tab(window, cx);
         pane
@@ -125,7 +95,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Pane> {
-        let source = self.pane.read(cx);
+        let source = self.area.pane.read(cx);
         let title = source.active_title().cloned();
         let editor = source
             .active_view()
@@ -179,20 +149,20 @@ impl Workspace {
             return;
         }
         let id = pane.entity_id();
-        let order = self.pane_group.panes();
+        let order = self.area.group.panes();
         let Some(position) = order.iter().position(|other| *other == id) else {
             return;
         };
         // False for the only pane, which stays.
-        if !self.pane_group.remove(id) {
+        if !self.area.group.remove(id) {
             return;
         }
-        self.panes.retain(|other| other != pane);
+        self.area.panes.retain(|other| other != pane);
         // Dividers are numbered again when a split goes away.
-        self.dragged_divider = None;
-        if self.pane == *pane {
+        self.area.dragged_divider = None;
+        if self.area.pane == *pane {
             let next = order[if position == 0 { 1 } else { position - 1 }];
-            if let Some(next) = self.panes.iter().find(|pane| pane.entity_id() == next) {
+            if let Some(next) = self.area.panes.iter().find(|pane| pane.entity_id() == next) {
                 self.activate_pane(&next.clone(), cx);
             }
             self.focus_active_tab(window, cx);
@@ -204,15 +174,16 @@ impl Workspace {
     /// [`PaneGroup::panes`](crate::PaneGroup::panes), going round at the ends. `None` when
     /// there is only one pane.
     fn adjacent_pane(&self, forward: bool) -> Option<Entity<Pane>> {
-        let order = self.pane_group.panes();
+        let order = self.area.group.panes();
         if order.len() < 2 {
             return None;
         }
-        let active = self.pane.entity_id();
+        let active = self.area.pane.entity_id();
         let position = order.iter().position(|pane| *pane == active)?;
         let step = if forward { 1 } else { order.len() - 1 };
         let id = order[(position + step) % order.len()];
-        self.panes
+        self.area
+            .panes
             .iter()
             .find(|pane| pane.entity_id() == id)
             .cloned()
@@ -237,7 +208,7 @@ impl Workspace {
         let Some(target) = self.adjacent_pane(true) else {
             return;
         };
-        let source = self.pane.clone();
+        let source = self.area.pane.clone();
         let tab = source.update(cx, |pane, cx| {
             cx.notify();
             pane.take_tab(pane.active_index()?)
@@ -267,7 +238,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let source = self.panes.iter().find(|pane| pane.entity_id() == tab.pane);
+        let source = self
+            .area
+            .panes
+            .iter()
+            .find(|pane| pane.entity_id() == tab.pane);
         let Some(source) = source.cloned() else {
             return;
         };
@@ -316,20 +291,20 @@ impl Workspace {
     /// Follows the mouse while a divider is held: the divider goes where the pointer is, as
     /// far as the minimum size of the two sides allows.
     pub(crate) fn drag_divider(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(index) = self.dragged_divider else {
+        let Some(index) = self.area.dragged_divider else {
             return;
         };
         // The button was released outside the window, so no mouse-up reached us.
         if event.pressed_button != Some(MouseButton::Left) {
-            self.dragged_divider = None;
+            self.area.dragged_divider = None;
             cx.notify();
             return;
         }
-        let Some(divider) = self.pane_group.dividers().into_iter().nth(index) else {
+        let Some(divider) = self.area.group.dividers().into_iter().nth(index) else {
             return;
         };
         // The split's start and length in pixels, along the direction the divider moves.
-        let (area, split) = (self.editor_area, divider.area);
+        let (area, split) = (self.area.bounds, divider.area);
         let (pointer, start, size) = match divider.axis {
             Axis::Horizontal => (
                 event.position.x,
@@ -347,15 +322,15 @@ impl Workspace {
             f32::from(size),
             f32::from(PANE_MIN_SIZE),
         );
-        self.pane_group.set_ratio(index, ratio);
+        self.area.group.set_ratio(index, ratio);
         cx.notify();
     }
 
     /// Gives the run and debug controls to the pane at the top right, and to no other. Called
     /// before drawing.
     pub(crate) fn place_run_controls(&mut self, cx: &mut Context<Self>) {
-        let corner = self.pane_group.top_right();
-        for pane in &self.panes {
+        let corner = self.area.group.top_right();
+        for pane in &self.area.panes {
             let its = corner == Some(pane.entity_id());
             let controls = its.then(|| self.run_controls.clone().into());
             pane.update(cx, |pane, _| pane.set_controls(controls));
@@ -369,7 +344,7 @@ impl Workspace {
         let workspace = cx.entity();
         let measure = canvas(
             move |bounds, _window, cx| {
-                workspace.update(cx, |workspace, _| workspace.editor_area = bounds);
+                workspace.update(cx, |workspace, _| workspace.area.bounds = bounds);
             },
             |_, _, _, _| {},
         )
@@ -377,11 +352,12 @@ impl Workspace {
         .size_full();
 
         let panes = self
-            .pane_group
+            .area
+            .group
             .layout()
             .into_iter()
             .filter_map(|(id, area)| {
-                let pane = self.panes.iter().find(|pane| pane.entity_id() == id)?;
+                let pane = self.area.panes.iter().find(|pane| pane.entity_id() == id)?;
                 let element = div()
                     .absolute()
                     .left(relative(area.left))
@@ -396,10 +372,10 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
 
-        let dividers = self.pane_group.dividers().into_iter().map(|divider| {
+        let dividers = self.area.group.dividers().into_iter().map(|divider| {
             let index = divider.index;
             let area = divider.area;
-            let dragged = self.dragged_divider == Some(index);
+            let dragged = self.area.dragged_divider == Some(index);
             let handle = div()
                 .absolute()
                 // Presses on it are not for the panes underneath.
@@ -413,7 +389,7 @@ impl Workspace {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                        this.dragged_divider = Some(index);
+                        this.area.dragged_divider = Some(index);
                         cx.notify();
                     }),
                 );

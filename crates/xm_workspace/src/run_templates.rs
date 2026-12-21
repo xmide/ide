@@ -214,7 +214,7 @@ impl Workspace {
             }
         };
         self.open_file(&path, window, cx);
-        let editor = self.pane.read(cx).active_view().cloned();
+        let editor = self.area.pane.read(cx).active_view().cloned();
         let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
             let text = format!("{USER_RUN_FILE} is not shown as text: nothing was added.");
             return notify(Notification::new(NotificationLevel::Error, "Run", text), cx);

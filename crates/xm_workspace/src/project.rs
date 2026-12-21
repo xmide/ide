@@ -94,6 +94,7 @@ impl Workspace {
     /// it and excluded files are not shown.
     pub(crate) fn reveal_active_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active) = self
+            .area
             .pane
             .read(cx)
             .active_view()

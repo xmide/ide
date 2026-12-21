@@ -144,7 +144,12 @@ impl Workspace {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<(Entity<Editor>, PathBuf, usize)> {
-        let view = self.pane.read(cx).active_view().map(AnyView::entity_id);
+        let view = self
+            .area
+            .pane
+            .read(cx)
+            .active_view()
+            .map(AnyView::entity_id);
         let editor = view.and_then(|view| self.editor_of(view, cx))?;
         let view = editor.entity_id();
         let mut files = self.open_files.iter();
@@ -246,7 +251,7 @@ impl Workspace {
         let line = self.breakpoints.shown_line(id).unwrap_or(breakpoint.line);
         let file = file.to_path_buf();
         self.open_file(&file, window, cx);
-        let editor = self.pane.read(cx).active_view().cloned();
+        let editor = self.area.pane.read(cx).active_view().cloned();
         // A file that cannot be shown as text has no line to go to.
         let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
             return;

@@ -26,7 +26,12 @@ impl Workspace {
     /// the document changed again is dropped: it is about another text. Nothing happens
     /// in a tab that is not a text editor, or without such a server.
     pub fn format_active_document(&mut self, cx: &mut Context<Self>) {
-        let view = self.pane.read(cx).active_view().map(AnyView::entity_id);
+        let view = self
+            .area
+            .pane
+            .read(cx)
+            .active_view()
+            .map(AnyView::entity_id);
         let Some(editor) = view.and_then(|view| self.editor_of(view, cx)) else {
             return;
         };

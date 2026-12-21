@@ -58,9 +58,14 @@ impl Workspace {
         // The active tab. The tab actions belong to the panes, which handle them when the focus
         // is in one. These are reached when it is not (after a click on a dock): the action is
         // passed to the active pane.
-        let tabs = self.pane.read(cx).tab_count();
-        let several = self.panes.len() > 1;
-        let view = self.pane.read(cx).active_view().map(AnyView::entity_id);
+        let tabs = self.area.pane.read(cx).tab_count();
+        let several = self.area.panes.len() > 1;
+        let view = self
+            .area
+            .pane
+            .read(cx)
+            .active_view()
+            .map(AnyView::entity_id);
         let text = view.is_some_and(|view| self.editor_of(view, cx).is_some());
         let file = self.open_files.iter();
         let file = file
@@ -78,9 +83,13 @@ impl Workspace {
         let reopen: Act = |it, w, cx| it.show_reopen_with(w, cx);
         let root = on::<ReopenWith>(root, file.is_some(), reopen, cx);
         let root = on::<FormatDocument>(root, text, |it, _, cx| it.format_active_document(cx), cx);
-        let close: Act = |it, _, cx| it.pane.update(cx, |it, cx| it.request_close_active_tab(cx));
-        let next: Act = |it, _, cx| it.pane.update(cx, |it, cx| it.cycle_tabs(true, cx));
-        let previous: Act = |it, _, cx| it.pane.update(cx, |it, cx| it.cycle_tabs(false, cx));
+        let close: Act = |it, _, cx| {
+            it.area
+                .pane
+                .update(cx, |it, cx| it.request_close_active_tab(cx))
+        };
+        let next: Act = |it, _, cx| it.area.pane.update(cx, |it, cx| it.cycle_tabs(true, cx));
+        let previous: Act = |it, _, cx| it.area.pane.update(cx, |it, cx| it.cycle_tabs(false, cx));
         let root = on::<CloseActiveTab>(root, tabs > 0 || several, close, cx);
         let root = on::<ActivateNextTab>(root, tabs > 1, next, cx);
         let root = on::<ActivatePreviousTab>(root, tabs > 1, previous, cx);

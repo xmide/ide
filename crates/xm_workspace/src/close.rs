@@ -26,7 +26,7 @@ impl Workspace {
             return Task::ready(true);
         };
         self.activate_pane(&pane, cx);
-        let pane = self.pane.read(cx);
+        let pane = self.area.pane.read(cx);
         let Some(index) = pane.index_of(view) else {
             return Task::ready(true);
         };
@@ -77,7 +77,7 @@ impl Workspace {
         self.activate_pane(&pane, cx);
         // Show the tab the question is about.
         self.update_pane(window, cx, |pane| pane.activate_view(view));
-        let title = self.pane.read(cx).active_title().cloned();
+        let title = self.area.pane.read(cx).active_title().cloned();
         let title = title.unwrap_or_default();
 
         let answer = window.prompt(
@@ -135,7 +135,7 @@ impl Workspace {
             }
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.leave_folder(window, cx);
-                for pane in workspace.panes.clone() {
+                for pane in workspace.area.panes.clone() {
                     let pane = pane.read(cx);
                     let views = (0..pane.tab_count()).filter_map(|index| pane.view(index));
                     let views: Vec<_> = views.map(|view| view.entity_id()).collect();

@@ -45,12 +45,14 @@ mod debug_stop;
 mod debug_variables;
 mod decorators;
 mod delete;
+pub mod detached_trial;
 mod diagnostics;
 mod disk_changes;
 mod dock;
 mod dock_resize;
 mod document_sync;
 mod edit_preview;
+mod editor_area;
 mod excludes;
 mod explorer;
 mod file_moves;
@@ -78,7 +80,7 @@ mod notifications;
 mod output;
 mod owner_icons;
 mod palette_host;
-pub mod detached_trial;
+use editor_area::EditorArea;
 mod pane;
 mod pane_drop;
 mod pane_group;
@@ -211,9 +213,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui::{
-    AnyView, App, Bounds, Context, Div, Entity, EntityId, FocusHandle, Hsla, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Subscription, Window, actions, div,
-    prelude::*, px,
+    AnyView, App, Context, Div, Entity, EntityId, FocusHandle, Hsla, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Pixels, SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_editor::{Document, Editor, EditorEvent};
@@ -565,19 +566,9 @@ pub struct Workspace {
     pub(crate) show_excluded_files: bool,
     /// The Settings tab, while it is open. See `settings_tab.rs`.
     settings_tab: Option<gpui::WeakEntity<settings_tab::SettingsTab>>,
-    /// The pane the user is working in, one of `panes`: tab actions apply to it and new tabs
-    /// open in it.
-    pane: Entity<Pane>,
-    /// Every pane of the editor area. See `panes.rs`.
-    panes: Vec<Entity<Pane>>,
-    /// How those panes are arranged, each named by its entity id.
-    pane_group: PaneGroup<EntityId>,
-    /// Where a file being dragged over the editor area would land. See `pane_drop.rs`.
-    pane_drop: Option<pane_drop::PaneDrop>,
-    /// The divider between panes being dragged: its [`Divider::index`].
-    dragged_divider: Option<usize>,
-    /// Where the editor area is in the window, measured while painting.
-    editor_area: Bounds<Pixels>,
+    /// The panes of this window, how they are arranged and the one in use. See
+    /// `editor_area.rs`.
+    area: EditorArea,
     /// The files that have a tab. See `file_tab.rs`.
     open_files: Vec<file_tab::OpenFile>,
     /// What the custom editors that keep their file's data gave for their tabs, by view. See
@@ -650,8 +641,8 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
 
-        let pane = Self::new_pane(window, cx);
-        pane.update(cx, |pane, _| pane.set_active(true));
+        let area = EditorArea::new(window, cx);
+        area.pane.update(cx, |pane, _| pane.set_active(true));
         let this = cx.weak_entity();
         let run_controls = cx.new(|cx| run_controls::RunControls::new(this, cx));
 
@@ -757,12 +748,7 @@ impl Workspace {
             settings_project: None,
             show_excluded_files: false,
             settings_tab: None,
-            panes: vec![pane.clone()],
-            pane_group: PaneGroup::new(pane.entity_id()),
-            pane_drop: None,
-            dragged_divider: None,
-            editor_area: Bounds::default(),
-            pane,
+            area,
             panel_views: HashMap::new(),
             // Its first panel becomes active when one is registered.
             active_secondary_panel: None,
@@ -814,7 +800,7 @@ impl Workspace {
     /// The pane the user is working in. Other crates open their own tabs through it, with
     /// [`Pane::open_tab`].
     pub fn pane(&self) -> &Entity<Pane> {
-        &self.pane
+        &self.area.pane
     }
 
     /// Opens a tab with an empty editor, named Untitled-1, Untitled-2, ..., ready to type in.
@@ -902,7 +888,7 @@ impl Workspace {
         .detach();
         // The document may have unsaved changes already, made in another tab.
         let modified = editor.read(cx).is_modified(cx);
-        self.pane.update(cx, |pane, cx| {
+        self.area.pane.update(cx, |pane, cx| {
             pane.open_tab(title, editor.clone(), cx);
             pane.set_modified(editor.entity_id(), modified);
             cx.notify();
@@ -919,7 +905,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Pane),
     ) {
-        self.pane.update(cx, |pane, cx| {
+        self.area.pane.update(cx, |pane, cx| {
             change(pane);
             cx.notify();
         });
@@ -929,7 +915,7 @@ impl Workspace {
     /// Gives the keyboard focus to the active pane: to the view of its active tab, or to the
     /// pane itself if it has none.
     pub(crate) fn focus_active_tab(&self, window: &mut Window, cx: &App) {
-        self.pane.read(cx).focus_target().focus(window);
+        self.area.pane.read(cx).focus_target().focus(window);
     }
 
     /// Gives the keyboard to the active tab if it is inside a dock that is not going to be
@@ -1113,7 +1099,9 @@ impl Render for Workspace {
                 cx.listener(|this, _: &DeleteEntry, window, cx| this.start_delete(window, cx)),
             )
             .on_action(cx.listener(|this, _: &NewTab, _window, cx| {
-                this.pane.update(cx, |pane, cx| pane.request_new_tab(cx))
+                this.area
+                    .pane
+                    .update(cx, |pane, cx| pane.request_new_tab(cx))
             }))
             .on_action(
                 cx.listener(|this, _: &StartDebugging, window, cx| {
@@ -1161,9 +1149,9 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _window, cx| {
                     this.resizing = None;
-                    this.dragged_divider = None;
+                    this.area.dragged_divider = None;
                     // A drag that ended anywhere but on a pane.
-                    this.pane_drop = None;
+                    this.area.drop = None;
                     cx.notify();
                 }),
             )

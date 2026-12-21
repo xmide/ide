@@ -147,7 +147,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_file(&definition.path, window, cx);
-        let editor = self.pane.read(cx).active_view().cloned();
+        let editor = self.area.pane.read(cx).active_view().cloned();
         // A file that cannot be shown as text has no place to go to.
         let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
             return;

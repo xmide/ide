@@ -391,7 +391,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let view = self.pane.read(cx).active_view().map(AnyView::entity_id);
+        let view = self
+            .area
+            .pane
+            .read(cx)
+            .active_view()
+            .map(AnyView::entity_id);
         let editor = view.and_then(|view| self.editor_of(view, cx));
         let view = editor.map(|editor| editor.entity_id());
         let mut files = self.open_files.iter();

@@ -62,7 +62,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let highlight = self
-            .pane_drop
+            .area
+            .drop
             .filter(|drop| drop.pane == pane && cx.has_active_drag())
             .map(|drop| {
                 let colors = xm_theme::colors(cx);
@@ -95,8 +96,13 @@ impl Workspace {
                 }),
             )
             .on_drop(cx.listener(move |this, tab: &DraggedTab, window, cx| {
-                let drop = this.pane_drop.take().filter(|drop| drop.pane == pane);
-                let target = this.panes.iter().find(|p| p.entity_id() == pane).cloned();
+                let drop = this.area.drop.take().filter(|drop| drop.pane == pane);
+                let target = this
+                    .area
+                    .panes
+                    .iter()
+                    .find(|p| p.entity_id() == pane)
+                    .cloned();
                 if let (Some(drop), Some(target)) = (drop, target) {
                     this.drop_tab(tab, &target, None, drop.side, window, cx);
                 }
@@ -122,7 +128,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // One pane: the whole editor, never a split.
-        let split = self.panes.len() > 1;
+        let split = self.area.panes.len() > 1;
         let drop = bounds.contains(&position).then(|| PaneDrop {
             pane,
             side: drop_side(position, bounds).filter(|_| split),
@@ -147,7 +153,7 @@ impl Workspace {
         }
         let side = drop_side(position, bounds);
         let own = tab.pane == pane;
-        let source = self.panes.iter().find(|p| p.entity_id() == tab.pane)?;
+        let source = self.area.panes.iter().find(|p| p.entity_id() == tab.pane)?;
         let alone = source.read(cx).tab_count() == 1;
         let stays = own && (side.is_none() || alone);
         (!stays).then_some(PaneDrop { pane, side })
@@ -156,11 +162,11 @@ impl Workspace {
     /// What a drag move says of the pane `pane`: where a drop would land in it, or that it
     /// is not over it.
     fn set_pane_drop(&mut self, pane: EntityId, drop: Option<PaneDrop>, cx: &mut Context<Self>) {
-        if drop.is_none() && self.pane_drop.is_none_or(|drop| drop.pane != pane) {
+        if drop.is_none() && self.area.drop.is_none_or(|drop| drop.pane != pane) {
             return;
         }
-        if self.pane_drop != drop {
-            self.pane_drop = drop;
+        if self.area.drop != drop {
+            self.area.drop = drop;
             cx.notify();
         }
     }
@@ -173,11 +179,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let drop = self.pane_drop.take();
+        let drop = self.area.drop.take();
         let side = drop
             .filter(|drop| drop.pane == pane)
             .and_then(|drop| drop.side);
-        let pane = self.panes.iter().find(|p| p.entity_id() == pane).cloned();
+        let pane = self
+            .area
+            .panes
+            .iter()
+            .find(|p| p.entity_id() == pane)
+            .cloned();
         if let Some(pane) = pane {
             self.drop_paths(paths, &pane, side, window, cx);
         }

@@ -106,7 +106,7 @@ impl Workspace {
         let hidden = self.hidden_bottom_panels.iter();
         session.hidden_bottom_panels = hidden.map(ToString::to_string).collect();
         session.hidden_bottom_panels.sort();
-        for pane in &self.panes {
+        for pane in &self.area.panes {
             let pane = pane.read(cx);
             for index in 0..pane.tab_count() {
                 let Some(view) = pane.view(index).map(|view| view.entity_id()) else {

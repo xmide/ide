@@ -40,7 +40,9 @@ fn entries() -> [(Icon, &'static str, &'static str, Box<dyn Action>); 4] {
 impl Workspace {
     /// Whether the start screen is there: no folder, and only one pane, without a tab.
     pub(crate) fn is_start_screen_shown(&self, cx: &App) -> bool {
-        self.project.is_none() && self.panes.len() == 1 && self.pane.read(cx).tab_count() == 0
+        self.project.is_none()
+            && self.area.panes.len() == 1
+            && self.area.pane.read(cx).tab_count() == 0
     }
 
     /// Drawn in place of the only pane, and has the keyboard for it: so the shortcuts work.
@@ -81,7 +83,7 @@ impl Workspace {
         div()
             .id("start-screen")
             .debug_selector(|| "start-screen".into())
-            .track_focus(&self.pane.read(cx).focus_target())
+            .track_focus(&self.area.pane.read(cx).focus_target())
             .size_full()
             .flex()
             .flex_col()

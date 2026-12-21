@@ -13,7 +13,7 @@ pub struct DetachedTrial {
 }
 
 impl Render for DetachedTrial {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = self.workspace.clone();
         div()
             .size_full()
@@ -29,7 +29,7 @@ impl Render for DetachedTrial {
 impl Workspace {
     /// Takes `pane` out of what this window draws; it is still one of its panes.
     pub fn detach_for_trial(&mut self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
-        self.pane_group.remove(pane.entity_id());
+        self.area.group.remove(pane.entity_id());
         cx.notify();
     }
 }

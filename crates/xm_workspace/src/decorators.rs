@@ -420,7 +420,7 @@ impl Workspace {
             }
         }
         for open in &mut kept {
-            let visible = lines_on_screen(&self.panes, &open.document, cx);
+            let visible = lines_on_screen(&self.area.panes, &open.document, cx);
             let decorator = decorators.iter().find(|(owner, ..)| *owner == open.owner);
             if let (Some((first, last)), Some((.., tell))) = (visible, decorator)
                 && visible != open.visible

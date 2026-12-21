@@ -58,7 +58,7 @@ impl Workspace {
     /// The servers that work on the file of the active tab, or would if they ran, by their
     /// serial numbers.
     pub(crate) fn servers_of_active_file(&self, cx: &App) -> Vec<u64> {
-        let pane = self.pane.read(cx);
+        let pane = self.area.pane.read(cx);
         let view = pane.active_view().map(|view| view.entity_id());
         let mut files = self.open_files.iter();
         let file = view.and_then(|view| files.find(|file| file.views.contains(&view)));
