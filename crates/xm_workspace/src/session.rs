@@ -11,14 +11,17 @@
 //! a tab again itself: its owner registers how in [`ViewTabRestorers`], and is handed the
 //! saved tabs of the folder, at once or when it registers later.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::Entity;
-use gpui::{App, Context, EntityId, Global, Window};
-use xm_project::{Breakpoints, Session, SessionPanes, SessionTab};
+use gpui::{App, AppContext, Context, EntityId, Global, Window, WindowOptions, px, size};
+use xm_project::{Breakpoints, Session, SessionPanes, SessionTab, SessionWindow};
 
+use crate::activity_bar::PanelDock;
+use crate::detached_window::DetachedWindow;
+use crate::editor_area::EditorArea;
 use crate::{Axis, Direction, Pane, Workspace};
 
 /// The folder the sessions are kept in. While this global is not set, nothing is
@@ -67,6 +70,28 @@ impl ViewTabRestorers {
     /// The saved view tabs of `owner` wait again, for as long as their window is open.
     pub fn unregister(&mut self, owner: &str) {
         self.0.remove(owner);
+    }
+}
+
+/// What a dock is called in a session.
+fn dock_name(dock: PanelDock) -> &'static str {
+    match dock {
+        PanelDock::Side => "side",
+        PanelDock::Secondary => "secondary",
+        PanelDock::Bottom => "bottom",
+    }
+}
+
+fn dock_named(name: &str) -> Option<PanelDock> {
+    let docks = [PanelDock::Side, PanelDock::Secondary, PanelDock::Bottom];
+    docks.into_iter().find(|dock| dock_name(*dock) == name)
+}
+
+/// The tabs of every pane of `panes`, as places in the session's tabs.
+fn tabs_of(panes: &SessionPanes) -> Vec<usize> {
+    match panes {
+        SessionPanes::Pane { tabs, .. } => tabs.clone(),
+        SessionPanes::Split { first, second, .. } => [tabs_of(first), tabs_of(second)].concat(),
     }
 }
 
@@ -156,7 +181,24 @@ impl Workspace {
                 }
             }
         }
-        session.panes = self.session_panes(&places, cx);
+        let main = self.main_area();
+        session.panes = (main.panes.len() > 1).then(|| self.session_panes(main, &places, cx));
+        // The windows detached from this one, and those of the docks, where they are.
+        let place = |its: gpui::AnyWindowHandle| self.window_places.get(&its.window_id());
+        for area in self.areas().filter(|area| area.detached) {
+            if let Some(place) = place(area.window).cloned() {
+                let panes = Some(self.session_panes(area, &places, cx));
+                let dock = None;
+                session.windows.push(SessionWindow { place, dock, panes });
+            }
+        }
+        for (dock, its) in &self.dock_windows {
+            if let Some(place) = place(*its).cloned() {
+                let dock = Some(dock_name(*dock).to_owned());
+                let panes = None;
+                session.windows.push(SessionWindow { place, dock, panes });
+            }
+        }
         session
             .tabs
             .extend(self.saved_views.iter().map(|saved| SessionTab::View {
@@ -167,13 +209,14 @@ impl Workspace {
         session
     }
 
-    /// How the editor area of the main window is split, if it is, with the tabs of each
-    /// pane as `places` has them in the session.
-    fn session_panes(&self, places: &HashMap<EntityId, usize>, cx: &App) -> Option<SessionPanes> {
-        let area = self.main_area();
-        if area.panes.len() < 2 {
-            return None;
-        }
+    /// How the editor area `area` is split, with the tabs of each pane as `places` has them
+    /// in the session.
+    fn session_panes(
+        &self,
+        area: &EditorArea,
+        places: &HashMap<EntityId, usize>,
+        cx: &App,
+    ) -> SessionPanes {
         let mut pane = |id: EntityId| {
             let (mut tabs, mut active) = (Vec::new(), None);
             let entity = area.panes.iter().find(|pane| pane.entity_id() == id);
@@ -198,21 +241,25 @@ impl Workspace {
             first: Box::new(first),
             second: Box::new(second),
         };
-        Some(area.group.fold(&mut pane, &mut split))
+        area.group.fold(&mut pane, &mut split)
     }
 
-    /// Splits the editor area as `panes` says, from its one pane, and opens in each pane
-    /// the files it had: a file of several panes is one document. A pane left with nothing,
-    /// its files being gone, goes. Returns the tabs of `tabs` it opened, and the pane the
-    /// user was in.
+    /// Splits the editor area in use as `panes` says, from its one pane, and opens in each
+    /// pane the files it had: a file of several panes is one document, also one of those
+    /// `opened` in another window before. A pane left with nothing, its files being gone,
+    /// goes. Returns the tabs of `tabs` that are open, and the pane the user was in.
     fn restore_panes(
         &mut self,
         panes: &SessionPanes,
         tabs: &[SessionTab],
+        opened: HashMap<usize, EntityId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (HashMap<usize, EntityId>, Option<Entity<Pane>>) {
-        let mut built = BuiltPanes::default();
+        let mut built = BuiltPanes {
+            opened,
+            ..BuiltPanes::default()
+        };
         let first = self.area.pane.clone();
         self.build_panes(panes, first, tabs, &mut built, window, cx);
         // The dividers are numbered as the splits were met.
@@ -344,8 +391,22 @@ impl Workspace {
         // The panes first, with their tabs: what is in none of them opens after, in the
         // pane the user was in.
         let panes = saved.panes.as_ref();
-        let panes = panes.map(|panes| self.restore_panes(panes, &saved.tabs, window, cx));
-        let (placed, used) = panes.unwrap_or_default();
+        let none = HashMap::new();
+        let panes = panes.map(|panes| self.restore_panes(panes, &saved.tabs, none, window, cx));
+        let (mut placed, used) = panes.unwrap_or_default();
+        // The other windows that can be opened again: a dock's, or one with a file that is
+        // still there. Their tabs wait for them: see `restore_windows`.
+        let is_file = |index: &usize| {
+            let file = saved.tabs.get(*index).and_then(SessionTab::file);
+            file.is_some_and(|file| file.is_file())
+        };
+        let mut windows = saved.windows.clone();
+        windows.retain(|it| match &it.panes {
+            Some(panes) => tabs_of(panes).iter().any(is_file),
+            None => it.dock.as_deref().and_then(dock_named).is_some(),
+        });
+        let panes = windows.iter().filter_map(|it| it.panes.as_ref());
+        let waiting: HashSet<usize> = panes.flat_map(tabs_of).collect();
         if let Some(used) = &used {
             self.activate_pane(used, cx);
         }
@@ -353,7 +414,14 @@ impl Workspace {
         for (index, tab) in saved.tabs.iter().enumerate() {
             match tab {
                 SessionTab::File { .. } if placed.contains_key(&index) => {}
-                SessionTab::File { file } if file.is_file() => self.open_file(file, window, cx),
+                SessionTab::File { .. } if waiting.contains(&index) => {}
+                SessionTab::File { file } if file.is_file() => {
+                    self.open_file(file, window, cx);
+                    let opened = self.open_files.iter().find(|open| open.path == *file);
+                    if let Some(view) = opened.and_then(|open| open.views.first()) {
+                        placed.insert(index, *view);
+                    }
+                }
                 SessionTab::File { .. } => {}
                 SessionTab::View {
                     owner,
@@ -379,15 +447,115 @@ impl Workspace {
             }
             _ => {
                 // Opening a file that has a tab goes to that tab.
-                let file = active.and_then(SessionTab::file);
+                let here = saved
+                    .active
+                    .is_some_and(|active| !waiting.contains(&active));
+                let file = active.and_then(SessionTab::file).filter(|_| here);
                 if let Some(file) = file.filter(|file| file.is_file()) {
                     self.open_file(file, window, cx);
                 }
             }
         }
         self.restoring_session = false;
+        let tabs = saved.tabs.clone();
         self.session = saved;
         self.restore_saved_views(window, cx);
+        self.restore_windows(windows, tabs, placed, window, cx);
+    }
+
+    /// Opens again the other windows the folder had, each where it was: the docks that
+    /// were in a window of their own, and the windows detached from this one, with their
+    /// panes and tabs. `opened` is what the main window has open already, for a file of
+    /// two windows to be one document. The user stays in `window`, the main one.
+    fn restore_windows(
+        &mut self,
+        windows: Vec<SessionWindow>,
+        tabs: Vec<SessionTab>,
+        opened: HashMap<usize, EntityId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if windows.is_empty() {
+            return;
+        }
+        // Nothing is written down until they are all there.
+        self.restoring_session = true;
+        for saved in &windows {
+            let dock = saved.dock.as_deref().and_then(dock_named);
+            // The secondary side dock has nothing to show until a plugin fills it.
+            let empty = dock == Some(PanelDock::Secondary) && self.active_secondary_panel.is_none();
+            if let Some(dock) = dock.filter(|_| !empty) {
+                self.pop_out_dock_at(dock, Some(&saved.place), window, cx);
+            }
+        }
+        // Once this window is done: each window's root and panes are made by this Workspace.
+        let (workspace, main) = (cx.entity(), window.window_handle());
+        cx.defer(move |cx| {
+            let mut opened = opened;
+            for saved in &windows {
+                let Some(panes) = &saved.panes else {
+                    continue;
+                };
+                let Some((bounds, display_id)) = crate::window_place::opening_at(&saved.place, cx)
+                else {
+                    continue;
+                };
+                let options = WindowOptions {
+                    window_bounds: Some(bounds),
+                    display_id,
+                    titlebar: Some(crate::title_bar_options("xmide")),
+                    window_min_size: Some(size(px(320.0), px(200.0))),
+                    ..Default::default()
+                };
+                let result = cx.open_window(options, |window, cx| {
+                    let root = cx.new(|cx| DetachedWindow::new(workspace.clone(), window, cx));
+                    workspace.update(cx, |workspace, cx| {
+                        let before = std::mem::take(&mut opened);
+                        opened = workspace.restore_window(panes, &tabs, before, window, cx);
+                    });
+                    root
+                });
+                if let Err(error) = result {
+                    eprintln!("xmide: cannot open a window of the folder again: {error}");
+                }
+            }
+            workspace.update(cx, |workspace, _| workspace.restoring_session = false);
+            // The user is in the main window, as when the folder opens with none other.
+            let _ = main.update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    let pane = workspace.main_area().pane.clone();
+                    workspace.activate_pane(&pane, cx);
+                    workspace.focus_active_tab(window, cx);
+                });
+                window.activate_window();
+            });
+        });
+    }
+
+    /// Gives `window`, just opened for it, an editor area split as `panes` says with the
+    /// tabs it had. Returns what is open, as [`Self::restore_panes`] does.
+    fn restore_window(
+        &mut self,
+        panes: &SessionPanes,
+        tabs: &[SessionTab],
+        opened: HashMap<usize, EntityId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> HashMap<usize, EntityId> {
+        let mut area = EditorArea::new(window, cx);
+        area.detached = true;
+        let pane = area.pane.clone();
+        self.other_areas.push(area);
+        let its = window.window_handle().window_id();
+        let place = crate::window_place::place_of(window, cx);
+        self.window_places.insert(its, place);
+        // Its area is the one in use while it is filled.
+        self.activate_pane(&pane, cx);
+        let (opened, used) = self.restore_panes(panes, tabs, opened, window, cx);
+        if let Some(used) = used {
+            self.activate_pane(&used, cx);
+        }
+        opened
     }
 
     /// Hands the view tabs that were open the last time to their owners, those that have

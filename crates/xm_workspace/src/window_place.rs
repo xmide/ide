@@ -21,6 +21,15 @@ const LEAST: (f32, f32) = (480.0, 320.0);
 /// middle of the main one.
 pub fn saved_window_place(cx: &App) -> Option<(WindowBounds, Option<DisplayId>)> {
     let place = WindowPlace::load(&cx.try_global::<SessionStore>()?.0)?;
+    opening_at(&place, cx)
+}
+
+/// The bounds and the screen to open a window with, for it to be at `place`: wholly on its
+/// screen, or, if that screen is not there, in the middle of the main one.
+pub(crate) fn opening_at(
+    place: &WindowPlace,
+    cx: &App,
+) -> Option<(WindowBounds, Option<DisplayId>)> {
     let named = place.screen.as_ref();
     let displays = cx.displays();
     let its = displays.iter().find(|display| {
@@ -45,6 +54,23 @@ pub fn saved_window_place(cx: &App) -> Option<(WindowBounds, Option<DisplayId>)>
     Some((bounds, Some(display.id())))
 }
 
+/// Where `window` is now.
+pub(crate) fn place_of(window: &Window, cx: &App) -> WindowPlace {
+    let (bounds, full_screen) = match window.window_bounds() {
+        WindowBounds::Windowed(bounds) | WindowBounds::Maximized(bounds) => (bounds, false),
+        WindowBounds::Fullscreen(bounds) => (bounds, true),
+    };
+    let screen = window.display(cx).and_then(|display| display.uuid().ok());
+    WindowPlace {
+        screen: screen.map(|name| name.to_string()),
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        width: bounds.size.width.into(),
+        height: bounds.size.height.into(),
+        full_screen,
+    }
+}
+
 impl Workspace {
     /// The window was moved or resized: where it is now is written down, once it has been
     /// left there a moment.
@@ -53,19 +79,7 @@ impl Workspace {
             return;
         };
         let sessions = sessions.0.clone();
-        let (bounds, full_screen) = match window.window_bounds() {
-            WindowBounds::Windowed(bounds) | WindowBounds::Maximized(bounds) => (bounds, false),
-            WindowBounds::Fullscreen(bounds) => (bounds, true),
-        };
-        let screen = window.display(cx).and_then(|display| display.uuid().ok());
-        let place = WindowPlace {
-            screen: screen.map(|name| name.to_string()),
-            x: bounds.origin.x.into(),
-            y: bounds.origin.y.into(),
-            width: bounds.size.width.into(),
-            height: bounds.size.height.into(),
-            full_screen,
-        };
+        let place = place_of(window, cx);
         // In place of the one waiting: only where it is left is written.
         self.place_writer = Some(cx.spawn(async move |_, cx| {
             let pause = Duration::from_millis(400);
@@ -74,5 +88,13 @@ impl Workspace {
                 eprintln!("xmide: cannot remember where the window is: {error}");
             }
         }));
+    }
+
+    /// `window`, one detached from the main one or the one of a dock, is here now: it is
+    /// opened here again with the folder. Told when it opens and whenever it is moved.
+    pub(crate) fn window_placed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let its = window.window_handle().window_id();
+        self.window_places.insert(its, place_of(window, cx));
+        self.save_session(cx);
     }
 }

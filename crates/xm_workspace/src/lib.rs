@@ -635,6 +635,9 @@ pub struct Workspace {
     restoring_session: bool,
     /// Writes down where the window is, after a pause. See `window_place.rs`.
     place_writer: Option<gpui::Task<()>>,
+    /// Where each of the other windows is: those detached from this one and those of the
+    /// docks. See `window_place.rs`.
+    window_places: HashMap<gpui::WindowId, xm_project::WindowPlace>,
     /// What each view tab that has a state is opened again from: its owner and the state.
     view_states: HashMap<EntityId, (String, String)>,
     /// The view tabs that were open in the folder the last time and wait for their owner.
@@ -828,6 +831,7 @@ impl Workspace {
             edit_preview: None,
             restoring_session: false,
             place_writer: None,
+            window_places: HashMap::new(),
             view_states: HashMap::new(),
             saved_views: Vec::new(),
             untitled_count: 0,

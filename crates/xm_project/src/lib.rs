@@ -41,7 +41,8 @@ pub use search::{
     line_starts,
 };
 pub use session::{
-    DebugChoice, SESSIONS_DIR_VARIABLE, Session, SessionPanes, SessionTab, sessions_dir,
+    DebugChoice, SESSIONS_DIR_VARIABLE, Session, SessionPanes, SessionTab, SessionWindow,
+    sessions_dir,
 };
 pub use watch::FolderWatcher;
 pub use window_place::WindowPlace;

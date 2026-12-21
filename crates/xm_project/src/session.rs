@@ -31,7 +31,7 @@ use std::{env, fs, io};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{SavedBreakpoint, platform};
+use crate::{SavedBreakpoint, WindowPlace, platform};
 
 /// Environment variable that names the sessions folder, in place of the user's own.
 pub const SESSIONS_DIR_VARIABLE: &str = "XMIDE_SESSIONS_DIR";
@@ -96,8 +96,22 @@ pub enum SessionPanes {
     },
 }
 
+/// A window of the folder other than the main one: one detached from it with tabs, or the
+/// one a dock was in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionWindow {
+    /// Where it was.
+    pub place: WindowPlace,
+    /// The dock it held: `side`, `secondary` or `bottom`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock: Option<String>,
+    /// Its panes with their tabs, if it is not for a dock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panes: Option<SessionPanes>,
+}
+
 /// The tabs that were open in a folder, in order.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     /// The folder they were open in. Two folders can have the same hash: a session is only
     /// given back to its own.
@@ -117,6 +131,9 @@ pub struct Session {
     /// How the editor area was split, if it was. A session without it opens in one pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panes: Option<SessionPanes>,
+    /// The other windows of the folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<SessionWindow>,
     /// The folder's breakpoints; `line` is counted from 0. See `breakpoints.rs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub breakpoints: Vec<SavedBreakpoint>,

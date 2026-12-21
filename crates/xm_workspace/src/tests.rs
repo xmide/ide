@@ -18020,3 +18020,138 @@ fn where_the_window_is_left_is_remembered_for_the_next_run(cx: &mut TestAppConte
     assert_eq!(bounds.center(), all.center());
     assert_eq!(display, Some(screen.id()));
 }
+
+#[gpui::test]
+fn a_folder_opens_with_the_other_windows_it_had(cx: &mut TestAppContext) {
+    let sessions = TestFolder::new("windows-sessions", &[]);
+    let folder = TestFolder::new("windows", &["a.txt", "b.txt", "c.txt", "d.txt"]);
+    let root = folder.0.canonicalize().unwrap();
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let (workspace, main) = open_new_window(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    main.update(|_, cx| {
+        let registry = cx.default_global::<BottomPanelRegistry>();
+        let build = PlaceholderPanel::build("Output");
+        registry
+            .register("output", "Output", xm_icons::Icon::Info, build)
+            .unwrap();
+    });
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    let open_folder = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(&root, window, cx).unwrap()
+        });
+        cx.run_until_parked();
+    };
+    // The tabs of each window, the main one first, pane by pane; then the docks that are
+    // out, and the window the user is in.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let mut areas: Vec<_> = workspace.areas().collect();
+            areas.sort_by_key(|area| area.detached);
+            let of_area = |area: &&EditorArea| {
+                let panes = area.group.panes().into_iter().map(|id| {
+                    let pane = area.panes.iter().find(|pane| pane.entity_id() == id);
+                    let pane = pane.unwrap().read(cx);
+                    let title = |index| pane.title(index).unwrap().replace(".txt", "");
+                    (0..pane.tab_count())
+                        .map(title)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+                panes.collect::<Vec<_>>().join(" | ")
+            };
+            let tabs = areas.iter().map(of_area).collect::<Vec<_>>().join(" / ");
+            let docks = workspace.dock_windows.len();
+            (tabs, docks, !workspace.area.detached)
+        })
+    };
+    let windows = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.windows().len());
+    open_folder(&mut main);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        workspace.update_in(&mut main, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+    }
+    // c in a window of its own, split in two there with d; the bottom dock in another.
+    main.dispatch_action(MoveTabToNewWindow);
+    main.run_until_parked();
+    let other_window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut other = gpui::VisualTestContext::from_window(other_window, &main);
+    other.dispatch_action(SplitRight);
+    workspace.update_in(&mut other, |workspace, window, cx| {
+        workspace.open_file(root.join("d.txt"), window, cx)
+    });
+    other.simulate_resize(gpui::size(px(700.0), px(500.0)));
+    workspace.update_in(&mut main, |workspace, window, cx| {
+        workspace.pop_out_bottom_dock(window, cx)
+    });
+    let before = state(&mut main);
+    assert_eq!((before.0.as_str(), before.1), ("a b / c | c d", 1));
+    assert_eq!(windows(&mut main), 3);
+
+    // The folder closed: its windows go, and the dock is put back by hand.
+    let close = |cx: &mut gpui::VisualTestContext| {
+        // The user is in the main window, in its pane.
+        workspace.update_in(cx, |workspace, window, cx| {
+            let pane = workspace.main_area().pane.clone();
+            workspace.activate_pane(&pane, cx);
+            workspace.focus_active_tab(window, cx);
+        });
+        cx.dispatch_action(CloseFolder);
+        cx.run_until_parked();
+    };
+    close(&mut main);
+    workspace.update_in(&mut main, |workspace, window, cx| {
+        workspace.put_dock_back(crate::activity_bar::PanelDock::Bottom, window, cx)
+    });
+    assert_eq!(
+        (state(&mut main), windows(&mut main)),
+        (("".into(), 0, true), 1)
+    );
+
+    // Opened again: the three windows, each with what it had, and the user in the main one.
+    open_folder(&mut main);
+    assert_eq!(state(&mut main), ("a b / c | c d".into(), 1, true));
+    assert_eq!(windows(&mut main), 3);
+    // The detached window is as big as it was left, and c is one document in its two panes.
+    let sizes = main.update(|_, cx| {
+        let mut sizes = Vec::new();
+        for window in cx.windows() {
+            // The main one is the one at hand: it is not asked.
+            let size = window.update(cx, |_, window, _| window.bounds().size);
+            sizes.extend(size.ok());
+        }
+        sizes
+    });
+    assert!(
+        sizes.contains(&gpui::size(px(700.0), px(500.0))),
+        "{sizes:?}"
+    );
+    let documents = workspace.read_with(&main, |workspace, cx| {
+        let area = workspace.areas().find(|area| area.detached).unwrap();
+        let first = |pane: &Entity<Pane>| pane.read(cx).view(0).unwrap().clone();
+        let document = |view: gpui::AnyView| {
+            let editor = view.downcast::<Editor>().unwrap();
+            editor.read(cx).document().entity_id()
+        };
+        area.panes
+            .iter()
+            .map(first)
+            .map(document)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(documents[0], documents[1]);
+
+    // A window whose files are all gone is not opened; the dock's is.
+    close(&mut main);
+    workspace.update_in(&mut main, |workspace, window, cx| {
+        workspace.put_dock_back(crate::activity_bar::PanelDock::Bottom, window, cx)
+    });
+    std::fs::remove_file(root.join("c.txt")).unwrap();
+    std::fs::remove_file(root.join("d.txt")).unwrap();
+    open_folder(&mut main);
+    assert_eq!(state(&mut main), ("a b".into(), 1, true));
+    assert_eq!(windows(&mut main), 2);
+}

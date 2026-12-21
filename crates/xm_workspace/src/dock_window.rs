@@ -49,6 +49,12 @@ impl DockWindow {
     ) -> Self {
         // Which panel is shown, and what its tabs are, is the Workspace's to say.
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+        // Where it is, to open there again with the folder.
+        cx.observe_window_bounds(window, |this, window, cx| {
+            let workspace = this.workspace.clone();
+            workspace.update(cx, |workspace, cx| workspace.window_placed(window, cx));
+        })
+        .detach();
         let closing = workspace.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             let _ = closing.update(cx, |workspace, cx| workspace.dock_window_closed(dock, cx));
@@ -220,6 +226,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pop_out_dock_at(dock, None, window, cx);
+    }
+
+    /// [`Self::pop_out_dock`], with the window where it was the last time if `at` says.
+    pub(crate) fn pop_out_dock_at(
+        &mut self,
+        dock: PanelDock,
+        at: Option<&xm_project::WindowPlace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_dock_out(dock) {
             return;
         }
@@ -232,8 +249,12 @@ impl Workspace {
             }
         };
         let origin = from.origin + point(px(56.0), from.size.height - extent.height - px(56.0));
+        let beside = (WindowBounds::Windowed(Bounds::new(origin, extent)), None);
+        let at = at.and_then(|at| crate::window_place::opening_at(at, cx));
+        let (bounds, display_id) = at.unwrap_or(beside);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, extent))),
+            window_bounds: Some(bounds),
+            display_id,
             // Its strip is drawn here, in the theme, as that of the main window is.
             titlebar: Some(crate::title_bar_options("xmide")),
             window_min_size: Some(size(px(240.0), px(160.0))),
@@ -248,6 +269,7 @@ impl Workspace {
                     workspace.dock_windows.push((dock, its));
                     // Hidden or not, it is asked for.
                     workspace.dock_of(dock).show();
+                    workspace.window_placed(window, cx);
                     cx.notify();
                 });
                 let root = cx.new(|cx| DockWindow::new(workspace.clone(), dock, window, cx));
@@ -303,6 +325,7 @@ impl Workspace {
     fn dock_window_closed(&mut self, dock: PanelDock, cx: &mut Context<Self>) {
         let its = self.dock_window(dock);
         self.dock_windows.retain(|(other, _)| *other != dock);
+        self.save_session(cx);
         // The palette asked from it goes with it.
         if self.palette_in_dock.as_ref().map(|(window, _)| *window) == its
             && self.palette_in_dock.take().is_some()

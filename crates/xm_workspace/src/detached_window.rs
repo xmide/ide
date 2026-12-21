@@ -34,7 +34,11 @@ pub struct DetachedWindow {
 }
 
 impl DetachedWindow {
-    fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        workspace: Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // What is usable, and which pane is in use, is the Workspace's to say.
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |this, window, cx| {
@@ -42,6 +46,12 @@ impl DetachedWindow {
                 let workspace = this.workspace.clone();
                 workspace.update(cx, |workspace, cx| workspace.window_activated(window, cx));
             }
+        })
+        .detach();
+        // Where it is, to open there again with the folder.
+        cx.observe_window_bounds(window, |this, window, cx| {
+            let workspace = this.workspace.clone();
+            workspace.update(cx, |workspace, cx| workspace.window_placed(window, cx));
         })
         .detach();
         let closing = workspace.downgrade();
@@ -294,6 +304,7 @@ impl Workspace {
             pane.update(cx, |pane, _| pane.add_tab(taken));
         }
         self.other_areas.push(area);
+        self.window_placed(window, cx);
         // The pane it left may be empty: before the new one is the one in use.
         self.remove_empty_pane(source, window, cx);
         self.activate_pane(&pane, cx);
