@@ -29,7 +29,25 @@ impl Workspace {
             return;
         }
         self.file_finder = None;
-        let left_out = self.commands_left_out(cx);
+        let mut left_out = self.commands_left_out(cx);
+        // A detached window has no docks nor what goes with them: only what something in
+        // it handles now, or the application does, can be chosen there.
+        let its = window.window_handle();
+        if self.areas().any(|area| area.detached && area.window == its) {
+            let all = cx.try_global::<ActionRegistry>();
+            let all: Vec<_> = all.into_iter().flat_map(|all| all.iter()).collect();
+            let all: Vec<_> = all
+                .iter()
+                .map(|entry| (entry.id().clone(), entry.build()))
+                .collect();
+            for (id, action) in all {
+                let handled =
+                    window.is_action_available(&*action, cx) || cx.is_action_available(&*action);
+                if !handled {
+                    left_out.push(id);
+                }
+            }
+        }
         let palette = cx.new(|cx| CommandPalette::new(&left_out, window, cx));
         let subscription = cx.subscribe_in(&palette, window, Self::on_palette_event);
         self.command_palette = Some((palette, subscription));

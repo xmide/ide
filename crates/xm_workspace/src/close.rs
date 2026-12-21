@@ -80,13 +80,26 @@ impl Workspace {
         let title = self.area.pane.read(cx).active_title().cloned();
         let title = title.unwrap_or_default();
 
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Do you want to save the changes you made to {title}?"),
-            Some("Your changes will be lost if you don't save them."),
-            &["Save", "Don't Save", "Cancel"],
-            cx,
-        );
+        let message = format!("Do you want to save the changes you made to {title}?");
+        let ask = move |window: &mut Window, cx: &mut App| {
+            window.prompt(
+                PromptLevel::Warning,
+                &message,
+                Some("Your changes will be lost if you don't save them."),
+                &["Save", "Don't Save", "Cancel"],
+                cx,
+            )
+        };
+        // In the window the tab is in, which may be another than the one that asks: the
+        // main window closing asks about the tabs of the windows detached from it.
+        let its = self.area.window;
+        let elsewhere = (its != window.window_handle())
+            .then(|| its.update(cx, |_, window, cx| ask.clone()(window, cx)).ok());
+        self.asked_in = Some(its);
+        let answer = match elsewhere.flatten() {
+            Some(answer) => answer,
+            None => ask(window, cx),
+        };
         cx.spawn_in(window, async move |workspace, cx| {
             // The index of the button, in the order given above.
             match answer.await {

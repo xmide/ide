@@ -580,6 +580,8 @@ pub struct Workspace {
     /// one, and the one of this window while the user is in a detached one. See
     /// `detached_window.rs`.
     other_areas: Vec<EditorArea>,
+    /// The window the user was last asked in about unsaved changes.
+    asked_in: Option<gpui::AnyWindowHandle>,
     /// The files that have a tab. See `file_tab.rs`.
     open_files: Vec<file_tab::OpenFile>,
     /// What the custom editors that keep their file's data gave for their tabs, by view. See
@@ -762,6 +764,7 @@ impl Workspace {
             settings_tab: None,
             area,
             other_areas: Vec::new(),
+            asked_in: None,
             panel_views: HashMap::new(),
             // Its first panel becomes active when one is registered.
             active_secondary_panel: None,

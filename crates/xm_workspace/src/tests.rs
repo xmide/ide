@@ -16535,3 +16535,90 @@ fn a_detached_window_has_the_palette_a_title_bar_and_its_window_commands(cx: &mu
         assert_eq!(workspace.detached_window_count(), 0)
     });
 }
+
+#[gpui::test]
+fn a_detached_window_lists_what_can_be_done_there_and_is_asked_about_its_own_tabs(
+    cx: &mut TestAppContext,
+) {
+    let folder = TestFolder::new("detached-asks", &["a.txt", "b.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, main) = open_new_window(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    for name in ["a.txt", "b.txt"] {
+        workspace.update_in(main, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+    }
+    // The titles the palette lists, opened with its key and closed again.
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("cmd-shift-p");
+        cx.run_until_parked();
+        let rows = workspace.read_with(cx, |workspace, cx| {
+            let (palette, _) = workspace.command_palette.as_ref().unwrap();
+            let rows = palette.read(cx).rows().map(ToString::to_string);
+            rows.collect::<Vec<_>>()
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        rows
+    };
+    let all = listed(main);
+    main.dispatch_action(MoveTabToNewWindow);
+    main.run_until_parked();
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    let other_window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut other = gpui::VisualTestContext::from_window(other_window, &main);
+    other.simulate_input("changed");
+
+    // What the main window alone does is not listed in the detached one; what its tabs,
+    // its window and the application do is.
+    let there = listed(&mut other);
+    let has = |rows: &[String], title: &str| rows.iter().any(|row| row == title);
+    for title in [
+        "Toggle Side Bar",
+        "Toggle Panel",
+        "Find in Files",
+        "Open Folder...",
+    ] {
+        assert!(has(&all, title), "{title} is a command: {all:?}");
+        assert!(!has(&there, title), "{title} in a detached window");
+    }
+    for title in [
+        "Save",
+        "Split Right",
+        "Close Window",
+        "Go to File...",
+        "Toggle Light/Dark Theme",
+    ] {
+        assert!(has(&there, title), "{title} is missing: {there:?}");
+    }
+    // The main window lists what it did.
+    let at = main.debug_bounds("tab-a.txt").unwrap().center();
+    main.simulate_click(at, Modifiers::default());
+    assert_eq!(listed(&mut main), all);
+
+    // Closing the main window asks about the detached tab in the window that tab is in.
+    let asked_in = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.asked_in)
+    };
+    assert!(asked_in(&mut main).is_none());
+    let closes = main.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.window_should_close(window, cx)
+        })
+    });
+    main.run_until_parked();
+    assert!(!closes && main.has_pending_prompt());
+    assert!(asked_in(&mut main) == Some(other_window));
+    main.simulate_prompt_answer("Cancel");
+    main.run_until_parked();
+    assert_eq!(main.update(|_, cx| cx.windows().len()), 2);
+    // And about a tab of its own, in itself.
+    main.simulate_click(at, Modifiers::default());
+    main.simulate_input("too");
+    main.simulate_keystrokes("cmd-w");
+    main.run_until_parked();
+    assert!(asked_in(&mut main) == Some(main_window));
+    main.simulate_prompt_answer("Don't Save");
+    main.run_until_parked();
+}
