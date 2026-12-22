@@ -530,6 +530,7 @@ impl Workspace {
                     this.docks().into_iter().for_each(Dock::show);
                 }
                 this.end_work_of_folder(cx);
+                this.look_at_remote_changes(window, cx);
                 window.set_window_title(&this.window_title());
                 cx.notify();
                 Ok(())
@@ -570,6 +571,7 @@ impl Workspace {
         }
         self.remote_connection = None;
         self.remote_watch = None;
+        self.remote_look = None;
         self.remote_retry = None;
         self.remote_state = Default::default();
         self.project_watch = None;

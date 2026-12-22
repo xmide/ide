@@ -20552,3 +20552,67 @@ fn a_place_asked_for_in_a_file_that_is_being_read_is_gone_to_once_it_is_shown(
     assert_eq!(active_tab(&workspace, cx).0, "a.txt");
     assert_eq!(position(cx).as_deref(), Some("3:1"));
 }
+
+#[gpui::test]
+fn what_changes_on_the_other_machine_is_seen_while_the_window_is_in_front(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("remote-changes", &["src/main.rs", "notes.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    std::fs::write(root.join("notes.txt"), "one\n").unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let files: std::sync::Arc<dyn xm_project::Files> = std::sync::Arc::new(SlowFiles {
+        executor: cx.executor(),
+        writes: std::sync::Mutex::default(),
+        elsewhere: true,
+    });
+    let opened = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_remote_folder(files, "ana@build", &root, window, cx)
+    });
+    pass_time(300, cx);
+    assert!(at_once(opened).is_ok());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(root.join("notes.txt"), window, cx);
+    });
+    pass_time(300, cx);
+    let explorer = explorer_of(&workspace, cx);
+    // A window of the tests is not in front until it is put there.
+    cx.update(|window, _| window.activate_window());
+    pass_time(300, cx);
+    let text = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let view = workspace.area.pane.read(cx).active_view()?.entity_id();
+            Some(workspace.view_document(view, cx)?.read(cx).buffer().text())
+        })
+    };
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "notes.txt"]);
+
+    // Another program there makes a file and changes the open one: not seen at once,
+    // and seen at the next look.
+    std::fs::write(root.join("made.txt"), "").unwrap();
+    std::fs::write(root.join("notes.txt"), "one\ntwo, from there\n").unwrap();
+    pass_time(5000, cx);
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "notes.txt"]);
+    pass_time(5500, cx);
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "made.txt", "notes.txt"]
+    );
+    assert_eq!(text(cx).as_deref(), Some("one\ntwo, from there\n"));
+
+    // In the background nothing is asked; back in front, it looks at once.
+    cx.deactivate_window();
+    std::fs::remove_file(root.join("made.txt")).unwrap();
+    pass_time(30000, cx);
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "made.txt", "notes.txt"]
+    );
+    cx.update(|window, _| window.activate_window());
+    pass_time(300, cx);
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "notes.txt"]);
+
+    // Left: nothing looks any more.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.leave_folder(window, cx)
+    });
+    assert!(workspace.read_with(cx, |workspace, _| workspace.remote_look.is_none()));
+}

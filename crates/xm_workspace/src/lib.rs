@@ -101,6 +101,7 @@ mod project_roots;
 mod rail;
 mod rail_order;
 mod recent_folders;
+mod remote_changes;
 mod remote_open;
 mod remote_state;
 mod replace;
@@ -598,6 +599,9 @@ pub struct Workspace {
     /// `remote_state.rs`.
     remote_state: remote_state::RemoteState,
     remote_watch: Option<gpui::Task<()>>,
+    /// What looks at the folder of another machine from time to time. See
+    /// `remote_changes.rs`.
+    remote_look: Option<gpui::Task<()>>,
     /// What waits to connect again by itself, and how many times it has tried.
     remote_retry: Option<gpui::Task<()>>,
     remote_tries: u32,
@@ -887,6 +891,7 @@ impl Workspace {
             remote_connection: None,
             remote_state: remote_state::RemoteState::default(),
             remote_watch: None,
+            remote_look: None,
             remote_retry: None,
             remote_tries: 0,
             writes: HashMap::new(),
