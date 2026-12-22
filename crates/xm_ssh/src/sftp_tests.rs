@@ -97,35 +97,195 @@ fn the_files_of_a_folder_are_listed_read_and_stamped_links_included() {
     assert_ne!(block_on(files.stamp(&root.join("text.txt"))), Some(stamp));
     assert_eq!(block_on(files.stamp(&root.join("missing"))), None);
 
-    // Nothing is changed yet, and these files have no Trash.
-    let unsupported = io::ErrorKind::Unsupported;
-    assert_eq!(
-        kind_of(block_on(files.write(&root.join("text.txt"), Vec::new()))),
-        unsupported
-    );
-    assert_eq!(
-        kind_of(block_on(files.create(&root.join("new"), true))),
-        unsupported
-    );
-    assert_eq!(
-        kind_of(block_on(files.delete(&root.join("dir"), Delete::ForGood))),
-        unsupported
-    );
-    assert_eq!(
-        fs::read_to_string(root.join("text.txt")).unwrap(),
-        "more than before"
-    );
     assert!(!files.has_trash() && !files.is_quick());
+}
+
+/// SFTP as the protocol has it, with none of what OpenSSH adds.
+const PLAIN: &str = "Subsystem sftp internal-sftp -P posix-rename,statvfs,fstatvfs,hardlink,\
+                     fsync,lsetstat,limits,expand-path,copy-data,home-directory,\
+                     users-groups-by-id\n";
+
+/// A server with an empty folder for its files: with what OpenSSH adds to SFTP, or `plain`.
+/// `None` where there is no sshd.
+fn server_of(name: &str, plain: bool) -> Option<(Server, PathBuf)> {
+    let (name, sftp) = match plain {
+        true => (format!("{name}-plain"), PLAIN),
+        false => (name.to_owned(), "Subsystem sftp internal-sftp\n"),
+    };
+    let server = Server::start_with(&name, sftp)?;
+    let root = server.folder.join("files");
+    fs::create_dir_all(&root).unwrap();
+    Some((server, root))
+}
+
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The names in a folder of the disk, sorted.
+fn on_disk(folder: &Path) -> Vec<String> {
+    let names = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name());
+    let mut names: Vec<String> = names
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_file_is_saved_whole_with_its_permissions_and_the_link_it_was_opened_by() {
+    for plain in [false, true] {
+        let Some((server, root)) = server_of("save", plain) else {
+            return;
+        };
+        let at = |name: &str| root.join(name);
+        fs::write(at("text.txt"), "old").unwrap();
+        set_mode(&at("text.txt"), 0o640);
+        symlink("text.txt", at("to-file")).unwrap();
+        let (connection, files) = files_of(&server);
+
+        // Through the link: the file it leads to has the text, and the link is a link.
+        let read = block_on(files.stamp(&at("to-file"))).unwrap();
+        block_on(files.write(&at("to-file"), b"new text".to_vec())).unwrap();
+        assert_eq!(fs::read_to_string(at("text.txt")).unwrap(), "new text");
+        assert!(fs::symlink_metadata(at("to-file")).unwrap().is_symlink());
+        assert_eq!(mode_of(&at("text.txt")), 0o640, "plain: {plain}");
+        // Nothing else is left in the folder, and the stamp says that it was written.
+        assert_eq!(on_disk(&root), ["text.txt", "to-file"]);
+        assert_ne!(block_on(files.stamp(&at("to-file"))), Some(read));
+
+        // A file that is not there is made, and one more than a packet long is whole.
+        let long: Vec<u8> = (0..300_000u32).flat_map(u32::to_le_bytes).collect();
+        block_on(files.write(&at("long.bin"), long.clone())).unwrap();
+        assert_eq!(fs::read(at("long.bin")).unwrap(), long);
+        block_on(files.write(&at("long.bin"), b"short".to_vec())).unwrap();
+        assert_eq!(fs::read(at("long.bin")).unwrap(), b"short");
+        assert!(block_on(files.write(&at("none/file"), Vec::new())).is_err());
+
+        // In a folder where no file can be made, the file is written where it is.
+        fs::create_dir(at("closed")).unwrap();
+        fs::write(at("closed/file"), "old").unwrap();
+        set_mode(&at("closed"), 0o555);
+        let written = block_on(files.write(&at("closed/file"), b"new".to_vec()));
+        set_mode(&at("closed"), 0o755);
+        written.unwrap();
+        assert_eq!(fs::read_to_string(at("closed/file")).unwrap(), "new");
+        // And a file that cannot be written says so, and is as it was.
+        set_mode(&at("closed/file"), 0o444);
+        set_mode(&at("closed"), 0o555);
+        let refused = block_on(files.write(&at("closed/file"), b"never".to_vec()));
+        set_mode(&at("closed"), 0o755);
+        assert_eq!(kind_of(refused), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(at("closed/file")).unwrap(), "new");
+
+        // The connection goes while a long file is saved: the file is the old one or the
+        // new one, never part of either.
+        let old = vec![b'o'; 4_000_000];
+        let new = vec![b'n'; 60_000_000];
+        fs::write(at("big"), &old).unwrap();
+        let saving = {
+            let (files, path, new) = (files.clone(), at("big"), new.clone());
+            std::thread::spawn(move || block_on(files.write(&path, new)))
+        };
+        std::thread::sleep(Duration::from_millis(40));
+        connection.close();
+        let saved = saving.join().unwrap();
+        let now = fs::read(at("big")).unwrap();
+        match saved {
+            Ok(()) => assert!(now == new, "saved, plain: {plain}"),
+            Err(_) => assert!(now == old, "not saved, plain: {plain}"),
+        }
+    }
+}
+
+#[test]
+fn files_and_folders_are_created_renamed_and_deleted_without_replacing_what_is_there() {
+    for plain in [false, true] {
+        let Some((server, root)) = server_of("change", plain) else {
+            return;
+        };
+        let at = |name: &str| root.join(name);
+        let (_connection, files) = files_of(&server);
+        let taken = io::ErrorKind::AlreadyExists;
+
+        block_on(files.create(&at("a.txt"), false)).unwrap();
+        block_on(files.create(&at("dir"), true)).unwrap();
+        assert!(at("a.txt").is_file() && at("dir").is_dir());
+        // Not over what is there, of either kind, and not in a folder that is not.
+        fs::write(at("a.txt"), "kept").unwrap();
+        assert_eq!(kind_of(block_on(files.create(&at("a.txt"), false))), taken);
+        assert_eq!(kind_of(block_on(files.create(&at("a.txt"), true))), taken);
+        assert_eq!(kind_of(block_on(files.create(&at("dir"), false))), taken);
+        assert_eq!(kind_of(block_on(files.create(&at("dir"), true))), taken);
+        assert_eq!(
+            kind_of(block_on(files.create(&at("none/b.txt"), false))),
+            io::ErrorKind::NotFound
+        );
+
+        // A rename never replaces: a file, a folder, or a link to the file itself.
+        block_on(files.create(&at("b.txt"), false)).unwrap();
+        symlink("b.txt", at("link")).unwrap();
+        for to in ["a.txt", "dir", "link"] {
+            assert_eq!(
+                kind_of(block_on(files.rename(&at("b.txt"), &at(to)))),
+                taken
+            );
+        }
+        assert_eq!(
+            kind_of(block_on(files.rename(&at("link"), &at("b.txt")))),
+            taken
+        );
+        assert_eq!(fs::read_to_string(at("a.txt")).unwrap(), "kept");
+        assert!(at("b.txt").is_file() && fs::symlink_metadata(at("link")).unwrap().is_symlink());
+        // A change of case only, where the folder ignores case: the same file, which the
+        // rename of the protocol alone cannot tell from another.
+        if at("B.TXT").exists() {
+            let renamed = block_on(files.rename(&at("b.txt"), &at("B.txt")));
+            match plain {
+                true => assert_eq!(kind_of(renamed), taken),
+                false => assert!(renamed.is_ok() && on_disk(&root).contains(&"B.txt".to_owned())),
+            }
+        }
+        block_on(files.rename(&at("b.txt"), &at("dir/c.txt"))).unwrap();
+        block_on(files.rename(&at("dir"), &at("moved"))).unwrap();
+        assert!(at("moved/c.txt").is_file() && !at("b.txt").exists() && !at("dir").exists());
+        assert!(block_on(files.rename(&at("gone"), &at("d.txt"))).is_err());
+
+        // For good, as there is no Trash: a file; a link, and not what it leads to; a
+        // folder with all that is in it, and not what a link in it leads to.
+        let trash = block_on(files.delete(&at("a.txt"), Delete::ToTrash));
+        assert_eq!(kind_of(trash), io::ErrorKind::Unsupported);
+        block_on(files.delete(&at("a.txt"), Delete::ForGood)).unwrap();
+        fs::create_dir_all(at("outside")).unwrap();
+        fs::write(at("outside/stays"), "").unwrap();
+        symlink(at("outside"), at("to-outside")).unwrap();
+        block_on(files.delete(&at("to-outside"), Delete::ForGood)).unwrap();
+        fs::create_dir_all(at("moved/deep/deeper")).unwrap();
+        fs::create_dir_all(at("moved/empty")).unwrap();
+        fs::write(at("moved/deep/deeper/file"), "").unwrap();
+        fs::write(at("moved/deep/.hidden"), "").unwrap();
+        symlink(at("outside"), at("moved/deep/to-outside")).unwrap();
+        block_on(files.delete(&at("moved"), Delete::ForGood)).unwrap();
+        assert_eq!(on_disk(&root), ["link", "outside"]);
+        assert!(at("outside/stays").is_file());
+        let gone = block_on(files.delete(&at("moved"), Delete::ForGood));
+        assert_eq!(kind_of(gone), io::ErrorKind::NotFound);
+    }
 }
 
 #[test]
 fn a_server_with_sftp_only_or_without_extensions_serves_the_files_and_one_without_sftp_says_so() {
     // No commands: whatever is asked for, the server runs SFTP.
     let only = "Subsystem sftp internal-sftp\nForceCommand internal-sftp\n";
-    // SFTP as the protocol has it, with none of what OpenSSH adds.
-    let plain = "Subsystem sftp internal-sftp -P posix-rename,statvfs,fstatvfs,hardlink,fsync,\
-                 lsetstat,limits,expand-path,copy-data,home-directory,users-groups-by-id\n";
-    for (name, configuration) in [("sftp-only", only), ("sftp-plain", plain)] {
+    for (name, configuration) in [("sftp-only", only), ("sftp-plain", PLAIN)] {
         let Some(server) = Server::start_with(name, configuration) else {
             return;
         };
