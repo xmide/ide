@@ -520,8 +520,7 @@ impl Workspace {
     /// machine (decision-54).
     ///
     /// Nothing of this machine is started for it: no list of all its files, no watcher, no
-    /// settings of the project, and nothing of it is remembered here (session, recent
-    /// folders). What comes back is whether it was opened, once the files have answered;
+    /// settings of the project. What comes back is whether it was opened, once the files have answered;
     /// nothing if the window is closed before.
     pub fn open_remote_folder(
         &mut self,
@@ -569,6 +568,7 @@ impl Workspace {
                 this.keep_remote_work(window, cx);
                 this.list_remote_files(cx);
                 this.restore_remote_session(window, cx);
+                this.remember_recent_folder(cx);
                 window.set_window_title(&this.window_title());
                 cx.notify();
                 Ok(())

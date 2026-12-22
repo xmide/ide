@@ -210,11 +210,16 @@ fn a_recent_folder_opens_from_the_menu_in_a_new_window_if_there_is_none(cx: &mut
     std::fs::create_dir_all(folder.join("site")).unwrap();
     let site = folder.join("site").canonicalize().unwrap();
     start(folder.join("settings.toml"), cx);
-    let recent = [site.clone(), folder.join("blog")];
+    let recent = [site.clone(), folder.join("blog")].map(xm_workspace::RecentFolder::from);
     let items = items(menus::menus(&recent, &ThemeChoices::default()));
     let names = items.iter().filter(|(name, _)| name.contains("Recent > "));
     let names: Vec<_> = names.map(|(name, _)| name.clone()).collect();
-    let label = |folder| format!("File > Open Recent > {}", recent_folder_label(folder));
+    let label = |recent: &xm_workspace::RecentFolder| {
+        format!(
+            "File > Open Recent > {}",
+            recent_folder_label(&recent.folder)
+        )
+    };
     let clear = "File > Open Recent > Clear Recent".to_string();
     assert_eq!(names, [label(&recent[0]), label(&recent[1]), clear]);
 

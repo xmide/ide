@@ -1,10 +1,12 @@
 //! Open Recent: the folders opened last, in the menu of the project's name and, set by the
 //! application, in the File menu.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gpui::{Action, App, Context, Global, Window};
+pub use xm_project::RecentFolder;
 
+use crate::remote::Remote;
 use crate::{
     ClearRecent, ContextMenuItem, Notification, NotificationLevel, OpenFolder, SessionStore,
     Workspace, notify,
@@ -13,7 +15,7 @@ use crate::{
 /// Opens this folder, one of those opened before.
 #[derive(Clone, Debug, PartialEq, Eq, Action)]
 #[action(namespace = workspace, no_json)]
-pub struct OpenRecent(pub PathBuf);
+pub struct OpenRecent(pub RecentFolder);
 
 /// The folders opened last, in any window. A global: what shows them observes it.
 #[derive(Default)]
@@ -30,7 +32,7 @@ impl RecentFolders {
     }
 
     /// The folders, most recent first.
-    pub fn folders(cx: &App) -> &[PathBuf] {
+    pub fn folders(cx: &App) -> &[RecentFolder] {
         let recent = cx.try_global::<Self>();
         recent.map_or(&[], |recent| recent.0.folders())
     }
@@ -62,22 +64,82 @@ pub fn recent_folder_label(folder: &Path) -> String {
     }
 }
 
+/// What a menu calls a folder that was opened: [`recent_folder_label`], and its machine
+/// if it is not this one, as the status bar names it.
+pub fn recent_label(recent: &RecentFolder) -> String {
+    let folder = recent.folder.display();
+    match (&recent.ssh, &recent.container) {
+        (Some(machine), _) => format!("{folder} (SSH: {machine})"),
+        (_, Some(container)) => format!("{folder} (Container: {container})"),
+        _ => recent_folder_label(&recent.folder),
+    }
+}
+
+/// The folder of another machine that `argument` names, to start with: a folder reached
+/// with ssh is `ssh://user@host:port/path`, user and port only if needed, and one of a
+/// container that is running is `container://name/path`. `None` for anything else, which
+/// is a path of this machine.
+pub fn remote_folder_argument(argument: &str) -> Option<RecentFolder> {
+    let (kind, rest) = argument.split_once("://")?;
+    let (machine, path) = rest.split_once('/')?;
+    let mut recent = RecentFolder::from(Path::new("/").join(path));
+    match kind {
+        "ssh" if xm_ssh::Destination::parse(machine).is_ok() => {
+            recent.ssh = Some(machine.to_owned());
+        }
+        "container" if !machine.is_empty() => recent.container = Some(machine.to_owned()),
+        _ => return None,
+    }
+    Some(recent)
+}
+
 impl Workspace {
     /// The open folder is now the one opened last.
     pub(crate) fn remember_recent_folder(&self, cx: &mut App) {
         let Some(project) = &self.project else {
             return;
         };
+        if let Some(machine) = self.machine() {
+            // As that machine spells it. Without a connection there is no going back to it.
+            let mut recent = RecentFolder::from(project.entry(project.root()).path());
+            match &self.remote_connection {
+                Some(Remote::Ssh(_)) => recent.ssh = Some(machine.to_owned()),
+                Some(Remote::Container { .. }) => recent.container = Some(machine.to_owned()),
+                None => return,
+            }
+            return RecentFolders::change(|all| all.opened(recent), cx);
+        }
         // As the system spells it: a folder is there once, however it was reached.
         let folder = project.entry(project.root()).path();
         let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
-        RecentFolders::change(|recent| recent.opened(&folder), cx);
+        RecentFolders::change(|recent| recent.opened(folder), cx);
     }
 
     /// Opens a folder of the list, as Open Folder does. One that is not there any more is
-    /// taken off the list, and the user told.
-    pub fn open_recent(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        // The folders of the list are of this machine.
+    /// taken off the list, and the user told. One of another machine is connected to
+    /// first, in a window with no folder and no file open.
+    pub fn open_recent(
+        &mut self,
+        recent: &RecentFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = recent.folder.as_path();
+        if !recent.is_local() {
+            let again = recent.clone();
+            let open = move |it: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                it.open_recent(&again, window, cx);
+            };
+            if self.asks_in_new_window(open, cx) {
+                return;
+            }
+            let there = Some(recent.clone());
+            return match (&recent.ssh, &recent.container) {
+                (Some(machine), _) => self.connect_remote(machine, there, window, cx),
+                (_, Some(name)) => self.connect_container(name, name, there, window, cx),
+                _ => {}
+            };
+        }
         if self.opens_elsewhere(&[folder.to_path_buf()], cx) {
             return;
         }
@@ -92,7 +154,7 @@ impl Workspace {
         let label = recent_folder_label(folder);
         let text = match folder.try_exists() {
             Ok(false) => {
-                RecentFolders::change(|recent| recent.remove(folder), cx);
+                RecentFolders::change(|all| all.remove(recent), cx);
                 format!("{label} is not there any more.")
             }
             _ => format!("{label} cannot be opened: {error}"),
@@ -110,9 +172,11 @@ impl Workspace {
     pub(crate) fn project_menu(&self, cx: &App) -> Vec<ContextMenuItem> {
         let mut items = vec![ContextMenuItem::new("Open Folder...", OpenFolder)];
         let folders = RecentFolders::folders(cx);
-        items.extend(folders.iter().map(|folder| {
-            ContextMenuItem::new(recent_folder_label(folder), OpenRecent(folder.clone()))
-        }));
+        items.extend(
+            folders.iter().map(|folder| {
+                ContextMenuItem::new(recent_label(folder), OpenRecent(folder.clone()))
+            }),
+        );
         if !folders.is_empty() {
             items.push(ContextMenuItem::new("Clear Recent", ClearRecent));
         }

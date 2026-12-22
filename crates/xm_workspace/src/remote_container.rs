@@ -3,6 +3,7 @@
 
 use gpui::{App, AppContext, Context, SharedString, Window};
 use xm_container::Docker;
+use xm_project::RecentFolder;
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 
 use crate::remote_open::{connect_container, tell};
@@ -78,7 +79,7 @@ impl Workspace {
                             return;
                         };
                         if let Some(chosen) = containers.iter().find(|it| it.id == id.as_ref()) {
-                            this.connect_container(&chosen.id, &chosen.name, window, cx);
+                            this.connect_container(&chosen.id, &chosen.name, None, window, cx);
                         }
                     },
                 );
@@ -93,11 +94,12 @@ impl Workspace {
 
     /// Looks at the container `id`, which the user knows as `name`: with the commands
     /// its files take, the folder its programs start in is shown to choose from; without
-    /// them, which are missing is said.
+    /// them, which are missing is said. With `recent`, its folder is opened instead.
     pub(crate) fn connect_container(
         &mut self,
         id: &str,
         name: &str,
+        recent: Option<RecentFolder>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -113,11 +115,14 @@ impl Workspace {
                 match connected {
                     Ok(Ok((container, files, home))) => {
                         this.keep_remote(container, window, cx);
-                        this.browse_remote(files, name, home, window, cx);
+                        match recent {
+                            Some(recent) => this.open_remote_at(files, name, recent, window, cx),
+                            None => this.browse_remote(files, name, home, window, cx),
+                        }
                     }
                     Ok(Err(why)) => {
                         let text = format!("{name} was not opened: {why}");
-                        tell(NotificationLevel::Error, text, cx);
+                        this.tell_not_opened(text, recent, window, cx);
                     }
                     Err(_) => {}
                 }

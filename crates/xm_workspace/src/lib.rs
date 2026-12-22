@@ -210,7 +210,10 @@ pub use problem_marks::register_problem_settings;
 pub use problems_panel::ProblemsPanel;
 pub use project_roots::{OpenProjects, ProjectKindRegistry};
 pub use rail::register_rail_settings;
-pub use recent_folders::{OpenRecent, RecentFolders, recent_folder_label};
+pub use recent_folders::{
+    OpenRecent, RecentFolder, RecentFolders, recent_folder_label, recent_label,
+    remote_folder_argument,
+};
 pub use remote_container::register_container_settings;
 pub use remote_open::{NewWindows, RemoteSsh};
 pub use remote_reach::FoldersElsewhere;
