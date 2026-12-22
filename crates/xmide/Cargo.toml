@@ -24,6 +24,8 @@ objc2-foundation.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+# The sshd of the tests, for those of what ssh asks (tests/ssh_questions.rs).
+xm_ssh = { workspace = true, features = ["test-server"] }
 
 [lints]
 workspace = true

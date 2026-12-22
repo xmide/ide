@@ -5,8 +5,9 @@
 //! ([`Connection::ssh`]) is another ssh that finds that socket and goes through the
 //! connection that is there, with no authentication of its own.
 //!
-//! This connects with what needs no question: an agent, or a key without a passphrase, to
-//! a host that is known. Where ssh would ask, it fails and says why.
+//! Without an [`Asker`] this connects with what needs no question: an agent, or a key
+//! without a passphrase, to a host that is known; where ssh would ask, it fails and says
+//! why. With one, ssh asks it (`askpass.rs`).
 
 use std::fmt;
 use std::io::{self, Read};
@@ -17,8 +18,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
-use crate::Destination;
-use crate::platform::{LONGEST_SOCKET_PATH, private_folder};
+use crate::askpass::{self, kind_of};
+use crate::platform::{LONGEST_SOCKET_PATH, Listener, private_folder};
+use crate::{Asker, Destination, Question};
 
 /// How often a connection being made is looked at: whether it is there, failed or was
 /// cancelled.
@@ -114,10 +116,14 @@ pub fn close_all() {
 impl Connection {
     /// Connects to `destination` and waits until the connection is there, ssh gives up, or
     /// `cancel` is used. How long ssh tries is its own business (`ConnectTimeout`).
+    ///
+    /// What ssh asks meanwhile goes to `asker`, and the connection waits for each answer;
+    /// with none, ssh asks nothing and fails where it would.
     pub fn open(
         ssh: &Ssh,
         destination: &Destination,
         cancel: &Cancel,
+        mut asker: Option<Asker<'_>>,
     ) -> Result<Self, ConnectError> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         private_folder(&ssh.sockets).map_err(ConnectError::Sockets)?;
@@ -127,7 +133,9 @@ impl Connection {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let socket = ssh.sockets.join(name);
-        if socket.as_os_str().len() > LONGEST_SOCKET_PATH {
+        // Where the questions of ssh arrive, while it connects.
+        let questions = socket.with_extension("ask");
+        if questions.as_os_str().len() > LONGEST_SOCKET_PATH {
             let message = format!("{} is too long a path for a socket", socket.display());
             return Err(ConnectError::Sockets(io::Error::other(message)));
         }
@@ -145,7 +153,22 @@ impl Connection {
             socket,
             master: Mutex::new(None),
         };
-        let mut master = shared.command(&["-M", "-N", "-o", "ControlPersist=no"]);
+        let mut options = vec!["-M", "-N", "-o", "ControlPersist=no"];
+        if asker.is_none() {
+            // Never a question on the terminal xmide may have been started from.
+            options.extend(["-o", "BatchMode=yes"]);
+        }
+        let mut master = shared.command(&options);
+        let listener = match &asker {
+            Some(asker) => {
+                master.env("SSH_ASKPASS", &asker.program);
+                // Also when xmide was started from a terminal, which ssh would use.
+                master.env("SSH_ASKPASS_REQUIRE", "force");
+                master.env(askpass::SOCKET, &questions);
+                Some(Listener::at(&questions).map_err(ConnectError::Sockets)?)
+            }
+            None => None,
+        };
         master
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -183,6 +206,20 @@ impl Connection {
                 let _ = master.wait();
                 let _ = std::fs::remove_file(&shared.socket);
                 return Err(ConnectError::Cancelled(said()));
+            }
+            let asked = listener.as_ref().and_then(Listener::question);
+            if let (Some((hint, text, reply)), Some(asker)) = (asked, &mut asker) {
+                let question = Question {
+                    kind: kind_of(&hint, &text),
+                    machine: destination.clone(),
+                    text,
+                };
+                let answer = (asker.answer)(&question);
+                reply.send(answer.as_deref());
+                if answer.is_none() {
+                    cancel.cancel();
+                }
+                continue;
             }
             // ssh makes the socket once it has authenticated.
             if shared.socket.exists() && shared.is_open() {
@@ -233,13 +270,12 @@ impl Shared {
             command.arg("-F").arg(config);
         }
         command.arg("-S").arg(&self.socket);
-        // Never a question on the terminal xmide may have been started from, and never a
-        // connection of its own when ours is gone.
-        command.args(["-o", "BatchMode=yes"]);
         if !options.contains(&"-M") {
-            // Without the socket ssh would connect by itself, and authenticate: in place
+            // Never a question, and never a connection of its own when ours is gone:
+            // without the socket ssh would connect by itself, and authenticate. In place
             // of the network it gets a program that ends at once, so it fails instead.
-            command.args(["-o", "ControlMaster=no", "-o", "ProxyCommand=false"]);
+            command.args(["-o", "BatchMode=yes", "-o", "ControlMaster=no"]);
+            command.args(["-o", "ProxyCommand=false"]);
         }
         command.args(self.destination.options());
         command.args(options);
@@ -300,4 +336,4 @@ fn socket_of(connection: &Connection) -> &std::path::Path {
 
 #[cfg(test)]
 #[path = "connection_tests.rs"]
-pub(crate) mod tests;
+mod tests;

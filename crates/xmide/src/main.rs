@@ -314,6 +314,10 @@ fn set_menus(cx: &mut App) {
 }
 
 fn main() {
+    // Started by ssh to ask something for it: not the IDE this time (`xm_ssh::answer_ssh`).
+    if let Some(code) = xm_ssh::answer_ssh() {
+        std::process::exit(code);
+    }
     let application = Application::new().with_assets(IconAssets);
     application.on_reopen(reopen);
     application.run(|cx: &mut App| {

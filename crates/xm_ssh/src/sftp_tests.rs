@@ -10,7 +10,7 @@ use tokio::io::AsyncWriteExt;
 use xm_project::{Folder, LineEnding};
 
 use super::*;
-use crate::connection::tests::{Server, run};
+use crate::test_server::{Server, run};
 
 /// The files of a server, over a connection to it that is kept with them.
 fn files_of(server: &Server) -> (Connection, Arc<dyn Files>) {

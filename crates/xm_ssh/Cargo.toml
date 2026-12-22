@@ -10,5 +10,9 @@ russh-sftp.workspace = true
 tokio.workspace = true
 xm_project.workspace = true
 
+[features]
+# The sshd that the tests start, for the tests of other crates.
+test-server = []
+
 [lints]
 workspace = true

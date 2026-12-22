@@ -7,16 +7,21 @@
 //!   name can become an option of ssh or a command.
 //! - `connection`: one connection to a machine, which everything that uses the machine
 //!   shares (ssh's `ControlMaster`), so that only the first authenticates.
+//! - `askpass`: what ssh asks while it connects, carried to who can ask the user.
 //! - `sftp`: the files of a machine, for a project that is there, over a connection.
 //! - `platform`: the parts that depend on the operating system.
 //!
 //! Everything here waits for ssh: it is to be called away from the UI thread.
 
+mod askpass;
 mod connection;
 mod destination;
 mod platform;
 mod sftp;
+#[cfg(any(test, feature = "test-server"))]
+pub mod test_server;
 
+pub use askpass::{Asker, Question, QuestionKind, answer_ssh};
 pub use connection::{Cancel, ConnectError, Connection, Ssh, close_all};
 pub use destination::{Destination, DestinationError};
 pub use sftp::SftpFiles;
