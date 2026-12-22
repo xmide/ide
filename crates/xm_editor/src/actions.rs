@@ -6,6 +6,7 @@ use xm_actions::{ActionRegistry, DuplicateActionId, Keymap};
 use xm_text::Movement;
 
 use crate::Editor;
+use crate::find::FIND_CONTEXT;
 
 /// The key context of an editor. Bindings made with `Keymap::bind_in(KEY_CONTEXT, ...)` only
 /// apply while an editor has the keyboard focus.
@@ -52,7 +53,16 @@ actions!(
         ShowCompletions,
         GoToDefinition,
         RenameSymbol,
-        ClosePopup
+        ClosePopup,
+        Find,
+        Replace,
+        FindNext,
+        FindPrevious,
+        CloseFind,
+        ReplaceAll,
+        ToggleFindMatchCase,
+        ToggleFindWholeWord,
+        ToggleFindRegex
     ]
 );
 
@@ -160,12 +170,44 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.close_popup",
         "Close Hover and Suggestions",
         ClosePopup,
+    )?;
+    registry.register("editor.find", "Find", Find)?;
+    registry.register("editor.replace", "Replace", Replace)?;
+    registry.register("editor.find_next", "Find Next", FindNext)?;
+    registry.register("editor.find_previous", "Find Previous", FindPrevious)?;
+    registry.register("editor.close_find", "Close Find", CloseFind)?;
+    registry.register("editor.replace_all", "Replace All", ReplaceAll)?;
+    registry.register(
+        "editor.toggle_find_match_case",
+        "Find: Match Case",
+        ToggleFindMatchCase,
+    )?;
+    registry.register(
+        "editor.toggle_find_whole_word",
+        "Find: Match Whole Word",
+        ToggleFindWholeWord,
+    )?;
+    registry.register(
+        "editor.toggle_find_regex",
+        "Find: Use Regular Expression",
+        ToggleFindRegex,
     )
 }
 
 /// Adds the editor's default keys (the macOS ones) to a keymap. They only apply inside an
 /// editor.
 pub fn bind_default_keys(keymap: Keymap) -> Keymap {
+    let keymap = [
+        ("shift-enter", "editor.find_previous"),
+        ("cmd-enter", "editor.replace_all"),
+        ("cmd-alt-c", "editor.toggle_find_match_case"),
+        ("cmd-alt-w", "editor.toggle_find_whole_word"),
+        ("cmd-alt-r", "editor.toggle_find_regex"),
+    ]
+    .into_iter()
+    .fold(keymap, |keymap, (keys, id)| {
+        keymap.bind_in(FIND_CONTEXT, keys, id)
+    });
     [
         ("left", "editor.move_left"),
         ("right", "editor.move_right"),
@@ -210,7 +252,14 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("f12", "editor.go_to_definition"),
         ("f2", "editor.rename_symbol"),
         ("shift-f6", "editor.rename_symbol"),
-        // After the other escape: the key first closes the popup, while there is one.
+        ("cmd-f", "editor.find"),
+        ("cmd-alt-f", "editor.replace"),
+        ("f3", "editor.find_next"),
+        ("cmd-g", "editor.find_next"),
+        ("shift-f3", "editor.find_previous"),
+        ("cmd-shift-g", "editor.find_previous"),
+        ("escape", "editor.close_find"),
+        // After the other escapes: the key first closes the popup, while there is one.
         ("escape", "editor.close_popup"),
     ]
     .into_iter()

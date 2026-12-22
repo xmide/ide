@@ -11,6 +11,7 @@
 //!   showing it.
 //! - `decorations`: colours and lines features give to stretches of the text, which follow it.
 //! - `completion`: asking what could be written at the cursor, and the list to choose from.
+//! - `find`: the bar to find and replace in the text.
 //! - `hover`: asking about the place the pointer rests on, and the popup with the answer.
 //! - `indent`: what the tab key, shift-tab and Enter do.
 //! - `line_view`: a view some feature shows under a line.
@@ -26,6 +27,7 @@ mod decorations;
 mod display;
 mod document;
 mod editor;
+mod find;
 mod focused;
 mod hover;
 mod indent;

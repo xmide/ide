@@ -8464,6 +8464,7 @@ name = "xm_editor"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "regex",
  "xm_actions",
  "xm_markdown",
  "xm_settings",

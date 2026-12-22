@@ -131,6 +131,8 @@ pub struct Editor {
     pub(crate) hover: crate::hover::Hover,
     /// The view a feature shows under a line. See `line_view.rs`.
     pub(crate) line_view: Option<crate::line_view::LineView>,
+    /// What is looked for in the text, once something was. See `find.rs`.
+    pub(crate) find: Option<crate::find::FindBar>,
     /// The open question of what could be written at the cursor, with its answers.
     pub(crate) completions: Option<crate::completion::Completions>,
     /// See [`Editor::set_completion_triggers`].
@@ -235,6 +237,7 @@ impl Editor {
             drawn_line_texts: Default::default(),
             hover: crate::hover::Hover::default(),
             line_view: None,
+            find: None,
             completions: None,
             completion_triggers: Vec::new(),
             single_line: false,
@@ -945,7 +948,7 @@ impl Editor {
     }
 
     /// Stops blinking: an editor without the focus draws no cursor, so it needs no timer.
-    fn stop_blink(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn stop_blink(&mut self, cx: &mut Context<Self>) {
         self.blink_task = None;
         self.cursor_hidden = false;
         self.hide_completions(cx);
@@ -979,6 +982,7 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_matches(cx);
         let colors = xm_theme::colors(cx);
         let options = self.options.clone();
         let (row_height, tab_size) = (options.line_height, options.tab_size);
@@ -1025,10 +1029,13 @@ impl Render for Editor {
             self.reveal_cursor = true;
         }
         if reveal_cursor {
+            // Below the find bar, if the text above leaves room to.
+            let top = cursor_line as f32 * line_height;
+            let covered = f32::from(self.find_bar_height()).min(top);
             self.scroll.y = revealing(
                 self.scroll.y,
-                cursor_line as f32 * line_height,
-                line_height,
+                top - covered,
+                line_height + covered,
                 f32::from(viewport_height),
             );
         }
@@ -1437,6 +1444,8 @@ impl Render for Editor {
             }
         }
 
+        let matches = self.render_matches(visible.rows.clone(), char_width, window, cx);
+
         // Text being composed is underlined, the way macOS shows it everywhere.
         let marked_underline = self.marked.clone().and_then(|marked| {
             let start = self.buffer.offset_to_point(marked.start).ok()?;
@@ -1481,7 +1490,8 @@ impl Render for Editor {
                     .flex_col()
                     .whitespace_nowrap()
                     // Children are painted in order: the selection goes first, so the text
-                    // is drawn over it.
+                    // is drawn over it, and the matches before it.
+                    .children(matches)
                     .children(selection_rows)
                     .children(placeholder)
                     .children(
@@ -1502,8 +1512,13 @@ impl Render for Editor {
         let line_view = self.render_line_view(visible.rows.clone());
         let completions = self.render_completions(window, cx);
         let popup = self.has_hover() || self.has_completions();
-        handle_actions(div(), !single_line, several, popup, cx)
-            .children(line_view)
+        let find_bar = self.render_find_bar(cx);
+        let root = handle_actions(div(), !single_line, several, popup, cx);
+        let root = match single_line {
+            true => root,
+            false => self.handle_find_actions(root, cx),
+        };
+        root.children(line_view)
             .children(hover)
             .children(completions)
             .track_focus(&self.focus_handle)
@@ -1524,6 +1539,7 @@ impl Render for Editor {
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(text)
             .children(marker_tooltip)
+            .children(find_bar)
     }
 }
 
