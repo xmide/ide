@@ -28,5 +28,5 @@ pub use askpass::{Asker, Question, QuestionKind, answer_ssh};
 pub use connection::{Cancel, ConnectError, Connection, Ssh, close_all};
 pub use destination::{Destination, DestinationError};
 pub use hosts::hosts_of;
-pub use programs::{SshPrograms, quoted};
+pub use programs::{SshPrograms, quoted, terminal_command};
 pub use sftp::SftpFiles;

@@ -52,6 +52,8 @@ struct Session {
     problem: Option<String>,
     /// The title the program in the terminal gave it.
     title: Option<String>,
+    /// The machine it is a shell of, if another: its name until the program gives one.
+    machine: Option<String>,
     /// Whether its program rang the bell since the user last looked at it.
     rang: bool,
     _events: Option<Task<()>>,
@@ -153,6 +155,7 @@ impl TerminalPanel {
             ended: None,
             problem: None,
             title: None,
+            machine: None,
             rang: false,
             _events: None,
         });
@@ -192,7 +195,10 @@ impl TerminalPanel {
         let shell = std::path::Path::new(&self.shell.0).file_name();
         let shell = shell.map(|name| name.to_string_lossy().into_owned());
         let shell = shell.unwrap_or_else(|| self.shell.0.clone());
-        let title = |session: &Session| session.title.clone().unwrap_or_else(|| shell.clone());
+        let title = |session: &Session| {
+            let named = session.title.clone().or_else(|| session.machine.clone());
+            named.unwrap_or_else(|| shell.clone())
+        };
         self.sessions.iter().map(title).collect()
     }
 
@@ -229,24 +235,44 @@ impl TerminalPanel {
     }
 
     fn start(&mut self, size: xm_terminal::Size, cx: &mut Context<Self>) {
-        // A shell started here would be one of this machine, in a folder that is not here.
-        let machine = self
-            .workspace
-            .read_with(cx, |workspace, _| workspace.machine().map(str::to_owned));
-        if let Ok(Some(machine)) = machine {
-            let problem = format!(
-                "The terminal is not available yet for a folder on {machine}: \
-                 it would run on this machine."
-            );
-            self.sessions[self.active].problem = Some(problem);
-            return cx.notify();
-        }
         let project = self.workspace.read_with(cx, |workspace, _| {
             let project = workspace.project()?;
             Some(project.entry(project.root()).path().to_path_buf())
         });
-        let folder = project.ok().flatten().or_else(std::env::home_dir);
-        let (program, arguments) = self.shell.clone();
+        let mut folder = project.ok().flatten().or_else(std::env::home_dir);
+        let mut shell = self.shell.clone();
+        // In a window that works on another machine the shell is one of that machine, in
+        // the folder there: an ssh on the terminal of this one. Its own folder here does
+        // not matter.
+        let there = self.workspace.read_with(cx, |workspace, _| {
+            let machine = workspace.machine()?.to_owned();
+            let folder = folder.as_deref().filter(|_| workspace.project().is_some());
+            Some(
+                match (workspace.remote_terminal(folder), workspace.not_connected()) {
+                    (_, Some(why)) => Err(why),
+                    (Some(command), None) => Ok(command),
+                    (None, None) => Err(format!(
+                        "The terminal is not available yet for a folder on {machine}: \
+                     it would run on this machine."
+                    )),
+                },
+            )
+        });
+        match there.ok().flatten() {
+            Some(Ok(command)) => {
+                (shell, folder) = (command, std::env::home_dir());
+                let machine = self
+                    .workspace
+                    .read_with(cx, |it, _| it.machine().map(str::to_owned));
+                self.sessions[self.active].machine = machine.ok().flatten();
+            }
+            Some(Err(problem)) => {
+                self.sessions[self.active].problem = Some(problem);
+                return cx.notify();
+            }
+            None => {}
+        }
+        let (program, arguments) = shell;
         let options = TerminalOptions {
             program: program.clone(),
             arguments,

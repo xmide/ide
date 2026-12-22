@@ -28,6 +28,29 @@ fn line(script: &str) -> String {
     format!("exec sh -c {}", quoted(script))
 }
 
+/// The command of this machine that is a terminal on the machine of `connection`: its
+/// program and arguments, for a pseudo-terminal. It starts in `folder` there and is
+/// `shell`, or with none the shell the user has there, as when they log in. ssh asks for
+/// a terminal there (`-tt`), which gets the size, and each new size, of the one here;
+/// when this command ends, that terminal is closed, and what runs on it is told so.
+/// `None` if `folder` is not text.
+pub fn terminal_command(
+    connection: &Connection,
+    folder: &Path,
+    shell: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    let shell = match shell {
+        Some(shell) => quoted(shell),
+        None => "\"${SHELL:-sh}\" -l".to_owned(),
+    };
+    let script = format!("cd -- {} ; exec {shell}", quoted(folder.to_str()?));
+    let mut command = connection.ssh(&["-tt"]);
+    command.arg(line(&script));
+    let text = |word: &std::ffi::OsStr| word.to_string_lossy().into_owned();
+    let arguments = command.get_args().map(text).collect();
+    Some((text(command.get_program()), arguments))
+}
+
 /// Starts programs on the machine of a connection.
 pub struct SshPrograms {
     connection: Connection,
@@ -205,6 +228,53 @@ mod tests {
         assert!(code == Some(127) && said.contains("not found"), "{said}");
         let (_, _, code) = run(&programs, "true", &[], &[], &server.folder.join("none"), "");
         assert_eq!(code, Some(126));
+    }
+
+    #[test]
+    fn a_terminal_there_starts_in_the_folder_and_takes_what_runs_on_it_when_it_ends() {
+        let Some(server) = Server::start("terminal") else {
+            return;
+        };
+        let connection = server.open("test").unwrap();
+        let folder = server.folder.join("te'rm dir");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (program, arguments) = terminal_command(&connection, &folder, Some("/bin/sh")).unwrap();
+        let mark = format!("sleep 4{:05}.25", std::process::id() % 100_000);
+        let mut ssh = std::process::Command::new(program);
+        ssh.args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut ssh = ssh.stderr(Stdio::null()).spawn().unwrap();
+        let mut input = ssh.stdin.take().unwrap();
+        // What the shell there prints comes back: it is in the folder, on a terminal.
+        writeln!(input, "pwd; test -t 0 && echo on-a-terminal; {mark}").unwrap();
+        // Read on a thread of its own: a terminal that says nothing fails the test.
+        let (lines, read) = std::sync::mpsc::channel();
+        let mut output = std::io::BufReader::new(ssh.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            while std::io::BufRead::read_line(&mut output, &mut line).is_ok_and(|read| read > 0) {
+                let _ = lines.send(std::mem::take(&mut line));
+            }
+        });
+        let mut seen = String::new();
+        while !seen.contains("on-a-terminal\n") {
+            let line = read.recv_timeout(std::time::Duration::from_secs(10));
+            seen += &line.unwrap_or_else(|_| panic!("the terminal said only: {seen:?}"));
+        }
+        assert!(seen.contains(&format!("{}\n", folder.display())), "{seen}");
+        let waited = std::time::Instant::now();
+        while running(&mark) == 0 && waited.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(running(&mark), 1);
+        // The terminal here is closed: what ran on the one there is ended.
+        ssh.kill().unwrap();
+        ssh.wait().unwrap();
+        while running(&mark) > 0 && waited.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(running(&mark), 0);
     }
 
     /// The processes of this machine, which is also the other one, with `mark` among

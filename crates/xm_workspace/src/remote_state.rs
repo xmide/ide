@@ -206,6 +206,13 @@ impl Workspace {
         }));
     }
 
+    /// The command that is a terminal on the machine of the window, in `folder` there:
+    /// see [`xm_ssh::terminal_command`]. `None` with no connection.
+    pub(crate) fn remote_terminal(&self, folder: Option<&Path>) -> Option<(String, Vec<String>)> {
+        let connection = self.remote_connection.as_ref()?;
+        xm_ssh::terminal_command(connection, folder?, None)
+    }
+
     /// What the status bar says of the connection; nothing in a window of this machine.
     pub(crate) fn remote_status(&self) -> Option<SharedString> {
         let machine = self.machine()?;
