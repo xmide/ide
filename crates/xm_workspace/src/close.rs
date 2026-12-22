@@ -126,25 +126,10 @@ impl Workspace {
         if self.project.is_none() {
             return;
         }
-        // A text in two tabs is asked about once.
-        let (mut views, mut asked) = (self.modified_views(cx), Vec::new());
-        views.retain(|view| {
-            let document = self.view_document(*view, cx);
-            let again = document.is_some() && asked.contains(&document);
-            asked.push(document);
-            !again
-        });
+        let asking = self.ask_about_changes(window, cx);
         cx.spawn_in(window, async move |workspace, cx| {
-            for view in views {
-                let asking = workspace.update_in(cx, |workspace, window, cx| {
-                    workspace.ask_to_save(view, window, cx)
-                });
-                let Ok(asking) = asking else {
-                    return;
-                };
-                if !asking.await {
-                    return;
-                }
+            if !asking.await {
+                return;
             }
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.leave_folder(window, cx);
@@ -178,35 +163,49 @@ impl Workspace {
         }
     }
 
-    /// Closes every tab that has unsaved changes, asking about each in turn. The answer is
-    /// whether they are all closed; it stops at the first one the user keeps open.
-    pub fn close_modified_tabs(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Task<bool> {
-        let views = self.modified_views(cx);
-        if views.is_empty() {
+    /// Asks about every text with unsaved changes, in turn. The answer is whether what they
+    /// are in can be closed; it stops at the first one the user cancels. No tab is closed,
+    /// so all of them stay if the user cancels, and stay in the folder's session if not.
+    pub fn ask_about_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        if self.modified_views(cx).is_empty() {
             return Task::ready(true);
         }
         cx.spawn_in(window, async move |workspace, cx| {
-            for view in views {
-                let Ok(closing) = workspace.update_in(cx, |workspace, window, cx| {
-                    workspace.close_tab_asking(view, window, cx)
-                }) else {
-                    return false;
+            // What the user lets go stays modified. A text in two tabs is asked about once.
+            let mut asked = Vec::new();
+            loop {
+                // Looked for again each time: other changes can be made meanwhile.
+                let next = workspace.update_in(cx, |workspace, window, cx| {
+                    let views = workspace.modified_views(cx).into_iter();
+                    let mut texts = views.map(|view| (view, workspace.view_document(view, cx)));
+                    let (view, document) = texts.find(|(view, document)| {
+                        !asked.iter().any(|(asked, of)| {
+                            asked == view || (document.is_some() && of == document)
+                        })
+                    })?;
+                    asked.push((view, document));
+                    Some((view, workspace.ask_to_save(view, window, cx)))
+                });
+                let (view, asking) = match next {
+                    Ok(Some(next)) => next,
+                    Ok(None) => return true,
+                    Err(_) => return false,
                 };
-                if !closing.await {
+                if !asking.await {
                     return false;
                 }
+                // One that was saved is asked about again if it is changed after that.
+                let modified = workspace.read_with(cx, |it, cx| it.modified_views(cx));
+                if modified.is_ok_and(|modified| !modified.contains(&view)) {
+                    asked.pop();
+                }
             }
-            true
         })
     }
 
     /// The system asks this when the user closes the window. With unsaved changes the
-    /// answer is no for now: the user is asked about them, and if none is left afterwards
-    /// the window closes itself.
+    /// answer is no for now: the user is asked about them, and unless they cancel the window
+    /// closes itself afterwards.
     pub(crate) fn window_should_close(
         &mut self,
         window: &mut Window,
@@ -224,9 +223,9 @@ impl Workspace {
             self.close_detached_windows(window, cx);
             return true;
         }
-        let closing = self.close_modified_tabs(window, cx);
+        let asking = self.ask_about_changes(window, cx);
         cx.spawn_in(window, async move |workspace, cx| {
-            if closing.await {
+            if asking.await {
                 workspace
                     .update_in(cx, |workspace, window, cx| {
                         workspace.stop_language_servers(cx);
@@ -263,8 +262,9 @@ impl Workspace {
     }
 }
 
-/// Quits the application, unless the user decides to keep a tab with unsaved changes open
-/// when asked about it. This is what a Quit command should call instead of `App::quit`.
+/// Quits the application, unless the user cancels when asked about a tab with unsaved
+/// changes: then every tab stays open. This is what a Quit command should call instead of
+/// `App::quit`.
 pub fn quit(cx: &mut App) {
     let windows: Vec<_> = cx
         .windows()
@@ -273,17 +273,17 @@ pub fn quit(cx: &mut App) {
         .collect();
     cx.spawn(async move |cx| {
         for window in &windows {
-            let Ok(closing) = window.update(cx, |workspace, window, cx| {
+            let Ok(asking) = window.update(cx, |workspace, window, cx| {
                 // The question may be in a window that is behind another.
                 if !workspace.modified_views(cx).is_empty() {
                     window.activate_window();
                 }
-                workspace.close_modified_tabs(window, cx)
+                workspace.ask_about_changes(window, cx)
             }) else {
                 // The window is gone already.
                 continue;
             };
-            if !closing.await {
+            if !asking.await {
                 return;
             }
         }

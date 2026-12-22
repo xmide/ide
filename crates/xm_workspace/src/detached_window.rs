@@ -439,8 +439,9 @@ impl Workspace {
     }
 
     /// Closes the windows detached from this one, which is closing. Their tabs have been
-    /// asked about already.
+    /// asked about already, and come back with the folder.
     pub(crate) fn close_detached_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing = true;
         let main = self.main_area().pane.clone();
         self.activate_pane(&main, cx);
         for area in std::mem::take(&mut self.other_areas) {

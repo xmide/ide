@@ -401,7 +401,7 @@ impl Workspace {
             return;
         };
         let session = self.session_now(cx);
-        if self.restoring_session || self.session == session {
+        if self.restoring_session || self.closing || self.session == session {
             return;
         }
         let saved = match &machine {

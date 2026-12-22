@@ -2209,11 +2209,154 @@ fn quitting_asks_about_the_changes_of_every_window(cx: &mut TestAppContext) {
     window.simulate_prompt_answer("Don't Save");
     window.run_until_parked();
     assert!(window.has_pending_prompt(), "about the other window");
-    assert_eq!(modified(window).0 + modified(window).1, 1);
+    assert_eq!(modified(window), (1, 1));
     window.simulate_prompt_answer("Cancel");
     window.run_until_parked();
     assert_eq!(window.windows().len(), 2);
-    assert_eq!(modified(window).0 + modified(window).1, 1);
+    assert_eq!(modified(window), (1, 1));
+}
+
+/// The files with a tab in a new window that opens `folder`, by name, as the session of the
+/// folder has them; and how many windows are detached from it.
+fn tabs_that_come_back(folder: &std::path::Path, cx: &mut TestAppContext) -> (Vec<String>, usize) {
+    let (workspace, cx) = cx.add_window_view(Workspace::new);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(folder, window, cx).unwrap()
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.modified_views(cx).is_empty());
+        let files = workspace.open_files.iter();
+        let mut names: Vec<_> = files
+            .map(|file| crate::file_tab::tab_title(&file.path))
+            .collect();
+        names.sort();
+        (names, workspace.detached_window_count())
+    })
+}
+
+#[gpui::test]
+fn the_tabs_with_changes_come_back_after_quitting_or_closing_the_window(cx: &mut TestAppContext) {
+    for quits in [true, false] {
+        let sessions = TestFolder::new("quit-sessions", &[]);
+        let names = ["a.txt", "b.txt", "c.txt", "d.txt"];
+        let folder = TestFolder::new("quit-tabs", &names);
+        let root = folder.0.canonicalize().unwrap();
+        cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+        let (workspace, main) = open_new_window(cx);
+        let main_window = main.update(|window, _| window.window_handle());
+        workspace.update_in(main, |workspace, window, cx| {
+            workspace.open_folder(&root, window, cx).unwrap()
+        });
+        main.run_until_parked();
+        // All but c.txt have changes; d.txt is in a window of its own, where the user is.
+        for name in names {
+            workspace.update_in(main, |workspace, window, cx| {
+                workspace.open_file(root.join(name), window, cx)
+            });
+            if name != "c.txt" {
+                main.simulate_input("typed");
+            }
+        }
+        main.dispatch_action(MoveTabToNewWindow);
+        main.run_until_parked();
+        let mut main = gpui::VisualTestContext::from_window(main_window, main);
+        let leave = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| match quits {
+                true => quit(cx),
+                false => workspace.update(cx, |workspace, cx| {
+                    assert!(!workspace.window_should_close(window, cx));
+                }),
+            });
+            cx.run_until_parked();
+        };
+        // What is asked about, answered with `answers`, by the letter of the file.
+        let answer = |answers: &[(char, &str)], cx: &mut gpui::VisualTestContext| {
+            let mut asked = String::new();
+            while let Some((message, _)) = cx.pending_prompt() {
+                let is_of = |name: &&(char, &str)| message.contains(&format!("{}.txt", name.0));
+                let (name, button) = answers.iter().find(is_of).expect(&message);
+                asked.push(*name);
+                cx.simulate_prompt_answer(button);
+                cx.run_until_parked();
+            }
+            asked
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                let tabs = |pane: &Entity<Pane>| pane.read(cx).tab_count();
+                let panes = workspace.all_panes();
+                let tabs: usize = panes.iter().map(tabs).sum();
+                (tabs, workspace.detached_window_count())
+            })
+        };
+
+        // Cancelled at the last one: every tab is open, in both windows.
+        leave(&mut main);
+        // The window in use is asked about first: quitting brings the main one to the front.
+        let (first, order) = match quits {
+            true => ([('a', "Save"), ('b', "Don't Save"), ('d', "Cancel")], "abd"),
+            false => ([('d', "Don't Save"), ('a', "Save"), ('b', "Cancel")], "dab"),
+        };
+        assert_eq!(answer(&first, &mut main), order);
+        assert_eq!(state(&mut main), (4, 1));
+
+        // The one that was saved is not asked about again. The last one asked about is in
+        // the detached window, which is the one in use when they close.
+        leave(&mut main);
+        let rest = [('b', "Don't Save"), ('d', "Don't Save")];
+        assert_eq!(answer(&rest, &mut main), "bd");
+        let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+        assert_eq!((read("a.txt"), read("b.txt")), ("typed".into(), "".into()));
+        cx.run_until_parked();
+        let left = if quits { 2 } else { 0 };
+        assert_eq!(cx.update(|cx| cx.windows().len()), left);
+
+        let names = names.map(String::from).to_vec();
+        assert_eq!(tabs_that_come_back(&root, cx), (names, 1), "quits: {quits}");
+        cx.update(|cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        });
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn what_is_changed_while_closing_asks_is_asked_about_too(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("quit-again", &["a.txt", "b.txt"]);
+    let (workspace, cx) = open_new_window(cx);
+    for name in ["a.txt", "b.txt"] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(folder.0.join(name), window, cx)
+        });
+        cx.simulate_input("one");
+    }
+    let asks = |file: &str, cx: &mut gpui::VisualTestContext| {
+        let (message, _) = cx.pending_prompt().expect("there are unsaved changes");
+        assert!(message.contains(file), "{message}");
+    };
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    asks("a.txt", cx);
+    cx.simulate_prompt_answer("Save");
+    cx.run_until_parked();
+    asks("b.txt", cx);
+    // As in another window, which the question does not cover.
+    workspace.update(cx, |workspace, cx| {
+        let view = workspace.open_files[0].views[0];
+        let document = workspace.view_document(view, cx).unwrap();
+        document.update(cx, |document, cx| document.replace(&[(0..0, "more")], cx));
+    });
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    asks("a.txt", cx);
+    cx.simulate_prompt_answer("Save");
+    cx.run_until_parked();
+    let text = std::fs::read_to_string(folder.0.join("a.txt")).unwrap();
+    assert_eq!(text, "moreone");
+    assert_eq!(cx.windows().len(), 0);
 }
 
 #[gpui::test]
@@ -4071,14 +4214,14 @@ fn closing_the_window_or_quitting_asks_about_unsaved_changes(cx: &mut TestAppCon
     }
 
     // Quitting asks about each in turn; Cancel on the second one stops there. What was
-    // answered before stays answered.
+    // saved before stays saved, and no tab is closed.
     cx.update(|_, cx| quit(cx));
     cx.run_until_parked();
     answer("a.txt", "Save", cx);
     answer("b.txt", "Cancel", cx);
     assert!(!cx.has_pending_prompt());
     assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one");
-    assert_eq!(titles(cx), ["Untitled-1", "c.txt", "b.txt"]);
+    assert_eq!(titles(cx), ["Untitled-1", "a.txt", "c.txt", "b.txt"]);
 
     // The same for the window: it stays open while there is something to ask...
     assert!(!cx.simulate_close());
@@ -4252,17 +4395,17 @@ fn tabs_in_a_pane_that_is_not_active_are_still_looked_after(cx: &mut TestAppCont
 
     // Its unsaved changes are asked about from the other pane too, which shows them.
     workspace.update(cx, |workspace, cx| workspace.activate_pane(&second, cx));
-    let closing = workspace.update_in(cx, |workspace, window, cx| {
-        workspace.close_modified_tabs(window, cx)
+    let asking = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.ask_about_changes(window, cx)
     });
     cx.run_until_parked();
     assert!(cx.pending_prompt().unwrap().0.contains("notes.txt"));
     assert!(active(cx) == first);
     cx.simulate_prompt_answer("Save");
     cx.run_until_parked();
-    drop(closing);
+    drop(asking);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft");
-    assert_eq!(first.read_with(cx, |pane, _| pane.tab_count()), 1);
+    assert_eq!(first.read_with(cx, |pane, _| pane.tab_count()), 2);
 }
 
 #[gpui::test]

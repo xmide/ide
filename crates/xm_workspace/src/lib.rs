@@ -734,6 +734,9 @@ pub struct Workspace {
     /// While the files of the last time are being opened again: not the time to write down
     /// what is open.
     restoring_session: bool,
+    /// The window is closing, with those detached from it: what was open stays written down
+    /// as it was, not as its windows go one by one.
+    closing: bool,
     /// The files of the session being restored that are there, on another machine.
     session_files: Option<HashSet<PathBuf>>,
     /// Writes down where the window is, after a pause. See `window_place.rs`.
@@ -967,6 +970,7 @@ impl Workspace {
             rename_edit: None,
             edit_preview: None,
             restoring_session: false,
+            closing: false,
             session_files: None,
             place_writer: None,
             window_places: HashMap::new(),
