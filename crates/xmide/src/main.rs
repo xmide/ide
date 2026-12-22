@@ -125,6 +125,24 @@ fn init_actions(cx: &mut App) {
     cx.on_action(|_: &OpenRepository, cx| cx.open_url(REPOSITORY));
     cx.on_action(|_: &ReportProblem, cx| cx.open_url(NEW_REPORT));
     platform::handle_actions(cx);
+    // What is of this machine and was asked for in a window that works on another.
+    xm_workspace::LocalWindows::set(
+        |paths, cx| {
+            let window = open_main_window(cx);
+            let opened = window.update(cx, |workspace, window, cx| {
+                for path in &paths {
+                    match path.is_dir() {
+                        true => drop(workspace.open_folder(path, window, cx)),
+                        false => workspace.open_file(path, window, cx),
+                    }
+                }
+            });
+            if opened.is_ok() {
+                cx.activate(true);
+            }
+        },
+        cx,
+    );
     // Later: the active window, which the new one goes beside, is handling the action now.
     cx.on_action(|_: &NewWindow, cx| {
         cx.defer(|cx| {

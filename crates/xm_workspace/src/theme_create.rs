@@ -78,6 +78,6 @@ impl Workspace {
             Appearance::Light => (LIGHT_KEY, "light"),
         };
         write_choice(&[(key.0, name), (APPEARANCE_KEY, key.1)], cx);
-        self.open_file(file, window, cx);
+        self.open_local_file(&file, window, cx);
     }
 }

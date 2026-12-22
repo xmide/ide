@@ -20060,3 +20060,84 @@ fn what_would_run_on_this_machine_says_so_in_a_window_on_another(cx: &mut TestAp
     assert!(renamed && root.join("n2.txt").exists() && !root.join("notes.txt").exists());
     assert!(workspace.read_with(cx, |workspace, _| workspace.edit_preview.is_none()));
 }
+
+#[gpui::test]
+fn what_is_of_this_machine_opens_in_another_window_than_one_on_another(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("remote-local", &["notes.txt"]);
+    let here = TestFolder::new("remote-local-here", &["mine.txt", "sub/deep.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let files: std::sync::Arc<dyn xm_project::Files> = std::sync::Arc::new(SlowFiles {
+        executor: cx.executor(),
+        writes: std::sync::Mutex::default(),
+        elsewhere: true,
+    });
+    let opened = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_remote_folder(files, "ana@build", &root, window, cx)
+    });
+    pass_time(300, cx);
+    assert!(at_once(opened).is_ok());
+    let (mine, sub) = (here.0.join("mine.txt"), here.0.join("sub"));
+    let pane = workspace.read_with(cx, |workspace, _| workspace.area.pane.entity_id());
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.area.pane.read(cx).tab_count())
+    };
+    let before = tabs(cx);
+
+    // With no way to make a window, the user is told, and nothing opens here.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.drop_on_pane(pane, vec![mine.clone()], true, window, cx);
+    });
+    cx.run_until_parked();
+    let said = told(cx);
+    assert!(
+        said.len() == 1 && said[0].contains("is on this machine"),
+        "{said:?}"
+    );
+    assert_eq!(tabs(cx), before);
+
+    // With one, each of these goes to it: a drop from outside, a recent folder, a file
+    // of the user's own.
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let taken = asked.clone();
+    cx.update(|_, cx| {
+        crate::LocalWindows::set(move |paths, _| taken.borrow_mut().push(paths), cx);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.drop_on_pane(pane, vec![mine.clone(), sub.clone()], true, window, cx);
+        workspace.open_recent(&sub, window, cx);
+        workspace.open_local_file(&mine, window, cx);
+    });
+    cx.run_until_parked();
+    let expected = [
+        vec![mine.clone(), sub.clone()],
+        vec![sub.clone()],
+        vec![mine.clone()],
+    ];
+    assert_eq!(*asked.borrow(), expected);
+    assert_eq!(tabs(cx), before);
+    assert_eq!(
+        workspace.read_with(cx, |it, _| it.machine().map(str::to_owned)),
+        Some("ana@build".into())
+    );
+
+    // A file of the project dragged to the pane is the other machine's, and opens here.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.drop_on_pane(pane, vec![root.join("notes.txt")], false, window, cx);
+    });
+    pass_time(300, cx);
+    assert_eq!(active_tab(&workspace, cx).0, "notes.txt");
+    assert_eq!(asked.borrow().len(), 3);
+
+    // Save As would write where this machine's dialog says, on the other: not there.
+    cx.dispatch_action(crate::SaveAs);
+    cx.run_until_parked();
+    let said = told(cx);
+    assert!(
+        said.last()
+            .unwrap()
+            .starts_with("Save As is not available yet"),
+        "{said:?}"
+    );
+    assert!(!cx.did_prompt_for_new_path());
+}

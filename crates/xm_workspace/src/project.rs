@@ -647,7 +647,10 @@ impl Workspace {
             };
             workspace
                 .update_in(cx, |workspace, window, cx| {
-                    workspace.open_files(&paths, window, cx);
+                    // What the system's dialog chooses is of this machine.
+                    if !workspace.opens_elsewhere(&paths, cx) {
+                        workspace.open_files(&paths, window, cx);
+                    }
                 })
                 .ok();
         })
@@ -681,6 +684,9 @@ impl Workspace {
             };
             workspace
                 .update_in(cx, |workspace, window, cx| {
+                    if workspace.opens_elsewhere(std::slice::from_ref(&path), cx) {
+                        return;
+                    }
                     if let Err(error) = workspace.open_folder(&path, window, cx) {
                         // There is no place in the window for messages yet.
                         eprintln!("xmide: cannot open {}: {error}", path.display());

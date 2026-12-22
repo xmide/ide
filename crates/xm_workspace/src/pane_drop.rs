@@ -110,12 +110,12 @@ impl Workspace {
                 cx.notify();
             }))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-                this.drop_on_pane(pane, paths.paths().to_vec(), window, cx)
+                this.drop_on_pane(pane, paths.paths().to_vec(), true, window, cx)
             }))
             .on_drop(cx.listener(move |this, entry: &DraggedEntry, window, cx| {
                 let project = this.project.as_ref();
                 let path = project.map(|project| project.entry(entry.id).path().to_path_buf());
-                this.drop_on_pane(pane, path.into_iter().collect(), window, cx)
+                this.drop_on_pane(pane, path.into_iter().collect(), false, window, cx)
             }))
             .children(highlight)
     }
@@ -172,15 +172,21 @@ impl Workspace {
         }
     }
 
-    /// A drop on the pane `pane`, where the last drag move said.
-    fn drop_on_pane(
+    /// A drop on the pane `pane`, where the last drag move said. `outside` is whether the
+    /// paths come from outside the window: they are then of this machine, and not for a
+    /// window that works on another.
+    pub(crate) fn drop_on_pane(
         &mut self,
         pane: EntityId,
         paths: Vec<PathBuf>,
+        outside: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let drop = self.area.drop.take();
+        if outside && self.opens_elsewhere(&paths, cx) {
+            return cx.notify();
+        }
         let side = drop
             .filter(|drop| drop.pane == pane)
             .and_then(|drop| drop.side);

@@ -102,7 +102,8 @@ impl Workspace {
             return;
         };
         match ensure_file(&file, NEW_FILE) {
-            Ok(()) => self.open_file(file, window, cx),
+            // Made on this machine just now, whatever machine the window works on.
+            Ok(()) => self.open_local_file(&file, window, cx),
             Err(error) => {
                 let text = format!("{} could not be written: {error}", file.display());
                 let level = NotificationLevel::Error;

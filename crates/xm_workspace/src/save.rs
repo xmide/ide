@@ -139,6 +139,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
+        // The dialog chooses a path of this machine, which the window's files would then
+        // write on the other.
+        if self.tell_not_here("Save As", cx) {
+            return Task::ready(false);
+        }
         let file = self.open_files.iter().find(|it| it.views.contains(&view));
         let folder = file.and_then(|file| Some(file.path.parent()?.to_path_buf()));
         let folder = folder.unwrap_or_else(|| self.default_save_folder());

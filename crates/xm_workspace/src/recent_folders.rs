@@ -77,6 +77,10 @@ impl Workspace {
     /// Opens a folder of the list, as Open Folder does. One that is not there any more is
     /// taken off the list, and the user told.
     pub fn open_recent(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // The folders of the list are of this machine.
+        if self.opens_elsewhere(&[folder.to_path_buf()], cx) {
+            return;
+        }
         let open = self.project.as_ref();
         let open = open.and_then(|it| it.entry(it.root()).path().canonicalize().ok());
         if open.as_deref() == Some(folder) && folder.is_dir() {
