@@ -1,11 +1,14 @@
 //! A language server from its start to its end, with the fake server of `../fake_server/`.
 
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use xm_lsp::{Exit, LanguageServer, STOP_TIMEOUT, ServerEvent, ServerSpec, file_uri};
+use xm_lsp::{Exit, LanguageServer, STOP_TIMEOUT, ServerEvent, ServerSpec, StartError, file_uri};
+use xm_process::{LocalPrograms, Pipes, Program, Programs};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -16,8 +19,37 @@ fn root() -> PathBuf {
     root.canonicalize().unwrap()
 }
 
+/// The programs of this machine, which tell the thread that kills one, just before it does.
+struct Watched(Sender<ThreadId>);
+
+impl Programs for Watched {
+    fn start(
+        &self,
+        program: &str,
+        args: &[String],
+        _env: &[(String, String)],
+        folder: &Path,
+    ) -> Result<(Program, Pipes), StartError> {
+        let mut command = Command::new(program);
+        command.args(args).current_dir(folder);
+        let killers = self.0.clone();
+        let before_kill = move || {
+            let _ = killers.send(thread::current().id());
+            Ok(())
+        };
+        Program::start_command(command, program, Some(Box::new(before_kill)))
+    }
+}
+
 /// Starts the fake server, told to misbehave as `arguments` say.
 fn start(arguments: &[&str]) -> (LanguageServer, Receiver<ServerEvent>) {
+    start_through(&LocalPrograms, arguments)
+}
+
+fn start_through(
+    programs: &dyn Programs,
+    arguments: &[&str],
+) -> (LanguageServer, Receiver<ServerEvent>) {
     let spec = ServerSpec {
         program: env!("CARGO_BIN_EXE_xm-lsp-fake-server").into(),
         args: arguments.iter().map(ToString::to_string).collect(),
@@ -25,7 +57,7 @@ fn start(arguments: &[&str]) -> (LanguageServer, Receiver<ServerEvent>) {
         ..ServerSpec::default()
     };
     let (sender, events) = channel();
-    let server = LanguageServer::start(spec, move |event| {
+    let server = LanguageServer::start_through(programs, spec, move |event| {
         let _ = sender.send(event);
     });
     (server.expect("the fake server starts"), events)
@@ -133,16 +165,20 @@ fn a_server_that_does_not_stop_is_killed_when_its_time_is_over() {
 
 #[test]
 fn a_server_dropped_without_a_word_is_killed_at_once() {
-    let (server, events) = start(&[]);
+    let (killer, killers) = channel();
+    let (server, events) = start_through(&Watched(killer), &[]);
     ready(&events);
-    let dropped = Instant::now();
+    assert!(killers.try_recv().is_err(), "killed before it was dropped");
     drop(server);
+    // At once is before `drop` returns, on its own thread: one that is given time is killed
+    // by another. No clock says so, as a busy machine makes any time pass.
+    assert_eq!(killers.try_recv(), Ok(thread::current().id()));
     let exit = loop {
         if let ServerEvent::Exited(exit) = next(&events) {
             break exit;
         }
     };
-    assert!(!exit.requested && dropped.elapsed() < STOP_TIMEOUT);
+    assert!(!exit.requested);
     #[cfg(unix)]
     assert_eq!(exit.code, None);
 }
