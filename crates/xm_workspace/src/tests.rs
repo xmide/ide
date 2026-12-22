@@ -18837,3 +18837,113 @@ fn tabs_that_do_not_fit_in_their_strip_are_scrolled_to(cx: &mut TestAppContext) 
     cx.simulate_click(at, Modifiers::default());
     assert!(is_inside(tab(partly, cx), row));
 }
+
+#[gpui::test]
+fn what_is_chosen_beside_the_tabs_is_remembered_with_the_folder(cx: &mut TestAppContext) {
+    let sessions = TestFolder::new("chosen-run-sessions", &[]);
+    let folder = TestFolder::new("chosen-run", &["cards.toml", "a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let file = real.join(USER_RUN_FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let text = "[[compound]]\nname = \"All\"\nruns = [\"Deal\", \"Wait\"]\n";
+    std::fs::write(&file, text).unwrap();
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        kinds.register("cards", "deck", cards).unwrap();
+        let all = cx.default_global::<RunConfigurations>();
+        all.register("cards", vec!["deck".into()], |_, _| {})
+            .unwrap();
+    });
+    // Opens the folder and waits for its project, which then has the configurations `ids`.
+    let open = |ids: &[&str], cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(&real, window, cx).unwrap();
+        });
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_project_roots(cx);
+                workspace.sync_run_roots(cx);
+            });
+            cx.run_until_parked();
+            let found = workspace.read_with(cx, |workspace, _| {
+                workspace.run_roots().any(|(owner, _)| owner == "cards")
+            });
+            if found {
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        cx.update(|_, cx| {
+            let it = |id: &&str| RunConfiguration {
+                id: id.to_lowercase(),
+                label: id.to_string(),
+                program: "sleep".into(),
+                args: vec!["30".into()],
+                cwd: None,
+                env: Vec::new(),
+                debug: None,
+            };
+            let said = ids.iter().map(it).collect();
+            assert!(
+                cx.global_mut::<RunConfigurations>()
+                    .set("cards", &real, said)
+            );
+        });
+    };
+    let chosen = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| workspace.chosen_run(cx).unwrap().1)
+    };
+    let close = |cx: &mut gpui::VisualTestContext| {
+        cx.dispatch_action(CloseFolder);
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |workspace, _| workspace.project().is_none()));
+    };
+    let choose = |choice: RunChoice, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.choose_run(choice, cx));
+    };
+
+    // The first there is, until another is chosen; that one is there when the folder is
+    // opened again.
+    open(&["Deal", "Wait"], cx);
+    assert_eq!(chosen(cx), "All");
+    let wait = RunChoice::Configuration {
+        owner: "cards".into(),
+        root: real.clone(),
+        id: "wait".into(),
+    };
+    choose(wait, cx);
+    assert_eq!(chosen(cx), "Wait");
+    close(cx);
+    open(&["Deal", "Wait"], cx);
+    assert_eq!(chosen(cx), "Wait");
+
+    // One that is not there any more: the first there is, and no error. It is not
+    // forgotten: it is the one again once it is back.
+    close(cx);
+    open(&["Deal"], cx);
+    assert_eq!(chosen(cx), "All");
+    let said = cx.update(|_, cx| NotificationCenter::global(cx).read(cx).shown().count());
+    assert_eq!(said, 0);
+    close(cx);
+    open(&["Deal", "Wait"], cx);
+    assert_eq!(chosen(cx), "Wait");
+
+    // A compound, which is not the first once another is.
+    std::fs::write(
+        &file,
+        format!("{text}[[compound]]\nname = \"Both\"\nruns = [\"Deal\"]\n"),
+    )
+    .unwrap();
+    close(cx);
+    open(&["Deal", "Wait"], cx);
+    choose(RunChoice::Compound("Both".into()), cx);
+    close(cx);
+    open(&["Deal", "Wait"], cx);
+    assert_eq!(chosen(cx), "Both");
+}

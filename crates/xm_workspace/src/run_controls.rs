@@ -43,6 +43,27 @@ pub enum RunChoice {
     Compound(String),
 }
 
+impl RunChoice {
+    /// As it is written with what is remembered of the folder.
+    pub(crate) fn to_saved(&self) -> xm_project::ChosenRun {
+        match self.clone() {
+            Self::Configuration { owner, root, id } => {
+                xm_project::ChosenRun::Configuration { owner, root, id }
+            }
+            Self::Compound(name) => xm_project::ChosenRun::Compound { name },
+        }
+    }
+
+    pub(crate) fn from_saved(saved: &xm_project::ChosenRun) -> Self {
+        match saved.clone() {
+            xm_project::ChosenRun::Configuration { owner, root, id } => {
+                Self::Configuration { owner, root, id }
+            }
+            xm_project::ChosenRun::Compound { name } => Self::Compound(name),
+        }
+    }
+}
+
 /// Chooses what the run and debug buttons beside the tabs are for.
 #[derive(Clone, Debug, PartialEq, Eq, Action)]
 #[action(namespace = workspace, no_json)]
@@ -149,6 +170,8 @@ impl Workspace {
 
     pub(crate) fn choose_run(&mut self, choice: RunChoice, cx: &mut Context<Self>) {
         self.chosen_run = Some(choice);
+        // Kept with what else is remembered of the folder.
+        self.save_session(cx);
         cx.notify();
     }
 

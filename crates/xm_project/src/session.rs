@@ -140,6 +140,24 @@ pub struct Session {
     /// What Start Debugging was last chosen to start, project by project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub debug_choices: Vec<DebugChoice>,
+    /// What the run and debug buttons beside the tabs were chosen to be for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_run: Option<ChosenRun>,
+}
+
+/// What the user chose the run and debug buttons to be for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChosenRun {
+    /// The configuration `id` that `owner`, a plugin or the user's own file, has for the
+    /// project in the folder `root`.
+    Configuration {
+        owner: String,
+        root: PathBuf,
+        id: String,
+    },
+    /// The compound with this name.
+    Compound { name: String },
 }
 
 /// What the user chose to debug a project with, among several debuggers or
@@ -243,6 +261,11 @@ mod tests {
                 debugger: "lldb".into(),
                 configuration: "Debug tests".into(),
             }],
+            chosen_run: Some(ChosenRun::Configuration {
+                owner: "xmide.rust".into(),
+                root: "/work/site".into(),
+                id: "run site".into(),
+            }),
             // Side by side, the part at the right split again in two.
             panes: Some(SessionPanes::Split {
                 vertical: false,
@@ -265,6 +288,17 @@ mod tests {
         assert_eq!(loaded.bottom_panel.as_deref(), Some("terminal"));
         assert_eq!(loaded.hidden_bottom_panels, ["output"]);
         assert_eq!(loaded.breakpoints, session.breakpoints);
+        assert_eq!(loaded.chosen_run, session.chosen_run);
+        // A compound is kept by its name.
+        let all = ChosenRun::Compound { name: "All".into() };
+        let with_compound = Session {
+            chosen_run: Some(all.clone()),
+            ..session.clone()
+        };
+        with_compound.save(&sessions, &site).unwrap();
+        let loaded = Session::load(&sessions, &site).unwrap();
+        assert_eq!(loaded.chosen_run, Some(all));
+        session.save(&sessions, &site).unwrap();
         assert_eq!(Session::load(&sessions, &blog), None);
 
         // A later save replaces it; a file that is not a session restores nothing.

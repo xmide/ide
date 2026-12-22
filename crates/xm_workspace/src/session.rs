@@ -22,7 +22,7 @@ use xm_project::{Breakpoints, Session, SessionPanes, SessionTab, SessionWindow};
 use crate::activity_bar::PanelDock;
 use crate::detached_window::DetachedWindow;
 use crate::editor_area::EditorArea;
-use crate::{Axis, Direction, Pane, Workspace};
+use crate::{Axis, Direction, Pane, RunChoice, Workspace};
 
 /// The folder the sessions are kept in. While this global is not set, nothing is
 /// remembered.
@@ -137,6 +137,7 @@ impl Workspace {
         let mut session = Session::default();
         session.breakpoints = self.breakpoints.saved();
         session.debug_choices = self.debug_choices.clone();
+        session.chosen_run = self.chosen_run.as_ref().map(RunChoice::to_saved);
         // The panel still waited for, before the one shown in its place meanwhile.
         let panel = self.wanted_bottom_panel.as_ref();
         let panel = panel.or(self.active_bottom_panel.as_ref());
@@ -375,6 +376,8 @@ impl Workspace {
         self.breakpoints = Breakpoints::from_saved(breakpoints.unwrap_or_default());
         let choices = saved.as_ref().map(|saved| saved.debug_choices.clone());
         self.debug_choices = choices.unwrap_or_default();
+        let chosen = saved.as_ref().and_then(|saved| saved.chosen_run.as_ref());
+        self.chosen_run = chosen.map(RunChoice::from_saved);
         let Some(saved) = saved else {
             return;
         };
