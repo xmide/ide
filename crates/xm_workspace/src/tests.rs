@@ -9875,7 +9875,7 @@ fn moves_are_undone_and_redone_in_the_explorer(cx: &mut TestAppContext) {
     cx.dispatch_action(xm_editor::Undo);
     let said = told(cx);
     assert_eq!(said.len(), 1);
-    assert!(said[0].starts_with("Nothing was undone") && said[0].ends_with("is there already."));
+    assert!(said[0].starts_with("Nothing was undone") && said[0].ends_with("already."));
     let mine = std::fs::read_to_string(folder.0.join("notes.txt"));
     assert_eq!(mine.unwrap(), "mine");
     assert!(folder.0.join("n.txt").is_file());
@@ -19628,6 +19628,27 @@ fn renaming_and_moving_do_not_wait_for_slow_files(cx: &mut TestAppContext) {
         explorer_rows(&explorer, cx),
         ["src/", "new.txt", "taken.txt"]
     );
+    assert_eq!(told(cx), [""; 0]);
+
+    // Undo in the Explorer takes it back, and Redo makes it again, the same way: asked,
+    // and done when the files answer.
+    explorer.update_in(cx, |explorer, window, _| explorer.focus_tree(window));
+    for (keys, now, then) in [
+        ("cmd-z", "new.txt", "old.txt"),
+        ("cmd-shift-z", "old.txt", "new.txt"),
+    ] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert!(folder.0.join(now).exists(), "{keys}");
+        pass_time(400, cx);
+        assert!(
+            folder.0.join(then).exists() && !folder.0.join(now).exists(),
+            "{keys}"
+        );
+        assert_eq!(active_tab(&workspace, cx).0, then);
+        let rows = explorer_rows(&explorer, cx);
+        assert_eq!(rows, ["src/", then, "taken.txt"]);
+    }
     assert_eq!(told(cx), [""; 0]);
 
     // Something has that name by the time the files are asked: nothing is replaced, and

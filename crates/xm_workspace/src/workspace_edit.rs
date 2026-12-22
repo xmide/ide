@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use gpui::{AnyView, App, Context, Entity, EntityId, Focusable, WeakEntity, Window};
 use xm_editor::Document;
 use xm_lsp::{FileOperation, PositionEncoding, WorkspaceEdit, file_path, text_edit_ranges};
-use xm_project::{EntryId, FileFormat, read_text_file, write_text_file};
+use xm_project::{EntryId, FileFormat, FileTask, read_text_file, write_text_file};
 
 use crate::file_moves::{Moved, is_taken};
 use crate::file_tab::same_file;
@@ -268,6 +268,9 @@ pub(crate) struct MadeEdit {
     undone: bool,
     /// Whether it is a replacement of the Search panel, whose results follow it.
     is_replacement: bool,
+    /// For the move of one file or directory with nothing else: whether it is a directory.
+    /// Such a move is taken back through the files of the window (`travel_plain_move`).
+    plain_move: Option<bool>,
     resources: Vec<Resource>,
     documents: Vec<DocumentPart>,
     files: Vec<FilePart>,
@@ -287,11 +290,12 @@ impl MadeEdit {
     }
 
     /// The move of a file, with no change to a text.
-    pub(crate) fn of_move(from: &Path, to: &Path) -> Self {
+    pub(crate) fn of_move(from: &Path, to: &Path, directory: bool) -> Self {
         let (from, to) = (Some(from.to_path_buf()), to.to_path_buf());
         Self {
             undone: false,
             is_replacement: false,
+            plain_move: Some(directory),
             resources: vec![Resource { from, to }],
             documents: Vec::new(),
             files: Vec::new(),
@@ -306,6 +310,7 @@ impl MadeEdit {
         (!files.is_empty() || !documents.is_empty()).then_some(Self {
             undone: false,
             is_replacement: true,
+            plain_move: None,
             resources: Vec::new(),
             documents,
             files,
@@ -842,6 +847,7 @@ impl Workspace {
         Ok(MadeEdit {
             undone: false,
             is_replacement: false,
+            plain_move: None,
             resources,
             documents,
             files,
@@ -965,6 +971,10 @@ impl Workspace {
             return explorer.is_some();
         };
         let mut made = self.made_edits.remove(index);
+        if let Some(directory) = made.plain_move {
+            self.travel_plain_move((index, made), directory, undo, explorer, window, cx);
+            return true;
+        }
         made.forget_closed_documents();
 
         // Nothing is done unless every file is as the operation left it.
@@ -1068,6 +1078,65 @@ impl Workspace {
         made.undone = undo;
         self.made_edits.insert(index, made);
         true
+    }
+
+    /// Takes back the move of a file or directory that was made with nothing else, or makes
+    /// it again, through the files of the window: they never put it over another. Nothing
+    /// waits for them: when they answer, the tree, the tabs, the servers and the Explorer
+    /// follow, and the operation is again among those remembered, at `index`. If they
+    /// refuse, the user is told and the operation is forgotten.
+    fn travel_plain_move(
+        &mut self,
+        (index, mut made): (usize, MadeEdit),
+        directory: bool,
+        undo: bool,
+        explorer: Option<Entity<Explorer>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Resource {
+            from: Some(from),
+            to,
+        }) = made.resources.first()
+        else {
+            return;
+        };
+        let (from, to) = match undo {
+            true => (to.clone(), from.clone()),
+            false => (from.clone(), to.clone()),
+        };
+        let files = self.files();
+        let (old, new) = (from.clone(), to.clone());
+        let request: FileTask<_> = Box::pin(async move { files.rename(&old, &new).await });
+        let moved = move |this: &mut Self,
+                          done: std::io::Result<()>,
+                          _: &mut Window,
+                          cx: &mut Context<Self>| {
+            if let Err(error) = done {
+                let (source, nothing) = match undo {
+                    true => ("Undo", "Nothing was undone"),
+                    false => ("Redo", "Nothing was redone"),
+                };
+                let text = format!("{nothing}: {error}.");
+                let told = Notification::new(NotificationLevel::Warning, source, text);
+                return notify(told, cx);
+            }
+            // The tree still has it where it was.
+            let old = this.entry_at(&from, cx);
+            this.refresh_project(cx);
+            this.move_open_files(&from, &to, cx);
+            this.tell_renamed_one(&from, &to, directory);
+            if let (Some(explorer), Some(old), Some(new)) = (explorer, old, this.entry_at(&to, cx))
+            {
+                let moved = Moved::later(new);
+                explorer.update(cx, |explorer, cx| explorer.follow(old, moved, cx));
+            }
+            made.undone = undo;
+            let index = index.min(this.made_edits.len());
+            this.made_edits.insert(index, made);
+            cx.notify();
+        };
+        self.after_files(request, window, cx, moved).detach();
     }
 
     /// Which operation is the next to undo or redo from a document that has no steps of its

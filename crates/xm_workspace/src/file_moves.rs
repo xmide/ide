@@ -465,7 +465,7 @@ impl Workspace {
         listed: Option<(PathBuf, io::Result<Folder>)>,
         cx: &mut Context<Self>,
     ) -> Option<EntryId> {
-        self.remember(MadeEdit::of_move(from, to));
+        self.remember(MadeEdit::of_move(from, to, directory));
         if let Some((into, listed)) = listed
             && let Some(parent) = self.known_entry(&into)
             && let Some(project) = &mut self.project
@@ -506,7 +506,7 @@ impl Workspace {
     }
 
     /// The same for one file, or one directory.
-    fn tell_renamed_one(&self, from: &Path, to: &Path, directory: bool) {
+    pub(crate) fn tell_renamed_one(&self, from: &Path, to: &Path, directory: bool) {
         let params = rename_files_params(&[(from.to_path_buf(), to.to_path_buf())]);
         for (_, server) in self.servers_wanting(&[from, to], directory, hears_of_rename) {
             if let Some(params) = params.clone() {
