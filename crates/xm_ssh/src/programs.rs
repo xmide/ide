@@ -1,0 +1,260 @@
+//! Programs started on the machine of a connection.
+//!
+//! ssh takes one line, for the shell the user has on the other side. The line is always
+//! `exec sh -c '...'` with the script as one quoted word, so whatever that shell is, a
+//! POSIX shell reads the script; and in the script the folder, the variables, the program
+//! and each argument are quoted words too: they arrive as they are.
+//!
+//! Ending the ssh of this side does not end a program there that ignores its closed
+//! input (decision-54). So the script notes its process group in a file of its own, and
+//! stopping the program ends that group with another command through the connection.
+
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use xm_process::{Pipes, Program, Programs, StartError};
+
+use crate::Connection;
+
+/// `text` as one word of a POSIX shell, whatever is in it.
+pub fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// The line ssh is given to have `script` read by a POSIX shell there.
+fn line(script: &str) -> String {
+    format!("exec sh -c {}", quoted(script))
+}
+
+/// Starts programs on the machine of a connection.
+pub struct SshPrograms {
+    connection: Connection,
+}
+
+impl SshPrograms {
+    pub fn new(connection: &Connection) -> Self {
+        Self {
+            connection: connection.clone(),
+        }
+    }
+}
+
+/// A name no other program of this IDE has, for the file that says where one runs.
+fn token() -> String {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let nanos = now.map_or(0, |now| now.as_nanos());
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{nanos}-{next}", std::process::id())
+}
+
+/// Whether `name` can be the name of a variable in a shell.
+fn is_variable(name: &str) -> bool {
+    let mut letters = name.chars();
+    let first = letters
+        .next()
+        .is_some_and(|it| it.is_ascii_alphabetic() || it == '_');
+    first && letters.all(|it| it.is_ascii_alphanumeric() || it == '_')
+}
+
+impl Programs for SshPrograms {
+    /// The program has the environment a command has there, with `env` on top. One that
+    /// is not found there is started all the same, as far as this side knows: it ends at
+    /// once with code 127 and what the shell says.
+    fn start(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        folder: &Path,
+    ) -> Result<(Program, Pipes), StartError> {
+        let cannot = |reason: String| StartError {
+            program: program.to_owned(),
+            reason,
+        };
+        let Some(folder) = folder.to_str() else {
+            return Err(cannot("the path of its folder is not text".into()));
+        };
+        if let Some((name, _)) = env.iter().find(|(name, _)| !is_variable(name)) {
+            return Err(cannot(format!("{name:?} cannot be the name of a variable")));
+        }
+        let file = format!("\"${{TMPDIR:-/tmp}}/xmide-program-{}\"", token());
+        let mut script = format!("cd -- {} || exit 126\n", quoted(folder));
+        // Where it runs, for whoever stops it: the shell leads the group of all it starts.
+        script += &format!("(umask 077; echo $$ > {file})\n");
+        for (name, value) in env {
+            script += &format!("export {name}={}\n", quoted(value));
+        }
+        let words: Vec<_> = std::iter::once(program)
+            .chain(args.iter().map(String::as_str))
+            .collect();
+        let words: Vec<_> = words.into_iter().map(quoted).collect();
+        script += &format!("{}\ncode=$?\nrm -f {file}\nexit $code\n", words.join(" "));
+        let mut command = self.connection.ssh(&[]);
+        command.arg(line(&script));
+
+        let (connection, machine) = (
+            self.connection.clone(),
+            self.connection.destination().to_string(),
+        );
+        // Ended by force, like a program of this machine. No file: it ended by itself.
+        let stop = format!(
+            "p=$(cat {file} 2>/dev/null) || exit 0\n\
+             kill -KILL -- \"-$p\" 2>/dev/null || kill -KILL \"$p\" 2>/dev/null\n\
+             rm -f {file}\n"
+        );
+        let before_kill = move || {
+            let mut ssh = connection.ssh(&[]);
+            ssh.arg(line(&stop))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            match ssh.status() {
+                Ok(status) if status.success() => Ok(()),
+                _ => Err(format!(
+                    "It may still be running on {machine}: the connection was not there to stop it."
+                )),
+            }
+        };
+        Program::start_command(command, program, Some(Box::new(before_kill)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+
+    use super::*;
+    use crate::test_server::Server;
+
+    /// Runs it to its end with `input`: what it printed, what it said, and how it ended.
+    fn run(
+        programs: &SshPrograms,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+        folder: &Path,
+        input: &str,
+    ) -> (String, String, Option<i32>) {
+        let args: Vec<_> = args.iter().map(|it| it.to_string()).collect();
+        let env: Vec<_> = env
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        let (program, mut pipes) = programs.start(program, &args, &env, folder).unwrap();
+        pipes.stdin.write_all(input.as_bytes()).unwrap();
+        drop(pipes.stdin);
+        let said = {
+            let program = program.clone();
+            std::thread::spawn(move || {
+                let mut said = String::new();
+                program.read_stderr(pipes.stderr, |text| said += &text);
+                said
+            })
+        };
+        let mut printed = String::new();
+        pipes.stdout.read_to_string(&mut printed).unwrap();
+        let exit = program.wait_for_exit();
+        (printed, said.join().unwrap(), exit.code)
+    }
+
+    #[test]
+    fn a_program_there_has_its_streams_its_folder_its_variables_and_its_end() {
+        let Some(server) = Server::start("programs") else {
+            return;
+        };
+        let connection = server.open("test").unwrap();
+        let programs = SshPrograms::new(&connection);
+        let folder = server.folder.join("wo'rk $(touch made) dir");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        // Input, output, errors and the exit code.
+        let script = "read line; echo \"got $line\"; echo oops >&2; pwd; exit 7";
+        let (printed, said, code) = run(&programs, "sh", &["-c", script], &[], &folder, "hello\n");
+        assert_eq!(printed, format!("got hello\n{}\n", folder.display()));
+        assert_eq!((said.as_str(), code), ("oops\n", Some(7)));
+        // Arguments and variables arrive as they are, whatever is in them.
+        let odd = ["a b", "it's", "two\nlines", "$HOME `id` \"q\"", "-n", ""];
+        let (printed, _, code) = run(
+            &programs,
+            "printf",
+            &[&["[%s]"], &odd[..]].concat(),
+            &[],
+            &folder,
+            "",
+        );
+        assert_eq!(printed, "[a b][it's][two\nlines][$HOME `id` \"q\"][-n][]");
+        assert_eq!(code, Some(0));
+        let value = "x y'z\n$(touch made2)";
+        let (printed, _, _) = run(
+            &programs,
+            "sh",
+            &["-c", "printf %s \"$ODD\""],
+            &[("ODD", value)],
+            &folder,
+            "",
+        );
+        assert_eq!(printed, value);
+        assert!(!folder.join("made").exists() && !folder.join("made2").exists());
+        // A variable that could not be one, a program and a folder that are not there.
+        let bad = [("A B".to_owned(), String::new())];
+        assert!(programs.start("true", &[], &bad, &folder).is_err());
+        let (_, said, code) = run(&programs, "no-such-program-here", &[], &[], &folder, "");
+        assert!(code == Some(127) && said.contains("not found"), "{said}");
+        let (_, _, code) = run(&programs, "true", &[], &[], &server.folder.join("none"), "");
+        assert_eq!(code, Some(126));
+    }
+
+    /// The processes of this machine, which is also the other one, with `mark` among
+    /// their arguments.
+    fn running(mark: &str) -> usize {
+        let found = std::process::Command::new("pgrep")
+            .args(["-f", mark])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&found.stdout).lines().count()
+    }
+
+    #[test]
+    fn stopping_a_program_there_ends_it_with_those_it_started() {
+        let Some(server) = Server::start("stop") else {
+            return;
+        };
+        let connection = server.open("test").unwrap();
+        let programs = SshPrograms::new(&connection);
+        // A time to sleep that nothing else on this machine sleeps is how they are told.
+        let mark = format!("sleep 3{:05}.25", std::process::id() % 100_000);
+        // It ignores its closed input, and starts another that does too.
+        let script = format!("{mark} & {mark}");
+        let args = ["-c".to_owned(), script];
+        let started = |programs: &SshPrograms| {
+            let (program, pipes) = programs.start("sh", &args, &[], &server.folder).unwrap();
+            let waited = std::time::Instant::now();
+            while running(&mark) < 2 && waited.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(running(&mark) >= 2, "it runs there");
+            (program, pipes)
+        };
+        let (program, _pipes) = started(&programs);
+        program.set_stopping();
+        program.kill();
+        let exit = program.wait_for_exit();
+        assert_eq!((exit.requested, exit.error), (true, None));
+        assert_eq!(running(&mark), 0);
+
+        // The connection goes first: it cannot be stopped there, and its end says so.
+        let (program, _pipes) = started(&programs);
+        connection.close();
+        program.kill();
+        let exit = program.wait_for_exit();
+        let why = exit.error.unwrap_or_default();
+        assert!(why.starts_with("It may still be running on test"), "{why}");
+        // Nothing of the test is left behind.
+        let _ = std::process::Command::new("pkill")
+            .args(["-f", &mark])
+            .status();
+    }
+}

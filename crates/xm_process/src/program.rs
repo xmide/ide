@@ -88,6 +88,46 @@ struct Shared {
     stopping: AtomicBool,
     /// What went wrong, for [`Exit::error`]. The first thing that did.
     failure: Mutex<Option<String>>,
+    /// What ends it where it really runs, before its process here is ended.
+    before_kill: Option<BeforeKill>,
+}
+
+/// What is done before the process of a program is ended, for one that only stands here
+/// for a program somewhere else: ends that one, or says why it could not, which is then
+/// what went wrong ([`Exit::error`]).
+pub type BeforeKill = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// Where programs are started: this machine ([`LocalPrograms`]), or another one that is
+/// reached through a program of this one. Whatever starts a program of the user's
+/// folder asks one of these, so that it runs where the folder is.
+pub trait Programs: Send + Sync {
+    /// Starts `program`, a path or a name looked up in `PATH` there, in `folder`, with
+    /// the environment programs have there and the variables of `env` on top.
+    ///
+    /// # Errors
+    /// If the program cannot be started.
+    fn start(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        folder: &Path,
+    ) -> Result<(Program, Pipes), StartError>;
+}
+
+/// The programs of this machine.
+pub struct LocalPrograms;
+
+impl Programs for LocalPrograms {
+    fn start(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        folder: &Path,
+    ) -> Result<(Program, Pipes), StartError> {
+        Program::start(program, args, env, folder)
+    }
 }
 
 struct Process {
@@ -112,7 +152,22 @@ impl Program {
         command
             .args(args)
             .envs(env.iter().map(|(name, value)| (name, value)))
-            .current_dir(folder)
+            .current_dir(folder);
+        Self::start_command(command, program, None)
+    }
+
+    /// Starts `command`, which is known to the user as `program`, with pipes for its
+    /// input and output. `before_kill` is for a command that stands for a program
+    /// somewhere else.
+    ///
+    /// # Errors
+    /// If the command cannot be run.
+    pub fn start_command(
+        mut command: Command,
+        program: &str,
+        before_kill: Option<BeforeKill>,
+    ) -> Result<(Self, Pipes), StartError> {
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -135,6 +190,7 @@ impl Program {
             stderr_read: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             failure: Mutex::default(),
+            before_kill,
         });
         Ok((Self { shared }, pipes))
     }
@@ -163,6 +219,13 @@ impl Program {
     /// Ends the process and those it started, if it is still running. Its output closes
     /// with it, which is how its end gets noticed.
     pub fn kill(&self) {
+        if lock(&self.shared.process).exited {
+            return;
+        }
+        // Not under the lock: it may take a moment, and the program may end meanwhile.
+        if let Some(Err(why)) = self.shared.before_kill.as_ref().map(|end| end()) {
+            self.fail(why);
+        }
         let mut process = lock(&self.shared.process);
         if !process.exited {
             kill_tree(&mut process.child);

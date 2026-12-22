@@ -19,6 +19,7 @@ mod connection;
 mod destination;
 mod hosts;
 mod platform;
+mod programs;
 mod sftp;
 #[cfg(any(test, feature = "test-server"))]
 pub mod test_server;
@@ -27,4 +28,5 @@ pub use askpass::{Asker, Question, QuestionKind, answer_ssh};
 pub use connection::{Cancel, ConnectError, Connection, Ssh, close_all};
 pub use destination::{Destination, DestinationError};
 pub use hosts::hosts_of;
+pub use programs::{SshPrograms, quoted};
 pub use sftp::SftpFiles;

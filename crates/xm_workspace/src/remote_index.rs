@@ -11,18 +11,13 @@ use std::process::Stdio;
 
 use gpui::{AppContext, Context};
 use xm_project::FileIndex;
-use xm_ssh::Connection;
+use xm_ssh::{Connection, quoted};
 
 use crate::remote_open::tell;
 use crate::{NotificationLevel, Workspace};
 
 /// A list longer than this is cut: more bytes than any folder to work in has names.
 const MOST_BYTES: usize = 64 * 1024 * 1024;
-
-/// `text` as one word of a POSIX shell, whatever is in it.
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
 
 /// The files of `root` on the machine of `connection`: paths from `root`, with `/`,
 /// sorted. Those git ignores are left out where `root` is in a repository and git is

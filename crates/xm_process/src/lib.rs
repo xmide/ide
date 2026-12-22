@@ -14,7 +14,9 @@ mod frame;
 mod program;
 
 pub use frame::{Error, MAX_BODY_SIZE, MAX_HEADER_SIZE, read_frame, write_frame};
-pub use program::{Exit, Pipes, Program, STOP_TIMEOUT, StartError};
+pub use program::{
+    BeforeKill, Exit, LocalPrograms, Pipes, Program, Programs, STOP_TIMEOUT, StartError,
+};
 
 use std::process::{Child, Command};
 

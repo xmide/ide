@@ -8,6 +8,7 @@ publish = false
 futures.workspace = true
 russh-sftp.workspace = true
 tokio.workspace = true
+xm_process.workspace = true
 xm_project.workspace = true
 
 [features]
