@@ -41,6 +41,31 @@ impl Workspace {
         }));
     }
 
+    /// Does, in a window that works on another machine, what the watch of a local folder
+    /// does besides looking at the disk: keeps the project roots, the language servers and
+    /// what they know of the documents up to date. Nothing of it asks the other machine,
+    /// except a server that is started or told something.
+    pub(crate) fn keep_remote_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remote_work = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(crate::project::WATCH_INTERVAL)
+                    .await;
+                let kept = this.update(cx, |this, cx| {
+                    this.refresh_file_finder(cx);
+                    this.refresh_project_roots(cx);
+                    this.refresh_language_servers(cx);
+                    this.sync_documents(cx);
+                    this.tell_changed_files();
+                    this.sync_decorators(cx);
+                });
+                if kept.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
     /// How many requests a look makes: a listing for each folder that was read, and one
     /// for each open file.
     fn requests_of_a_look(&self) -> u32 {

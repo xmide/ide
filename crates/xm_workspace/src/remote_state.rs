@@ -206,6 +206,19 @@ impl Workspace {
         }));
     }
 
+    /// Where the programs of the folder are started: this machine, or the one the window
+    /// is connected to.
+    pub(crate) fn programs(&self) -> Arc<dyn xm_process::Programs> {
+        match self
+            .remote_connection
+            .as_ref()
+            .filter(|_| self.machine().is_some())
+        {
+            Some(connection) => Arc::new(xm_ssh::SshPrograms::new(connection)),
+            None => Arc::new(xm_process::LocalPrograms),
+        }
+    }
+
     /// The command that is a terminal on the machine of the window, in `folder` there:
     /// see [`xm_ssh::terminal_command`]. `None` with no connection.
     pub(crate) fn remote_terminal(&self, folder: Option<&Path>) -> Option<(String, Vec<String>)> {

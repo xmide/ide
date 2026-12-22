@@ -23,7 +23,7 @@ use lsp_types::{
     WorkspaceFolder,
 };
 use serde_json::Value;
-use xm_process::{Exit, Program, StartError};
+use xm_process::{Exit, LocalPrograms, Program, Programs, StartError};
 
 use crate::{Connection, Incoming, RequestError, RequestId, ResponseError};
 
@@ -37,6 +37,9 @@ pub struct ServerSpec {
     pub root: PathBuf,
     /// Variables set on top of the IDE's own environment, which the server inherits.
     pub env: Vec<(String, String)>,
+    /// Whether the server runs on another machine: the id of this process, which a
+    /// server watches to end when its client is gone, means nothing there.
+    pub elsewhere: bool,
     /// What this client can do, so the server knows what it may send.
     pub capabilities: ClientCapabilities,
     /// Settings of the server's own, passed as they are.
@@ -95,7 +98,20 @@ impl LanguageServer {
         spec: ServerSpec,
         on_event: impl FnMut(ServerEvent) + Send + 'static,
     ) -> Result<Self, StartError> {
-        let (program, pipes) = Program::start(&spec.program, &spec.args, &spec.env, &spec.root)?;
+        Self::start_through(&LocalPrograms, spec, on_event)
+    }
+
+    /// The same, the server being one of `programs`: of this machine, or of the one the
+    /// folder is on.
+    ///
+    /// # Errors
+    /// If the program cannot be started.
+    pub fn start_through(
+        programs: &dyn Programs,
+        spec: ServerSpec,
+        on_event: impl FnMut(ServerEvent) + Send + 'static,
+    ) -> Result<Self, StartError> {
+        let (program, pipes) = programs.start(&spec.program, &spec.args, &spec.env, &spec.root)?;
         let inner = Arc::new(Inner {
             program,
             connection: OnceLock::new(),
@@ -257,7 +273,7 @@ fn initialize_params(spec: &ServerSpec) -> InitializeParams {
     // The folder is said twice: older servers only read `rootUri`.
     #[allow(deprecated)]
     InitializeParams {
-        process_id: Some(std::process::id()),
+        process_id: (!spec.elsewhere).then(std::process::id),
         root_uri: root.clone(),
         workspace_folders: root.map(|uri| vec![folder(uri)]),
         capabilities: spec.capabilities.clone(),

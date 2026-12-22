@@ -8656,6 +8656,7 @@ dependencies = [
  "xm_icons",
  "xm_lsp",
  "xm_markdown",
+ "xm_process",
  "xm_project",
  "xm_run",
  "xm_settings",

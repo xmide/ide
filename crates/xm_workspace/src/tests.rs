@@ -20682,3 +20682,77 @@ fn go_to_file_lists_the_files_of_a_folder_of_another_machine(cx: &mut TestAppCon
     wait_until(&workspace, "the file", cx, &shown);
     assert!(told(cx).is_empty());
 }
+
+#[gpui::test]
+fn a_language_server_of_a_folder_of_another_machine_runs_there(cx: &mut TestAppContext) {
+    let Some(server) = xm_ssh::test_server::Server::start("lsp") else {
+        return;
+    };
+    let work = server.folder.join("work");
+    std::fs::create_dir_all(work.join("app")).unwrap();
+    std::fs::write(work.join("app/cards.toml"), "").unwrap();
+    std::fs::write(work.join("app/a.card"), "one\ntwo\n").unwrap();
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    cx.update(|_, cx| {
+        declare_card_server(&[], cx);
+        // And one whose program is not on that machine.
+        let missing = DeclaredLanguageServer {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "missing-ls".into(),
+            languages: vec!["card".into()],
+            projects: vec!["deck".into()],
+            program: "no-such-card-server".into(),
+            args: Vec::new(),
+            settings: None,
+        };
+        cx.default_global::<LanguageServerRegistry>()
+            .register(missing);
+    });
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    let has_project = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    };
+    wait_until(&workspace, "the project", cx, &has_project);
+    drop(opening);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(work.join("app/a.card"), window, cx);
+    });
+
+    // The root is found in the list the other machine gave, and the server is started
+    // through the connection: its process here is ssh, and it is told of the document
+    // by the path it has there.
+    let process = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let told = |running: &&crate::language_servers::Running| !running.documents.is_empty();
+            let running = workspace.language_servers.iter().find(told)?;
+            Some(running.server.as_ref()?.process_id())
+        })
+    };
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    wait_until(&workspace, "the server", cx, &|cx| process(cx).is_some());
+    let id = process(cx).unwrap().to_string();
+    let program = std::process::Command::new("ps")
+        .args(["-o", "comm=", "-p", &id])
+        .output();
+    let program = String::from_utf8_lossy(&program.unwrap().stdout)
+        .trim()
+        .to_owned();
+    assert!(program.ends_with("ssh"), "{program}");
+
+    // The one that is not there is said not to be installed on that machine.
+    let missing = |cx: &mut gpui::VisualTestContext| {
+        told(cx)
+            .iter()
+            .any(|text| text.contains("is not installed on test"))
+    };
+    wait_until(&workspace, "the server that is not there", cx, &missing);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.leave_folder(window, cx)
+    });
+}

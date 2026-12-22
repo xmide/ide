@@ -531,6 +531,7 @@ impl Workspace {
                 }
                 this.end_work_of_folder(cx);
                 this.look_at_remote_changes(window, cx);
+                this.keep_remote_work(window, cx);
                 this.list_remote_files(cx);
                 window.set_window_title(&this.window_title());
                 cx.notify();
@@ -573,6 +574,7 @@ impl Workspace {
         self.remote_connection = None;
         self.remote_watch = None;
         self.remote_look = None;
+        self.remote_work = None;
         self.remote_retry = None;
         self.remote_state = Default::default();
         self.project_watch = None;

@@ -603,6 +603,8 @@ pub struct Workspace {
     /// What looks at the folder of another machine from time to time. See
     /// `remote_changes.rs`.
     remote_look: Option<gpui::Task<()>>,
+    /// What keeps the roots and the language servers of a folder of another machine.
+    remote_work: Option<gpui::Task<()>>,
     /// Whether the files of the folder are being listed there. See `remote_index.rs`.
     remote_listing: bool,
     /// What waits to connect again by itself, and how many times it has tried.
@@ -895,6 +897,7 @@ impl Workspace {
             remote_state: remote_state::RemoteState::default(),
             remote_watch: None,
             remote_look: None,
+            remote_work: None,
             remote_listing: false,
             remote_retry: None,
             remote_tries: 0,

@@ -231,6 +231,10 @@ impl Workspace {
         let Some(project) = &self.project else {
             return;
         };
+        // A folder of another machine with no connection to it: nowhere to start them.
+        if self.machine.is_some() && self.remote_connection.is_none() {
+            return;
+        }
         let folder = project.entry(project.root()).path().to_path_buf();
         let roots = self.project_roots();
         let registry = cx.try_global::<LanguageServerRegistry>();
@@ -383,12 +387,15 @@ impl Workspace {
             program: declared.program.clone(),
             args: declared.args.clone(),
             root: folder.clone(),
+            elsewhere: self.machine.is_some(),
             capabilities,
             ..ServerSpec::default()
         };
+        // Where the folder is: this machine, or the one the window is connected to.
+        let programs = self.programs();
         // The server's events come on threads of its own.
         let (sender, events) = async_channel::unbounded();
-        let started = LanguageServer::start(spec, move |event| {
+        let started = LanguageServer::start_through(&*programs, spec, move |event| {
             let _ = sender.send_blocking(event);
         });
         let mut running = Running {
@@ -456,6 +463,7 @@ impl Workspace {
     /// What the server started as number `serial` did. Nothing, if it is no longer one of
     /// this workspace's: it was stopped.
     fn language_server_event(&mut self, serial: u64, event: ServerEvent, cx: &mut Context<Self>) {
+        let machine = self.machine.clone();
         let is_it = |running: &&mut Running| running.serial == serial;
         let Some(running) = self.language_servers.iter_mut().find(is_it) else {
             return;
@@ -498,7 +506,15 @@ impl Workspace {
                 running.documents.clear();
                 running.problems.clear();
                 running._events = None;
-                report(running, &exit.to_string(), cx);
+                // What the shell there answers when it does not find the program.
+                let why = match (exit.code, machine) {
+                    (Some(127), Some(machine)) => format!(
+                        "is not installed on {machine}, or is not in the PATH of a command \
+                         there ({exit})"
+                    ),
+                    _ => exit.to_string(),
+                };
+                report(running, &why, cx);
                 self.underline_diagnostics(cx);
             }
         }
