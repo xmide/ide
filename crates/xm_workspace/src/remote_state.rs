@@ -170,6 +170,7 @@ impl Workspace {
                         old.close();
                         this.set_files(files);
                         this.keep_remote(connection, window, cx);
+                        this.restart_language_servers(cx);
                         this.refresh_project(cx);
                         this.read_unread_files(window, cx);
                         this.list_remote_files(cx);

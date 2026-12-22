@@ -20639,6 +20639,128 @@ fn a_lost_connection_keeps_the_tabs_and_reconnect_saves_them(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_language_servers_of_another_machine_open_definitions_hear_of_files_and_come_back(
+    cx: &mut TestAppContext,
+) {
+    use crate::remote_state::RemoteState;
+    let Some(server) = xm_ssh::test_server::Server::start("lsp-work") else {
+        return;
+    };
+    // The fake server's definition is in the `b.card` of a path where every `a.card` is
+    // `b.card`: with a folder named so, that is a file outside the folder of the window.
+    let work = server.folder.join("in-a.card");
+    let outside = server.folder.join("in-b.card/app");
+    std::fs::create_dir_all(work.join("app")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(work.join("app/cards.toml"), "").unwrap();
+    std::fs::write(work.join("app/a.card"), "one\ntwo\n").unwrap();
+    std::fs::write(outside.join("b.card"), "one more\nline two\n").unwrap();
+    let log = std::env::temp_dir().join(format!("xmide-there-log-{}", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let args = ["--watch".to_owned(), format!("--log={}", log.display())];
+    cx.update(|_, cx| {
+        declare_card_server(&args, cx);
+        cx.set_global(crate::RemoteSsh(server.ssh()));
+    });
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    let has_project = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    };
+    wait_until(&workspace, "the project", cx, &has_project);
+    drop(opening);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(work.join("app/a.card"), window, cx);
+    });
+    // The process here of the server that was told of the document.
+    let process = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let told = |running: &&crate::language_servers::Running| !running.documents.is_empty();
+            let running = workspace.language_servers.iter().find(told)?;
+            running
+                .watches()
+                .then_some(running.server.as_ref()?.process_id())
+        })
+    };
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    wait_until(&workspace, "the server", cx, &|cx| process(cx).is_some());
+    let first = process(cx).unwrap();
+
+    // A definition in a file outside the folder: read from the other machine, in a tab
+    // of its own, with the cursor where the server said.
+    cx.simulate_keystrokes("cmd-up f12");
+    wait_until(&workspace, "the definition", cx, &|cx| {
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.area.pane.read(cx);
+            let editor = pane.active_view().cloned();
+            editor.is_some_and(|it| it.downcast::<Editor>().is_ok())
+                && pane.active_title().is_some_and(|it| it == "b.card")
+        })
+    });
+    assert_eq!(active_selection(&workspace, cx), ("b.card".into(), 12..12));
+    // It is in no project of the window: no server is told of it, and this machine's
+    // disk is not asked where it really is.
+    workspace.read_with(cx, |workspace, cx| {
+        let outside = workspace
+            .open_files
+            .iter()
+            .find(|it| it.path.ends_with("b.card"));
+        assert!(workspace.routed_file(outside.unwrap(), cx).is_none());
+    });
+
+    // A file made on the other machine: the next list of its files has it, and the
+    // server, which asked to hear of cards, is told.
+    let heard = |name: &str, kind: u64| {
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        let lines = log
+            .lines()
+            .filter(|it| it.contains("didChangeWatchedFiles"));
+        let lines = lines.filter_map(|it| serde_json::from_str::<serde_json::Value>(it).ok());
+        let changes = lines.flat_map(|it| it["params"]["changes"].as_array().cloned().unwrap());
+        let is_it = |it: &serde_json::Value| {
+            it["uri"].as_str().unwrap().ends_with(name) && it["type"].as_u64() == Some(kind)
+        };
+        changes.filter(is_it).count()
+    };
+    std::fs::write(work.join("app/new.card"), "new\n").unwrap();
+    workspace.update(cx, |workspace, cx| workspace.list_remote_files(cx));
+    wait_until(&workspace, "the new file to be told", cx, &|_| {
+        heard("new.card", 1) == 1
+    });
+    std::fs::remove_file(work.join("app/new.card")).unwrap();
+    workspace.update(cx, |workspace, cx| workspace.list_remote_files(cx));
+    wait_until(&workspace, "the file that went to be told", cx, &|_| {
+        heard("new.card", 3) == 1
+    });
+
+    // The connection goes, and the servers with it: said once, for the connection.
+    // When it is made again they are started again, and told of the document.
+    connection.close();
+    let state =
+        |cx: &mut gpui::VisualTestContext| workspace.read_with(cx, |it, _| it.remote_state());
+    pass_time(10000, cx);
+    wait_until(&workspace, "the connection again", cx, &|cx| {
+        pass_time(1000, cx);
+        state(cx) == RemoteState::Connected && process(cx).is_some_and(|it| it != first)
+    });
+    let said = told(cx);
+    assert!(
+        said.iter().all(|it| !it.contains("language server")),
+        "{said:?}"
+    );
+    assert!(said.len() <= 1, "{said:?}");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.leave_folder(window, cx)
+    });
+    let _ = std::fs::remove_file(&log);
+}
+
+#[gpui::test]
 fn a_machine_that_stops_answering_is_noticed_and_connected_to_again(cx: &mut TestAppContext) {
     use crate::remote_state::RemoteState;
     let Some(server) = xm_ssh::test_server::Server::start("silent") else {
