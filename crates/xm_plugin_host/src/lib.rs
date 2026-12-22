@@ -472,7 +472,7 @@ struct State {
     may_spawn: bool,
     /// The file of every open editor that keeps the file's data: what the plugin may read
     /// and write, through that editor.
-    editor_files: HashMap<EditorInstanceId, PathBuf>,
+    editor_files: HashMap<EditorInstanceId, EditorFile>,
     /// How many view tabs the plugin has opened so far.
     tabs_opened: u64,
     /// The documents the plugin was told are open: those it may decorate.
@@ -645,13 +645,28 @@ impl bindings::xmide::plugin::editor::Host for State {
     }
 
     fn read_file(&mut self, instance: EditorInstanceId) -> Result<Vec<u8>, String> {
-        let path = self.editor_file(instance)?;
-        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+        let (path, there) = self.editor_file(instance)?;
+        let read = match there {
+            None => fs::read(path).map_err(|error| error.to_string()),
+            // On the machine of the file, and nothing of it on this one (decision-73).
+            Some(there) => there_files(&**there).and_then(|files| {
+                let read = files.read(path, xm_project::MAX_FILE_SIZE);
+                futures::executor::block_on(read).map_err(|error| error.to_string())
+            }),
+        };
+        read.map_err(|error| format!("cannot read {}: {error}", path.display()))
     }
 
     fn write_file(&mut self, instance: EditorInstanceId, bytes: Vec<u8>) -> Result<(), String> {
-        let path = self.editor_file(instance)?;
-        fs::write(path, bytes).map_err(|error| format!("cannot write {}: {error}", path.display()))
+        let (path, there) = self.editor_file(instance)?;
+        let written = match there {
+            None => fs::write(path, bytes).map_err(|error| error.to_string()),
+            Some(there) => there_files(&**there).and_then(|files| {
+                let written = futures::executor::block_on(files.write(path, bytes));
+                written.map_err(|error| error.to_string())
+            }),
+        };
+        written.map_err(|error| format!("cannot write {}: {error}", path.display()))
     }
 }
 
@@ -839,11 +854,21 @@ impl bindings::xmide::plugin::tab::Host for State {
 
 impl State {
     /// The file a plugin may reach through one of its editors.
-    fn editor_file(&self, instance: EditorInstanceId) -> Result<&PathBuf, String> {
+    fn editor_file(&self, instance: EditorInstanceId) -> Result<&EditorFile, String> {
         self.editor_files.get(&instance).ok_or_else(|| {
             format!("editor {instance} is not open, or is an editor of the file's text")
         })
     }
+}
+
+/// The file of an editor that keeps the file's data: its path and, for a file of
+/// another machine, how that machine is reached.
+type EditorFile = (PathBuf, Option<Arc<dyn FolderElsewhere>>);
+
+/// The files of another machine, or why they are not reached.
+fn there_files(there: &dyn FolderElsewhere) -> Result<Arc<dyn xm_project::Files>, String> {
+    let files = there.files();
+    files.ok_or_else(|| "the machine of the file is not connected".to_owned())
 }
 
 impl State {
@@ -1195,6 +1220,22 @@ impl Plugin {
         instance: EditorInstanceId,
         path: &Path,
     ) -> Result<view::Tree, PluginError> {
+        self.open_editor_there(editor_id, instance, path, None)
+    }
+
+    /// [`Self::open_editor`] for a file that may be of another machine: `there` is how
+    /// it is reached, and what the plugin reads and writes through the editor is read
+    /// and written there (decision-73). The plugin is told nothing of it.
+    ///
+    /// # Errors
+    /// As [`Self::open_editor`].
+    pub fn open_editor_there(
+        &mut self,
+        editor_id: &str,
+        instance: EditorInstanceId,
+        path: &Path,
+        there: Option<Arc<dyn FolderElsewhere>>,
+    ) -> Result<view::Tree, PluginError> {
         let Some(editor) = self.manifest.editors.iter().find(|e| e.id == editor_id) else {
             return Err(PluginError::UnknownEditor {
                 plugin_id: self.manifest.id.clone(),
@@ -1205,7 +1246,7 @@ impl Plugin {
         // file's text is the IDE's to read and write.
         if !editor.text {
             let files = &mut self.store.data_mut().editor_files;
-            files.insert(instance, path.to_path_buf());
+            files.insert(instance, (path.to_path_buf(), there));
         }
         let path = path.to_string_lossy();
         self.call(|exports, store| exports.call_open_editor(store, editor_id, instance, &path))
@@ -1281,7 +1322,8 @@ impl Plugin {
         instance: EditorInstanceId,
         path: &Path,
     ) -> Result<(), PluginError> {
-        if let Some(file) = self.store.data_mut().editor_files.get_mut(&instance) {
+        // On the machine it was on.
+        if let Some((file, _)) = self.store.data_mut().editor_files.get_mut(&instance) {
             *file = path.to_path_buf();
         }
         let path = path.to_string_lossy();

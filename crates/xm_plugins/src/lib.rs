@@ -383,7 +383,9 @@ impl Plugins {
             data,
         });
         if let Some(runtime) = &self.runtime {
-            runtime.open_editor(plugin_id, editor_id, instance, path.to_path_buf());
+            // A file in a folder of another machine is read and written there.
+            let there = elsewhere(path, cx);
+            runtime.open_editor_there(plugin_id, editor_id, instance, path.to_path_buf(), there);
         }
         if let Some(document) = text {
             self.send_text(plugin_id, instance, document.read(cx));

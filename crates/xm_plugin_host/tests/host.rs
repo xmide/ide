@@ -512,6 +512,81 @@ fn a_view_is_rendered_and_answers_events_with_patches() {
     assert!(!plugin.is_failed());
 }
 
+/// A folder of another machine, reached through these files or not at all.
+struct There(Option<std::sync::Arc<dyn xm_project::Files>>);
+
+impl xm_plugin_host::FolderElsewhere for There {
+    fn files(&self) -> Option<std::sync::Arc<dyn xm_project::Files>> {
+        self.0.clone()
+    }
+
+    fn list(&self, _: &Path) -> Result<Vec<String>, String> {
+        Err("not listed".into())
+    }
+}
+
+#[test]
+fn an_editor_of_a_file_of_another_machine_reads_and_writes_it_there() {
+    let (mut plugin, _recorder) = load_fixture();
+    let sign = view::Event::Click(2);
+
+    // A machine that is not reached: nothing is read or written at that path here, where
+    // there is a file too.
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("card-there");
+    fs::create_dir_all(&folder).unwrap();
+    let here = &folder.join("birthday.greeting");
+    fs::write(here, "of this machine").unwrap();
+    let nowhere = std::sync::Arc::new(There(None));
+    plugin
+        .open_editor_there("greeting-card", 7, here, Some(nowhere))
+        .unwrap();
+    plugin.editor_event(7, &sign).unwrap();
+    for request in [EditorRequest::Save, EditorRequest::Reload] {
+        let refused = plugin.editor_request(7, request).unwrap().unwrap_err();
+        assert!(refused.starts_with("cannot "), "{refused}");
+        assert!(
+            refused.ends_with("the machine of the file is not connected"),
+            "{refused}"
+        );
+    }
+    assert_eq!(fs::read_to_string(here).unwrap(), "of this machine");
+    plugin.close_editor(7).unwrap();
+
+    // Through the files of the other machine: saved there, and read back from there.
+    let Some(server) = xm_ssh::test_server::Server::start("plugin-editor") else {
+        return;
+    };
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let there = std::sync::Arc::new(There(Some(std::sync::Arc::new(files))));
+    let file = &server.folder.join("birthday.greeting");
+    fs::write(file, "Happy birthday").unwrap();
+    plugin
+        .open_editor_there("greeting-card", 8, file, Some(there))
+        .unwrap();
+    plugin.editor_event(8, &sign).unwrap();
+    assert_eq!(
+        plugin.editor_request(8, EditorRequest::Save).unwrap(),
+        Ok(())
+    );
+    assert_eq!(fs::read_to_string(file).unwrap(), "Signed 1 times\n");
+    fs::write(file, "Signed 2 times\n").unwrap();
+    assert_eq!(
+        plugin.editor_request(8, EditorRequest::Reload).unwrap(),
+        Ok(())
+    );
+    // After it was moved, it is still a file of that machine: what was read is saved.
+    let moved = &server.folder.join("wishes.greeting");
+    fs::rename(file, moved).unwrap();
+    plugin.editor_moved(8, moved).unwrap();
+    assert_eq!(
+        plugin.editor_request(8, EditorRequest::Save).unwrap(),
+        Ok(())
+    );
+    assert_eq!(fs::read_to_string(moved).unwrap(), "Signed 2 times\n");
+    assert!(!file.exists());
+}
+
 #[test]
 fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
     let (mut plugin, recorder) = load_fixture();

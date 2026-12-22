@@ -669,6 +669,7 @@ enum Request {
         editor_id: String,
         instance: EditorInstanceId,
         path: PathBuf,
+        there: Option<Arc<dyn FolderElsewhere>>,
     },
     SendEditorEvent {
         plugin_id: String,
@@ -973,11 +974,25 @@ impl PluginRuntime {
         instance: EditorInstanceId,
         path: PathBuf,
     ) {
+        self.open_editor_there(plugin_id, editor_id, instance, path, None);
+    }
+
+    /// [`Self::open_editor`] for a file that may be of another machine, as
+    /// [`Plugin::open_editor_there`].
+    pub fn open_editor_there(
+        &self,
+        plugin_id: &str,
+        editor_id: &str,
+        instance: EditorInstanceId,
+        path: PathBuf,
+        there: Option<Arc<dyn FolderElsewhere>>,
+    ) {
         let _ = self.requests.send(Request::OpenEditor {
             plugin_id: plugin_id.into(),
             editor_id: editor_id.into(),
             instance,
             path,
+            there,
         });
     }
 
@@ -1390,9 +1405,10 @@ impl Plugins {
                 editor_id,
                 instance,
                 path,
+                there,
             } => {
                 let result = self.call(&plugin_id, |plugin| {
-                    plugin.open_editor(&editor_id, instance, &path)
+                    plugin.open_editor_there(&editor_id, instance, &path, there)
                 });
                 (self.emit)(PluginEvent::EditorOpened {
                     plugin_id,
