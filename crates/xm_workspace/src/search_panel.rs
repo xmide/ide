@@ -245,6 +245,16 @@ impl SearchPanel {
     fn start_search(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let text = |editor: &Entity<Editor>| editor.read(cx).buffer().text();
         let query = self.query(cx);
+        // The search reads the disk of this machine: a folder of another is not on it.
+        let workspace = self.workspace.upgrade();
+        let not_here = workspace.and_then(|it| it.read(cx).not_here("Find in Files"));
+        if let Some(why) = not_here {
+            self.search = None;
+            self.results.clear();
+            self.selected = None;
+            self.notice = Some(why.into());
+            return cx.notify();
+        }
         let mut scope = SearchScope {
             folder: None,
             file_mask: file_mask(&text(&self.include_editor), &text(&self.exclude_editor)),

@@ -488,9 +488,16 @@ impl Explorer {
         let editor = match &self.filter_editor {
             Some((editor, _)) => editor.clone(),
             None => {
+                // The filter looks in the list of all the files, which is made on this
+                // machine.
+                let machine = self.workspace.read_with(cx, |it, _| it.machine().is_some());
+                let placeholder = match machine {
+                    Ok(true) => "Filter: not available yet on another machine",
+                    _ => "Filter files by name",
+                };
                 let editor = cx.new(|cx| {
                     let mut editor = Editor::single_line(window, cx);
-                    editor.set_placeholder("Filter files by name");
+                    editor.set_placeholder(placeholder);
                     editor
                 });
                 let edited = cx.subscribe(&editor, |explorer, editor, event, cx| {

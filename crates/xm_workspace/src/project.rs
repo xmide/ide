@@ -460,6 +460,27 @@ impl Workspace {
         self.machine.as_ref().map(|machine| machine.as_ref())
     }
 
+    /// Why `what` is not done in this window, if its folder is on another machine: it would
+    /// be done on this one, with paths that are not of it. `None` in a window of this
+    /// machine.
+    pub(crate) fn not_here(&self, what: &str) -> Option<String> {
+        let machine = self.machine.as_ref()?;
+        Some(format!(
+            "{what} is not available yet for a folder on {machine}: it would run on this machine."
+        ))
+    }
+
+    /// Tells the user why `what` is not done in this window, if its folder is on another
+    /// machine. Whether it did.
+    pub(crate) fn tell_not_here(&self, what: &str, cx: &mut gpui::App) -> bool {
+        let Some(why) = self.not_here(what) else {
+            return false;
+        };
+        let level = crate::NotificationLevel::Info;
+        crate::notify(crate::Notification::new(level, "Remote Folder", why), cx);
+        true
+    }
+
     /// Makes the folder at `path` of another machine the project: `files` are that
     /// machine's, and become the window's, and `machine` is how the user names it, which
     /// the window shows. Only in a window with no folder and no file open: a window has one

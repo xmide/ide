@@ -148,7 +148,8 @@ impl Workspace {
         new: String,
         cx: &App,
     ) -> Option<TextMatches> {
-        let project = self.project.as_ref()?;
+        // It reads the disk of this machine: nothing is looked for in a folder of another.
+        let project = self.project.as_ref().filter(|_| self.machine.is_none())?;
         let root = project.entry(project.root()).path().to_path_buf();
         let scope = SearchScope {
             folder: Some(folder),

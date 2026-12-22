@@ -156,6 +156,9 @@ impl Workspace {
     /// Run: Add Run Configuration, or the button of the panel: the user chooses what to
     /// add, among what there is with the debuggers installed.
     pub fn add_run_configuration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tell_not_here("Run configurations", cx) {
+            return;
+        }
         if self.project().is_none() {
             let text = "Open a folder first: run configurations are kept in it.";
             let told = Notification::new(NotificationLevel::Info, "Run", text);

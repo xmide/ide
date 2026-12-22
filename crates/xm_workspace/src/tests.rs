@@ -19995,3 +19995,68 @@ fn a_window_works_on_a_folder_of_another_machine(cx: &mut TestAppContext) {
     let tabs = workspace.read_with(cx, |workspace, cx| workspace.area.pane.read(cx).tab_count());
     assert_eq!(tabs, 0);
 }
+
+#[gpui::test]
+fn what_would_run_on_this_machine_says_so_in_a_window_on_another(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("remote-guards", &["src/main.rs", "notes.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    std::fs::write(root.join("src/main.rs"), "notes.txt\n").unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let files: std::sync::Arc<dyn xm_project::Files> = std::sync::Arc::new(SlowFiles {
+        executor: cx.executor(),
+        writes: std::sync::Mutex::default(),
+        elsewhere: true,
+    });
+    let opened = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_remote_folder(files, "ana@build", &root, window, cx)
+    });
+    pass_time(300, cx);
+    assert!(at_once(opened).is_ok());
+    let said = |cx: &mut gpui::VisualTestContext| told(cx).last().cloned().unwrap_or_default();
+
+    // Go to File, the run configurations and a search in files: each says why not, and
+    // nothing is written or looked for on this machine.
+    cx.dispatch_action(GoToFile);
+    assert!(said(cx).starts_with("Go to File is not available yet for a folder on ana@build"));
+    assert!(workspace.read_with(cx, |workspace, _| workspace.file_finder.is_none()));
+    cx.dispatch_action(crate::EditRunConfigurations);
+    assert!(said(cx).starts_with("Run configurations is not available yet"));
+    assert!(!root.join(".xmide").exists());
+    cx.dispatch_action(FindInFiles);
+    cx.simulate_input("notes");
+    pass_time(1000, cx);
+    let panel = search_panel(&workspace, cx);
+    let (rows, notice) = panel.read_with(cx, |panel, cx| {
+        (panel.rows_text(cx), panel.notice().map(str::to_owned))
+    });
+    assert_eq!(rows, [""; 0]);
+    assert!(notice.is_some_and(|notice| notice.starts_with("Find in Files is not available yet")));
+    workspace.read_with(cx, |workspace, cx| {
+        let matches = workspace.text_matches(root.clone(), "notes.txt".into(), "n".into(), cx);
+        assert!(matches.is_none());
+        assert!(workspace.not_here("Debugging").is_some());
+    });
+
+    // Go Back and Forward go between its files, without asking this disk for them.
+    for name in ["notes.txt", "src/main.rs"] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx);
+        });
+        pass_time(300, cx);
+    }
+    assert_eq!(active_tab(&workspace, cx).0, "main.rs");
+    cx.dispatch_action(GoBack);
+    pass_time(300, cx);
+    assert_eq!(active_tab(&workspace, cx).0, "notes.txt");
+
+    // A rename is made by its files, and what names the file is not looked for here.
+    let renamed = workspace.update_in(cx, |workspace, window, cx| {
+        let project = workspace.project().unwrap();
+        let named = |id: &&xm_project::EntryId| project.entry(**id).name() == "notes.txt";
+        let entry = *project.children(project.root()).iter().find(named).unwrap();
+        workspace.rename_entry(entry, "n2.txt", window, cx).is_ok()
+    });
+    pass_time(600, cx);
+    assert!(renamed && root.join("n2.txt").exists() && !root.join("notes.txt").exists());
+    assert!(workspace.read_with(cx, |workspace, _| workspace.edit_preview.is_none()));
+}

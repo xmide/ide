@@ -83,7 +83,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> ReplaceReport {
         let mut report = ReplaceReport::default();
-        let Some(project) = &self.project else {
+        // It writes files of this machine: there is nothing found to replace in another's.
+        let Some(project) = self.project.as_ref().filter(|_| self.machine.is_none()) else {
             return report;
         };
         let root = project.entry(project.root()).path().to_path_buf();

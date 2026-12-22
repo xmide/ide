@@ -228,6 +228,9 @@ impl Workspace {
     /// Run: Edit Run Configurations, or the button of the panel: shows the user's file of
     /// the open folder in a tab, written with an example first if there is none.
     pub fn edit_run_configurations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tell_not_here("Run configurations", cx) {
+            return;
+        }
         let source = USER_RUN_FILE;
         let folder = self
             .project()
@@ -256,6 +259,10 @@ impl Workspace {
     /// the provider asked what can be run in it; a root that is no longer one is removed.
     /// Every provider is asked again when the files of the folder changed.
     pub(crate) fn sync_run_roots(&mut self, cx: &mut Context<Self>) {
+        // Their file would be read on this machine, at a path of the other.
+        if self.machine.is_some() {
+            return;
+        }
         let project = self.project.as_ref();
         let folder = project.map(|project| project.entry(project.root()).path().to_path_buf());
         let found = self.project_roots();

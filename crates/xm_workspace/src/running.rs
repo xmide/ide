@@ -232,6 +232,9 @@ impl Workspace {
         is_build: bool,
         cx: &mut Context<Self>,
     ) -> Option<(u64, Receiver<RunEvent>)> {
+        if self.tell_not_here("Running a program", cx) {
+            return None;
+        }
         let RunConfiguration {
             id,
             label,

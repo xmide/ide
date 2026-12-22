@@ -616,6 +616,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if let Some(why) = self.not_here("Debugging") {
+            return Err(why);
+        }
         let started_on = (file.clone(), (debugger.clone(), configuration.clone()));
         self.check_not_debugged(&root, &started_on.1)?;
         let text = |path: &Path| path.to_string_lossy().into_owned();

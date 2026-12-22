@@ -97,6 +97,10 @@ impl Workspace {
             self.close_command_palette(window, cx);
             return;
         }
+        // The list of all the files is made by walking the disk of this machine.
+        if self.tell_not_here("Go to File", cx) {
+            return;
+        }
         self.command_palette = None;
         self.search_everywhere = None;
         let files = self.file_index.as_ref();

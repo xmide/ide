@@ -129,7 +129,9 @@ impl Workspace {
     pub fn go_to_place(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Where the user is now may not have been told yet.
         self.note_place(cx);
-        let Some(place) = self.places.step(back, Path::is_file) else {
+        // Whether a file of another machine is still there is not asked of this disk.
+        let elsewhere = self.machine.is_some();
+        let Some(place) = self.places.step(back, |path| elsewhere || path.is_file()) else {
             cx.notify();
             return;
         };
