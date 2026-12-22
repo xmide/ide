@@ -21,9 +21,9 @@
 //! Once files moved, by this or by any workspace edit, made, undone or redone, the servers
 //! that want to know are told.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::{fs, io};
 
 use async_channel::{Receiver, Sender};
 use gpui::{App, Context, Window, prelude::*};
@@ -33,7 +33,7 @@ use xm_lsp::{
     FileOperation, LanguageServer, RequestError, WorkspaceEdit, asks_before_rename,
     hears_of_rename, rename_files_params, workspace_edit,
 };
-use xm_project::EntryId;
+use xm_project::{EntryId, FileTask, Folder};
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry};
 
 use crate::text_matches::{Found, TextMatches};
@@ -92,9 +92,20 @@ impl Moved {
 pub(crate) struct PendingMove {
     from: PathBuf,
     to: PathBuf,
+    /// Whether it is a directory that moves.
+    directory: bool,
     moved: Sender<EntryId>,
     /// Whether what would change is shown first, with what names the file as text.
     preview: bool,
+}
+
+/// Tells the user that the file or folder `name` stays where it was.
+fn could_not_move(name: &str, error: &io::Error, cx: &mut App) {
+    let text = format!("'{name}' could not be moved: {error}");
+    notify(
+        Notification::new(NotificationLevel::Error, "Explorer", text),
+        cx,
+    );
 }
 
 fn name_of(path: &Path) -> String {
@@ -157,6 +168,7 @@ impl Workspace {
         &mut self,
         from: PathBuf,
         to: PathBuf,
+        directory: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<Moved> {
@@ -166,22 +178,23 @@ impl Workspace {
         let on_move = on_move.unwrap_or_else(|| ON_MOVE[0].into());
         // Never: no server is asked, and they hear of the move as of any other.
         if on_move == "never" {
-            return self.move_now(&from, &to, cx).map(Moved::Done);
+            return self.move_now(&from, &to, directory, window, cx);
         }
         let preview = on_move != "apply";
         // The servers answer about the texts as they are now.
         self.sync_documents(cx);
-        let asked = self.servers_wanting(&[&from], from.is_dir(), asks_before_rename);
+        let asked = self.servers_wanting(&[&from], directory, asks_before_rename);
         let params = rename_files_params(&[(from.clone(), to.clone())]);
         let (Some(params), false) = (params, asked.is_empty()) else {
-            let matches = preview.then(|| self.old_mentions(&from, &to, cx));
+            let matches = preview.then(|| self.old_mentions(&from, &to, directory, cx));
             let Some(matches) = matches.flatten() else {
-                return self.move_now(&from, &to, cx).map(Moved::Done);
+                return self.move_now(&from, &to, directory, window, cx);
             };
             let (moved, receiver) = async_channel::bounded(1);
             let pending = PendingMove {
                 from,
                 to,
+                directory,
                 moved,
                 preview,
             };
@@ -201,6 +214,7 @@ impl Workspace {
         let pending = PendingMove {
             from,
             to,
+            directory,
             moved,
             preview,
         };
@@ -249,8 +263,14 @@ impl Workspace {
 
     /// What is said of the file at `from` that is old once it is at `to`, being looked for.
     /// `None` if there is nothing to look for.
-    fn old_mentions(&self, from: &Path, to: &Path, cx: &App) -> Option<TextMatches> {
-        if from.is_dir() {
+    fn old_mentions(
+        &self,
+        from: &Path,
+        to: &Path,
+        directory: bool,
+        cx: &App,
+    ) -> Option<TextMatches> {
+        if directory {
             return None;
         }
         let (from, project) = self.debug_place(from);
@@ -302,7 +322,8 @@ impl Workspace {
         edits.retain(|(_, edit)| edit.operations.iter().any(changes));
         if edits.is_empty()
             && pending.preview
-            && let Some(matches) = self.old_mentions(&pending.from, &pending.to, cx)
+            && let Some(matches) =
+                self.old_mentions(&pending.from, &pending.to, pending.directory, cx)
         {
             return self.look_and_move(pending, matches, problem, window, cx);
         }
@@ -324,6 +345,7 @@ impl Workspace {
             edits.push((NO_SERVER, WorkspaceEdit::default()));
         }
         let (from, to) = (pending.from.clone(), pending.to.clone());
+        let directory = pending.directory;
         let name = name_of(&from);
         let verb = match from.parent() == to.parent() {
             true => format!("Rename '{name}' to '{}'", name_of(&to)),
@@ -354,7 +376,7 @@ impl Workspace {
                     Ok(()) => {
                         let (first, matches) = match found {
                             Some((found, matches)) => (Some(found), Some(matches)),
-                            None => (None, self.old_mentions(&from, &to, cx)),
+                            None => (None, self.old_mentions(&from, &to, directory, cx)),
                         };
                         if let Some(matches) = matches {
                             self.offer_matches(matches, first, cx);
@@ -366,13 +388,17 @@ impl Workspace {
         }
         // Still here if nothing was shown or made.
         if let Some(pending) = pending {
-            match self.move_now(&from, &to, cx) {
-                Ok(_) => self.tell_moved(pending, cx),
-                Err(error) => {
-                    let text = format!("'{name}' could not be moved: {error}");
-                    let level = NotificationLevel::Error;
-                    return notify(Notification::new(level, "Explorer", text), cx);
-                }
+            match self.move_now(&from, &to, directory, window, cx) {
+                Ok(Moved::Done(_)) => self.tell_moved(pending, cx),
+                // The files take their time: whoever asked hears when it is made.
+                Ok(Moved::Waiting(made)) => cx
+                    .background_spawn(async move {
+                        if let Ok(entry) = made.recv().await {
+                            let _ = pending.moved.send(entry).await;
+                        }
+                    })
+                    .detach(),
+                Err(error) => return could_not_move(&name, &error, cx),
             }
         }
         if let Some(why) = problem {
@@ -382,25 +408,87 @@ impl Workspace {
         }
     }
 
-    /// Moves a file with nothing else; its open tabs follow. Returns its entry at its new
-    /// place.
+    /// Moves a file with nothing else, through the files of the window, which never put it
+    /// over another; its open tabs follow. With files that answer at once, what comes back
+    /// is its entry at its new place, or why it could not be moved. With others the answer
+    /// is waited for in the background, and a failure is told to the user.
     fn move_now(
         &mut self,
         from: &Path,
         to: &Path,
+        directory: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> io::Result<Option<EntryId>> {
-        // `fs::rename` replaces a file that is there: never do that.
-        if is_taken(from, to) {
-            let message = format!("there is something at {} already", to.display());
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
-        }
-        fs::rename(from, to)?;
+    ) -> io::Result<Moved> {
+        let files = self.files();
+        let (old, new) = (from.to_path_buf(), to.to_path_buf());
+        let into = to.parent().map(Path::to_path_buf);
+        let request: FileTask<io::Result<_>> = Box::pin(async move {
+            files.rename(&old, &new).await?;
+            // The directory it is in now, for the tree to have its entry.
+            Ok(match &into {
+                Some(into) => Some((into.clone(), files.folder(into).await)),
+                None => None,
+            })
+        });
+        let (from, to) = (from.to_path_buf(), to.to_path_buf());
+        let answer = match self.ask_files(request, cx) {
+            Ok(answer) => answer,
+            Err(rest) => {
+                let (moved, receiver) = async_channel::bounded(1);
+                cx.spawn_in(window, async move |this, cx| {
+                    let answer = rest.await;
+                    let _ = this.update(cx, |this, cx| match answer {
+                        Ok(listed) => {
+                            let entry = this.moved_now(&from, &to, directory, listed, cx);
+                            let _ = entry.map(|entry| moved.try_send(entry));
+                        }
+                        Err(error) => could_not_move(&name_of(&from), &error, cx),
+                    });
+                })
+                .detach();
+                return Ok(Moved::Waiting(receiver));
+            }
+        };
+        let entry = self.moved_now(&from, &to, directory, answer?, cx);
+        Ok(Moved::Done(entry))
+    }
+
+    /// The files moved `from` to `to`: the tree, the open tabs and the servers follow.
+    /// `listed` is the directory it is in now, as it was read after the move. Returns its
+    /// entry there, if the tree has that directory.
+    fn moved_now(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        directory: bool,
+        listed: Option<(PathBuf, io::Result<Folder>)>,
+        cx: &mut Context<Self>,
+    ) -> Option<EntryId> {
         self.remember(MadeEdit::of_move(from, to));
+        if let Some((into, listed)) = listed
+            && let Some(parent) = self.known_entry(&into)
+            && let Some(project) = &mut self.project
+            && project.listed(parent, &into, listed)
+        {
+            self.watch_loaded_directories();
+        }
         self.refresh_project(cx);
         self.move_open_files(from, to, cx);
-        self.tell_renamed(&[(from.to_path_buf(), to.to_path_buf())]);
-        Ok(self.entry_at(to, cx))
+        self.tell_renamed_one(from, to, directory);
+        cx.notify();
+        self.known_entry(to)
+    }
+
+    /// The project's entry at `path`, if the directories on the way to it were read.
+    fn known_entry(&self, path: &Path) -> Option<EntryId> {
+        let project = self.project.as_ref()?;
+        let mut entry = project.root();
+        for name in path.strip_prefix(project.entry(entry).path()).ok()? {
+            let named = |id: &&EntryId| name == project.entry(**id).name();
+            entry = *project.children(entry).iter().find(named)?;
+        }
+        Some(entry)
     }
 
     /// Whoever asked for the move hears that it was made.
@@ -413,11 +501,16 @@ impl Workspace {
     /// Tells the servers that want to know that files went from one path to another.
     pub(crate) fn tell_renamed(&self, renames: &[(PathBuf, PathBuf)]) {
         for (from, to) in renames {
-            let params = rename_files_params(&[(from.clone(), to.clone())]);
-            for (_, server) in self.servers_wanting(&[from, to], to.is_dir(), hears_of_rename) {
-                if let Some(params) = params.clone() {
-                    server.notify("workspace/didRenameFiles", params);
-                }
+            self.tell_renamed_one(from, to, to.is_dir());
+        }
+    }
+
+    /// The same for one file, or one directory.
+    fn tell_renamed_one(&self, from: &Path, to: &Path, directory: bool) {
+        let params = rename_files_params(&[(from.to_path_buf(), to.to_path_buf())]);
+        for (_, server) in self.servers_wanting(&[from, to], directory, hears_of_rename) {
+            if let Some(params) = params.clone() {
+                server.notify("workspace/didRenameFiles", params);
             }
         }
     }

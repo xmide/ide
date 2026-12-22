@@ -9613,7 +9613,9 @@ fn the_settings_say_what_a_move_does_with_what_refers_to_the_file(cx: &mut TestA
     let go = |from: &str, to: &str, cx: &mut gpui::VisualTestContext| {
         let (from, to) = (root.join("app").join(from), root.join("app").join(to));
         workspace.update_in(cx, |workspace, window, cx| {
-            let moved = workspace.move_path(from, to, window, cx).unwrap();
+            let moved = workspace
+                .move_path(from.clone(), to, from.is_dir(), window, cx)
+                .unwrap();
             matches!(moved, crate::file_moves::Moved::Done(_))
         })
     };
@@ -9689,7 +9691,9 @@ fn a_move_offers_what_names_the_file(cx: &mut TestAppContext) {
     let go = |from: &str, to: &str, cx: &mut gpui::VisualTestContext| {
         let (from, to) = (path(from), path(to));
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.move_path(from, to, window, cx).unwrap();
+            workspace
+                .move_path(from.clone(), to, from.is_dir(), window, cx)
+                .unwrap();
         });
         cx.run_until_parked();
     };
@@ -9768,7 +9772,9 @@ fn a_file_moved_with_the_servers_changes_offers_what_else_names_it(cx: &mut Test
     std::fs::write(root.join("other.md"), "b.card\n").unwrap();
     workspace.update_in(cx, |workspace, window, cx| {
         let (from, to) = (root.join("app/b.card"), root.join("app/c.card"));
-        workspace.move_path(from, to, window, cx).unwrap();
+        workspace
+            .move_path(from.clone(), to, from.is_dir(), window, cx)
+            .unwrap();
     });
     wait_until(&workspace, "the matches", cx, &|cx| {
         workspace.read_with(cx, |workspace, cx| workspace.preview_search_ended(cx))
@@ -19585,4 +19591,61 @@ fn a_connection_made_on_another_thread_asks_in_its_window(cx: &mut TestAppContex
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
     assert_eq!(thread.join().unwrap(), (None, None));
+}
+
+#[gpui::test]
+fn renaming_and_moving_do_not_wait_for_slow_files(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("slow-rename", &["src/main.rs", "old.txt", "taken.txt"]);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        // By the path the project has for it.
+        let root = std::fs::canonicalize(&folder.0).unwrap();
+        workspace.open_file(root.join("old.txt"), window, cx);
+    });
+    let rename = |from: &str, to: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().unwrap();
+            let named = |id: &&xm_project::EntryId| project.entry(**id).name() == from;
+            let entry = *project.children(project.root()).iter().find(named).unwrap();
+            let moved = workspace.rename_entry(entry, to, window, cx).unwrap();
+            matches!(moved, crate::file_moves::Moved::Waiting(_))
+        })
+    };
+    use_slow_files(&workspace, &[], cx);
+
+    // Asked, and the window goes on: the file moves when the files answer. Its tab and
+    // its row follow, with nothing put aside on this disk.
+    assert!(rename("old.txt", "new.txt", cx));
+    cx.run_until_parked();
+    assert!(folder.0.join("old.txt").exists());
+    assert_eq!(active_tab(&workspace, cx).0, "old.txt");
+    pass_time(400, cx);
+    assert!(folder.0.join("new.txt").exists() && !folder.0.join("old.txt").exists());
+    assert_eq!(active_tab(&workspace, cx).0, "new.txt");
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "new.txt", "taken.txt"]
+    );
+    assert_eq!(told(cx), [""; 0]);
+
+    // Something has that name by the time the files are asked: nothing is replaced, and
+    // the user is told.
+    std::fs::write(folder.0.join("late.txt"), "kept").unwrap();
+    assert!(rename("new.txt", "late.txt", cx));
+    pass_time(400, cx);
+    assert!(folder.0.join("new.txt").exists());
+    let kept = std::fs::read_to_string(folder.0.join("late.txt")).unwrap();
+    assert_eq!(kept, "kept");
+    let told = told(cx);
+    assert!(
+        told.len() == 1 && told[0].contains("'new.txt' could not be moved"),
+        "{told:?}"
+    );
+
+    // The window is closed while a rename waits.
+    assert!(rename("taken.txt", "last.txt", cx));
+    cx.update(|window, _| window.remove_window());
+    pass_time(400, cx);
 }

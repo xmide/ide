@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui::{Context, PathPromptOptions, Task, Window};
 use xm_project::{Breakpoints, EntryId, FileIndex, FolderWatcher, Session, Worktree};
 
-use crate::file_moves::{Moved, is_taken};
+use crate::file_moves::Moved;
 use crate::{Dock, Explorer, Workspace};
 
 /// How often the workspace looks whether the project's folder changed. Changes that come
@@ -243,13 +243,13 @@ impl Workspace {
         let Some(parent) = entry.parent() else {
             return Ok(Moved::Done(None));
         };
-        let from = entry.path().to_path_buf();
+        let (from, directory) = (entry.path().to_path_buf(), entry.is_directory());
         let to = project.entry(parent).path().join(name);
-        if is_taken(&from, &to) {
+        if self.has_other_named(parent, name, id) {
             let message = format!("A file or folder named '{name}' already exists here.");
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
         }
-        self.move_path(from, to, window, cx)
+        self.move_path(from, to, directory, window, cx)
     }
 
     /// Moves the entry `id` into the directory `into`, with what refers to it; its open tabs
@@ -270,21 +270,32 @@ impl Workspace {
             return Ok(Moved::Done(None));
         }
         let name = entry.name().to_string();
-        let from = entry.path().to_path_buf();
+        let (from, directory) = (entry.path().to_path_buf(), entry.is_directory());
         let target = project.entry(into);
         if target.path().starts_with(&from) {
             let message = format!("Cannot move '{name}' into itself.");
             return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
         }
         let to = target.path().join(&name);
-        if is_taken(&from, &to) {
+        if self.has_other_named(into, &name, id) {
             let message = format!(
                 "A file or folder named '{name}' already exists in '{}'.",
                 target.name()
             );
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
         }
-        self.move_path(from, to, window, cx)
+        self.move_path(from, to, directory, window, cx)
+    }
+
+    /// Whether the directory `parent` is known to have an entry called `name` that is not
+    /// `id`. A directory that was not read says nothing: the files refuse then, as they do
+    /// for what appeared since.
+    fn has_other_named(&self, parent: EntryId, name: &str, id: EntryId) -> bool {
+        let Some(project) = &self.project else {
+            return false;
+        };
+        let named = |other: &EntryId| *other != id && project.entry(*other).name() == name;
+        project.children(parent).iter().any(named)
     }
 
     /// Creates the file or directory `name` in the directory `parent` and, for a file, opens
