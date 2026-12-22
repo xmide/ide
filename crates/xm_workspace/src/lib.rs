@@ -53,6 +53,7 @@ mod dock_resize;
 mod dock_window;
 mod document_sync;
 mod edit_preview;
+mod edit_work;
 mod editor_area;
 mod excludes;
 mod explorer;

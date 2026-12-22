@@ -87,6 +87,11 @@ pub trait Files: Send + Sync {
     fn is_quick(&self) -> bool {
         false
     }
+
+    /// Whether these are the files of this machine: a path of theirs is a path here.
+    fn is_local(&self) -> bool {
+        false
+    }
 }
 
 impl dyn Files {
@@ -125,6 +130,47 @@ impl dyn Files {
         format: FileFormat,
     ) -> FileTask<io::Result<()>> {
         self.write(path, encode(text, format).into_bytes())
+    }
+}
+
+/// Takes what is at `from` to `to`, where there is nothing: also to another disk, which a
+/// rename cannot do.
+///
+/// # Errors
+/// If it cannot be moved; what was copied is then removed.
+pub fn relocate(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::rename(from, to) {
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+            if let Err(error) = copy(from, to) {
+                let _ = remove(to);
+                return Err(error);
+            }
+            remove(from)
+        }
+        done => done,
+    }
+}
+
+fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    let kind = from.symlink_metadata()?.file_type();
+    if kind.is_symlink() {
+        return Err(io::Error::other("a link cannot be taken to another disk"));
+    }
+    if !kind.is_dir() {
+        return fs::copy(from, to).map(drop);
+    }
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        copy(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    fs::set_permissions(to, from.metadata()?.permissions())
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match path.symlink_metadata()?.is_dir() {
+        true => fs::remove_dir_all(path),
+        false => fs::remove_file(path),
     }
 }
 
@@ -194,7 +240,7 @@ impl Files for LocalFiles {
                 let message = format!("there is something at {} already", to.display());
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
             }
-            fs::rename(from, to)
+            relocate(&from, &to)
         })
     }
 
@@ -215,6 +261,10 @@ impl Files for LocalFiles {
     }
 
     fn is_quick(&self) -> bool {
+        true
+    }
+
+    fn is_local(&self) -> bool {
         true
     }
 }
@@ -315,5 +365,17 @@ pub(crate) mod tests {
         assert!(now(files.delete(&at("a.txt"), Delete::ForGood)).is_err());
         assert_eq!(files.has_trash(), cfg!(target_os = "macos"));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_copied_whole_as_for_another_disk() {
+        let root = std::env::temp_dir().join(format!("xmide-copy-{}", std::process::id()));
+        let (from, to) = (root.join("from"), root.join("to"));
+        fs::create_dir_all(from.join("inside")).unwrap();
+        fs::write(from.join("inside/file"), [0, 159, 146]).unwrap();
+        super::copy(&from, &to).unwrap();
+        assert_eq!(fs::read(to.join("inside/file")).unwrap(), [0, 159, 146]);
+        super::remove(&root).unwrap();
+        assert!(!root.exists());
     }
 }

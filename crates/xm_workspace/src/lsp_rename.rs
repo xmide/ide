@@ -310,8 +310,7 @@ impl Workspace {
                     return shown.detach();
                 }
                 // If it cannot be made, this tells the user.
-                this.apply_workspace_edit(server, &changes, window, cx)
-                    .detach();
+                drop(this.apply_workspace_edit(server, &changes, window, cx));
             });
         })
         .detach();

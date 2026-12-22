@@ -671,10 +671,13 @@ impl Workspace {
             });
             // If it cannot be made, this tells the user.
             let server = open.edits.first().map_or(NO_SERVER, |(server, _)| *server);
-            let done = this.carry_out(server, plan, window, cx);
-            if let (Ok(()), Some(pending)) = (done, open.pending) {
-                this.tell_moved(pending, cx);
-            }
+            let pending = open.pending;
+            let done = this.carry_out(server, plan, window, cx, move |this, done, _, cx| {
+                if let (Ok(()), Some(pending)) = (done, pending) {
+                    this.tell_moved(pending, cx);
+                }
+            });
+            done.detach();
         };
         self.with_plan(edits, chosen, window, cx, make).detach();
     }

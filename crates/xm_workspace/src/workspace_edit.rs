@@ -39,13 +39,16 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use futures::channel::oneshot;
+
 use gpui::{AnyView, App, Context, Entity, EntityId, Focusable, Task, WeakEntity, Window};
 use xm_editor::Document;
 use xm_lsp::{FileOperation, PositionEncoding, WorkspaceEdit, file_path, text_edit_ranges};
 use xm_project::{EntryId, FileFormat, FileTask, read_text_file, write_text_file};
 
+use crate::edit_work::{OwnedStep, Write, carry};
 use crate::file_moves::{Moved, is_taken, only_case_differs};
-use crate::kept::{give_up, is_kept, place_for, relocate};
+use crate::kept::{give_up, is_kept, place_for};
 use crate::notifications::{Notification, NotificationLevel, notify};
 use crate::seen::{Seen, ToSee};
 use crate::{Explorer, LanguageServerState, Workspace};
@@ -196,7 +199,7 @@ fn take_steps(steps: &[Step]) -> Result<(), String> {
         (from, Some(to)) => {
             fs::create_dir_all(to.parent().unwrap_or(to))?;
             match from {
-                Some(from) => relocate(from, to),
+                Some(from) => xm_project::relocate(from, to),
                 // Never over a file that is there.
                 None => fs::File::create_new(to).map(drop),
             }
@@ -460,15 +463,21 @@ impl Workspace {
         edit: &WorkspaceEdit,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Task<Option<Result<(), String>>> {
+    ) -> oneshot::Receiver<Result<(), String>> {
         let edits = vec![(server, edit.clone())];
-        let make =
-            move |this: &mut Self,
-                  plan: Result<Plan, String>,
-                  _: &Seen,
-                  window: &mut Window,
-                  cx: &mut Context<Self>| this.carry_out(server, plan, window, cx);
-        self.with_plan(edits, Vec::new(), window, cx, make)
+        let (tell, told) = oneshot::channel();
+        let make = move |this: &mut Self,
+                         plan: Result<Plan, String>,
+                         _: &Seen,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            let made = this.carry_out(server, plan, window, cx, move |_, done, _, _| {
+                let _ = tell.send(done);
+            });
+            made.detach();
+        };
+        self.with_plan(edits, Vec::new(), window, cx, make).detach();
+        told
     }
 
     /// Plans `edits`, each asked for by the language server with that serial, as one edit,
@@ -533,20 +542,30 @@ impl Workspace {
     }
 
     /// Makes what was planned, if it could be, and remembers it to undo it as one. If it was
-    /// not made the user is told why, which is also what is returned.
-    pub(crate) fn carry_out(
+    /// not made the user is told why, which is also what `then` hears, once the files have
+    /// done their part.
+    pub(crate) fn carry_out<R: 'static>(
         &mut self,
         server: u64,
         plan: Result<Plan, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let made = plan.and_then(|plan| self.make_workspace_edit(plan, window, cx));
-        let done = made.map(|made| self.remember(made));
-        if let Err(why) = &done {
-            self.tell_not_made(server, why, cx);
-        }
-        done
+        then: impl FnOnce(&mut Self, Result<(), String>, &mut Window, &mut Context<Self>) -> R + 'static,
+    ) -> Task<Option<R>> {
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(why) => {
+                self.tell_not_made(server, &why, cx);
+                return Task::ready(Some(then(self, Err(why), window, cx)));
+            }
+        };
+        self.make_workspace_edit(plan, window, cx, move |this, made, window, cx| {
+            let done = made.map(|made| this.remember(made));
+            if let Err(why) = &done {
+                this.tell_not_made(server, why, cx);
+            }
+            then(this, done, window, cx)
+        })
     }
 
     /// Keeps what was made, to undo it.
@@ -641,6 +660,7 @@ impl Workspace {
                     if is_there(&moved, to, before) && from.is_none_or(taken) {
                         match (overwrite, ignore_if_exists) {
                             (true, _) => {
+                                self.can_put_aside(to)?;
                                 self.can_delete(to, seen)?;
                                 planned.retain(|file| !file.path.starts_with(to));
                                 moved.insert(to.clone(), false);
@@ -695,6 +715,7 @@ impl Workspace {
                             false => return Err(format!("{name} is not there")),
                         }
                     }
+                    self.can_put_aside(path)?;
                     self.can_delete(path, seen)?;
                     let origin = origin_of(&resources, path);
                     // Asked only of what is not deleted with all that is in it.
@@ -832,6 +853,18 @@ impl Workspace {
         Ok(())
     }
 
+    /// Whether what is at `path` can be held for Undo: where it is held is a folder of this
+    /// machine (`kept.rs`), which the files of another cannot move it to.
+    fn can_put_aside(&self, path: &Path) -> Result<(), String> {
+        match self.files.is_local() {
+            true => Ok(()),
+            false => Err(format!(
+                "{} would be deleted, and what is deleted cannot be put back on that machine yet",
+                path.display()
+            )),
+        }
+    }
+
     /// Whether what is at `path` may go: not the folder of the project, or one it is in.
     fn can_delete(&self, path: &Path, seen: &Seen) -> Result<(), String> {
         let root = self.project.as_ref();
@@ -873,22 +906,21 @@ impl Workspace {
         Ok(())
     }
 
-    /// Makes the planned changes: the files are created and renamed, then the files on disk
-    /// are written, and all of that is taken back if some of it cannot be done; then the tabs
-    /// follow their files and the open documents are changed.
-    pub(crate) fn make_workspace_edit(
+    /// Makes the planned changes: the files are created and renamed, then the files that are
+    /// not open are written, by the files of the window in the background, and all of that
+    /// is taken back if some of it cannot be done; then the tabs follow their files and the
+    /// open documents are changed. `then` hears what was made, or why nothing was: at once
+    /// with files that answer at once, and never if the window is closed before.
+    pub(crate) fn make_workspace_edit<R: 'static>(
         &mut self,
         plan: Plan,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<MadeEdit, String> {
-        let Plan {
-            resources,
-            files,
-            moves,
-        } = plan;
-        let (mut documents, mut parts) = (Vec::new(), Vec::new());
-        for file in &files {
+        then: impl FnOnce(&mut Self, Result<MadeEdit, String>, &mut Window, &mut Context<Self>) -> R
+        + 'static,
+    ) -> Task<Option<R>> {
+        let mut parts = Vec::new();
+        for file in &plan.files {
             let Target::Disk(before, format) = &file.target else {
                 continue;
             };
@@ -905,39 +937,95 @@ impl Workspace {
                 format: *format,
             });
         }
-        take_steps(&steps(&resources, false))?;
-        if let Err(why) = write_files(&parts, false) {
-            let _ = take_steps(&steps(&resources, true));
-            return Err(why);
+        let owned = |(from, to): Step| (from.map(Path::to_path_buf), to.map(Path::to_path_buf));
+        let steps: Vec<OwnedStep> = steps(&plan.resources, false)
+            .into_iter()
+            .map(owned)
+            .collect();
+        let write = |part: &FilePart| Write {
+            path: part.path.clone(),
+            text: part.after.clone(),
+            back: part.before.clone(),
+            format: part.format,
+        };
+        let writes: Vec<Write> = parts.iter().map(write).collect();
+        // The documents as they are planned for: one that is typed in meanwhile is left.
+        let text = |file: &Planned| match &file.target {
+            Target::Document(document) => Some(document.read(cx).buffer().text()),
+            Target::Disk(..) => None,
+        };
+        let texts: Vec<Option<String>> = plan.files.iter().map(text).collect();
+        let made = move |this: &mut Self,
+                         done: Result<(), String>,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            let made = done.map(|()| this.edit_made(plan, parts, &texts, window, cx));
+            then(this, made, window, cx)
+        };
+        // Nothing for the files to do: the documents change now, whatever the files are.
+        if steps.is_empty() && writes.is_empty() {
+            return Task::ready(Some(made(self, Ok(()), window, cx)));
         }
+        let request = carry(self.files(), steps, writes);
+        self.after_files(request, window, cx, made)
+    }
+
+    /// The files did their part of what was planned: the tabs follow their files and the
+    /// open documents are changed. `texts` has what each document had when that was asked.
+    fn edit_made(
+        &mut self,
+        plan: Plan,
+        parts: Vec<FilePart>,
+        texts: &[Option<String>],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> MadeEdit {
+        let Plan {
+            resources,
+            files,
+            moves,
+        } = plan;
+        let mut documents = Vec::new();
         if !resources.is_empty() {
             self.follow_resources(moves, window, cx);
             // The tab of a file that was created over shows the new one.
             self.check_open_files(window, cx);
         }
-        for file in files {
+        let mut left = Vec::new();
+        for (file, text) in files.into_iter().zip(texts) {
             let Target::Document(document) = &file.target else {
                 continue;
             };
+            // The ranges were made from the text it had: they fit no other.
+            if text.as_ref() != Some(&document.read(cx).buffer().text()) {
+                left.push(file.path.display().to_string());
+                continue;
+            }
             let mut edits: Vec<(Range<usize>, &str)> = Vec::new();
             for (range, text) in &file.edits {
                 edits.push((range.clone(), text));
             }
-            // The ranges were made from this very text, so they fit it.
             let origin = file.origin.unwrap_or_else(|| file.path.clone());
             let places = (origin, file.path);
             documents.extend(DocumentPart::make(document, places, &edits, cx));
         }
+        if !left.is_empty() {
+            let text = format!(
+                "The changes to {} were not made: it changed meanwhile.",
+                left.join(", ")
+            );
+            let level = NotificationLevel::Warning;
+            notify(Notification::new(level, "Workspace Edit", text), cx);
+        }
         self.tell_renamed(&renames(&steps(&resources, false)));
-        let files = parts;
-        Ok(MadeEdit {
+        MadeEdit {
             undone: false,
             is_replacement: false,
             plain_move: None,
             resources,
             documents,
-            files,
-        })
+            files: parts,
+        }
     }
 
     /// The renames the tabs are to follow once the `steps` are taken, to be asked before

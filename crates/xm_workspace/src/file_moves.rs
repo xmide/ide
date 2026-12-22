@@ -372,14 +372,24 @@ impl Workspace {
                              _: &Seen,
                              window: &mut Window,
                              cx: &mut Context<Self>| {
-                match plan.and_then(|plan| this.make_workspace_edit(plan, window, cx)) {
-                    Ok(made) => {
-                        this.remember(made);
-                        this.tell_moved(pending, cx);
-                        this.end_move(None, &name, problem, window, cx);
+                let plan = match plan {
+                    Ok(plan) => plan,
+                    Err(why) => {
+                        return this.end_move(Some(pending), &name, Some(why), window, cx);
                     }
-                    Err(why) => this.end_move(Some(pending), &name, Some(why), window, cx),
-                }
+                };
+                let made =
+                    this.make_workspace_edit(plan, window, cx, move |this, made, window, cx| {
+                        match made {
+                            Ok(made) => {
+                                this.remember(made);
+                                this.tell_moved(pending, cx);
+                                this.end_move(None, &name, problem, window, cx);
+                            }
+                            Err(why) => this.end_move(Some(pending), &name, Some(why), window, cx),
+                        }
+                    });
+                made.detach();
             };
             return self.with_plan(edits, Vec::new(), window, cx, made).detach();
         }

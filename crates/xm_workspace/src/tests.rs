@@ -8530,7 +8530,7 @@ fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContex
     };
     let apply = |edit: xm_lsp::WorkspaceEdit, cx: &mut gpui::VisualTestContext| {
         workspace.update_in(cx, |workspace, window, cx| {
-            at_once(workspace.apply_workspace_edit(server, &edit, window, cx))
+            applied(workspace.apply_workspace_edit(server, &edit, window, cx))
         })
     };
     // The text in the editor, the text on disk of the other file, and the open files.
@@ -8601,7 +8601,7 @@ fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContex
     std::fs::remove_file(&closed).unwrap();
     assert!(apply(edit(current, fits.clone()), cx).is_err());
     let gone = workspace.update_in(cx, |workspace, window, cx| {
-        at_once(workspace.apply_workspace_edit(server + 1, &edit(current, fits), window, cx))
+        applied(workspace.apply_workspace_edit(server + 1, &edit(current, fits), window, cx))
     });
     assert!(gone.unwrap_err().contains("is gone"));
     let text = editor.read_with(cx, |editor, _| editor.buffer().text());
@@ -8655,7 +8655,7 @@ fn workspace_edits_are_undone_and_redone_as_one(cx: &mut TestAppContext) {
             .collect();
         let edit = xm_lsp::workspace_edit(json!({"changes": changes})).unwrap();
         let done = workspace.update_in(cx, |workspace, window, cx| {
-            at_once(workspace.apply_workspace_edit(server, &edit, window, cx))
+            applied(workspace.apply_workspace_edit(server, &edit, window, cx))
         });
         assert_eq!(done, Ok(()));
     };
@@ -8768,7 +8768,7 @@ fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestApp
     let apply = |changes: Value, cx: &mut gpui::VisualTestContext| {
         let edit = xm_lsp::workspace_edit(json!({"documentChanges": changes})).unwrap();
         workspace.update_in(cx, |workspace, window, cx| {
-            at_once(workspace.apply_workspace_edit(server, &edit, window, cx))
+            applied(workspace.apply_workspace_edit(server, &edit, window, cx))
         })
     };
     // What each file has on disk, where the open file is and what its editor shows.
@@ -9007,6 +9007,14 @@ fn at_once<T>(task: gpui::Task<Option<T>>) -> T {
     answer
         .flatten()
         .expect("the files of this machine answer at once")
+}
+
+/// What became of a workspace edit on the files of this machine: they answer at once.
+fn applied(told: futures::channel::oneshot::Receiver<Result<(), String>>) -> Result<(), String> {
+    let answer = futures::FutureExt::now_or_never(told);
+    answer
+        .expect("the files of this machine answer at once")
+        .unwrap()
 }
 
 /// What the user was told and has not dismissed.
@@ -19075,6 +19083,8 @@ const SLOW: std::time::Duration = std::time::Duration::from_millis(100);
 struct SlowFiles {
     executor: gpui::BackgroundExecutor,
     writes: std::sync::Mutex<Vec<std::time::Duration>>,
+    /// Whether they are as those of another machine: nothing of theirs can be held here.
+    elsewhere: bool,
 }
 
 impl SlowFiles {
@@ -19148,6 +19158,11 @@ impl xm_project::Files for SlowFiles {
         self.later(SLOW, xm_project::LocalFiles.rename(from, to))
     }
 
+    // What an edit deletes is held in a folder of this machine, where these are.
+    fn is_local(&self) -> bool {
+        !self.elsewhere
+    }
+
     // There is no Trash here, as on another machine.
     fn delete(
         &self,
@@ -19164,6 +19179,7 @@ fn use_slow_files(workspace: &Entity<Workspace>, writes: &[u64], cx: &mut gpui::
     let files = SlowFiles {
         executor: cx.executor(),
         writes: std::sync::Mutex::new(writes.collect()),
+        elsewhere: false,
     };
     workspace.update(cx, |workspace, _| {
         workspace.set_files(std::sync::Arc::new(files))
@@ -19685,7 +19701,7 @@ fn renaming_and_moving_do_not_wait_for_slow_files(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_workspace_edit_is_planned_without_waiting_for_slow_files(cx: &mut TestAppContext) {
+fn a_workspace_edit_is_planned_and_made_without_waiting_for_slow_files(cx: &mut TestAppContext) {
     use serde_json::{Value, json};
     let folder = TestFolder::new("slow-edit", &["a.txt", "b.txt"]);
     let root = std::fs::canonicalize(&folder.0).unwrap();
@@ -19719,8 +19735,14 @@ fn a_workspace_edit_is_planned_without_waiting_for_slow_files(cx: &mut TestAppCo
         (read("c.txt"), read("b.txt").as_deref()),
         (None, Some("two\n"))
     );
-    pass_time(300, cx);
-    assert_eq!(futures::FutureExt::now_or_never(done), Some(Some(Ok(()))));
+    // Then they are asked to make it, which takes them as long again.
+    pass_time(100, cx);
+    assert_eq!(
+        (read("c.txt"), read("b.txt").as_deref()),
+        (None, Some("two\n"))
+    );
+    pass_time(600, cx);
+    assert_eq!(futures::FutureExt::now_or_never(done), Some(Ok(Ok(()))));
     assert_eq!(read("a.txt"), None);
     assert_eq!(read("c.txt").as_deref(), Some(""));
     assert_eq!(read("b.txt").as_deref(), Some("new two\n"));
@@ -19728,15 +19750,65 @@ fn a_workspace_edit_is_planned_without_waiting_for_slow_files(cx: &mut TestAppCo
     // What cannot be made is said when they have answered, and nothing is changed.
     let done = apply(json!([write("b.txt"), write("gone.txt")]), cx);
     pass_time(300, cx);
-    let said = futures::FutureExt::now_or_never(done).flatten().unwrap();
+    let said = futures::FutureExt::now_or_never(done).unwrap().unwrap();
     assert!(said.unwrap_err().contains("gone.txt"));
     assert_eq!(told(cx).len(), 1);
     assert_eq!(read("b.txt").as_deref(), Some("new two\n"));
+
+    // A file in a folder that is not there, with its text, and a file deleted: held for
+    // Undo, which these files allow as they are of this machine.
+    let create = json!({"kind": "create", "uri": uri("deep/er/d.txt")});
+    let delete = json!({"kind": "delete", "uri": uri("c.txt")});
+    let done = apply(json!([create, write("deep/er/d.txt"), delete]), cx);
+    pass_time(1500, cx);
+    assert_eq!(futures::FutureExt::now_or_never(done), Some(Ok(Ok(()))));
+    assert_eq!(read("deep/er/d.txt").as_deref(), Some("new "));
+    assert_eq!(read("c.txt"), None);
+
+    // One step cannot be taken (something appears where a file is to go, after the plan):
+    // what was done before it is taken back.
+    let renames = json!([
+        {"kind": "rename", "oldUri": uri("b.txt"), "newUri": uri("e.txt")},
+        {"kind": "rename", "oldUri": uri("deep/er/d.txt"), "newUri": uri("f.txt")},
+    ]);
+    let done = apply(renames, cx);
+    pass_time(150, cx);
+    std::fs::write(root.join("f.txt"), "theirs").unwrap();
+    pass_time(1500, cx);
+    let said = futures::FutureExt::now_or_never(done).unwrap().unwrap();
+    assert!(said.unwrap_err().contains("f.txt"));
+    assert_eq!(read("b.txt").as_deref(), Some("new two\n"));
+    assert_eq!(
+        (read("e.txt"), read("f.txt").as_deref()),
+        (None, Some("theirs"))
+    );
+    assert_eq!(read("deep/er/d.txt").as_deref(), Some("new "));
+
+    // The files of another machine: nothing of theirs can be held here, so what would
+    // delete is refused.
+    let executor = cx.executor();
+    workspace.update(cx, |workspace, _| {
+        let files = SlowFiles {
+            executor,
+            writes: std::sync::Mutex::default(),
+            elsewhere: true,
+        };
+        workspace.set_files(std::sync::Arc::new(files));
+    });
+    let delete = json!({"kind": "delete", "uri": uri("b.txt")});
+    let done = apply(json!([delete]), cx);
+    pass_time(300, cx);
+    let said = futures::FutureExt::now_or_never(done).unwrap().unwrap();
+    assert!(said.unwrap_err().contains("cannot be put back"));
+    assert!(root.join("b.txt").exists());
 
     // The window is closed while they are asked: nothing is made.
     let done = apply(json!([write("b.txt")]), cx);
     cx.update(|window, _| window.remove_window());
     pass_time(300, cx);
-    assert_eq!(futures::FutureExt::now_or_never(done), Some(None));
+    assert!(matches!(
+        futures::FutureExt::now_or_never(done),
+        Some(Err(_))
+    ));
     assert_eq!(read("b.txt").as_deref(), Some("new two\n"));
 }
