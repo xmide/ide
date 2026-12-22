@@ -20636,10 +20636,10 @@ fn go_to_file_lists_the_files_of_a_folder_of_another_machine(cx: &mut TestAppCon
     // name.
     let plain = server.folder.join("pl'ain $(touch made) -x");
     make(&plain, &["b.txt", "in/a b.txt", "in/-n"]);
-    let listed = list_files_there(&connection, &plain).unwrap();
+    let listed = list_files_there(&connection.clone().into(), &plain).unwrap();
     assert_eq!(listed, ["b.txt", "in/-n", "in/a b.txt"]);
     assert!(!plain.join("made").exists() && !server.folder.join("made").exists());
-    let gone = list_files_there(&connection, &server.folder.join("none"));
+    let gone = list_files_there(&connection.clone().into(), &server.folder.join("none"));
     assert!(gone.is_err());
 
     // In a repository, not what git ignores; a file that is not added yet is listed.
@@ -20655,7 +20655,7 @@ fn go_to_file_lists_the_files_of_a_folder_of_another_machine(cx: &mut TestAppCon
         eprintln!("xm_workspace: the rest of the test is skipped: there is no git");
         return;
     }
-    let listed = list_files_there(&connection, &work).unwrap();
+    let listed = list_files_there(&connection.clone().into(), &work).unwrap();
     assert_eq!(listed, [".gitignore", "notes.txt", "src/main.rs"]);
 
     // In the window: Go to File has them, and one made there later the next time.
@@ -20755,6 +20755,123 @@ fn a_language_server_of_a_folder_of_another_machine_runs_there(cx: &mut TestAppC
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.leave_folder(window, cx)
     });
+}
+
+#[gpui::test]
+fn a_folder_in_a_container_is_opened_edited_saved_and_run_in(cx: &mut TestAppContext) {
+    let Some(container) = xm_container::test_container::Running::start_kept("window") else {
+        return;
+    };
+    container.run(&["mkdir", "-p", "/work/src"]);
+    container.run(&[
+        "sh",
+        "-c",
+        "echo there > /work/notes.txt; : > /work/src/main.rs",
+    ]);
+    let work = PathBuf::from("/work");
+    let docker = xm_container::Docker::default();
+    let connected = crate::remote_open::connect_container(docker, container.0.clone());
+    let (remote, files, home) = connected.recv_blocking().unwrap().unwrap();
+    assert_eq!(home, std::path::Path::new("/"));
+    let listed = crate::remote_index::list_files_there(&remote, &work).unwrap();
+    assert_eq!(listed, ["notes.txt", "src/main.rs"]);
+
+    let (workspace, cx) = open_new_window(cx);
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(remote, window, cx);
+        workspace.open_remote_folder(files, "box", &work, window, cx)
+    });
+    let state =
+        |cx: &mut gpui::VisualTestContext| workspace.read_with(cx, |it, _| it.remote_state());
+    let status = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.remote_status().unwrap().to_string())
+    };
+    wait_until(&workspace, "the project", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    });
+    drop(opening);
+    assert_eq!(status(cx), "Container: box");
+
+    // Edited and saved in the container.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(work.join("notes.txt"), window, cx);
+    });
+    let text = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let view = workspace.area.pane.read(cx).active_view()?.entity_id();
+            Some(workspace.view_document(view, cx)?.read(cx).buffer().text())
+        })
+    };
+    wait_until(&workspace, "the file", cx, &|cx| {
+        text(cx).as_deref() == Some("there\n")
+    });
+    cx.simulate_input("edited ");
+    cx.dispatch_action(Save);
+    let saved = |container: &xm_container::test_container::Running| {
+        container.run(&["cat", "/work/notes.txt"]) == "edited there\n"
+    };
+    wait_until(&workspace, "the save", cx, &|_| saved(&container));
+
+    // A run configuration runs in it, in its folder, and a terminal would open there.
+    let say = RunConfiguration {
+        id: "say".into(),
+        label: "Say".into(),
+        program: "sh".into(),
+        args: vec!["-c".into(), "pwd; hostname; exit 3".into()],
+        cwd: None,
+        env: Vec::new(),
+        debug: None,
+    };
+    cx.update(|_, cx| {
+        let all = cx.default_global::<RunConfigurations>();
+        all.add_root("acme", &work);
+        assert!(all.set("acme", &work, vec![say]));
+    });
+    assert!(workspace.update(cx, |workspace, cx| {
+        workspace.start_run("acme", &work, "say", cx)
+    }));
+    let output = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let channels = cx.default_global::<OutputChannels>();
+            let mut all = channels.iter();
+            let id = all.find(|(_, it)| it.as_ref() == "Run: Say");
+            let id = id.map(|(id, _)| id.clone());
+            id.and_then(|id| channels.text(&id)).unwrap_or_default()
+        })
+    };
+    wait_until(&workspace, "its end", cx, &|cx| {
+        output(cx).contains("Exited with code 3.")
+    });
+    let host = container.run(&["hostname"]);
+    assert!(
+        output(cx).contains(&format!("/work\n{host}")),
+        "{}",
+        output(cx)
+    );
+    let terminal = workspace.read_with(cx, |it, _| it.remote_terminal(Some(&work)));
+    assert!(terminal.unwrap().1.contains(&container.0));
+
+    // The container stops: the connection is lost, and said once. Started again, the
+    // window is connected to it by itself, and saves.
+    container.docker("stop");
+    pass_time(6000, cx);
+    wait_until(&workspace, "the loss", cx, &|cx| {
+        state(cx) == crate::remote_state::RemoteState::NotConnected && !told(cx).is_empty()
+    });
+    assert!(told(cx)[0].starts_with("The connection to box was lost."));
+    assert_eq!(status(cx), "Container: box (not connected)");
+    container.docker("start");
+    pass_time(10000, cx);
+    wait_until(&workspace, "the connection", cx, &|cx| {
+        state(cx) == crate::remote_state::RemoteState::Connected
+    });
+    cx.simulate_input("again ");
+    cx.dispatch_action(Save);
+    wait_until(&workspace, "the second save", cx, &|_| {
+        container.run(&["cat", "/work/notes.txt"]) == "edited again there\n"
+    });
+    assert_eq!(told(cx).len(), 1);
 }
 
 #[gpui::test]

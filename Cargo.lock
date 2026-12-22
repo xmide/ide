@@ -8662,6 +8662,7 @@ dependencies = [
  "serde_json",
  "toml 1.2.3+spec-1.1.0",
  "xm_actions",
+ "xm_container",
  "xm_dap",
  "xm_editor",
  "xm_icons",

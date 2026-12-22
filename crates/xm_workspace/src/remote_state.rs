@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{Context, SharedString, Stateful, Window, div, prelude::*};
-use xm_ssh::{Cancel, Connection, Question};
+use xm_ssh::{Cancel, Question};
 
-use crate::remote_open::{connect, ssh, tell};
+use crate::remote::Remote;
+use crate::remote_open::{connect, connect_container, ssh, tell};
 use crate::{CommandPalette, NotificationLevel, PaletteEvent, Workspace};
 
 /// How often the connection is asked whether it is there.
@@ -41,11 +42,11 @@ impl Workspace {
     /// The window works through `connection` from now on, and watches it.
     pub(crate) fn keep_remote(
         &mut self,
-        connection: Connection,
+        connection: impl Into<Remote>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.remote_connection = Some(connection);
+        self.remote_connection = Some(connection.into());
         self.remote_state = RemoteState::Connected;
         (self.remote_retry, self.remote_tries) = (None, 0);
         self.remote_watch = Some(cx.spawn_in(window, async move |this, cx| {
@@ -68,7 +69,7 @@ impl Workspace {
                 let mut open = cx.background_spawn(async move { asked.is_open() }).await;
                 // ssh may be there with nobody at the other end, as after a sleep: now
                 // and then the other machine itself is asked, and SFTP waits only so
-                // long for its answer.
+                // long for its answer. A container is asked the same way.
                 if open && checks % ASK_MACHINE_EVERY == 0 {
                     let Ok(files) = this.read_with(cx, |this, _| this.files()) else {
                         return;
@@ -150,12 +151,13 @@ impl Workspace {
             was_asked.store(true, Ordering::Relaxed);
             answer(question)
         };
-        let connected = connect(
-            ssh(cx),
-            old.destination().clone(),
-            Cancel::default(),
-            answers,
-        );
+        let connected = match &old {
+            Remote::Ssh(old) => {
+                let to = old.destination().clone();
+                connect(ssh(cx), to, Cancel::default(), answers)
+            }
+            Remote::Container { docker, id } => connect_container(docker.clone(), id.clone()),
+        };
         cx.spawn_in(window, async move |this, cx| {
             let connected = connected.recv().await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -166,7 +168,7 @@ impl Workspace {
                 match connected {
                     Ok(Ok((connection, files, _))) => {
                         old.close();
-                        this.set_files(Arc::new(files));
+                        this.set_files(files);
                         this.keep_remote(connection, window, cx);
                         this.refresh_project(cx);
                         this.read_unread_files(window, cx);
@@ -209,31 +211,27 @@ impl Workspace {
     /// Where the programs of the folder are started: this machine, or the one the window
     /// is connected to.
     pub(crate) fn programs(&self) -> Arc<dyn xm_process::Programs> {
-        match self
-            .remote_connection
-            .as_ref()
-            .filter(|_| self.machine().is_some())
-        {
-            Some(connection) => Arc::new(xm_ssh::SshPrograms::new(connection)),
+        let remote = self.remote_connection.as_ref();
+        match remote.filter(|_| self.machine().is_some()) {
+            Some(remote) => remote.programs(),
             None => Arc::new(xm_process::LocalPrograms),
         }
     }
 
     /// The command that is a terminal on the machine of the window, in `folder` there:
-    /// see [`xm_ssh::terminal_command`]. `None` with no connection.
+    /// see [`Remote::terminal_command`]. `None` with no connection.
     pub(crate) fn remote_terminal(&self, folder: Option<&Path>) -> Option<(String, Vec<String>)> {
-        let connection = self.remote_connection.as_ref()?;
-        xm_ssh::terminal_command(connection, folder?, None)
+        self.remote_connection.as_ref()?.terminal_command(folder?)
     }
 
     /// What the status bar says of the connection; nothing in a window of this machine.
     pub(crate) fn remote_status(&self) -> Option<SharedString> {
         let machine = self.machine()?;
-        self.remote_connection.as_ref()?;
+        let kind = self.remote_connection.as_ref()?.kind();
         Some(match self.remote_state {
-            RemoteState::Connected => format!("SSH: {machine}").into(),
-            RemoteState::Connecting => format!("SSH: {machine} (connecting...)").into(),
-            RemoteState::NotConnected => format!("SSH: {machine} (not connected)").into(),
+            RemoteState::Connected => format!("{kind}: {machine}").into(),
+            RemoteState::Connecting => format!("{kind}: {machine} (connecting...)").into(),
+            RemoteState::NotConnected => format!("{kind}: {machine} (not connected)").into(),
         })
     }
 

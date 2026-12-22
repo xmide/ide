@@ -12,6 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 xm_actions.workspace = true
+xm_container.workspace = true
 xm_dap.workspace = true
 xm_editor.workspace = true
 xm_icons.workspace = true
@@ -35,6 +36,7 @@ objc2-app-kit.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 image.workspace = true
+xm_container = { workspace = true, features = ["test-container"] }
 xm_ssh = { workspace = true, features = ["test-server"] }
 
 [lints]

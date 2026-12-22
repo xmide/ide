@@ -8,6 +8,10 @@ publish = false
 xm_process.workspace = true
 xm_project.workspace = true
 
+[features]
+# The container that the tests start, for the tests of other crates.
+test-container = []
+
 [dev-dependencies]
 futures.workspace = true
 

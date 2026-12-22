@@ -12,9 +12,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, EntityId, Global, SharedString, Window, WindowHandle};
+use xm_container::Docker;
 use xm_project::{Files, Folder};
 use xm_ssh::{Asker, Cancel, Connection, Destination, Question, SftpFiles, Ssh};
 
+use crate::remote::Remote;
 use crate::{CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, notify};
 
 /// The ssh that connections are made with, if not the system's with the user's
@@ -49,7 +51,7 @@ pub(crate) fn tell(level: NotificationLevel, text: String, cx: &mut App) {
 
 /// What a connection that was asked for came to: it, the files of the machine, and the
 /// user's folder there.
-pub(crate) type Connected = Result<(Connection, SftpFiles, PathBuf), String>;
+pub(crate) type Connected = Result<(Remote, Arc<dyn Files>, PathBuf), String>;
 
 /// Connects to `to` on a thread of its own, `answers` answering what ssh asks, until
 /// `stop` is used. What it came to is sent when it is known.
@@ -71,9 +73,26 @@ pub(crate) fn connect(
         let connected = connection.map_err(|it| text(&it)).and_then(|connection| {
             let files = SftpFiles::open(&connection).map_err(|it| text(&it))?;
             let home = futures::executor::block_on(files.real_path(Path::new(".")));
-            Ok((connection, files, home.map_err(|it| text(&it))?))
+            let files: Arc<dyn Files> = Arc::new(files);
+            Ok((connection.into(), files, home.map_err(|it| text(&it))?))
         });
         // With nobody to hear it, the connection ends here.
+        let _ = tell_connected.send_blocking(connected);
+    });
+    connected
+}
+
+/// [`connect`] for a container that is running: its files, if it has the commands they
+/// take, and the folder its programs start in.
+pub(crate) fn connect_container(docker: Docker, id: String) -> async_channel::Receiver<Connected> {
+    let (tell_connected, connected) = async_channel::bounded::<Connected>(1);
+    std::thread::spawn(move || {
+        let connected = docker.files(&id).and_then(|files| {
+            let home = futures::executor::block_on(files.real_path(Path::new(".")));
+            let files: Arc<dyn Files> = Arc::new(files);
+            let home = home.map_err(|error| error.to_string())?;
+            Ok((Remote::Container { docker, id }, files, home))
+        });
         let _ = tell_connected.send_blocking(connected);
     });
     connected
@@ -83,18 +102,8 @@ impl Workspace {
     /// Open Remote Folder...: asks for the machine. Only in a window with no folder and
     /// no file: a window has one machine.
     pub fn choose_remote_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project.is_some() || !self.open_files.is_empty() {
-            // In a window of its own, which the application makes.
-            let Some(windows) = cx.try_global::<NewWindows>().map(|it| it.0.clone()) else {
-                let text = "A remote folder opens in a window with no folder and no file \
-                            open: make a new window for it.";
-                return tell(NotificationLevel::Info, text.into(), cx);
-            };
-            return cx.defer(move |cx| {
-                if let Some(new) = windows(cx) {
-                    let _ = new.update(cx, |it, window, cx| it.choose_remote_machine(window, cx));
-                }
-            });
+        if self.asks_in_new_window(|it, window, cx| it.choose_remote_machine(window, cx), cx) {
+            return;
         }
         self.file_finder = None;
         self.search_everywhere = None;
@@ -125,6 +134,31 @@ impl Workspace {
         cx.notify();
     }
 
+    /// In a window with a folder or a file open, has `ask` done in a window of its own,
+    /// which the application makes, or says that one is needed. Whether it did: `false`
+    /// in a window where a remote folder can be asked for.
+    pub(crate) fn asks_in_new_window(
+        &mut self,
+        ask: fn(&mut Self, &mut Window, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.project.is_none() && self.open_files.is_empty() {
+            return false;
+        }
+        let Some(windows) = cx.try_global::<NewWindows>().map(|it| it.0.clone()) else {
+            let text = "A remote folder opens in a window with no folder and no file \
+                        open: make a new window for it.";
+            tell(NotificationLevel::Info, text.into(), cx);
+            return true;
+        };
+        cx.defer(move |cx| {
+            if let Some(new) = windows(cx) {
+                let _ = new.update(cx, ask);
+            }
+        });
+        true
+    }
+
     /// Connects to `machine` away from this thread, with what ssh asks shown in the
     /// window, and then shows the user's folder there. Until then the window says that it
     /// is connecting, and Enter or Escape gives up.
@@ -148,7 +182,7 @@ impl Workspace {
                 match connected {
                     Ok(Ok((connection, files, home))) => {
                         this.keep_remote(connection, window, cx);
-                        this.browse_remote(Arc::new(files), name, home, window, cx);
+                        this.browse_remote(files, name, home, window, cx);
                     }
                     Ok(Err(why)) => {
                         let text = format!("{name} was not connected to: {why}");
@@ -163,7 +197,7 @@ impl Workspace {
 
     /// Says in the palette's place that `what` is waited for. Enter or Escape gives up:
     /// `stop` runs. What is shown, to know later whether it still is.
-    fn wait_remote(
+    pub(crate) fn wait_remote(
         &mut self,
         what: &str,
         stop: impl Fn(&mut Self) + 'static,
@@ -191,7 +225,7 @@ impl Workspace {
 
     /// What was waited for is there: the row that said so goes. `false` if the user gave
     /// up meanwhile, and nothing is to be done with it.
-    fn end_remote_wait(
+    pub(crate) fn end_remote_wait(
         &mut self,
         shown: EntityId,
         window: &mut Window,

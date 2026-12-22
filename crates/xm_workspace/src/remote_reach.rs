@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use gpui::{App, Global};
 use xm_project::{Files, FolderElsewhere};
-use xm_ssh::Connection;
 
 use crate::Workspace;
+use crate::remote::Remote;
 use crate::remote_index::list_files_there;
 
 /// What a window works through now. Nothing while it has no connection.
-type Through = Option<(Arc<dyn Files>, Connection)>;
+type Through = Option<(Arc<dyn Files>, Remote)>;
 
 /// How one folder is reached. Whoever asked keeps it after the window left the folder:
 /// from then on it reaches nothing.

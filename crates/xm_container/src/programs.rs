@@ -150,7 +150,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::tests::Running;
+    use crate::test_container::Running;
 
     /// Runs it to its end with `input`: what it printed, what it said, and how it ended.
     fn run(

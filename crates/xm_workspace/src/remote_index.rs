@@ -11,8 +11,9 @@ use std::process::Stdio;
 
 use gpui::{AppContext, Context};
 use xm_project::FileIndex;
-use xm_ssh::{Connection, quoted};
+use xm_ssh::quoted;
 
+use crate::remote::Remote;
 use crate::remote_open::tell;
 use crate::{NotificationLevel, Workspace};
 
@@ -26,10 +27,7 @@ const MOST_BYTES: usize = 64 * 1024 * 1024;
 /// The script is what `sh` reads, not an argument of ssh: the shell the user has there
 /// sees one word, and `root` is quoted in the script, so nothing in it is an option or a
 /// command.
-pub(crate) fn list_files_there(
-    connection: &Connection,
-    root: &Path,
-) -> Result<Vec<String>, String> {
+pub(crate) fn list_files_there(connection: &Remote, root: &Path) -> Result<Vec<String>, String> {
     let Some(root) = root.to_str() else {
         return Err("the path of the folder is not text".into());
     };
@@ -39,16 +37,23 @@ pub(crate) fn list_files_there(
          exec find . -name .git -prune -o -type f -print0\n",
         quoted(root)
     );
-    let mut ssh = connection.ssh(&[]);
-    ssh.arg("sh")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut ssh = ssh.spawn().map_err(|error| error.to_string())?;
-    if let Some(mut input) = ssh.stdin.take() {
-        let _ = input.write_all(script.as_bytes());
-    }
-    let output = ssh.wait_with_output().map_err(|error| error.to_string())?;
+    let output = match connection {
+        Remote::Ssh(connection) => {
+            let mut ssh = connection.ssh(&[]);
+            ssh.arg("sh")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut ssh = ssh.spawn().map_err(|error| error.to_string())?;
+            if let Some(mut input) = ssh.stdin.take() {
+                let _ = input.write_all(script.as_bytes());
+            }
+            ssh.wait_with_output()
+        }
+        // No shell of the user's in between: the script is a word of its own.
+        Remote::Container { docker, id } => docker.exec(id, &script, &[], None),
+    };
+    let output = output.map_err(|error| error.to_string())?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }

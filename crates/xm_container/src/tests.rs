@@ -4,51 +4,12 @@
 
 use std::io::ErrorKind;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use futures::executor::block_on;
 use xm_project::{Delete, Files, OpenError};
 
 use super::*;
-
-const IMAGE: &str = "alpine:3";
-
-/// A container of the tests, removed with them.
-pub(crate) struct Running(pub(crate) String);
-
-impl Running {
-    pub(crate) fn start(name: &str) -> Option<Self> {
-        let name = format!("xmide-test-{name}-{}", std::process::id());
-        let mut run = Command::new("docker");
-        run.args(["run", "-d", "--rm", "--pull=never", "--name", &name, IMAGE]);
-        run.args(["sleep", "600"]).stderr(Stdio::null());
-        let started = run.output().is_ok_and(|run| run.status.success());
-        if !started {
-            eprintln!("no container to test with: docker, or the image {IMAGE}, is not here");
-        }
-        started.then_some(Self(name))
-    }
-
-    /// What a command prints in it.
-    pub(crate) fn run(&self, command: &[&str]) -> String {
-        let mut exec = Command::new("docker");
-        let output = exec
-            .arg("exec")
-            .arg(&self.0)
-            .args(command)
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let mut remove = Command::new("docker");
-        remove.args(["rm", "-f", &self.0]).stdout(Stdio::null());
-        let _ = remove.stderr(Stdio::null()).status();
-    }
-}
+use crate::test_container::{IMAGE, Running};
 
 #[test]
 fn the_containers_that_run_are_listed_and_asked_what_they_lack() {

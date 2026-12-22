@@ -80,6 +80,7 @@ fn file(recent: &[PathBuf]) -> Menu {
         MenuItem::action("Open File...", OpenFile),
         MenuItem::action("Open Folder...", OpenFolder),
         MenuItem::action("Open Remote Folder...", OpenRemoteFolder),
+        MenuItem::action("Open Folder in Container...", OpenContainerFolder),
         MenuItem::submenu(menu("Open Recent", open_recent)),
         MenuItem::action("Reopen With...", ReopenWith),
         MenuItem::separator(),

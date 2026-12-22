@@ -101,7 +101,9 @@ mod project_roots;
 mod rail;
 mod rail_order;
 mod recent_folders;
+mod remote;
 mod remote_changes;
+mod remote_container;
 mod remote_index;
 mod remote_open;
 mod remote_reach;
@@ -274,6 +276,7 @@ actions!(
         OpenFile,
         OpenFolder,
         OpenRemoteFolder,
+        OpenContainerFolder,
         ReconnectRemote,
         DisconnectRemote,
         ClearRecent,
@@ -391,6 +394,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.open_remote_folder",
         "Open Remote Folder...",
         OpenRemoteFolder,
+    )?;
+    registry.register(
+        "workspace.open_container_folder",
+        "Open Folder in Container...",
+        OpenContainerFolder,
     )?;
     registry.register(
         "workspace.reconnect_remote",
@@ -597,7 +605,7 @@ pub struct Workspace {
     machine: Option<gpui::SharedString>,
     /// The connection to that machine: kept for as long as the window has its folder, or is
     /// choosing one. See `remote_open.rs`.
-    remote_connection: Option<xm_ssh::Connection>,
+    remote_connection: Option<remote::Remote>,
     /// Whether that connection is there, and what asks it now and then. See
     /// `remote_state.rs`.
     remote_state: remote_state::RemoteState,
@@ -1273,6 +1281,9 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &OpenRemoteFolder, window, cx| {
                 this.choose_remote_machine(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenContainerFolder, window, cx| {
+                this.choose_container(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ReconnectRemote, window, cx| {
                 this.reconnect_remote(window, cx);

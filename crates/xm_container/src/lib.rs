@@ -8,6 +8,8 @@
 
 mod files;
 mod programs;
+#[cfg(any(test, feature = "test-container"))]
+pub mod test_container;
 
 use std::io;
 use std::path::PathBuf;
@@ -73,6 +75,13 @@ impl Docker {
         Ok(containers)
     }
 
+    /// Whether a container is running, as far as the command says.
+    pub fn is_running(&self, container: &str) -> bool {
+        let mut inspect = Command::new(&self.program);
+        inspect.args(["inspect", "--format", "{{.State.Running}}", container]);
+        output(inspect).is_ok_and(|said| said.stdout.starts_with(b"true"))
+    }
+
     /// The files of a container that is running. Refused, saying which, if it lacks
     /// commands that reading and writing them takes.
     pub fn files(&self, container: &str) -> Result<ContainerFiles, String> {
@@ -104,7 +113,7 @@ impl Docker {
 
     /// Runs `script` in a container with `sh`, with `arguments` as its `$1`, `$2`...,
     /// and `input` as what it reads. Waits for it to end.
-    pub(crate) fn exec(
+    pub fn exec(
         &self,
         container: &str,
         script: &str,
