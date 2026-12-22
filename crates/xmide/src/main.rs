@@ -143,6 +143,14 @@ fn init_actions(cx: &mut App) {
         },
         cx,
     );
+    xm_workspace::NewWindows::set(
+        |cx| {
+            let window = open_main_window(cx);
+            cx.activate(true);
+            Some(window)
+        },
+        cx,
+    );
     // Later: the active window, which the new one goes beside, is handling the action now.
     cx.on_action(|_: &NewWindow, cx| {
         cx.defer(|cx| {

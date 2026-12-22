@@ -20225,3 +20225,89 @@ fn open_remote_folder_connects_browses_and_opens(cx: &mut TestAppContext) {
     });
     assert!(workspace.read_with(cx, |workspace, _| workspace.remote_connection.is_none()));
 }
+
+#[gpui::test]
+fn a_remote_folder_asked_for_in_a_window_with_a_folder_gets_a_new_window(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("remote-new-window", &["notes.txt"]);
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    let made = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let kept = made.clone();
+    cx.update(|_, cx| {
+        let make = move |cx: &mut gpui::App| {
+            let window = cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+                cx.new(|cx| Workspace::new(window, cx))
+            });
+            *kept.borrow_mut() = window.as_ref().ok().copied();
+            window.ok()
+        };
+        crate::NewWindows::set(make, cx);
+    });
+    cx.dispatch_action(crate::OpenRemoteFolder);
+    cx.run_until_parked();
+    // This window is as it was; the new one asks for the machine.
+    assert!(workspace.read_with(cx, |it, _| it.command_palette.is_none()));
+    let new = made.borrow().expect("a window was made");
+    let asks = new.update(cx, |it, _, _| {
+        it.command_palette.is_some() && it.project().is_none()
+    });
+    assert!(asks.unwrap());
+}
+
+#[gpui::test]
+fn a_slow_folder_of_another_machine_says_it_is_listed_and_can_be_given_up(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("remote-slow-list", &["src/main.rs"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    assert!(
+        cx.debug_bounds("start-workspace.open_remote_folder")
+            .is_some()
+    );
+    let files = |cx: &mut gpui::VisualTestContext| -> std::sync::Arc<dyn xm_project::Files> {
+        std::sync::Arc::new(SlowFiles {
+            executor: cx.executor(),
+            writes: std::sync::Mutex::default(),
+            elsewhere: true,
+        })
+    };
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let palette = workspace.command_palette.as_ref();
+            let rows = palette.map(|(it, _)| it.read(cx).rows().map(ToString::to_string).collect());
+            rows.unwrap_or_else(Vec::<String>::new)
+        })
+    };
+    let browse = |cx: &mut gpui::VisualTestContext| {
+        let files = files(cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.browse_remote(files, "ana@build".into(), root.clone(), window, cx);
+        });
+    };
+    let listing = format!(
+        "Listing {} on ana@build... Enter or Escape gives up",
+        root.display()
+    );
+
+    // Until the answer comes the window says what it waits for; then the folder shows.
+    browse(cx);
+    assert_eq!(rows(cx), std::slice::from_ref(&listing));
+    pass_time(300, cx);
+    assert_eq!(
+        rows(cx),
+        [
+            format!("Open {}", root.display()),
+            "..".into(),
+            "src/".into()
+        ]
+    );
+    cx.simulate_keystrokes("escape");
+
+    // Given up while it waits: the answer that comes later shows nothing.
+    browse(cx);
+    assert_eq!(rows(cx), [listing]);
+    cx.simulate_keystrokes("escape");
+    pass_time(300, cx);
+    assert_eq!(rows(cx), [""; 0]);
+}

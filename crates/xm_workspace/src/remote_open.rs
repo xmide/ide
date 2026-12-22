@@ -8,9 +8,10 @@
 //! has the folder.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, AppContext, Context, Global, SharedString, Window};
+use gpui::{App, AppContext, Context, EntityId, Global, SharedString, Window, WindowHandle};
 use xm_project::{Files, Folder};
 use xm_ssh::{Asker, Cancel, Connection, Destination, SftpFiles, Ssh};
 
@@ -21,6 +22,21 @@ use crate::{CommandPalette, Notification, NotificationLevel, PaletteEvent, Works
 pub struct RemoteSsh(pub Ssh);
 
 impl Global for RemoteSsh {}
+
+/// What makes a window with no folder, if it can.
+type Make = dyn Fn(&mut App) -> Option<WindowHandle<Workspace>>;
+
+/// How the application makes a window with no folder: a remote folder asked for in a
+/// window that has one opens there.
+pub struct NewWindows(Rc<Make>);
+
+impl Global for NewWindows {}
+
+impl NewWindows {
+    pub fn set(make: impl Fn(&mut App) -> Option<WindowHandle<Workspace>> + 'static, cx: &mut App) {
+        cx.set_global(Self(Rc::new(make)));
+    }
+}
 
 fn ssh(cx: &App) -> Ssh {
     let set = cx.try_global::<RemoteSsh>().map(|ssh| ssh.0.clone());
@@ -40,9 +56,17 @@ impl Workspace {
     /// no file: a window has one machine.
     pub fn choose_remote_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.is_some() || !self.open_files.is_empty() {
-            let text = "A remote folder opens in a window with no folder and no file open: \
-                        make a new window for it.";
-            return tell(NotificationLevel::Info, text.into(), cx);
+            // In a window of its own, which the application makes.
+            let Some(windows) = cx.try_global::<NewWindows>().map(|it| it.0.clone()) else {
+                let text = "A remote folder opens in a window with no folder and no file \
+                            open: make a new window for it.";
+                return tell(NotificationLevel::Info, text.into(), cx);
+            };
+            return cx.defer(move |cx| {
+                if let Some(new) = windows(cx) {
+                    let _ = new.update(cx, |it, window, cx| it.choose_remote_machine(window, cx));
+                }
+            });
         }
         self.file_finder = None;
         self.search_everywhere = None;
@@ -101,28 +125,14 @@ impl Workspace {
             let _ = tell_connected.send_blocking(connected);
         });
         let name = destination.to_string();
-        let row = format!("Connecting to {name}... Enter or Escape gives up");
-        let waiting = cx.new(|cx| {
-            let rows = [("cancel".into(), row.into())];
-            CommandPalette::pick(rows, "Connecting...", window, cx)
-        });
-        let subscription = cx.subscribe_in(
-            &waiting,
-            window,
-            move |this, _, _: &PaletteEvent, window, cx| {
-                cancel.cancel();
-                this.close_command_palette(window, cx);
-            },
-        );
-        let shown = waiting.entity_id();
-        self.command_palette = Some((waiting, subscription));
-        cx.notify();
+        let waited = format!("Connecting to {name}");
+        let shown = self.wait_remote(&waited, move |_| cancel.cancel(), window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let connected = connected.recv().await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let waiting = this.command_palette.as_ref();
-                if waiting.is_some_and(|(palette, _)| palette.entity_id() == shown) {
-                    this.close_command_palette(window, cx);
+                // Given up meanwhile: a connection that was made after all ends here.
+                if !this.end_remote_wait(shown, window, cx) {
+                    return;
                 }
                 match connected {
                     Ok(Ok((connection, files, home))) => {
@@ -140,8 +150,52 @@ impl Workspace {
         .detach();
     }
 
+    /// Says in the palette's place that `what` is waited for. Enter or Escape gives up:
+    /// `stop` runs. What is shown, to know later whether it still is.
+    fn wait_remote(
+        &mut self,
+        what: &str,
+        stop: impl Fn(&mut Self) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> EntityId {
+        let row = format!("{what}... Enter or Escape gives up");
+        let waiting = cx.new(|cx| {
+            let rows = [("cancel".into(), row.into())];
+            CommandPalette::pick(rows, "Waiting for the other machine...", window, cx)
+        });
+        let subscription = cx.subscribe_in(
+            &waiting,
+            window,
+            move |this, _, _: &PaletteEvent, window, cx| {
+                stop(this);
+                this.close_command_palette(window, cx);
+            },
+        );
+        let shown = waiting.entity_id();
+        self.command_palette = Some((waiting, subscription));
+        cx.notify();
+        shown
+    }
+
+    /// What was waited for is there: the row that said so goes. `false` if the user gave
+    /// up meanwhile, and nothing is to be done with it.
+    fn end_remote_wait(
+        &mut self,
+        shown: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let waiting = self.command_palette.as_ref();
+        let still = waiting.is_some_and(|(palette, _)| palette.entity_id() == shown);
+        if still {
+            self.close_command_palette(window, cx);
+        }
+        still
+    }
+
     /// Lists the folder at `path` of `machine`, and shows it to choose from.
-    fn browse_remote(
+    pub(crate) fn browse_remote(
         &mut self,
         files: Arc<dyn Files>,
         machine: String,
@@ -150,9 +204,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let listing = cx.background_spawn(files.folder(&path));
+        let waited = format!("Listing {} on {machine}", path.display());
+        // Giving up ends the connection, as in the list of folders.
+        let stop = |this: &mut Self| this.remote_connection = None;
+        let shown = self.wait_remote(&waited, stop, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let folder = listing.await;
             let _ = this.update_in(cx, |this, window, cx| match folder {
+                _ if !this.end_remote_wait(shown, window, cx) => {}
                 Ok(folder) => this.show_remote_folder(files, machine, folder, window, cx),
                 Err(error) => {
                     this.remote_connection = None;
