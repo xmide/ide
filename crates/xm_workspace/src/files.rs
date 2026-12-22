@@ -67,6 +67,27 @@ impl Workspace {
         }
     }
 
+    /// [`Self::ask_files`], and `then` with the answer, for what needs no window: now if it
+    /// came at once, later if not, and never if the workspace is gone before.
+    pub(crate) fn when_files<T: Send + 'static>(
+        &mut self,
+        request: FileTask<T>,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        match self.ask_files(request, cx) {
+            Ok(answer) => then(self, answer, cx),
+            Err(rest) => cx
+                .spawn(async move |workspace, cx| {
+                    let answer = rest.await;
+                    let then =
+                        |workspace: &mut Self, cx: &mut Context<Self>| then(workspace, answer, cx);
+                    workspace.update(cx, then).ok();
+                })
+                .detach(),
+        }
+    }
+
     /// The request that writes `text` to the file at `path` once every write of it asked
     /// for before has ended, so that they reach the file in that order. Its answer has how
     /// the file looks afterwards.

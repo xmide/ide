@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+futures.workspace = true
 ignore.workspace = true
 notify.workspace = true
 regex.workspace = true

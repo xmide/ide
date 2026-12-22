@@ -35,7 +35,7 @@ pub use file::{
     FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile, file_stamp,
     read_text_file, write_text_file,
 };
-pub use files::{FileTask, Files, LocalFiles};
+pub use files::{FileTask, Files, Folder, Listed, LocalFiles};
 pub use index::{FileChange, FileIndex, HiddenBy};
 pub use platform::{move_to_trash, user_data_dir};
 pub use rail_order::RailOrder;

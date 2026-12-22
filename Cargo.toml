@@ -12,6 +12,9 @@ repository = "https://github.com/xmide/ide"
 alacritty_terminal = { version = "0.26", default-features = false }
 # MIT OR Apache-2.0. Already built for GPUI; carries plugin events to the UI thread (xm_plugins).
 async-channel = "2"
+# MIT OR Apache-2.0. Already built for GPUI; several requests to a project's files asked
+# at once (xm_project, xm_workspace).
+futures = "0.3"
 # Unlicense OR MIT. Already built for `ignore`; the file patterns of language servers (xm_lsp)
 # and of the files a plugin asks for (xm_plugin_host).
 globset = "0.4"

@@ -9,7 +9,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use crate::file::{self, encode};
@@ -18,8 +18,33 @@ use crate::{FileFormat, FileStamp, MAX_FILE_SIZE, OpenError, TextFile};
 /// An answer of [`Files`] that is on its way.
 pub type FileTask<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
+/// What a directory has by one name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// As the directory spells it. Parts that are not valid Unicode are replaced.
+    pub name: String,
+    /// A directory, or a link to one. A link that leads nowhere is not.
+    pub is_directory: bool,
+}
+
+/// A directory as it is at one moment: what the folder of a [`Files`] answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folder {
+    /// Its path with links and `..` resolved: two paths that give the same one are the same
+    /// directory.
+    pub real_path: PathBuf,
+    /// Directories first, then by name without regard to case.
+    pub entries: Vec<Listed>,
+}
+
 /// The files of a machine.
 pub trait Files: Send + Sync {
+    /// What is in a directory, in no order. Only this directory, not the ones inside it.
+    fn list(&self, path: &Path) -> FileTask<io::Result<Vec<Listed>>>;
+
+    /// The path with links and `..` resolved. Fails if nothing is there.
+    fn real_path(&self, path: &Path) -> FileTask<io::Result<PathBuf>>;
+
     /// What a file has. One with more than `limit` bytes is refused without being read.
     fn read(&self, path: &Path, limit: u64) -> FileTask<Result<Vec<u8>, OpenError>>;
 
@@ -37,6 +62,25 @@ pub trait Files: Send + Sync {
 }
 
 impl dyn Files {
+    /// A directory in the order a file tree shows it, and where it really is.
+    pub fn folder(&self, path: &Path) -> FileTask<io::Result<Folder>> {
+        let both = futures::future::join(self.real_path(path), self.list(path));
+        Box::pin(async move {
+            // Asked at once: on another machine each is a trip there and back.
+            let (real_path, entries) = both.await;
+            let (real_path, mut entries) = (real_path?, entries?);
+            // The exact name comes last so that `a` and `A` always end up in the same order.
+            entries.sort_by_cached_key(|entry| {
+                (
+                    !entry.is_directory,
+                    entry.name.to_lowercase(),
+                    entry.name.clone(),
+                )
+            });
+            Ok(Folder { real_path, entries })
+        })
+    }
+
     /// Reads a file to show in an editor. Files over [`MAX_FILE_SIZE`] and files that are
     /// not UTF-8 are refused.
     pub fn read_text(&self, path: &Path) -> FileTask<Result<TextFile, OpenError>> {
@@ -60,6 +104,27 @@ impl dyn Files {
 pub struct LocalFiles;
 
 impl Files for LocalFiles {
+    fn list(&self, path: &Path) -> FileTask<io::Result<Vec<Listed>>> {
+        let path = path.to_path_buf();
+        Box::pin(async move {
+            // An entry that vanished or cannot be looked at is left out; the rest of the
+            // directory is still worth showing.
+            let entries = fs::read_dir(path)?.filter_map(Result::ok);
+            let listed = entries.map(|entry| Listed {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                // `metadata` follows links, so a link to a directory is a directory. It
+                // fails for a link that leads nowhere or to itself: that is shown as a file.
+                is_directory: fs::metadata(entry.path()).is_ok_and(|it| it.is_dir()),
+            });
+            Ok(listed.collect())
+        })
+    }
+
+    fn real_path(&self, path: &Path) -> FileTask<io::Result<PathBuf>> {
+        let path = path.to_path_buf();
+        Box::pin(async move { fs::canonicalize(path) })
+    }
+
     fn read(&self, path: &Path, limit: u64) -> FileTask<Result<Vec<u8>, OpenError>> {
         let path = path.to_path_buf();
         Box::pin(async move { file::read_bytes(&path, limit) })
@@ -81,7 +146,7 @@ impl Files for LocalFiles {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
     use std::task::{Context, Poll, Waker};
 
@@ -89,7 +154,7 @@ mod tests {
     use crate::LineEnding;
 
     /// The answer of the local files, which have it the first time they are asked.
-    fn now<T>(mut task: FileTask<T>) -> T {
+    pub(crate) fn now<T>(mut task: FileTask<T>) -> T {
         match task.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(answer) => answer,
             Poll::Pending => panic!("the local files answer at once"),

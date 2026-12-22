@@ -647,7 +647,7 @@ impl Workspace {
         let server = open.edits.first().map_or(NO_SERVER, |(server, _)| *server);
         let done = self.carry_out(server, plan, window, cx);
         if let (Ok(()), Some(pending)) = (done, open.pending) {
-            self.tell_moved(pending);
+            self.tell_moved(pending, cx);
         }
     }
 

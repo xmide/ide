@@ -67,6 +67,8 @@ pub(crate) enum Row {
     Entry { id: EntryId, depth: usize },
     /// Shown inside an expanded directory that could not be read.
     Unreadable { depth: usize, reason: String },
+    /// Shown inside an expanded directory whose content was asked for and has not come.
+    Loading { depth: usize },
     /// Where the name of a new file or directory is typed.
     NameField { depth: usize },
     /// Under the name field: why that name cannot be used.
@@ -166,11 +168,13 @@ pub(crate) fn visible_rows(
     }
     fn add_directory(tree: &mut Tree, directory: EntryId, depth: usize) {
         let worktree = tree.worktree;
-        if let Listing::Unreadable(reason) = worktree.entry(directory).listing() {
-            tree.rows.push(Row::Unreadable {
+        match worktree.entry(directory).listing() {
+            Listing::Unreadable(reason) => tree.rows.push(Row::Unreadable {
                 depth,
                 reason: reason.clone(),
-            });
+            }),
+            Listing::Loading => tree.rows.push(Row::Loading { depth }),
+            Listing::NotLoaded | Listing::Loaded(_) => {}
         }
         let is_shown = |id: &EntryId| {
             let entry = worktree.entry(*id);
@@ -359,7 +363,7 @@ impl Explorer {
         if !self.expanded.remove(&id) {
             if !self.has_nested(id) {
                 self.workspace
-                    .update(cx, |workspace, _| workspace.load_project_directory(id))
+                    .update(cx, |workspace, cx| workspace.load_project_directory(id, cx))
                     .ok();
             }
             self.expanded.insert(id);
@@ -434,12 +438,17 @@ impl Explorer {
     fn filter_changed(&mut self, text: String, cx: &mut Context<Self>) {
         self.filter = text.trim().to_owned();
         self.only = match self.filter.is_empty() {
-            true => None,
+            true => {
+                self.workspace
+                    .update(cx, |workspace, _| workspace.wanted_folders.clear())
+                    .ok();
+                None
+            }
             false => {
                 let filter = self.filter.clone();
-                let found = self
-                    .workspace
-                    .update(cx, |workspace, _| workspace.filter_project_files(&filter));
+                let found = self.workspace.update(cx, |workspace, cx| {
+                    workspace.filter_project_files(&filter, cx)
+                });
                 Some(found.ok().flatten().unwrap_or_default())
             }
         };
@@ -1000,6 +1009,10 @@ impl Explorer {
                         let reason = Shown::Label(reason.clone().into());
                         (*depth, None, None, "", None, reason)
                     }
+                    Row::Loading { depth } => {
+                        let loading = Shown::Label("Loading…".into());
+                        (*depth, None, None, "", None, loading)
+                    }
                     Row::NameField { depth } => (*depth, None, None, "", None, Shown::NameField),
                     Row::NameError { depth, message } => {
                         (*depth, None, None, "", None, Shown::Error(message.clone()))
@@ -1191,6 +1204,7 @@ impl Explorer {
                     format!("{}{}{end}{dimmed}", "  ".repeat(*depth), entry.name())
                 }
                 Row::Unreadable { depth, .. } => format!("{}(unreadable)", "  ".repeat(*depth)),
+                Row::Loading { depth } => format!("{}(loading)", "  ".repeat(*depth)),
                 Row::NameField { depth } => {
                     let name = self.name_edit.as_ref().unwrap().name_editor.read(cx);
                     format!("{}[{}]", "  ".repeat(*depth), name.buffer().text())
@@ -1316,9 +1330,25 @@ mod tests {
         std::fs::write(folder.join("src/main.rs"), "").unwrap();
         std::fs::write(folder.join("readme.md"), "").unwrap();
 
-        let mut worktree = Worktree::open(&folder).unwrap();
+        let files: std::sync::Arc<dyn xm_project::Files> =
+            std::sync::Arc::new(xm_project::LocalFiles);
+        let load = |worktree: &mut Worktree, id| {
+            let path = worktree.start_loading(id).unwrap();
+            let folder = futures::executor::block_on(files.folder(&path));
+            worktree.listed(id, &path, folder);
+        };
+        let mut worktree = Worktree::new(folder.canonicalize().unwrap());
         let root = worktree.root();
-        worktree.load(root);
+        // Asked for and not there yet: the tree says so, and then shows it.
+        worktree.start_loading(root);
+        let rows = |worktree: &Worktree| {
+            let (hidden, nesting) = (Excludes::default(), FileNesting::default());
+            visible_rows(worktree, &HashSet::new(), &hidden, &nesting, None).0
+        };
+        assert_eq!(rows(&worktree), [Row::Loading { depth: 0 }]);
+        let path = worktree.entry(root).path().to_path_buf();
+        let listed = futures::executor::block_on(files.folder(&path));
+        worktree.listed(root, &path, listed);
         let (src, readme) = (worktree.children(root)[0], worktree.children(root)[1]);
         let entry = |id, depth| Row::Entry { id, depth };
         let mut expanded = HashSet::new();
@@ -1334,7 +1364,7 @@ mod tests {
             [entry(src, 0), entry(readme, 0)]
         );
 
-        worktree.load(src);
+        load(&mut worktree, src);
         let (deep, main) = (worktree.children(src)[0], worktree.children(src)[1]);
         expanded.insert(src);
         assert_eq!(
@@ -1355,7 +1385,7 @@ mod tests {
         );
 
         // Expanded inside a collapsed directory: hidden, and back when the parent reopens.
-        worktree.load(deep);
+        load(&mut worktree, deep);
         let file = worktree.children(deep)[0];
         expanded.insert(deep);
         expanded.remove(&src);

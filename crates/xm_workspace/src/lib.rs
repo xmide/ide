@@ -564,6 +564,11 @@ pub struct Workspace {
     files: std::sync::Arc<dyn xm_project::Files>,
     /// The last write asked for of each file, closed once it ended. See `files.rs`.
     writes: HashMap<std::path::PathBuf, async_channel::Receiver<()>>,
+    /// What is known of how the project's tree is being read again (`project.rs`).
+    tree_refresh: project::TreeRefresh,
+    /// The folders of the project to read as soon as the tree has them: those that lead to
+    /// what the Explorer's filter found.
+    wanted_folders: HashSet<std::path::PathBuf>,
     /// Every file of that folder, listed in the background, for Go to File.
     file_index: Option<FileIndex>,
     /// The projects found in that folder. See `project_roots.rs`.
@@ -832,6 +837,8 @@ impl Workspace {
             project: None,
             files: std::sync::Arc::new(xm_project::LocalFiles),
             writes: HashMap::new(),
+            tree_refresh: project::TreeRefresh::default(),
+            wanted_folders: HashSet::new(),
             project_watch: None,
             settings_project: None,
             show_excluded_files: false,

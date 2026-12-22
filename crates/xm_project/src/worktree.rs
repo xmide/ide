@@ -1,19 +1,24 @@
-//! A folder on disk as a tree in memory.
+//! A folder as a tree in memory.
 //!
 //! A [`Worktree`] starts with only its root folder. The content of a directory is read when
-//! someone asks for it with [`Worktree::load`], typically when the user expands it in the
-//! file tree, so opening a huge project costs the same as opening a small one.
+//! someone asks for it, typically when the user expands it in the file tree, so opening a
+//! huge project costs the same as opening a small one.
+//!
+//! The worktree reads nothing itself: the folder may be on another machine (decision-54).
+//! It says what to ask the project's [`Files`](crate::Files) ([`Worktree::start_loading`],
+//! [`Worktree::to_refresh`]) and takes each answer when it comes ([`Worktree::listed`]).
 //!
 //! Entries live in one list and refer to each other by [`EntryId`], their position in it.
 //! That avoids a tree of owned nodes, which is awkward to walk and borrow in Rust, and gives
 //! every entry a small, copyable name that stays valid as long as the worktree does.
 //!
 //! The folder changes behind the worktree's back: other programs create and delete files.
-//! [`Worktree::refresh`] reads again what was read before and takes the differences.
+//! Asking again for what was read before takes the differences.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+use crate::Folder;
 
 /// Names an entry of a [`Worktree`]. Only meaningful for the worktree it came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,6 +37,8 @@ pub enum EntryKind {
 pub enum Listing {
     /// Nobody asked yet. Files stay in this state.
     NotLoaded,
+    /// Asked for the first time, and the answer has not come.
+    Loading,
     /// The entries inside: directories first, then by name without regard to case.
     Loaded(Vec<EntryId>),
     /// The directory could not be read; the text says why, for showing to the user.
@@ -46,6 +53,8 @@ pub struct Entry {
     kind: EntryKind,
     parent: Option<EntryId>,
     listing: Listing,
+    /// Where a directory that was read really is, links resolved.
+    real_path: Option<PathBuf>,
 }
 
 impl Entry {
@@ -55,7 +64,7 @@ impl Entry {
         &self.name
     }
 
-    /// The full path on disk.
+    /// The full path, on the machine of the project.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -82,34 +91,26 @@ impl Entry {
 #[derive(Debug)]
 pub struct Worktree {
     /// Every entry seen so far. The root is the first; an entry is never removed, so an
-    /// [`EntryId`] stays valid. An entry that is gone from disk stays here too, only no
-    /// directory lists it any more.
+    /// [`EntryId`] stays valid. An entry that is gone from the folder stays here too, only
+    /// no directory lists it any more.
     entries: Vec<Entry>,
 }
 
 impl Worktree {
-    /// Starts a worktree on a folder. Nothing inside it is read yet.
-    ///
-    /// Fails if the path does not exist or is not a directory.
-    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        // The real, absolute path: links and `..` resolved.
-        let path = fs::canonicalize(path)?;
-        if !path.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotADirectory,
-                format!("{} is not a directory", path.display()),
-            ));
-        }
+    /// Starts a worktree on the folder at `path`, which is its real, absolute path: links
+    /// and `..` resolved. Nothing inside it is read yet.
+    pub fn new(path: PathBuf) -> Self {
         let root = Entry {
             name: name_of(&path),
+            real_path: Some(path.clone()),
             path,
             kind: EntryKind::Directory,
             parent: None,
             listing: Listing::NotLoaded,
         };
-        Ok(Self {
+        Self {
             entries: vec![root],
-        })
+        }
     }
 
     /// The folder the worktree was opened on.
@@ -131,27 +132,26 @@ impl Worktree {
     pub fn children(&self, id: EntryId) -> &[EntryId] {
         match &self.entry(id).listing {
             Listing::Loaded(children) => children,
-            Listing::NotLoaded | Listing::Unreadable(_) => &[],
+            Listing::NotLoaded | Listing::Loading | Listing::Unreadable(_) => &[],
         }
     }
 
-    /// Reads the content of a directory from disk, once: a directory already loaded (or
-    /// found unreadable) is left as it is, and so is a file. Returns what is known after.
+    /// The path to ask the files for, to read the content of a directory for the first
+    /// time; the answer goes to [`Self::listed`], and until then the directory is
+    /// [`Listing::Loading`]. `None`, and nothing to ask, for a directory that was asked for
+    /// before and for a file.
     ///
     /// Only this directory is read, not the ones inside it.
-    pub fn load(&mut self, id: EntryId) -> &Listing {
-        let entry = self.entry(id);
-        if entry.is_directory() && entry.listing == Listing::NotLoaded {
-            let listing = match self.read_directory(id) {
-                Ok(children) => Listing::Loaded(children),
-                Err(error) => Listing::Unreadable(error.to_string()),
-            };
-            self.entries[id.0].listing = listing;
+    pub fn start_loading(&mut self, id: EntryId) -> Option<PathBuf> {
+        let entry = &mut self.entries[id.0];
+        if !entry.is_directory() || entry.listing != Listing::NotLoaded {
+            return None;
         }
-        &self.entry(id).listing
+        entry.listing = Listing::Loading;
+        Some(entry.path.clone())
     }
 
-    /// The paths of the directories that were loaded, the root first: what a tree drawn
+    /// The paths of the directories that were asked for, the root first: what a tree drawn
     /// from the worktree may be showing, and so what is worth watching for changes.
     pub fn loaded_directories(&self) -> Vec<&Path> {
         let mut directories = Vec::new();
@@ -164,47 +164,72 @@ impl Worktree {
         directories
     }
 
-    /// Reads from disk again every directory that was loaded, and says whether anything is
-    /// different. Directories nobody asked for stay unread.
+    /// Every directory that was read, with the path to ask the files for again, to see
+    /// what changed; each answer goes to [`Self::listed`]. Directories nobody asked for
+    /// stay unread, and one whose first answer has not come is not asked twice.
+    pub fn to_refresh(&self) -> Vec<(EntryId, PathBuf)> {
+        let mut directories = Vec::new();
+        let mut pending = vec![self.root()];
+        while let Some(id) = pending.pop() {
+            let entry = self.entry(id);
+            // An unreadable one is worth another try: it may be readable now.
+            if matches!(entry.listing, Listing::Loaded(_) | Listing::Unreadable(_)) {
+                directories.push((id, entry.path.clone()));
+            }
+            pending.extend(self.children(id));
+        }
+        directories
+    }
+
+    /// Takes what the files answered for the directory `id`, asked at `path`. Returns
+    /// whether its listing is different now. An answer nobody is waiting for (the directory
+    /// was never asked for, or `id` is of another worktree) is left aside.
     ///
     /// An entry that is still there (same name, still a file or still a directory) keeps
     /// its [`EntryId`] and, for a directory, what was loaded inside it. So a file tree drawn
     /// from the worktree keeps its expanded folders. A renamed entry is a new one.
-    pub fn refresh(&mut self) -> bool {
-        let mut changed = false;
-        let mut pending = vec![self.root()];
-        while let Some(id) = pending.pop() {
-            changed |= self.refresh_directory(id);
-            let loaded = |child: &&EntryId| self.entry(**child).listing != Listing::NotLoaded;
-            pending.extend(self.children(id).iter().filter(loaded));
-        }
-        changed
-    }
-
-    /// Reads one loaded directory again. Returns whether its listing changed.
-    fn refresh_directory(&mut self, id: EntryId) -> bool {
-        let old = match &self.entry(id).listing {
+    pub fn listed(&mut self, id: EntryId, path: &Path, answer: io::Result<Folder>) -> bool {
+        let Some(entry) = self.entries.get(id.0).filter(|entry| entry.path == path) else {
+            return false;
+        };
+        let old = match &entry.listing {
             Listing::NotLoaded => return false,
             Listing::Loaded(children) => children.clone(),
-            // Worth another try: it may be readable now.
-            Listing::Unreadable(_) => Vec::new(),
+            Listing::Loading | Listing::Unreadable(_) => Vec::new(),
         };
-        let listing = match self.scan_directory(id) {
-            Ok(found) => {
-                let children = found.into_iter().map(|entry| {
+        let answer = answer.and_then(|folder| {
+            self.check_not_a_loop(id, &folder.real_path)?;
+            Ok(folder)
+        });
+        let listing = match answer {
+            Ok(folder) => {
+                let children = folder.entries.into_iter().map(|found| {
+                    let kind = match found.is_directory {
+                        true => EntryKind::Directory,
+                        false => EntryKind::File,
+                    };
                     let same = |child: &&EntryId| {
                         let known = self.entry(**child);
-                        known.name == entry.name && known.kind == entry.kind
+                        known.name == found.name && known.kind == kind
                     };
                     match old.iter().find(same) {
                         Some(known) => *known,
                         None => {
-                            self.entries.push(entry);
+                            self.entries.push(Entry {
+                                path: path.join(&found.name),
+                                name: found.name,
+                                kind,
+                                parent: Some(id),
+                                listing: Listing::NotLoaded,
+                                real_path: None,
+                            });
                             EntryId(self.entries.len() - 1)
                         }
                     }
                 });
-                Listing::Loaded(children.collect())
+                let children = children.collect();
+                self.entries[id.0].real_path = Some(folder.real_path);
+                Listing::Loaded(children)
             }
             Err(error) => Listing::Unreadable(error.to_string()),
         };
@@ -213,60 +238,13 @@ impl Worktree {
         changed
     }
 
-    /// Reads one directory and adds what is in it to the entries, sorted.
-    fn read_directory(&mut self, id: EntryId) -> io::Result<Vec<EntryId>> {
-        let found = self.scan_directory(id)?;
-        let first = self.entries.len();
-        self.entries.extend(found);
-        Ok((first..self.entries.len()).map(EntryId).collect())
-    }
-
-    /// What is in a directory on disk right now, in display order. Nothing is kept.
-    fn scan_directory(&self, id: EntryId) -> io::Result<Vec<Entry>> {
-        let directory = self.entry(id).path.clone();
-        self.check_not_a_loop(id, &directory)?;
-
-        let mut found: Vec<Entry> = fs::read_dir(&directory)?
-            // An entry that vanished or cannot be looked at is left out; the rest of the
-            // directory is still worth showing.
-            .filter_map(Result::ok)
-            .map(|dir_entry| {
-                let path = dir_entry.path();
-                // `metadata` follows links, so a link to a directory is a directory. It
-                // fails for a link that leads nowhere or to itself: that is shown as a file.
-                let is_directory = fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir());
-                Entry {
-                    name: dir_entry.file_name().to_string_lossy().into_owned(),
-                    path,
-                    kind: match is_directory {
-                        true => EntryKind::Directory,
-                        false => EntryKind::File,
-                    },
-                    parent: Some(id),
-                    listing: Listing::NotLoaded,
-                }
-            })
-            .collect();
-        // Directories first, then names without regard to case. The exact name comes last
-        // so that `a` and `A` always end up in the same order.
-        found.sort_by_cached_key(|entry| {
-            (
-                !entry.is_directory(),
-                entry.name.to_lowercase(),
-                entry.name.clone(),
-            )
-        });
-        Ok(found)
-    }
-
     /// Refuses a directory that is really one of the directories containing it, reached
     /// through a link. Following it would show the same tree inside itself without end.
-    fn check_not_a_loop(&self, id: EntryId, directory: &Path) -> io::Result<()> {
-        let real = fs::canonicalize(directory)?;
+    fn check_not_a_loop(&self, id: EntryId, real_path: &Path) -> io::Result<()> {
         let mut ancestor = self.entry(id).parent;
         while let Some(current) = ancestor {
             let entry = self.entry(current);
-            if fs::canonicalize(&entry.path).is_ok_and(|path| path == real) {
+            if entry.real_path.as_deref() == Some(real_path) {
                 return Err(io::Error::other(format!(
                     "a link back to {}, which contains it",
                     entry.path.display()
@@ -289,7 +267,35 @@ fn name_of(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::tests::now;
+    use crate::{Files, LocalFiles};
+    use std::fs;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A worktree on a folder of the disk.
+    fn open(path: &Path) -> Worktree {
+        Worktree::new(fs::canonicalize(path).unwrap())
+    }
+
+    /// Reads a directory from the disk, if it was not read before. What is known after.
+    fn load(worktree: &mut Worktree, id: EntryId) -> &Listing {
+        let files: Arc<dyn Files> = Arc::new(LocalFiles);
+        if let Some(path) = worktree.start_loading(id) {
+            worktree.listed(id, &path, now(files.folder(&path)));
+        }
+        worktree.entry(id).listing()
+    }
+
+    /// Reads again from the disk what was read. Whether anything is different.
+    fn refresh(worktree: &mut Worktree) -> bool {
+        let files: Arc<dyn Files> = Arc::new(LocalFiles);
+        let mut changed = false;
+        for (id, path) in worktree.to_refresh() {
+            changed |= worktree.listed(id, &path, now(files.folder(&path)));
+        }
+        changed
+    }
 
     /// A directory that exists for the length of a test and is deleted with everything in
     /// it afterwards.
@@ -333,7 +339,7 @@ mod tests {
     /// Loads a directory and returns the names in it, in order, directories marked with a
     /// trailing `/`.
     fn names(worktree: &mut Worktree, id: EntryId) -> Vec<String> {
-        worktree.load(id);
+        load(worktree, id);
         worktree
             .children(id)
             .iter()
@@ -360,7 +366,7 @@ mod tests {
     fn entries_have_a_name_a_path_and_a_kind() {
         let temp = TempDir::new();
         temp.file("src/main.rs").file("README.md");
-        let mut worktree = Worktree::open(&temp.0).unwrap();
+        let mut worktree = open(&temp.0);
         let root = worktree.root();
         // The path of the root is the real one (on macOS the temporary folder is a link).
         let root_path = fs::canonicalize(&temp.0).unwrap();
@@ -392,7 +398,7 @@ mod tests {
             .dir("zeta")
             .dir("Alpha")
             .dir("beta");
-        let mut worktree = Worktree::open(&temp.0).unwrap();
+        let mut worktree = open(&temp.0);
         let root = worktree.root();
         assert_eq!(
             names(&mut worktree, root),
@@ -406,7 +412,7 @@ mod tests {
     fn a_directory_is_only_read_when_asked() {
         let temp = TempDir::new();
         temp.file("a/b/deep.txt").file("top.txt");
-        let mut worktree = Worktree::open(&temp.0).unwrap();
+        let mut worktree = open(&temp.0);
         let root = worktree.root();
         // Nothing but the root until someone asks.
         assert_eq!(worktree.entry_count(), 1);
@@ -427,24 +433,45 @@ mod tests {
         temp.file("a/later.txt");
         assert_eq!(names(&mut worktree, a), ["b/", "late.txt"]);
         let top = child(&worktree, root, "top.txt");
-        assert_eq!(worktree.load(top), &Listing::NotLoaded);
+        assert_eq!(load(&mut worktree, top), &Listing::NotLoaded);
         assert_eq!(worktree.entry_count(), 5);
     }
 
     #[test]
     fn an_empty_directory_loads_as_empty() {
         let temp = TempDir::new();
-        let mut worktree = Worktree::open(&temp.0).unwrap();
+        let mut worktree = open(&temp.0);
         let root = worktree.root();
-        assert_eq!(worktree.load(root), &Listing::Loaded(Vec::new()));
+        assert_eq!(load(&mut worktree, root), &Listing::Loaded(Vec::new()));
     }
 
     #[test]
-    fn only_an_existing_directory_can_be_opened() {
+    fn a_folder_that_is_a_file_or_is_not_there_says_why_and_an_answer_not_asked_for_is_left() {
         let temp = TempDir::new();
         temp.file("file.txt");
-        assert!(Worktree::open(temp.0.join("file.txt")).is_err());
-        assert!(Worktree::open(temp.0.join("missing")).is_err());
+        for name in ["file.txt", "missing"] {
+            let mut worktree = Worktree::new(temp.0.join(name));
+            let root = worktree.root();
+            let listing = load(&mut worktree, root);
+            assert!(matches!(listing, Listing::Unreadable(_)), "{listing:?}");
+        }
+
+        let files: Arc<dyn Files> = Arc::new(LocalFiles);
+        let mut worktree = open(&temp.0);
+        let root = worktree.root();
+        let path = worktree.entry(root).path().to_path_buf();
+        // Nobody asked for the root yet; and while it is on its way it is not asked twice.
+        assert!(!worktree.listed(root, &path, now(files.folder(&path))));
+        assert!(worktree.to_refresh().is_empty());
+        assert_eq!(worktree.start_loading(root), Some(path.clone()));
+        assert_eq!(worktree.entry(root).listing(), &Listing::Loading);
+        assert_eq!(worktree.start_loading(root), None);
+        assert!(worktree.to_refresh().is_empty());
+        // An answer for another path is not this directory's.
+        let other = now(files.folder(&path));
+        assert!(!worktree.listed(root, &path.join("file.txt"), other));
+        assert!(worktree.listed(root, &path, now(files.folder(&path))));
+        assert_eq!(worktree.to_refresh(), [(root, path)]);
     }
 
     #[cfg(unix)]
@@ -456,12 +483,12 @@ mod tests {
         let locked_path = temp.0.join("locked");
         fs::set_permissions(&locked_path, fs::Permissions::from_mode(0o000)).unwrap();
 
-        let mut worktree = Worktree::open(&temp.0).unwrap();
+        let mut worktree = open(&temp.0);
         let root = worktree.root();
         assert_eq!(names(&mut worktree, root), ["locked/", "open/"]);
         let locked = child(&worktree, root, "locked");
         let open = child(&worktree, root, "open");
-        let listing = worktree.load(locked).clone();
+        let listing = load(&mut worktree, locked).clone();
         // Give the permissions back before asserting, so the folder can be deleted.
         fs::set_permissions(&locked_path, fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -477,7 +504,7 @@ mod tests {
             .file("src/main.rs")
             .file("docs/guide.md")
             .file("readme.md");
-        let mut worktree = Worktree::open(&temp.0).unwrap();
+        let mut worktree = open(&temp.0);
         let root = worktree.root();
         assert_eq!(names(&mut worktree, root), ["docs/", "src/", "readme.md"]);
         let src = child(&worktree, root, "src");
@@ -488,7 +515,7 @@ mod tests {
         );
         assert_eq!(names(&mut worktree, deep), ["file.rs"]);
         // Nothing happened on disk: nothing changes.
-        assert!(!worktree.refresh());
+        assert!(!refresh(&mut worktree));
 
         // Created, deleted and renamed, at two levels; and a change inside `docs`, which
         // was never loaded.
@@ -499,8 +526,8 @@ mod tests {
             temp.0.join("src/deep/renamed.rs"),
         )
         .unwrap();
-        assert!(worktree.refresh());
-        assert!(!worktree.refresh());
+        assert!(refresh(&mut worktree));
+        assert!(!refresh(&mut worktree));
 
         assert_eq!(names(&mut worktree, root), ["docs/", "src/", "new.txt"]);
         // What is still there is the same entry, with what was loaded inside it.
@@ -520,7 +547,7 @@ mod tests {
     fn refresh_follows_a_name_that_changes_kind_and_a_folder_that_goes_and_comes_back() {
         let temp = TempDir::new();
         temp.file("thing").file("sub/file.txt");
-        let mut worktree = Worktree::open(&temp.0).unwrap();
+        let mut worktree = open(&temp.0);
         let root = worktree.root();
         assert_eq!(names(&mut worktree, root), ["sub/", "thing"]);
         let (sub, thing) = (
@@ -532,26 +559,26 @@ mod tests {
         // A file replaced by a directory of the same name is another entry.
         fs::remove_file(temp.0.join("thing")).unwrap();
         temp.dir("thing");
-        assert!(worktree.refresh());
+        assert!(refresh(&mut worktree));
         assert_eq!(names(&mut worktree, root), ["sub/", "thing/"]);
         assert_ne!(child(&worktree, root, "thing"), thing);
 
         // A loaded directory that is deleted is gone from the tree; the old id still
         // answers, it is just not listed any more.
         fs::remove_dir_all(temp.0.join("sub")).unwrap();
-        assert!(worktree.refresh());
+        assert!(refresh(&mut worktree));
         assert_eq!(names(&mut worktree, root), ["thing/"]);
         assert_eq!(worktree.entry(sub).name(), "sub");
 
         // The whole folder gone: the root says why it cannot be read. Back again: it can.
         fs::remove_dir_all(&temp.0).unwrap();
-        assert!(worktree.refresh());
+        assert!(refresh(&mut worktree));
         assert!(matches!(
             worktree.entry(root).listing(),
             Listing::Unreadable(_)
         ));
         temp.file("back.txt");
-        assert!(worktree.refresh());
+        assert!(refresh(&mut worktree));
         assert_eq!(names(&mut worktree, root), ["back.txt"]);
     }
 
@@ -566,7 +593,7 @@ mod tests {
         symlink(temp.0.join("nowhere"), temp.0.join("sub/broken")).unwrap();
         symlink(temp.0.join("sub/itself"), temp.0.join("sub/itself")).unwrap();
 
-        let mut worktree = Worktree::open(&temp.0).unwrap();
+        let mut worktree = open(&temp.0);
         let root = worktree.root();
         assert_eq!(names(&mut worktree, root), ["other/", "sub/"]);
         let sub = child(&worktree, root, "sub");
@@ -578,10 +605,10 @@ mod tests {
 
         // The link back to the root is not followed.
         let up = child(&worktree, sub, "up");
-        assert!(matches!(worktree.load(up), Listing::Unreadable(_)));
+        assert!(matches!(load(&mut worktree, up), Listing::Unreadable(_)));
         assert!(worktree.children(up).is_empty());
         // A link to a directory elsewhere is.
         let sideways = child(&worktree, sub, "sideways");
-        assert_eq!(worktree.load(sideways), &Listing::Loaded(Vec::new()));
+        assert_eq!(load(&mut worktree, sideways), &Listing::Loaded(Vec::new()));
     }
 }

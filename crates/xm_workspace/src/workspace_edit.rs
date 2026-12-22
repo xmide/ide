@@ -1031,12 +1031,15 @@ impl Workspace {
         let renames = renames(&steps);
         if !made.resources.is_empty() {
             // The tree still has them where they were.
-            let from = |(from, _): &(PathBuf, PathBuf)| self.entry_at(from);
-            let entries: Vec<Option<EntryId>> = renames.iter().map(from).collect();
+            let mut entries: Vec<Option<EntryId>> = Vec::new();
+            for (from, _) in &renames {
+                entries.push(self.entry_at(from, cx));
+            }
             self.follow_resources(moves, window, cx);
             self.tell_renamed(&renames);
             for ((_, to), old) in renames.iter().zip(entries) {
-                if let (Some(explorer), Some(old), Some(new)) = (&explorer, old, self.entry_at(to))
+                if let (Some(explorer), Some(old), Some(new)) =
+                    (&explorer, old, self.entry_at(to, cx))
                 {
                     let moved = Moved::later(new);
                     explorer.update(cx, |explorer, cx| explorer.follow(old, moved, cx));

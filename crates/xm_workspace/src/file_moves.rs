@@ -345,7 +345,7 @@ impl Workspace {
                 match made {
                     Ok(made) => {
                         self.remember(made);
-                        self.tell_moved(pending.take().expect("checked above"));
+                        self.tell_moved(pending.take().expect("checked above"), cx);
                     }
                     Err(why) => problem = Some(why),
                 }
@@ -367,7 +367,7 @@ impl Workspace {
         // Still here if nothing was shown or made.
         if let Some(pending) = pending {
             match self.move_now(&from, &to, cx) {
-                Ok(_) => self.tell_moved(pending),
+                Ok(_) => self.tell_moved(pending, cx),
                 Err(error) => {
                     let text = format!("'{name}' could not be moved: {error}");
                     let level = NotificationLevel::Error;
@@ -400,12 +400,12 @@ impl Workspace {
         self.refresh_project(cx);
         self.move_open_files(from, to, cx);
         self.tell_renamed(&[(from.to_path_buf(), to.to_path_buf())]);
-        Ok(self.entry_at(to))
+        Ok(self.entry_at(to, cx))
     }
 
     /// Whoever asked for the move hears that it was made.
-    pub(crate) fn tell_moved(&mut self, pending: PendingMove) {
-        if let Some(entry) = self.entry_at(&pending.to) {
+    pub(crate) fn tell_moved(&mut self, pending: PendingMove, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entry_at(&pending.to, cx) {
             let _ = pending.moved.try_send(entry);
         }
     }
@@ -423,12 +423,15 @@ impl Workspace {
     }
 
     /// The project's entry at `path`, its directories read on the way to it.
-    pub(crate) fn entry_at(&mut self, path: &Path) -> Option<EntryId> {
+    ///
+    /// `None` also while one of them is still being read: with files that take long, the
+    /// first time this only starts reading.
+    pub(crate) fn entry_at(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<EntryId> {
         let project = self.project.as_ref()?;
         let mut entry = project.root();
         let inside = path.strip_prefix(project.entry(entry).path()).ok()?;
         for name in inside {
-            self.load_project_directory(entry);
+            self.load_project_directory(entry, cx);
             let project = self.project.as_ref()?;
             let named = |id: &&EntryId| name == project.entry(**id).name();
             entry = *project.children(entry).iter().find(named)?;

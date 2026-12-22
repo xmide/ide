@@ -19073,6 +19073,20 @@ impl SlowFiles {
 }
 
 impl xm_project::Files for SlowFiles {
+    fn list(
+        &self,
+        path: &std::path::Path,
+    ) -> xm_project::FileTask<std::io::Result<Vec<xm_project::Listed>>> {
+        self.later(SLOW, xm_project::LocalFiles.list(path))
+    }
+
+    fn real_path(
+        &self,
+        path: &std::path::Path,
+    ) -> xm_project::FileTask<std::io::Result<std::path::PathBuf>> {
+        self.later(SLOW, xm_project::LocalFiles.real_path(path))
+    }
+
     fn read(
         &self,
         path: &std::path::Path,
@@ -19250,4 +19264,102 @@ fn two_saves_of_a_file_reach_it_in_the_order_they_were_asked_for(cx: &mut TestAp
     assert_eq!(on_disk(), "abczero\n");
     assert_eq!(editors_state(&workspace, cx)[0].0, "abcdzero\n");
     assert_eq!(modified_marks(&workspace, cx), [true]);
+}
+
+#[gpui::test]
+fn a_folder_that_takes_long_to_list_says_so_and_the_window_goes_on(cx: &mut TestAppContext) {
+    let folder = TestFolder::new(
+        "slow-tree",
+        &[
+            "docs/guide.md",
+            "src/deep/file.rs",
+            "src/main.rs",
+            "readme.md",
+        ],
+    );
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    use_slow_files(&workspace, &[], cx);
+    let click_row = |index, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_click(explorer_row(index), gpui::Modifiers::default());
+    };
+
+    // The folder is open at once, and its tree says that it is on its way.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    assert_eq!(explorer_rows(&explorer, cx), ["(loading)"]);
+    pass_time(100, cx);
+    assert_eq!(explorer_rows(&explorer, cx), ["docs/", "src/", "readme.md"]);
+
+    // So does a directory that is expanded, and another can be meanwhile: neither waits
+    // for the other.
+    click_row(1, cx);
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["docs/", "src/", "  (loading)", "readme.md"]
+    );
+    click_row(0, cx);
+    let both = ["docs/", "  (loading)", "src/", "  (loading)", "readme.md"];
+    assert_eq!(explorer_rows(&explorer, cx), both);
+    // Collapsed and expanded again while it is read, it is not asked for twice.
+    click_row(0, cx);
+    click_row(0, cx);
+    assert_eq!(explorer_rows(&explorer, cx), both);
+    pass_time(100, cx);
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        [
+            "docs/",
+            "  guide.md",
+            "src/",
+            "  deep/",
+            "  main.rs",
+            "readme.md"
+        ]
+    );
+
+    // The window is closed while a directory is read.
+    click_row(3, cx);
+    cx.update(|window, _| window.remove_window());
+    pass_time(300, cx);
+}
+
+#[gpui::test]
+fn refreshing_the_tree_asks_for_its_open_folders_at_once(cx: &mut TestAppContext) {
+    let names = ["a", "b", "c", "d", "e"];
+    let files = names.map(|name| format!("{name}/old.txt"));
+    let folder = TestFolder::new("slow-refresh", &files.each_ref().map(String::as_str));
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    use_slow_files(&workspace, &[], cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    pass_time(100, cx);
+    // From the last one up, so that the rows above stay where they are.
+    for index in (0..names.len()).rev() {
+        cx.simulate_click(explorer_row(index), gpui::Modifiers::default());
+    }
+    pass_time(100, cx);
+    let rows = |file: &str| {
+        let rows = names.map(|name| [format!("{name}/"), format!("  {file}")]);
+        rows.into_iter().flatten().collect::<Vec<_>>()
+    };
+    assert_eq!(explorer_rows(&explorer, cx), rows("old.txt"));
+
+    for name in names {
+        std::fs::rename(
+            folder.0.join(name).join("old.txt"),
+            folder.0.join(name).join("new.txt"),
+        )
+        .unwrap();
+    }
+    workspace.update(cx, |workspace, cx| workspace.refresh_project(cx));
+    // The tree shows what it had until the answers come.
+    assert_eq!(explorer_rows(&explorer, cx), rows("old.txt"));
+    // Six folders, each as long to answer as any: one after another would take three times
+    // this. (Twice one answer, as the folder's watcher may have asked just before.)
+    pass_time(200, cx);
+    assert_eq!(explorer_rows(&explorer, cx), rows("new.txt"));
 }

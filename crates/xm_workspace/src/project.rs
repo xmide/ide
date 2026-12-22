@@ -1,6 +1,6 @@
 //! The workspace's project: the folder the user opened, if any.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,15 @@ use crate::{Dock, Explorer, Workspace};
 /// How often the workspace looks whether the project's folder changed. Changes that come
 /// together (a build writing a hundred files) are then one refresh, not a hundred.
 pub(crate) const WATCH_INTERVAL: Duration = Duration::from_millis(300);
+
+/// How the project's tree is being read again.
+#[derive(Default)]
+pub(crate) struct TreeRefresh {
+    /// Asked, and the answers have not all come.
+    running: bool,
+    /// Asked again meanwhile: once the answers come they may be old already.
+    again: bool,
+}
 
 /// What the system calls a window without a folder.
 const NO_FOLDER_TITLE: &str = "xmide";
@@ -32,54 +41,83 @@ impl Workspace {
         self.project.as_ref()
     }
 
-    /// Reads a directory of the project from disk, if that was not done yet, and watches it
-    /// for changes from then on. For the file tree, when a directory is expanded.
-    pub fn load_project_directory(&mut self, id: EntryId) {
-        if let Some(project) = self.project.as_mut() {
-            project.load(id);
-        }
+    /// Asks the files for a directory of the project, if that was not done yet, and watches
+    /// it for changes from then on. For the file tree, when a directory is expanded. Until
+    /// the answer comes the directory is [`xm_project::Listing::Loading`].
+    pub fn load_project_directory(&mut self, id: EntryId, cx: &mut Context<Self>) {
+        let asked = self.project.as_mut().and_then(|it| it.start_loading(id));
         self.watch_loaded_directories();
+        let Some(path) = asked else {
+            return;
+        };
+        let request = self.files.folder(&path);
+        self.when_files(request, cx, move |this, answer, cx| {
+            if let Some(project) = this.project.as_mut() {
+                project.listed(id, &path, answer);
+            }
+            this.load_wanted_folders(id, cx);
+            cx.notify();
+        });
+    }
+
+    /// Reads the wanted folders that the tree has under the directory `id`, at any depth.
+    /// One that is not read yet does the same with its own when its answer comes.
+    fn load_wanted_folders(&mut self, id: EntryId, cx: &mut Context<Self>) {
+        let Some(project) = self
+            .project
+            .as_ref()
+            .filter(|_| !self.wanted_folders.is_empty())
+        else {
+            return;
+        };
+        let wanted = |child: &&EntryId| self.wanted_folders.contains(project.entry(**child).path());
+        let wanted: Vec<EntryId> = project
+            .children(id)
+            .iter()
+            .filter(wanted)
+            .copied()
+            .collect();
+        for child in wanted {
+            let read = self.project.as_ref().map(|it| it.entry(child).listing());
+            match read {
+                Some(xm_project::Listing::NotLoaded) => self.load_project_directory(child, cx),
+                _ => self.load_wanted_folders(child, cx),
+            }
+        }
     }
 
     /// The files of the project whose name has `text` in it, whichever its case, and the
     /// folders that lead to them: what the Explorer shows while its filter has a text. The
     /// files are those of the index, so also of folders that were never opened: those
-    /// folders are read. `None` with no folder open. Only so many files are looked at: with
-    /// more, more is to be typed.
-    pub(crate) fn filter_project_files(&mut self, text: &str) -> Option<HashSet<PathBuf>> {
+    /// folders are read, and show as their answers come. `None` with no folder open. Only so
+    /// many files are looked at: with more, more is to be typed.
+    pub(crate) fn filter_project_files(
+        &mut self,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<HashSet<PathBuf>> {
         const MOST: usize = 500;
         let files = self.file_index.as_ref()?.files();
-        let project = self.project.as_mut()?;
+        let project = self.project.as_ref()?;
         let root = project.root();
         let folder = project.entry(root).path().to_path_buf();
         let text = text.to_lowercase();
         let name = |file: &&String| file.rsplit('/').next().unwrap_or(file).to_lowercase();
         let matched = files.iter().filter(|file| name(file).contains(&text));
         let mut shown = HashSet::new();
-        // Sorted, so that a folder comes after the one it is in.
-        let mut folders = std::collections::BTreeSet::new();
+        let mut folders = HashSet::new();
         for file in matched.take(MOST) {
             shown.insert(folder.join(file));
             let above =
                 std::iter::successors(file.rsplit_once('/'), |(above, _)| above.rsplit_once('/'));
             folders.extend(above.map(|(above, _)| above));
         }
-        let mut read: HashMap<&str, EntryId> = HashMap::from([("", root)]);
-        project.load(root);
-        for path in folders {
-            let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
-            let Some(above) = read.get(above) else {
-                continue;
-            };
-            let inside = project.children(*above).iter().copied();
-            let found = inside.clone().find(|id| project.entry(*id).name() == name);
-            if let Some(found) = found {
-                project.load(found);
-                read.insert(path, found);
-                shown.insert(folder.join(path));
-            }
+        self.wanted_folders = folders.into_iter().map(|path| folder.join(path)).collect();
+        shown.extend(self.wanted_folders.iter().cloned());
+        match project.entry(root).listing() {
+            xm_project::Listing::NotLoaded => self.load_project_directory(root, cx),
+            _ => self.load_wanted_folders(root, cx),
         }
-        self.watch_loaded_directories();
         Some(shown)
     }
 
@@ -108,7 +146,7 @@ impl Workspace {
         let parent = explorer.update(cx, |explorer, cx| {
             explorer.start_new_entry(directory, project, window, cx)
         });
-        self.load_project_directory(parent);
+        self.load_project_directory(parent, cx);
         cx.notify();
     }
 
@@ -171,7 +209,7 @@ impl Workspace {
             return;
         }
         // Reads the folders on the way.
-        let Some(entry) = self.entry_at(&path) else {
+        let Some(entry) = self.entry_at(&path, cx) else {
             return;
         };
         self.active_panel = Some(Explorer::ID.into());
@@ -351,15 +389,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        let mut project = Worktree::open(path)?;
-        // The top level is always shown; deeper directories are read when expanded.
-        project.load(project.root());
+        // Of this machine: a folder of another one is opened by its own task (TASK-148).
+        let path = fs::canonicalize(path)?;
+        if !path.is_dir() {
+            let message = format!("{} is not a directory", path.display());
+            return Err(io::Error::new(io::ErrorKind::NotADirectory, message));
+        }
+        let project = Worktree::new(path);
         self.open_project_settings(project.entry(project.root()).path(), window, cx);
         // Listing every file starts now, in the background, so Go to File has them.
         let root = project.entry(project.root()).path();
         let excludes = self.file_excludes(cx);
         self.file_index = Some(FileIndex::with_excludes(root, false, excludes));
         self.project = Some(project);
+        self.tree_refresh = TreeRefresh::default();
+        self.wanted_folders.clear();
+        // The top level is always shown; deeper directories are read when expanded.
+        if let Some(root) = self.project.as_ref().map(Worktree::root) {
+            self.load_project_directory(root, cx);
+        }
         if std::mem::take(&mut self.docks_await_folder) {
             self.docks().into_iter().for_each(Dock::show);
         }
@@ -408,15 +456,49 @@ impl Workspace {
 
     /// Reads the project's folder again, so that what other programs created, renamed or
     /// deleted shows. Only the directories read so far are read; see
-    /// [`Worktree::refresh`]. Called when the folder's watcher reports a change, when the
-    /// user comes back to the window, and by the Refresh Explorer action.
+    /// [`Worktree::to_refresh`]. They are all asked for at once, and the tree goes on showing
+    /// what it had until the answers come. Called when the folder's watcher reports a
+    /// change, when the user comes back to the window, and by the Refresh Explorer action.
     pub fn refresh_project(&mut self, cx: &mut Context<Self>) {
-        if self.project.as_mut().is_some_and(Worktree::refresh) {
-            // Directories that are gone need no watching; ones that came back do again.
-            self.watch_loaded_directories();
-            // The Explorer draws again when the workspace says it changed.
-            cx.notify();
+        let Some(project) = &self.project else {
+            return;
+        };
+        if self.tree_refresh.running {
+            // Two at a time could be answered out of order, the older one last.
+            self.tree_refresh.again = true;
+            return;
         }
+        let root = project.entry(project.root()).path().to_path_buf();
+        let files = self.files();
+        let folders = project.to_refresh().into_iter().map(move |(id, path)| {
+            let folder = files.folder(&path);
+            async move { (id, path, folder.await) }
+        });
+        self.tree_refresh.running = true;
+        let request = Box::pin(futures::future::join_all(folders));
+        self.when_files(request, cx, move |this, answers, cx| {
+            let Some(project) = this.project.as_mut() else {
+                return;
+            };
+            if project.entry(project.root()).path() != root {
+                // Another folder was opened meanwhile.
+                return;
+            }
+            let again = std::mem::take(&mut this.tree_refresh).again;
+            let mut changed = false;
+            for (id, path, answer) in answers {
+                changed |= project.listed(id, &path, answer);
+            }
+            if changed {
+                // Directories that are gone need no watching; ones that came back do again.
+                this.watch_loaded_directories();
+                // The Explorer draws again when the workspace says it changed.
+                cx.notify();
+            }
+            if again {
+                this.refresh_project(cx);
+            }
+        });
     }
 
     /// Lets the user choose one or several files with the system's dialog, then opens them.

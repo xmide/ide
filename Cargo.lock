@@ -8423,6 +8423,7 @@ dependencies = [
 name = "xm_project"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "ignore",
  "notify",
  "objc2-foundation",
@@ -8505,6 +8506,7 @@ name = "xm_workspace"
 version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
+ "futures",
  "gpui",
  "image",
  "objc2",

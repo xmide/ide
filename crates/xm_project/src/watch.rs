@@ -3,10 +3,10 @@
 //! The operating system can tell when something in a directory changes (FSEvents on macOS,
 //! inotify on Linux, ...); the `notify` crate speaks to each of them. A [`FolderWatcher`]
 //! asks it about a set of directories and only remembers *that* something changed, not
-//! what: whoever owns it then reads the directories again ([`Worktree::refresh`]), which is
+//! what: whoever owns it then reads the directories again ([`Worktree::to_refresh`]), which is
 //! the one way the tree is brought up to date.
 //!
-//! [`Worktree::refresh`]: crate::Worktree::refresh
+//! [`Worktree::to_refresh`]: crate::Worktree::to_refresh
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
