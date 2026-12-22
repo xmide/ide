@@ -582,6 +582,8 @@ pub struct Workspace {
     project_symbols: lsp_symbols::ProjectSymbols,
     /// The workspace edits made, to undo and redo each as one. See `workspace_edit.rs`.
     made_edits: Vec<workspace_edit::MadeEdit>,
+    /// Whether one of them is being undone or redone: the files have not answered yet.
+    edit_travels: bool,
     /// How many were started so far: the last one's number.
     language_servers_started: u64,
     /// What is being debugged from this window. See `debug_sessions.rs`.
@@ -817,6 +819,7 @@ impl Workspace {
             language_servers: Vec::new(),
             project_symbols: lsp_symbols::ProjectSymbols::default(),
             made_edits: Vec::new(),
+            edit_travels: false,
             language_servers_started: 0,
             debug_sessions: Vec::new(),
             debug_sessions_started: 0,

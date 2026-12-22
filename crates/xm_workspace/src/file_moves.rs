@@ -114,12 +114,6 @@ fn name_of(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// Whether a file would go to a place that is taken. Not by itself: a change of case finds
-/// the same file there on a file system that ignores case.
-pub(crate) fn is_taken(from: &Path, to: &Path) -> bool {
-    !only_case_differs(from, to) && to.symlink_metadata().is_ok()
-}
-
 /// Whether two paths are of the same directory and their names differ in case at most.
 pub(crate) fn only_case_differs(from: &Path, to: &Path) -> bool {
     from.parent() == to.parent() && name_of(from).eq_ignore_ascii_case(&name_of(to))
@@ -539,9 +533,9 @@ impl Workspace {
     }
 
     /// Tells the servers that want to know that files went from one path to another.
-    pub(crate) fn tell_renamed(&self, renames: &[(PathBuf, PathBuf)]) {
-        for (from, to) in renames {
-            self.tell_renamed_one(from, to, to.is_dir());
+    pub(crate) fn tell_renamed(&self, renames: &[(PathBuf, PathBuf, bool)]) {
+        for (from, to, directory) in renames {
+            self.tell_renamed_one(from, to, *directory);
         }
     }
 

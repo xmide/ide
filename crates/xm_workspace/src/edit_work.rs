@@ -20,31 +20,53 @@ pub(crate) struct Write {
     pub(crate) format: FileFormat,
 }
 
-/// The steps, then the writes. If one of them cannot be done, those done are taken back.
+/// The steps and the writes: the steps first, or with `writes_first` the writes. If one of
+/// them cannot be done, those done are taken back.
 pub(crate) fn carry(
     files: Arc<dyn Files>,
     steps: Vec<OwnedStep>,
     writes: Vec<Write>,
+    writes_first: bool,
 ) -> FileTask<Result<(), String>> {
     Box::pin(async move {
-        take_steps(&files, &steps).await?;
-        for (index, write) in writes.iter().enumerate() {
-            let written = files.write_text(&write.path, &write.text, write.format);
-            if let Err(error) = written.await {
-                for write in &writes[..index] {
-                    let back = files.write_text(&write.path, &write.back, write.format);
-                    let _ = back.await;
-                }
-                let back = steps
-                    .iter()
-                    .rev()
-                    .map(|(from, to)| (to.clone(), from.clone()));
-                let _ = take_steps(&files, &back.collect::<Vec<_>>()).await;
-                return Err(format!("{}: {error}", write.path.display()));
+        if writes_first {
+            write_all(&files, &writes).await?;
+            let taken = take_steps(&files, &steps).await;
+            if taken.is_err() {
+                write_back(&files, &writes).await;
             }
+            return taken;
         }
-        Ok(())
+        take_steps(&files, &steps).await?;
+        let written = write_all(&files, &writes).await;
+        if written.is_err() {
+            let back = steps
+                .iter()
+                .rev()
+                .map(|(from, to)| (to.clone(), from.clone()));
+            let _ = take_steps(&files, &back.collect::<Vec<_>>()).await;
+        }
+        written
     })
+}
+
+/// Writes the files. If one cannot be written, those written are put back as they were.
+async fn write_all(files: &Arc<dyn Files>, writes: &[Write]) -> Result<(), String> {
+    for (index, write) in writes.iter().enumerate() {
+        let written = files.write_text(&write.path, &write.text, write.format);
+        if let Err(error) = written.await {
+            write_back(files, &writes[..index]).await;
+            return Err(format!("{}: {error}", write.path.display()));
+        }
+    }
+    Ok(())
+}
+
+async fn write_back(files: &Arc<dyn Files>, writes: &[Write]) {
+    for write in writes {
+        let back = files.write_text(&write.path, &write.back, write.format);
+        let _ = back.await;
+    }
 }
 
 /// Takes the steps, in order. If one cannot be taken, those taken are taken back.

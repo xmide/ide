@@ -19812,3 +19812,75 @@ fn a_workspace_edit_is_planned_and_made_without_waiting_for_slow_files(cx: &mut 
     ));
     assert_eq!(read("b.txt").as_deref(), Some("new two\n"));
 }
+
+#[gpui::test]
+fn a_workspace_edit_is_undone_and_redone_without_waiting_for_slow_files(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let folder = TestFolder::new("slow-undo", &["a.txt", "b.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    std::fs::write(root.join("b.txt"), "two\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    // A file gets another name, and one that is not open another text.
+    let uri = |name: &str| format!("file://{}", root.join(name).display());
+    let at = json!({"line": 0, "character": 0});
+    let edits = json!([{"range": {"start": at, "end": at}, "newText": "new "}]);
+    let changes = json!([
+        {"kind": "rename", "oldUri": uri("a.txt"), "newUri": uri("c.txt")},
+        {"textDocument": {"uri": uri("b.txt"), "version": null}, "edits": edits},
+    ]);
+    let edit = xm_lsp::workspace_edit(json!({"documentChanges": changes})).unwrap();
+    let done = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.apply_workspace_edit(crate::workspace_edit::NO_SERVER, &edit, window, cx)
+    });
+    assert_eq!(applied(done), Ok(()));
+    let state = || {
+        let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
+        (read("a.txt"), read("c.txt"), read("b.txt").unwrap())
+    };
+    let made = (None, Some(String::new()), "new two\n".to_string());
+    let before = (Some(String::new()), None, "two\n".to_string());
+    assert_eq!(state(), made);
+
+    // Undo and Redo ask the files and the window goes on. A second one meanwhile does
+    // nothing: there is one on its way.
+    use_slow_files(&workspace, &[], cx);
+    explorer.update_in(cx, |explorer, window, _| explorer.focus_tree(window));
+    cx.simulate_keystrokes("cmd-z cmd-z");
+    cx.run_until_parked();
+    assert_eq!(state(), made);
+    pass_time(1500, cx);
+    assert_eq!(state(), before);
+    assert_eq!(explorer_rows(&explorer, cx), ["a.txt", "b.txt"]);
+    cx.simulate_keystrokes("cmd-shift-z cmd-shift-z");
+    cx.run_until_parked();
+    assert_eq!(state(), before);
+    pass_time(1500, cx);
+    assert_eq!(state(), made);
+    assert_eq!(explorer_rows(&explorer, cx), ["b.txt", "c.txt"]);
+    assert_eq!(told(cx), [""; 0]);
+
+    // A file of it was written by someone else since: nothing is undone, in any file.
+    std::fs::write(root.join("b.txt"), "theirs\n").unwrap();
+    cx.simulate_keystrokes("cmd-z");
+    pass_time(1500, cx);
+    assert_eq!(state(), (None, Some(String::new()), "theirs\n".to_string()));
+    let said = told(cx);
+    assert!(
+        said.len() == 1 && said[0].contains("Nothing was undone"),
+        "{said:?}"
+    );
+
+    // The window is closed while an Undo is on its way.
+    let done = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.apply_workspace_edit(crate::workspace_edit::NO_SERVER, &edit, window, cx)
+    });
+    pass_time(1500, cx);
+    drop(done);
+    cx.simulate_keystrokes("cmd-z");
+    cx.update(|window, _| window.remove_window());
+    pass_time(1500, cx);
+}
