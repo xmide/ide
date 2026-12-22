@@ -14,10 +14,10 @@ use super::*;
 const IMAGE: &str = "alpine:3";
 
 /// A container of the tests, removed with them.
-struct Running(String);
+pub(crate) struct Running(pub(crate) String);
 
 impl Running {
-    fn start(name: &str) -> Option<Self> {
+    pub(crate) fn start(name: &str) -> Option<Self> {
         let name = format!("xmide-test-{name}-{}", std::process::id());
         let mut run = Command::new("docker");
         run.args(["run", "-d", "--rm", "--pull=never", "--name", &name, IMAGE]);
@@ -30,7 +30,7 @@ impl Running {
     }
 
     /// What a command prints in it.
-    fn run(&self, command: &[&str]) -> String {
+    pub(crate) fn run(&self, command: &[&str]) -> String {
         let mut exec = Command::new("docker");
         let output = exec
             .arg("exec")

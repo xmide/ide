@@ -8447,6 +8447,7 @@ name = "xm_container"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "xm_process",
  "xm_project",
 ]
 

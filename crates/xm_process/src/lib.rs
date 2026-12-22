@@ -19,6 +19,8 @@ pub use program::{
 };
 
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Makes a process about to be started the leader of a process group of its own, so that it
 /// and the processes it starts (a server's build tools, the program being debugged) can be
@@ -41,6 +43,24 @@ pub fn kill_tree(child: &mut Child) {
         // Fails only if it has just ended by itself.
         let _ = child.kill();
     }
+}
+
+/// A name no other program of this IDE has, for the file that says where one runs.
+pub fn token() -> String {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let nanos = now.map_or(0, |now| now.as_nanos());
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{nanos}-{next}", std::process::id())
+}
+
+/// Whether `name` can be the name of a variable in a shell.
+pub fn is_variable(name: &str) -> bool {
+    let mut letters = name.chars();
+    let first = letters
+        .next()
+        .is_some_and(|it| it.is_ascii_alphabetic() || it == '_');
+    first && letters.all(|it| it.is_ascii_alphanumeric() || it == '_')
 }
 
 /// Not done on this system yet: the processes it starts are not tied to it.

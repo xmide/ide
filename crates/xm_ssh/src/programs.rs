@@ -11,10 +11,8 @@
 
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use xm_process::{Pipes, Program, Programs, StartError};
+use xm_process::{Pipes, Program, Programs, StartError, is_variable, token};
 
 use crate::Connection;
 
@@ -62,24 +60,6 @@ impl SshPrograms {
             connection: connection.clone(),
         }
     }
-}
-
-/// A name no other program of this IDE has, for the file that says where one runs.
-fn token() -> String {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let nanos = now.map_or(0, |now| now.as_nanos());
-    let next = NEXT.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{nanos}-{next}", std::process::id())
-}
-
-/// Whether `name` can be the name of a variable in a shell.
-fn is_variable(name: &str) -> bool {
-    let mut letters = name.chars();
-    let first = letters
-        .next()
-        .is_some_and(|it| it.is_ascii_alphabetic() || it == '_');
-    first && letters.all(|it| it.is_ascii_alphanumeric() || it == '_')
 }
 
 impl Programs for SshPrograms {

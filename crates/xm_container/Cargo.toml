@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+xm_process.workspace = true
 xm_project.workspace = true
 
 [dev-dependencies]

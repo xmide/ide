@@ -7,12 +7,14 @@
 //! again. Besides `sh`, a container needs the commands of [`NEEDED`].
 
 mod files;
+mod programs;
 
 use std::io;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 pub use files::ContainerFiles;
+pub use programs::{ContainerPrograms, terminal_command};
 
 /// The commands the scripts use besides `sh` and what it has built in.
 pub const NEEDED: &[&str] = &["cat", "wc", "stat", "readlink", "mkdir", "mv", "rm"];
