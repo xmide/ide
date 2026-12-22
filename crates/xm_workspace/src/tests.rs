@@ -20758,6 +20758,53 @@ fn a_language_server_of_a_folder_of_another_machine_runs_there(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_folder_of_another_machine_is_reached_while_its_window_has_it(cx: &mut TestAppContext) {
+    let Some(server) = xm_ssh::test_server::Server::start("reach") else {
+        return;
+    };
+    let work = server.folder.join("work");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    std::fs::write(work.join("src/main.rs"), "fn main() {}").unwrap();
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    let has_project = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    };
+    wait_until(&workspace, "the project", cx, &has_project);
+    drop(opening);
+
+    let reach = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| cx.try_global::<crate::FoldersElsewhere>()?.of(path))
+    };
+    let root = workspace.read_with(cx, |workspace, _| {
+        let project = workspace.project().unwrap();
+        project.entry(project.root()).path().to_path_buf()
+    });
+    // What is in the folder is reached, and nothing beside it.
+    assert!(reach(&server.folder, cx).is_none());
+    let there = reach(&root.join("src"), cx).unwrap();
+    assert_eq!(there.list(&root), Ok(vec!["src/main.rs".to_owned()]));
+    let read = |there: &dyn xm_project::FolderElsewhere| {
+        let files = there.files()?;
+        futures::executor::block_on(files.read(&root.join("src/main.rs"), 100)).ok()
+    };
+    assert_eq!(read(&*there).unwrap(), b"fn main() {}");
+
+    // The window leaves the folder: who was given it reaches nothing through it.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.leave_folder(window, cx)
+    });
+    assert!(reach(&root, cx).is_none());
+    assert!(read(&*there).is_none());
+    assert!(there.list(&root).is_err());
+}
+
+#[gpui::test]
 fn a_run_configuration_of_a_folder_of_another_machine_runs_and_stops_there(
     cx: &mut TestAppContext,
 ) {

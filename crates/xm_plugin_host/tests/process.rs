@@ -102,6 +102,39 @@ fn a_plugin_without_the_process_capability_is_refused() {
     assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
+/// A folder of another machine that is not reached.
+struct Elsewhere;
+
+impl xm_plugin_host::FolderElsewhere for Elsewhere {
+    fn files(&self) -> Option<std::sync::Arc<dyn xm_project::Files>> {
+        None
+    }
+
+    fn list(&self, _: &Path) -> Result<Vec<String>, String> {
+        Err("not reached".into())
+    }
+}
+
+#[test]
+fn no_process_is_started_here_in_a_project_of_another_machine() {
+    let (mut plugin, _shown, events) = load(true);
+    let root = std::env::temp_dir();
+    plugin.set_root_elsewhere(&root, Some(std::sync::Arc::new(Elsewhere)));
+    plugin.discover_tests(&root, "cards").unwrap();
+    let error = plugin.run_command("run-in-project").unwrap_err();
+    let refused = "its folder is on another machine, where plugins start no processes yet";
+    assert!(error.to_string().ends_with(refused), "{error}");
+    assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+
+    // The same folder, as one of this machine.
+    plugin.project_closed(&root, "cards").unwrap();
+    plugin.discover_tests(&root, "cards").unwrap();
+    plugin.run_command("run-in-project").unwrap();
+    let exited = |event| matches!(event, SidecarEvent::Exited { code: Some(0), .. });
+    let mut events = events.iter();
+    assert!(events.any(exited));
+}
+
 #[test]
 fn a_plugin_with_the_capability_runs_processes_and_gets_their_output_and_exit() {
     let (mut plugin, shown, events) = load(true);

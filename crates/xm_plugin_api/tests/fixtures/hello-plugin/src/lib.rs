@@ -415,6 +415,12 @@ impl Plugin for Hello {
                 let options = options("echo", &["hello from the background"]);
                 process::spawn_background(&options).map(|_| ())
             }
+            // A process in the folder of the last project its tests were asked of.
+            "run-in-project" => {
+                let mut options = options("echo", &["hello from the project"]);
+                options.cwd = Some(PROJECT.lock().unwrap().clone());
+                process::spawn_background(&options).map(|_| ())
+            }
             // A process that is given input, and ends when the input does.
             "run-cat" => {
                 let cat = spawn("cat", &[])?;

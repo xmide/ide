@@ -25,7 +25,10 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt, fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -36,6 +39,7 @@ use wasmtime::{
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use xm_plugin_api::{Capability, MANIFEST_FILE, Manifest, ManifestError, SettingValue};
+pub use xm_project::FolderElsewhere;
 
 mod files;
 mod icon;
@@ -475,6 +479,9 @@ struct State {
     test_roots: HashSet<String>,
     /// The project roots the plugin was asked what can be run in.
     run_roots: HashSet<String>,
+    /// Those of them that are on another machine, each with how it is reached
+    /// (decision-73): nothing of such a root is read or run on this machine.
+    elsewhere: HashMap<String, Arc<dyn FolderElsewhere>>,
     /// The language servers of the manifest that take settings.
     settable_servers: HashSet<String>,
     /// Those the plugin gave settings to, each with the root.
@@ -662,15 +669,16 @@ impl State {
     fn with_files<T>(
         &mut self,
         root: &str,
-        work: impl FnOnce(&Path, Instant) -> Result<T, String>,
+        work: impl FnOnce(&Path, Option<&dyn FolderElsewhere>, Instant) -> Result<T, String>,
     ) -> Result<T, String> {
         self.check_root(root)?;
+        let there = self.elsewhere.get(root).map(|there| &**there);
         let time = &mut self.files_time;
         if time.left.is_zero() {
             return Err(files::OUT_OF_TIME.into());
         }
         let start = Instant::now();
-        let result = work(Path::new(root), start + time.left);
+        let result = work(Path::new(root), there, start + time.left);
         let spent = start.elapsed();
         time.left = time.left.saturating_sub(spent);
         time.owed += spent;
@@ -684,11 +692,17 @@ impl bindings::xmide::plugin::files::Host for State {
         root: String,
         patterns: Vec<String>,
     ) -> Result<Vec<bindings::xmide::plugin::files::FileInfo>, String> {
-        self.with_files(&root, |root, until| files::list(root, &patterns, until))
+        self.with_files(&root, |root, there, until| match there {
+            Some(there) => files::list_elsewhere(there, root, &patterns, until),
+            None => files::list(root, &patterns, until),
+        })
     }
 
     fn read_file(&mut self, root: String, path: String) -> Result<Vec<u8>, String> {
-        self.with_files(&root, |root, _| files::read(root, &path))
+        self.with_files(&root, |root, there, _| match there {
+            Some(there) => files::read_elsewhere(there, root, &path),
+            None => files::read(root, &path),
+        })
     }
 }
 
@@ -840,6 +854,13 @@ impl State {
             let capability = "the plugin's manifest does not declare the process capability";
             return Err(format!("cannot start {}: {capability}", options.program));
         }
+        // Its folder says where a process runs (decision-73), and none is run there yet.
+        let folder = options.cwd.as_deref().map(Path::new);
+        let there = |root: &String| folder.is_some_and(|folder| folder.starts_with(root));
+        if self.elsewhere.keys().any(there) {
+            let why = "its folder is on another machine, where plugins start no processes yet";
+            return Err(format!("cannot start {}: {why}", options.program));
+        }
         let spec = SidecarSpec {
             program: options.program,
             args: options.args,
@@ -981,6 +1002,7 @@ impl PluginHost {
             documents: HashSet::new(),
             test_roots: HashSet::new(),
             run_roots: HashSet::new(),
+            elsewhere: HashMap::new(),
             settable_servers: {
                 let servers = manifest.language_servers.iter();
                 let settable = servers.filter(|server| server.settings.is_some());
@@ -1376,6 +1398,18 @@ impl Plugin {
         self.call(|exports, store| exports.call_discover_run_configurations(store, &root, project))
     }
 
+    /// Says where the project at `root` is, before the plugin is asked about it: on
+    /// another machine, reached as `there` says, or on this one. The files the plugin
+    /// reads of that root are then that machine's, and never this one's (decision-73).
+    pub fn set_root_elsewhere(&mut self, root: &Path, there: Option<Arc<dyn FolderElsewhere>>) {
+        let root = root.to_string_lossy().into_owned();
+        let elsewhere = &mut self.store.data_mut().elsewhere;
+        match there {
+            Some(there) => elsewhere.insert(root, there),
+            None => elsewhere.remove(&root),
+        };
+    }
+
     /// Tells the plugin that the project at `root`, of the kind `project`, is not open any
     /// more, if it was asked about it: from now on what it says of that root is dropped, the
     /// files there are out of its reach and the settings it gave its language servers there
@@ -1394,6 +1428,7 @@ impl Plugin {
         if !state.projects.iter().any(|(other, _)| *other == root) {
             state.test_roots.remove(&root);
             state.run_roots.remove(&root);
+            state.elsewhere.remove(&root);
             for (server, _) in state.set_servers.extract_if(|(_, of)| *of == root) {
                 state
                     .handler

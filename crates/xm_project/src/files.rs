@@ -94,6 +94,17 @@ pub trait Files: Send + Sync {
     }
 }
 
+/// A folder of another machine, for whoever reads a whole project of it without being its
+/// window: how the folder is reached changes as its window connects again.
+pub trait FolderElsewhere: Send + Sync {
+    /// The files of that machine. `None` while it is not reached.
+    fn files(&self) -> Option<std::sync::Arc<dyn Files>>;
+
+    /// The files under `root`, a folder there, that git does not ignore: paths from it,
+    /// with `/` between folders, sorted. Or why they were not listed.
+    fn list(&self, root: &Path) -> Result<Vec<String>, String>;
+}
+
 impl dyn Files {
     /// A directory in the order a file tree shows it, and where it really is.
     pub fn folder(&self, path: &Path) -> FileTask<io::Result<Folder>> {

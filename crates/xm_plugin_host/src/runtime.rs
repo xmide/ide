@@ -12,9 +12,9 @@ use std::{
 use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
 use crate::{
-    EditorInstanceId, EditorRequest, HostHandler, LogLevel, MessageLevel, NotificationId,
-    OutputStream, Plugin, PluginError, PluginHost, PluginIcon, PluginSettings, ProgressChange,
-    SidecarEvent, SidecarId, SidecarSpec, TextEdit,
+    EditorInstanceId, EditorRequest, FolderElsewhere, HostHandler, LogLevel, MessageLevel,
+    NotificationId, OutputStream, Plugin, PluginError, PluginHost, PluginIcon, PluginSettings,
+    ProgressChange, SidecarEvent, SidecarId, SidecarSpec, TextEdit,
     decorations::{DecorationSet, DocumentId},
     platform,
     run::{RunConfiguration, RunDebug},
@@ -695,6 +695,11 @@ enum Request {
         root: PathBuf,
         project: String,
     },
+    RootElsewhere {
+        plugin_id: String,
+        root: PathBuf,
+        there: Option<Arc<dyn FolderElsewhere>>,
+    },
     CloseProject {
         plugin_id: String,
         root: PathBuf,
@@ -1129,6 +1134,21 @@ impl PluginRuntime {
         let _ = self.requests.send(Request::Tests { plugin_id, call });
     }
 
+    /// Says where the project at `root` is, as [`Plugin::set_root_elsewhere`]: before the
+    /// plugin is asked about it, every time, since requests are served in order.
+    pub fn set_root_elsewhere(
+        &self,
+        plugin_id: &str,
+        root: PathBuf,
+        there: Option<Arc<dyn FolderElsewhere>>,
+    ) {
+        let _ = self.requests.send(Request::RootElsewhere {
+            plugin_id: plugin_id.into(),
+            root,
+            there,
+        });
+    }
+
     /// Asks the plugin what can be run in the project at `root`, a root of the kind
     /// `project`, which its manifest's `contributes.run` names. The answer arrives, now or
     /// later and as often as the plugin likes, as [`PluginEvent::RunConfigurationsSet`]; a
@@ -1461,6 +1481,15 @@ impl Plugins {
                     if let Some(run) = run {
                         (self.emit)(PluginEvent::TestRunFinished { plugin_id, run });
                     }
+                }
+            }
+            Request::RootElsewhere {
+                plugin_id,
+                root,
+                there,
+            } => {
+                if let Some(running) = self.running.get_mut(&plugin_id) {
+                    running.plugin.set_root_elsewhere(&root, there);
                 }
             }
             Request::DiscoverRun {

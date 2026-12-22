@@ -1574,6 +1574,12 @@ fn debug_test(plugin_id: &str, run: RunId, how: xm_plugin_host::run::RunDebug, c
     }
 }
 
+/// How the files of `root` are reached, if it is in a folder of another machine: a plugin
+/// is told nothing of it, and what it reads of that root is read there (decision-73).
+fn elsewhere(root: &Path, cx: &App) -> Option<Arc<dyn xm_plugin_host::FolderElsewhere>> {
+    cx.try_global::<xm_workspace::FoldersElsewhere>()?.of(root)
+}
+
 /// Makes a plugin that was just activated and finds tests the provider of the tests of its
 /// project kinds, under its id (decision-35): what the IDE asks about them goes to the
 /// plugin, on its thread.
@@ -1588,7 +1594,10 @@ fn register_tests(manifest: &Manifest, cx: &mut App) {
             return;
         };
         match request {
-            TestRequest::Discover { root, kind } => runtime.discover_tests(&plugin_id, root, kind),
+            TestRequest::Discover { root, kind } => {
+                runtime.set_root_elsewhere(&plugin_id, root.clone(), elsewhere(&root, cx));
+                runtime.discover_tests(&plugin_id, root, kind);
+            }
             TestRequest::Run { run, root, tests } => {
                 runtime.run_tests(&plugin_id, run.0, root, tests);
             }
@@ -1617,6 +1626,8 @@ fn register_run(manifest: &Manifest, cx: &mut App) {
     let ask = move |asked: RunDiscovery, cx: &mut App| {
         let plugins = cx.try_global::<Plugins>();
         if let Some(runtime) = plugins.and_then(|plugins| plugins.runtime.as_ref()) {
+            let there = elsewhere(&asked.root, cx);
+            runtime.set_root_elsewhere(&plugin_id, asked.root.clone(), there);
             runtime.discover_run_configurations(&plugin_id, asked.root, asked.kind);
         }
     };

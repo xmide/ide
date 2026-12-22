@@ -76,6 +76,16 @@ impl FileStamp {
     pub fn new(modified: SystemTime, len: u64) -> Self {
         Self { modified, len }
     }
+
+    /// How many bytes the file has.
+    pub fn size(&self) -> u64 {
+        self.len
+    }
+
+    /// When the file was last written.
+    pub fn modified(&self) -> SystemTime {
+        self.modified
+    }
 }
 
 /// The stamp of a file as it is now. `None` if there is no such file, or it cannot be

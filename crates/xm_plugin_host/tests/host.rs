@@ -1041,6 +1041,49 @@ fn a_plugin_reads_the_files_of_the_projects_it_is_asked_about_and_no_others() {
     assert!(!plugin.is_failed());
 }
 
+/// A folder of another machine: the files of this one stand in for its files, and its own
+/// list of them has less than the disk.
+struct Elsewhere(bool);
+
+impl xm_plugin_host::FolderElsewhere for Elsewhere {
+    fn files(&self) -> Option<Arc<dyn xm_project::Files>> {
+        self.0.then(|| Arc::new(xm_project::LocalFiles) as _)
+    }
+
+    fn list(&self, _: &Path) -> Result<Vec<String>, String> {
+        Ok(vec!["cards.toml".into()])
+    }
+}
+
+#[test]
+fn the_files_of_a_project_on_another_machine_are_not_those_of_this_one() {
+    let root = cards_folder("files-of-another-machine");
+    let (mut plugin, recorder) = load_fixture();
+    let run = |plugin: &mut Plugin, command: &str| plugin.run_command(command);
+
+    plugin.set_root_elsewhere(&root, Some(Arc::new(Elsewhere(true))));
+    plugin.discover_tests(&root, "cards").unwrap();
+    // Read through what reaches that machine, under the same limits.
+    let outside = run(&mut plugin, "read-cards").unwrap_err().to_string();
+    assert!(outside.ends_with("../secret is not inside the project"));
+    let shown = recorder.calls().pop().unwrap();
+    assert!(shown.ends_with(": cards.toml: ace"), "{shown}");
+
+    // Not reached: nothing is read, though the same path is a folder of this machine.
+    plugin.set_root_elsewhere(&root, Some(Arc::new(Elsewhere(false))));
+    let lost = run(&mut plugin, "read-cards").unwrap_err().to_string();
+    assert!(lost.ends_with("the machine of the project is not connected"));
+
+    // Closed, and asked about again as a project of this machine.
+    plugin.project_closed(&root, "cards").unwrap();
+    plugin.set_root_elsewhere(&root, None);
+    plugin.discover_tests(&root, "cards").unwrap();
+    assert!(run(&mut plugin, "read-cards").is_err());
+    let shown = recorder.calls().pop().unwrap();
+    assert!(shown.ends_with("cards.toml, more/jokers.toml: ace"));
+    assert!(!plugin.is_failed());
+}
+
 #[test]
 fn the_time_to_read_files_has_its_own_budget() {
     let root = cards_folder("time-to-read-files");

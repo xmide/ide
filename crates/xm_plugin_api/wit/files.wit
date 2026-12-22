@@ -6,6 +6,9 @@
 /// `handle-project-closed`: for any other they return an error. They need no capability. They are of what is on disk, not of text
 /// being edited.
 ///
+/// A project may be on another machine: they are answered there, under the same limits, and
+/// return an error while it is not connected (decision-73).
+///
 /// The time they take does not count in the budget of the call they are made in, but together
 /// they may take ten seconds in one call; after that they return an error.
 interface files {

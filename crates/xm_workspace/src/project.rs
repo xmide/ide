@@ -530,6 +530,7 @@ impl Workspace {
                     this.docks().into_iter().for_each(Dock::show);
                 }
                 this.end_work_of_folder(cx);
+                this.tell_reach(cx);
                 this.look_at_remote_changes(window, cx);
                 this.keep_remote_work(window, cx);
                 this.list_remote_files(cx);
@@ -575,6 +576,7 @@ impl Workspace {
         self.remote_watch = None;
         self.remote_look = None;
         self.remote_work = None;
+        self.remote_reach = None;
         self.remote_retry = None;
         self.remote_state = Default::default();
         self.project_watch = None;

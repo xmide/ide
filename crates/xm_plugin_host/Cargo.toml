@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+futures.workspace = true
 globset.workspace = true
 ignore.workspace = true
 image.workspace = true
@@ -14,6 +15,7 @@ wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 xm_plugin_api.workspace = true
 xm_process.workspace = true
+xm_project.workspace = true
 
 [lints]
 workspace = true

@@ -7,8 +7,13 @@ use std::{
     time::{Instant, UNIX_EPOCH},
 };
 
-use globset::{GlobBuilder, GlobSetBuilder};
+use futures::{
+    executor::block_on,
+    future::{join, join_all},
+};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
+use xm_project::{FolderElsewhere, OpenError};
 
 use crate::bindings::xmide::plugin::files::FileInfo;
 
@@ -28,12 +33,7 @@ pub(crate) fn list(
     patterns: &[String],
     deadline: Instant,
 ) -> Result<Vec<FileInfo>, String> {
-    let mut names = GlobSetBuilder::new();
-    for pattern in patterns {
-        let glob = GlobBuilder::new(pattern).literal_separator(true).build();
-        names.add(glob.map_err(|error| error.to_string())?);
-    }
-    let names = names.build().map_err(|error| error.to_string())?;
+    let names = names(patterns)?;
 
     // As the IDE lists the files of a folder (`xm_project`).
     let walk = WalkBuilder::new(root)
@@ -74,6 +74,100 @@ pub(crate) fn list(
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
+}
+
+/// What matches one of `patterns`, which are for the name of a file.
+fn names(patterns: &[String]) -> Result<GlobSet, String> {
+    let mut names = GlobSetBuilder::new();
+    for pattern in patterns {
+        let glob = GlobBuilder::new(pattern).literal_separator(true).build();
+        names.add(glob.map_err(|error| error.to_string())?);
+    }
+    names.build().map_err(|error| error.to_string())
+}
+
+/// What is said to a plugin of a project whose machine is not reached.
+const NOT_REACHED: &str = "the machine of the project is not connected";
+
+/// How many files of another machine are asked about at once.
+const AT_ONCE: usize = 64;
+
+/// [`list`] for a root on another machine (decision-73): that machine lists its files, and
+/// each one that matches is asked about. One that is not where its path says is left out:
+/// it is a link, or is behind one.
+pub(crate) fn list_elsewhere(
+    there: &dyn FolderElsewhere,
+    root: &Path,
+    patterns: &[String],
+    deadline: Instant,
+) -> Result<Vec<FileInfo>, String> {
+    let names = names(patterns)?;
+    let files = there.files().ok_or(NOT_REACHED)?;
+    let real_root = block_on(files.real_path(root));
+    let real_root =
+        real_root.map_err(|error| format!("cannot list {}: {error}", root.display()))?;
+    let mut listed = there.list(root)?;
+    listed.retain(|path| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        patterns.is_empty() || names.is_match(name)
+    });
+    if listed.len() > MAX_FILES {
+        return Err(format!("there are more than {MAX_FILES} files"));
+    }
+    let mut found = Vec::new();
+    for paths in listed.chunks(AT_ONCE) {
+        if Instant::now() >= deadline {
+            return Err(OUT_OF_TIME.into());
+        }
+        // Together: each is a trip to the other machine and back.
+        let asked = paths.iter().map(|path| {
+            let file = real_root.join(path);
+            join(files.real_path(&file), files.stamp(&file))
+        });
+        for (path, (real, stamp)) in paths.iter().zip(block_on(join_all(asked))) {
+            let (Ok(real), Some(stamp)) = (real, stamp) else {
+                continue;
+            };
+            if real != real_root.join(path) {
+                continue;
+            }
+            let modified = stamp.modified().duration_since(UNIX_EPOCH).ok();
+            found.push(FileInfo {
+                path: path.clone(),
+                size: stamp.size(),
+                modified: modified.and_then(|time| time.as_millis().try_into().ok()),
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// [`read`] for a root on another machine.
+pub(crate) fn read_elsewhere(
+    there: &dyn FolderElsewhere,
+    root: &Path,
+    path: &str,
+) -> Result<Vec<u8>, String> {
+    let outside = || format!("{path} is not inside the project");
+    let mut parts = Path::new(path).components();
+    if !parts.all(|part| matches!(part, Component::Normal(_))) {
+        return Err(outside());
+    }
+    let files = there.files().ok_or(NOT_REACHED)?;
+    let error = |error: std::io::Error| format!("cannot read {path}: {error}");
+    let real_root = block_on(files.real_path(root)).map_err(error)?;
+    let file = block_on(files.real_path(&root.join(path))).map_err(error)?;
+    if !file.starts_with(real_root) {
+        return Err(outside());
+    }
+    match block_on(files.read(&file, MAX_FILE_SIZE)) {
+        Ok(bytes) => Ok(bytes),
+        Err(OpenError::TooLarge { .. }) => {
+            Err(format!("{path} is larger than {MAX_FILE_SIZE} bytes"))
+        }
+        Err(OpenError::Io(error)) => Err(format!("cannot read {path}: {error}")),
+        Err(other) => Err(format!("cannot read {path}: {other}")),
+    }
 }
 
 /// `path` from `root`, with `/` between folders. `None` if it is not all text.
@@ -202,6 +296,70 @@ mod tests {
         assert!(read(&root, "large").is_ok());
         large.set_len(MAX_FILE_SIZE + 1).unwrap();
         assert!(read(&root, "large").unwrap_err().contains("larger"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// This machine standing in for another, which lists what `list` does.
+    struct There;
+
+    impl FolderElsewhere for There {
+        fn files(&self) -> Option<std::sync::Arc<dyn xm_project::Files>> {
+            Some(std::sync::Arc::new(xm_project::LocalFiles))
+        }
+
+        fn list(&self, root: &Path) -> Result<Vec<String>, String> {
+            // With the links, as git lists them.
+            let mut all = vec!["key".to_owned(), "out/key".into(), "same.rs".into()];
+            all.extend(list(root, &[], soon())?.into_iter().map(|file| file.path));
+            all.sort();
+            Ok(all)
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_limits_hold_for_a_root_on_another_machine() {
+        use std::os::unix::fs::symlink;
+
+        let folder = folder("elsewhere");
+        write(&folder, "secrets/key", "secret");
+        write(&folder, "root/main.rs", "fn main() {}");
+        write(&folder, "root/src/cards.toml", "ace");
+        let root = folder.join("root");
+        symlink(folder.join("secrets"), root.join("out")).unwrap();
+        symlink(folder.join("secrets/key"), root.join("key")).unwrap();
+        symlink("main.rs", root.join("same.rs")).unwrap();
+
+        let listed = |patterns: &[&str], until| {
+            let patterns: Vec<_> = patterns.iter().map(|it| (*it).to_owned()).collect();
+            list_elsewhere(&There, &root, &patterns, until)
+        };
+        let files = listed(&[], soon()).unwrap();
+        let paths: Vec<_> = files.iter().map(|file| &*file.path).collect();
+        assert_eq!(paths, ["main.rs", "src/cards.toml"]);
+        assert_eq!((files[0].size, files[0].modified.is_some()), (12, true));
+        assert_eq!(listed(&["*.toml"], soon()).unwrap().len(), 1);
+        assert_eq!(listed(&[], Instant::now()).unwrap_err(), OUT_OF_TIME);
+
+        let read = |path: &str| read_elsewhere(&There, &root, path);
+        assert_eq!(read("src/cards.toml").unwrap(), b"ace");
+        assert!(read("same.rs").is_ok());
+        for path in ["key", "out/key", "../secrets/key", "src/../../secrets/key"] {
+            assert_eq!(
+                read(path).unwrap_err(),
+                format!("{path} is not inside the project")
+            );
+        }
+        assert!(
+            read("gone.rs")
+                .unwrap_err()
+                .starts_with("cannot read gone.rs")
+        );
+        let large = File::create(root.join("large")).unwrap();
+        large.set_len(MAX_FILE_SIZE).unwrap();
+        assert!(read("large").is_ok());
+        large.set_len(MAX_FILE_SIZE + 1).unwrap();
+        assert!(read("large").unwrap_err().contains("larger"));
         fs::remove_dir_all(folder).unwrap();
     }
 

@@ -104,6 +104,7 @@ mod recent_folders;
 mod remote_changes;
 mod remote_index;
 mod remote_open;
+mod remote_reach;
 mod remote_state;
 mod replace;
 mod run_compounds;
@@ -206,6 +207,7 @@ pub use project_roots::{OpenProjects, ProjectKindRegistry};
 pub use rail::register_rail_settings;
 pub use recent_folders::{OpenRecent, RecentFolders, recent_folder_label};
 pub use remote_open::{NewWindows, RemoteSsh};
+pub use remote_reach::FoldersElsewhere;
 pub use run_compounds::{CompoundMember, RunCompound};
 pub use run_configurations::{
     BuildStep, RunConfiguration, RunConfigurations, RunDebug, RunDiscovery,
@@ -605,6 +607,8 @@ pub struct Workspace {
     remote_look: Option<gpui::Task<()>>,
     /// What keeps the roots and the language servers of a folder of another machine.
     remote_work: Option<gpui::Task<()>>,
+    /// How the folder is reached by the plugins, in a window that works on another machine.
+    remote_reach: Option<std::sync::Arc<remote_reach::KeptReach>>,
     /// Whether the files of the folder are being listed there. See `remote_index.rs`.
     remote_listing: bool,
     /// What waits to connect again by itself, and how many times it has tried.
@@ -898,6 +902,7 @@ impl Workspace {
             remote_watch: None,
             remote_look: None,
             remote_work: None,
+            remote_reach: None,
             remote_listing: false,
             remote_retry: None,
             remote_tries: 0,

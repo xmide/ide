@@ -52,6 +52,7 @@ impl Workspace {
                     .timer(crate::project::WATCH_INTERVAL)
                     .await;
                 let kept = this.update(cx, |this, cx| {
+                    this.tell_reach(cx);
                     this.refresh_file_finder(cx);
                     this.refresh_project_roots(cx);
                     this.refresh_language_servers(cx);

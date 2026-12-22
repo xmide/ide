@@ -8506,6 +8506,7 @@ dependencies = [
 name = "xm_plugin_host"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "globset",
  "ignore",
  "image",
@@ -8515,6 +8516,7 @@ dependencies = [
  "wasmtime-wasi",
  "xm_plugin_api",
  "xm_process",
+ "xm_project",
 ]
 
 [[package]]
