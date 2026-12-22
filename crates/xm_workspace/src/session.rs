@@ -109,7 +109,8 @@ struct BuiltPanes {
 impl Workspace {
     /// The project's folder, if one is open and sessions are kept.
     fn session_place(&self, cx: &App) -> Option<(PathBuf, PathBuf)> {
-        let project = self.project.as_ref()?;
+        // A folder of another machine is not one of this: the same path here is another.
+        let project = self.project.as_ref().filter(|_| self.machine.is_none())?;
         let folder = project.entry(project.root()).path().to_path_buf();
         Some((cx.try_global::<SessionStore>()?.0.clone(), folder))
     }

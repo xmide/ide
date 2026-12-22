@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{Context, PathPromptOptions, Task, Window};
+use gpui::{AppContext, Context, PathPromptOptions, Task, Window};
 use xm_project::{Breakpoints, EntryId, FileIndex, FolderWatcher, Session, Worktree};
 
 use crate::file_moves::Moved;
@@ -418,7 +418,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        // Of this machine: a folder of another one is opened by its own task (TASK-148).
+        // Of this machine: a window that works on another does not mix the two.
+        if let Some(machine) = &self.machine {
+            let message = format!("this window works on {machine}");
+            return Err(io::Error::other(message));
+        }
         let path = fs::canonicalize(path)?;
         if !path.is_dir() {
             let message = format!("{} is not a directory", path.display());
@@ -450,6 +454,79 @@ impl Workspace {
         Ok(())
     }
 
+    /// The other machine the window's folder is on, as the user names it. `None` for a
+    /// folder of this machine, and for no folder.
+    pub fn machine(&self) -> Option<&str> {
+        self.machine.as_ref().map(|machine| machine.as_ref())
+    }
+
+    /// Makes the folder at `path` of another machine the project: `files` are that
+    /// machine's, and become the window's, and `machine` is how the user names it, which
+    /// the window shows. Only in a window with no folder and no file open: a window has one
+    /// machine (decision-54).
+    ///
+    /// Nothing of this machine is started for it: no list of all its files, no watcher, no
+    /// settings of the project, and nothing of it is remembered here (session, recent
+    /// folders). What comes back is whether it was opened, once the files have answered;
+    /// nothing if the window is closed before.
+    pub fn open_remote_folder(
+        &mut self,
+        files: std::sync::Arc<dyn xm_project::Files>,
+        machine: impl Into<gpui::SharedString>,
+        path: impl AsRef<Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<io::Result<()>>> {
+        let taken = || io::Error::other("the window has a folder or a file open already");
+        if self.project.is_some() || !self.open_files.is_empty() {
+            return Task::ready(Some(Err(taken())));
+        }
+        let machine = machine.into();
+        // They are the window's only once the folder is: until then it is still of this
+        // machine, for anything else that is opened meanwhile.
+        let folder = cx.background_spawn(files.folder(path.as_ref()));
+        cx.spawn_in(window, async move |this, cx| {
+            let folder = folder.await;
+            let opened = this.update_in(cx, |this, window, cx| {
+                let folder = folder?;
+                if this.project.is_some() || !this.open_files.is_empty() {
+                    return Err(taken());
+                }
+                let real_path = folder.real_path.clone();
+                let mut project = Worktree::new(real_path.clone());
+                // The top level is what was just read.
+                let root = project.root();
+                project.start_loading(root);
+                project.listed(root, &real_path, Ok(folder));
+                this.files = files;
+                this.machine = Some(machine);
+                this.project = Some(project);
+                this.file_index = None;
+                this.project_watch = None;
+                this.tree_refresh = TreeRefresh::default();
+                this.wanted_folders.clear();
+                if std::mem::take(&mut this.docks_await_folder) {
+                    this.docks().into_iter().for_each(Dock::show);
+                }
+                this.end_work_of_folder(cx);
+                window.set_window_title(&this.window_title());
+                cx.notify();
+                Ok(())
+            });
+            opened.ok()
+        })
+    }
+
+    /// The title the system knows the window by: the folder, and the machine if it is on
+    /// another.
+    pub(crate) fn window_title(&self) -> String {
+        let name = self.project_name().unwrap_or_default();
+        match &self.machine {
+            Some(machine) => format!("{name} \u{2014} {machine}"),
+            None => name.to_owned(),
+        }
+    }
+
     /// The folder that was open is left, for another or for none: what ran in it ends.
     fn end_work_of_folder(&mut self, cx: &mut Context<Self>) {
         self.forget_project_roots(cx);
@@ -466,6 +543,10 @@ impl Workspace {
     pub(crate) fn leave_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_session(cx);
         self.project = None;
+        // The window is of this machine again: whoever calls this closes its tabs.
+        if self.machine.take().is_some() {
+            self.files = std::sync::Arc::new(xm_project::LocalFiles);
+        }
         self.project_watch = None;
         self.file_index = None;
         self.close_project_settings(window, cx);

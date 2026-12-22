@@ -198,6 +198,15 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(SharedString::from(name.unwrap_or("No folder").to_string())),
             )
+            // The machine the folder is on, if it is another: always in sight.
+            .children(self.machine.clone().map(|machine| {
+                div()
+                    .debug_selector(|| "project-machine".into())
+                    .min_w_0()
+                    .one_line()
+                    .text_color(colors.frame_text_muted)
+                    .child(machine)
+            }))
             .child(icon(Icon::ChevronDown, px(14.0), colors.text))
     }
 

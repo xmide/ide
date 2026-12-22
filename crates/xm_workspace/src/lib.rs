@@ -565,6 +565,9 @@ pub struct Workspace {
     project: Option<Worktree>,
     /// The files of the machine the window works on. See `files.rs`.
     files: std::sync::Arc<dyn xm_project::Files>,
+    /// The other machine the window's folder is on, as the user names it; `None` for this
+    /// one. See [`Workspace::open_remote_folder`].
+    machine: Option<gpui::SharedString>,
     /// The last write asked for of each file, closed once it ended. See `files.rs`.
     writes: HashMap<std::path::PathBuf, async_channel::Receiver<()>>,
     /// What is known of how the project's tree is being read again (`project.rs`).
@@ -844,6 +847,7 @@ impl Workspace {
                 .map(|panel| panel.id.clone()),
             project: None,
             files: std::sync::Arc::new(xm_project::LocalFiles),
+            machine: None,
             writes: HashMap::new(),
             tree_refresh: project::TreeRefresh::default(),
             wanted_folders: HashSet::new(),

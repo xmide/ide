@@ -19884,3 +19884,114 @@ fn a_workspace_edit_is_undone_and_redone_without_waiting_for_slow_files(cx: &mut
     cx.update(|window, _| window.remove_window());
     pass_time(1500, cx);
 }
+
+#[gpui::test]
+fn a_window_works_on_a_folder_of_another_machine(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("remote-folder", &["src/main.rs", "notes.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    // Files that take their time and are not of this machine, as those of a connection.
+    let elsewhere = |cx: &mut gpui::VisualTestContext| {
+        let files: std::sync::Arc<dyn xm_project::Files> = std::sync::Arc::new(SlowFiles {
+            executor: cx.executor(),
+            writes: std::sync::Mutex::default(),
+            elsewhere: true,
+        });
+        files
+    };
+    let open = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        let files = elsewhere(cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_remote_folder(files, "ana@build", path, window, cx)
+        })
+    };
+    let state = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let machine = workspace.machine().map(str::to_owned);
+            (machine, workspace.files().is_local())
+        })
+    };
+
+    // A folder that is not there: said when the files answer, and the window is as it was.
+    let opened = open(&root.join("missing"), cx);
+    pass_time(300, cx);
+    assert!(at_once(opened).is_err());
+    assert_eq!(state(cx), (None, true));
+
+    // Until the files answer the window is still of this machine; then the folder is its
+    // project, listed, with the machine in sight.
+    let opened = open(&folder.0, cx);
+    cx.run_until_parked();
+    assert_eq!(state(cx), (None, true));
+    pass_time(300, cx);
+    assert!(at_once(opened).is_ok());
+    assert_eq!(state(cx), (Some("ana@build".to_string()), false));
+    let explorer = explorer_of(&workspace, cx);
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "notes.txt"]);
+    assert!(cx.debug_bounds("project-machine").is_some());
+    let title = workspace.read_with(cx, |workspace, _| workspace.window_title());
+    assert!(title.ends_with("\u{2014} ana@build"), "{title}");
+    // Nothing of this machine was started for it, and nothing of it is remembered here.
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.file_index.is_none() && workspace.project_watch.is_none());
+        assert!(workspace.settings_project.is_none());
+    });
+
+    // Its files are opened, edited and saved through those files.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(root.join("notes.txt"), window, cx);
+    });
+    pass_time(300, cx);
+    assert_eq!(active_tab(&workspace, cx).0, "notes.txt");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("cmd-s");
+    pass_time(600, cx);
+    assert_eq!(
+        std::fs::read_to_string(root.join("notes.txt")).unwrap(),
+        "x"
+    );
+    assert!(!active_tab(&workspace, cx).1);
+
+    // The terminal would be a shell of this machine: it says so and starts none.
+    let built = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let panel = built.clone();
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<BottomPanelRegistry>();
+        let build = move |workspace, _: &mut Window, cx: &mut App| {
+            let shell = (
+                "/bin/sh".to_owned(),
+                vec!["-c".to_owned(), "cat".to_owned()],
+            );
+            let view = cx.new(|cx| crate::TerminalPanel::new(workspace, shell, cx));
+            *panel.borrow_mut() = Some(view.clone());
+            view.into()
+        };
+        let registered = registry.register("terminal", "Terminal", xm_icons::Icon::Info, build);
+        registered.unwrap();
+        cx.refresh_windows();
+    });
+    cx.dispatch_action(crate::NewTerminal);
+    cx.run_until_parked();
+    let panel = built.borrow().clone().expect("the panel is built");
+    // What it says is drawn with the next frame.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("terminal-message").is_some());
+    assert_eq!(panel.read_with(cx, |panel, _| panel.text()), "");
+
+    // A folder of this machine, or another remote one, is not opened over it.
+    let local = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx)
+    });
+    assert!(local.unwrap_err().to_string().contains("ana@build"));
+    assert!(at_once(open(&folder.0, cx)).is_err());
+
+    // Close Folder gives the window back to this machine, with no tab of the other.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.close_folder(window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(state(cx), (None, true));
+    let tabs = workspace.read_with(cx, |workspace, cx| workspace.area.pane.read(cx).tab_count());
+    assert_eq!(tabs, 0);
+}

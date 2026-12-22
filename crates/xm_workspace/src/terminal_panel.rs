@@ -229,6 +229,18 @@ impl TerminalPanel {
     }
 
     fn start(&mut self, size: xm_terminal::Size, cx: &mut Context<Self>) {
+        // A shell started here would be one of this machine, in a folder that is not here.
+        let machine = self
+            .workspace
+            .read_with(cx, |workspace, _| workspace.machine().map(str::to_owned));
+        if let Ok(Some(machine)) = machine {
+            let problem = format!(
+                "The terminal is not available yet for a folder on {machine}: \
+                 it would run on this machine."
+            );
+            self.sessions[self.active].problem = Some(problem);
+            return cx.notify();
+        }
         let project = self.workspace.read_with(cx, |workspace, _| {
             let project = workspace.project()?;
             Some(project.entry(project.root()).path().to_path_buf())
