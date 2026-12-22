@@ -32,6 +32,7 @@ pub enum PaletteEvent {
     Confirmed(SharedString),
 }
 
+#[derive(Clone)]
 pub(crate) struct Command {
     pub(crate) id: SharedString,
     pub(crate) title: SharedString,
@@ -68,6 +69,8 @@ pub struct CommandPalette {
     nothing_matches: SharedString,
     /// When it asks for a text: what the row says will be done with it, or why it cannot be.
     asking: Option<Check>,
+    /// With that, what can be chosen without typing it; see [`Self::pick_or_ask`].
+    offered: Vec<Command>,
     /// Listening to the query being edited; kept because dropping it stops it.
     _query_subscription: Subscription,
 }
@@ -115,6 +118,28 @@ impl CommandPalette {
         palette
     }
 
+    /// Both: these items to choose from, as [`Self::pick`], and what is typed as one more
+    /// row if `check` takes it, as [`Self::ask`]. [`PaletteEvent::Confirmed`] carries the id
+    /// of the item, or the text.
+    pub fn pick_or_ask(
+        items: impl IntoIterator<Item = (SharedString, SharedString)>,
+        placeholder: impl Into<SharedString>,
+        check: impl Fn(&str, &App) -> Result<SharedString, SharedString> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut palette = Self::with_rows(Vec::new(), placeholder, "", window, cx);
+        let offered = items.into_iter().map(|(id, title)| Command {
+            id,
+            title,
+            keystrokes: None,
+        });
+        palette.offered = offered.collect();
+        palette.asking = Some(Box::new(check));
+        palette.update_matches(cx);
+        palette
+    }
+
     fn with_rows(
         commands: Vec<Command>,
         placeholder: impl Into<SharedString>,
@@ -142,6 +167,7 @@ impl CommandPalette {
             selected: 0,
             nothing_matches: nothing_matches.into(),
             asking: None,
+            offered: Vec::new(),
             _query_subscription: query_subscription,
         };
         palette.update_matches(cx);
@@ -170,21 +196,24 @@ impl CommandPalette {
         let query = self.query_editor.read(cx).buffer().text();
         if let Some(check) = &self.asking {
             let text = query.trim();
-            (self.commands, self.matches) = match check(text, cx) {
-                Ok(title) => {
-                    let id = text.to_owned().into();
-                    let row = Command {
-                        id,
+            // What is offered and matches comes first; then the text itself, if it is not
+            // one of those.
+            let titles = self.offered.iter().map(|command| command.title.as_ref());
+            let offered = fuzzy_filter(text, titles).into_iter();
+            let mut rows: Vec<Command> = offered.map(|at| self.offered[at].clone()).collect();
+            match check(text, cx) {
+                Ok(title) if !rows.iter().any(|row| row.id.as_ref() == text) => {
+                    rows.push(Command {
+                        id: text.to_owned().into(),
                         title,
                         keystrokes: None,
-                    };
-                    (vec![row], vec![0])
+                    });
                 }
-                Err(reason) => {
-                    self.nothing_matches = reason;
-                    (Vec::new(), Vec::new())
-                }
-            };
+                Err(reason) if rows.is_empty() => self.nothing_matches = reason,
+                _ => {}
+            }
+            self.matches = (0..rows.len()).collect();
+            self.commands = rows;
             self.selected = 0;
             return;
         }

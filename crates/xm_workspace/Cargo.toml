@@ -34,6 +34,7 @@ objc2-app-kit.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 image.workspace = true
+xm_ssh = { workspace = true, features = ["test-server"] }
 
 [lints]
 workspace = true

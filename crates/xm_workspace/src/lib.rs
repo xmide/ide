@@ -101,6 +101,7 @@ mod project_roots;
 mod rail;
 mod rail_order;
 mod recent_folders;
+mod remote_open;
 mod replace;
 mod run_compounds;
 mod run_configurations;
@@ -201,6 +202,7 @@ pub use problems_panel::ProblemsPanel;
 pub use project_roots::{OpenProjects, ProjectKindRegistry};
 pub use rail::register_rail_settings;
 pub use recent_folders::{OpenRecent, RecentFolders, recent_folder_label};
+pub use remote_open::RemoteSsh;
 pub use run_compounds::{CompoundMember, RunCompound};
 pub use run_configurations::{
     BuildStep, RunConfiguration, RunConfigurations, RunDebug, RunDiscovery,
@@ -266,6 +268,7 @@ actions!(
         PreviousProblem,
         OpenFile,
         OpenFolder,
+        OpenRemoteFolder,
         ClearRecent,
         CreateTheme,
         CloseFolder,
@@ -377,6 +380,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     )?;
     registry.register("workspace.open_file", "Open File...", OpenFile)?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
+    registry.register(
+        "workspace.open_remote_folder",
+        "Open Remote Folder...",
+        OpenRemoteFolder,
+    )?;
     registry.register("workspace.clear_recent", "Clear Recent", ClearRecent)?;
     registry.register(
         "workspace.create_theme",
@@ -570,6 +578,9 @@ pub struct Workspace {
     /// The other machine the window's folder is on, as the user names it; `None` for this
     /// one. See [`Workspace::open_remote_folder`].
     machine: Option<gpui::SharedString>,
+    /// The connection to that machine: kept for as long as the window has its folder, or is
+    /// choosing one. See `remote_open.rs`.
+    remote_connection: Option<xm_ssh::Connection>,
     /// The last write asked for of each file, closed once it ended. See `files.rs`.
     writes: HashMap<std::path::PathBuf, async_channel::Receiver<()>>,
     /// What is known of how the project's tree is being read again (`project.rs`).
@@ -850,6 +861,7 @@ impl Workspace {
             project: None,
             files: std::sync::Arc::new(xm_project::LocalFiles),
             machine: None,
+            remote_connection: None,
             writes: HashMap::new(),
             tree_refresh: project::TreeRefresh::default(),
             wanted_folders: HashSet::new(),
@@ -1214,6 +1226,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &OpenRemoteFolder, window, cx| {
+                this.choose_remote_machine(window, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &RefreshExplorer, _window, cx| this.refresh_project(cx)),
             )

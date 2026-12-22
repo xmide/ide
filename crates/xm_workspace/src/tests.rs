@@ -20141,3 +20141,87 @@ fn what_is_of_this_machine_opens_in_another_window_than_one_on_another(cx: &mut 
     );
     assert!(!cx.did_prompt_for_new_path());
 }
+
+#[gpui::test]
+fn open_remote_folder_connects_browses_and_opens(cx: &mut TestAppContext) {
+    let Some(server) = xm_ssh::test_server::Server::start("open-remote") else {
+        return;
+    };
+    std::fs::create_dir_all(server.folder.join("work/src")).unwrap();
+    std::fs::write(server.folder.join("work/notes.txt"), "from there\n").unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    cx.update(|_, cx| cx.set_global(crate::RemoteSsh(server.ssh())));
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let palette = workspace.command_palette.as_ref();
+            let rows = palette.map(|(it, _)| it.read(cx).rows().map(ToString::to_string).collect());
+            rows.unwrap_or_else(Vec::<String>::new)
+        })
+    };
+    let shows = |row: String| move |cx: &mut gpui::VisualTestContext| rows(cx).contains(&row);
+
+    // The hosts of the ssh configuration are offered; one that is typed is one more.
+    cx.dispatch_action(crate::OpenRemoteFolder);
+    assert_eq!(rows(cx), ["test", "locked", "silent"]);
+    cx.simulate_input("ana@127.0.0.1");
+    assert_eq!(rows(cx), ["Connect to ana@127.0.0.1"]);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("tes");
+    assert_eq!(rows(cx)[0], "test");
+
+    // Connected: the user's folder there is shown. A path typed goes to another, and
+    // its folders are rows to go into.
+    cx.simulate_keystrokes("enter");
+    assert!(rows(cx)[0].starts_with("Connecting to test"));
+    let at_home = |cx: &mut gpui::VisualTestContext| {
+        rows(cx)
+            .first()
+            .is_some_and(|row| row.starts_with("Open /"))
+    };
+    wait_until(&workspace, "the folder there", cx, &at_home);
+    cx.simulate_input(&server.folder.display().to_string());
+    assert_eq!(rows(cx), [format!("Go to {}", server.folder.display())]);
+    cx.simulate_keystrokes("enter");
+    let there = format!("Open {}", server.folder.display());
+    wait_until(&workspace, "the folder typed", cx, &shows(there));
+    assert!(rows(cx).contains(&"work/".to_owned()) && rows(cx)[1] == "..");
+    cx.simulate_input("work");
+    cx.simulate_keystrokes("enter");
+    let work = server.folder.join("work");
+    wait_until(
+        &workspace,
+        "the folder inside",
+        cx,
+        &shows(format!("Open {}", work.display())),
+    );
+
+    // Opened: the window works on that machine, with its files.
+    cx.simulate_keystrokes("enter");
+    let opened = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    };
+    wait_until(&workspace, "the project", cx, &opened);
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.machine(), Some("test"));
+        assert!(!workspace.files().is_local() && workspace.remote_connection.is_some());
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(work.join("notes.txt"), window, cx);
+    });
+    let read = |cx: &mut gpui::VisualTestContext| active_tab(&workspace, cx).0 == "notes.txt";
+    wait_until(&workspace, "the file", cx, &read);
+
+    // A window that has a folder is told to make another; closing the folder ends the
+    // connection.
+    cx.dispatch_action(crate::OpenRemoteFolder);
+    assert!(
+        told(cx)
+            .last()
+            .unwrap()
+            .starts_with("A remote folder opens in a window with no")
+    );
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.leave_folder(window, cx)
+    });
+    assert!(workspace.read_with(cx, |workspace, _| workspace.remote_connection.is_none()));
+}
