@@ -20311,3 +20311,97 @@ fn a_slow_folder_of_another_machine_says_it_is_listed_and_can_be_given_up(cx: &m
     pass_time(300, cx);
     assert_eq!(rows(cx), [""; 0]);
 }
+
+#[gpui::test]
+fn a_lost_connection_keeps_the_tabs_and_reconnect_saves_them(cx: &mut TestAppContext) {
+    use crate::remote_state::RemoteState;
+    let Some(server) = xm_ssh::test_server::Server::start("lost") else {
+        return;
+    };
+    let work = server.folder.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("notes.txt"), "there\n").unwrap();
+    std::fs::write(work.join("other.txt"), "other\n").unwrap();
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    cx.update(|_, cx| cx.set_global(crate::RemoteSsh(server.ssh())));
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    let state =
+        |cx: &mut gpui::VisualTestContext| workspace.read_with(cx, |it, _| it.remote_state());
+    let status = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.remote_status().unwrap().to_string())
+    };
+    let has_project = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    };
+    wait_until(&workspace, "the project", cx, &has_project);
+    drop(opening);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(work.join("notes.txt"), window, cx);
+    });
+    let text = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let view = workspace.area.pane.read(cx).active_view()?.entity_id();
+            Some(workspace.view_document(view, cx)?.read(cx).buffer().text())
+        })
+    };
+    wait_until(&workspace, "the file", cx, &|cx| {
+        text(cx).as_deref() == Some("there\n")
+    });
+    cx.simulate_input("edited ");
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), true));
+    assert_eq!(status(cx), "SSH: test");
+    assert!(cx.debug_bounds("remote-status").is_some());
+
+    // The connection ends under the window: noticed at the next check, and said once.
+    connection.close();
+    pass_time(6000, cx);
+    wait_until(&workspace, "the loss", cx, &|cx| {
+        state(cx) == RemoteState::NotConnected
+    });
+    assert_eq!(status(cx), "SSH: test (not connected)");
+    assert!(
+        told(cx)
+            .last()
+            .unwrap()
+            .starts_with("The connection to test was lost.")
+    );
+    pass_time(12000, cx);
+    assert_eq!(told(cx).len(), 1);
+    // The tab is there with what was typed; saving says why it cannot, at once.
+    assert_eq!(active_tab(&workspace, cx).0, "notes.txt");
+    cx.dispatch_action(Save);
+    let (_, why) = cx.pending_prompt().expect("a save that cannot be is said");
+    assert!(why.starts_with("test is not connected. Reconnect"), "{why}");
+    cx.simulate_prompt_answer("Ok");
+    assert_eq!(
+        std::fs::read_to_string(work.join("notes.txt")).unwrap(),
+        "there\n"
+    );
+
+    // Reconnect: the files are those of a new connection, and the save is made.
+    cx.dispatch_action(crate::ReconnectRemote);
+    assert_eq!(status(cx), "SSH: test (connecting...)");
+    wait_until(&workspace, "the connection", cx, &|cx| {
+        state(cx) == RemoteState::Connected
+    });
+    cx.dispatch_action(Save);
+    let saved = |_: &mut gpui::VisualTestContext| {
+        std::fs::read_to_string(work.join("notes.txt")).unwrap() == "edited there\n"
+    };
+    wait_until(&workspace, "the save", cx, &saved);
+
+    // Disconnect is the user's: nothing is said, and a file cannot be read meanwhile.
+    workspace.update(cx, |workspace, cx| workspace.disconnect_remote(cx));
+    assert_eq!(status(cx), "SSH: test (not connected)");
+    pass_time(6000, cx);
+    assert_eq!(told(cx).len(), 1);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.leave_folder(window, cx)
+    });
+    assert!(workspace.read_with(cx, |it, _| it.remote_status().is_none()));
+}

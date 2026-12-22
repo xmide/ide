@@ -569,6 +569,8 @@ impl Workspace {
             self.files = std::sync::Arc::new(xm_project::LocalFiles);
         }
         self.remote_connection = None;
+        self.remote_watch = None;
+        self.remote_state = Default::default();
         self.project_watch = None;
         self.file_index = None;
         self.close_project_settings(window, cx);

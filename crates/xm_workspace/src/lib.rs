@@ -102,6 +102,7 @@ mod rail;
 mod rail_order;
 mod recent_folders;
 mod remote_open;
+mod remote_state;
 mod replace;
 mod run_compounds;
 mod run_configurations;
@@ -269,6 +270,8 @@ actions!(
         OpenFile,
         OpenFolder,
         OpenRemoteFolder,
+        ReconnectRemote,
+        DisconnectRemote,
         ClearRecent,
         CreateTheme,
         CloseFolder,
@@ -384,6 +387,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.open_remote_folder",
         "Open Remote Folder...",
         OpenRemoteFolder,
+    )?;
+    registry.register(
+        "workspace.reconnect_remote",
+        "Remote: Reconnect",
+        ReconnectRemote,
+    )?;
+    registry.register(
+        "workspace.disconnect_remote",
+        "Remote: Disconnect",
+        DisconnectRemote,
     )?;
     registry.register("workspace.clear_recent", "Clear Recent", ClearRecent)?;
     registry.register(
@@ -581,6 +594,10 @@ pub struct Workspace {
     /// The connection to that machine: kept for as long as the window has its folder, or is
     /// choosing one. See `remote_open.rs`.
     remote_connection: Option<xm_ssh::Connection>,
+    /// Whether that connection is there, and what asks it now and then. See
+    /// `remote_state.rs`.
+    remote_state: remote_state::RemoteState,
+    remote_watch: Option<gpui::Task<()>>,
     /// The last write asked for of each file, closed once it ended. See `files.rs`.
     writes: HashMap<std::path::PathBuf, async_channel::Receiver<()>>,
     /// What is known of how the project's tree is being read again (`project.rs`).
@@ -862,6 +879,8 @@ impl Workspace {
             files: std::sync::Arc::new(xm_project::LocalFiles),
             machine: None,
             remote_connection: None,
+            remote_state: remote_state::RemoteState::default(),
+            remote_watch: None,
             writes: HashMap::new(),
             tree_refresh: project::TreeRefresh::default(),
             wanted_folders: HashSet::new(),
@@ -1228,6 +1247,12 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &OpenRemoteFolder, window, cx| {
                 this.choose_remote_machine(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReconnectRemote, window, cx| {
+                this.reconnect_remote(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DisconnectRemote, _, cx| {
+                this.disconnect_remote(cx);
             }))
             .on_action(
                 cx.listener(|this, _: &RefreshExplorer, _window, cx| this.refresh_project(cx)),

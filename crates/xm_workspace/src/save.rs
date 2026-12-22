@@ -315,6 +315,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Option<Option<FileStamp>>> {
+        // Not asked of a machine that is known not to be there: the answer would be
+        // long to come, and say less.
+        if let Some(why) = self.not_connected() {
+            self.say_not_saved(path, &why, window, cx);
+            return Task::ready(None);
+        }
         let text = document.read(cx).buffer().clone();
         let writing = self.write_in_order(path, text.text(), format);
         let (document, path) = (document.clone(), path.to_path_buf());

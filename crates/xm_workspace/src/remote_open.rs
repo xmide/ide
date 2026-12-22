@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, EntityId, Global, SharedString, Window, WindowHandle};
 use xm_project::{Files, Folder};
-use xm_ssh::{Asker, Cancel, Connection, Destination, SftpFiles, Ssh};
+use xm_ssh::{Asker, Cancel, Connection, Destination, Question, SftpFiles, Ssh};
 
 use crate::{CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, notify};
 
@@ -38,18 +38,46 @@ impl NewWindows {
     }
 }
 
-fn ssh(cx: &App) -> Ssh {
+pub(crate) fn ssh(cx: &App) -> Ssh {
     let set = cx.try_global::<RemoteSsh>().map(|ssh| ssh.0.clone());
     set.unwrap_or_else(|| Ssh::new(std::env::temp_dir().join("xmide-ssh")))
 }
 
-fn tell(level: NotificationLevel, text: String, cx: &mut App) {
+pub(crate) fn tell(level: NotificationLevel, text: String, cx: &mut App) {
     notify(Notification::new(level, "Remote Folder", text), cx);
 }
 
 /// What a connection that was asked for came to: it, the files of the machine, and the
 /// user's folder there.
-type Connected = Result<(Connection, SftpFiles, PathBuf), String>;
+pub(crate) type Connected = Result<(Connection, SftpFiles, PathBuf), String>;
+
+/// Connects to `to` on a thread of its own, `answers` answering what ssh asks, until
+/// `stop` is used. What it came to is sent when it is known.
+pub(crate) fn connect(
+    ssh: Ssh,
+    to: Destination,
+    stop: Cancel,
+    mut answers: impl FnMut(&Question) -> Option<String> + Send + 'static,
+) -> async_channel::Receiver<Connected> {
+    let (tell_connected, connected) = async_channel::bounded::<Connected>(1);
+    std::thread::spawn(move || {
+        // ssh asks through this very program (`xm_ssh::answer_ssh`).
+        let asker = Asker {
+            program: std::env::current_exe().unwrap_or_default(),
+            answer: &mut answers,
+        };
+        let text = |error: &dyn std::fmt::Display| error.to_string();
+        let connection = Connection::open(&ssh, &to, &stop, Some(asker));
+        let connected = connection.map_err(|it| text(&it)).and_then(|connection| {
+            let files = SftpFiles::open(&connection).map_err(|it| text(&it))?;
+            let home = futures::executor::block_on(files.real_path(Path::new(".")));
+            Ok((connection, files, home.map_err(|it| text(&it))?))
+        });
+        // With nobody to hear it, the connection ends here.
+        let _ = tell_connected.send_blocking(connected);
+    });
+    connected
+}
 
 impl Workspace {
     /// Open Remote Folder...: asks for the machine. Only in a window with no folder and
@@ -104,26 +132,9 @@ impl Workspace {
         let Ok(destination) = Destination::parse(machine) else {
             return;
         };
-        let (ssh, cancel) = (ssh(cx), Cancel::default());
-        let mut answers = self.ssh_answers(window, cx);
-        let (tell_connected, connected) = async_channel::bounded::<Connected>(1);
-        let (to, stop) = (destination.clone(), cancel.clone());
-        std::thread::spawn(move || {
-            // ssh asks through this very program (`xm_ssh::answer_ssh`).
-            let asker = Asker {
-                program: std::env::current_exe().unwrap_or_default(),
-                answer: &mut answers,
-            };
-            let text = |error: &dyn std::fmt::Display| error.to_string();
-            let connection = Connection::open(&ssh, &to, &stop, Some(asker));
-            let connected = connection.map_err(|it| text(&it)).and_then(|connection| {
-                let files = SftpFiles::open(&connection).map_err(|it| text(&it))?;
-                let home = futures::executor::block_on(files.real_path(Path::new(".")));
-                Ok((connection, files, home.map_err(|it| text(&it))?))
-            });
-            // With nobody to hear it, the connection ends here.
-            let _ = tell_connected.send_blocking(connected);
-        });
+        let cancel = Cancel::default();
+        let answers = self.ssh_answers(window, cx);
+        let connected = connect(ssh(cx), destination.clone(), cancel.clone(), answers);
         let name = destination.to_string();
         let waited = format!("Connecting to {name}");
         let shown = self.wait_remote(&waited, move |_| cancel.cancel(), window, cx);
@@ -136,7 +147,7 @@ impl Workspace {
                 }
                 match connected {
                     Ok(Ok((connection, files, home))) => {
-                        this.remote_connection = Some(connection);
+                        this.keep_remote(connection, cx);
                         this.browse_remote(Arc::new(files), name, home, window, cx);
                     }
                     Ok(Err(why)) => {
