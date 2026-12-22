@@ -629,6 +629,8 @@ pub struct Workspace {
     /// The folders of the project to read as soon as the tree has them: those that lead to
     /// what the Explorer's filter found.
     wanted_folders: HashSet<std::path::PathBuf>,
+    /// What is to be done with the entry at a path once the tree has it.
+    wanted_entries: Vec<(std::path::PathBuf, file_moves::WithEntry)>,
     /// Every file of that folder, listed in the background, for Go to File.
     file_index: Option<FileIndex>,
     /// The projects found in that folder. See `project_roots.rs`.
@@ -919,6 +921,7 @@ impl Workspace {
             writes: HashMap::new(),
             tree_refresh: project::TreeRefresh::default(),
             wanted_folders: HashSet::new(),
+            wanted_entries: Vec::new(),
             project_watch: None,
             settings_project: None,
             show_excluded_files: false,

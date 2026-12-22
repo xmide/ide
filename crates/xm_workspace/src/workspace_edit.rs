@@ -46,7 +46,7 @@ use xm_lsp::{FileOperation, PositionEncoding, WorkspaceEdit, file_path, text_edi
 use xm_project::{EntryId, FileFormat, FileTask};
 
 use crate::edit_work::{OwnedStep, Write, carry};
-use crate::file_moves::{Moved, only_case_differs};
+use crate::file_moves::only_case_differs;
 use crate::kept::{give_up, is_kept, place_for};
 use crate::notifications::{Notification, NotificationLevel, notify};
 use crate::seen::{Seen, ToSee};
@@ -1324,10 +1324,8 @@ impl Workspace {
             self.follow_resources(moves, window, cx);
             self.tell_renamed(&renames);
             for ((_, to, _), old) in renames.iter().zip(entries) {
-                if let (Some(explorer), Some(old), Some(new)) =
-                    (&explorer, old, self.entry_at(to, cx))
-                {
-                    let moved = Moved::later(new);
+                if let (Some(explorer), Some(old)) = (&explorer, old) {
+                    let moved = self.moved_to(to, cx);
                     explorer.update(cx, |explorer, cx| explorer.follow(old, moved, cx));
                 }
             }
@@ -1408,9 +1406,8 @@ impl Workspace {
             this.refresh_project(cx);
             this.move_open_files(&from, &to, cx);
             this.tell_renamed_one(&from, &to, directory);
-            if let (Some(explorer), Some(old), Some(new)) = (explorer, old, this.entry_at(&to, cx))
-            {
-                let moved = Moved::later(new);
+            if let (Some(explorer), Some(old)) = (explorer, old) {
+                let moved = this.moved_to(&to, cx);
                 explorer.update(cx, |explorer, cx| explorer.follow(old, moved, cx));
             }
             made.undone = undo;

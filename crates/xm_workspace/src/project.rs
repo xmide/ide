@@ -56,6 +56,7 @@ impl Workspace {
                 project.listed(id, &path, answer);
             }
             this.load_wanted_folders(id, cx);
+            this.give_wanted_entries(cx);
             cx.notify();
         });
     }
@@ -208,10 +209,21 @@ impl Workspace {
         if !self.show_excluded_files && hidden.excludes(&path, false) {
             return;
         }
-        // Reads the folders on the way.
-        let Some(entry) = self.entry_at(&path, cx) else {
-            return;
-        };
+        // Reads the folders on the way: with files that take long, it is shown when they
+        // have answered, in the window once it is free.
+        let window = window.window_handle();
+        self.when_entry(&path, cx, move |_, entry, cx| {
+            let this = cx.entity();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| this.reveal_entry(entry, window, cx));
+                });
+            });
+        });
+    }
+
+    /// Shows the Explorer with `entry` selected, and the directories it is in open.
+    fn reveal_entry(&mut self, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
         self.active_panel = Some(Explorer::ID.into());
         self.side_dock.show();
         let explorer = self.active_panel_view(window, cx);
@@ -224,6 +236,11 @@ impl Workspace {
             });
         }
         cx.notify();
+    }
+
+    /// Whether the tree is being read again after a change, and may have more soon.
+    pub(crate) fn tree_is_refreshing(&self) -> bool {
+        self.tree_refresh.running
     }
 
     /// Renames the entry `id` to `name`, in the same directory, with what refers to it: see
@@ -437,6 +454,7 @@ impl Workspace {
         self.project = Some(project);
         self.tree_refresh = TreeRefresh::default();
         self.wanted_folders.clear();
+        self.wanted_entries.clear();
         // The top level is always shown; deeper directories are read when expanded.
         if let Some(root) = self.project.as_ref().map(Worktree::root) {
             self.load_project_directory(root, cx);
@@ -526,6 +544,7 @@ impl Workspace {
                 this.project_watch = None;
                 this.tree_refresh = TreeRefresh::default();
                 this.wanted_folders.clear();
+                this.wanted_entries.clear();
                 if std::mem::take(&mut this.docks_await_folder) {
                     this.docks().into_iter().for_each(Dock::show);
                 }
@@ -576,6 +595,7 @@ impl Workspace {
         self.remote_connection = None;
         self.remote_watch = None;
         self.remote_look = None;
+        self.wanted_entries.clear();
         self.remote_work = None;
         self.remote_reach = None;
         self.remote_retry = None;
@@ -641,6 +661,7 @@ impl Workspace {
             if again {
                 this.refresh_project(cx);
             }
+            this.give_wanted_entries(cx);
         });
     }
 

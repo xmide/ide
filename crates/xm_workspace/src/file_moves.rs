@@ -80,15 +80,6 @@ pub(crate) enum Moved {
     Waiting(Receiver<EntryId>),
 }
 
-impl Moved {
-    /// It is done, but whoever hears it is only to act once the workspace is free.
-    pub(crate) fn later(entry: EntryId) -> Self {
-        let (sender, receiver) = async_channel::bounded(1);
-        let _ = sender.try_send(entry);
-        Self::Waiting(receiver)
-    }
-}
-
 /// A move that waits to be made.
 pub(crate) struct PendingMove {
     from: PathBuf,
@@ -525,11 +516,22 @@ impl Workspace {
         Some(entry)
     }
 
-    /// Whoever asked for the move hears that it was made.
+    /// Whoever asked for the move hears that it was made, once the tree has it there.
     pub(crate) fn tell_moved(&mut self, pending: PendingMove, cx: &mut Context<Self>) {
-        if let Some(entry) = self.entry_at(&pending.to, cx) {
-            let _ = pending.moved.try_send(entry);
-        }
+        let moved = pending.moved;
+        self.when_entry(&pending.to, cx, move |_, entry, _| {
+            let _ = moved.try_send(entry);
+        });
+    }
+
+    /// What became of a move that is made, for whoever follows it: the entry at `to`
+    /// comes when the tree has it.
+    pub(crate) fn moved_to(&mut self, to: &Path, cx: &mut Context<Self>) -> Moved {
+        let (moved, receiver) = async_channel::bounded(1);
+        self.when_entry(to, cx, move |_, entry, _| {
+            let _ = moved.try_send(entry);
+        });
+        Moved::Waiting(receiver)
     }
 
     /// Tells the servers that want to know that files went from one path to another.
@@ -552,17 +554,57 @@ impl Workspace {
     /// The project's entry at `path`, its directories read on the way to it.
     ///
     /// `None` also while one of them is still being read: with files that take long, the
-    /// first time this only starts reading.
+    /// first time this only starts reading. [`Self::when_entry`] waits for them.
     pub(crate) fn entry_at(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<EntryId> {
-        let project = self.project.as_ref()?;
+        self.look_for_entry(path, cx).ok()
+    }
+
+    /// [`Self::entry_at`], or whether the tree may still come to have it: a directory on
+    /// the way is being read, or the tree is being read again after a change.
+    fn look_for_entry(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<EntryId, bool> {
+        let project = self.project.as_ref().ok_or(false)?;
         let mut entry = project.root();
-        let inside = path.strip_prefix(project.entry(entry).path()).ok()?;
-        for name in inside {
+        let inside = path.strip_prefix(project.entry(entry).path());
+        for name in inside.map_err(|_| false)? {
             self.load_project_directory(entry, cx);
-            let project = self.project.as_ref()?;
+            let project = self.project.as_ref().ok_or(false)?;
             let named = |id: &&EntryId| name == project.entry(**id).name();
-            entry = *project.children(entry).iter().find(named)?;
+            let Some(inside) = project.children(entry).iter().find(named) else {
+                let reading =
+                    matches!(project.entry(entry).listing(), xm_project::Listing::Loading);
+                return Err(reading || self.tree_is_refreshing());
+            };
+            entry = *inside;
         }
-        Some(entry)
+        Ok(entry)
+    }
+
+    /// Does `then` with the project's entry at `path`: now if the tree has it, or once
+    /// the directories on the way to it have been read, with files that take long. Never
+    /// if nothing is there, or another folder is opened first.
+    pub(crate) fn when_entry(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, EntryId, &mut Context<Self>) + 'static,
+    ) {
+        match self.look_for_entry(path, cx) {
+            Ok(entry) => then(self, entry, cx),
+            Err(true) => self
+                .wanted_entries
+                .push((path.to_path_buf(), Box::new(then))),
+            Err(false) => {}
+        }
+    }
+
+    /// The tree has more than it had: the entries that were waited for are looked for
+    /// again, each a directory further on its way.
+    pub(crate) fn give_wanted_entries(&mut self, cx: &mut Context<Self>) {
+        for (path, then) in std::mem::take(&mut self.wanted_entries) {
+            self.when_entry(&path, cx, then);
+        }
     }
 }
+
+/// What is done with an entry that was waited for.
+pub(crate) type WithEntry = Box<dyn FnOnce(&mut Workspace, EntryId, &mut Context<Workspace>)>;

@@ -19395,6 +19395,60 @@ fn a_folder_that_takes_long_to_list_says_so_and_the_window_goes_on(cx: &mut Test
 }
 
 #[gpui::test]
+fn an_entry_of_slow_files_is_revealed_and_followed_once_the_tree_has_it(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let folder = TestFolder::new("slow-reveal", &["src/deep/file.rs", "readme.md"]);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    use_slow_files(&workspace, &[], cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    pass_time(100, cx);
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "readme.md"]);
+    let selected = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        explorer.read_with(cx, |explorer, cx| explorer.selected_label(cx))
+    };
+
+    // Reveal Active File: two folders on the way were never read. Nothing waits for
+    // them; the file is selected when both have answered.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("src/deep/file.rs"), window, cx);
+    });
+    pass_time(100, cx);
+    cx.dispatch_action(crate::RevealActiveFile);
+    assert_eq!(selected(cx), None);
+    pass_time(300, cx);
+    assert_eq!(selected(cx).as_deref(), Some("file.rs"));
+    let deep = ["src/", "  deep/", "    file.rs", "readme.md"];
+    assert_eq!(explorer_rows(&explorer, cx), deep);
+
+    // A file that came while the tree is read again is given when the tree has it; one
+    // that is not there is given never, and is not waited for.
+    std::fs::write(folder.0.join("src/new.rs"), "").unwrap();
+    let given = Rc::new(RefCell::new(Vec::new()));
+    // As the project spells its folder.
+    let root = workspace.read_with(cx, |workspace, _| {
+        let project = workspace.project().unwrap();
+        project.entry(project.root()).path().to_path_buf()
+    });
+    workspace.update(cx, |workspace, cx| {
+        workspace.refresh_project(cx);
+        for name in ["src/new.rs", "src/none.rs", "none/at/all.rs"] {
+            let given = given.clone();
+            workspace.when_entry(&root.join(name), cx, move |_, _, _| {
+                given.borrow_mut().push(name);
+            });
+        }
+    });
+    assert!(given.borrow().is_empty());
+    pass_time(300, cx);
+    assert_eq!(*given.borrow(), ["src/new.rs"]);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.wanted_entries.is_empty()));
+}
+
+#[gpui::test]
 fn refreshing_the_tree_asks_for_its_open_folders_at_once(cx: &mut TestAppContext) {
     let names = ["a", "b", "c", "d", "e"];
     let files = names.map(|name| format!("{name}/old.txt"));
