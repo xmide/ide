@@ -20616,3 +20616,69 @@ fn what_changes_on_the_other_machine_is_seen_while_the_window_is_in_front(cx: &m
     });
     assert!(workspace.read_with(cx, |workspace, _| workspace.remote_look.is_none()));
 }
+
+#[gpui::test]
+fn go_to_file_lists_the_files_of_a_folder_of_another_machine(cx: &mut TestAppContext) {
+    use crate::remote_index::list_files_there;
+    let Some(server) = xm_ssh::test_server::Server::start("list") else {
+        return;
+    };
+    let make = |folder: &std::path::Path, files: &[&str]| {
+        for file in files {
+            let path = folder.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+    };
+    let connection = server.open("test").unwrap();
+
+    // With no repository, every file; a name that would be a command in a shell is a
+    // name.
+    let plain = server.folder.join("pl'ain $(touch made) -x");
+    make(&plain, &["b.txt", "in/a b.txt", "in/-n"]);
+    let listed = list_files_there(&connection, &plain).unwrap();
+    assert_eq!(listed, ["b.txt", "in/-n", "in/a b.txt"]);
+    assert!(!plain.join("made").exists() && !server.folder.join("made").exists());
+    let gone = list_files_there(&connection, &server.folder.join("none"));
+    assert!(gone.is_err());
+
+    // In a repository, not what git ignores; a file that is not added yet is listed.
+    let work = server.folder.join("work");
+    make(&work, &["src/main.rs", "notes.txt", "target/out.rs"]);
+    std::fs::write(work.join(".gitignore"), "target/\n").unwrap();
+    let git = std::process::Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .arg(&work)
+        .status();
+    if !git.is_ok_and(|status| status.success()) {
+        eprintln!("xm_workspace: the rest of the test is skipped: there is no git");
+        return;
+    }
+    let listed = list_files_there(&connection, &work).unwrap();
+    assert_eq!(listed, [".gitignore", "notes.txt", "src/main.rs"]);
+
+    // In the window: Go to File has them, and one made there later the next time.
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    let has_project = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    };
+    wait_until(&workspace, "the project", cx, &has_project);
+    drop(opening);
+    cx.dispatch_action(GoToFile);
+    expect_finder_rows(&[".gitignore", "notes.txt", "src/main.rs"], &workspace, cx);
+    cx.simulate_keystrokes("escape");
+    make(&work, &["src/new.rs"]);
+    cx.dispatch_action(GoToFile);
+    cx.simulate_input("new");
+    expect_finder_rows(&["src/new.rs"], &workspace, cx);
+    cx.simulate_keystrokes("enter");
+    let shown = |cx: &mut gpui::VisualTestContext| active_tab(&workspace, cx).0 == "new.rs";
+    wait_until(&workspace, "the file", cx, &shown);
+    assert!(told(cx).is_empty());
+}

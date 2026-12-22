@@ -60,8 +60,8 @@ pub enum HiddenBy {
 /// The files of a folder, listed in the background and kept up to date.
 pub struct FileIndex {
     state: Arc<State>,
-    /// The thread that lists, to wake it up.
-    lister: Thread,
+    /// The thread that lists, to wake it up. `None` for an index that is given its files.
+    lister: Option<Thread>,
     /// Kept because dropping it ends the watch. `None` if the system refused to watch: the
     /// list is then as the folder was when the index was made.
     _watcher: Option<RecommendedWatcher>,
@@ -136,9 +136,50 @@ impl FileIndex {
         let watcher = state.clone().watch(lister.clone());
         Self {
             state,
-            lister,
+            lister: Some(lister),
             _watcher: watcher,
         }
+    }
+
+    /// An index of `root` that lists nothing itself: its files are those it is given
+    /// ([`Self::give`]). For a folder that is not on this machine's disk.
+    pub fn given(root: impl AsRef<Path>) -> Self {
+        let state = Arc::new(State {
+            root: root.as_ref().to_path_buf(),
+            include_ignored: AtomicBool::new(false),
+            excludes: Mutex::default(),
+            files: Mutex::default(),
+            hidden: Mutex::default(),
+            entries: Mutex::default(),
+            directories: Mutex::default(),
+            touched: Mutex::default(),
+            changes: Mutex::default(),
+            changed: AtomicU64::new(0),
+            version: AtomicU64::new(0),
+            dirty: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+        });
+        Self {
+            state,
+            lister: None,
+            _watcher: None,
+        }
+    }
+
+    /// The files of an index made with [`Self::given`] are these from now on: paths from
+    /// the root with `/`, sorted. Its entries are them and the folders they are in.
+    pub fn give(&self, files: Vec<String>) {
+        let mut entries: HashSet<&str> = files.iter().map(String::as_str).collect();
+        for file in &files {
+            let above =
+                std::iter::successors(file.rsplit_once('/'), |(above, _)| above.rsplit_once('/'));
+            entries.extend(above.map(|(above, _)| above));
+        }
+        let mut entries: Vec<String> = entries.into_iter().map(str::to_owned).collect();
+        entries.sort();
+        *lock(&self.state.entries) = Arc::new(entries);
+        *lock(&self.state.files) = Arc::new(files);
+        self.state.version.fetch_add(1, Ordering::Release);
     }
 
     /// The files as last listed: paths from the root of the project, with `/` between
@@ -198,7 +239,7 @@ impl FileIndex {
             *now = Arc::new(excludes);
             drop(now);
             self.state.dirty.store(true, Ordering::Release);
-            self.lister.unpark();
+            self.wake();
         }
     }
 
@@ -210,7 +251,16 @@ impl FileIndex {
             .swap(include_ignored, Ordering::Relaxed);
         if before != include_ignored {
             self.state.dirty.store(true, Ordering::Release);
-            self.lister.unpark();
+            self.wake();
+        }
+    }
+}
+
+impl FileIndex {
+    /// Wakes the thread that lists, if there is one.
+    fn wake(&self) {
+        if let Some(lister) = &self.lister {
+            lister.unpark();
         }
     }
 }
@@ -218,7 +268,7 @@ impl FileIndex {
 impl Drop for FileIndex {
     fn drop(&mut self) {
         self.state.stopped.store(true, Ordering::Release);
-        self.lister.unpark();
+        self.wake();
     }
 }
 

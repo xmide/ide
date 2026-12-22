@@ -490,7 +490,7 @@ impl Explorer {
             None => {
                 // The filter looks in the list of all the files, which is made on this
                 // machine.
-                let machine = self.workspace.read_with(cx, |it, _| it.machine().is_some());
+                let machine = self.workspace.read_with(cx, |it, _| !it.has_file_list());
                 let placeholder = match machine {
                     Ok(true) => "Filter: not available yet on another machine",
                     _ => "Filter files by name",

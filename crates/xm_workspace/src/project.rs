@@ -531,6 +531,7 @@ impl Workspace {
                 }
                 this.end_work_of_folder(cx);
                 this.look_at_remote_changes(window, cx);
+                this.list_remote_files(cx);
                 window.set_window_title(&this.window_title());
                 cx.notify();
                 Ok(())
