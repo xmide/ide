@@ -8443,6 +8443,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_container"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "xm_project",
+]
+
+[[package]]
 name = "xm_dap"
 version = "0.1.0"
 dependencies = [

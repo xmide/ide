@@ -1,0 +1,14 @@
+[package]
+name = "xm_container"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+xm_project.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+
+[lints]
+workspace = true
