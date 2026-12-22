@@ -683,6 +683,11 @@ impl Workspace {
                 this.watch_loaded_directories();
                 // The Explorer draws again when the workspace says it changed.
                 cx.notify();
+                // On another machine nothing watches the folder: what came or went is
+                // in a new list of its files, for Go to File and the language servers.
+                if elsewhere {
+                    this.list_remote_files(cx);
+                }
             }
             if again {
                 this.refresh_project(cx);

@@ -168,6 +168,8 @@ impl FileIndex {
 
     /// The files of an index made with [`Self::given`] are these from now on: paths from
     /// the root with `/`, sorted. Its entries are them and the folders they are in.
+    /// What came and went since the list it had is told by [`Self::take_changes`]; a
+    /// file whose text changed is not known of.
     pub fn give(&self, files: Vec<String>) {
         let mut entries: HashSet<&str> = files.iter().map(String::as_str).collect();
         for file in &files {
@@ -177,9 +179,24 @@ impl FileIndex {
         }
         let mut entries: Vec<String> = entries.into_iter().map(str::to_owned).collect();
         entries.sort();
-        *lock(&self.state.entries) = Arc::new(entries);
+        let before = std::mem::replace(&mut *lock(&self.state.entries), Arc::new(entries.clone()));
         *lock(&self.state.files) = Arc::new(files);
-        self.state.version.fetch_add(1, Ordering::Release);
+        // Not the first list: nothing came or went then.
+        if self.state.version.fetch_add(1, Ordering::Release) == 0 {
+            return;
+        }
+        let is_in = |list: &[String], entry: &String| list.binary_search(entry).is_ok();
+        let root = &self.state.root;
+        let gone = before.iter().filter(|entry| !is_in(&entries, entry));
+        let new = entries.iter().filter(|entry| !is_in(&before, entry));
+        let gone = gone.map(|entry| (root.join(entry), FileChange::Deleted));
+        let changes: Vec<_> = gone
+            .chain(new.map(|entry| (root.join(entry), FileChange::Created)))
+            .collect();
+        if !changes.is_empty() {
+            lock(&self.state.changes).extend(changes);
+            self.state.changed.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// The files as last listed: paths from the root of the project, with `/` between

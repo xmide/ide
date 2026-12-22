@@ -219,6 +219,14 @@ impl Workspace {
         }
     }
 
+    /// The connection to the machine of the folder was made again: the servers that ran
+    /// through the one before are gone with it, and are started on this one.
+    pub(crate) fn restart_language_servers(&mut self, cx: &mut Context<Self>) {
+        self.stop_language_servers(cx);
+        self.refresh_language_servers(cx);
+        self.underline_diagnostics(cx);
+    }
+
     /// The application quits, which drops nothing: the servers are ended now, or they would
     /// outlive it.
     pub(crate) fn end_language_servers(&mut self) {
@@ -464,6 +472,13 @@ impl Workspace {
     /// this workspace's: it was stopped.
     fn language_server_event(&mut self, serial: u64, event: ServerEvent, cx: &mut Context<Self>) {
         let machine = self.machine.clone();
+        // Its end is no news when the machine it ran on cannot be reached: that is said,
+        // once, and it is started again when the connection is.
+        let lost = self
+            .remote_connection
+            .as_ref()
+            .is_some_and(|it| !it.is_open());
+        let lost = machine.is_some() && (lost || self.not_connected().is_some());
         let is_it = |running: &&mut Running| running.serial == serial;
         let Some(running) = self.language_servers.iter_mut().find(is_it) else {
             return;
@@ -514,7 +529,14 @@ impl Workspace {
                     ),
                     _ => exit.to_string(),
                 };
-                report(running, &why, cx);
+                match lost {
+                    true => {
+                        let line = format!("\n[The language server {why}.]\n");
+                        let channels = cx.default_global::<OutputChannels>();
+                        channels.append(&running.channel, &line);
+                    }
+                    false => report(running, &why, cx),
+                }
                 self.underline_diagnostics(cx);
             }
         }
