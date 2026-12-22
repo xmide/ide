@@ -39,7 +39,7 @@ pub use files::{
 pub use index::{FileChange, FileIndex, HiddenBy};
 pub use platform::{has_trash, move_to_trash, user_data_dir};
 pub use rail_order::RailOrder;
-pub use recent::RecentFolders;
+pub use recent::{RecentFolder, RecentFolders};
 pub use roots::{Marks, ProjectKind, ProjectRoot, find_roots};
 pub use search::{
     Candidates, FileMatches, LineMatch, Replacer, SearchError, SearchQuery, SearchScope,

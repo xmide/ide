@@ -2854,14 +2854,14 @@ fn the_folders_opened_last_are_kept_and_opened_again(cx: &mut TestAppContext) {
 
     // Chosen from the list; what was typed stays in its tab, as with Open Folder.
     cx.simulate_input("draft");
-    cx.dispatch_action(OpenRecent(a.clone()));
+    cx.dispatch_action(OpenRecent(a.clone().into()));
     assert_eq!(recent(cx), [&a, &b, &c].map(Clone::clone));
     assert_eq!(name(cx), "a");
     assert!(modified_marks(&workspace, cx).contains(&true));
 
     // One that is gone is told and leaves the list; the open folder stays.
     std::fs::remove_dir_all(&c).unwrap();
-    cx.dispatch_action(OpenRecent(c));
+    cx.dispatch_action(OpenRecent(c.into()));
     assert_eq!(recent(cx), [&a, &b].map(Clone::clone));
     assert_eq!(name(cx), "a");
     let told = cx.update(|_, cx| {
@@ -20755,7 +20755,7 @@ fn what_is_of_this_machine_opens_in_another_window_than_one_on_another(cx: &mut 
     });
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.drop_on_pane(pane, vec![mine.clone(), sub.clone()], true, window, cx);
-        workspace.open_recent(&sub, window, cx);
+        workspace.open_recent(&sub.clone().into(), window, cx);
         workspace.open_local_file(&mine, window, cx);
     });
     cx.run_until_parked();
@@ -21506,7 +21506,7 @@ fn a_language_server_runs_in_a_container_and_one_without_the_commands_is_refused
     let refused = |cx: &mut gpui::VisualTestContext| {
         let before = told(cx).len();
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.connect_container(&container.0, "box", window, cx);
+            workspace.connect_container(&container.0, "box", None, window, cx);
         });
         wait_until(&workspace, "the refusal", cx, &|cx| told(cx).len() > before);
         told(cx).last().cloned().unwrap()
@@ -22200,4 +22200,142 @@ fn a_run_configuration_of_a_folder_of_another_machine_runs_and_stops_there(
         runs(cx)[1] == "serve Stopped"
     });
     assert_eq!(running(), 0);
+}
+
+#[gpui::test]
+fn a_recent_folder_of_another_machine_is_connected_to_and_opened_again(cx: &mut TestAppContext) {
+    let Some(server) = xm_ssh::test_server::Server::start("recent-remote") else {
+        return;
+    };
+    let work = server.folder.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("one.txt"), "one").unwrap();
+    let work = work.canonicalize().unwrap();
+    let sessions = TestFolder::new("recent-remote-sessions", &[]);
+    cx.update(|cx| {
+        cx.set_global(SessionStore(sessions.0.clone()));
+        cx.set_global(crate::RemoteSsh(server.ssh()));
+        RecentFolders::init(cx);
+    });
+    let there = crate::remote_folder_argument(&format!("ssh://test{}", work.display())).unwrap();
+    assert_eq!(there.ssh.as_deref(), Some("test"));
+    assert_eq!((&there.folder, &there.container), (&work, &None));
+    let label = format!("{} (SSH: test)", work.display());
+    assert_eq!(crate::recent_label(&there), label);
+    let open = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let names = workspace.open_files.iter();
+            let names = names.map(|file| file.path.file_name().unwrap().to_string_lossy());
+            let names = names.map(|name| name.into_owned()).collect::<Vec<_>>();
+            workspace.project().map(|_| names)
+        })
+    };
+    {
+        // As xmide started with it: connected to, and then the folder is the window's.
+        let (first, cx) = open_new_window(cx);
+        first.update_in(cx, |workspace, window, cx| {
+            workspace.open_recent(&there, window, cx);
+        });
+        wait_until(&first, "the folder there", cx, &|cx| {
+            open(&first, cx).is_some()
+        });
+        // It is listed with its machine, among those of this one.
+        cx.update(|_, cx| assert_eq!(RecentFolders::folders(cx), std::slice::from_ref(&there)));
+        let menu = first.read_with(cx, |workspace, cx| workspace.project_menu(cx));
+        assert_eq!(menu[1].label().to_string(), label);
+        first.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(work.join("one.txt"), window, cx);
+            workspace.save_session(cx);
+        });
+    }
+
+    // Chosen from the list in another window, with an ssh that connects to nothing:
+    // the window says so, and nothing of the session is touched.
+    let (second, cx) = open_new_window(cx);
+    let no_ssh = xm_ssh::Ssh {
+        program: "/usr/bin/false".into(),
+        ..server.ssh()
+    };
+    cx.update(|_, cx| cx.set_global(crate::RemoteSsh(no_ssh)));
+    cx.dispatch_action(OpenRecent(there.clone()));
+    wait_until(&second, "what is said", cx, &|cx| !told(cx).is_empty());
+    assert!(told(cx)[0].starts_with("test was not connected to: "));
+    assert_eq!(open(&second, cx), None);
+    let kept = xm_project::Session::load_there(&sessions.0, "ssh:test", &work).unwrap();
+    assert_eq!(kept.tabs.len(), 1);
+    cx.update(|_, cx| assert_eq!(RecentFolders::folders(cx), std::slice::from_ref(&there)));
+
+    // Try Again, now that it can be connected to: the folder, and its tab, are back.
+    cx.update(|_, cx| cx.set_global(crate::RemoteSsh(server.ssh())));
+    let center = cx.update(|_, cx| NotificationCenter::global(cx));
+    center.update(cx, |center, cx| {
+        let (id, asked) = center.shown().next().unwrap();
+        assert_eq!(asked.actions, ["Try Again"]);
+        center.answer(id, 0, cx);
+    });
+    wait_until(&second, "the tab of the session", cx, &|cx| {
+        open(&second, cx).is_some_and(|open| open == ["one.txt"])
+    });
+
+    // What is not a folder of another machine is a path of this one.
+    for local in [
+        "/work/site",
+        "ssh://",
+        "ssh://bad host/x",
+        "ftp://host/x",
+        "container:///x",
+    ] {
+        assert_eq!(crate::remote_folder_argument(local), None, "{local}");
+    }
+    let inside = crate::remote_folder_argument("container://builder/work/app").unwrap();
+    assert_eq!(
+        crate::recent_label(&inside),
+        "/work/app (Container: builder)"
+    );
+    let root = crate::remote_folder_argument("ssh://ana@host:2222/").unwrap();
+    assert_eq!(crate::recent_label(&root), "/ (SSH: ana@host:2222)");
+}
+
+#[gpui::test]
+fn a_recent_folder_of_a_container_is_opened_again_by_the_name_of_the_container(
+    cx: &mut TestAppContext,
+) {
+    let Some(container) = xm_container::test_container::Running::start("recent") else {
+        return;
+    };
+    container.run(&["mkdir", "-p", "/work/src"]);
+    let settings = TestFolder::new("container-recent", &["settings.toml"]);
+    let settings = settings.0.join("settings.toml");
+    let command = xm_container::test_container::program();
+    std::fs::write(&settings, format!("containers.command = '{command}'\n")).unwrap();
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        crate::register_container_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+    });
+    let name = &container.0;
+    let there = crate::remote_folder_argument(&format!("container://{name}/work")).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    cx.dispatch_action(OpenRecent(there.clone()));
+    wait_until(&workspace, "the folder there", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    });
+    assert_eq!(explorer_rows(&explorer_of(&workspace, cx), cx), ["src/"]);
+    cx.update(|_, cx| assert_eq!(RecentFolders::folders(cx), std::slice::from_ref(&there)));
+
+    // A folder that is not there: said, with the way to try again.
+    let (other, cx) = open_new_window(cx);
+    let gone = crate::remote_folder_argument(&format!("container://{name}/none")).unwrap();
+    cx.dispatch_action(OpenRecent(gone));
+    wait_until(&other, "what is said", cx, &|cx| !told(cx).is_empty());
+    assert!(
+        told(cx)[0].starts_with(&format!("/none on {name}: ")),
+        "{:?}",
+        told(cx)
+    );
+    let center = cx.update(|_, cx| NotificationCenter::global(cx));
+    center.read_with(cx, |center, _| {
+        assert_eq!(center.shown().next().unwrap().1.actions, ["Try Again"]);
+    });
+    cx.update(|_, cx| assert_eq!(RecentFolders::folders(cx), std::slice::from_ref(&there)));
 }

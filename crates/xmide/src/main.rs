@@ -17,8 +17,8 @@ use xm_icons::{Icon, IconAssets};
 use xm_settings::SettingsRegistry;
 use xm_workspace::{
     BottomPanelRegistry, DebugPanel, Explorer, OpenRecent, OpenSettings, OpenSettingsFile,
-    OutputPanel, ProblemsPanel, SearchPanel, SettingsScope, SidePanelRegistry, StatusAlignment,
-    StatusBarRegistry, TerminalPanel, TestsPanel, ThemeChoices, Workspace,
+    OutputPanel, ProblemsPanel, RecentFolder, SearchPanel, SettingsScope, SidePanelRegistry,
+    StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel, ThemeChoices, Workspace,
 };
 
 actions!(
@@ -267,10 +267,16 @@ fn init_contributions(cx: &mut App) {
 }
 
 /// The folder to open at startup: the first command-line argument (`xmide path/to/folder`),
-/// unless it looks like an option.
-fn folder_argument() -> Option<PathBuf> {
+/// unless it looks like an option. One of another machine is `xmide ssh://host/path` or
+/// `xmide container://name/path` (`xm_workspace::remote_folder_argument`).
+fn folder_argument() -> Option<RecentFolder> {
     let argument = std::env::args_os().nth(1)?;
-    (!argument.to_string_lossy().starts_with('-')).then(|| PathBuf::from(argument))
+    let text = argument.to_string_lossy();
+    if text.starts_with('-') {
+        return None;
+    }
+    let remote = xm_workspace::remote_folder_argument(&text);
+    Some(remote.unwrap_or_else(|| PathBuf::from(&argument).into()))
 }
 
 /// Opens a window without a folder: where the window used last was, or in the middle of the
@@ -369,7 +375,12 @@ fn main() {
         if let Some(folder) = folder_argument() {
             window
                 .update(cx, |workspace, window, cx| {
-                    if let Err(error) = workspace.open_folder(&folder, window, cx) {
+                    // Of another machine: connected to first, and the window says how it went.
+                    if !folder.is_local() {
+                        return workspace.open_recent(&folder, window, cx);
+                    }
+                    let folder = &folder.folder;
+                    if let Err(error) = workspace.open_folder(folder, window, cx) {
                         eprintln!("xmide: cannot open {}: {error}", folder.display());
                     }
                 })

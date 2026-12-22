@@ -4,8 +4,6 @@
 //! An item is a command of the action registry. Its shortcut is the one of the keymap, and it
 //! is disabled while nothing handles it: see `commands.rs` in `xm_workspace`.
 
-use std::path::PathBuf;
-
 use gpui::{Action, Menu, MenuItem, OsAction, SharedString};
 use xm_editor::*;
 use xm_plugins::{InstallFromFolder, ReloadPlugins};
@@ -16,7 +14,7 @@ use crate::{About, NewWindow, OpenRepository, Quit, ReportProblem, platform};
 
 /// Every menu, in the order of the menu bar. `recent` are the folders opened last, and
 /// `themes` those that can be chosen.
-pub fn menus(recent: &[PathBuf], themes: &ThemeChoices) -> Vec<Menu> {
+pub fn menus(recent: &[RecentFolder], themes: &ThemeChoices) -> Vec<Menu> {
     vec![
         application(),
         file(recent),
@@ -62,10 +60,9 @@ fn application() -> Menu {
     menu("xmide", items)
 }
 
-fn file(recent: &[PathBuf]) -> Menu {
-    let folder = |folder: &PathBuf| {
-        MenuItem::action(recent_folder_label(folder), OpenRecent(folder.clone()))
-    };
+fn file(recent: &[RecentFolder]) -> Menu {
+    let folder =
+        |folder: &RecentFolder| MenuItem::action(recent_label(folder), OpenRecent(folder.clone()));
     let mut open_recent: Vec<_> = recent.iter().map(folder).collect();
     if !recent.is_empty() {
         open_recent.push(MenuItem::separator());

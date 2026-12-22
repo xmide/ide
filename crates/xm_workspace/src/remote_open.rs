@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, EntityId, Global, SharedString, Window, WindowHandle};
 use xm_container::Docker;
-use xm_project::{Files, Folder};
+use xm_project::{Files, Folder, RecentFolder};
 use xm_ssh::{Asker, Cancel, Connection, Destination, Question, SftpFiles, Ssh};
 
 use crate::remote::Remote;
@@ -126,7 +126,7 @@ impl Workspace {
             |this, _, event: &PaletteEvent, window, cx| {
                 this.close_command_palette(window, cx);
                 if let PaletteEvent::Confirmed(machine) = event {
-                    this.connect_remote(machine, window, cx);
+                    this.connect_remote(machine, None, window, cx);
                 }
             },
         );
@@ -139,7 +139,7 @@ impl Workspace {
     /// in a window where a remote folder can be asked for.
     pub(crate) fn asks_in_new_window(
         &mut self,
-        ask: fn(&mut Self, &mut Window, &mut Context<Self>),
+        ask: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.project.is_none() && self.open_files.is_empty() {
@@ -160,9 +160,15 @@ impl Workspace {
     }
 
     /// Connects to `machine` away from this thread, with what ssh asks shown in the
-    /// window, and then shows the user's folder there. Until then the window says that it
-    /// is connecting, and Enter or Escape gives up.
-    fn connect_remote(&mut self, machine: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// window, and then shows the user's folder there, or opens the folder of `recent`.
+    /// Until then the window says that it is connecting, and Enter or Escape gives up.
+    pub(crate) fn connect_remote(
+        &mut self,
+        machine: &str,
+        recent: Option<RecentFolder>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(destination) = Destination::parse(machine) else {
             return;
         };
@@ -182,17 +188,73 @@ impl Workspace {
                 match connected {
                     Ok(Ok((connection, files, home))) => {
                         this.keep_remote(connection, window, cx);
-                        this.browse_remote(files, name, home, window, cx);
+                        match recent {
+                            Some(recent) => this.open_remote_at(files, name, recent, window, cx),
+                            None => this.browse_remote(files, name, home, window, cx),
+                        }
                     }
                     Ok(Err(why)) => {
                         let text = format!("{name} was not connected to: {why}");
-                        tell(NotificationLevel::Error, text, cx);
+                        this.tell_not_opened(text, recent, window, cx);
                     }
                     Err(_) => {}
                 }
             });
         })
         .detach();
+    }
+
+    /// Opens the folder of `recent` on the machine that was just connected to. If it
+    /// cannot be, the connection ends and the user is told; one that was asked for with
+    /// its machine (`recent` names it) can be tried again from there.
+    pub(crate) fn open_remote_at(
+        &mut self,
+        files: Arc<dyn Files>,
+        machine: String,
+        recent: RecentFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opening = self.open_remote_folder(files, machine.clone(), &recent.folder, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(Err(error)) = opening.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.remote_connection = None;
+                let text = format!("{} on {machine}: {error}", recent.folder.display());
+                let again = Some(recent).filter(|recent| !recent.is_local());
+                this.tell_not_opened(text, again, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Tells the user that a remote folder was not opened. With `recent`, the folder that
+    /// was asked for with its machine, Try Again asks for it once more in this window.
+    pub(crate) fn tell_not_opened(
+        &mut self,
+        text: String,
+        recent: Option<RecentFolder>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(recent) = recent else {
+            return tell(NotificationLevel::Error, text, cx);
+        };
+        let told = Notification::new(NotificationLevel::Error, "Remote Folder", text);
+        let told = told.with_actions(["Try Again".into()]);
+        let (this, window) = (cx.weak_entity(), window.window_handle());
+        let answered = move |answer: Option<usize>, cx: &mut App| {
+            if answer != Some(0) {
+                return;
+            }
+            // Fails only for a window that was closed meanwhile.
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| this.open_recent(&recent, window, cx));
+            });
+        };
+        crate::notify_with_actions(told, answered, cx);
     }
 
     /// Says in the palette's place that `what` is waited for. Enter or Escape gives up:
@@ -304,21 +366,8 @@ impl Workspace {
                 let (files, machine) = (files.clone(), machine.clone());
                 let next = match chosen.as_ref() {
                     "." => {
-                        let opening =
-                            this.open_remote_folder(files, machine.clone(), &here, window, cx);
-                        let folder = here.clone();
-                        cx.spawn_in(window, async move |this, cx| {
-                            let Some(Err(error)) = opening.await else {
-                                return;
-                            };
-                            let _ = this.update(cx, |this, cx| {
-                                this.remote_connection = None;
-                                let text = format!("{} on {machine}: {error}", folder.display());
-                                tell(NotificationLevel::Error, text, cx);
-                            });
-                        })
-                        .detach();
-                        return;
+                        let chosen = RecentFolder::from(here.clone());
+                        return this.open_remote_at(files, machine, chosen, window, cx);
                     }
                     ".." => here.parent().unwrap_or(&here).to_path_buf(),
                     path if path.starts_with('/') => PathBuf::from(path),
