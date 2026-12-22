@@ -11,8 +11,8 @@ use std::{
     collections::HashMap,
     fmt,
     io::{Read, Write},
-    path::PathBuf,
-    process::{Child, ChildStdin, Command, Stdio},
+    path::{Path, PathBuf},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         mpsc::{self, Sender},
@@ -26,6 +26,8 @@ pub type SidecarId = u64;
 
 /// How much of a sidecar's output one [`SidecarEvent::Output`] carries at most.
 const CHUNK: usize = 8 * 1024;
+
+use xm_process::{Program, Programs};
 
 /// How often a sidecar that closed its output without ending is looked at again.
 const EXIT_POLL: Duration = Duration::from_millis(20);
@@ -88,8 +90,29 @@ impl std::error::Error for SidecarError {}
 
 type Emit = Arc<dyn Fn(SidecarEvent) + Send + Sync>;
 
+/// The process of a sidecar: a child of the IDE, or what stands here for a program of
+/// another machine.
+enum Process {
+    Here(Child),
+    There(Program),
+}
+
+impl Process {
+    /// Ends it and what it started, where it runs.
+    fn kill(&mut self) {
+        match self {
+            Self::Here(child) => xm_process::kill_tree(child),
+            // Ending it there takes a trip: not while the table is held.
+            Self::There(program) => {
+                let program = program.clone();
+                thread::spawn(move || program.kill());
+            }
+        }
+    }
+}
+
 struct Running {
-    child: Child,
+    child: Process,
     /// Where the bytes for its stdin are handed to the thread that writes them, in order.
     /// `None` once closed: the thread closes the stdin after writing what it was handed.
     stdin: Option<Sender<Vec<u8>>>,
@@ -140,20 +163,43 @@ impl Sidecars {
             program: spec.program.clone(),
             reason: error.to_string(),
         })?;
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        Ok(self.started(Process::Here(child), pipes))
+    }
 
+    /// [`Self::start`] on another machine, through `programs`: the folder of the spec is
+    /// one of that machine, and the program is looked up in its `PATH`.
+    ///
+    /// # Errors
+    /// [`SidecarError::Start`] if it cannot be started.
+    pub fn start_through(
+        &mut self,
+        programs: &dyn Programs,
+        spec: &SidecarSpec,
+    ) -> Result<SidecarId, SidecarError> {
+        let folder = spec.cwd.as_deref().unwrap_or(Path::new("."));
+        let started = programs.start(&spec.program, &spec.args, &spec.env, folder);
+        let (program, pipes) = started.map_err(|error| SidecarError::Start {
+            program: error.program,
+            reason: error.reason,
+        })?;
+        let pipes = (Some(pipes.stdin), Some(pipes.stdout), Some(pipes.stderr));
+        Ok(self.started(Process::There(program), pipes))
+    }
+
+    /// Keeps a process that was started, and reports what it prints and its end.
+    fn started(
+        &mut self,
+        child: Process,
+        (stdin, stdout, stderr): (Option<ChildStdin>, Option<ChildStdout>, Option<ChildStderr>),
+    ) -> SidecarId {
         let id = self.next_id;
         self.next_id += 1;
         let readers = [
-            child
-                .stdout
-                .take()
-                .map(|out| self.read(id, OutputStream::Stdout, out)),
-            child
-                .stderr
-                .take()
-                .map(|out| self.read(id, OutputStream::Stderr, out)),
+            stdout.map(|out| self.read(id, OutputStream::Stdout, out)),
+            stderr.map(|out| self.read(id, OutputStream::Stderr, out)),
         ];
-        let stdin = child.stdin.take().map(write_from_a_thread);
+        let stdin = stdin.map(write_from_a_thread);
         lock(&self.running).insert(id, Running { child, stdin });
 
         let (running, emit) = (self.running.clone(), self.emit.clone());
@@ -165,7 +211,7 @@ impl Sidecars {
             let code = wait(id, &running);
             emit(SidecarEvent::Exited { id, code });
         });
-        Ok(id)
+        id
     }
 
     /// Reads one output of a sidecar to its end on a new thread, reporting what arrives.
@@ -227,7 +273,7 @@ impl Sidecars {
     /// happens if it already ended.
     pub fn kill(&self, id: SidecarId) {
         if let Some(running) = lock(&self.running).get_mut(&id) {
-            xm_process::kill_tree(&mut running.child);
+            running.child.kill();
         }
     }
 
@@ -235,7 +281,7 @@ impl Sidecars {
     /// are still reported.
     pub fn kill_all(&self) {
         for running in lock(&self.running).values_mut() {
-            xm_process::kill_tree(&mut running.child);
+            running.child.kill();
         }
     }
 }
@@ -270,7 +316,15 @@ impl Drop for Sidecars {
 fn wait(id: SidecarId, running: &Table) -> Option<i32> {
     loop {
         let mut table = lock(running);
-        match table.get_mut(&id)?.child.try_wait() {
+        let Process::Here(child) = &mut table.get_mut(&id)?.child else {
+            // Its output ended, which there is its end; one that goes on is ended.
+            let Process::There(program) = table.remove(&id)?.child else {
+                return None;
+            };
+            drop(table);
+            return program.wait_for_exit().code;
+        };
+        match child.try_wait() {
             Ok(None) => {}
             Ok(Some(status)) => {
                 table.remove(&id);

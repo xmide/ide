@@ -14,8 +14,10 @@ interface process {
         args: list<string>,
         /// The folder the process runs in. Without one it runs in the IDE's own working
         /// folder, which is not the open project: pass a folder whenever it matters.
-        /// It also says where: in a project of another machine the process is of that
-        /// machine, which for now is an error (decision-73).
+        /// It also says where: in a project of another machine the process runs on that
+        /// machine, with a program of its `PATH` and its environment under `env`
+        /// (decision-73). A program that comes with the plugin is not started there, and
+        /// with no connection to that machine the spawn is an error.
         cwd: option<string>,
         /// Variables set on top of the IDE's environment, which the process inherits.
         env: list<tuple<string, string>>,

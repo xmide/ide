@@ -17,5 +17,8 @@ xm_plugin_api.workspace = true
 xm_process.workspace = true
 xm_project.workspace = true
 
+[dev-dependencies]
+xm_ssh = { workspace = true, features = ["test-server"] }
+
 [lints]
 workspace = true

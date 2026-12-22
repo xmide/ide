@@ -506,8 +506,11 @@ that machine, and the IDE does the work there.
 - Run configurations, build steps and language servers of such a root run on that machine,
   so name programs that are found in its `PATH`.
 - The folder of a process says where it runs: give `cwd` in the root for a tool that works
-  on the project. For now such a `spawn` returns an error, and nothing is started; a process
-  without `cwd` runs on the user's machine, where the paths of the root are not.
+  on the project. It then runs on that machine: the program is looked up in its `PATH`, and
+  `env` goes on top of the environment programs have there. A program that comes with the
+  plugin is of the user's machine and is not started there, and with no connection the
+  `spawn` returns an error; nothing is started in either case. A process without `cwd` runs
+  on the user's machine, where the paths of the root are not.
 - An editor that keeps the file's data is not opened for a file there yet: it opens as text.
 
 A plugin cannot tell which machine a root is on, and must not suppose that a path under it is

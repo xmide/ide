@@ -45,6 +45,11 @@ impl FolderElsewhere for Reach {
             None => Err("the machine of the project is not connected".into()),
         }
     }
+
+    fn programs(&self) -> Option<Arc<dyn xm_process::Programs>> {
+        let (_, connection) = self.through()?;
+        connection.is_open().then(|| connection.programs())
+    }
 }
 
 /// The window's hold on the reach of its folder: gone with the folder, or the window.

@@ -463,6 +463,8 @@ impl std::error::Error for PluginError {}
 /// What a plugin's instance can reach: its handler and an empty WASI context.
 struct State {
     plugin_id: String,
+    /// The folder the plugin was loaded from.
+    folder: PathBuf,
     handler: Box<dyn HostHandler>,
     /// The processes the plugin asked for. Killed when the plugin is dropped.
     sidecars: Sidecars,
@@ -854,20 +856,33 @@ impl State {
             let capability = "the plugin's manifest does not declare the process capability";
             return Err(format!("cannot start {}: {capability}", options.program));
         }
-        // Its folder says where a process runs (decision-73), and none is run there yet.
+        // Its folder says where a process runs (decision-73).
         let folder = options.cwd.as_deref().map(Path::new);
-        let there = |root: &String| folder.is_some_and(|folder| folder.starts_with(root));
-        if self.elsewhere.keys().any(there) {
-            let why = "its folder is on another machine, where plugins start no processes yet";
-            return Err(format!("cannot start {}: {why}", options.program));
-        }
+        let there = |(root, _): &(&String, _)| folder.is_some_and(|it| it.starts_with(root));
+        let there = self.elsewhere.iter().find(there).map(|(_, there)| there);
+        let programs = match there {
+            // What comes with the plugin is a program of this machine, and is not copied.
+            Some(_) if Path::new(&options.program).starts_with(&self.folder) => {
+                let why = "it comes with the plugin, on this machine, and its folder is on \
+                           another machine";
+                return Err(format!("cannot start {}: {why}", options.program));
+            }
+            Some(there) => Some(there.programs().ok_or_else(|| {
+                let why = "the machine of its folder is not connected";
+                format!("cannot start {}: {why}", options.program)
+            })?),
+            None => None,
+        };
         let spec = SidecarSpec {
             program: options.program,
             args: options.args,
             cwd: options.cwd.map(Into::into),
             env: options.env,
         };
-        let started = self.sidecars.start(&spec);
+        let started = match programs {
+            Some(programs) => self.sidecars.start_through(&*programs, &spec),
+            None => self.sidecars.start(&spec),
+        };
         let process = started.map_err(|error| error.to_string())?;
         Ok((process, spec))
     }
@@ -996,6 +1011,7 @@ impl PluginHost {
         };
         let state = State {
             plugin_id: manifest.id.clone(),
+            folder: folder.to_path_buf(),
             sidecars: Sidecars::new(handler.sidecar_events(&manifest.id)),
             editor_files: HashMap::new(),
             tabs_opened: 0,
