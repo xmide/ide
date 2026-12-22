@@ -12,7 +12,7 @@
 //! saved tabs of the folder, at once or when it registers later.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::Entity;
@@ -22,6 +22,7 @@ use xm_project::{Breakpoints, Session, SessionPanes, SessionTab, SessionWindow};
 use crate::activity_bar::PanelDock;
 use crate::detached_window::DetachedWindow;
 use crate::editor_area::EditorArea;
+use crate::remote::Remote;
 use crate::{Axis, Direction, Pane, RunChoice, Workspace};
 
 /// The folder the sessions are kept in. While this global is not set, nothing is
@@ -107,12 +108,62 @@ struct BuiltPanes {
 }
 
 impl Workspace {
-    /// The project's folder, if one is open and sessions are kept.
-    fn session_place(&self, cx: &App) -> Option<(PathBuf, PathBuf)> {
-        // A folder of another machine is not one of this: the same path here is another.
-        let project = self.project.as_ref().filter(|_| self.machine.is_none())?;
+    /// Where sessions are kept, and whose this one is: the machine of the project's
+    /// folder, if it is another, and the folder. `None` with no folder, or where sessions
+    /// are not kept.
+    fn session_place(&self, cx: &App) -> Option<(PathBuf, Option<String>, PathBuf)> {
+        let project = self.project.as_ref()?;
         let folder = project.entry(project.root()).path().to_path_buf();
-        Some((cx.try_global::<SessionStore>()?.0.clone(), folder))
+        // A folder of another machine is not one of this: the same path here is another,
+        // and so is the same name for a container and for a machine.
+        let machine = self.machine.as_ref().map(|machine| {
+            let container = matches!(self.remote_connection, Some(Remote::Container { .. }));
+            let kind = if container { "container" } else { "ssh" };
+            format!("{kind}:{machine}")
+        });
+        Some((cx.try_global::<SessionStore>()?.0.clone(), machine, folder))
+    }
+
+    /// Whether a file of a session is there to be opened again. On another machine,
+    /// those that were asked about before restoring: see [`Self::restore_remote_session`].
+    fn is_file_there(&self, file: &Path) -> bool {
+        match &self.session_files {
+            Some(there) => there.contains(file),
+            None => file.is_file(),
+        }
+    }
+
+    /// [`Self::restore_session`] for a folder of another machine, which is asked first
+    /// which files of the session are still there. Nothing is written down as the
+    /// folder's session until then.
+    pub(crate) fn restore_remote_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((sessions, Some(machine), folder)) = self.session_place(cx) else {
+            return;
+        };
+        let Some(saved) = Session::load_there(&sessions, &machine, &folder) else {
+            return;
+        };
+        let files: Vec<_> = saved.tabs.iter().filter_map(SessionTab::file).collect();
+        let files: Vec<PathBuf> = files.into_iter().map(Path::to_path_buf).collect();
+        let stamps = futures::future::join_all(files.iter().map(|file| self.files.stamp(file)));
+        let stamps = cx.background_spawn(stamps);
+        self.restoring_session = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let stamps = stamps.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.restoring_session = false;
+                let place = this.session_place(cx);
+                if place != Some((sessions, Some(machine), folder)) {
+                    return;
+                }
+                let there = files.into_iter().zip(stamps);
+                let there = there.filter_map(|(file, stamp)| stamp.map(|_| file));
+                this.session_files = Some(there.collect());
+                this.restore_session(window, cx);
+                this.session_files = None;
+            });
+        })
+        .detach();
     }
 
     /// Gives the tab showing `view`, one that is not for a file, what it is opened again
@@ -311,7 +362,7 @@ impl Workspace {
                 let mut shown = None;
                 for (place, index) in its.iter().enumerate() {
                     let file = tabs.get(*index).and_then(SessionTab::file);
-                    let Some(file) = file.filter(|file| file.is_file()) else {
+                    let Some(file) = file.filter(|file| self.is_file_there(file)) else {
                         continue;
                     };
                     self.activate_pane(&pane, cx);
@@ -346,14 +397,18 @@ impl Workspace {
     /// Writes down what is open, if it is not what was written last. Called whenever a
     /// pane changes.
     pub(crate) fn save_session(&mut self, cx: &App) {
-        let Some((sessions, folder)) = self.session_place(cx) else {
+        let Some((sessions, machine, folder)) = self.session_place(cx) else {
             return;
         };
         let session = self.session_now(cx);
         if self.restoring_session || self.session == session {
             return;
         }
-        if let Err(error) = session.save(&sessions, &folder) {
+        let saved = match &machine {
+            Some(machine) => session.save_there(&sessions, machine, &folder),
+            None => session.save(&sessions, &folder),
+        };
+        if let Err(error) = saved {
             eprintln!(
                 "xmide: cannot remember what is open in {}: {error}",
                 folder.display()
@@ -367,7 +422,10 @@ impl Workspace {
     /// folder becomes the project.
     pub(crate) fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.session_place(cx);
-        let saved = place.and_then(|(sessions, folder)| Session::load(&sessions, &folder));
+        let saved = place.and_then(|(sessions, machine, folder)| match machine {
+            Some(machine) => Session::load_there(&sessions, &machine, &folder),
+            None => Session::load(&sessions, &folder),
+        });
         // With nothing saved, what is open now is this folder's session from the next
         // change on.
         self.session = Session::default();
@@ -402,7 +460,7 @@ impl Workspace {
         // still there. Their tabs wait for them: see `restore_windows`.
         let is_file = |index: &usize| {
             let file = saved.tabs.get(*index).and_then(SessionTab::file);
-            file.is_some_and(|file| file.is_file())
+            file.is_some_and(|file| self.is_file_there(file))
         };
         let mut windows = saved.windows.clone();
         windows.retain(|it| match &it.panes {
@@ -419,7 +477,7 @@ impl Workspace {
             match tab {
                 SessionTab::File { .. } if placed.contains_key(&index) => {}
                 SessionTab::File { .. } if waiting.contains(&index) => {}
-                SessionTab::File { file } if file.is_file() => {
+                SessionTab::File { file } if self.is_file_there(file) => {
                     self.open_file(file, window, cx);
                     let opened = self.open_files.iter().find(|open| open.path == *file);
                     if let Some(view) = opened.and_then(|open| open.views.first()) {
@@ -455,7 +513,7 @@ impl Workspace {
                     .active
                     .is_some_and(|active| !waiting.contains(&active));
                 let file = active.and_then(SessionTab::file).filter(|_| here);
-                if let Some(file) = file.filter(|file| file.is_file()) {
+                if let Some(file) = file.filter(|file| self.is_file_there(file)) {
                     self.open_file(file, window, cx);
                 }
             }

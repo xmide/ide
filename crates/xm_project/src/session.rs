@@ -117,6 +117,9 @@ pub struct Session {
     /// given back to its own.
     #[serde(default)]
     folder: PathBuf,
+    /// The machine the folder is on, if it is not this one, as the window knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    machine: Option<String>,
     /// Which of `tabs` the user was in.
     #[serde(default)]
     pub active: Option<usize>,
@@ -177,23 +180,43 @@ impl Session {
     /// The session last saved for `folder` in the sessions folder. `None` if there is none,
     /// or it cannot be read: the folder then opens with nothing restored.
     pub fn load(sessions: &Path, folder: &Path) -> Option<Self> {
-        let folder = spelled_once(folder);
-        let text = fs::read_to_string(file_of(sessions, &folder)).ok()?;
-        let session: Self = toml::from_str(&text).ok()?;
-        (session.folder == folder).then_some(session)
+        Self::read(sessions, None, &spelled_once(folder))
     }
 
     /// Writes this as the session of `folder`, in place of the one that was there.
     pub fn save(&self, sessions: &Path, folder: &Path) -> io::Result<()> {
-        let folder = spelled_once(folder);
+        self.write(sessions, None, &spelled_once(folder))
+    }
+
+    /// [`Self::load`] for a folder of another machine, which `machine` names: the same
+    /// path on this machine, or on a third, has a session of its own (decision-54).
+    /// `folder` is taken as it is spelled: how that machine spells it is not asked here.
+    pub fn load_there(sessions: &Path, machine: &str, folder: &Path) -> Option<Self> {
+        Self::read(sessions, Some(machine), folder)
+    }
+
+    /// [`Self::save`] for a folder of another machine.
+    pub fn save_there(&self, sessions: &Path, machine: &str, folder: &Path) -> io::Result<()> {
+        self.write(sessions, Some(machine), folder)
+    }
+
+    fn read(sessions: &Path, machine: Option<&str>, folder: &Path) -> Option<Self> {
+        let text = fs::read_to_string(file_of(sessions, machine, folder)).ok()?;
+        let session: Self = toml::from_str(&text).ok()?;
+        let same = session.folder == folder && session.machine.as_deref() == machine;
+        same.then_some(session)
+    }
+
+    fn write(&self, sessions: &Path, machine: Option<&str>, folder: &Path) -> io::Result<()> {
         let session = Self {
-            folder: folder.clone(),
+            folder: folder.to_path_buf(),
+            machine: machine.map(str::to_owned),
             ..self.clone()
         };
         // A path that is not Unicode cannot be written as TOML.
         let text = toml::to_string(&session).map_err(io::Error::other)?;
         fs::create_dir_all(sessions)?;
-        fs::write(file_of(sessions, &folder), text)
+        fs::write(file_of(sessions, machine, folder), text)
     }
 }
 
@@ -203,11 +226,15 @@ fn spelled_once(folder: &Path) -> PathBuf {
 }
 
 /// The file that holds the session of `folder`: named after the FNV-1a hash of its path,
-/// which is the same in every run and every version of the IDE.
-fn file_of(sessions: &Path, folder: &Path) -> PathBuf {
+/// which is the same in every run and every version of the IDE. For a folder of another
+/// machine the name of the machine goes before the path, with a byte no name has
+/// between them; without one the hash is the one sessions always had.
+fn file_of(sessions: &Path, machine: Option<&str>, folder: &Path) -> PathBuf {
+    let machine = machine.map(|machine| machine.bytes().chain([0]));
+    let path = folder.as_os_str().as_encoded_bytes().iter().copied();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in folder.as_os_str().as_encoded_bytes() {
-        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    for byte in machine.into_iter().flatten().chain(path) {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
     }
     sessions.join(format!("{hash:016x}.toml"))
 }
@@ -304,8 +331,40 @@ mod tests {
         // A later save replaces it; a file that is not a session restores nothing.
         Session::default().save(&sessions, &site).unwrap();
         assert_eq!(Session::load(&sessions, &site).unwrap().tabs, []);
-        fs::write(file_of(&sessions, &spelled_once(&site)), "tabs = 3").unwrap();
+        fs::write(file_of(&sessions, None, &spelled_once(&site)), "tabs = 3").unwrap();
         assert_eq!(Session::load(&sessions, &site), None);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_same_path_on_another_machine_has_a_session_of_its_own() {
+        let sessions = env::temp_dir().join(format!("xmide-there-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&sessions);
+        // Not a folder of this machine: it is not looked for here.
+        let folder = Path::new("/work/site");
+        let with = |file: &str| Session {
+            tabs: vec![tab(file)],
+            ..Session::default()
+        };
+        with("/work/site/here").save(&sessions, folder).unwrap();
+        with("/work/site/box")
+            .save_there(&sessions, "ssh:box", folder)
+            .unwrap();
+        with("/work/site/other")
+            .save_there(&sessions, "ssh:other", folder)
+            .unwrap();
+        let tabs = |session: Option<Session>| session.map(|it| it.tabs);
+        let there = |machine| tabs(Session::load_there(&sessions, machine, folder));
+        assert_eq!(
+            tabs(Session::load(&sessions, folder)),
+            Some(vec![tab("/work/site/here")])
+        );
+        assert_eq!(there("ssh:box"), Some(vec![tab("/work/site/box")]));
+        assert_eq!(there("ssh:other"), Some(vec![tab("/work/site/other")]));
+        assert_eq!(there("container:box"), None);
+        // A session of this machine is in the file it always was.
+        assert!(sessions.join("4e775a8dd782365f.toml").is_file());
+        assert_eq!(fs::read_dir(&sessions).unwrap().count(), 3);
+        fs::remove_dir_all(sessions).unwrap();
     }
 }

@@ -534,6 +534,7 @@ impl Workspace {
                 this.look_at_remote_changes(window, cx);
                 this.keep_remote_work(window, cx);
                 this.list_remote_files(cx);
+                this.restore_remote_session(window, cx);
                 window.set_window_title(&this.window_title());
                 cx.notify();
                 Ok(())

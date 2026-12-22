@@ -730,6 +730,8 @@ pub struct Workspace {
     /// While the files of the last time are being opened again: not the time to write down
     /// what is open.
     restoring_session: bool,
+    /// The files of the session being restored that are there, on another machine.
+    session_files: Option<HashSet<PathBuf>>,
     /// Writes down where the window is, after a pause. See `window_place.rs`.
     place_writer: Option<gpui::Task<()>>,
     /// Where each of the other windows is: those detached from this one and those of the
@@ -960,6 +962,7 @@ impl Workspace {
             rename_edit: None,
             edit_preview: None,
             restoring_session: false,
+            session_files: None,
             place_writer: None,
             window_places: HashMap::new(),
             view_states: HashMap::new(),

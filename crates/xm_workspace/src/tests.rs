@@ -20875,6 +20875,78 @@ fn a_folder_in_a_container_is_opened_edited_saved_and_run_in(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_session_of_a_folder_of_another_machine_comes_back_and_is_its_own(cx: &mut TestAppContext) {
+    let Some(server) = xm_ssh::test_server::Server::start("session") else {
+        return;
+    };
+    let work = server.folder.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    for name in ["one.txt", "two.txt", "gone.txt"] {
+        std::fs::write(work.join(name), name).unwrap();
+    }
+    let work = work.canonicalize().unwrap();
+    let sessions = TestFolder::new("remote-sessions", &[]);
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let connection = server.open("test").unwrap();
+    let open_there = |cx: &mut TestAppContext| {
+        let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+        let (workspace, cx) = open_new_window(cx);
+        let opening = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.keep_remote(connection.clone(), window, cx);
+            workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+        });
+        wait_until(&workspace, "the project", cx, &|cx| {
+            workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+        });
+        drop(opening);
+        workspace
+    };
+    let open = |workspace: &Entity<Workspace>, cx: &mut TestAppContext| -> Vec<String> {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let names = workspace
+                .open_files
+                .iter()
+                .map(|file| file.path.file_name());
+            names
+                .map(|name| name.unwrap().to_string_lossy().into_owned())
+                .collect()
+        })
+    };
+
+    let first = open_there(cx);
+    assert_eq!(open(&first, cx), Vec::<String>::new());
+    let window = cx.windows()[0];
+    cx.update_window(window, |_, window, cx| {
+        first.update(cx, |workspace, cx| {
+            for name in ["one.txt", "gone.txt", "two.txt"] {
+                workspace.open_file(work.join(name), window, cx);
+            }
+            workspace.toggle_breakpoint(&work.join("two.txt"), 0, cx);
+            workspace.save_session(cx);
+        });
+    })
+    .unwrap();
+    let there = xm_project::Session::load_there(&sessions.0, "ssh:test", &work).unwrap();
+    assert_eq!((there.tabs.len(), there.breakpoints.len()), (3, 1));
+    // The same path on this machine has none.
+    assert_eq!(xm_project::Session::load(&sessions.0, &work), None);
+
+    // Opened again in another window: the files that are still there come back.
+    std::fs::remove_file(work.join("gone.txt")).unwrap();
+    let again = open_there(cx);
+    let waited = std::time::Instant::now();
+    while open(&again, cx).len() < 2 && waited.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(open(&again, cx), ["one.txt", "two.txt"]);
+    let marked = again.read_with(cx, |workspace, _| {
+        workspace.breakpoints.in_file(&work.join("two.txt")).len()
+    });
+    assert_eq!(marked, 1);
+}
+
+#[gpui::test]
 fn the_folder_of_another_machine_is_reached_while_its_window_has_it(cx: &mut TestAppContext) {
     let Some(server) = xm_ssh::test_server::Server::start("reach") else {
         return;
