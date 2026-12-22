@@ -20976,6 +20976,49 @@ fn the_users_run_configurations_of_a_folder_of_another_machine_are_read_and_edit
 }
 
 #[gpui::test]
+fn an_editor_that_keeps_the_data_opens_the_files_of_the_folder_of_another_machine(
+    cx: &mut TestAppContext,
+) {
+    let Some(server) = xm_ssh::test_server::Server::start("data-editor") else {
+        return;
+    };
+    let work = server.folder.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("a.card"), "inside\n").unwrap();
+    std::fs::write(server.folder.join("out.card"), "outside\n").unwrap();
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    register_card_editor("cards", true, "card", cx);
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    let has_project = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    };
+    wait_until(&workspace, "the project", cx, &has_project);
+    drop(opening);
+    // In the folder, whose machine is how the editor reaches the file: its own editor.
+    // Outside it nothing says where the file is to whoever reads it: as text.
+    let opens_in = |path: std::path::PathBuf, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(&path, window, cx);
+            let file = workspace.open_files.iter().find(|it| it.path == path);
+            file.unwrap()
+                .custom_editor
+                .as_ref()
+                .map(|it| it.0.to_string())
+        })
+    };
+    assert_eq!(opens_in(work.join("a.card"), cx).as_deref(), Some("cards"));
+    assert_eq!(opens_in(server.folder.join("out.card"), cx), None);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.leave_folder(window, cx)
+    });
+}
+
+#[gpui::test]
 fn a_machine_that_stops_answering_is_noticed_and_connected_to_again(cx: &mut TestAppContext) {
     use crate::remote_state::RemoteState;
     let Some(server) = xm_ssh::test_server::Server::start("silent") else {

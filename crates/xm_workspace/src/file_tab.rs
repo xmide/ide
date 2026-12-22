@@ -216,10 +216,13 @@ impl Workspace {
                 (editor.filter(|editor| (editor.opens)(path)).cloned(), false)
             }
         };
-        // One that reads the file itself does so on this machine: a file of another opens
-        // as text.
-        let elsewhere = self.machine.is_some();
-        let editor = editor.filter(|editor| editor.text_backed || !elsewhere);
+        // One that reads the file itself does so where the folder of the window is
+        // (decision-73): a file of another machine that is outside it opens as text.
+        let reached = || {
+            let folders = cx.try_global::<crate::FoldersElsewhere>();
+            self.machine.is_none() || folders.is_some_and(|it| it.of(path).is_some())
+        };
+        let editor = editor.filter(|editor| editor.text_backed || reached());
         // Several default editors and nothing in the settings: the first opens it, and the
         // user is asked once for its kind which one is to, when the file is open and nothing else is
         // being asked.

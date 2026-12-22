@@ -511,7 +511,9 @@ that machine, and the IDE does the work there.
   plugin is of the user's machine and is not started there, and with no connection the
   `spawn` returns an error; nothing is started in either case. A process without `cwd` runs
   on the user's machine, where the paths of the root are not.
-- An editor that keeps the file's data is not opened for a file there yet: it opens as text.
+- An editor that keeps the file's data reads and writes it on that machine, through
+  `read-file` and `write-file` as always; with no connection they return an error. A file
+  of that machine outside the open folder opens as text.
 
 A plugin cannot tell which machine a root is on, and must not suppose that a path under it is
 a path of the machine the IDE runs on.
