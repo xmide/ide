@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread::{self, ThreadId};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -19,10 +19,11 @@ fn root() -> PathBuf {
     root.canonicalize().unwrap()
 }
 
-/// The programs of this machine, which tell the thread that kills one, just before it does.
-struct Watched(Sender<ThreadId>);
+/// The programs of this machine, with something to do before one of them is killed, on the
+/// thread that kills it.
+struct BeforeKilling<F>(F);
 
-impl Programs for Watched {
+impl<F: Fn() + Clone + Send + Sync + 'static> Programs for BeforeKilling<F> {
     fn start(
         &self,
         program: &str,
@@ -32,13 +33,19 @@ impl Programs for Watched {
     ) -> Result<(Program, Pipes), StartError> {
         let mut command = Command::new(program);
         command.args(args).current_dir(folder);
-        let killers = self.0.clone();
+        let first = self.0.clone();
         let before_kill = move || {
-            let _ = killers.send(thread::current().id());
+            first();
             Ok(())
         };
         Program::start_command(command, program, Some(Box::new(before_kill)))
     }
+}
+
+/// For a program that ends by itself once told to: on a busy machine that can take longer
+/// than `STOP_TIMEOUT`, and it is not to be killed while the test still waits for it.
+fn patient() -> impl Programs {
+    BeforeKilling(|| thread::sleep(WAIT))
 }
 
 /// Starts the fake server, told to misbehave as `arguments` say.
@@ -93,7 +100,7 @@ fn ready(events: &Receiver<ServerEvent>) {
 
 #[test]
 fn a_server_is_started_in_its_folder_greeted_talked_to_and_stopped() {
-    let (server, events) = start(&[]);
+    let (server, events) = start_through(&patient(), &[]);
     assert!(server.capabilities().is_none());
     ready(&events);
     let capabilities = server.capabilities().expect("known once ready");
@@ -131,8 +138,7 @@ fn a_server_is_started_in_its_folder_greeted_talked_to_and_stopped() {
     });
     assert_eq!(echo.recv_timeout(WAIT).unwrap(), Ok(json!({"say": "hi"})));
 
-    // Told to stop, it is shut down and exits by itself, well before it would be killed.
-    let asked = Instant::now();
+    // Told to stop, it is shut down and exits by itself: killed, it would have no code.
     server.stop();
     server.stop();
     let expected = Exit {
@@ -141,7 +147,6 @@ fn a_server_is_started_in_its_folder_greeted_talked_to_and_stopped() {
         error: None,
     };
     assert_eq!(exit(&events), expected);
-    assert!(asked.elapsed() < STOP_TIMEOUT);
 }
 
 #[test]
@@ -166,7 +171,10 @@ fn a_server_that_does_not_stop_is_killed_when_its_time_is_over() {
 #[test]
 fn a_server_dropped_without_a_word_is_killed_at_once() {
     let (killer, killers) = channel();
-    let (server, events) = start_through(&Watched(killer), &[]);
+    let programs = BeforeKilling(move || {
+        let _ = killer.send(thread::current().id());
+    });
+    let (server, events) = start_through(&programs, &[]);
     ready(&events);
     assert!(killers.try_recv().is_err(), "killed before it was dropped");
     drop(server);

@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 
 use serde_json::{Value, json};
-use xm_process::{Exit, Program, StartError};
+use xm_process::{Exit, LocalPrograms, Program, Programs, StartError};
 
 use crate::{Connection, Incoming, RequestError, RequestId, ResponseError};
 
@@ -125,7 +125,19 @@ impl DebugAdapter {
         spec: AdapterSpec,
         on_event: impl FnMut(AdapterEvent) + Send + 'static,
     ) -> Result<Self, StartError> {
-        let (program, pipes) = Program::start(&spec.program, &spec.args, &spec.env, &spec.cwd)?;
+        Self::start_through(&LocalPrograms, spec, on_event)
+    }
+
+    /// The same, the adapter being one of `programs`: of this machine, or of another one.
+    ///
+    /// # Errors
+    /// If the program cannot be started.
+    pub fn start_through(
+        programs: &dyn Programs,
+        spec: AdapterSpec,
+        on_event: impl FnMut(AdapterEvent) + Send + 'static,
+    ) -> Result<Self, StartError> {
+        let (program, pipes) = programs.start(&spec.program, &spec.args, &spec.env, &spec.cwd)?;
         let inner = Arc::new(Inner {
             program,
             connection: OnceLock::new(),

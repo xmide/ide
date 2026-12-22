@@ -1,11 +1,14 @@
 //! A debug adapter from its start to its end, with the fake adapter of `../fake_adapter/`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use xm_dap::{AdapterEvent, AdapterSpec, DebugAdapter, Exit, STOP_TIMEOUT, Start};
+use xm_dap::{AdapterEvent, AdapterSpec, DebugAdapter, Exit, STOP_TIMEOUT, Start, StartError};
+use xm_process::{LocalPrograms, Pipes, Program, Programs};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -28,10 +31,47 @@ fn spec(arguments: &[&str], start: Start) -> AdapterSpec {
     }
 }
 
+/// The programs of this machine, with something to do before one of them is killed, on the
+/// thread that kills it.
+struct BeforeKilling<F>(F);
+
+impl<F: Fn() + Clone + Send + Sync + 'static> Programs for BeforeKilling<F> {
+    fn start(
+        &self,
+        program: &str,
+        args: &[String],
+        _env: &[(String, String)],
+        folder: &Path,
+    ) -> Result<(Program, Pipes), StartError> {
+        let mut command = Command::new(program);
+        command.args(args).current_dir(folder);
+        let first = self.0.clone();
+        let before_kill = move || {
+            first();
+            Ok(())
+        };
+        Program::start_command(command, program, Some(Box::new(before_kill)))
+    }
+}
+
+/// For a program that ends by itself once told to: on a busy machine that can take longer
+/// than `STOP_TIMEOUT`, and it is not to be killed while the test still waits for it.
+fn patient() -> impl Programs {
+    BeforeKilling(|| thread::sleep(WAIT))
+}
+
 /// Starts the fake adapter, told to misbehave as `arguments` say.
 fn start(arguments: &[&str], start: Start) -> (DebugAdapter, Receiver<AdapterEvent>) {
+    start_through(&LocalPrograms, arguments, start)
+}
+
+fn start_through(
+    programs: &dyn Programs,
+    arguments: &[&str],
+    start: Start,
+) -> (DebugAdapter, Receiver<AdapterEvent>) {
     let (sender, events) = channel();
-    let adapter = DebugAdapter::start(spec(arguments, start), move |event| {
+    let adapter = DebugAdapter::start_through(programs, spec(arguments, start), move |event| {
         let _ = sender.send(event);
     });
     (adapter.expect("the fake adapter starts"), events)
@@ -85,7 +125,7 @@ fn ended(code: Option<i32>, requested: bool) -> Exit {
 
 #[test]
 fn an_adapter_is_started_in_its_folder_greeted_configured_talked_to_and_stopped() {
-    let (adapter, events) = start(&[], Start::Launch);
+    let (adapter, events) = start_through(&patient(), &[], Start::Launch);
     assert!(adapter.capabilities().is_none());
     assert!(!adapter.supports("supportsConfigurationDoneRequest"));
 
@@ -128,20 +168,18 @@ fn an_adapter_is_started_in_its_folder_greeted_configured_talked_to_and_stopped(
     });
     assert_eq!(echo.recv_timeout(WAIT).unwrap(), Ok(json!({"say": "hi"})));
 
-    // Told to stop, it is told to end the program it launched and exits by itself, well
-    // before it would be killed.
-    let asked = Instant::now();
+    // Told to stop, it is told to end the program it launched and exits by itself: killed,
+    // it would have no code.
     adapter.stop();
     adapter.stop();
     assert_eq!(exit(&events), ended(Some(0), true));
-    assert!(asked.elapsed() < STOP_TIMEOUT);
 }
 
 #[test]
 fn a_program_is_asked_to_end_where_that_can_be_done_and_left_running_if_attached_to() {
     // Launched by an adapter that can ask the program to end: asked first, and let go of
     // once the program has ended.
-    let (adapter, events) = start(&["--terminate"], Start::Launch);
+    let (adapter, events) = start_through(&patient(), &["--terminate"], Start::Launch);
     configure(&adapter, &events);
     assert!(adapter.supports("supportsTerminateRequest"));
     adapter.stop();
@@ -156,7 +194,7 @@ fn a_program_is_asked_to_end_where_that_can_be_done_and_left_running_if_attached
     assert_eq!(stopped, ended(Some(0), true));
 
     // Attached to: the program is not asked to end, and is left running.
-    let (adapter, events) = start(&["--terminate"], Start::Attach);
+    let (adapter, events) = start_through(&patient(), &["--terminate"], Start::Attach);
     configure(&adapter, &events);
     let (_, body) = event(&events);
     assert_eq!(body["data"]["command"], "attach");
@@ -166,7 +204,7 @@ fn a_program_is_asked_to_end_where_that_can_be_done_and_left_running_if_attached
 
     // An adapter that says nothing of what it can do is not waited for, nor told what to
     // do with the program.
-    let (adapter, events) = start(&["--plain"], Start::Launch);
+    let (adapter, events) = start_through(&patient(), &["--plain"], Start::Launch);
     assert!(matches!(next(&events), AdapterEvent::Initialized));
     assert!(matches!(next(&events), AdapterEvent::Started));
     adapter.configuration_done();
@@ -177,7 +215,7 @@ fn a_program_is_asked_to_end_where_that_can_be_done_and_left_running_if_attached
 
 #[test]
 fn when_the_program_ends_by_itself_the_adapter_is_let_go() {
-    let (adapter, events) = start(&[], Start::Launch);
+    let (adapter, events) = start_through(&patient(), &[], Start::Launch);
     configure(&adapter, &events);
     while !matches!(next(&events), AdapterEvent::Request { .. }) {}
     adapter.request("finish", Value::Null, |_| {});
@@ -195,15 +233,23 @@ fn an_adapter_that_does_not_stop_is_killed_when_its_time_is_over() {
     adapter.stop();
     assert_eq!(exit(&events), ended(None, true));
     assert!(asked.elapsed() >= STOP_TIMEOUT);
+}
 
-    // Dropped without a word, it is killed at once.
-    let (adapter, events) = start(&["--deaf"], Start::Launch);
+#[test]
+fn an_adapter_dropped_without_a_word_is_killed_at_once() {
+    let (killer, killers) = channel();
+    let programs = BeforeKilling(move || {
+        let _ = killer.send(thread::current().id());
+    });
+    let (adapter, events) = start_through(&programs, &["--deaf"], Start::Launch);
     configure(&adapter, &events);
     while !matches!(next(&events), AdapterEvent::Request { .. }) {}
-    let dropped = Instant::now();
+    assert!(killers.try_recv().is_err(), "killed before it was dropped");
     drop(adapter);
+    // At once is before `drop` returns, on its own thread: one that is given time is killed
+    // by another. No clock says so, as a busy machine makes any time pass.
+    assert_eq!(killers.try_recv(), Ok(thread::current().id()));
     assert_eq!(exit(&events), ended(None, false));
-    assert!(dropped.elapsed() < STOP_TIMEOUT);
 }
 
 #[test]
