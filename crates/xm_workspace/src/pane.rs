@@ -14,14 +14,14 @@
 
 use gpui::{
     AnyView, App, Context, Div, DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    Focusable, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Stateful, Window,
+    div, prelude::*, px,
 };
 use xm_actions::{Keymap, display_keystrokes};
 use xm_icons::{Icon, icon};
 
 use crate::problem_marks::mark_color;
-use crate::tabs::{EDITOR_TABS_HEIGHT, TabState, tab, tab_strip};
+use crate::tabs::{EDITOR_TABS_HEIGHT, TabState, tab, tab_row, tab_strip};
 use crate::{ActivateNextTab, ActivatePreviousTab, CloseActiveTab, NewTab, Severity};
 
 /// What the controls at the right leave to the tabs, if they can.
@@ -106,6 +106,10 @@ pub struct Pane {
     /// While a tab is dragged over the tabs: before which of them it would land, or their
     /// number for the end.
     tab_drop: Option<usize>,
+    /// Where the tabs are scrolled to, and the view of the tab that was active when they
+    /// were last drawn: one that becomes active is scrolled into view.
+    tab_scroll: ScrollHandle,
+    shown_active: Option<EntityId>,
 }
 
 impl EventEmitter<PaneEvent> for Pane {}
@@ -127,6 +131,8 @@ impl Pane {
             controls: None,
             is_active: false,
             tab_drop: None,
+            tab_scroll: ScrollHandle::new(),
+            shown_active: None,
         }
     }
 
@@ -558,6 +564,7 @@ impl Render for Pane {
         let colors = xm_theme::colors(cx);
 
         let new_tab_button = div()
+            .debug_selector(|| "pane-new-tab".into())
             .size(px(26.0))
             .flex_none()
             .flex()
@@ -575,6 +582,17 @@ impl Render for Pane {
         // Heard before whatever is under the mouse handles the press.
         let activate = cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(PaneEvent::Activated));
         let activate = std::rc::Rc::new(activate);
+        // The tab that became active since they were last drawn is brought into view.
+        let active = self.active.map(|active| self.tabs[active].view.entity_id());
+        if active != self.shown_active {
+            self.shown_active = active;
+            if let Some(active) = self.active {
+                self.tab_scroll.scroll_to_item(active);
+            }
+        }
+        // Each has room for its cross at the right.
+        let row = tab_row("pane-tabs", px(6.0), &self.tab_scroll)
+            .children((0..self.tabs.len()).map(|index| self.render_tab(index, cx)));
         let tabs = div()
             .flex_grow()
             .flex_shrink()
@@ -583,8 +601,6 @@ impl Render for Pane {
             .h_full()
             .flex()
             .items_center()
-            .overflow_hidden()
-            // Each has room for its cross at the right.
             .gap(px(6.0))
             .capture_any_mouse_down({
                 let activate = activate.clone();
@@ -603,7 +619,8 @@ impl Render for Pane {
                 }
                 cx.notify();
             }))
-            .children((0..self.tabs.len()).map(|index| self.render_tab(index, cx)))
+            // The tabs scroll; the button after them is always there.
+            .child(row)
             .child(new_tab_button);
         let tab_bar = tab_strip(EDITOR_TABS_HEIGHT, &colors)
             .pr_0()

@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::rail::render_badge;
-use crate::tabs::{DOCK_TABS_HEIGHT, EDITOR_TABS_HEIGHT, TabState, tab, tab_strip};
+use crate::tabs::{DOCK_TABS_HEIGHT, EDITOR_TABS_HEIGHT, TabState, tab, tab_row, tab_strip};
 use crate::{
     BottomPanelRegistry, ProblemsPanel, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry,
     Workspace,
@@ -176,6 +176,22 @@ impl Workspace {
         if dock == PanelDock::Bottom {
             panels.retain(|panel| !self.is_bottom_panel_hidden(&panel.id));
         }
+        // The tab that became active since they were last drawn is brought into view.
+        let (id, place) = match dock {
+            PanelDock::Side => ("side-dock-tab-row", 0),
+            PanelDock::Secondary => ("secondary-dock-tab-row", 1),
+            PanelDock::Bottom => ("bottom-dock-tab-row", 2),
+        };
+        let (scroll, shown) = &self.dock_tab_scrolls[place];
+        if *shown.borrow() != *active {
+            shown.replace(active.clone());
+            let at = panels
+                .iter()
+                .position(|panel| Some(&panel.id) == active.as_ref());
+            if let Some(at) = at {
+                scroll.scroll_to_item(at);
+            }
+        }
         let tabs = panels.into_iter().map(|panel| {
             let state = match active.as_ref() == Some(&panel.id) {
                 true => TabState::Active,
@@ -212,7 +228,6 @@ impl Workspace {
             PanelDock::Secondary | PanelDock::Side => EDITOR_TABS_HEIGHT,
         };
         tab_strip(height, &colors)
-            .gap(px(16.0))
             .text_size(px(12.5))
             .when(dock == PanelDock::Bottom, |strip| {
                 strip
@@ -227,9 +242,11 @@ impl Workspace {
                         }),
                     )
             })
-            .children(tabs)
+            .child(tab_row(id, px(16.0), scroll).children(tabs))
+            // Beside the tabs, which scroll: always there.
             .when(dock != PanelDock::Side, |strip| {
-                strip.child(self.render_dock_window_button(dock, cx).ml_auto())
+                let button = self.render_dock_window_button(dock, cx);
+                strip.child(button.flex_none().ml_auto())
             })
     }
 

@@ -18762,3 +18762,78 @@ fn the_panels_of_the_rail_are_put_in_order_by_dragging_them(cx: &mut TestAppCont
     });
     assert_eq!(rail(cx), "debug explorer search tests | one two three four");
 }
+
+#[gpui::test]
+fn tabs_that_do_not_fit_in_their_strip_are_scrolled_to(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..14)
+        .map(|at| format!("a-long-file-name-{at:02}.txt"))
+        .collect();
+    let files: Vec<&str> = names.iter().map(String::as_str).collect();
+    let folder = TestFolder::new("tabs-scroll", &files);
+    let root = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    cx.simulate_resize(gpui::size(px(1000.0), px(700.0)));
+    for name in &files {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+    }
+    cx.run_until_parked();
+    let bounds = |what: &str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let what: &'static str = what.to_owned().leak();
+        cx.debug_bounds(what).expect(what)
+    };
+    let tab =
+        |at: usize, cx: &mut gpui::VisualTestContext| bounds(&format!("tab-{}", names[at]), cx);
+    let is_inside = |inner: gpui::Bounds<Pixels>, outer: gpui::Bounds<Pixels>| {
+        inner.left() >= outer.left() && inner.right() <= outer.right()
+    };
+
+    // They do not all fit. The last one, which is the active one, is in view, and so is the
+    // button for a new one, after the tabs and inside the window.
+    let row = bounds("pane-tabs", cx);
+    let all = (0..names.len()).fold(px(0.0), |all, at| all + tab(at, cx).size.width);
+    assert!(all > row.size.width, "{all:?} {row:?}");
+    assert!(is_inside(tab(13, cx), row), "{:?} {row:?}", tab(13, cx));
+    assert!(!is_inside(tab(0, cx), row));
+    let button = bounds("pane-new-tab", cx);
+    assert!(
+        button.left() >= row.right() && button.right() <= px(1000.0),
+        "{button:?}"
+    );
+
+    // The first one becomes active: it is scrolled to.
+    let pane = workspace.read_with(cx, |workspace, _| workspace.pane().clone());
+    pane.update(cx, |pane, cx| {
+        pane.activate_tab(0);
+        cx.notify();
+    });
+    assert!(is_inside(tab(0, cx), row), "{:?} {row:?}", tab(0, cx));
+    assert_eq!(bounds("pane-new-tab", cx), button);
+
+    // The wheel, or two fingers sideways, moves them; the button stays.
+    let before = tab(0, cx).left();
+    let scroll = |delta: gpui::Point<Pixels>, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: row.center(),
+            delta: gpui::ScrollDelta::Pixels(delta),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    scroll(point(px(-150.0), px(0.0)), cx);
+    assert_eq!(tab(0, cx).left(), before - px(150.0));
+    scroll(point(px(0.0), px(-50.0)), cx);
+    assert_eq!(tab(0, cx).left(), before - px(200.0));
+    assert_eq!(bounds("pane-new-tab", cx), button);
+    // A click on one that is partly in view shows it whole.
+    let partly = (0..names.len()).find(|at| {
+        let tab = tab(*at, cx);
+        tab.left() < row.right() && tab.right() > row.right()
+    });
+    let partly = partly.expect("one is cut at the right");
+    let at = point(tab(partly, cx).left() + px(6.0), row.center().y);
+    cx.simulate_click(at, Modifiers::default());
+    assert!(is_inside(tab(partly, cx), row));
+}

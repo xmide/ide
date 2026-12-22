@@ -686,6 +686,9 @@ pub struct Workspace {
     secondary_dock_focus: FocusHandle,
     /// The menu of the bottom dock's tab strip while it is open. See `bottom_dock.rs`.
     bottom_dock_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// Where the tabs of each dock are scrolled to (side, secondary, bottom), with the
+    /// panel that was active when they were last drawn.
+    dock_tab_scrolls: [(gpui::ScrollHandle, std::cell::RefCell<Option<SharedString>>); 3],
     /// The docks that are out of the main window, each with its window. See `dock_window.rs`.
     dock_windows: Vec<(activity_bar::PanelDock, gpui::AnyWindowHandle)>,
     /// With the command palette asked from a dock's window: that window, and what had the
@@ -835,6 +838,7 @@ impl Workspace {
             side_dock_focus: cx.focus_handle(),
             secondary_dock_focus: cx.focus_handle(),
             bottom_dock_menu: None,
+            dock_tab_scrolls: Default::default(),
             dock_windows: Vec::new(),
             palette_in_dock: None,
             header_menu: None,

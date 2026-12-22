@@ -2,7 +2,7 @@
 //! active one in bold with a line under it. What a tab shows besides its title, and what a
 //! click does, is added by who draws it.
 
-use gpui::{Div, FontWeight, Hsla, Pixels, div, prelude::*, px};
+use gpui::{Div, ElementId, FontWeight, Hsla, Pixels, ScrollHandle, Stateful, div, prelude::*, px};
 use xm_theme::ThemeColors;
 
 pub(crate) const EDITOR_TABS_HEIGHT: Pixels = px(42.0);
@@ -20,7 +20,8 @@ pub(crate) enum TabState {
     Inactive,
 }
 
-/// The strip the tabs are in. Tabs that do not fit are cut off.
+/// The strip the tabs are in. The tabs themselves go in [`tab_row`], which scrolls; what
+/// is beside them stays where it is.
 pub(crate) fn tab_strip(height: Pixels, colors: &ThemeColors) -> Div {
     div()
         .h(height)
@@ -31,6 +32,24 @@ pub(crate) fn tab_strip(height: Pixels, colors: &ThemeColors) -> Div {
         .px(px(14.0))
         .border_b_1()
         .border_color(colors.border)
+}
+
+/// The part of a strip that has the tabs, `gap` apart. Those that do not fit are reached
+/// by scrolling it sideways, with the wheel or the trackpad, and `scroll` brings one into
+/// view: the tabs are its only children, in order. It takes no more room than the tabs
+/// need, and gives way to what is beside it. Tests find it as `id`.
+pub(crate) fn tab_row(id: &'static str, gap: Pixels, scroll: &ScrollHandle) -> Stateful<Div> {
+    div()
+        .id(ElementId::Name(id.into()))
+        .debug_selector(|| id.into())
+        .h_full()
+        .flex_shrink()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(gap)
+        .overflow_x_scroll()
+        .track_scroll(scroll)
 }
 
 /// A tab, for its title and what goes beside it. Tests find it as `selector`, and its line
