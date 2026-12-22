@@ -8,6 +8,7 @@
 //! - `connection`: both directions of a conversation, over any reader and writer.
 //! - `hover`, `completion`, `definition`, `formatting`, `rename`: reading a server's answers to
 //!   those questions.
+//! - `diagnostics`: asking what is wrong in a document, of servers that wait for it.
 //! - `configuration`: answering a server that asks for its settings.
 //! - `workspace_edit`: reading the changes a server wants made to several files.
 //! - `server`: a language server as a process, greeted, and ended.
@@ -16,6 +17,7 @@ mod completion;
 mod configuration;
 mod connection;
 mod definition;
+mod diagnostics;
 mod file_operations;
 mod formatting;
 mod hover;
@@ -32,6 +34,9 @@ pub use completion::{Completed, completion_items, completion_triggers, provides_
 pub use configuration::{configuration_answer, settings_over};
 pub use connection::{Connection, Incoming, RequestError};
 pub use definition::{definition_places, file_path, provides_definition};
+pub use diagnostics::{
+    DiagnosticsAnswer, asked_diagnostics, diagnostics_answer, diagnostics_params,
+};
 pub use file_operations::{asks_before_rename, hears_of_rename, rename_files_params};
 pub use formatting::{formatting_edits, provides_formatting};
 pub use hover::{HoverText, hover_text, provides_hover};

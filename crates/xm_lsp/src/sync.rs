@@ -10,7 +10,8 @@ use std::ops::Range;
 use std::path::Path;
 
 use lsp_types::{
-    ClientCapabilities, DiagnosticTag, DidChangeWatchedFilesClientCapabilities,
+    ClientCapabilities, DiagnosticClientCapabilities, DiagnosticTag,
+    DiagnosticWorkspaceClientCapabilities, DidChangeWatchedFilesClientCapabilities,
     FailureHandlingKind, GeneralClientCapabilities, HoverClientCapabilities, MarkupKind,
     PrepareSupportDefaultBehavior, PublishDiagnosticsClientCapabilities, RenameClientCapabilities,
     ResourceOperationKind, ServerCapabilities, TagSupport, TextDocumentClientCapabilities,
@@ -51,6 +52,9 @@ pub fn client_capabilities() -> ClientCapabilities {
                 }),
                 ..PublishDiagnosticsClientCapabilities::default()
             }),
+            // Some servers find nothing unless they can be asked for it, and others then
+            // publish less.
+            diagnostic: Some(DiagnosticClientCapabilities::default()),
             ..TextDocumentClientCapabilities::default()
         }),
         // What `apply_workspace_edit` of the workspace does.
@@ -67,6 +71,9 @@ pub fn client_capabilities() -> ClientCapabilities {
             }),
             // Asked for by `ask_project_symbols` of the workspace.
             symbol: Some(WorkspaceSymbolClientCapabilities::default()),
+            diagnostic: Some(DiagnosticWorkspaceClientCapabilities {
+                refresh_support: Some(true),
+            }),
             did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
                 dynamic_registration: Some(true),
                 relative_pattern_support: Some(true),

@@ -7799,6 +7799,203 @@ fn diagnostics_are_underlined_follow_edits_and_are_counted(cx: &mut TestAppConte
     assert_eq!(status(cx), (1, 2));
 }
 
+/// A workspace with `a.card` and `b.card` open, in that order, and their server, told to be
+/// asked for diagnostics and what `arguments` say. With them, the files and its log.
+fn open_asked<'a>(
+    name: &str,
+    arguments: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (
+    TestFolder,
+    gpui::Entity<Workspace>,
+    [std::path::PathBuf; 2],
+    std::path::PathBuf,
+    &'a mut gpui::VisualTestContext,
+) {
+    let folder = TestFolder::new(name, &["app/cards.toml", "app/a.card", "app/b.card"]);
+    let files = ["app/a.card", "app/b.card"].map(|file| folder.0.join(file));
+    let log = folder.0.join("server.log");
+    for file in &files {
+        std::fs::write(file, "one\ntwo\n").unwrap();
+    }
+    let (workspace, cx) = open_workspace(cx);
+    let mut says = vec![
+        "--ask-diagnostics".to_owned(),
+        format!("--log={}", log.display()),
+    ];
+    says.extend(arguments.iter().map(ToString::to_string));
+    cx.update(|_, cx| declare_card_server(&says, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        for file in &files {
+            workspace.open_file(file, window, cx);
+        }
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    (folder, workspace, files, log, cx)
+}
+
+/// The messages of the problems of `file`, once they are `expected`, which does not take the
+/// clock of the editor any further. What they were meanwhile is given back.
+fn wait_for_messages(
+    workspace: &gpui::Entity<Workspace>,
+    file: &std::path::Path,
+    expected: &[&str],
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<Vec<String>> {
+    let start = std::time::Instant::now();
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    loop {
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_language_servers(cx);
+            workspace.sync_documents(cx);
+        });
+        cx.run_until_parked();
+        let messages = workspace.read_with(cx, |workspace, _| {
+            let found = workspace.diagnostics_of(file).into_iter();
+            found.map(|it| it.problem.message).collect::<Vec<_>>()
+        });
+        if messages == expected {
+            return seen;
+        }
+        if seen.last() != Some(&messages) {
+            seen.push(messages);
+        }
+        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        assert!(waited, "waiting for {expected:?}, there were {seen:?}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The files the server was asked about so far, by name, and the report it was told is held.
+fn asked_about(log: &std::path::Path) -> Vec<(String, Option<String>)> {
+    let log = std::fs::read_to_string(log).unwrap_or_default();
+    let asked = log.lines().filter_map(|line| {
+        let line: serde_json::Value = serde_json::from_str(line).unwrap();
+        let params = &line["params"];
+        (line["method"] == "textDocument/diagnostic").then(|| {
+            assert_eq!(params["identifier"], "fake");
+            let uri = params["textDocument"]["uri"].as_str().unwrap();
+            let held = params["previousResultId"].as_str().map(str::to_owned);
+            (uri.rsplit('/').next().unwrap().to_owned(), held)
+        })
+    });
+    asked.collect()
+}
+
+#[gpui::test]
+fn a_server_that_waits_is_asked_on_opening_and_when_the_typing_stops(cx: &mut TestAppContext) {
+    use crate::asked_diagnostics::TYPING_PAUSE;
+    let (_folder, workspace, [a, b], log, cx) = open_asked("asked", &[], cx);
+    let at = |version: u32, refresh: u32| format!("version {version}, refresh {refresh}");
+    let pause = |cx: &mut gpui::VisualTestContext| {
+        cx.executor().advance_clock(TYPING_PAUSE);
+        cx.run_until_parked();
+    };
+    let about = |file: &str| (file.to_owned(), None);
+    for file in [&a, &b] {
+        wait_for_messages(&workspace, file, &[&at(1, 0), "an error"], cx);
+    }
+    assert_eq!(asked_about(&log), [about("a.card"), about("b.card")]);
+
+    // Typing: nothing is asked until it stops, and then once. Meanwhile the problems stay on
+    // their text. The other file does not depend on this one.
+    for _ in 0..3 {
+        cx.simulate_input("x");
+        cx.executor().advance_clock(TYPING_PAUSE / 2);
+        cx.run_until_parked();
+    }
+    let found = workspace.read_with(cx, |workspace, _| workspace.diagnostics_of(&b));
+    let places: Vec<_> = found.iter().map(|it| it.range.clone()).collect();
+    // What is typed where one starts is part of it.
+    assert_eq!(places, [0..4, 4..6]);
+    assert_eq!(found[0].problem.message, at(1, 0));
+    pause(cx);
+    wait_for_messages(&workspace, &b, &[&at(4, 0), "an error"], cx);
+    assert_eq!(asked_about(&log).len(), 3);
+    assert_eq!(asked_about(&log)[2], about("b.card"));
+
+    // An answer about a text that is no longer the one there is dropped.
+    cx.simulate_input("~");
+    pause(cx);
+    cx.simulate_input("x");
+    pause(cx);
+    let seen = wait_for_messages(&workspace, &b, &[&at(6, 0), "an error"], cx);
+    let old = at(5, 0);
+    assert!(!seen.concat().contains(&old), "{seen:?}");
+
+    // Told to ask again, it is.
+    cx.simulate_input("%");
+    pause(cx);
+    let start = std::time::Instant::now();
+    while asked_about(&log).len() < 7 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        pause(cx);
+    }
+    wait_for_messages(&workspace, &b, &[&at(7, 0), "an error"], cx);
+
+    // It asks for a refresh: it is asked about every file, and told what is held of the one
+    // that did not change.
+    cx.simulate_input("@");
+    let start = std::time::Instant::now();
+    while asked_about(&log).iter().all(|(_, held)| held.is_none()) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        pause(cx);
+    }
+    wait_for_messages(&workspace, &a, &[&at(1, 1), "an error"], cx);
+    wait_for_messages(&workspace, &b, &[&at(8, 1), "an error"], cx);
+    assert!(asked_about(&log).contains(&("a.card".to_owned(), Some(at(1, 0)))));
+
+    // Nothing wrong any more; and nothing is kept of a file that is closed.
+    cx.simulate_input("!");
+    pause(cx);
+    wait_for_messages(&workspace, &b, &[], cx);
+    let counts = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.problem_counts())
+    };
+    assert_eq!(counts(cx), (1, 1));
+    cx.simulate_keystrokes("cmd-s cmd-w cmd-w");
+    wait_for_messages(&workspace, &a, &[], cx);
+    assert_eq!(counts(cx), (0, 0));
+}
+
+#[gpui::test]
+fn files_that_depend_on_a_change_are_asked_about_too(cx: &mut TestAppContext) {
+    let (_folder, workspace, [a, b], log, cx) =
+        open_asked("asked-between", &["--between-files"], cx);
+    for file in [&a, &b] {
+        wait_for_messages(&workspace, file, &["version 1, refresh 0", "an error"], cx);
+    }
+    cx.simulate_input("x");
+    cx.executor()
+        .advance_clock(crate::asked_diagnostics::TYPING_PAUSE);
+    wait_for_messages(&workspace, &b, &["version 2, refresh 0", "an error"], cx);
+    let held = Some("version 1, refresh 0".to_owned());
+    let expected = [("a.card".to_owned(), held), ("b.card".to_owned(), None)];
+    assert_eq!(asked_about(&log)[2..], expected);
+    // It said that nothing changed in the other: what is wrong there stays.
+    wait_for_messages(&workspace, &a, &["version 1, refresh 0", "an error"], cx);
+}
+
+#[gpui::test]
+fn what_a_server_both_publishes_and_answers_is_shown_once(cx: &mut TestAppContext) {
+    let (_folder, workspace, [a, b], _, cx) = open_asked("asked-twice", &["--diagnose"], cx);
+    let all = ["version 1, refresh 0", "an error", "a warning"];
+    for file in [&a, &b] {
+        wait_for_messages(&workspace, file, &all, cx);
+    }
+    // Both files, and those beside them that are not open, with an error and a warning.
+    let counts = workspace.read_with(cx, |workspace, _| workspace.problem_counts());
+    assert_eq!(counts, (4, 6));
+    let lines = workspace.read_with(cx, |workspace, cx| {
+        let editor = workspace.active_editor(cx).unwrap().read(cx);
+        editor.underlines().len()
+    });
+    assert_eq!(lines, 3);
+}
+
 #[gpui::test]
 fn the_problems_of_a_file_are_kept_whole_whether_it_is_open_or_not(cx: &mut TestAppContext) {
     let files = ["app/cards.toml", "app/a.card", "app/quiet.card"];

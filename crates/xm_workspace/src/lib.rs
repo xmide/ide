@@ -28,6 +28,7 @@
 //! starts so, with the docks hidden: opening a folder shows them.
 
 mod activity_bar;
+mod asked_diagnostics;
 mod bottom_dock;
 mod breakpoint_edit;
 mod breakpoints;

@@ -17,6 +17,7 @@ use gpui::{App, Context, Entity};
 use xm_editor::{Change, Document};
 use xm_lsp::SyncedDocument;
 
+use crate::asked_diagnostics::Asked;
 use crate::diagnostics::{Diagnostic, Published, encoding_of};
 use crate::file_tab::OpenFile;
 use crate::language_servers::LanguageServerState;
@@ -44,8 +45,22 @@ pub(crate) struct OpenDocument {
     /// The version of the editor's document the server was last told of.
     seen: u64,
     pub(crate) synced: SyncedDocument,
-    /// What the server last found wrong in it, where it is now. See `diagnostics.rs`.
+    /// What the server last published as wrong in it, where it is now. See `diagnostics.rs`.
     pub(crate) diagnostics: Vec<Diagnostic>,
+    /// What it answered when it was asked.
+    pub(crate) asked: Asked,
+}
+
+impl OpenDocument {
+    /// All that the server finds wrong in it. What it both published and answered is there
+    /// once.
+    pub(crate) fn problems(&self) -> impl Iterator<Item = &Diagnostic> {
+        let published = &self.diagnostics;
+        let is_new = |asked: &&Diagnostic| !published.iter().any(|it| it.is_the_same_as(asked));
+        published
+            .iter()
+            .chain(self.asked.diagnostics.iter().filter(is_new))
+    }
 }
 
 impl Workspace {
@@ -92,7 +107,10 @@ impl Workspace {
         let roots = self.project_roots();
         // Whether the diagnostics some editor shows may no longer be the ones to show.
         let mut moved = false;
+        // The servers with a document to ask about: now, or once the typing stops.
+        let (mut ask, mut ask_later) = (Vec::new(), Vec::new());
         for running in &mut self.language_servers {
+            let (mut opened, mut changed) = (false, false);
             let (LanguageServerState::Ready, Some(server)) = (running.state, &running.server)
             else {
                 continue;
@@ -105,6 +123,7 @@ impl Workspace {
                 match files.iter().any(|file| file.path == open.path) {
                     true => documents.push(open),
                     false => {
+                        moved |= !open.asked.diagnostics.is_empty();
                         // What is wrong in it still is: it stays with the server.
                         if !open.diagnostics.is_empty() {
                             moved = true;
@@ -126,10 +145,13 @@ impl Workspace {
                         // Its diagnostics stay on the text they were found in.
                         if let Some((range, new_len)) = open.synced.change(server, text()) {
                             let change = Change { range, new_len };
-                            let diagnostics = std::mem::take(&mut open.diagnostics);
-                            moved |= !diagnostics.is_empty();
-                            let follow = |diagnostic: Diagnostic| diagnostic.moved(&change);
-                            open.diagnostics = diagnostics.into_iter().filter_map(follow).collect();
+                            for all in [&mut open.diagnostics, &mut open.asked.diagnostics] {
+                                let diagnostics = std::mem::take(all).into_iter();
+                                moved |= diagnostics.len() > 0;
+                                *all = diagnostics.filter_map(|it| it.moved(&change)).collect();
+                            }
+                            open.asked.text_changed();
+                            changed = true;
                         }
                         open.seen = document.version();
                     }
@@ -152,11 +174,25 @@ impl Workspace {
                             seen: document.version(),
                             synced,
                             diagnostics: known,
+                            asked: Asked::wanted(),
                         });
+                        opened = true;
                     }
                 }
             }
             running.documents = documents;
+            if opened {
+                ask.push(running.serial);
+            }
+            if changed && running.wants_asking_after_change() {
+                ask_later.push(running.serial);
+            }
+        }
+        for serial in ask {
+            self.ask_diagnostics(serial, cx);
+        }
+        for serial in ask_later {
+            self.ask_diagnostics_later(serial, cx);
         }
         if moved {
             self.underline_diagnostics(cx);

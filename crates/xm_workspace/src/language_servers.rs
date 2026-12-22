@@ -193,6 +193,10 @@ pub(crate) struct Running {
     pub(crate) server: Option<LanguageServer>,
     /// The documents it was told are open. See `document_sync.rs`.
     pub(crate) documents: Vec<OpenDocument>,
+    /// How many times it was asked for diagnostics, and the wait before the next. See
+    /// `asked_diagnostics.rs`.
+    pub(crate) questions: u64,
+    pub(crate) asking: Option<Task<()>>,
     /// The files it asked to be told of when they change on disk.
     watchers: FileWatchers,
     /// Brings the server's events to this thread.
@@ -416,6 +420,8 @@ impl Workspace {
             state: LanguageServerState::Starting,
             server: None,
             documents: Vec::new(),
+            questions: 0,
+            asking: None,
             problems: HashMap::new(),
             watchers: FileWatchers::new(folder),
             _events: None,
@@ -492,14 +498,20 @@ impl Workspace {
             }
             // Nothing else a server asks for is done yet.
             ServerEvent::Request { id, method, params } => {
+                let refresh = method == "workspace/diagnostic/refresh";
                 let answer = if method == "workspace/configuration" {
                     Ok(configuration_answer(running.settings.as_ref(), &params))
+                } else if refresh {
+                    Ok(Value::Null)
                 } else {
                     let answer = running.watchers.answer(&method, &params);
                     answer.unwrap_or(Err(ResponseError::method_not_found(&method)))
                 };
                 if let Some(server) = &running.server {
                     server.respond(&id, answer);
+                }
+                if refresh {
+                    self.refresh_asked_diagnostics(serial, cx);
                 }
                 return;
             }

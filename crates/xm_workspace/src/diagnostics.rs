@@ -6,7 +6,8 @@
 //! as ranges of its text that move with every edit until the server publishes again; the
 //! file's editors underline them in the colour of their severity. For any other file they
 //! are with the server, at the lines and characters it gave. A file that opens or closes
-//! takes them from one place to the other. [`Workspace::problems`] gives them all by file,
+//! takes them from one place to the other. What a server only says when asked is kept beside
+//! what it published (`asked_diagnostics.rs`). [`Workspace::problems`] gives them all by file,
 //! and the status bar counts them.
 
 use std::collections::BTreeMap;
@@ -83,7 +84,7 @@ pub struct Diagnostic<R = Range<usize>> {
 pub(crate) type Published = Diagnostic<lsp_types::Range>;
 
 impl Published {
-    fn new(given: lsp_types::Diagnostic) -> Self {
+    pub(crate) fn new(given: lsp_types::Diagnostic) -> Self {
         let severity = match given.severity {
             Some(DiagnosticSeverity::WARNING) => Severity::Warning,
             Some(DiagnosticSeverity::INFORMATION) => Severity::Information,
@@ -122,6 +123,17 @@ impl Published {
 }
 
 impl Diagnostic {
+    /// Whether they are one problem to the user: as bad, in the same place, and of the same
+    /// code or with the same words. rust-analyzer finds some of what `rustc` does and says it
+    /// in its own words: published, it leaves its own out, but not when it is asked.
+    pub(crate) fn is_the_same_as(&self, other: &Self) -> bool {
+        let (one, two) = (&self.problem, &other.problem);
+        let same_code = one.code.is_some() && one.code == two.code;
+        self.range == other.range
+            && one.severity == two.severity
+            && (same_code || one.message == two.message)
+    }
+
     /// The diagnostic after `change` was made to the text. `None` if nothing is left of
     /// its text.
     pub(crate) fn moved(mut self, change: &Change) -> Option<Self> {
@@ -274,10 +286,8 @@ impl Workspace {
             .iter()
             .flat_map(|running| &running.documents);
         let of_file = documents.filter(|open| open.path == path);
-        let mut diagnostics: Vec<Diagnostic> = of_file
-            .flat_map(|open| &open.diagnostics)
-            .cloned()
-            .collect();
+        let mut diagnostics: Vec<Diagnostic> =
+            of_file.flat_map(|open| open.problems()).cloned().collect();
         diagnostics.extend(self.run_file_problem_of(path));
         diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.problem.severity));
         diagnostics
@@ -309,7 +319,8 @@ impl Workspace {
                 file.extend(published.iter().map(listed));
             }
             for open in running.documents.iter() {
-                if open.diagnostics.is_empty() {
+                let mut problems = open.problems().peekable();
+                if problems.peek().is_none() {
                     continue;
                 }
                 let listed = |it| {
@@ -318,7 +329,7 @@ impl Workspace {
                     ListedProblem { problem, place }
                 };
                 let file = files.entry(&open.real_path).or_default();
-                file.extend(open.diagnostics.iter().map(listed));
+                file.extend(problems.map(listed));
             }
         }
         files
@@ -417,6 +428,33 @@ mod tests {
         assert_eq!(moved(10..14, change(10..14, 2)), Some(10..12));
         // One that had no text from the start (an empty file) is not gone for that.
         assert_eq!(moved(0..0, change(0..0, 3)), Some(0..0));
+    }
+
+    #[test]
+    fn a_problem_is_the_same_by_its_place_and_its_code_or_words() {
+        let found = |start: usize, message: &str, code: Option<&str>, source: &str| {
+            let mut problem = Problem::error(message.into(), source);
+            problem.code = code.map(Into::into);
+            let range = start..9;
+            Diagnostic { range, problem }
+        };
+        let rustc = found(3, "mismatched types", Some("E0308"), "rustc");
+        let same = |other: Diagnostic| rustc.is_the_same_as(&other);
+        assert!(same(found(
+            3,
+            "expected u32",
+            Some("E0308"),
+            "rust-analyzer"
+        )));
+        assert!(same(found(3, "mismatched types", None, "rust-analyzer")));
+        assert!(!same(found(3, "expected u32", Some("E0425"), "rustc")));
+        assert!(!same(found(4, "mismatched types", Some("E0308"), "rustc")));
+        let mut hint = rustc.clone();
+        hint.problem.severity = Severity::Hint;
+        assert!(!same(hint));
+        // Two without a code do not have the same one.
+        let bare = found(3, "one", None, "rustc");
+        assert!(!bare.is_the_same_as(&found(3, "two", None, "rustc")));
     }
 
     #[test]

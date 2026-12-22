@@ -10,6 +10,13 @@
 //!   warning in it, and one of each in a file beside it that nobody opened (`<uri>.other`).
 //!   For a change that types `?`: three errors for the version before, then a warning for
 //!   `<uri>.marker`. For a change that types `!`: none, for that version.
+//! - `--ask-diagnostics`: it waits to be asked for diagnostics (`textDocument/diagnostic`).
+//!   There are two in a document: `an error`, the one `--diagnose` publishes, and a warning
+//!   `version <n>, refresh <n>` with the version it has and how many times it asked for a
+//!   refresh; none of them once `!` was typed. Asked again when neither changed, it says so.
+//!   When `~` was typed it answers late; when `%` was, it first says to ask again. When `@`
+//!   is, it asks for a refresh. With `--log`, it writes what it is asked.
+//! - `--between-files`: it says that what is wrong in a file depends on others.
 //! - `--diagnose-beside`: when a document is opened, publishes for the `quiet.card` beside
 //!   it an error with all that a diagnostic can have, and a warning far past its end. When
 //!   `quiet.card` itself is opened, nothing.
@@ -58,6 +65,7 @@
 //! - `--log=<file>`: writes each `textDocument/` and `workspace/` notification it is sent to
 //!   the end of that file, as a line of JSON.
 
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{self, BufReader, Write};
 use std::time::Duration;
@@ -133,6 +141,60 @@ fn diagnose_beside(uri: &Value) {
     publish(&quiet, None, json!([error, warning]));
 }
 
+/// What `--ask-diagnostics` knows.
+#[derive(Default)]
+struct Waiting {
+    /// The version of each document, by its address, and what was typed last in it.
+    documents: HashMap<String, (i64, String)>,
+    refreshes: u32,
+}
+
+impl Waiting {
+    fn told(&mut self, method: &str, params: &Value) {
+        let document = &params["textDocument"];
+        let typed = params["contentChanges"][0]["text"].as_str();
+        if ["textDocument/didOpen", "textDocument/didChange"].contains(&method) {
+            let version = document["version"].as_i64().unwrap_or_default();
+            let known = (version, typed.unwrap_or_default().to_owned());
+            let uri = document["uri"].as_str().unwrap_or_default();
+            self.documents.insert(uri.to_owned(), known);
+        }
+        if typed == Some("@") {
+            self.refreshes += 1;
+            let id = format!("r{}", self.refreshes);
+            send(json!({"jsonrpc": "2.0", "id": id, "method": "workspace/diagnostic/refresh"}));
+        }
+    }
+
+    fn answer(&mut self, id: &Value, params: &Value) {
+        let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+        let (version, typed) = self.documents.get_mut(uri).expect("it is open");
+        if typed == "~" {
+            thread::sleep(Duration::from_millis(300));
+        }
+        if typed == "%" {
+            typed.clear();
+            let error =
+                json!({"code": -32802, "message": "busy", "data": {"retriggerRequest": true}});
+            send(json!({"jsonrpc": "2.0", "id": id, "error": error}));
+            return;
+        }
+        let state = format!("version {version}, refresh {}", self.refreshes);
+        let found = match typed == "!" {
+            true => json!([]),
+            false => json!([
+                diagnostic(0, 1, 3, 1, "an error"),
+                diagnostic(0, 0, 1, 2, &state)
+            ]),
+        };
+        let result = match params["previousResultId"] == state.as_str() {
+            true => json!({"kind": "unchanged", "resultId": state}),
+            false => json!({"kind": "full", "resultId": state, "items": found}),
+        };
+        send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+    }
+}
+
 fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
     let told = |argument: &str| arguments.iter().any(|given| given == argument);
@@ -154,6 +216,7 @@ fn main() {
     let mut root = Value::Null;
     let mut offered = Value::Null;
     let mut shut_down = false;
+    let mut waiting = Waiting::default();
     while let Ok(Some(body)) = read_frame(&mut stdin) {
         let message: Value = serde_json::from_slice(&body).expect("the client sends JSON");
         let id = message["id"].clone();
@@ -162,7 +225,8 @@ fn main() {
         let about_files =
             |method: &str| method.starts_with("textDocument/") || method.starts_with("workspace/");
         let notified = id.is_null() && method.is_some_and(about_files);
-        if let (Some(log), true) = (&mut log, notified) {
+        let asked = method == Some("textDocument/diagnostic");
+        if let (Some(log), true) = (&mut log, notified || asked) {
             // In one piece: whoever reads the log never finds half a line.
             let line = format!("{message}\n");
             log.write_all(line.as_bytes())
@@ -170,6 +234,9 @@ fn main() {
         }
         if let (true, Some(method)) = (told("--diagnose"), method) {
             diagnose(method, &message["params"]);
+        }
+        if let (true, Some(method)) = (told("--ask-diagnostics"), method) {
+            waiting.told(method, &message["params"]);
         }
         if told("--diagnose-beside") && method == Some("textDocument/didOpen") {
             diagnose_beside(&message["params"]["textDocument"]["uri"]);
@@ -217,7 +284,7 @@ fn main() {
                     true => json!({"willRename": filters, "didRename": filters}),
                     false => json!({}),
                 };
-                let result = json!({
+                let mut result = json!({
                     "capabilities": {
                         "completionProvider": {"triggerCharacters": ["."]},
                         "definitionProvider": true,
@@ -230,6 +297,13 @@ fn main() {
                     },
                     "serverInfo": {"name": "fake", "version": folder.to_string_lossy()},
                 });
+                if told("--ask-diagnostics") {
+                    result["capabilities"]["diagnosticProvider"] = json!({
+                        "identifier": "fake",
+                        "interFileDependencies": told("--between-files"),
+                        "workspaceDiagnostics": false,
+                    });
+                }
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
                 if told("--crash") {
                     eprintln!("the fake server crashes");
@@ -261,6 +335,7 @@ fn main() {
                     json!({"jsonrpc": "2.0", "id": "q1", "method": "test/question", "params": [1, 2]}),
                 );
             }
+            Some("textDocument/diagnostic") => waiting.answer(&id, &message["params"]),
             Some("textDocument/hover") => {
                 let position = &message["params"]["position"];
                 let (line, character) = (&position["line"], &position["character"]);
