@@ -55,6 +55,7 @@ impl Workspace {
                     this.refresh_file_finder(cx);
                     this.refresh_project_roots(cx);
                     this.refresh_language_servers(cx);
+                    this.sync_run_roots(cx);
                     this.sync_documents(cx);
                     this.tell_changed_files();
                     this.sync_decorators(cx);

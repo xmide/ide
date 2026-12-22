@@ -232,7 +232,10 @@ impl Workspace {
         is_build: bool,
         cx: &mut Context<Self>,
     ) -> Option<(u64, Receiver<RunEvent>)> {
-        if self.tell_not_here("Running a program", cx) {
+        // On another machine it runs there, which needs a connection.
+        let elsewhere = self.machine.is_some();
+        let unreachable = elsewhere && self.remote_connection.is_none();
+        if unreachable && self.tell_not_here("Running a program", cx) {
             return None;
         }
         let RunConfiguration {
@@ -287,9 +290,13 @@ impl Workspace {
         };
         // The program reports on threads of its own, which cannot touch the workspace.
         let (sender, news) = async_channel::unbounded();
-        let started = Running::start(&spec, move |event| {
+        let report = move |event| {
             let _ = sender.send_blocking(event);
-        });
+        };
+        let started = match elsewhere {
+            true => Running::start_through(&*self.programs(), &spec, report),
+            false => Running::start(&spec, report),
+        };
         let launched = match started {
             Ok(process) => {
                 run.process = Some(process);

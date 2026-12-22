@@ -75,7 +75,14 @@ fn lock(process: &Mutex<Process>) -> MutexGuard<'_, Process> {
 
 /// A program that was started. Dropping it kills it if it is still running.
 pub struct Running {
-    process: Arc<Mutex<Process>>,
+    process: Started,
+}
+
+/// How it was started: as a process of this machine, or through
+/// [`Programs`](xm_process::Programs), which may be those of another.
+enum Started {
+    Here(Arc<Mutex<Process>>),
+    Through(xm_process::Program),
 }
 
 impl Running {
@@ -126,15 +133,61 @@ impl Running {
             }
             emit(RunEvent::Exited(wait(&waited)));
         });
-        Ok(Self { process })
+        Ok(Self {
+            process: Started::Here(process),
+        })
+    }
+
+    /// Starts the program as one of `programs`: for a folder that is on another machine.
+    /// It is reported as in [`Self::start`]; if it could not be ended where it runs, its
+    /// last output says so. `spec.program` is taken as it is: a path is one of there.
+    ///
+    /// # Errors
+    /// [`StartError`] if the program cannot be started.
+    pub fn start_through(
+        programs: &dyn xm_process::Programs,
+        spec: &RunSpec,
+        on_event: impl Fn(RunEvent) + Send + Sync + 'static,
+    ) -> Result<Self, StartError> {
+        let started = programs.start(&spec.program, &spec.args, &spec.env, &spec.cwd);
+        let (program, pipes) = started.map_err(|error| StartError {
+            program: error.program,
+            reason: error.reason,
+        })?;
+        // It has no input, as a program of this machine has none.
+        drop(pipes.stdin);
+        let emit: Arc<dyn Fn(RunEvent) + Send + Sync> = Arc::new(on_event);
+        let output = read(pipes.stdout, emit.clone());
+        let (errors, said) = (program.clone(), emit.clone());
+        let errors = thread::spawn(move || {
+            let report = |text: String| said(RunEvent::Output(text.into_bytes()));
+            errors.read_stderr(pipes.stderr, report);
+        });
+        let waited = program.clone();
+        thread::spawn(move || {
+            let _ = (output.join(), errors.join());
+            let exit = waited.wait_for_exit();
+            if let Some(error) = exit.error {
+                emit(RunEvent::Output(format!("{error}\n").into_bytes()));
+            }
+            emit(RunEvent::Exited(exit.code));
+        });
+        Ok(Self {
+            process: Started::Through(program),
+        })
     }
 
     /// Kills the program and the processes it started. Its end is still reported. Nothing
     /// happens if it already ended.
     pub fn kill(&self) {
-        let mut process = lock(&self.process);
-        if !process.ended {
-            xm_process::kill_tree(&mut process.child);
+        match &self.process {
+            Started::Here(process) => {
+                let mut process = lock(process);
+                if !process.ended {
+                    xm_process::kill_tree(&mut process.child);
+                }
+            }
+            Started::Through(program) => program.kill(),
         }
     }
 }

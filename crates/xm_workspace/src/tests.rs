@@ -20756,3 +20756,102 @@ fn a_language_server_of_a_folder_of_another_machine_runs_there(cx: &mut TestAppC
         workspace.leave_folder(window, cx)
     });
 }
+
+#[gpui::test]
+fn a_run_configuration_of_a_folder_of_another_machine_runs_and_stops_there(
+    cx: &mut TestAppContext,
+) {
+    let Some(server) = xm_ssh::test_server::Server::start("runs") else {
+        return;
+    };
+    let work = server.folder.join("wo rk");
+    std::fs::create_dir_all(&work).unwrap();
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    let has_project = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    };
+    wait_until(&workspace, "the project", cx, &has_project);
+    drop(opening);
+    // A time to sleep that nothing else sleeps, to find it on that machine (this one).
+    let mark = format!("sleep 5{:05}.25", std::process::id() % 100_000);
+    let shell = |id: &str, script: &str| RunConfiguration {
+        id: id.into(),
+        label: id.to_uppercase(),
+        program: "sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: None,
+        env: vec![("XM_SAID".into(), "it's set".into())],
+        debug: None,
+    };
+    let said = shell("say", "pwd; echo \"$XM_SAID\"; echo oops >&2; exit 3");
+    let both = vec![said, shell("serve", &format!("{mark} & {mark}"))];
+    cx.update(|_, cx| {
+        let all = cx.default_global::<RunConfigurations>();
+        all.add_root("acme", &work);
+        assert!(all.set("acme", &work, both.clone()));
+    });
+    let runs = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let short = |run: &RunState| format!("{} {:?}", run.id, run.status);
+            workspace.runs().map(short).collect()
+        })
+    };
+    let output = |title: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let channels = cx.default_global::<OutputChannels>();
+            let mut all = channels.iter();
+            let id = all
+                .find(|(_, it)| it.as_ref() == title)
+                .map(|(id, _)| id.clone());
+            id.and_then(|id| channels.text(&id)).unwrap_or_default()
+        })
+    };
+    let start = |id: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.start_run("acme", &work, id, cx)
+        })
+    };
+    let running = || {
+        let found = std::process::Command::new("pgrep")
+            .args(["-f", &mark])
+            .output();
+        String::from_utf8_lossy(&found.unwrap().stdout)
+            .lines()
+            .count()
+    };
+
+    // It runs there, in the folder, with its variables; what it prints and how it ends
+    // are in its output.
+    assert!(start("say", cx));
+    wait_until(&workspace, "its end", cx, &|cx| {
+        runs(cx)[0] != "say Running"
+    });
+    let printed = output("Run: SAY", cx);
+    assert!(
+        printed.contains(&format!("{}\nit's set\n", work.display())),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(
+            "oops
+"
+        ) && printed.contains("Exited with code 3."),
+        "{printed}"
+    );
+
+    // Stop ends it there, with what it started.
+    assert!(start("serve", cx));
+    wait_until(&workspace, "the program there", cx, &|_| running() >= 2);
+    cx.simulate_keystrokes("ctrl-shift-f5");
+    wait_until(&workspace, "its end", cx, &|cx| {
+        runs(cx)[1] == "serve Stopped"
+    });
+    assert_eq!(running(), 0);
+}

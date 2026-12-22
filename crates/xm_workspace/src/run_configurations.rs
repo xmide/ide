@@ -259,8 +259,9 @@ impl Workspace {
     /// the provider asked what can be run in it; a root that is no longer one is removed.
     /// Every provider is asked again when the files of the folder changed.
     pub(crate) fn sync_run_roots(&mut self, cx: &mut Context<Self>) {
-        // Their file would be read on this machine, at a path of the other.
-        if self.machine.is_some() {
+        // With no connection to the machine of the folder there is nowhere to run them.
+        let elsewhere = self.machine.is_some();
+        if elsewhere && self.remote_connection.is_none() {
             return;
         }
         let project = self.project.as_ref();
@@ -282,7 +283,10 @@ impl Workspace {
         self.run_roots.stale = false;
         self.run_roots.seen = Some((found.clone(), providers, changed));
 
-        let user = folder.as_deref().and_then(read_user_runs);
+        // The user's own file would be read on this machine, at a path of the other: for
+        // a folder there, only what the plugins say is listed.
+        let here = folder.as_deref().filter(|_| !elsewhere);
+        let user = here.and_then(read_user_runs);
         let all = cx.default_global::<RunConfigurations>();
         let mut wanted: Vec<(Arc<str>, PathBuf)> = Vec::new();
         let mut asks: Vec<(Ask, RunDiscovery)> = Vec::new();
