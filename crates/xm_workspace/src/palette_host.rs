@@ -239,7 +239,8 @@ impl Workspace {
             return None;
         }
         let available = window.viewport_size().width;
-        let width = search_field_width(available).max(MIN_WIDTH.min(available - px(16.0)));
+        let width = search_field_width(available, self.own_title_controls)
+            .max(MIN_WIDTH.min(available - px(16.0)));
         let top = search_field_top(xm_theme::sizes(cx).title_bar_height);
         Some(
             // A layer over the whole window: it keeps clicks away from what is behind,

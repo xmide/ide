@@ -8,6 +8,10 @@ pub(crate) const WINDOW_BUTTONS_WIDTH: Pixels = px(80.0);
 #[cfg(not(target_os = "macos"))]
 pub(crate) const WINDOW_BUTTONS_WIDTH: Pixels = px(0.0);
 
+/// Whether the title bar has a main menu button and the window's buttons: where the system
+/// has no menu bar of its own and draws no buttons on a window whose title bar is ours.
+pub(crate) const OWN_TITLE_CONTROLS: bool = !cfg!(target_os = "macos");
+
 /// Moves the window with the pointer until the mouse button is released. To be called while
 /// a press of the button is being handled, whose release may then not be reported.
 ///

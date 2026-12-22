@@ -42,6 +42,26 @@ impl ContextMenuItem {
         }
     }
 
+    /// As [`Self::new`], for an action that is already in a box.
+    pub(crate) fn boxed(label: impl Into<SharedString>, action: Box<dyn Action>) -> Self {
+        Self {
+            label: label.into(),
+            icon: None,
+            dragged: None,
+            action,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn label(&self) -> &SharedString {
+        &self.label
+    }
+
+    #[cfg(test)]
+    pub(crate) fn action(&self) -> &dyn Action {
+        self.action.as_ref()
+    }
+
     /// With an icon before the label and, at the end of the row, what it comes from, which
     /// may be empty.
     pub(crate) fn with_icon(mut self, icon: PanelIcon, from: SharedString) -> Self {

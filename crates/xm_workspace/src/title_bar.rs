@@ -22,6 +22,8 @@ const FIELD_WIDTH: Pixels = px(620.0);
 /// What is left at each side of the field at least: the window buttons, and the buttons of
 /// the docks.
 const SIDE_WIDTH: Pixels = px(120.0);
+/// The same where the title bar has the main menu button and the window's buttons.
+const SIDE_WIDTH_WITH_CONTROLS: Pixels = px(196.0);
 const BUTTON_SIZE: Pixels = px(28.0);
 
 /// How the binary must open a window for [`Workspace`] to draw its title bar.
@@ -34,9 +36,14 @@ pub fn title_bar_options(title: impl Into<SharedString>) -> TitlebarOptions {
     }
 }
 
-/// How wide the search field is, in the middle of a window this wide.
-pub(crate) fn search_field_width(window: Pixels) -> Pixels {
-    FIELD_WIDTH.min(window - SIDE_WIDTH * 2.0)
+/// How wide the search field is, in the middle of a window this wide, whose title bar has
+/// its `own_controls` or not: see [`platform::OWN_TITLE_CONTROLS`].
+pub(crate) fn search_field_width(window: Pixels, own_controls: bool) -> Pixels {
+    let side = match own_controls {
+        true => SIDE_WIDTH_WITH_CONTROLS,
+        false => SIDE_WIDTH,
+    };
+    FIELD_WIDTH.min(window - side * 2.0)
 }
 
 /// Where the search field starts, from the top of the window.
@@ -49,16 +56,22 @@ impl Workspace {
         let colors = xm_theme::colors(cx);
         // As wide at both sides of the field, which is then in the middle.
         let available = window.viewport_size().width;
-        let field = search_field_width(available);
+        let own_controls = self.own_title_controls;
+        let field = search_field_width(available, own_controls);
         let side = (available - field) / 2.0;
         // Full screen, the system takes its buttons away.
-        let buttons = match window.is_fullscreen() {
+        let buttons = match window.is_fullscreen() || own_controls {
             true => px(0.0),
             false => platform::WINDOW_BUTTONS_WIDTH,
         };
-        // The side panel has the project switcher while it is on screen.
         let start = buttons + px(8.0);
-        let under = point(start, px(38.0));
+        let menu = own_controls.then(|| self.render_main_menu_button(cx));
+        let menu_width = match own_controls {
+            true => crate::main_menu::MENU_BUTTON_WIDTH,
+            false => px(0.0),
+        };
+        // The side panel has the project switcher while it is on screen.
+        let under = point(start + menu_width, px(38.0));
         let switcher =
             (!self.side_dock.is_visible()).then(|| self.render_project_switcher(under, cx));
         // The secondary side dock is there only while something has a panel in it.
@@ -96,6 +109,7 @@ impl Workspace {
                     .pr_2()
                     .flex()
                     .items_center()
+                    .children(menu)
                     .children(switcher)
                     // Beside the field.
                     .child(div().flex_1())
@@ -118,7 +132,8 @@ impl Workspace {
                         toggle,
                         cx,
                     ))
-                    .children(secondary),
+                    .children(secondary)
+                    .children(own_controls.then(|| self.render_window_buttons(cx))),
             )
     }
 
@@ -211,7 +226,10 @@ mod tests {
 
     #[test]
     fn the_search_field_gives_way_in_a_narrow_window() {
-        assert_eq!(search_field_width(px(1400.0)), FIELD_WIDTH);
-        assert_eq!(search_field_width(px(480.0)), px(240.0));
+        assert_eq!(search_field_width(px(1400.0), false), FIELD_WIDTH);
+        assert_eq!(search_field_width(px(480.0), false), px(240.0));
+        // More of it, for the buttons of the window.
+        assert_eq!(search_field_width(px(1400.0), true), FIELD_WIDTH);
+        assert_eq!(search_field_width(px(592.0), true), px(200.0));
     }
 }

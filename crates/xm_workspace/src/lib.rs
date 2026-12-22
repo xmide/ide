@@ -82,6 +82,7 @@ mod output;
 mod owner_icons;
 mod palette_host;
 use editor_area::EditorArea;
+mod main_menu;
 mod pane;
 mod pane_drop;
 mod pane_group;
@@ -179,6 +180,7 @@ pub use language_servers::{
 };
 pub use languages::{LanguageIcons, LanguageIdRegistry, language_icon, language_id};
 pub use lsp_symbols::ProjectSymbol;
+pub use main_menu::OpenMainMenu;
 pub use notifications::{
     INFO_LIFETIME, Notification, NotificationCenter, NotificationLevel, Progress, notify,
     notify_with_actions,
@@ -698,6 +700,11 @@ pub struct Workspace {
     /// while it is open,
     /// kept in the same way.
     header_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// Whether the title bar has the main menu button and the window's buttons.
+    own_title_controls: bool,
+    /// In place of the menus of the application, which the test platform does not keep.
+    #[cfg(test)]
+    test_main_menus: Option<Vec<gpui::OwnedMenu>>,
     /// Which menu the More of the rail opened last. See `rail.rs`.
     more_menu: Option<EntityId>,
 }
@@ -842,6 +849,9 @@ impl Workspace {
             dock_windows: Vec::new(),
             palette_in_dock: None,
             header_menu: None,
+            own_title_controls: platform::OWN_TITLE_CONTROLS,
+            #[cfg(test)]
+            test_main_menus: None,
             more_menu: None,
             open_files: Vec::new(),
             editor_data: HashMap::new(),
@@ -1205,6 +1215,9 @@ impl Render for Workspace {
                 this.start_debugging_with(window, cx)
             }))
             .on_action(cx.listener(|this, _: &RefreshTests, _, cx| this.refresh_tests(cx)))
+            .on_action(cx.listener(|this, part: &OpenMainMenu, window, cx| {
+                this.open_main_menu(&part.0, window, cx);
+            }))
             .on_action(cx.listener(|this, chosen: &ChooseRun, _, cx| {
                 this.choose_run(chosen.0.clone(), cx);
             }))

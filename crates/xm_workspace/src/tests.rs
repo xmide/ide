@@ -18947,3 +18947,100 @@ fn what_is_chosen_beside_the_tabs_is_remembered_with_the_folder(cx: &mut TestApp
     open(&["Deal", "Wait"], cx);
     assert_eq!(chosen(cx), "Both");
 }
+
+#[gpui::test]
+fn the_title_bar_has_a_main_menu_and_window_buttons_where_the_system_has_none(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_resize(gpui::size(px(1200.0), px(700.0)));
+    cx.run_until_parked();
+    // As on macOS, which the tests run on: the system has them.
+    let there = |what: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds(what)
+    };
+    for own in [
+        "title-main-menu",
+        "title-minimise",
+        "title-maximise",
+        "title-close",
+    ] {
+        assert_eq!(there(own, cx), None, "{own}");
+    }
+    let field = there("title-search", cx).unwrap();
+
+    // As elsewhere, with the menus the binary gives.
+    let recent = gpui::Menu {
+        name: "Open Recent".into(),
+        items: vec![gpui::MenuItem::action("Clear Recent", ClearRecent)],
+    };
+    let file = gpui::Menu {
+        name: "File".into(),
+        items: vec![
+            gpui::MenuItem::action("New File", NewTab),
+            gpui::MenuItem::separator(),
+            gpui::MenuItem::submenu(recent),
+        ],
+    };
+    let view = gpui::Menu {
+        name: "View".into(),
+        items: vec![gpui::MenuItem::action("Toggle Side Panel", ToggleSideDock)],
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.own_title_controls = true;
+        workspace.test_main_menus = Some(vec![file.owned(), view.owned()]);
+        cx.notify();
+    });
+    // The menu button at the left, before the arrows; the field where it was; after the
+    // buttons of the docks, minimise, maximise and close, at the right.
+    let menu = there("title-main-menu", cx).unwrap();
+    assert!(menu.left() < px(20.0) && menu.right() <= there("title-go-back", cx).unwrap().left());
+    assert_eq!(there("title-search", cx), Some(field));
+    let dock = there("title-side-dock", cx).unwrap();
+    let minimise = there("title-minimise", cx).unwrap();
+    let maximise = there("title-maximise", cx).unwrap();
+    let close = there("title-close", cx).unwrap();
+    assert!(field.right() <= dock.left() && dock.right() <= minimise.left());
+    assert!(minimise.right() <= maximise.left() && maximise.right() <= close.left());
+    assert!(
+        close.right() <= px(1200.0) && close.right() > px(1170.0),
+        "{close:?}"
+    );
+
+    // The button gives the menus; one chosen, its commands; a submenu, its own.
+    let labels = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let menu = workspace.header_menu.as_ref();
+            menu.map(|(menu, _)| menu.read(cx).labels())
+        })
+    };
+    cx.simulate_click(menu.center(), Modifiers::default());
+    assert_eq!(labels(cx).unwrap(), ["File", "View"]);
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(labels(cx).unwrap(), ["New File", "Open Recent  ›"]);
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(labels(cx).unwrap(), ["Clear Recent"]);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(labels(cx), None);
+    // A command is done, and the menu is gone.
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| workspace.side_dock.is_visible())
+    };
+    assert!(shown(cx));
+    cx.simulate_click(menu.center(), Modifiers::default());
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(labels(cx).unwrap(), ["Toggle Side Panel"]);
+    cx.simulate_keystrokes("down enter");
+    assert!(!shown(cx));
+    assert_eq!(labels(cx), None);
+
+    // Close closes the window. (The test platform cannot minimise or maximise one.)
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+    // On the press: the window is not there for the release.
+    cx.simulate_mouse_down(close.center(), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.cx.update(|cx| cx.windows().len()), 0);
+}
