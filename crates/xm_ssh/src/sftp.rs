@@ -40,6 +40,8 @@ pub struct SftpFiles {
     session: Arc<SftpSession>,
     /// Runs the session and the ssh under it. `None` only while it is being dropped.
     runtime: Option<Runtime>,
+    /// Where what edits delete is held on that machine.
+    holding: PathBuf,
 }
 
 impl SftpFiles {
@@ -80,9 +82,11 @@ impl SftpFiles {
                 }
             }
         })?;
+        let holding = runtime.block_on(holding_folder(&session));
         Ok(Self {
             session: Arc::new(session),
             runtime: Some(runtime),
+            holding,
         })
     }
 
@@ -95,9 +99,11 @@ impl SftpFiles {
     {
         let runtime = runtime()?;
         let session = runtime.block_on(session(stream, answer_within))?;
+        let holding = runtime.block_on(holding_folder(&session));
         Ok(Self {
             session: Arc::new(session),
             runtime: Some(runtime),
+            holding,
         })
     }
 
@@ -135,6 +141,14 @@ impl Drop for SftpFiles {
 }
 
 /// One thread is enough: what takes time is the other machine.
+/// Where what edits delete is held: under the user's folder there, which is more often
+/// on the disk of their projects than `/tmp` is, and SFTP moves nothing to another disk.
+async fn holding_folder(session: &SftpSession) -> PathBuf {
+    let home = session.canonicalize(".").await;
+    let caches = home.map_or_else(|_| "/tmp".into(), |home| Path::new(&home).join(".cache"));
+    caches.join(xm_project::holding_name())
+}
+
 fn runtime() -> io::Result<Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -441,6 +455,10 @@ impl Files for SftpFiles {
                 false => Err(taken(&to)),
             }
         })
+    }
+
+    fn holding_folder(&self) -> PathBuf {
+        self.holding.clone()
     }
 
     fn delete(&self, path: &Path, how: Delete) -> FileTask<io::Result<()>> {

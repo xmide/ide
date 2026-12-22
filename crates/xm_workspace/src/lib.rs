@@ -187,6 +187,7 @@ pub use file_tab::FileMessage;
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
 pub use grammars::{DeclaredGrammar, GrammarRegistry, colour_code_blocks, highlight_code};
 pub use icon_themes::init_icon_themes;
+pub use kept::finish_giving_up;
 pub use language_servers::{
     DeclaredLanguageServer, LanguageServerRegistry, LanguageServerState, RunningLanguageServer,
 };

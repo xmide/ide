@@ -37,13 +37,14 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use futures::channel::oneshot;
 
 use gpui::{AnyView, App, Context, Entity, EntityId, Focusable, Task, WeakEntity, Window};
 use xm_editor::Document;
 use xm_lsp::{FileOperation, PositionEncoding, WorkspaceEdit, file_path, text_edit_ranges};
-use xm_project::{EntryId, FileFormat, FileTask};
+use xm_project::{EntryId, FileFormat, FileTask, Files};
 
 use crate::edit_work::{OwnedStep, Write, carry};
 use crate::file_moves::only_case_differs;
@@ -273,6 +274,8 @@ pub(crate) struct MadeEdit {
     resources: Vec<Resource>,
     documents: Vec<DocumentPart>,
     files: Vec<FilePart>,
+    /// The files of the machine it was made on, if it holds something there.
+    machine: Option<Arc<dyn Files>>,
 }
 
 impl Drop for MadeEdit {
@@ -282,10 +285,21 @@ impl Drop for MadeEdit {
 }
 
 impl MadeEdit {
-    /// It will not be undone: what it deleted goes to the Trash. Whether anything did.
+    /// It will not be undone: what it deleted is given up. Whether anything was.
     fn give_up_kept(&self) -> bool {
+        let Some(machine) = &self.machine else {
+            return false;
+        };
         let kept = self.resources.iter().filter(|it| is_kept(&it.to));
-        kept.filter(|it| give_up(&it.to)).count() > 0
+        kept.filter(|it| give_up(machine, &it.to)).count() > 0
+    }
+
+    /// Where what was given up is now, to tell the user.
+    fn given_up(&self) -> &'static str {
+        match self.machine.as_ref().is_some_and(|it| it.has_trash()) {
+            true => " What was deleted is in the Trash.",
+            false => " What was deleted is gone for good.",
+        }
     }
 
     /// The move of a file, with no change to a text.
@@ -303,6 +317,7 @@ impl MadeEdit {
             resources: vec![resource],
             documents: Vec::new(),
             files: Vec::new(),
+            machine: None,
         }
     }
 
@@ -318,6 +333,7 @@ impl MadeEdit {
             resources: Vec::new(),
             documents,
             files,
+            machine: None,
         })
     }
 
@@ -677,11 +693,10 @@ impl Workspace {
                     if is_there(&moved, to, before) && from.is_none_or(taken) {
                         match (overwrite, ignore_if_exists) {
                             (true, _) => {
-                                self.can_put_aside(to)?;
                                 self.can_delete(to, seen)?;
                                 planned.retain(|file| !file.path.starts_with(to));
                                 moved.insert(to.clone(), false);
-                                let (from, to) = (Some(to.clone()), place_for(to));
+                                let (from, to) = (Some(to.clone()), place_for(&*self.files, to));
                                 resources.push(Resource {
                                     from,
                                     to,
@@ -745,7 +760,6 @@ impl Workspace {
                             false => return Err(format!("{name} is not there")),
                         }
                     }
-                    self.can_put_aside(path)?;
                     self.can_delete(path, seen)?;
                     let origin = origin_of(&resources, path);
                     // Asked only of what is not deleted with all that is in it.
@@ -757,7 +771,7 @@ impl Workspace {
                     }
                     planned.retain(|file| !file.path.starts_with(path));
                     moved.insert(path.clone(), false);
-                    let (from, to) = (Some(path.clone()), place_for(path));
+                    let (from, to) = (Some(path.clone()), place_for(&*self.files, path));
                     resources.push(Resource {
                         from,
                         to,
@@ -885,18 +899,6 @@ impl Workspace {
             file.edits.sort_by_key(|(range, _)| range.start);
         }
         Ok(())
-    }
-
-    /// Whether what is at `path` can be held for Undo: where it is held is a folder of this
-    /// machine (`kept.rs`), which the files of another cannot move it to.
-    fn can_put_aside(&self, path: &Path) -> Result<(), String> {
-        match self.files.is_local() {
-            true => Ok(()),
-            false => Err(format!(
-                "{} would be deleted, and what is deleted cannot be put back on that machine yet",
-                path.display()
-            )),
-        }
     }
 
     /// Whether what is at `path` may go: not the folder of the project, or one it is in.
@@ -1055,6 +1057,7 @@ impl Workspace {
             resources,
             documents,
             files: parts,
+            machine: Some(self.files()),
         }
     }
 
@@ -1309,7 +1312,7 @@ impl Workspace {
                 text.push_str(" The changes are now each file's own to undo.");
             }
             if made.give_up_kept() {
-                text.push_str(" What was deleted is in the Trash.");
+                text.push_str(made.given_up());
             }
             let told = Notification::new(NotificationLevel::Warning, source, text);
             return notify(told, cx);

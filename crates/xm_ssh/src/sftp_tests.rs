@@ -84,6 +84,10 @@ fn the_files_of_a_folder_are_listed_read_and_stamped_links_included() {
     );
 
     // The stamp is that of the file, to the second, and another once it is written.
+    // What edits delete is held in a folder of that machine, under the user's own.
+    let held = files.holding_folder();
+    let home = block_on(files.real_path(Path::new("."))).unwrap();
+    assert_eq!(held, home.join(".cache").join(xm_project::holding_name()));
     let stamp = block_on(files.stamp(&root.join("text.txt"))).unwrap();
     let written = fs::metadata(root.join("text.txt"))
         .unwrap()

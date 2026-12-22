@@ -19167,9 +19167,18 @@ impl xm_project::Files for SlowFiles {
         self.later(SLOW, xm_project::LocalFiles.rename(from, to))
     }
 
-    // What an edit deletes is held in a folder of this machine, where these are.
     fn is_local(&self) -> bool {
         !self.elsewhere
+    }
+
+    // A folder of their own, as another machine has.
+    fn holding_folder(&self) -> PathBuf {
+        match self.elsewhere {
+            true => std::env::temp_dir()
+                .join("there")
+                .join(xm_project::holding_name()),
+            false => xm_project::LocalFiles.holding_folder(),
+        }
     }
 
     // There is no Trash here, as on another machine.
@@ -19178,7 +19187,12 @@ impl xm_project::Files for SlowFiles {
         path: &std::path::Path,
         how: xm_project::Delete,
     ) -> xm_project::FileTask<std::io::Result<()>> {
-        self.later(SLOW, xm_project::LocalFiles.delete(path, how))
+        // What is given up there is deleted on a thread of its own, where the clock of a
+        // test does not tick.
+        match self.elsewhere {
+            true => xm_project::LocalFiles.delete(path, how),
+            false => self.later(SLOW, xm_project::LocalFiles.delete(path, how)),
+        }
     }
 }
 
@@ -19847,23 +19861,50 @@ fn a_workspace_edit_is_planned_and_made_without_waiting_for_slow_files(cx: &mut 
     );
     assert_eq!(read("deep/er/d.txt").as_deref(), Some("new "));
 
-    // The files of another machine: nothing of theirs can be held here, so what would
-    // delete is refused.
+    // The files of another machine hold what is deleted in a folder of their own: Undo
+    // puts it back from there, and a deletion that is forgotten is for good, as they
+    // have no Trash.
     let executor = cx.executor();
+    let there = SlowFiles {
+        executor,
+        writes: std::sync::Mutex::default(),
+        elsewhere: true,
+    };
+    let held = xm_project::Files::holding_folder(&there);
+    let _ = std::fs::remove_dir_all(&held);
     workspace.update(cx, |workspace, _| {
-        let files = SlowFiles {
-            executor,
-            writes: std::sync::Mutex::default(),
-            elsewhere: true,
-        };
-        workspace.set_files(std::sync::Arc::new(files));
+        workspace.set_files(std::sync::Arc::new(there))
     });
-    let delete = json!({"kind": "delete", "uri": uri("b.txt")});
-    let done = apply(json!([delete]), cx);
-    pass_time(300, cx);
-    let said = futures::FutureExt::now_or_never(done).unwrap().unwrap();
-    assert!(said.unwrap_err().contains("cannot be put back"));
-    assert!(root.join("b.txt").exists());
+    let holds = |held: &std::path::Path| {
+        let numbered = std::fs::read_dir(held).into_iter().flatten().flatten();
+        numbered
+            .filter(|it| it.path().join("b.txt").exists())
+            .count()
+    };
+    let delete = || json!([{"kind": "delete", "uri": uri("b.txt")}]);
+    let done = apply(delete(), cx);
+    pass_time(2500, cx);
+    assert_eq!(futures::FutureExt::now_or_never(done), Some(Ok(Ok(()))));
+    assert_eq!((read("b.txt"), holds(&held)), (None, 1));
+    let explorer = explorer_of(&workspace, cx);
+    explorer.update_in(cx, |explorer, window, _| explorer.focus_tree(window));
+    workspace.update_in(cx, |workspace, window, cx| {
+        assert!(workspace.travel_workspace_edit(true, window, cx));
+    });
+    pass_time(2500, cx);
+    assert_eq!(
+        (read("b.txt").as_deref(), holds(&held)),
+        (Some("new two\n"), 0)
+    );
+    let done = apply(delete(), cx);
+    pass_time(2500, cx);
+    assert_eq!(futures::FutureExt::now_or_never(done), Some(Ok(Ok(()))));
+    assert_eq!(holds(&held), 1);
+    workspace.update(cx, |workspace, _| workspace.forget_made_edits());
+    // Asked for on a thread of its own.
+    crate::finish_giving_up();
+    assert_eq!((read("b.txt"), holds(&held)), (None, 0));
+    std::fs::write(root.join("b.txt"), "new two\n").unwrap();
 
     // The window is closed while they are asked: nothing is made.
     let done = apply(json!([write("b.txt")]), cx);

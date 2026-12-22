@@ -76,6 +76,11 @@ pub trait Files: Send + Sync {
     /// [`Delete::ToTrash`] fails where [`Self::has_trash`] says there is none.
     fn delete(&self, path: &Path, how: Delete) -> FileTask<io::Result<()>>;
 
+    /// A folder of the machine of these files, outside any project, where what an edit
+    /// deletes or writes over is held while that can be undone. It need not be there
+    /// yet, and its name is [`holding_name`], by which what is held is known.
+    fn holding_folder(&self) -> PathBuf;
+
     /// Whether what is deleted can go to a Trash. Where it cannot, whoever deletes asks
     /// the user first, saying that it is for good.
     fn has_trash(&self) -> bool {
@@ -103,6 +108,14 @@ pub trait FolderElsewhere: Send + Sync {
     /// The files under `root`, a folder there, that git does not ignore: paths from it,
     /// with `/` between folders, sorted. Or why they were not listed.
     fn list(&self, root: &Path) -> Result<Vec<String>, String>;
+}
+
+/// How the folders are named where the files of a machine hold what edits delete.
+pub const HOLDING_PREFIX: &str = "xmide-kept-";
+
+/// The name of the holding folder of this run of the IDE.
+pub fn holding_name() -> String {
+    format!("{HOLDING_PREFIX}{}", std::process::id())
 }
 
 impl dyn Files {
@@ -265,6 +278,10 @@ impl Files for LocalFiles {
                 Delete::ForGood => fs::remove_file(path),
             }
         })
+    }
+
+    fn holding_folder(&self) -> PathBuf {
+        std::env::temp_dir().join(holding_name())
     }
 
     fn has_trash(&self) -> bool {

@@ -115,8 +115,10 @@ fn init_actions(cx: &mut App) {
 
     // Not `cx.quit()`: the workspace first asks about unsaved changes.
     cx.on_action(|_: &Quit, cx| xm_workspace::quit(cx));
-    // No ssh nor socket of a connection to another machine outlives the IDE.
+    // No ssh nor socket of a connection to another machine outlives the IDE; before they
+    // go, what edits held on those machines is gone.
     cx.on_app_quit(|_| {
+        xm_workspace::finish_giving_up();
         xm_ssh::close_all();
         async {}
     })

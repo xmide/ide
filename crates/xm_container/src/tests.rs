@@ -41,6 +41,8 @@ fn the_files_of_a_container_are_listed_read_and_written() {
         return;
     };
     let files = Docker::default().files(&running.0).unwrap();
+    let held = Path::new("/tmp").join(xm_project::holding_name());
+    assert_eq!(files.holding_folder(), held);
     let work = Path::new("/wo rk");
     let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
 

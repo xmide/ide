@@ -1,39 +1,73 @@
 //! What workspace edits deleted or wrote over, held while that can be undone.
 //!
-//! It is moved to a folder of the IDE, outside the project, each thing in a folder of its own
-//! so that it keeps its name. Undo moves it back. When the operation is forgotten, or its
-//! window closes, what is still held goes to the system's Trash, where the user would look.
+//! It is moved to a folder of the machine of the files, outside the project
+//! ([`Files::holding_folder`]), each thing in a folder of its own so that it keeps its
+//! name. Undo moves it back. When the operation is forgotten, or its window closes, what
+//! is still held is given up: to the Trash where the files have one, where the user would
+//! look, and for good where they have none.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::{env, fs, process};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+
+use xm_project::{Delete, Files, HOLDING_PREFIX};
 
 use crate::delete::trash;
 
-fn folder() -> PathBuf {
-    env::temp_dir().join(format!("xmide-kept-{}", process::id()))
-}
-
-/// Whether this is a place where something is held.
+/// Whether this is a place where something is held, on whichever machine: a folder on
+/// the way to it has the name of a holding folder.
 pub(crate) fn is_kept(path: &Path) -> bool {
-    path.starts_with(folder())
+    let mut names = path.iter().filter_map(|name| name.to_str());
+    names.any(|name| name.starts_with(HOLDING_PREFIX))
 }
 
-/// A new place to hold what is at `path`.
-pub(crate) fn place_for(path: &Path) -> PathBuf {
+/// A new place to hold what is at `path`, on the machine of `files`.
+pub(crate) fn place_for(files: &dyn Files, path: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed).to_string();
     let name = path.file_name().unwrap_or("file".as_ref());
-    folder().join(number).join(name)
+    files.holding_folder().join(number).join(name)
 }
 
-/// Stops holding what is at `place`, if anything is: it goes to the Trash. Whether it did. If
-/// it cannot, it stays where it is.
-pub(crate) fn give_up(place: &Path) -> bool {
-    let gone = place.symlink_metadata().is_ok() && trash(place).is_ok();
-    // Only those that are empty.
-    for folder in place.ancestors().skip(1).take(2) {
-        let _ = fs::remove_dir(folder);
+/// What is being given up on other machines, each on a thread of its own.
+static GIVING_UP: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Stops holding what is at `place`, if anything is. Whether it did, as far as is known
+/// at once: on this machine it goes to the Trash now, and stays where it is if it cannot;
+/// on another it is asked for away from this thread, and [`finish_giving_up`] waits.
+pub(crate) fn give_up(files: &Arc<dyn Files>, place: &Path) -> bool {
+    if files.is_local() {
+        let gone = place.symlink_metadata().is_ok() && trash(place).is_ok();
+        // Only those that are empty.
+        for folder in place.ancestors().skip(1).take(2) {
+            let _ = std::fs::remove_dir(folder);
+        }
+        return gone;
     }
-    gone
+    // The folder that was made for it, with it inside.
+    let Some(folder) = place.parent().map(Path::to_path_buf) else {
+        return false;
+    };
+    let how = match files.has_trash() {
+        true => Delete::ToTrash,
+        false => Delete::ForGood,
+    };
+    let files = files.clone();
+    let asked = std::thread::spawn(move || {
+        let _ = futures::executor::block_on(files.delete(&folder, how));
+    });
+    let mut giving_up = GIVING_UP.lock().unwrap_or_else(PoisonError::into_inner);
+    giving_up.retain(|asked| !asked.is_finished());
+    giving_up.push(asked);
+    true
+}
+
+/// Waits until what was given up on other machines is gone: before the IDE quits and
+/// ends its connections, for nothing to be left held there.
+pub fn finish_giving_up() {
+    let asked = std::mem::take(&mut *GIVING_UP.lock().unwrap_or_else(PoisonError::into_inner));
+    for asked in asked {
+        let _ = asked.join();
+    }
 }

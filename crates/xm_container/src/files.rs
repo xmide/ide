@@ -178,6 +178,12 @@ impl Files for ContainerFiles {
         })
     }
 
+    /// A container has one disk as a rule, so what is held under `/tmp` is moved there
+    /// by name alone.
+    fn holding_folder(&self) -> PathBuf {
+        Path::new("/tmp").join(xm_project::holding_name())
+    }
+
     fn delete(&self, path: &Path, how: Delete) -> FileTask<io::Result<()>> {
         if how == Delete::ToTrash {
             let none = io::Error::new(io::ErrorKind::Unsupported, "a container has no Trash");

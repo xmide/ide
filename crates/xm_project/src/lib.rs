@@ -32,7 +32,10 @@ pub use breakpoints::{
 };
 pub use excludes::Excludes;
 pub use file::{FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile};
-pub use files::{Delete, FileTask, Files, Folder, FolderElsewhere, Listed, LocalFiles, relocate};
+pub use files::{
+    Delete, FileTask, Files, Folder, FolderElsewhere, HOLDING_PREFIX, Listed, LocalFiles,
+    holding_name, relocate,
+};
 pub use index::{FileChange, FileIndex, HiddenBy};
 pub use platform::{has_trash, move_to_trash, user_data_dir};
 pub use rail_order::RailOrder;
