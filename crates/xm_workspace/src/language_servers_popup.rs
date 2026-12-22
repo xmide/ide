@@ -2,6 +2,7 @@
 //! stop them, start them again and read what they print.
 
 use gpui::{AnyElement, App, Context, Div, SharedString, Window, div, prelude::*, px};
+use xm_theme::OneLine;
 
 use crate::language_server_status::state_color;
 use crate::language_servers::Running;
@@ -94,7 +95,7 @@ impl Workspace {
         let dot = div().flex_none().size(px(8.0)).rounded_full();
         let muted = |text: SharedString| {
             let text = div().text_color(colors.text_muted).child(text);
-            text.overflow_hidden().text_ellipsis()
+            text.one_line()
         };
         let name = div().flex().gap_2().child(row.name);
         let name = name.child(muted(state_name(row.state).into()));

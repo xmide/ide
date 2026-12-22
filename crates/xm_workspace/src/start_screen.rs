@@ -4,6 +4,7 @@
 use gpui::{Action, App, Div, FontWeight, SharedString, div, prelude::*, px};
 use xm_actions::{Keymap, display_keystrokes};
 use xm_icons::{Icon, icon};
+use xm_theme::OneLine;
 
 use crate::{NewTab, NewTerminal, OpenFolder, ToggleCommandPalette, Workspace};
 
@@ -66,7 +67,7 @@ impl Workspace {
                 .hover(|style| style.bg(colors.list_selection_background))
                 .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
                 .child(icon(drawing, px(19.0), colors.accent))
-                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(div().flex_1().min_w_0().one_line().child(name))
                 .children(keys.map(|keys| {
                     div()
                         .debug_selector(|| format!("start-keys-{id}"))

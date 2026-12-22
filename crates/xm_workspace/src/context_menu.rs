@@ -15,6 +15,7 @@ use gpui::{
 use crate::PanelIcon;
 use crate::rail::render_panel_icon;
 use crate::rail_order::DraggedPanel;
+use xm_theme::OneLine;
 
 const ROW_HEIGHT: Pixels = px(30.0);
 /// Of a row with an icon, which says more: see [`ContextMenuItem::with_icon`].
@@ -196,20 +197,14 @@ impl Render for ContextMenu {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                // One line of text that may wrap: GPUI only puts the
-                                // ellipsis in one that may not if its width is fixed.
-                                .whitespace_normal()
-                                .line_clamp(1)
-                                .text_ellipsis()
+                                .one_line()
                                 .child(item.label.clone()),
                         )
                         .child(
                             div()
                                 .flex_none()
                                 .max_w(px(120.0))
-                                .whitespace_normal()
-                                .line_clamp(1)
-                                .text_ellipsis()
+                                .one_line()
                                 .text_xs()
                                 .text_color(colors.text_muted)
                                 .child(from.clone()),

@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use xm_theme::OneLine;
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
@@ -552,7 +553,7 @@ impl SettingsTab {
                     this.category = category.clone();
                     cx.notify();
                 }))
-                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                .child(div().flex_1().min_w_0().one_line().child(label.clone()))
                 .child(div().text_color(muted).child(count.to_string()))
         });
         let entries: Vec<_> = entries.collect();

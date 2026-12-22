@@ -11,6 +11,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use xm_theme::OneLine;
 
 use gpui::{
     App, Context, Entity, EventEmitter, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -295,7 +296,7 @@ impl Render for SearchEverywhere {
             div()
                 .flex_none()
                 .max_w_1_2()
-                .truncate()
+                .one_line()
                 .text_color(colors.text_muted)
                 .child(text)
         };
@@ -335,7 +336,7 @@ impl Render for SearchEverywhere {
                     }
                     Group::Symbols => {
                         let symbol = &self.found_symbols[of_group];
-                        let name = div().truncate().child(symbol.name.clone());
+                        let name = div().one_line().child(symbol.name.clone());
                         line.child(name).child(muted(self.place_of(symbol).into()))
                     }
                 };

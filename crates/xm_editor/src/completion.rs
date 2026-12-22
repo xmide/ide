@@ -11,6 +11,7 @@
 //! Escape closes it. So does anything that takes the cursor out of the word.
 
 use std::ops::Range;
+use xm_theme::OneLine;
 
 use gpui::{
     AnyElement, Context, MouseButton, MouseDownEvent, Pixels, Window, deferred, div, prelude::*, px,
@@ -292,7 +293,7 @@ impl Editor {
             let detail = item
                 .detail
                 .clone()
-                .map(|detail| div().text_color(colors.text_muted).truncate().child(detail));
+                .map(|detail| div().text_color(colors.text_muted).one_line().child(detail));
             let choose = cx.listener(move |editor, _: &MouseDownEvent, _window, cx| {
                 editor.apply_completion(Some(row), cx)
             });

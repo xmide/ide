@@ -12,6 +12,7 @@ use gpui::{
 };
 use xm_actions::{Keymap, display_keystrokes};
 use xm_icons::{Icon, icon};
+use xm_theme::OneLine;
 
 use crate::{Workspace, platform};
 
@@ -154,7 +155,7 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .one_line()
                     .child("Search files, commands and symbols"),
             )
             .children(shortcut.map(|keys| {

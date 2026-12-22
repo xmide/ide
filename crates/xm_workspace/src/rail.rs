@@ -12,6 +12,7 @@ use gpui::{
 };
 use xm_icons::{Icon, icon};
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
+use xm_theme::OneLine;
 use xm_theme::{Appearance, ThemeColors, ToggleTheme};
 
 use crate::activity_bar::PanelDock;
@@ -408,7 +409,7 @@ fn rail_entry(
             .debug_selector(|| label)
             .max_w_full()
             .px(px(3.0))
-            .truncate()
+            .one_line()
             .font_weight(weight)
             .child(title.clone())
     });

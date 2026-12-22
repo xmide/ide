@@ -19,6 +19,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use xm_theme::OneLine;
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, Hsla,
@@ -519,7 +520,7 @@ fn problem_row<E: ParentElement>(row: E, listed: &ListedProblem, colors: &ThemeC
     let place = format!("[Ln {}, Col {}]", start.line + 1, start.character + 1);
     let muted = |text: String| div().flex_none().text_color(colors.text_muted).child(text);
     row.child(icon(drawing, px(14.0), color))
-        .child(div().min_w_0().truncate().child(message.to_owned()))
+        .child(div().min_w_0().one_line().child(message.to_owned()))
         .child(muted(about))
         .child(muted(place))
 }

@@ -9,6 +9,7 @@
 //! `debug_control.rs`.
 
 use std::path::PathBuf;
+use xm_theme::OneLine;
 
 use gpui::{
     Action, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful,
@@ -273,7 +274,7 @@ impl Workspace {
                     this.open_header_menu(choices.map(item).collect(), position, window, cx);
                 }),
             )
-            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .child(div().flex_1().min_w_0().one_line().child(name.clone()))
             .child(icon(Icon::ChevronDown, px(14.0), colors.text));
 
         let start = match running {
@@ -400,7 +401,7 @@ impl Workspace {
                 .debug_selector(|| "debug-state".into())
                 .min_w_0()
                 .max_w(px(240.0))
-                .truncate()
+                .one_line()
                 .text_size(px(12.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(colors.notification_warning)

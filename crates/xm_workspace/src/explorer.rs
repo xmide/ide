@@ -32,6 +32,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use xm_theme::OneLine;
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, DismissEvent, Div, Entity, FocusHandle,
@@ -1049,8 +1050,7 @@ impl Explorer {
                         .flex_1()
                         .min_w_0()
                         .px_1()
-                        .overflow_hidden()
-                        .text_ellipsis()
+                        .one_line()
                         .text_color(colors.notification_error)
                         .child(message)
                         .into_any_element(),
@@ -1069,7 +1069,7 @@ impl Explorer {
                             .flex()
                             .gap_2()
                             .text_color(mark_color(mark.worst, &colors))
-                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .child(div().flex_1().min_w_0().one_line().child(label))
                             .child(div().debug_selector(|| selector).flex_none().child(count))
                             .into_any_element()
                     }

@@ -4,6 +4,7 @@
 //! menu are in the title bar.
 
 use std::rc::Rc;
+use xm_theme::OneLine;
 
 use gpui::{
     AnyElement, AnyView, App, Context, DismissEvent, Div, FontWeight, MouseButton, MouseDownEvent,
@@ -193,7 +194,7 @@ impl Workspace {
             .child(
                 div()
                     .min_w_0()
-                    .truncate()
+                    .one_line()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(SharedString::from(name.unwrap_or("No folder").to_string())),
             )
