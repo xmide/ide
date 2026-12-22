@@ -20330,14 +20330,11 @@ fn what_would_run_on_this_machine_says_so_in_a_window_on_another(cx: &mut TestAp
     assert!(at_once(opened).is_ok());
     let said = |cx: &mut gpui::VisualTestContext| told(cx).last().cloned().unwrap_or_default();
 
-    // Go to File, the run configurations and a search in files: each says why not, and
-    // nothing is written or looked for on this machine.
+    // Go to File and a search in files: each says why not, and nothing is looked for on
+    // this machine.
     cx.dispatch_action(GoToFile);
     assert!(said(cx).starts_with("Go to File is not available yet for a folder on ana@build"));
     assert!(workspace.read_with(cx, |workspace, _| workspace.file_finder.is_none()));
-    cx.dispatch_action(crate::EditRunConfigurations);
-    assert!(said(cx).starts_with("Run configurations is not available yet"));
-    assert!(!root.join(".xmide").exists());
     cx.dispatch_action(FindInFiles);
     cx.simulate_input("notes");
     pass_time(1000, cx);
@@ -20901,6 +20898,81 @@ fn the_language_servers_of_another_machine_open_definitions_hear_of_files_and_co
         workspace.leave_folder(window, cx)
     });
     let _ = std::fs::remove_file(&log);
+}
+
+#[gpui::test]
+fn the_users_run_configurations_of_a_folder_of_another_machine_are_read_and_edited_there(
+    cx: &mut TestAppContext,
+) {
+    use crate::user_run_configurations::{USER_RUN_EXAMPLE, USER_RUN_FILE, USER_RUN_OWNER};
+    let Some(server) = xm_ssh::test_server::Server::start("run-file") else {
+        return;
+    };
+    let work = server.folder.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("a.txt"), "").unwrap();
+    let file = work.join(USER_RUN_FILE);
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    let has_project = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    };
+    wait_until(&workspace, "the project", cx, &has_project);
+    drop(opening);
+    // The labels of what the user's file of the folder says can be run.
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.sync_run_roots(cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let all = cx.default_global::<RunConfigurations>();
+            let runs = all.of(USER_RUN_OWNER, &work).unwrap_or_default();
+            runs.iter().map(|it| it.label.clone()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(listed(cx), [""; 0]);
+
+    // Edit writes the example there, and shows the file read from there.
+    cx.dispatch_action(crate::EditRunConfigurations);
+    let text = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.area.pane.read(cx).active_view()?.clone();
+            let editor = view.downcast::<Editor>().ok()?;
+            Some(editor.read(cx).buffer().text())
+        })
+    };
+    wait_until(&workspace, "the file", cx, &|cx| text(cx).is_some());
+    assert_eq!(text(cx).as_deref(), Some(USER_RUN_EXAMPLE));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), USER_RUN_EXAMPLE);
+
+    // Add puts an entry at its end, in the editor; saved, it is listed.
+    workspace.update_in(cx, |workspace, window, cx| {
+        let templates = crate::run_templates::run_templates(&[]);
+        workspace.add_run_template(&templates[0], window, cx);
+    });
+    wait_until(&workspace, "the entry", cx, &|cx| {
+        text(cx).is_some_and(|text| text.len() > USER_RUN_EXAMPLE.len())
+    });
+    cx.dispatch_action(Save);
+    wait_until(&workspace, "the configuration", cx, &|cx| {
+        listed(cx) == ["New Configuration"]
+    });
+
+    // Written there by someone else: what is listed follows when it is read again.
+    let other = "[[run]]\nname = \"Theirs\"\nprogram = \"ls\"\n";
+    std::fs::write(&file, other).unwrap();
+    workspace.update(cx, |workspace, cx| workspace.refresh_run_configurations(cx));
+    wait_until(&workspace, "their configuration", cx, &|cx| {
+        listed(cx) == ["Theirs"]
+    });
+    assert_eq!(told(cx), [""; 0]);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.leave_folder(window, cx)
+    });
 }
 
 #[gpui::test]

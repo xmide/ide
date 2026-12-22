@@ -209,6 +209,11 @@ pub(crate) struct RunRoots {
     user_error: Option<String>,
     /// The compounds that file says (see `run_compounds.rs`).
     pub(crate) compounds: Vec<crate::RunCompound>,
+    /// The text of that file in a folder of another machine, as last read: `None` if
+    /// there is none. It is read again when what can be run may have changed.
+    user_there: Option<String>,
+    /// That text was just read: it is what there is, and is not asked for again.
+    user_fresh: bool,
 }
 
 impl Workspace {
@@ -228,10 +233,20 @@ impl Workspace {
     /// Run: Edit Run Configurations, or the button of the panel: shows the user's file of
     /// the open folder in a tab, written with an example first if there is none.
     pub fn edit_run_configurations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tell_not_here("Run configurations", cx) {
-            return;
-        }
-        let source = USER_RUN_FILE;
+        self.with_user_run_file(window, cx, |this, path, window, cx| {
+            this.open_file(path, window, cx);
+        });
+    }
+
+    /// Does `then` with the user's file of the open folder, on the machine of the folder,
+    /// written with an example first if there is none; one that is there is left as it
+    /// is. Tells the user instead if no folder is open, or the file cannot be written.
+    pub(crate) fn with_user_run_file(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let folder = self
             .project()
             .map(|it| it.entry(it.root()).path().to_path_buf());
@@ -240,13 +255,60 @@ impl Workspace {
             let told = Notification::new(NotificationLevel::Info, "Run", text);
             return notify(told, cx);
         };
-        match crate::user_run_configurations::ensure_user_run_file(&folder) {
-            Ok(path) => self.open_file(path, window, cx),
-            Err(error) => {
-                let text = format!("{source} could not be written: {error}");
-                notify(Notification::new(NotificationLevel::Error, "Run", text), cx);
-            }
+        if let Some(why) = self.not_connected() {
+            return notify(Notification::new(NotificationLevel::Error, "Run", why), cx);
         }
+        let path = folder.join(USER_RUN_FILE);
+        let (files, file) = (self.files(), path.clone());
+        let made: xm_project::FileTask<std::io::Result<()>> = Box::pin(async move {
+            if files.stamp(&file).await.is_some() {
+                return Ok(());
+            }
+            if let Some(parent) = file.parent() {
+                // It may be there.
+                let _ = files.create(parent, true).await;
+            }
+            match files.create(&file, false).await {
+                Ok(()) => {
+                    let example = crate::user_run_configurations::USER_RUN_EXAMPLE;
+                    files.write_text(&file, example, Default::default()).await
+                }
+                // Made meanwhile by someone else: theirs.
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(error) => Err(error),
+            }
+        });
+        let done =
+            move |this: &mut Self, made, window: &mut Window, cx: &mut Context<Self>| match made {
+                Ok(()) => {
+                    this.run_configurations_may_have_changed();
+                    then(this, path, window, cx);
+                }
+                Err(error) => {
+                    let text = format!("{USER_RUN_FILE} could not be written: {error}");
+                    notify(Notification::new(NotificationLevel::Error, "Run", text), cx);
+                }
+            };
+        self.after_files(made, window, cx, done).detach();
+    }
+
+    /// Reads the user's file of a folder of another machine, and brings the run
+    /// configurations in step again if it says something else than when last read.
+    fn read_user_runs_there(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        let (files, path) = (self.files(), folder.join(USER_RUN_FILE));
+        let read: xm_project::FileTask<Option<String>> =
+            Box::pin(async move { files.read_text(&path).await.ok().map(|file| file.text) });
+        let folder = folder.to_path_buf();
+        self.when_files(read, cx, move |this, text, cx| {
+            let project = this.project.as_ref();
+            let same_folder = project.is_some_and(|it| it.entry(it.root()).path() == folder);
+            if same_folder && text != this.run_roots.user_there {
+                this.run_roots.user_there = text;
+                this.run_roots.user_fresh = true;
+                this.run_roots.stale = true;
+                this.sync_run_roots(cx);
+            }
+        });
     }
 
     /// A file of the folder was written: what can be run may have changed.
@@ -283,10 +345,19 @@ impl Workspace {
         self.run_roots.stale = false;
         self.run_roots.seen = Some((found.clone(), providers, changed));
 
-        // The user's own file would be read on this machine, at a path of the other: for
-        // a folder there, only what the plugins say is listed.
-        let here = folder.as_deref().filter(|_| !elsewhere);
-        let user = here.and_then(read_user_runs);
+        // The user's own file: read here from the disk; of a folder of another machine,
+        // what was last read there, which is read again unless that was just done.
+        let user = match (folder.as_deref(), elsewhere) {
+            (Some(folder), false) => read_user_runs(folder),
+            (Some(folder), true) => {
+                if !std::mem::take(&mut self.run_roots.user_fresh) {
+                    self.read_user_runs_there(folder, cx);
+                }
+                let text = self.run_roots.user_there.as_deref();
+                text.map(|text| crate::user_run_configurations::parse_user_file(text, folder))
+            }
+            (None, _) => None,
+        };
         let all = cx.default_global::<RunConfigurations>();
         let mut wanted: Vec<(Arc<str>, PathBuf)> = Vec::new();
         let mut asks: Vec<(Ask, RunDiscovery)> = Vec::new();

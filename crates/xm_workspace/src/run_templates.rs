@@ -8,12 +8,12 @@
 
 use std::fmt::Write;
 
-use gpui::{AppContext, Context, SharedString, Window};
+use gpui::{App, AppContext, Context, Entity, SharedString, Window};
 use serde_json::Value;
 use xm_editor::Editor;
 
 use crate::debug_sessions::{DebugStart, DebuggerRegistry, DeclaredDebugger};
-use crate::user_run_configurations::{USER_RUN_FILE, ensure_user_run_file};
+use crate::user_run_configurations::USER_RUN_FILE;
 use crate::{CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, notify};
 
 /// Something that can be added to the file.
@@ -156,9 +156,6 @@ impl Workspace {
     /// Run: Add Run Configuration, or the button of the panel: the user chooses what to
     /// add, among what there is with the debuggers installed.
     pub fn add_run_configuration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tell_not_here("Run configurations", cx) {
-            return;
-        }
         if self.project().is_none() {
             let text = "Open a folder first: run configurations are kept in it.";
             let told = Notification::new(NotificationLevel::Info, "Run", text);
@@ -205,23 +202,31 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let folder = self
-            .project()
-            .map(|it| it.entry(it.root()).path().to_path_buf());
-        let Some(folder) = folder else { return };
-        let path = match ensure_user_run_file(&folder) {
-            Ok(path) => path,
-            Err(error) => {
-                let text = format!("{USER_RUN_FILE} could not be written: {error}");
-                return notify(Notification::new(NotificationLevel::Error, "Run", text), cx);
+        let template = template.clone();
+        self.with_user_run_file(window, cx, move |this, path, window, cx| {
+            this.open_file(&path, window, cx);
+            // In its editor: now, or once the file is read from the machine it is on.
+            let add = move |_: &mut Self, editor: &Entity<Editor>, cx: &mut Context<Self>| {
+                add_to_run_file(&template, editor, cx);
+            };
+            let reading = |this: &Self, cx: &App| {
+                let view = this.area.pane.read(cx).active_view().cloned();
+                let message =
+                    view.and_then(|view| view.downcast::<crate::file_tab::FileMessage>().ok());
+                message.is_some_and(|message| message.read(cx).is_reading())
+            };
+            let waits = reading(this, cx);
+            if !this.in_active_editor(cx, add) && !waits {
+                let text = format!("{USER_RUN_FILE} is not shown as text: nothing was added.");
+                notify(Notification::new(NotificationLevel::Error, "Run", text), cx);
             }
-        };
-        self.open_file(&path, window, cx);
-        let editor = self.area.pane.read(cx).active_view().cloned();
-        let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
-            let text = format!("{USER_RUN_FILE} is not shown as text: nothing was added.");
-            return notify(Notification::new(NotificationLevel::Error, "Run", text), cx);
-        };
+        });
+    }
+}
+
+/// Adds `template` at the end of the text of `editor`, and leaves the cursor on it.
+fn add_to_run_file(template: &RunTemplate, editor: &Entity<Editor>, cx: &mut Context<Workspace>) {
+    {
         let document = editor.read(cx).document().clone();
         let line = document.update(cx, |document, cx| {
             let before = document.buffer().text();
@@ -237,8 +242,15 @@ impl Workspace {
             format!("{before}{gap}").lines().count()
         });
         // Once its editor has the new text: until then the line is past its end.
-        cx.defer_in(window, move |this, window, cx| {
-            this.show_line(&path, line, window, cx);
+        let editor = editor.clone();
+        cx.defer(move |cx| {
+            editor.update(cx, |editor, cx| {
+                let buffer = editor.buffer();
+                let line = line.min(buffer.line_count() - 1);
+                if let Ok(offset) = buffer.point_to_offset(xm_text::Point::new(line, 0)) {
+                    editor.set_selections(xm_text::Selection::cursor(offset).into(), cx);
+                }
+            });
         });
     }
 }

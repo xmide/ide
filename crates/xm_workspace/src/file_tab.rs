@@ -85,6 +85,11 @@ pub struct FileMessage {
 }
 
 impl FileMessage {
+    /// Whether it stands for a file that is being read, and will be shown in its place.
+    pub(crate) fn is_reading(&self) -> bool {
+        self.reading
+    }
+
     pub fn message(&self) -> &SharedString {
         &self.message
     }

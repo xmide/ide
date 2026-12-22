@@ -44,7 +44,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Deserialize;
 
@@ -72,14 +72,6 @@ pub const USER_RUN_EXAMPLE: &str = r##"# Your own run configurations for this fo
 # arguments = { program = "${root}/server/target/debug/server", args = ["--port", "8080"] }
 # build = { program = "cargo", args = ["build"], cwd = "server" }   # run first
 "##;
-
-/// The file of `folder`, written with [`USER_RUN_EXAMPLE`] if there is none: one that is
-/// there is left as it is.
-pub(crate) fn ensure_user_run_file(folder: &Path) -> std::io::Result<PathBuf> {
-    let path = folder.join(USER_RUN_FILE);
-    ensure_file(&path, USER_RUN_EXAMPLE)?;
-    Ok(path)
-}
 
 /// Writes the file at `path` with `text`, and the folders it is in, if there is none.
 pub(crate) fn ensure_file(path: &Path, text: &str) -> std::io::Result<()> {
