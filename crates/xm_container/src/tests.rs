@@ -9,17 +9,27 @@ use futures::executor::block_on;
 use xm_project::{Delete, Files, OpenError};
 
 use super::*;
-use crate::test_container::{IMAGE, Running};
+use crate::test_container::{DEBIAN, IMAGE, Running};
 
 #[test]
 fn the_containers_that_run_are_listed_and_asked_what_they_lack() {
-    let Some(running) = Running::start("list") else {
+    the_containers_that_run_are_listed_and_asked_what_they_lack_on(IMAGE);
+}
+
+#[test]
+fn the_containers_that_run_are_listed_and_asked_what_they_lack_with_other_tools() {
+    the_containers_that_run_are_listed_and_asked_what_they_lack_on(DEBIAN);
+}
+
+fn the_containers_that_run_are_listed_and_asked_what_they_lack_on(image: &str) {
+    let Some(running) = Running::start_on("list", image) else {
         return;
     };
-    let docker = Docker::default();
+    let docker = crate::test_container::command();
     let containers = docker.containers().unwrap();
     let ours = containers.iter().find(|it| it.name == running.0).unwrap();
-    assert_eq!(ours.image, IMAGE);
+    // As it was asked for, or with where it comes from before it.
+    assert!(ours.image.ends_with(image), "{}", ours.image);
 
     // By its id as by its name.
     assert_eq!(docker.missing(&ours.id, NEEDED), Ok(Vec::new()));
@@ -37,10 +47,19 @@ fn the_containers_that_run_are_listed_and_asked_what_they_lack() {
 
 #[test]
 fn the_files_of_a_container_are_listed_read_and_written() {
-    let Some(running) = Running::start("files") else {
+    the_files_of_a_container_are_listed_read_and_written_on(IMAGE);
+}
+
+#[test]
+fn the_files_of_a_container_are_listed_read_and_written_with_other_tools() {
+    the_files_of_a_container_are_listed_read_and_written_on(DEBIAN);
+}
+
+fn the_files_of_a_container_are_listed_read_and_written_on(image: &str) {
+    let Some(running) = Running::start_on("files", image) else {
         return;
     };
-    let files = Docker::default().files(&running.0).unwrap();
+    let files = crate::test_container::command().files(&running.0).unwrap();
     let held = Path::new("/tmp").join(xm_project::holding_name());
     assert_eq!(files.holding_folder(), held);
     let work = Path::new("/wo rk");

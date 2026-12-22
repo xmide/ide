@@ -21140,6 +21140,37 @@ done
 "#;
 
 #[gpui::test]
+fn containers_are_reached_with_the_command_the_settings_name(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("container-command", &["settings.toml"]);
+    let settings = folder.0.join("settings.toml");
+    std::fs::write(
+        &settings,
+        "containers.command = ' xmide-no-such-command '\n",
+    )
+    .unwrap();
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        crate::register_container_settings(&mut registry).unwrap();
+        // With no settings yet, it is docker.
+        assert_eq!(
+            crate::remote_container::container_command(cx).program,
+            std::path::Path::new("docker")
+        );
+        init_settings(registry, Some(settings.clone()), cx);
+    });
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.choose_container(window, cx);
+    });
+    wait_until(&workspace, "what is said of the command", cx, &|cx| {
+        !told(cx).is_empty()
+    });
+    let said = told(cx);
+    let why = "The containers were not listed: xmide-no-such-command could not be run: ";
+    assert!(said[0].starts_with(why), "{said:?}");
+}
+
+#[gpui::test]
 fn a_language_server_runs_in_a_container_and_one_without_the_commands_is_refused(
     cx: &mut TestAppContext,
 ) {
@@ -21152,15 +21183,25 @@ fn a_language_server_runs_in_a_container_and_one_without_the_commands_is_refused
     container.run(&["mkdir", "-p", "/work/app", "/srv"]);
     container.run(&["touch", "/work/app/cards.toml"]);
     container.run(&["sh", "-c", "printf 'one\\ntwo\\n' > /work/app/a.card"]);
-    let copied = std::process::Command::new("docker")
+    let copied = std::process::Command::new(xm_container::test_container::program())
         .arg("cp")
         .arg(&script)
         .arg(format!("{}:/srv/ls.sh", container.0))
         .output();
     let _ = std::fs::remove_file(&script);
     assert!(copied.is_ok_and(|it| it.status.success()));
+    // The window reaches containers with the command of the tests, as the settings say.
+    let settings = TestFolder::new("container-lsp", &["settings.toml"]);
+    let settings = settings.0.join("settings.toml");
+    let command = xm_container::test_container::program();
+    std::fs::write(&settings, format!("containers.command = '{command}'\n")).unwrap();
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        crate::register_container_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+    });
     let work = PathBuf::from("/work");
-    let docker = xm_container::Docker::default();
+    let docker = xm_container::test_container::command();
     let connected = crate::remote_open::connect_container(docker.clone(), container.0.clone());
     let (remote, files, _) = connected.recv_blocking().unwrap().unwrap();
 
@@ -21574,7 +21615,7 @@ fn a_folder_in_a_container_is_opened_edited_saved_and_run_in(cx: &mut TestAppCon
         "echo there > /work/notes.txt; : > /work/src/main.rs",
     ]);
     let work = PathBuf::from("/work");
-    let docker = xm_container::Docker::default();
+    let docker = xm_container::test_container::command();
     let connected = crate::remote_open::connect_container(docker, container.0.clone());
     let (remote, files, home) = connected.recv_blocking().unwrap().unwrap();
     assert_eq!(home, std::path::Path::new("/"));

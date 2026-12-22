@@ -27,19 +27,22 @@ rm -f "$file"
 exit $code"#;
 
 /// Ends by force the group noted in `$1`, or the process alone. No file: it ended by
-/// itself.
+/// itself. The signal is given with `-s`: dash takes no `--` after `-KILL`.
 const STOP: &str = r#"file=${TMPDIR:-/tmp}/$1
 p=$(cat "$file" 2>/dev/null) || exit 0
-kill -KILL -- "-$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
+kill -s KILL -- "-$p" 2>/dev/null || kill -s KILL "$p" 2>/dev/null
 rm -f "$file""#;
 
 /// What a terminal in a container is: notes where it runs in `$1`, goes to `$2` and
-/// becomes the shell `$3`, or with none the one the container names in `SHELL`, or `sh`.
+/// becomes the shell `$3`, or with none the one the container names in `SHELL`, or bash
+/// where it is there, or `sh`.
 const OPEN: &str = r#"file=${TMPDIR:-/tmp}/$1
 (umask 077; echo $$ > "$file")
 cd -- "$2"
 [ -n "$3" ] && exec "$3"
-exec "${SHELL:-sh}" -l"#;
+[ -n "$SHELL" ] && exec "$SHELL" -l
+command -v bash >/dev/null 2>&1 && exec bash -l
+exec sh -l"#;
 
 /// Forgets where the terminal of `$1` ran, and hangs up on its shell if `$2` is `stop`:
 /// the shell ends, and with it what ran on the terminal.
@@ -50,16 +53,22 @@ rm -f "$file"
 exit 0"#;
 
 /// What runs on this machine for a terminal in a container. A terminal that is closed
-/// here hangs up on the command, but the command leaves the shell in the container
-/// running: so this waits for the command to end and, if it was hung up on, has the
-/// shell there hung up on too.
+/// here hangs up on the command, which leaves the shell in the container running, and
+/// with some commands does not even end itself. So the command runs beside this, with
+/// the terminal as its input all the same, and a hang-up is acted on at once: the shell
+/// there is hung up on too, and then the command is ended.
 const TERMINAL: &str = r#"docker=$1 container=$2 file=$3 open=$4 close=$5
 shift 5
-how=end
-trap 'how=stop' HUP TERM
-"$docker" exec -it "$container" sh -c "$open" sh "$file" "$@"
+how=end child=
+forget() { "$docker" exec "$container" sh -c "$close" sh "$file" "$1" </dev/null >/dev/null 2>&1; }
+trap 'how=stop; forget stop; [ -n "$child" ] && kill "$child" 2>/dev/null' HUP TERM
+exec 3<&0
+"$docker" exec -it "$container" sh -c "$open" sh "$file" "$@" <&3 &
+child=$!
+wait "$child"
 code=$?
-"$docker" exec "$container" sh -c "$close" sh "$file" "$how" </dev/null >/dev/null 2>&1
+[ "$how" = end ] && forget end
+wait "$child" 2>/dev/null
 exit $code"#;
 
 /// The command of this machine that is a terminal in a container: its program and
@@ -150,7 +159,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::test_container::Running;
+    use crate::test_container::{DEBIAN, IMAGE, Running};
 
     /// Runs it to its end with `input`: what it printed, what it said, and how it ended.
     fn run(
@@ -188,7 +197,13 @@ mod tests {
     fn running(container: &Running, mark: &str, wanted: impl Fn(usize) -> bool) -> usize {
         let waited = Instant::now();
         loop {
-            let found = container.run(&["pgrep", "-f", mark]).lines().count();
+            // Not `pgrep`, which an image may not have. The shell that looks, and what it
+            // starts, are told apart by a word among its arguments.
+            let look = "for it in /proc/[0-9]*/cmdline; do \
+                        tr '\\0' ' ' < \"$it\" 2>/dev/null | grep -v -- \"$1\" | \
+                        grep -q -- \"$0\" && echo \"$it\"; done";
+            let looked = container.run(&["sh", "-c", look, mark, "xmide-looks"]);
+            let found = looked.lines().count();
             if wanted(found) || waited.elapsed() > Duration::from_secs(10) {
                 return found;
             }
@@ -198,10 +213,22 @@ mod tests {
 
     #[test]
     fn a_program_in_a_container_has_its_streams_its_folder_its_variables_and_its_end() {
-        let Some(container) = Running::start("programs") else {
+        a_program_in_a_container_has_its_streams_its_folder_its_variables_and_its_end_on(IMAGE);
+    }
+
+    #[test]
+    fn a_program_in_a_container_has_its_streams_its_folder_its_variables_and_its_end_with_other_tools()
+     {
+        a_program_in_a_container_has_its_streams_its_folder_its_variables_and_its_end_on(DEBIAN);
+    }
+
+    fn a_program_in_a_container_has_its_streams_its_folder_its_variables_and_its_end_on(
+        image: &str,
+    ) {
+        let Some(container) = Running::start_on("programs", image) else {
             return;
         };
-        let programs = ContainerPrograms::new(&Docker::default(), &container.0);
+        let programs = ContainerPrograms::new(&crate::test_container::command(), &container.0);
         let folder = "/wo'rk $(touch made) dir";
         container.run(&["mkdir", folder]);
 
@@ -240,10 +267,19 @@ mod tests {
 
     #[test]
     fn stopping_a_program_in_a_container_ends_it_with_those_it_started() {
-        let Some(container) = Running::start("stop") else {
+        stopping_a_program_in_a_container_ends_it_with_those_it_started_on(IMAGE);
+    }
+
+    #[test]
+    fn stopping_a_program_in_a_container_ends_it_with_those_it_started_with_other_tools() {
+        stopping_a_program_in_a_container_ends_it_with_those_it_started_on(DEBIAN);
+    }
+
+    fn stopping_a_program_in_a_container_ends_it_with_those_it_started_on(image: &str) {
+        let Some(container) = Running::start_on("stop", image) else {
             return;
         };
-        let programs = ContainerPrograms::new(&Docker::default(), &container.0);
+        let programs = ContainerPrograms::new(&crate::test_container::command(), &container.0);
         // It ignores its closed input, and starts another that does too.
         let mark = "sleep 31234.25";
         let args = ["-c".to_owned(), format!("{mark} & {mark}")];
@@ -275,12 +311,28 @@ mod tests {
 
     #[test]
     fn a_terminal_in_a_container_starts_in_the_folder_and_takes_what_runs_on_it_when_it_ends() {
-        let Some(container) = Running::start("terminal") else {
+        a_terminal_in_a_container_starts_in_the_folder_and_takes_what_runs_on_it_when_it_ends_on(
+            IMAGE,
+        );
+    }
+
+    #[test]
+    fn a_terminal_in_a_container_starts_in_the_folder_and_takes_what_runs_on_it_when_it_ends_with_other_tools()
+     {
+        a_terminal_in_a_container_starts_in_the_folder_and_takes_what_runs_on_it_when_it_ends_on(
+            DEBIAN,
+        );
+    }
+
+    fn a_terminal_in_a_container_starts_in_the_folder_and_takes_what_runs_on_it_when_it_ends_on(
+        image: &str,
+    ) {
+        let Some(container) = Running::start_on("terminal", image) else {
             return;
         };
         container.run(&["mkdir", "/te'rm dir"]);
         let folder = Path::new("/te'rm dir");
-        let docker = Docker::default();
+        let docker = crate::test_container::command();
         let (program, arguments) =
             terminal_command(&docker, &container.0, folder, Some("/bin/sh")).unwrap();
         // The command wants a terminal of this side too: `script` gives it one.
@@ -305,7 +357,8 @@ mod tests {
             let more = read.recv_timeout(Duration::from_secs(10));
             seen += &more.unwrap_or_else(|_| panic!("the terminal said only: {seen:?}"));
         }
-        assert!(seen.contains("\n/te'rm dir"), "{seen}");
+        // After a line break, or after the prompt of a shell that has one.
+        assert!(seen.contains("/te'rm dir\r\n"), "{seen}");
         assert_eq!(running(&container, mark, |found| found == 1), 1);
         // The terminal here is closed: what ran on the one there is ended.
         terminal.kill().unwrap();
@@ -313,5 +366,40 @@ mod tests {
         assert_eq!(running(&container, mark, |found| found == 0), 0);
         assert_eq!(running(&container, "sh", |found| found == 0), 0);
         assert_eq!(container.run(&["ls", "/tmp"]), "");
+    }
+
+    #[test]
+    fn the_terminal_of_a_container_is_bash_where_there_is_one() {
+        for (image, shell) in [(IMAGE, "is--shell"), (DEBIAN, "is-bash-shell")] {
+            let Some(container) = Running::start_on("shell", image) else {
+                continue;
+            };
+            let docker = crate::test_container::command();
+            let (program, arguments) =
+                terminal_command(&docker, &container.0, Path::new("/"), None).unwrap();
+            let mut terminal = Command::new("script");
+            terminal.args(["-q", "/dev/null", &program]).args(arguments);
+            terminal.stdin(Stdio::piped()).stdout(Stdio::piped());
+            let mut terminal = terminal.stderr(Stdio::null()).spawn().unwrap();
+            let mut input = terminal.stdin.take().unwrap();
+            // Control-C goes to what runs there, not to the command here.
+            writeln!(input, "sleep 300").unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            input.write_all(b"\x03").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            writeln!(input, "echo is-${{BASH_VERSION:+bash}}-shell; exit").unwrap();
+            let mut said = String::new();
+            terminal
+                .stdout
+                .take()
+                .unwrap()
+                .read_to_string(&mut said)
+                .unwrap();
+            terminal.wait().unwrap();
+            // Not the line as it was typed, which is there too.
+            assert!(said.contains(&format!("{shell}\r\n")), "{image}: {said:?}");
+            // It was interrupted, or the shell would not have gone on to say which it is.
+            assert!(said.contains("^C"), "{image}: {said:?}");
+        }
     }
 }

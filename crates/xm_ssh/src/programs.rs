@@ -105,7 +105,7 @@ impl Programs for SshPrograms {
         // Ended by force, like a program of this machine. No file: it ended by itself.
         let stop = format!(
             "p=$(cat {file} 2>/dev/null) || exit 0\n\
-             kill -KILL -- \"-$p\" 2>/dev/null || kill -KILL \"$p\" 2>/dev/null\n\
+             kill -s KILL -- \"-$p\" 2>/dev/null || kill -s KILL \"$p\" 2>/dev/null\n\
              rm -f {file}\n"
         );
         let before_kill = move || {
