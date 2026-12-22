@@ -156,6 +156,7 @@ markers = ["cards.toml"]
 id = "greeting"
 patterns = ["*.greeting"]
 indent_after = [":"]
+line_comment = "#"
 
 # A debugger for them: breakpoints can be set in greeting cards.
 [[contributes.debuggers]]

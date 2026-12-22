@@ -4785,6 +4785,51 @@ fn enter_goes_by_the_language_a_file_has_now(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn comments_are_written_as_the_first_plugin_of_the_language_says(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("comments", &["a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(real.join("a.card"), window, cx)
+    });
+    // What the key makes of `a` in the tab, which is left empty.
+    let commented = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_input("a");
+        cx.simulate_keystrokes("cmd-/");
+        let text = workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
+            let editor = view.downcast::<Editor>().unwrap();
+            editor.read(cx).buffer().text()
+        });
+        cx.simulate_keystrokes("cmd-a backspace");
+        text
+    };
+    assert_eq!(commented(cx), "a");
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<LanguageIdRegistry>();
+        registry.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        // One that says nothing of it does not count.
+        registry.comments("cards", "card", Default::default());
+        for (owner, line) in [("first", "#"), ("second", "//")] {
+            let line = Some(line.to_string());
+            let markers = xm_editor::CommentMarkers { line, block: None };
+            registry.comments(owner, "card", markers);
+        }
+    });
+    assert_eq!(commented(cx), "# a");
+    let forget = |owner: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            cx.default_global::<LanguageIdRegistry>()
+                .unregister_owner(owner)
+        });
+    };
+    forget("first", cx);
+    assert_eq!(commented(cx), "// a");
+    forget("second", cx);
+    assert_eq!(commented(cx), "a");
+}
+
+#[gpui::test]
 fn a_split_starts_where_the_tab_it_came_from_is(cx: &mut TestAppContext) {
     // Enough lines to scroll.
     let folder = TestFolder::new("split-position", &["long.txt"]);

@@ -40,7 +40,7 @@ use gpui::{
     RenderImage, SharedString, Subscription, Task, WeakEntity, Window, WindowHandle,
 };
 use xm_actions::{ActionRegistry, Keymap};
-use xm_editor::{Document, DocumentEvent};
+use xm_editor::{CommentMarkers, Document, DocumentEvent};
 use xm_icons::Icon;
 use xm_plugin_api::{
     DebugConfiguration, DebugRequest, EditorPriority, Manifest, ViewButton, ViewContribution,
@@ -1656,6 +1656,11 @@ fn register_languages(manifest: &Manifest, folder: &Path, cx: &mut App) {
         let registry = cx.default_global::<LanguageIdRegistry>();
         registry.register(&manifest.id, &contributed.id, matches);
         registry.indent_after(&manifest.id, &contributed.id, &contributed.indent_after);
+        let markers = CommentMarkers {
+            line: contributed.line_comment.clone(),
+            block: contributed.block_comment.clone(),
+        };
+        registry.comments(&manifest.id, &contributed.id, markers);
         if let Some(grammar) = &contributed.grammar {
             let name = contributed.name.as_ref().unwrap_or(&contributed.id);
             let grammar = DeclaredGrammar {
@@ -2748,7 +2753,7 @@ mod tests {
             let manifest = format!(
                 "id = \"{id}\"\nname = \"Cards\"\nversion = \"0.1.0\"\napi_version = \"0.1\"\n\
                  [[contributes.languages]]\nid = \"card\"\npatterns = [{patterns}]\n\
-                 icon = \"card.svg\"\n"
+                 icon = \"card.svg\"\nline_comment = \"#\"\nblock_comment = [\"(\", \")\"]\n"
             );
             let image = IconImage {
                 size: 1,
@@ -2783,6 +2788,16 @@ mod tests {
         load("acme.cards", "\"*.card\"", cx);
         assert_eq!(of("a.card", cx).as_deref(), Some("acme.cards/card"));
         assert_eq!(of("a.txt", cx), None);
+        // How its comments are written is known with it.
+        let markers = cx.update(|cx| {
+            let registry = cx.global::<LanguageIdRegistry>();
+            registry.markers("card").cloned()
+        });
+        let expected = CommentMarkers {
+            line: Some("#".into()),
+            block: Some(("(".into(), ")".into())),
+        };
+        assert_eq!(markers, Some(expected));
         // Another plugin with the same language: the files it knows by other names have
         // the picture of the first that gave the language one, and its own when that goes.
         load("acme.decks", "\"*.deck\"", cx);

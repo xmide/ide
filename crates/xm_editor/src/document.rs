@@ -12,6 +12,7 @@ use std::sync::Arc;
 use gpui::{Context, EventEmitter};
 use xm_text::{Buffer, History, Indentation, Selection, Selections};
 
+use crate::comment::CommentMarkers;
 use crate::completion::in_word;
 use crate::decorations::Decorations;
 use crate::markers::GutterMarkers;
@@ -77,6 +78,8 @@ pub struct Document {
     language: Option<Arc<str>>,
     /// See [`Document::set_indent_after`].
     indent_after: Vec<String>,
+    /// See [`Document::set_comments`].
+    comments: CommentMarkers,
     /// What features have put in the gutter, kept on its lines as the text changes.
     pub(crate) markers: GutterMarkers,
     /// How features have styled stretches of the text, kept on them as it changes.
@@ -98,6 +101,7 @@ impl Document {
             indentation_is_set: false,
             language: None,
             indent_after: Vec::new(),
+            comments: CommentMarkers::default(),
             markers: GutterMarkers::default(),
             decorations: Decorations::default(),
         }
@@ -149,6 +153,15 @@ impl Document {
     /// an opening bracket. One that starts like a word is a whole word.
     pub fn set_indent_after(&mut self, endings: Vec<String>) {
         self.indent_after = endings;
+    }
+
+    /// Says how comments are written in the language of the text.
+    pub fn set_comments(&mut self, markers: CommentMarkers) {
+        self.comments = markers;
+    }
+
+    pub(crate) fn comments(&self) -> &CommentMarkers {
+        &self.comments
     }
 
     /// Whether `text`, a line without the spaces at its end, opens a block in the language

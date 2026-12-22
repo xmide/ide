@@ -7,13 +7,14 @@
 //! `grammars.rs`.
 //!
 //! What has to be known of a language to write in it (what opens a block, besides a
-//! bracket) is registered there too, and the open files are told it, and which language
+//! bracket, and how comments are written) is registered there too, and the open files are told it, and which language
 //! they are in, for the settings it has.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{App, Context, Global};
+use xm_editor::CommentMarkers;
 use xm_icons::ThemeIcon;
 
 use crate::Workspace;
@@ -34,6 +35,8 @@ pub struct LanguageIdRegistry {
     languages: Vec<Entry>,
     /// What opens a block at the end of a line: whose it is, in which language, and what.
     endings: Vec<(Arc<str>, Arc<str>, String)>,
+    /// How comments are written: who says it, of which language, and how.
+    comments: Vec<(Arc<str>, Arc<str>, CommentMarkers)>,
 }
 
 impl Global for LanguageIdRegistry {}
@@ -63,16 +66,31 @@ impl LanguageIdRegistry {
             .extend(endings.map(|ending| (owner.into(), id.into(), ending)));
     }
 
+    /// As `owner` knows the language `id`, its comments are written with `markers`.
+    pub fn comments(&mut self, owner: &str, id: &str, markers: CommentMarkers) {
+        if markers != CommentMarkers::default() {
+            self.comments.push((owner.into(), id.into(), markers));
+        }
+    }
+
     /// Removes what `owner` registered, as when a plugin is unloaded.
     pub fn unregister_owner(&mut self, owner: &str) {
         self.languages.retain(|entry| &*entry.owner != owner);
         self.endings.retain(|(of, ..)| &**of != owner);
+        self.comments.retain(|(of, ..)| &**of != owner);
     }
 
     /// What opens a block at the end of a line in the language `id`, as any owner says.
     pub fn endings(&self, id: &str) -> Vec<String> {
         let of_language = self.endings.iter().filter(|(_, of, _)| &**of == id);
         of_language.map(|(.., ending)| ending.clone()).collect()
+    }
+
+    /// How comments are written in the language `id`: of several owners that say it, the
+    /// first one (decision-74).
+    pub fn markers(&self, id: &str) -> Option<&CommentMarkers> {
+        let mut of_language = self.comments.iter().filter(|(_, of, _)| &**of == id);
+        of_language.next().map(|(.., markers)| markers)
     }
 
     /// The language of a file called `name`: the one that describes the name most closely,
@@ -144,12 +162,13 @@ impl Workspace {
                 continue;
             };
             let language = language_id(&file.path, cx);
-            let endings = cx
-                .try_global::<LanguageIdRegistry>()
-                .zip(language.as_ref())
-                .map(|(registry, language)| registry.endings(language));
+            let known = cx.try_global::<LanguageIdRegistry>().zip(language.as_ref());
+            let endings = known.map(|(registry, language)| registry.endings(language));
+            let markers = known.and_then(|(registry, language)| registry.markers(language));
+            let markers = markers.cloned().unwrap_or_default();
             document.update(cx, |document, cx| {
                 document.set_indent_after(endings.unwrap_or_default());
+                document.set_comments(markers);
                 document.set_language(language, cx);
             });
         }

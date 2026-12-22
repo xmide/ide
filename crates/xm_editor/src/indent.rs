@@ -13,6 +13,7 @@ use std::ops::Range;
 use gpui::{App, Context};
 use xm_text::{Indentation, Point, Selection, Selections};
 
+use crate::comment::Shift;
 use crate::display::display_column;
 use crate::document::Change;
 use crate::editor::{Editor, EditorEvent};
@@ -215,8 +216,8 @@ impl Editor {
     fn indent_lines(&mut self, cx: &mut Context<Self>) {
         let level = self.level_text(cx);
         let edits = self.edit_lines(|line| (!line.is_empty()).then_some(0));
-        let edits = edits.into_iter().map(|range| (range, level.as_str()));
-        self.shift_lines(edits.collect(), cx);
+        let edits = edits.into_iter().map(|range| (range, level.clone(), false));
+        self.shift_text(edits.collect(), cx);
     }
 
     /// What shift-tab does: takes a tab, or up to a level of spaces, from the start of each
@@ -235,7 +236,8 @@ impl Editor {
                 .count(),
         };
         let edits = self.edit_lines(|line| Some(taken(line)).filter(|taken| *taken > 0));
-        self.shift_lines(edits.into_iter().map(|range| (range, "")).collect(), cx);
+        let edits = edits.into_iter().map(|range| (range, String::new(), false));
+        self.shift_text(edits.collect(), cx);
     }
 
     /// The lines `selection` is on, the first and the last included. A selection that ends at
@@ -250,39 +252,51 @@ impl Editor {
         line(range.start)..line(range.end) + 1
     }
 
+    /// The lines of each selection that are of none before it.
+    pub(crate) fn selected_lines(&self) -> Vec<Range<usize>> {
+        let mut next = 0;
+        let lines = self.selections.iter().map(|selection| {
+            let mut lines = self.lines_of(selection);
+            // Only the break of the line before is selected.
+            let last = self.buffer.point_to_offset(Point::new(lines.end - 1, 0));
+            if lines.len() > 1 && last == Ok(selection.range().end) {
+                lines.end -= 1;
+            }
+            lines.start = lines.start.max(next);
+            next = next.max(lines.end);
+            lines
+        });
+        lines.filter(|lines| !lines.is_empty()).collect()
+    }
+
     /// For each line of the selections, once, the start of it to replace: as many bytes as
     /// `taken` says of its text, or nothing to do there.
     fn edit_lines(&self, taken: impl Fn(&str) -> Option<usize>) -> Vec<Range<usize>> {
-        let mut edits = Vec::new();
-        let mut next = 0;
-        for selection in self.selections.iter() {
-            let lines = self.lines_of(selection);
-            for line in lines.start.max(next)..lines.end {
-                let Ok(start) = self.buffer.point_to_offset(Point::new(line, 0)) else {
-                    continue;
-                };
-                // Only the break of the line before is selected.
-                if line > lines.start && start == selection.range().end {
-                    continue;
-                }
-                next = line + 1;
-                let text = self.buffer.line_text(line).unwrap_or_default();
-                edits.extend(taken(&text).map(|taken| start..start + taken));
-            }
-        }
-        edits
+        let lines = self.selected_lines().into_iter().flatten();
+        let edits = lines.filter_map(|line| {
+            let start = self.buffer.point_to_offset(Point::new(line, 0)).ok()?;
+            let text = self.buffer.line_text(line).unwrap_or_default();
+            taken(&text).map(|taken| start..start + taken)
+        });
+        edits.collect()
     }
 
-    /// Makes these replacements at the start of lines as an undo step of its own, and keeps
-    /// the same text selected.
-    fn shift_lines(&mut self, edits: Vec<(Range<usize>, &str)>, cx: &mut Context<Self>) {
+    /// Makes these replacements as an undo step of its own, and keeps the same text selected.
+    pub(crate) fn shift_text(&mut self, shifts: Vec<Shift>, cx: &mut Context<Self>) {
+        let edits = shifts
+            .iter()
+            .map(|(range, text, _)| (range.clone(), &**text));
+        let edits: Vec<_> = edits.collect();
         if self.read_only || edits.is_empty() {
             return;
         }
         // From the last: each leaves the ones before it where they were.
         let moved = |offset| {
-            edits.iter().rev().fold(offset, |offset, (range, text)| {
-                let (range, new_len) = (range.clone(), text.len());
+            shifts.iter().rev().fold(offset, |offset, shift| {
+                let (range, new_len) = (shift.0.clone(), shift.1.len());
+                if shift.2 && range == (offset..offset) {
+                    return offset + new_len;
+                }
                 Change { range, new_len }.moved(offset)
             })
         };
@@ -304,7 +318,7 @@ impl Editor {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
@@ -312,7 +326,7 @@ mod tests {
 
     /// The text, with the selections marked in it: `[` the anchor and `>` the head, or `|` a
     /// cursor.
-    fn state(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    pub(crate) fn state(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
         editor.read_with(cx, |editor, _| {
             let mut text = editor.buffer.text();
             for selection in editor.selections.iter().rev() {
@@ -331,7 +345,11 @@ mod tests {
         })
     }
 
-    fn select(editor: &Entity<Editor>, selections: &[(usize, usize)], cx: &mut VisualTestContext) {
+    pub(crate) fn select(
+        editor: &Entity<Editor>,
+        selections: &[(usize, usize)],
+        cx: &mut VisualTestContext,
+    ) {
         editor.update(cx, |editor, cx| {
             let mut all = selections
                 .iter()

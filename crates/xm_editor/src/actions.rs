@@ -62,7 +62,9 @@ actions!(
         ReplaceAll,
         ToggleFindMatchCase,
         ToggleFindWholeWord,
-        ToggleFindRegex
+        ToggleFindRegex,
+        ToggleLineComment,
+        ToggleBlockComment
     ]
 );
 
@@ -191,6 +193,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.toggle_find_regex",
         "Find: Use Regular Expression",
         ToggleFindRegex,
+    )?;
+    registry.register(
+        "editor.toggle_line_comment",
+        "Toggle Line Comment",
+        ToggleLineComment,
+    )?;
+    registry.register(
+        "editor.toggle_block_comment",
+        "Toggle Block Comment",
+        ToggleBlockComment,
     )
 }
 
@@ -252,6 +264,8 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("f12", "editor.go_to_definition"),
         ("f2", "editor.rename_symbol"),
         ("shift-f6", "editor.rename_symbol"),
+        ("cmd-/", "editor.toggle_line_comment"),
+        ("shift-alt-a", "editor.toggle_block_comment"),
         ("cmd-f", "editor.find"),
         ("cmd-alt-f", "editor.replace"),
         ("f3", "editor.find_next"),
@@ -299,6 +313,8 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
         Newline,
         InsertTab,
         Outdent,
+        ToggleLineComment,
+        ToggleBlockComment,
         ShowHover,
         ShowCompletions,
         GoToDefinition,
@@ -397,4 +413,12 @@ pub(crate) fn handle_actions(
             editor.complete_or(Editor::insert_tab, cx)
         }))
         .on_action(cx.listener(|editor, _: &Outdent, _window, cx| editor.outdent(cx)))
+        .on_action(
+            cx.listener(|editor, _: &ToggleLineComment, _window, cx| {
+                editor.toggle_line_comment(cx)
+            }),
+        )
+        .on_action(cx.listener(|editor, _: &ToggleBlockComment, _window, cx| {
+            editor.toggle_block_comment(cx)
+        }))
 }

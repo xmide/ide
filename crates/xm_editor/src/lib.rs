@@ -10,6 +10,7 @@
 //! - `document`: the text itself, its saved state and undo history, shared by the editors
 //!   showing it.
 //! - `decorations`: colours and lines features give to stretches of the text, which follow it.
+//! - `comment`: making lines, or what is selected, a comment and back.
 //! - `completion`: asking what could be written at the cursor, and the list to choose from.
 //! - `find`: the bar to find and replace in the text.
 //! - `hover`: asking about the place the pointer rests on, and the popup with the answer.
@@ -22,6 +23,7 @@
 //! - `scroll`: the scroll position, its limits and the rows it makes visible, also pure.
 
 mod actions;
+mod comment;
 mod completion;
 mod decorations;
 mod display;
@@ -41,6 +43,7 @@ mod scroll;
 pub mod settings;
 
 pub use actions::*;
+pub use comment::CommentMarkers;
 pub use completion::Completion;
 pub use decorations::{
     DecorationClicked, DecorationOwner, InlineText, LineText, RangeDecoration, RangeStyle,

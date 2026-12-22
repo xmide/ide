@@ -65,6 +65,8 @@
 //!                              # it, the id with '_' for '-'
 //! indent_after = [":"]         # optional: what a line that opens a block ends with, besides
 //!                              # an opening bracket (decision-45)
+//! line_comment = "//"          # optional: what starts a comment up to the end of the line,
+//! block_comment = ["/*", "*/"] # and what starts and ends one anywhere (decision-74)
 //! icon = "icons/rust.svg"      # optional: the picture of its files where files are listed,
 //! icon_dark = "icons/rust-dark.svg"  # and another for dark themes: as the plugin's own
 //!                              # icon above (decision-68)
@@ -362,6 +364,11 @@ pub struct LanguageContribution {
     /// which do in every language: the line after it is indented a level more (decision-45).
     /// One that starts like a word (`do`) is a whole word.
     pub indent_after: Vec<String>,
+    /// What starts a comment that goes on to the end of the line (decision-74). One that
+    /// ends like a word (`rem`) is a whole word.
+    pub line_comment: Option<String>,
+    /// What starts and what ends a comment that can be anywhere (decision-74).
+    pub block_comment: Option<(String, String)>,
     /// What the language is called for the user (`Rust`); the id without one.
     pub name: Option<String>,
     /// What its files are coloured with, if the plugin brings it (decision-57).
@@ -1026,6 +1033,8 @@ struct RawLanguage {
     patterns: Vec<String>,
     #[serde(default)]
     indent_after: Vec<String>,
+    line_comment: Option<String>,
+    block_comment: Option<Vec<String>>,
     name: Option<String>,
     grammar: Option<String>,
     #[serde(rename = "grammar-name")]
@@ -1201,6 +1210,18 @@ fn check_buttons(
         });
     }
     Ok(checked)
+}
+
+/// Checks a piece of a line of code: the spaces around it would not be looked at.
+fn check_code(field: String, text: &str) -> Result<(), ManifestError> {
+    if text.is_empty() {
+        return Err(invalid(field, "must not be empty"));
+    }
+    if text.trim() != text || text.contains(['\n', '\r']) {
+        let message = "must be in one line, without spaces around it";
+        return Err(invalid(field, message));
+    }
+    Ok(())
 }
 
 /// `patterns`, the list at `field`, must have at least one, each describing a file's name.
@@ -1559,16 +1580,22 @@ impl Manifest {
             check_local_id(field("id"), &language.id, &mut seen)?;
             check_patterns(&field("patterns"), &language.patterns)?;
             for (at, ending) in language.indent_after.iter().enumerate() {
-                let field = field(&format!("indent_after[{at}]"));
-                if ending.is_empty() {
-                    return Err(invalid(field, "must not be empty"));
-                }
-                // The spaces at the end of a line are not looked at.
-                if ending.trim() != ending || ending.contains(['\n', '\r']) {
-                    let message = "must be in one line, without spaces around it";
-                    return Err(invalid(field, message));
-                }
+                check_code(field(&format!("indent_after[{at}]")), ending)?;
             }
+            if let Some(marker) = &language.line_comment {
+                check_code(field("line_comment"), marker)?;
+            }
+            for (at, marker) in language.block_comment.iter().flatten().enumerate() {
+                check_code(field(&format!("block_comment[{at}]")), marker)?;
+            }
+            let block_comment = match language.block_comment.clone().map(<[String; 2]>::try_from) {
+                Some(Ok([open, close])) => Some((open, close)),
+                Some(Err(_)) => {
+                    let message = "must be two texts: what starts a comment and what ends it";
+                    return Err(invalid(field("block_comment"), message));
+                }
+                None => None,
+            };
             if language
                 .name
                 .as_ref()
@@ -1613,6 +1640,8 @@ impl Manifest {
                 id: language.id,
                 patterns: language.patterns,
                 indent_after: language.indent_after,
+                line_comment: language.line_comment,
+                block_comment,
                 name: language.name,
                 grammar,
                 icon,
@@ -1954,6 +1983,8 @@ highlights = "queries/rust/highlights.scm"
 id = "cmake"
 patterns = ["*.cmake", "CMakeLists.txt"]
 indent_after = [":", "do"]
+line_comment = "rem"
+block_comment = ["(*", "*)"]
 
 [[contributes.language-servers]]
 id = "rust-analyzer"
@@ -2658,6 +2689,18 @@ entry = "tiny.wasm"
                 "contributes.languages[1].indent_after[0]",
             ),
             (
+                changed("line_comment = \"rem\"", "line_comment = \"\""),
+                "contributes.languages[1].line_comment",
+            ),
+            (
+                changed("[\"(*\", \"*)\"]", "[\"(*\"]"),
+                "contributes.languages[1].block_comment",
+            ),
+            (
+                changed("[\"(*\", \"*)\"]", "[\"(*\", \" *)\"]"),
+                "contributes.languages[1].block_comment[1]",
+            ),
+            (
                 changed("id = \"build-files\"", "id = \"rust-analyzer\""),
                 "contributes.language-servers[1].id",
             ),
@@ -2874,6 +2917,10 @@ entry = "tiny.wasm"
         assert_eq!(cmake.patterns, ["*.cmake", "CMakeLists.txt"]);
         assert_eq!(cmake.indent_after, [":", "do"]);
         assert!(rust.indent_after.is_empty());
+        assert_eq!(cmake.line_comment.as_deref(), Some("rem"));
+        let block = Some(("(*".to_string(), "*)".to_string()));
+        assert_eq!(cmake.block_comment, block);
+        assert_eq!((&rust.line_comment, &rust.block_comment), (&None, &None));
         // What its files are coloured with, and what the user reads, if it says.
         let grammar = GrammarContribution {
             file: "grammars/rust.wasm".into(),

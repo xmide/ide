@@ -114,6 +114,9 @@ fn edit() -> Menu {
         MenuItem::action("Find in Files", FindInFiles),
         MenuItem::action("Replace in Files", ReplaceInFiles),
         MenuItem::separator(),
+        MenuItem::action("Toggle Line Comment", ToggleLineComment),
+        MenuItem::action("Toggle Block Comment", ToggleBlockComment),
+        MenuItem::separator(),
         MenuItem::action("Rename Symbol", RenameSymbol),
         MenuItem::action("Format Document", FormatDocument),
     ];

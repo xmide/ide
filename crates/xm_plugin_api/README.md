@@ -611,6 +611,7 @@ the language itself:
 id = "python"                # the language's own id, the same for every plugin
 patterns = ["*.py"]          # at least one, written like those of a custom editor
 indent_after = [":"]         # optional
+line_comment = "#"           # optional
 ```
 
 `name`, optional, is what the user reads (`Python`); without it, the id.
@@ -620,6 +621,15 @@ indentation. The opening brackets `( [ {` do so in every language and are not li
 ending that starts with a letter, a digit or `_` is a whole word: `do` is not found in `undo`.
 Spaces at the end of a line do not count, but anything else after the ending does, such as
 a comment.
+
+`line_comment` is what starts a comment that goes on to the end of the line, and
+`block_comment = ["/*", "*/"]` what starts and what ends one that can be anywhere
+(decision-74). With them
+the user comments code out and back in: Toggle Line Comment (`cmd-/`) and Toggle Block Comment
+(`shift-alt-a`). A language with only block comments, such as HTML, has them used for lines
+too. Write the markers without spaces around: the IDE puts one between a marker and the code.
+If two plugins say how comments are written in the same language, the one loaded first is
+listened to.
 
 ### File icons
 
