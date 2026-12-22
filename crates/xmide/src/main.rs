@@ -115,6 +115,12 @@ fn init_actions(cx: &mut App) {
 
     // Not `cx.quit()`: the workspace first asks about unsaved changes.
     cx.on_action(|_: &Quit, cx| xm_workspace::quit(cx));
+    // No ssh nor socket of a connection to another machine outlives the IDE.
+    cx.on_app_quit(|_| {
+        xm_ssh::close_all();
+        async {}
+    })
+    .detach();
     cx.on_action(|_: &About, cx| platform::show_about(env!("CARGO_PKG_VERSION"), cx));
     cx.on_action(|_: &OpenRepository, cx| cx.open_url(REPOSITORY));
     cx.on_action(|_: &ReportProblem, cx| cx.open_url(NEW_REPORT));

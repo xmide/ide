@@ -13,6 +13,7 @@ xm_icons.workspace = true
 xm_markdown.workspace = true
 xm_plugins.workspace = true
 xm_settings.workspace = true
+xm_ssh.workspace = true
 xm_theme.workspace = true
 xm_workspace.workspace = true
 

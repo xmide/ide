@@ -8449,6 +8449,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_ssh"
+version = "0.1.0"
+
+[[package]]
 name = "xm_syntax"
 version = "0.1.0"
 dependencies = [
@@ -8544,6 +8548,7 @@ dependencies = [
  "xm_markdown",
  "xm_plugins",
  "xm_settings",
+ "xm_ssh",
  "xm_theme",
  "xm_workspace",
 ]

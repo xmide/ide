@@ -106,6 +106,7 @@ xm_project = { path = "crates/xm_project" }
 xm_run = { path = "crates/xm_run" }
 xm_tests = { path = "crates/xm_tests" }
 xm_settings = { path = "crates/xm_settings" }
+xm_ssh = { path = "crates/xm_ssh" }
 xm_syntax = { path = "crates/xm_syntax" }
 xm_terminal = { path = "crates/xm_terminal" }
 xm_text = { path = "crates/xm_text" }
