@@ -283,6 +283,7 @@ pub(crate) fn decorations(set: decorations::DecorationSet) -> DocumentDecoration
         color: text.color.map(role),
         hover: text.hover.map(Into::into),
         action: text.action.map(Into::into),
+        at_cursor: false,
     };
     let inline_text = |text: decorations::InlineText| InlineText {
         offset: text.offset as usize,

@@ -12,14 +12,16 @@ use gpui::{App, Context, Hsla};
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 use xm_theme::ThemeColors;
 
+use crate::line_messages::{LINE_MESSAGE_KEY, line_message_setting};
 use crate::{Severity, Workspace};
 
 const MARK_FILES_KEY: &str = "problems.mark_files";
 
-/// Registers the setting of the marks.
+/// Registers the settings of how problems are shown: the marks, and the messages after the
+/// lines (`line_messages.rs`).
 ///
 /// # Errors
-/// If its key is taken.
+/// If one of their keys is taken.
 pub fn register_problem_settings(registry: &mut SettingsRegistry) -> Result<(), RegisterError> {
     registry.register(Setting {
         key: MARK_FILES_KEY.into(),
@@ -29,7 +31,8 @@ pub fn register_problem_settings(registry: &mut SettingsRegistry) -> Result<(), 
                       Explorer and on their tabs."
             .into(),
         per_language: false,
-    })
+    })?;
+    registry.register(line_message_setting())
 }
 
 /// What is wrong in a file, or in the files of a folder.
@@ -51,12 +54,15 @@ pub(crate) fn mark_color(worst: Severity, colors: &ThemeColors) -> Hsla {
 }
 
 impl Workspace {
-    /// The marks follow the setting from now on.
+    /// The marks and the messages follow their settings from now on.
     pub(crate) fn keep_problem_marks(cx: &mut Context<Self>) {
         if let Some(settings) = Settings::global(cx) {
-            cx.subscribe(&settings, |_, _, event, cx| {
+            cx.subscribe(&settings, |this, _, event, cx| {
                 if crate::excludes::changes(event, &[MARK_FILES_KEY]) {
                     cx.notify();
+                }
+                if crate::excludes::changes(event, &[LINE_MESSAGE_KEY]) {
+                    this.show_line_messages(cx);
                 }
             })
             .detach();

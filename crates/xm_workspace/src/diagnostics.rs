@@ -62,6 +62,13 @@ impl Problem {
             related: Vec::new(),
         }
     }
+
+    /// Whether it is a hint that code is not needed or deprecated: how that code is drawn
+    /// says it all.
+    pub(crate) fn is_shown_by_its_tag(&self) -> bool {
+        let drawn = [DiagnosticTag::UNNECESSARY, DiagnosticTag::DEPRECATED];
+        self.severity == Severity::Hint && drawn.iter().any(|tag| self.tags.contains(tag))
+    }
 }
 
 /// A problem and where it is: in bytes of the text of an open file as it is now, or, as
@@ -337,7 +344,8 @@ impl Workspace {
 
     /// Gives every editor of an open file the underlines of the file's diagnostics as they
     /// are now: none, for a file without any. Code that is not needed is faded as well, and
-    /// deprecated code struck through; a hint that says so is shown by that alone.
+    /// deprecated code struck through; a hint that says so is shown by that alone. The
+    /// messages after the lines are brought up to date with them.
     pub(crate) fn underline_diagnostics(&mut self, cx: &mut Context<Self>) {
         let colors = xm_theme::colors(cx);
         let color = |severity: Severity| match severity {
@@ -360,13 +368,7 @@ impl Workspace {
             };
             let faded = tagged(DiagnosticTag::UNNECESSARY);
             let struck = tagged(DiagnosticTag::DEPRECATED);
-            let shown = |it: &Diagnostic| {
-                let by_tag = it.problem.severity == Severity::Hint
-                    && [DiagnosticTag::UNNECESSARY, DiagnosticTag::DEPRECATED]
-                        .iter()
-                        .any(|tag| it.problem.tags.contains(tag));
-                !it.range.is_empty() && !by_tag
-            };
+            let shown = |it: &Diagnostic| !it.range.is_empty() && !it.problem.is_shown_by_its_tag();
             let diagnostics = diagnostics.into_iter().filter(shown);
             let underlines: Vec<Underline> = diagnostics.map(underline).collect();
             let editors = file
@@ -383,6 +385,7 @@ impl Workspace {
                 editor.set_struck(struck, cx);
             });
         }
+        self.show_line_messages(cx);
         // The list and the counts of the problems too.
         cx.notify();
     }

@@ -73,6 +73,7 @@ mod language_server_status;
 mod language_servers;
 mod language_servers_popup;
 mod languages;
+mod line_messages;
 mod lsp_completion;
 mod lsp_definition;
 mod lsp_formatting;

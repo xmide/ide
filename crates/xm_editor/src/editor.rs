@@ -1208,8 +1208,8 @@ impl Render for Editor {
             .rows
             .clone()
             .map(|line| {
-                let after = document.decorations.texts_after(line);
-                let after = after.map(|after| {
+                let after = self.texts_after(&document.decorations, line);
+                let after = after.map(|(_, after)| {
                     let color = after.color.map(|color| color.resolve(&colors));
                     div()
                         .flex_none()
@@ -1223,8 +1223,11 @@ impl Render for Editor {
         #[cfg(test)]
         {
             let drawn = visible.rows.clone().map(|line| {
-                let after = document.decorations.texts_after(line);
-                (line, after.map(|after| after.text.to_string()).collect())
+                let after = self.texts_after(&document.decorations, line);
+                (
+                    line,
+                    after.map(|(_, after)| after.text.to_string()).collect(),
+                )
             });
             *self.drawn_line_texts.borrow_mut() = drawn.collect();
         }
@@ -1233,8 +1236,8 @@ impl Render for Editor {
         // ASCII; any other is measured, because its characters can be of any width.
         let widths = lines.iter().zip(visible.rows.clone()).map(|(drawn, line)| {
             // What features put after the line is drawn too, and can be scrolled to.
-            let after = document.decorations.texts_after(line);
-            let after = after.map(|after| LINE_TEXT_GAP + after.text.chars().count());
+            let after = self.texts_after(&document.decorations, line);
+            let after = after.map(|(_, after)| LINE_TEXT_GAP + after.text.chars().count());
             let after = char_width * after.sum::<usize>() as f32;
             if drawn.is_ascii() && !inlaid {
                 return char_width * drawn.len() as f32 + after;

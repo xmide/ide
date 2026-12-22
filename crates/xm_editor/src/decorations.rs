@@ -29,6 +29,7 @@ use xm_theme::Color;
 
 use crate::display::{line_parts, merged_runs};
 use crate::document::{Change, Document, DocumentEvent};
+use crate::editor::Editor;
 use crate::markers::{line_after, line_start_after};
 
 /// A feature that decorates text. Where two owners style the same text, the one that is
@@ -84,6 +85,8 @@ pub struct LineText {
     pub hover: Option<SharedString>,
     /// Makes the text something to click: see [`DecorationClicked`].
     pub action: Option<SharedString>,
+    /// Drawn only while a cursor is on the line. Each editor of the document goes by its own.
+    pub at_cursor: bool,
 }
 
 /// A text drawn inside a line, before the character at `offset` (in bytes of the buffer),
@@ -168,13 +171,9 @@ impl Decorations {
         !self.sets.is_empty()
     }
 
-    /// The texts to draw after the end of `line`, one per owner, in the owners' order.
-    pub(crate) fn texts_after(&self, line: usize) -> impl Iterator<Item = &LineText> {
-        self.owned_texts_after(line).map(|(_, text)| text)
-    }
-
-    /// [`Self::texts_after`], each text with its owner.
-    pub(crate) fn owned_texts_after(
+    /// The texts after the end of `line`, one per owner, in the owners' order, each with its
+    /// owner. What an editor draws of them: [`Editor::texts_after`].
+    pub(crate) fn texts_after(
         &self,
         line: usize,
     ) -> impl Iterator<Item = (&DecorationOwner, &LineText)> {
@@ -254,6 +253,26 @@ impl Decorations {
             styles = laid.collect();
         }
         styles
+    }
+}
+
+impl Editor {
+    /// The texts of `decorations` to draw after the end of `line` in this editor, in their
+    /// order, each with its owner.
+    pub(crate) fn texts_after<'a>(
+        &self,
+        decorations: &'a Decorations,
+        line: usize,
+    ) -> impl Iterator<Item = (&'a DecorationOwner, &'a LineText)> {
+        let has_cursor = move || {
+            let mut heads = self.selections.iter().map(|selection| selection.head());
+            heads.any(|head| {
+                let place = self.buffer().offset_to_point(head);
+                place.is_ok_and(|place| place.line == line)
+            })
+        };
+        let texts = decorations.texts_after(line);
+        texts.filter(move |(_, text)| !text.at_cursor || has_cursor())
     }
 }
 
@@ -349,7 +368,9 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Focusable, Hsla, TestAppContext, UnderlineStyle, VisualTestContext, px, rgb};
+    use gpui::{
+        AppContext, Focusable, Hsla, TestAppContext, UnderlineStyle, VisualTestContext, px, rgb,
+    };
     use xm_text::{Selection, SyntaxKind};
 
     use super::*;
@@ -576,6 +597,7 @@ mod tests {
             color: None,
             hover: None,
             action: None,
+            at_cursor: false,
         };
         document.update(cx, |document, cx| {
             // Sorted, one per line, and none past the last line.
@@ -668,6 +690,59 @@ mod tests {
             assert!(document.decorations.is_empty());
         });
         assert_eq!(drawn(cx), []);
+    }
+
+    #[gpui::test]
+    fn a_text_for_the_line_of_the_cursor_is_drawn_where_that_editor_has_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, cx) = open_editor("one\ntwo\nthree", cx);
+        let text = |line: usize| LineText {
+            line,
+            text: format!("about {line}").into(),
+            color: None,
+            hover: None,
+            action: None,
+            // Line 1 has one for any cursor.
+            at_cursor: line != 1,
+        };
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        document.update(cx, |document, cx| {
+            document.set_line_texts(owner(0, "problems"), (0..3).map(text).collect(), cx)
+        });
+        let drawn = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                let drawn = editor.drawn_line_texts.borrow();
+                let lines = (0..3).filter(|line| drawn.get(line).is_some_and(|it| !it.is_empty()));
+                lines.collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(drawn(cx), [0, 1]);
+        let select = |selections: xm_text::Selections, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| editor.set_selections(selections, cx));
+        };
+        let from = |tail, head| xm_text::Selections::from(xm_text::Selection::new(tail, head));
+        // Of a selection it is the end that moves; of several cursors, each.
+        select(from(13, 5), cx);
+        assert_eq!(drawn(cx), [1]);
+        let mut several = from(0, 0);
+        several.add(xm_text::Selection::new(9, 9));
+        select(several, cx);
+        assert_eq!(drawn(cx), [0, 1, 2]);
+        // Another editor of the document goes by its own cursor.
+        select(from(13, 13), cx);
+        let other =
+            cx.update(|window, cx| cx.new(|cx| Editor::for_document(document.clone(), window, cx)));
+        let lines = |editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, cx| {
+                let decorations = &document.read(cx).decorations;
+                let has = |line: &usize| editor.texts_after(decorations, *line).count() > 0;
+                (0..3).filter(has).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(lines(&editor, cx), [1, 2]);
+        assert_eq!(lines(&other, cx), [0, 1]);
     }
 
     fn inline(offset: usize, text: &'static str) -> InlineText {
@@ -818,6 +893,7 @@ mod tests {
                 color: None,
                 hover,
                 action,
+                at_cursor: false,
             };
             let texts = vec![
                 after(0, "Ana", said("3 days ago"), None),

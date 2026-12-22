@@ -8229,6 +8229,93 @@ fn the_next_and_the_previous_problem_are_gone_to_and_said(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_message_of_a_problem_is_after_its_line_as_the_setting_says(cx: &mut TestAppContext) {
+    let files = ["app/cards.toml", "app/a.card", "settings.toml"];
+    let folder = TestFolder::new("line-messages", &files);
+    let (file, settings) = (folder.0.join("app/a.card"), folder.0.join("settings.toml"));
+    std::fs::write(&file, "héllo wörld\nsecond line\n").unwrap();
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        register_problem_settings(&mut registry).unwrap();
+        init_settings(registry, Some(settings.clone()), cx);
+    });
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&["--diagnose".to_owned()], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&file, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let editor = workspace.read_with(cx, |workspace, cx| workspace.active_editor(cx).unwrap());
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "timed out waiting for the server");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+        }
+    };
+    let counts = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.problem_counts())
+    };
+    wait(&|cx| counts(cx) == (2, 2), cx);
+    // The texts after the lines, and whether they are only for the line of the cursor.
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        editor.read_with(cx, |editor, cx| {
+            let document = editor.document().read(cx);
+            let texts = document.line_texts(&crate::line_messages::owner()).iter();
+            let texts = texts.map(|it| (it.line, it.text.to_string(), it.color, it.at_cursor));
+            texts.collect::<Vec<_>>()
+        })
+    };
+    let set = |lines: &str, cx: &mut gpui::VisualTestContext| {
+        std::fs::write(&settings, format!("problems.line_message = \"{lines}\"\n")).unwrap();
+        cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+        cx.run_until_parked();
+    };
+    let both = |first: usize, at_cursor: bool| {
+        let (error, warning) = (xm_theme::Color::Error, xm_theme::Color::Warning);
+        vec![
+            (first, "an error".to_owned(), Some(error), at_cursor),
+            (first + 1, "a warning".to_owned(), Some(warning), at_cursor),
+        ]
+    };
+
+    assert_eq!(shown(cx), []);
+    set("cursor", cx);
+    assert_eq!(shown(cx), both(0, true));
+    set("every", cx);
+    assert_eq!(shown(cx), both(0, false));
+
+    // They go with their lines, and are not in the text: neither selected nor copied.
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("ab");
+    cx.simulate_keystrokes("enter");
+    workspace.update(cx, |workspace, cx| workspace.sync_documents(cx));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), both(1, false));
+    cx.simulate_keystrokes("cmd-a cmd-c");
+    let copied = cx.read_from_clipboard().and_then(|it| it.text());
+    assert_eq!(copied.unwrap(), "ab\nhéllo wörld\nsecond line\n");
+
+    // Off, there are none. On again, they go when the server finds nothing more.
+    set("off", cx);
+    assert_eq!(shown(cx), []);
+    set("every", cx);
+    assert_eq!(shown(cx), both(1, false));
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("!");
+    wait(&|cx| counts(cx) == (1, 2) || counts(cx) == (1, 1), cx);
+    assert_eq!(shown(cx), []);
+}
+
+#[gpui::test]
 fn files_with_problems_are_marked_in_the_explorer_and_on_their_tabs(cx: &mut TestAppContext) {
     let files = [
         "app/cards.toml",
@@ -11054,6 +11141,7 @@ fn decorators_are_told_of_their_open_files_and_draw_on_the_version_they_saw(
         color: None,
         hover: None,
         action: action.map(Into::into),
+        at_cursor: false,
     };
     let set = |cx: &mut gpui::VisualTestContext, version: u64| {
         let range = |range| RangeDecoration {

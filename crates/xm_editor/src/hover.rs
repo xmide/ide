@@ -166,7 +166,7 @@ impl Editor {
         }
         // After the line, each behind its gap: as `render` lays them out.
         let mut left = measure.width();
-        for (owner, after) in decorations.owned_texts_after(line) {
+        for (owner, after) in self.texts_after(decorations, line) {
             left += self.char_width * crate::editor::LINE_TEXT_GAP as f32;
             let width =
                 LineMeasure::new(&after.text, self.char_width, &self.options, window).width();
