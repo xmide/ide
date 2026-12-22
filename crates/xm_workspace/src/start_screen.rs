@@ -6,10 +6,13 @@ use xm_actions::{Keymap, display_keystrokes};
 use xm_icons::{Icon, icon};
 use xm_theme::OneLine;
 
-use crate::{NewTab, NewTerminal, OpenFolder, OpenRemoteFolder, ToggleCommandPalette, Workspace};
+use crate::{
+    NewTab, NewTerminal, OpenContainerFolder, OpenFolder, OpenRemoteFolder, ToggleCommandPalette,
+    Workspace,
+};
 
 /// What is offered: its icon, its name, and the action with the id its shortcut is under.
-fn entries() -> [(Icon, &'static str, &'static str, Box<dyn Action>); 5] {
+fn entries() -> [(Icon, &'static str, &'static str, Box<dyn Action>); 6] {
     [
         (
             Icon::FolderOpen,
@@ -22,6 +25,13 @@ fn entries() -> [(Icon, &'static str, &'static str, Box<dyn Action>); 5] {
             "Open Remote Folder...",
             "workspace.open_remote_folder",
             Box::new(OpenRemoteFolder),
+        ),
+        // The same icon: both are a folder that is somewhere else.
+        (
+            Icon::Plug,
+            "Open Folder in Container...",
+            "workspace.open_container_folder",
+            Box::new(OpenContainerFolder),
         ),
         (
             Icon::FilePlus,

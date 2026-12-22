@@ -1115,6 +1115,11 @@ fn a_window_with_no_folder_and_no_tab_has_a_start_screen(cx: &mut TestAppContext
 
     // It has the whole surface, inside its border, and says the shortcuts there are.
     assert!(is_shown(cx));
+    // A folder of this machine, of another, or in a container.
+    for id in ["open_folder", "open_remote_folder", "open_container_folder"] {
+        let entry = format!("start-workspace.{id}");
+        assert!(cx.debug_bounds(entry.leak()).is_some(), "{id}");
+    }
     assert_eq!(docks(cx), (false, false));
     let screen = cx.debug_bounds("start-screen").unwrap().size;
     let surface = cx.debug_bounds("surface").unwrap().size;
@@ -21016,6 +21021,135 @@ fn an_editor_that_keeps_the_data_opens_the_files_of_the_folder_of_another_machin
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.leave_folder(window, cx)
     });
+}
+
+/// A language server that `sh` runs, for a container where nothing else is: it answers
+/// `initialize`, and for each document it is told of it says that something is wrong in
+/// its first three characters, with the name of the machine it runs on.
+const SHELL_LANGUAGE_SERVER: &str = r#"send() { printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"; }
+while :; do
+  len=
+  while IFS= read -r line; do
+    line=$(printf '%s' "$line" | tr -d '\r')
+    [ -z "$line" ] && break
+    case $line in Content-Length:*) len=${line#Content-Length: } ;; esac
+  done
+  [ -n "$len" ] || exit 0
+  body=$(dd bs=1 count="$len" 2>/dev/null)
+  id=$(printf '%s' "$body" | sed -n 's/^[^i]*"id":\([0-9]*\).*/\1/p')
+  case $body in
+    *'"method":"initialize",'*)
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{\"textDocumentSync\":1}}}" ;;
+    *'"method":"textDocument/didOpen"'*)
+      uri=$(printf '%s' "$body" | sed -n 's/.*"uri":"\([^"]*\)".*/\1/p')
+      at='{"start":{"line":0,"character":0},"end":{"line":0,"character":3}}'
+      wrong="{\"range\":$at,\"severity\":1,\"message\":\"seen on $(hostname)\"}"
+      send "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"$uri\",\"diagnostics\":[$wrong]}}" ;;
+    *'"method":"shutdown"'*) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}" ;;
+    *'"method":"exit"'*) exit 0 ;;
+  esac
+done
+"#;
+
+#[gpui::test]
+fn a_language_server_runs_in_a_container_and_one_without_the_commands_is_refused(
+    cx: &mut TestAppContext,
+) {
+    use xm_container::test_container::Running;
+    let Some(container) = Running::start("lsp") else {
+        return;
+    };
+    let script = std::env::temp_dir().join(format!("xmide-shell-ls-{}", std::process::id()));
+    std::fs::write(&script, SHELL_LANGUAGE_SERVER).unwrap();
+    container.run(&["mkdir", "-p", "/work/app", "/srv"]);
+    container.run(&["touch", "/work/app/cards.toml"]);
+    container.run(&["sh", "-c", "printf 'one\\ntwo\\n' > /work/app/a.card"]);
+    let copied = std::process::Command::new("docker")
+        .arg("cp")
+        .arg(&script)
+        .arg(format!("{}:/srv/ls.sh", container.0))
+        .output();
+    let _ = std::fs::remove_file(&script);
+    assert!(copied.is_ok_and(|it| it.status.success()));
+    let work = PathBuf::from("/work");
+    let docker = xm_container::Docker::default();
+    let connected = crate::remote_open::connect_container(docker.clone(), container.0.clone());
+    let (remote, files, _) = connected.recv_blocking().unwrap().unwrap();
+
+    let (workspace, cx) = open_new_window(cx);
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        let marks = |name: &str| name == "cards.toml";
+        kinds.register("cards", "deck", marks).unwrap();
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        let server = DeclaredLanguageServer {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "shell-ls".into(),
+            languages: vec!["card".into()],
+            projects: vec!["deck".into()],
+            program: "sh".into(),
+            args: vec!["/srv/ls.sh".into()],
+            settings: None,
+        };
+        cx.default_global::<LanguageServerRegistry>()
+            .register(server);
+    });
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(remote, window, cx);
+        workspace.open_remote_folder(files, "box", &work, window, cx)
+    });
+    let has_project = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    };
+    wait_until(&workspace, "the project", cx, &has_project);
+    drop(opening);
+    let file = work.join("app/a.card");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&file, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    // What the server, in the container, found in the file of the container.
+    let found = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, _| {
+            let found = workspace.diagnostics_of(&file);
+            found
+                .into_iter()
+                .map(|it| (it.range, it.problem.message))
+                .collect::<Vec<_>>()
+        })
+    };
+    wait_until(&workspace, "what the server says", cx, &|cx| {
+        !found(cx).is_empty()
+    });
+    let machine = container.run(&["hostname"]);
+    assert_eq!(found(cx), [(0..3, format!("seen on {}", machine.trim()))]);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.leave_folder(window, cx)
+    });
+    cx.run_until_parked();
+
+    // Without one of the commands its files take, and then without a shell: refused,
+    // saying which.
+    let refused = |cx: &mut gpui::VisualTestContext| {
+        let before = told(cx).len();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.connect_container(&container.0, "box", window, cx);
+        });
+        wait_until(&workspace, "the refusal", cx, &|cx| told(cx).len() > before);
+        told(cx).last().cloned().unwrap()
+    };
+    container.run(&["rm", "/usr/bin/wc", "/bin/stat"]);
+    assert_eq!(
+        refused(cx),
+        "box was not opened: the container does not have: wc, stat"
+    );
+    container.run(&["rm", "/bin/sh"]);
+    assert_eq!(
+        refused(cx),
+        "box was not opened: the container does not have: sh"
+    );
 }
 
 #[gpui::test]
