@@ -8,7 +8,6 @@ use gpui::{
     AnyView, Context, Div, Entity, MouseButton, MouseDownEvent, Pixels, Window, div, prelude::*, px,
 };
 use xm_actions::ActionRegistry;
-use xm_editor::Editor;
 use xm_text::{Point, Selection};
 
 use crate::title_bar::{search_field_top, search_field_width};
@@ -169,16 +168,14 @@ impl Workspace {
         let Some(line) = chosen.line else {
             return;
         };
-        let editor = self.area.pane.read(cx).active_view().cloned();
-        let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
-            return;
-        };
-        editor.update(cx, |editor, cx| {
-            // A line past the end goes to the last one.
-            let buffer = editor.buffer();
-            let line = line.min(buffer.line_count() - 1);
-            let offset = buffer.point_to_offset(Point::new(line, 0)).unwrap_or(0);
-            editor.set_selections(Selection::cursor(offset).into(), cx);
+        self.in_active_editor(cx, move |_, editor, cx| {
+            editor.update(cx, |editor, cx| {
+                // A line past the end goes to the last one.
+                let buffer = editor.buffer();
+                let line = line.min(buffer.line_count() - 1);
+                let offset = buffer.point_to_offset(Point::new(line, 0)).unwrap_or(0);
+                editor.set_selections(Selection::cursor(offset).into(), cx);
+            });
         });
     }
 

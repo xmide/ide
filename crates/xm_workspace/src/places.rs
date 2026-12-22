@@ -12,7 +12,6 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{Context, Div, MouseButton, MouseDownEvent, SharedString, Stateful, Window, prelude::*};
-use xm_editor::Editor;
 use xm_icons::Icon;
 use xm_text::{Point, Selection};
 
@@ -137,8 +136,9 @@ impl Workspace {
         };
         self.places.going = true;
         self.open_file(&place.path, window, cx);
-        let editor = self.area.pane.read(cx).active_view().cloned();
-        if let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) {
+        // Going there is not a place to come back from, also when the file is read later.
+        self.in_active_editor(cx, move |this, editor, cx| {
+            let going = std::mem::replace(&mut this.places.going, true);
             editor.update(cx, |editor, cx| {
                 // The text may have changed since: as near as there is.
                 let buffer = editor.buffer();
@@ -148,7 +148,8 @@ impl Workspace {
                     .or_else(|_| buffer.point_to_offset(Point::new(line, 0)));
                 editor.set_selections(Selection::cursor(offset.unwrap_or(0)).into(), cx);
             });
-        }
+            this.places.going = going;
+        });
         self.places.going = false;
         cx.notify();
     }

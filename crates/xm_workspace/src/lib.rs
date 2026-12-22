@@ -681,6 +681,9 @@ pub struct Workspace {
     editor_data: HashMap<EntityId, Entity<CustomEditorData>>,
     /// What the custom editors that want to know of a new path gave for their tabs, by view.
     editor_moves: HashMap<EntityId, EditorMoved>,
+    /// What waits for a file that is being read to be shown, by the view of the tab that
+    /// says so. See [`Workspace::in_active_editor`].
+    wanted_in_editor: HashMap<EntityId, file_tab::InEditor>,
     /// The open text files decorators were told of. See `decorators.rs`.
     decorated: Vec<decorators::DecoratedFile>,
     /// The files opened in this window, most recent first, for Go to File. Bounded by
@@ -920,6 +923,7 @@ impl Workspace {
             open_files: Vec::new(),
             editor_data: HashMap::new(),
             editor_moves: HashMap::new(),
+            wanted_in_editor: HashMap::new(),
             decorated: Vec::new(),
             recent_files: Vec::new(),
             session: Session::default(),

@@ -1137,20 +1137,18 @@ impl Workspace {
         };
         let path = project.entry(project.root()).path().join(relative);
         self.open_file(path, window, cx);
-        let view = self.area.pane.read(cx).active_view().cloned();
-        let Some(editor) = view.and_then(|view| view.downcast::<Editor>().ok()) else {
-            return;
-        };
-        editor.update(cx, |editor, cx| {
-            let buffer = editor.buffer();
-            let line = line.min(buffer.line_count() - 1);
-            let line_len = buffer.line_len(line).unwrap_or(0);
-            let offset = |column: usize| {
-                let point = Point::new(line, column.min(line_len));
-                buffer.point_to_offset(point).unwrap_or(0)
-            };
-            let selection = Selection::new(offset(columns.start), offset(columns.end));
-            editor.set_selections(selection.into(), cx);
+        self.in_active_editor(cx, move |_, editor, cx| {
+            editor.update(cx, |editor, cx| {
+                let buffer = editor.buffer();
+                let line = line.min(buffer.line_count() - 1);
+                let line_len = buffer.line_len(line).unwrap_or(0);
+                let offset = |column: usize| {
+                    let point = Point::new(line, column.min(line_len));
+                    buffer.point_to_offset(point).unwrap_or(0)
+                };
+                let selection = Selection::new(offset(columns.start), offset(columns.end));
+                editor.set_selections(selection.into(), cx);
+            });
         });
     }
 

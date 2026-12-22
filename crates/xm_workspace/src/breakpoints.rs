@@ -251,17 +251,15 @@ impl Workspace {
         let line = self.breakpoints.shown_line(id).unwrap_or(breakpoint.line);
         let file = file.to_path_buf();
         self.open_file(&file, window, cx);
-        let editor = self.area.pane.read(cx).active_view().cloned();
         // A file that cannot be shown as text has no line to go to.
-        let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
-            return;
-        };
-        editor.update(cx, |editor, cx| {
-            let buffer = editor.buffer();
-            let line = line.min(buffer.line_count() - 1);
-            if let Ok(offset) = buffer.point_to_offset(xm_text::Point::new(line, 0)) {
-                editor.set_selections(Selection::cursor(offset).into(), cx);
-            }
+        self.in_active_editor(cx, move |_, editor, cx| {
+            editor.update(cx, |editor, cx| {
+                let buffer = editor.buffer();
+                let line = line.min(buffer.line_count() - 1);
+                if let Ok(offset) = buffer.point_to_offset(xm_text::Point::new(line, 0)) {
+                    editor.set_selections(Selection::cursor(offset).into(), cx);
+                }
+            });
         });
     }
 

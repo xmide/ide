@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{Context, SharedString, Window};
 use serde_json::{Value, json};
-use xm_editor::{Editor, GutterMarker, MarkerIcon, MarkerLook, MarkerOwner};
+use xm_editor::{GutterMarker, MarkerIcon, MarkerLook, MarkerOwner};
 use xm_project::DebugSessionId;
 use xm_text::{Point, Selection};
 use xm_theme::Color;
@@ -365,8 +365,9 @@ impl Workspace {
         }
     }
 
-    /// Shows `file` with the cursor on `line`. Whether it could: a file that cannot be
-    /// shown as text has no lines.
+    /// Shows `file` with the cursor on `line`. Whether it is shown now: a file that
+    /// cannot be shown as text has no lines, and one that is being read gets the cursor
+    /// there once it is shown.
     pub(crate) fn show_line(
         &mut self,
         file: &Path,
@@ -375,18 +376,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         self.open_file(file, window, cx);
-        let editor = self.area.pane.read(cx).active_view().cloned();
-        let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
-            return false;
-        };
-        editor.update(cx, |editor, cx| {
-            let buffer = editor.buffer();
-            let line = line.min(buffer.line_count() - 1);
-            if let Ok(offset) = buffer.point_to_offset(Point::new(line, 0)) {
-                editor.set_selections(Selection::cursor(offset).into(), cx);
-            }
-        });
-        true
+        self.in_active_editor(cx, move |_, editor, cx| {
+            editor.update(cx, |editor, cx| {
+                let buffer = editor.buffer();
+                let line = line.min(buffer.line_count() - 1);
+                if let Ok(offset) = buffer.point_to_offset(Point::new(line, 0)) {
+                    editor.set_selections(Selection::cursor(offset).into(), cx);
+                }
+            });
+        })
     }
 
     /// Shows `file` with the cursor on `line`, marked as where the program is stopped.

@@ -20486,3 +20486,69 @@ fn a_machine_that_stops_answering_is_noticed_and_connected_to_again(cx: &mut Tes
     let listed = futures::executor::block_on(files.folder(&work));
     assert!(listed.is_ok() && told(cx).len() == 1);
 }
+
+#[gpui::test]
+fn a_place_asked_for_in_a_file_that_is_being_read_is_gone_to_once_it_is_shown(
+    cx: &mut TestAppContext,
+) {
+    let folder = TestFolder::new("place-while-reading", &["a.txt", "b.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    std::fs::write(root.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    std::fs::write(root.join("b.txt"), "one\ntwo\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap();
+    });
+    use_slow_files(&workspace, &[], cx);
+    let show = |name: &str, line: usize, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_line(&root.join(name), line, window, cx)
+        })
+    };
+    let position = |cx: &mut gpui::VisualTestContext| {
+        let position = workspace.read_with(cx, |workspace, cx| workspace.position_status(cx));
+        position.map(|position| position.to_string())
+    };
+    let waiting = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.wanted_in_editor.len())
+    };
+
+    // Asked twice while the tab says that the file is being opened: the last one is
+    // where the cursor is once the file is shown.
+    assert!(!show("a.txt", 1, cx));
+    assert!(!show("a.txt", 3, cx));
+    assert_eq!((position(cx), waiting(cx)), (None, 1));
+    pass_time(300, cx);
+    assert_eq!(active_tab(&workspace, cx).0, "a.txt");
+    assert_eq!((position(cx).as_deref(), waiting(cx)), (Some("4:1"), 0));
+    // Shown already: at once, as with the files of this machine.
+    assert!(show("a.txt", 2, cx));
+    assert_eq!(position(cx).as_deref(), Some("3:1"));
+
+    // Its tab closed before the file is read: nothing happens.
+    assert!(!show("b.txt", 1, cx));
+    assert_eq!(waiting(cx), 1);
+    cx.dispatch_action(CloseActiveTab);
+    pass_time(300, cx);
+    assert_eq!(
+        (active_tab(&workspace, cx).0.as_str(), waiting(cx)),
+        ("a.txt", 0)
+    );
+    assert_eq!(position(cx).as_deref(), Some("3:1"));
+
+    // Go Back goes to a place in a file that has to be read again.
+    assert!(!show("b.txt", 1, cx));
+    pass_time(300, cx);
+    assert_eq!(position(cx).as_deref(), Some("2:1"));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(root.join("a.txt"), window, cx);
+    });
+    cx.dispatch_action(CloseActiveTab);
+    pass_time(300, cx);
+    assert_eq!(active_tab(&workspace, cx).0, "b.txt");
+    cx.dispatch_action(GoBack);
+    assert_eq!(position(cx), None);
+    pass_time(300, cx);
+    assert_eq!(active_tab(&workspace, cx).0, "a.txt");
+    assert_eq!(position(cx).as_deref(), Some("3:1"));
+}

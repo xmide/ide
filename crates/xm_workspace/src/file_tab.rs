@@ -71,10 +71,16 @@ fn loaded_text(read: TextFile, disk: Option<FileStamp>, cx: &mut App) -> LoadedT
     }
 }
 
+/// What is to be done with the editor of a file once it is shown.
+pub(crate) type InEditor =
+    Box<dyn FnOnce(&mut Workspace, &Entity<Editor>, &mut Context<Workspace>)>;
+
 /// What a tab shows for a file that cannot be opened as text, or is being opened: the
 /// reason, or that it is.
 pub struct FileMessage {
     message: SharedString,
+    /// Whether the file is being read: the tab will show it, or why not.
+    reading: bool,
     focus_handle: FocusHandle,
 }
 
@@ -226,6 +232,7 @@ impl Workspace {
             // It takes a while: the tab says so until the file is read.
             Err(reading) => {
                 let message = self.open_message_tab(title, "Opening…".into(), window, cx);
+                message.update(cx, |message, _| message.reading = true);
                 file.views.push(message.entity_id());
                 self.add_text_file(file, cx);
                 cx.spawn_in(window, async move |workspace, cx| {
@@ -267,6 +274,35 @@ impl Workspace {
         self.add_text_file(file, cx);
     }
 
+    /// Does `then` with the editor of the active tab: now, if it has one; or, if the tab
+    /// says that its file is being read, once the file is shown there. What was asked
+    /// for the same tab before is forgotten, and all of it if the tab is closed or the
+    /// file cannot be read. Whether it was done now. For what opens a file and then puts
+    /// the cursor somewhere in it.
+    pub(crate) fn in_active_editor(
+        &mut self,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &Entity<Editor>, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let Some(view) = self.area.pane.read(cx).active_view().cloned() else {
+            return false;
+        };
+        match view.clone().downcast::<Editor>() {
+            Ok(editor) => {
+                then(self, &editor, cx);
+                true
+            }
+            Err(_) => {
+                let message = view.downcast::<FileMessage>().ok();
+                if let Some(message) = message.filter(|message| message.read(cx).reading) {
+                    self.wanted_in_editor
+                        .insert(message.entity_id(), Box::new(then));
+                }
+                false
+            }
+        }
+    }
+
     /// Opens a tab that says something about a file in place of showing it.
     fn open_message_tab(
         &mut self,
@@ -277,6 +313,7 @@ impl Workspace {
     ) -> Entity<FileMessage> {
         let message = cx.new(|cx| FileMessage {
             message: message.into(),
+            reading: false,
             focus_handle: cx.focus_handle(),
         });
         self.area.pane.update(cx, |pane, cx| {
@@ -301,6 +338,8 @@ impl Workspace {
     ) {
         self.forget_closed_tabs(cx);
         let view = message.entity_id();
+        // What was to be done in its editor; with no editor, nothing.
+        let wanted = self.wanted_in_editor.remove(&view);
         let of_view = |file: &&mut OpenFile| file.views.contains(&view);
         let Some(file) = self.open_files.iter_mut().find(of_view) else {
             return;
@@ -312,6 +351,7 @@ impl Workspace {
             Err(error) => {
                 return message.update(cx, |message, cx| {
                     message.message = error.to_string().into();
+                    message.reading = false;
                     cx.notify();
                 });
             }
@@ -320,6 +360,12 @@ impl Workspace {
         let pane = self.area.pane.clone();
         let active = pane.read(cx).active_view().map(AnyView::entity_id);
         self.replace_file_tabs(&path, vec![view], with, Some(loaded), window, cx);
+        let views = self.open_files.iter().find(|file| file.path == path);
+        let views = views.map(|file| file.views.clone()).unwrap_or_default();
+        let editor = views.iter().find_map(|view| self.editor_of(*view, cx));
+        if let (Some(wanted), Some(editor)) = (wanted, editor) {
+            wanted(self, &editor, cx);
+        }
         if let Some(active) = active.filter(|active| *active != view) {
             self.activate_pane(&pane, cx);
             self.update_pane(window, cx, |pane| pane.activate_view(active));
@@ -435,6 +481,7 @@ impl Workspace {
         });
         self.editor_data.retain(|view, _| has_tab(view));
         self.editor_moves.retain(|view, _| has_tab(view));
+        self.wanted_in_editor.retain(|view, _| has_tab(view));
         self.view_states.retain(|view, _| has_tab(view));
     }
 

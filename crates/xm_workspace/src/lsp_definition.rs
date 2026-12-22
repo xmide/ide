@@ -147,15 +147,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_file(&definition.path, window, cx);
-        let editor = self.area.pane.read(cx).active_view().cloned();
         // A file that cannot be shown as text has no place to go to.
-        let Some(editor) = editor.and_then(|view| view.downcast::<Editor>().ok()) else {
-            return;
-        };
-        editor.update(cx, |editor, cx| {
-            let text = editor.buffer().text();
-            let offset = definition.encoding.offset(&text, definition.position);
-            editor.set_selections(Selection::cursor(offset).into(), cx);
+        let (encoding, position) = (definition.encoding, definition.position);
+        self.in_active_editor(cx, move |_, editor, cx| {
+            editor.update(cx, |editor, cx| {
+                let text = editor.buffer().text();
+                let offset = encoding.offset(&text, position);
+                editor.set_selections(Selection::cursor(offset).into(), cx);
+            });
         });
     }
 }
