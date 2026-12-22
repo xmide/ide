@@ -1,11 +1,42 @@
 //! Open Folder in Container...: a container that is running is chosen, then a folder in
 //! it, as for a machine reached with ssh (decision-54).
 
-use gpui::{AppContext, Context, SharedString, Window};
+use gpui::{App, AppContext, Context, SharedString, Window};
 use xm_container::Docker;
+use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 
 use crate::remote_open::{connect_container, tell};
 use crate::{CommandPalette, NotificationLevel, PaletteEvent, Workspace};
+
+pub(crate) const CONTAINER_COMMAND_KEY: &str = "containers.command";
+
+/// Adds the setting of the command that containers are reached with to the registry.
+///
+/// # Errors
+/// If its key is taken.
+pub fn register_container_settings(registry: &mut SettingsRegistry) -> Result<(), RegisterError> {
+    registry.register(Setting {
+        key: CONTAINER_COMMAND_KEY.into(),
+        kind: Kind::Text,
+        default: Value::Text("docker".into()),
+        description: "The command that containers are reached with: docker, or another that \
+                      takes the same arguments, such as podman. A name in the PATH, or a path."
+            .into(),
+        per_language: false,
+    })
+}
+
+/// The command the user reaches containers with. Their own setting only: a folder does
+/// not say which program is run to open it.
+pub(crate) fn container_command(cx: &App) -> Docker {
+    let set = Settings::global(cx).and_then(|settings| {
+        let set = settings.read(cx).get::<String>(CONTAINER_COMMAND_KEY, None);
+        set.filter(|set| !set.trim().is_empty())
+    });
+    set.map_or_else(Docker::default, |program| Docker {
+        program: program.trim().into(),
+    })
+}
 
 impl Workspace {
     /// Open Folder in Container...: lists the containers that are running, to choose
@@ -14,7 +45,8 @@ impl Workspace {
         if self.asks_in_new_window(|it, window, cx| it.choose_container(window, cx), cx) {
             return;
         }
-        let listing = cx.background_spawn(async { Docker::default().containers() });
+        let docker = container_command(cx);
+        let listing = cx.background_spawn(async move { docker.containers() });
         cx.spawn_in(window, async move |this, cx| {
             let listed = listing.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -69,7 +101,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let connected = connect_container(Docker::default(), id.to_owned());
+        let connected = connect_container(container_command(cx), id.to_owned());
         let name = name.to_owned();
         let shown = self.wait_remote(&format!("Looking at {name}"), |_| {}, window, cx);
         cx.spawn_in(window, async move |this, cx| {

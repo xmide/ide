@@ -210,6 +210,7 @@ pub use problems_panel::ProblemsPanel;
 pub use project_roots::{OpenProjects, ProjectKindRegistry};
 pub use rail::register_rail_settings;
 pub use recent_folders::{OpenRecent, RecentFolders, recent_folder_label};
+pub use remote_container::register_container_settings;
 pub use remote_open::{NewWindows, RemoteSsh};
 pub use remote_reach::FoldersElsewhere;
 pub use run_compounds::{CompoundMember, RunCompound};

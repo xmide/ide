@@ -5,6 +5,22 @@ use std::process::{Command, Stdio};
 
 pub const IMAGE: &str = "alpine:3";
 
+/// An image with other tools: dash, the GNU commands and bash.
+pub const DEBIAN: &str = "debian:stable-slim";
+
+/// The command the tests reach containers with: `docker`, or what `XMIDE_TEST_CONTAINERS`
+/// names, to run them with another that takes the same arguments (`podman`).
+pub fn program() -> String {
+    std::env::var("XMIDE_TEST_CONTAINERS").unwrap_or_else(|_| "docker".into())
+}
+
+/// [`program`], as what the code under test is given.
+pub fn command() -> crate::Docker {
+    crate::Docker {
+        program: program().into(),
+    }
+}
+
 /// A container of the tests, removed with them.
 pub struct Running(pub String);
 
@@ -19,29 +35,41 @@ impl Running {
         Self::start_as(name, false)
     }
 
+    /// One of another image than [`IMAGE`], gone when it stops.
+    pub fn start_on(name: &str, image: &str) -> Option<Self> {
+        Self::start_of(name, image, true)
+    }
+
     fn start_as(name: &str, gone_when_stopped: bool) -> Option<Self> {
-        let name = format!("xmide-test-{name}-{}", std::process::id());
-        let mut run = Command::new("docker");
+        Self::start_of(name, IMAGE, gone_when_stopped)
+    }
+
+    fn start_of(name: &str, image: &str, gone_when_stopped: bool) -> Option<Self> {
+        // Of its image too: the same test runs on several at once.
+        let of: String = image.chars().filter(char::is_ascii_alphanumeric).collect();
+        let name = format!("xmide-test-{name}-{of}-{}", std::process::id());
+        let mut run = Command::new(program());
         run.args(["run", "-d", "--pull=never", "--name", &name]);
-        run.args(gone_when_stopped.then_some("--rm")).arg(IMAGE);
+        run.args(gone_when_stopped.then_some("--rm")).arg(image);
         run.args(["sleep", "600"]).stderr(Stdio::null());
         let started = run.output().is_ok_and(|run| run.status.success());
         if !started {
-            eprintln!("no container to test with: docker, or the image {IMAGE}, is not here");
+            let program = program();
+            eprintln!("no container to test with: {program}, or the image {image}, is not here");
         }
         started.then_some(Self(name))
     }
 
     /// Runs the docker command `what` on it: `stop`, `start`...
     pub fn docker(&self, what: &str) {
-        let mut command = Command::new("docker");
+        let mut command = Command::new(program());
         command.args([what, &self.0]).stdout(Stdio::null());
         let _ = command.stderr(Stdio::null()).status();
     }
 
     /// What a command prints in it.
     pub fn run(&self, command: &[&str]) -> String {
-        let mut exec = Command::new("docker");
+        let mut exec = Command::new(program());
         let output = exec
             .arg("exec")
             .arg(&self.0)
@@ -54,7 +82,7 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let mut remove = Command::new("docker");
+        let mut remove = Command::new(program());
         remove.args(["rm", "-f", &self.0]).stdout(Stdio::null());
         let _ = remove.stderr(Stdio::null()).status();
     }
