@@ -108,6 +108,12 @@ pub trait FolderElsewhere: Send + Sync {
     /// The files under `root`, a folder there, that git does not ignore: paths from it,
     /// with `/` between folders, sorted. Or why they were not listed.
     fn list(&self, root: &Path) -> Result<Vec<String>, String>;
+
+    /// Where programs are started on that machine. `None` while it is not reached, or
+    /// if nothing can be run there.
+    fn programs(&self) -> Option<std::sync::Arc<dyn xm_process::Programs>> {
+        None
+    }
 }
 
 /// How the folders are named where the files of a machine hold what edits delete.

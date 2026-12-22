@@ -421,6 +421,13 @@ impl Plugin for Hello {
                 options.cwd = Some(PROJECT.lock().unwrap().clone());
                 process::spawn_background(&options).map(|_| ())
             }
+            // A program that is in that folder, by its path, run in it.
+            "run-tool-of-project" => {
+                let project = PROJECT.lock().unwrap().clone();
+                let mut options = options(&format!("{project}/tool"), &[]);
+                options.cwd = Some(project);
+                process::spawn_background(&options).map(|_| ())
+            }
             // A process that is given input, and ends when the input does.
             "run-cat" => {
                 let cat = spawn("cat", &[])?;

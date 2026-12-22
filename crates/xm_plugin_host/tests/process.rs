@@ -102,8 +102,13 @@ fn a_plugin_without_the_process_capability_is_refused() {
     assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
-/// A folder of another machine that is not reached.
-struct Elsewhere;
+/// A folder of another machine: not reached, or reached through `programs`, which
+/// counts what it is asked to start.
+#[derive(Default)]
+struct Elsewhere {
+    programs: Option<std::sync::Arc<dyn xm_process::Programs>>,
+    started: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
 
 impl xm_plugin_host::FolderElsewhere for Elsewhere {
     fn files(&self) -> Option<std::sync::Arc<dyn xm_project::Files>> {
@@ -113,16 +118,23 @@ impl xm_plugin_host::FolderElsewhere for Elsewhere {
     fn list(&self, _: &Path) -> Result<Vec<String>, String> {
         Err("not reached".into())
     }
+
+    fn programs(&self) -> Option<std::sync::Arc<dyn xm_process::Programs>> {
+        let programs = self.programs.clone()?;
+        self.started
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(programs)
+    }
 }
 
 #[test]
-fn no_process_is_started_here_in_a_project_of_another_machine() {
+fn no_process_is_started_here_in_a_project_of_a_machine_that_is_not_reached() {
     let (mut plugin, _shown, events) = load(true);
     let root = std::env::temp_dir();
-    plugin.set_root_elsewhere(&root, Some(std::sync::Arc::new(Elsewhere)));
+    plugin.set_root_elsewhere(&root, Some(std::sync::Arc::new(Elsewhere::default())));
     plugin.discover_tests(&root, "cards").unwrap();
     let error = plugin.run_command("run-in-project").unwrap_err();
-    let refused = "its folder is on another machine, where plugins start no processes yet";
+    let refused = "cannot start echo: the machine of its folder is not connected";
     assert!(error.to_string().ends_with(refused), "{error}");
     assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
 
@@ -133,6 +145,116 @@ fn no_process_is_started_here_in_a_project_of_another_machine() {
     let exited = |event| matches!(event, SidecarEvent::Exited { code: Some(0), .. });
     let mut events = events.iter();
     assert!(events.any(exited));
+}
+
+#[test]
+fn a_process_in_a_project_of_another_machine_runs_there() {
+    let Some(server) = xm_ssh::test_server::Server::start("plugin-process") else {
+        return;
+    };
+    let connection = server.open("test").unwrap();
+    let programs: std::sync::Arc<dyn xm_process::Programs> =
+        std::sync::Arc::new(xm_ssh::SshPrograms::new(&connection));
+    let there = Elsewhere {
+        programs: Some(programs.clone()),
+        ..Elsewhere::default()
+    };
+    let started = there.started.clone();
+    let (mut plugin, _shown, events) = load(true);
+    let root = server.folder.join("project");
+    fs::create_dir_all(&root).unwrap();
+    plugin.set_root_elsewhere(&root, Some(std::sync::Arc::new(there)));
+    plugin.discover_tests(&root, "cards").unwrap();
+
+    // Through the connection, with its output and its end.
+    plugin.run_command("run-in-project").unwrap();
+    assert_eq!(started.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let mut printed = Vec::new();
+    let code = loop {
+        match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+            SidecarEvent::Output { bytes, .. } => printed.extend(bytes),
+            SidecarEvent::Exited { code, .. } => break code,
+        }
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&printed),
+        "hello from the project\n"
+    );
+    assert_eq!(code, Some(0));
+
+    // A program that comes with the plugin is of this machine: not started there, nor
+    // here. The folder of the plugin stands for a project of the other machine.
+    let own = capable_folder();
+    let there = Elsewhere {
+        programs: Some(programs.clone()),
+        ..Elsewhere::default()
+    };
+    plugin.set_root_elsewhere(own, Some(std::sync::Arc::new(there)));
+    plugin.discover_tests(own, "cards").unwrap();
+    let error = plugin.run_command("run-tool-of-project").unwrap_err();
+    assert!(
+        error.to_string().contains("it comes with the plugin"),
+        "{error}"
+    );
+    assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+
+    // Input, and a kill, of processes that run there.
+    let (sender, events) = mpsc::channel();
+    let mut sidecars = xm_plugin_host::Sidecars::new(move |event| drop(sender.send(event)));
+    let spec = |program: &str, args: &[&str]| xm_plugin_host::SidecarSpec {
+        program: program.into(),
+        args: args.iter().map(ToString::to_string).collect(),
+        cwd: Some(root.clone()),
+        env: vec![("XM_SAID".into(), "from here".into())],
+    };
+    let cat = sidecars
+        .start_through(&*programs, &spec("cat", &[]))
+        .unwrap();
+    sidecars.write(cat, b"ping\n").unwrap();
+    sidecars.close_stdin(cat);
+    let until_exit = |id| {
+        let mut printed = Vec::new();
+        loop {
+            match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+                SidecarEvent::Output { id: of, bytes, .. } if of == id => printed.extend(bytes),
+                SidecarEvent::Exited { id: of, code } if of == id => {
+                    break (String::from_utf8_lossy(&printed).into_owned(), code);
+                }
+                _ => {}
+            }
+        }
+    };
+    assert_eq!(until_exit(cat), ("ping\n".to_owned(), Some(0)));
+    // In its folder, with its variables, and ended there when it is killed.
+    let script = "pwd; echo $XM_SAID; echo $$ > pid; exec sleep 300";
+    let sleep = sidecars
+        .start_through(&*programs, &spec("sh", &["-c", script]))
+        .unwrap();
+    let pid = root.join("pid");
+    let waited = std::time::Instant::now();
+    while fs::read_to_string(&pid).map_or(true, |it| !it.ends_with('\n')) {
+        assert!(
+            waited.elapsed() < Duration::from_secs(20),
+            "it did not start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid = fs::read_to_string(&pid).unwrap().trim().to_owned();
+    sidecars.kill(sleep);
+    let (printed, code) = until_exit(sleep);
+    assert_eq!(printed, format!("{}\nfrom here\n", root.display()));
+    assert_ne!(code, Some(0));
+    let alive = || {
+        let seen = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .output();
+        seen.is_ok_and(|it| it.status.success())
+    };
+    let waited = std::time::Instant::now();
+    while alive() && waited.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive(), "the process went on there");
 }
 
 #[test]
