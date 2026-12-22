@@ -326,6 +326,34 @@ impl Workspace {
         }
     }
 
+    /// Reads again the files whose tab says that they could not be read: for when the
+    /// machine they are on is back. Each tab shows its file, or why not, where it is.
+    pub(crate) fn read_unread_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut unread = Vec::new();
+        for file in &self.open_files {
+            for view in &file.views {
+                let pane = self.pane_of(*view, cx);
+                let shown = pane.and_then(|pane| {
+                    let pane = pane.read(cx);
+                    pane.view(pane.index_of(*view)?).cloned()
+                });
+                let message = shown.and_then(|it| it.downcast::<FileMessage>().ok());
+                unread.extend(message.map(|message| (file.path.clone(), message)));
+            }
+        }
+        for (path, message) in unread {
+            let files = self.files.clone();
+            let read = async move { (files.stamp(&path).await, files.read_text(&path).await) };
+            let shows = move |this: &mut Self,
+                              (disk, read): (Option<FileStamp>, Result<TextFile, OpenError>),
+                              window: &mut Window,
+                              cx: &mut Context<Self>| {
+                this.show_read_file(&message, OpenWith::Default, disk, read, window, cx)
+            };
+            self.after_files(Box::pin(read), window, cx, shows).detach();
+        }
+    }
+
     /// `file` has its tabs, which show it as text: it is an open file from now on, with
     /// all that comes with it. For a file that was opened, and for a new text that was
     /// given a file to be saved in.

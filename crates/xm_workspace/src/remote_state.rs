@@ -5,17 +5,26 @@
 //! not saved, and what needs the other machine says that it is not connected. Reconnect
 //! makes a new connection, asking what ssh asks, and the files of the window are its.
 
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{Context, SharedString, Stateful, Window, div, prelude::*};
-use xm_ssh::{Cancel, Connection};
+use xm_ssh::{Cancel, Connection, Question};
 
 use crate::remote_open::{connect, ssh, tell};
 use crate::{CommandPalette, NotificationLevel, PaletteEvent, Workspace};
 
 /// How often the connection is asked whether it is there.
 const CHECK_EVERY: Duration = Duration::from_secs(5);
+/// Of those checks, the ones that ask the other machine itself: every 20 s, and an
+/// answer is waited for 15 s, so one that is not there is noticed within a minute.
+const ASK_MACHINE_EVERY: u32 = 4;
+/// How long after a connection that could not be made again the next one is tried: this
+/// the first time, then twice as long each time, a minute at most.
+const RETRY_AFTER: Duration = Duration::from_secs(5);
+const RETRY_AT_MOST: Duration = Duration::from_secs(60);
 
 /// The connection to the machine of the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -30,12 +39,20 @@ pub(crate) enum RemoteState {
 
 impl Workspace {
     /// The window works through `connection` from now on, and watches it.
-    pub(crate) fn keep_remote(&mut self, connection: Connection, cx: &mut Context<Self>) {
+    pub(crate) fn keep_remote(
+        &mut self,
+        connection: Connection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.remote_connection = Some(connection);
         self.remote_state = RemoteState::Connected;
-        self.remote_watch = Some(cx.spawn(async move |this, cx| {
+        (self.remote_retry, self.remote_tries) = (None, 0);
+        self.remote_watch = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut checks = 0;
             loop {
                 cx.background_executor().timer(CHECK_EVERY).await;
+                checks += 1;
                 let watched = this.read_with(cx, |this, _| {
                     let connected = this.remote_state == RemoteState::Connected;
                     this.remote_connection.clone().filter(|_| connected)
@@ -48,11 +65,20 @@ impl Workspace {
                 };
                 // ssh is asked, which takes a moment: not on this thread.
                 let asked = connection.clone();
-                let open = cx.background_spawn(async move { asked.is_open() }).await;
-                let _ = this.update(cx, |this, cx| {
+                let mut open = cx.background_spawn(async move { asked.is_open() }).await;
+                // ssh may be there with nobody at the other end, as after a sleep: now
+                // and then the other machine itself is asked, and SFTP waits only so
+                // long for its answer.
+                if open && checks % ASK_MACHINE_EVERY == 0 {
+                    let Ok(files) = this.read_with(cx, |this, _| this.files()) else {
+                        return;
+                    };
+                    open = files.real_path(Path::new(".")).await.is_ok();
+                }
+                let _ = this.update_in(cx, |this, window, cx| {
                     let same = this.remote_connection.as_ref() == Some(&connection);
                     if !open && same && this.remote_state == RemoteState::Connected {
-                        this.remote_lost(cx);
+                        this.remote_lost(window, cx);
                     }
                 });
             }
@@ -75,22 +101,25 @@ impl Workspace {
     }
 
     /// The connection is gone without the user ending it: they are told, once.
-    fn remote_lost(&mut self, cx: &mut Context<Self>) {
+    /// And it is connected to again, without being asked.
+    fn remote_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remote_state = RemoteState::NotConnected;
         let machine = self.machine().unwrap_or_default();
         let text = format!(
-            "The connection to {machine} was lost. The open files stay, with their changes: \
-             reconnect from the status bar to save them."
+            "The connection to {machine} was lost. The open files stay, with their changes, \
+             while it is connected to again."
         );
         tell(NotificationLevel::Error, text, cx);
-        cx.notify();
+        self.connect_again(true, window, cx);
     }
 
-    /// Disconnect: ends the connection. The folder and the tabs stay.
+    /// Disconnect: ends the connection, and what would make it again. The folder and the
+    /// tabs stay.
     pub fn disconnect_remote(&mut self, cx: &mut Context<Self>) {
         if let Some(connection) = &self.remote_connection {
             connection.close();
             self.remote_state = RemoteState::NotConnected;
+            self.remote_retry = None;
             cx.notify();
         }
     }
@@ -98,6 +127,14 @@ impl Workspace {
     /// Reconnect: a new connection to the machine of the window, and its files through
     /// it. ssh asks in the window what it must. Nothing while one is being made.
     pub fn reconnect_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remote_tries = 0;
+        self.connect_again(false, window, cx);
+    }
+
+    /// Connects again. `by_itself`: not asked for by the user, so a failure is not told
+    /// but tried again later, each time after a longer wait, unless ssh had something to
+    /// ask: then it is the user who reconnects.
+    fn connect_again(&mut self, by_itself: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(old) = self.remote_connection.clone() else {
             return;
         };
@@ -105,8 +142,14 @@ impl Workspace {
             return;
         }
         self.remote_state = RemoteState::Connecting;
+        self.remote_retry = None;
         cx.notify();
-        let answers = self.ssh_answers(window, cx);
+        let asked = Arc::new(AtomicBool::new(false));
+        let (was_asked, mut answer) = (asked.clone(), self.ssh_answers(window, cx));
+        let answers = move |question: &Question| {
+            was_asked.store(true, Ordering::Relaxed);
+            answer(question)
+        };
         let connected = connect(
             ssh(cx),
             old.destination().clone(),
@@ -115,7 +158,7 @@ impl Workspace {
         );
         cx.spawn_in(window, async move |this, cx| {
             let connected = connected.recv().await;
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 // The folder was closed meanwhile: what was made ends here.
                 if this.remote_connection.as_ref() != Some(&old) {
                     return;
@@ -124,8 +167,13 @@ impl Workspace {
                     Ok(Ok((connection, files, _))) => {
                         old.close();
                         this.set_files(Arc::new(files));
-                        this.keep_remote(connection, cx);
+                        this.keep_remote(connection, window, cx);
                         this.refresh_project(cx);
+                        this.read_unread_files(window, cx);
+                    }
+                    Ok(Err(_)) if by_itself && !asked.load(Ordering::Relaxed) => {
+                        this.remote_state = RemoteState::NotConnected;
+                        this.connect_again_later(window, cx);
                     }
                     Ok(Err(why)) => {
                         this.remote_state = RemoteState::NotConnected;
@@ -139,6 +187,22 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Tries once more after a wait that doubles with each try, up to a minute.
+    fn connect_again_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wait = RETRY_AFTER * 2u32.pow(self.remote_tries.min(4));
+        self.remote_tries += 1;
+        self.remote_retry = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(wait.min(RETRY_AT_MOST))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.remote_state == RemoteState::NotConnected {
+                    this.connect_again(true, window, cx);
+                }
+            });
+        }));
     }
 
     /// What the status bar says of the connection; nothing in a window of this machine.

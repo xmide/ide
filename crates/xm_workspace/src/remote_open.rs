@@ -147,7 +147,7 @@ impl Workspace {
                 }
                 match connected {
                     Ok(Ok((connection, files, home))) => {
-                        this.keep_remote(connection, cx);
+                        this.keep_remote(connection, window, cx);
                         this.browse_remote(Arc::new(files), name, home, window, cx);
                     }
                     Ok(Err(why)) => {

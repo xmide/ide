@@ -598,6 +598,9 @@ pub struct Workspace {
     /// `remote_state.rs`.
     remote_state: remote_state::RemoteState,
     remote_watch: Option<gpui::Task<()>>,
+    /// What waits to connect again by itself, and how many times it has tried.
+    remote_retry: Option<gpui::Task<()>>,
+    remote_tries: u32,
     /// The last write asked for of each file, closed once it ended. See `files.rs`.
     writes: HashMap<std::path::PathBuf, async_channel::Receiver<()>>,
     /// What is known of how the project's tree is being read again (`project.rs`).
@@ -881,6 +884,8 @@ impl Workspace {
             remote_connection: None,
             remote_state: remote_state::RemoteState::default(),
             remote_watch: None,
+            remote_retry: None,
+            remote_tries: 0,
             writes: HashMap::new(),
             tree_refresh: project::TreeRefresh::default(),
             wanted_folders: HashSet::new(),

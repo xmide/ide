@@ -20325,9 +20325,14 @@ fn a_lost_connection_keeps_the_tabs_and_reconnect_saves_them(cx: &mut TestAppCon
     let connection = server.open("test").unwrap();
     let files = xm_ssh::SftpFiles::open(&connection).unwrap();
     let (workspace, cx) = open_new_window(cx);
-    cx.update(|_, cx| cx.set_global(crate::RemoteSsh(server.ssh())));
+    // An ssh that connects to nothing, for now: what is lost stays lost.
+    let no_ssh = xm_ssh::Ssh {
+        program: "/usr/bin/false".into(),
+        ..server.ssh()
+    };
+    cx.update(|_, cx| cx.set_global(crate::RemoteSsh(no_ssh)));
     let opening = workspace.update_in(cx, |workspace, window, cx| {
-        workspace.keep_remote(connection.clone(), cx);
+        workspace.keep_remote(connection.clone(), window, cx);
         workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
     });
     let state =
@@ -20357,23 +20362,40 @@ fn a_lost_connection_keeps_the_tabs_and_reconnect_saves_them(cx: &mut TestAppCon
     assert_eq!(status(cx), "SSH: test");
     assert!(cx.debug_bounds("remote-status").is_some());
 
-    // The connection ends under the window: noticed at the next check, and said once.
+    // The connection ends under the window. A save asked before that is noticed says
+    // what SFTP does, and a file opened then has a tab that says it was not read.
     connection.close();
+    cx.dispatch_action(Save);
+    wait_until(&workspace, "the save that fails", cx, &|cx| {
+        cx.has_pending_prompt()
+    });
+    assert_eq!(cx.pending_prompt().unwrap().0, "Could not save notes.txt");
+    cx.simulate_prompt_answer("Ok");
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(work.join(name), window, cx);
+        });
+    };
+    open("other.txt", cx);
+    wait_until(&workspace, "the tab", cx, &|cx| {
+        active_tab(&workspace, cx).0 == "other.txt"
+    });
+    // Noticed at the next check and said once; it tries again by itself, in vain.
     pass_time(6000, cx);
     wait_until(&workspace, "the loss", cx, &|cx| {
+        state(cx) == RemoteState::NotConnected && !told(cx).is_empty()
+    });
+    assert!(told(cx)[0].starts_with("The connection to test was lost."));
+    pass_time(5000, cx);
+    wait_until(&workspace, "a second try", cx, &|cx| {
         state(cx) == RemoteState::NotConnected
     });
-    assert_eq!(status(cx), "SSH: test (not connected)");
-    assert!(
-        told(cx)
-            .last()
-            .unwrap()
-            .starts_with("The connection to test was lost.")
-    );
-    pass_time(12000, cx);
     assert_eq!(told(cx).len(), 1);
-    // The tab is there with what was typed; saving says why it cannot, at once.
-    assert_eq!(active_tab(&workspace, cx).0, "notes.txt");
+    assert_eq!(status(cx), "SSH: test (not connected)");
+    assert_eq!(text(cx), None);
+    // The other tab is there with what was typed; saving says why it cannot, at once.
+    open("notes.txt", cx);
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), true));
     cx.dispatch_action(Save);
     let (_, why) = cx.pending_prompt().expect("a save that cannot be is said");
     assert!(why.starts_with("test is not connected. Reconnect"), "{why}");
@@ -20383,25 +20405,84 @@ fn a_lost_connection_keeps_the_tabs_and_reconnect_saves_them(cx: &mut TestAppCon
         "there\n"
     );
 
-    // Reconnect: the files are those of a new connection, and the save is made.
-    cx.dispatch_action(crate::ReconnectRemote);
-    assert_eq!(status(cx), "SSH: test (connecting...)");
+    // The machine can be reached again: the next try connects, nothing is asked, the
+    // file that was not read is, and the save is made.
+    cx.update(|_, cx| cx.set_global(crate::RemoteSsh(server.ssh())));
+    pass_time(10000, cx);
     wait_until(&workspace, "the connection", cx, &|cx| {
         state(cx) == RemoteState::Connected
     });
+    assert_eq!(status(cx), "SSH: test");
+    open("other.txt", cx);
+    wait_until(&workspace, "the file read", cx, &|cx| {
+        text(cx).as_deref() == Some("other\n")
+    });
+    open("notes.txt", cx);
     cx.dispatch_action(Save);
     let saved = |_: &mut gpui::VisualTestContext| {
         std::fs::read_to_string(work.join("notes.txt")).unwrap() == "edited there\n"
     };
     wait_until(&workspace, "the save", cx, &saved);
+    assert_eq!(told(cx).len(), 1);
+    // Reconnect, asked for, makes another connection.
+    cx.dispatch_action(crate::ReconnectRemote);
+    assert_eq!(status(cx), "SSH: test (connecting...)");
+    wait_until(&workspace, "the connection", cx, &|cx| {
+        state(cx) == RemoteState::Connected
+    });
 
     // Disconnect is the user's: nothing is said, and a file cannot be read meanwhile.
     workspace.update(cx, |workspace, cx| workspace.disconnect_remote(cx));
     assert_eq!(status(cx), "SSH: test (not connected)");
-    pass_time(6000, cx);
+    pass_time(60000, cx);
     assert_eq!(told(cx).len(), 1);
+    assert_eq!(status(cx), "SSH: test (not connected)");
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.leave_folder(window, cx)
     });
     assert!(workspace.read_with(cx, |it, _| it.remote_status().is_none()));
+}
+
+#[gpui::test]
+fn a_machine_that_stops_answering_is_noticed_and_connected_to_again(cx: &mut TestAppContext) {
+    use crate::remote_state::RemoteState;
+    let Some(server) = xm_ssh::test_server::Server::start("silent") else {
+        return;
+    };
+    let work = server.folder.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    // The window's connection stays; its files go through another, which ends: ssh says
+    // that it is there, and the other machine does not answer.
+    let (connection, other) = (server.open("test").unwrap(), server.open("test").unwrap());
+    let files = xm_ssh::SftpFiles::open(&other).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    cx.update(|_, cx| cx.set_global(crate::RemoteSsh(server.ssh())));
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    let has_project = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    };
+    wait_until(&workspace, "the project", cx, &has_project);
+    drop(opening);
+    other.close();
+
+    // The checks that only ask ssh see nothing; the one that asks the machine does.
+    for _ in 0..3 {
+        pass_time(5000, cx);
+    }
+    assert!(told(cx).is_empty() && connection.is_open());
+    pass_time(5000, cx);
+    wait_until(&workspace, "the loss", cx, &|cx| !told(cx).is_empty());
+    assert!(told(cx)[0].starts_with("The connection to test was lost."));
+    // Connected to again by itself: the files answer, through a new connection.
+    let connected = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.remote_state()) == RemoteState::Connected
+    };
+    wait_until(&workspace, "the connection", cx, &connected);
+    assert!(!connection.is_open());
+    let files = workspace.read_with(cx, |workspace, _| workspace.files());
+    let listed = futures::executor::block_on(files.folder(&work));
+    assert!(listed.is_ok() && told(cx).len() == 1);
 }

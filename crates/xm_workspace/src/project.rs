@@ -570,6 +570,7 @@ impl Workspace {
         }
         self.remote_connection = None;
         self.remote_watch = None;
+        self.remote_retry = None;
         self.remote_state = Default::default();
         self.project_watch = None;
         self.file_index = None;
