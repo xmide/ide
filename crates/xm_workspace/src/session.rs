@@ -126,6 +126,10 @@ impl Workspace {
 
     /// Whether a file of a session is there to be opened again. On another machine,
     /// those that were asked about before restoring: see [`Self::restore_remote_session`].
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "only for a folder of this machine; the files of another are asked before its session is restored"
+    )]
     fn is_file_there(&self, file: &Path) -> bool {
         match &self.session_files {
             Some(there) => there.contains(file),

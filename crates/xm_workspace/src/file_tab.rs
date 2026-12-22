@@ -15,17 +15,6 @@ use xm_text::Buffer;
 use crate::grammars::embed_languages;
 use crate::{CustomEditorRegistry, Pane, Workspace, custom_editors::OpenWith};
 
-/// Whether `a` and `b` name the same file: the same path, or two spellings of it (through a
-/// symbolic link, or with `..`) that lead to the same place. A file that does not exist is
-/// only itself.
-pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
-            (Ok(a), Ok(b)) if a == b
-        )
-}
-
 /// A file that has a tab, or several: one in each pane it was split into. They are editors
 /// of the same document, so what is typed in one shows in the others.
 pub(crate) struct OpenFile {
@@ -189,11 +178,12 @@ impl Workspace {
     ) {
         self.remember_recent_file(path);
         self.forget_closed_tabs(cx);
+        self.learn_opened_path(path, window, cx);
         // However the path is spelled: one file, one tab. The tab keeps the first spelling.
         if let Some(file) = self
             .open_files
             .iter()
-            .find(|file| same_file(&file.path, path))
+            .find(|file| self.same_file(&file.path, path))
         {
             let here = |view: &&EntityId| self.area.pane.read(cx).has_view(**view);
             let view = *file.views.iter().find(here).unwrap_or(&file.views[0]);
@@ -601,7 +591,7 @@ impl Workspace {
         self.forget_closed_tabs(cx);
         self.open_files
             .iter()
-            .any(|file| same_file(&file.path, path))
+            .any(|file| self.same_file(&file.path, path))
     }
 
     pub(crate) fn editor_of(&self, view: EntityId, cx: &App) -> Option<Entity<Editor>> {

@@ -166,7 +166,14 @@ fn mark_of(ticked: usize, all: usize) -> &'static str {
 }
 
 impl EditPreview {
-    fn new(title: SharedString, plan: &Plan, root: Option<&Path>, cx: &mut Context<Self>) -> Self {
+    /// `seen` is what the files said about the paths of `plan`.
+    fn new(
+        title: SharedString,
+        plan: &Plan,
+        root: Option<&Path>,
+        seen: &Seen,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let name = |path: &Path| {
             let inside = root.and_then(|root| path.strip_prefix(root).ok());
             inside.unwrap_or(path).display().to_string()
@@ -182,7 +189,7 @@ impl EditPreview {
             let changes = edits
                 .iter()
                 .map(|(range, new)| change(&text, &starts, range, new));
-            let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
+            let real = |path: &Path| seen.real(path).unwrap_or_else(|| path.into());
             PreviewFile {
                 group: Group::Servers,
                 origin: origin.map(real),
@@ -611,7 +618,7 @@ impl Workspace {
         let asked = edits.clone();
         let show = move |this: &mut Self,
                          plan: Result<Plan, String>,
-                         _: &Seen,
+                         seen: &Seen,
                          window: &mut Window,
                          cx: &mut Context<Self>| {
             let plan = match plan {
@@ -620,7 +627,7 @@ impl Workspace {
             };
             let root = this.project.as_ref();
             let root = root.map(|project| project.entry(project.root()).path());
-            let view = cx.new(|cx| EditPreview::new(title, &plan, root, cx));
+            let view = cx.new(|cx| EditPreview::new(title, &plan, root, seen, cx));
             let subscription = cx.subscribe_in(&view, window, Self::leave_preview);
             view.focus_handle(cx).focus(window);
             this.edit_preview = Some(OpenPreview {

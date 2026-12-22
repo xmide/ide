@@ -95,6 +95,10 @@ pub fn remote_folder_argument(argument: &str) -> Option<RecentFolder> {
 
 impl Workspace {
     /// The open folder is now the one opened last.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "only for a folder of this machine, which is spelled as the system does"
+    )]
     pub(crate) fn remember_recent_folder(&self, cx: &mut App) {
         let Some(project) = &self.project else {
             return;
@@ -118,6 +122,10 @@ impl Workspace {
     /// Opens a folder of the list, as Open Folder does. One that is not there any more is
     /// taken off the list, and the user told. One of another machine is connected to
     /// first, in a window with no folder and no file open.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "only for a recent folder of this machine; one of another is connected to first"
+    )]
     pub fn open_recent(
         &mut self,
         recent: &RecentFolder,

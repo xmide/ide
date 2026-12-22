@@ -63,6 +63,10 @@ impl DeclaredGrammar {
         loaded.unwrap_or_else(|_| Err("loading the grammar panicked".into()))
     }
 
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a grammar is a file of the IDE or of a plugin, on this machine"
+    )]
     fn load_here(&self) -> Result<Language, String> {
         let unreadable = |file: &Path, error| format!("{} cannot be read: {error}", file.display());
         let grammar = fs::read(&self.file).map_err(|error| unreadable(&self.file, error))?;

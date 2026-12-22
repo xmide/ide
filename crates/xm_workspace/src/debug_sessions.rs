@@ -732,9 +732,9 @@ impl Workspace {
             return outside();
         };
         let folder = project.entry(project.root()).path();
-        let real = std::fs::canonicalize(file).ok();
+        let real = self.real_path(file);
         let inside = file.strip_prefix(folder).ok();
-        let inside = inside.or_else(|| real.as_ref()?.strip_prefix(folder).ok());
+        let inside = inside.or_else(|| real?.strip_prefix(folder).ok());
         let Some(inside) = inside else {
             return outside();
         };

@@ -40,8 +40,8 @@ impl Workspace {
         let active = open.find(|file| view.is_some_and(|view| file.views.contains(&view)));
         // As the problems name it, however its tab does.
         let active = active.map(|file| {
-            let real = std::fs::canonicalize(&file.path);
-            real.unwrap_or_else(|_| file.path.clone())
+            let real = self.real_path(&file.path);
+            real.unwrap_or(&file.path).to_path_buf()
         });
 
         // Another one in the active file.

@@ -218,6 +218,10 @@ pub fn init_themes(folder: Option<PathBuf>, cx: &mut App) {
 }
 
 /// The text of each theme in `folder`, by name.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the user's themes are files of the IDE, on this machine"
+)]
 fn read_folder(folder: &Path) -> BTreeMap<String, Result<String, String>> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     let files = entries.map(|entry| entry.path());

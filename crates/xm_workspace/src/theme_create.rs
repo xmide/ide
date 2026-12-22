@@ -11,6 +11,10 @@ use crate::themes::{APPEARANCE_KEY, DARK_KEY, LIGHT_KEY, reload_themes, tell, th
 use crate::{CommandPalette, PaletteEvent, Workspace};
 
 /// What a theme called `name` would be, or why it cannot be.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the user's themes are files of the IDE, on this machine"
+)]
 fn check_name(name: &str, cx: &App) -> Result<SharedString, SharedString> {
     let folder = themes_folder(cx).ok_or("There is no folder for themes")?;
     let mut parts = Path::new(name).components();
@@ -54,6 +58,10 @@ impl Workspace {
 
     /// Writes the theme in use as the theme `name`, never over a file, puts it in use and
     /// opens its file.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the user's themes are files of the IDE, on this machine"
+    )]
     fn create_theme(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = themes_folder(cx) else {
             return;

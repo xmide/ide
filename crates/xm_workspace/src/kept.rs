@@ -36,6 +36,10 @@ static GIVING_UP: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 /// Stops holding what is at `place`, if anything is. Whether it did, as far as is known
 /// at once: on this machine it goes to the Trash now, and stays where it is if it cannot;
 /// on another it is asked for away from this thread, and [`finish_giving_up`] waits.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "only for files of this machine, whose Trash it is; those of another are deleted through its files"
+)]
 pub(crate) fn give_up(files: &Arc<dyn Files>, place: &Path) -> bool {
     if files.is_local() {
         let gone = place.symlink_metadata().is_ok() && trash(place).is_ok();

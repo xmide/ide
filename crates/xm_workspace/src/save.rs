@@ -6,7 +6,7 @@ use gpui::{AnyView, Context, Entity, EntityId, PromptLevel, Task, Window};
 use xm_editor::{Document, Editor};
 use xm_project::{FileFormat, FileStamp};
 
-use crate::file_tab::{OpenFile, same_file, tab_title};
+use crate::file_tab::{OpenFile, tab_title};
 use crate::{EditorRequest, Workspace};
 
 impl Workspace {
@@ -186,7 +186,9 @@ impl Workspace {
         let format = own.and_then(|own| self.open_files[own].format);
         let format = format.unwrap_or_default();
         let mut others = Vec::new();
-        if let Some(target) = self.open_files.iter().find(|it| same_file(&it.path, &path)) {
+        self.learn_real_path(&path, cx);
+        let is_it = |it: &&OpenFile| self.same_file(&it.path, &path);
+        if let Some(target) = self.open_files.iter().find(is_it) {
             if target.views.contains(&view) {
                 let path = target.path.clone();
                 return self.save_document(document, &path, format, window, cx);

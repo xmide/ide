@@ -82,6 +82,10 @@ pub fn init_icon_themes(folder: Option<PathBuf>, cx: &mut App) {
 }
 
 /// The themes in `folder`, by name. One called as the built-in set cannot be chosen.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the user's icon themes are files of the IDE, on this machine"
+)]
 fn names_in(folder: &Path) -> Vec<SharedString> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     let themes = entries.filter(|entry| IconTheme::is_in(&entry.path()));

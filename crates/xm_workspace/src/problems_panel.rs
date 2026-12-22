@@ -543,7 +543,7 @@ impl Workspace {
         let view = editor.entity_id();
         let mut files = self.open_files.iter();
         let file = files.find(|file| file.views.contains(&view));
-        if !file.is_some_and(|file| crate::file_tab::same_file(&file.path, path)) {
+        if !file.is_some_and(|file| self.same_file(&file.path, path)) {
             return false;
         }
         editor.update(cx, |editor, cx| {

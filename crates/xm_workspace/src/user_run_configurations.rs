@@ -74,6 +74,10 @@ pub const USER_RUN_EXAMPLE: &str = r##"# Your own run configurations for this fo
 "##;
 
 /// Writes the file at `path` with `text`, and the folders it is in, if there is none.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a settings file of the user, or the run file of a folder of this machine; the run file of another machine is written through its files"
+)]
 pub(crate) fn ensure_file(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -305,6 +309,10 @@ pub(crate) fn user_file_problem(text: &str, folder: &Path) -> Option<(Range<usiz
 }
 
 /// What the file of `folder` says, if there is one.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "only for a folder of this machine; the run file of another is read through its files"
+)]
 pub(crate) fn read_user_runs(folder: &Path) -> Option<Result<UserRuns, String>> {
     let text = std::fs::read_to_string(folder.join(USER_RUN_FILE)).ok()?;
     Some(parse_user_file(&text, folder))

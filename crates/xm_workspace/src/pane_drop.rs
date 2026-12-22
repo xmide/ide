@@ -205,6 +205,10 @@ impl Workspace {
     /// Opens what was dropped on `pane`: the files in tabs of that pane, or of a new pane
     /// split off on `side`, the last one active; a file already open goes to its tab. A
     /// folder opens as the project if none is open.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "what is dropped on the window comes from this machine"
+    )]
     pub(crate) fn drop_paths(
         &mut self,
         paths: Vec<PathBuf>,

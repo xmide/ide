@@ -26,6 +26,8 @@
 //!
 //! A window with no folder and no tab has a start screen in the place of the editor area. One
 //! starts so, with the docks hidden: opening a folder shows them.
+// Tests make the folders they work on, on this disk. Outside them, see clippy.toml.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity_bar;
 mod asked_diagnostics;
@@ -103,6 +105,7 @@ mod project;
 mod project_roots;
 mod rail;
 mod rail_order;
+mod real_paths;
 mod recent_folders;
 mod remote;
 mod remote_changes;
@@ -635,6 +638,8 @@ pub struct Workspace {
     remote_tries: u32,
     /// The last write asked for of each file, closed once it ended. See `files.rs`.
     writes: HashMap<std::path::PathBuf, async_channel::Receiver<()>>,
+    /// Where paths really are, as the files said: see `real_paths.rs`.
+    real_paths: HashMap<std::path::PathBuf, Option<std::path::PathBuf>>,
     /// What is known of how the project's tree is being read again (`project.rs`).
     tree_refresh: project::TreeRefresh,
     /// The folders of the project to read as soon as the tree has them: those that lead to
@@ -936,6 +941,7 @@ impl Workspace {
             remote_retry: None,
             remote_tries: 0,
             writes: HashMap::new(),
+            real_paths: HashMap::new(),
             tree_refresh: project::TreeRefresh::default(),
             wanted_folders: HashSet::new(),
             wanted_entries: Vec::new(),

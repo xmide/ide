@@ -22565,3 +22565,72 @@ fn a_recent_folder_of_a_container_is_opened_again_by_the_name_of_the_container(
     });
     cx.update(|_, cx| assert_eq!(RecentFolders::folders(cx), std::slice::from_ref(&there)));
 }
+
+#[gpui::test]
+fn two_spellings_of_a_file_of_another_machine_are_one_file(cx: &mut TestAppContext) {
+    let Some(server) = xm_ssh::test_server::Server::start("spellings") else {
+        return;
+    };
+    let work = server.folder.join("work");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    std::fs::write(work.join("src/a.txt"), "there\n").unwrap();
+    // A link beside the folder to a directory in it.
+    std::os::unix::fs::symlink(work.join("src"), server.folder.join("link")).unwrap();
+    let work = work.canonicalize().unwrap();
+    let beside = work.parent().unwrap().to_path_buf();
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    wait_until(&workspace, "the project", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    });
+    drop(opening);
+    let (real, linked) = (work.join("src/a.txt"), beside.join("link/a.txt"));
+    let open = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path, window, cx)
+        });
+    };
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.forget_closed_tabs(cx);
+            let paths = workspace.open_files.iter().map(|file| file.path.clone());
+            paths.collect::<Vec<_>>()
+        })
+    };
+    let known = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.real_path(path).map(PathBuf::from)
+        })
+    };
+
+    // Through a link: where it really is was asked of that machine, and is inside the
+    // folder, as its path is not.
+    open(&linked, cx);
+    wait_until(&workspace, "where it is", cx, &|cx| {
+        known(&linked, cx).is_some()
+    });
+    assert_eq!(known(&linked, cx), Some(real.clone()));
+    assert_eq!(tabs(cx), std::slice::from_ref(&linked));
+    let place = workspace.read_with(cx, |workspace, _| workspace.debug_place(&linked));
+    assert_eq!(place, (real.clone(), work.clone()));
+
+    // By its other name: for a moment it has a tab of its own, until that machine says
+    // that it is the same file. Then there is one tab again, the first.
+    open(&real, cx);
+    wait_until(&workspace, "one tab", cx, &|cx| {
+        known(&real, cx).is_some() && tabs(cx).len() == 1
+    });
+    assert_eq!(tabs(cx), std::slice::from_ref(&linked));
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.same_file(&linked, &real));
+        assert!(!workspace.same_file(&linked, &work.join("src/none.txt")));
+    });
+    // Asked about before: it goes to the tab at once.
+    open(&real, cx);
+    assert_eq!(tabs(cx), [linked]);
+}

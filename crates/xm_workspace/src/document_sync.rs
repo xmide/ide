@@ -78,11 +78,9 @@ impl Workspace {
         let folder = project.entry(project.root()).path();
         let inside = match file.path.strip_prefix(folder) {
             Ok(inside) => inside.to_path_buf(),
-            // Another spelling of a path inside it, which only the disk of this machine
-            // is asked about: a file of another machine is where its path says.
-            Err(_) if self.machine.is_some() => return None,
+            // Another spelling of a path inside it, as the files said when it was opened.
             Err(_) => {
-                let real = std::fs::canonicalize(&file.path).ok()?;
+                let real = self.real_path(&file.path)?;
                 real.strip_prefix(folder).ok()?.to_path_buf()
             }
         };
@@ -106,6 +104,7 @@ impl Workspace {
         if self.language_servers.is_empty() {
             return;
         }
+        self.learn_open_paths(cx);
         let files = self.routed_files(cx);
         let roots = self.project_roots();
         // Whether the diagnostics some editor shows may no longer be the ones to show.

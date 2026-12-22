@@ -125,6 +125,10 @@ impl Workspace {
     /// Go Back, or Go Forward: shows the place before this one, or the one gone back from,
     /// in its tab or in a new one if its file was closed. A place whose file is gone is
     /// passed over.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "asked only in a window of this machine; a file of another machine is taken to be there"
+    )]
     pub fn go_to_place(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Where the user is now may not have been told yet.
         self.note_place(cx);

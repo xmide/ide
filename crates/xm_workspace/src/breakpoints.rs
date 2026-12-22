@@ -176,7 +176,7 @@ impl Workspace {
     /// `file` as the breakpoints know it: spelled like its tab, if it has one.
     fn breakpoint_file(&self, file: &Path) -> PathBuf {
         let mut open = self.open_files.iter();
-        let open = open.find(|open| crate::file_tab::same_file(&open.path, file));
+        let open = open.find(|open| self.same_file(&open.path, file));
         open.map_or(file, |open| &open.path).to_path_buf()
     }
 

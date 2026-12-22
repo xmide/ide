@@ -209,7 +209,7 @@ impl Workspace {
         // As the folder spells it, if the tab was opened by another name for the same file.
         let path = match path.starts_with(&root) {
             true => path,
-            false => path.canonicalize().unwrap_or(path),
+            false => self.real_path(&path).map(Path::to_path_buf).unwrap_or(path),
         };
         let hidden = xm_project::Excludes::new(&root, &self.file_excludes(cx));
         if !self.show_excluded_files && hidden.excludes(&path, false) {
@@ -444,6 +444,10 @@ impl Workspace {
     /// files that were open in this folder the last time are opened again (`session.rs`).
     ///
     /// Fails, and changes nothing, if the path is not a directory that can be opened.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "Open Folder opens a folder of this machine; one of another goes through open_remote_folder"
+    )]
     pub fn open_folder(
         &mut self,
         path: impl AsRef<Path>,
@@ -552,6 +556,7 @@ impl Workspace {
                 project.start_loading(root);
                 project.listed(root, &real_path, Ok(folder));
                 this.files = files;
+                this.forget_real_paths();
                 this.machine = Some(machine);
                 this.project = Some(project);
                 this.file_index = None;
@@ -606,6 +611,7 @@ impl Workspace {
         // The window is of this machine again: whoever calls this closes its tabs.
         if self.machine.take().is_some() {
             self.files = std::sync::Arc::new(xm_project::LocalFiles);
+            self.forget_real_paths();
         }
         self.remote_connection = None;
         self.remote_watch = None;
