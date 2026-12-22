@@ -96,6 +96,7 @@ mod placeholder_panel;
 mod places;
 mod platform;
 mod problem_marks;
+mod problem_patterns;
 mod problem_steps;
 mod problems_panel;
 mod project;
@@ -116,6 +117,7 @@ mod run_compounds;
 mod run_configurations;
 mod run_controls;
 mod run_file_marks;
+mod run_problems;
 mod run_templates;
 mod running;
 mod save;
@@ -208,6 +210,7 @@ pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use panel_header::{PanelButton, PanelButtonAction};
 pub use placeholder_panel::PlaceholderPanel;
 pub use problem_marks::register_problem_settings;
+pub use problem_patterns::{ProblemPattern, ProblemPatterns};
 pub use problems_panel::ProblemsPanel;
 pub use project_roots::{OpenProjects, ProjectKindRegistry};
 pub use rail::register_rail_settings;
@@ -679,6 +682,8 @@ pub struct Workspace {
     run_controls: Entity<run_controls::RunControls>,
     /// The programs of run configurations started in this window: the last of each.
     runs: Vec<running::Run>,
+    /// What they wrote as problems.
+    run_problems: run_problems::RunProblems,
     runs_started: u64,
     /// Which test each test marker of the open files is for.
     test_marks: test_markers::TestMarks,
@@ -910,6 +915,7 @@ impl Workspace {
             chosen_run: None,
             run_controls,
             runs: Vec::new(),
+            run_problems: run_problems::RunProblems::default(),
             runs_started: 0,
             test_marks: test_markers::TestMarks::default(),
             // Start on the first registered panel.

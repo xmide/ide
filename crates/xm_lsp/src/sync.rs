@@ -103,7 +103,7 @@ fn change_kind(capabilities: &ServerCapabilities) -> TextDocumentSyncKind {
 /// The part of `old` that is different in `new`, and what is there in `new`: everything
 /// between what the two have in common at the start and at the end. `None` if they are the
 /// same.
-fn difference<'a>(old: &str, new: &'a str) -> Option<(Range<usize>, &'a str)> {
+pub fn difference<'a>(old: &str, new: &'a str) -> Option<(Range<usize>, &'a str)> {
     if old == new {
         return None;
     }

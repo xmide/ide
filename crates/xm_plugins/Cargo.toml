@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+regex.workspace = true
 async-channel.workspace = true
 gpui.workspace = true
 image.workspace = true

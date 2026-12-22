@@ -109,7 +109,10 @@ impl Workspace {
         let documents = || self.language_servers.iter().flat_map(|it| &it.documents);
         let mark_of = |path: &Path| {
             let known = documents().find(|open| open.path == path);
-            let path = known.map_or(path, |open| &open.real_path);
+            let path = match known {
+                Some(open) => &open.real_path,
+                None => self.run_problems.real_path(path).unwrap_or(path),
+            };
             marks.get(path).map(|mark| mark.worst)
         };
         let mut tabs = Vec::new();

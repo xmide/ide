@@ -877,6 +877,7 @@ impl Plugins {
                 register_decorator(&manifest, cx);
                 register_tests(&manifest, cx);
                 register_run(&manifest, cx);
+                register_problems(&manifest, cx);
                 register_language_servers(&manifest, &folder, cx);
                 register_debuggers(&manifest, &folder, cx);
                 register_settings(&manifest, cx);
@@ -1617,6 +1618,35 @@ fn register_tests(manifest: &Manifest, cx: &mut App) {
     }
 }
 
+/// How the programs of a plugin's kinds of project write problems (decision-76): what is run
+/// in those projects is read with it, from its next start.
+fn register_problems(manifest: &Manifest, cx: &mut App) {
+    use xm_plugin_api::ProblemSeverity;
+    use xm_workspace::{ProblemPattern, ProblemPatterns, Severity};
+
+    for contributed in &manifest.problems {
+        // A checked manifest has no wrong expression.
+        let lines = contributed.lines.iter().map(|line| regex::Regex::new(line));
+        let Ok(lines) = lines.collect() else {
+            continue;
+        };
+        cx.default_global::<ProblemPatterns>()
+            .register(ProblemPattern {
+                owner: manifest.id.clone(),
+                projects: contributed.projects.clone(),
+                source: contributed.source.clone(),
+                severity: match contributed.severity {
+                    ProblemSeverity::Error => Severity::Error,
+                    ProblemSeverity::Warning => Severity::Warning,
+                    ProblemSeverity::Info => Severity::Information,
+                    ProblemSeverity::Hint => Severity::Hint,
+                },
+                lines,
+                repeats: contributed.repeat,
+            });
+    }
+}
+
 /// Makes a plugin that was just activated and finds run configurations the provider of
 /// those of its project kinds, under its id (decision-36): what the IDE asks goes to the
 /// plugin, on its thread.
@@ -1900,6 +1930,10 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     if manifest.tests.is_some() {
         cx.default_global::<Tests>().unregister_owner(&manifest.id);
     }
+    if !manifest.problems.is_empty() {
+        cx.default_global::<xm_workspace::ProblemPatterns>()
+            .unregister_owner(&manifest.id);
+    }
     if manifest.run.is_some() {
         let registry = cx.default_global::<RunConfigurations>();
         registry.unregister_owner(&manifest.id);
@@ -2070,6 +2104,50 @@ mod tests {
             unregister_contributions(&manifest, cx);
             assert!(cx.global::<DebuggerRegistry>().debuggers().is_empty());
             assert!(!cx.global::<BreakpointLanguages>().allows("card"));
+        });
+    }
+
+    #[gpui::test]
+    fn how_a_plugin_says_problems_are_written_is_known_while_it_is_active(cx: &mut TestAppContext) {
+        use xm_workspace::{ProblemPatterns, Severity};
+        let manifest = r#"
+            id = "acme.cards"
+            name = "Cards"
+            version = "1.0.0"
+            api_version = "0.1"
+
+            [[contributes.projects]]
+            id = "deck"
+            markers = ["cards.toml"]
+
+            [[contributes.problems]]
+            projects = ["deck"]
+            source = "card-check"
+            lines = ['^(?<file>.+)$', '^ (?<line>\d+) (?<message>.+)$']
+            severity = "info"
+            repeat = true
+        "#;
+        let manifest = Manifest::parse(manifest).unwrap();
+        cx.update(|cx| {
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+            register_problems(&manifest, cx);
+            let known: Vec<_> = cx.global::<ProblemPatterns>().iter().cloned().collect();
+            let [known] = &known[..] else {
+                panic!("not one");
+            };
+            assert_eq!(
+                (&*known.owner, &*known.source),
+                ("acme.cards", "card-check")
+            );
+            assert_eq!(known.projects, ["deck"]);
+            assert_eq!(
+                (known.severity, known.repeats),
+                (Severity::Information, true)
+            );
+            assert!(known.lines[1].is_match(" 3 torn"));
+            unregister_contributions(&manifest, cx);
+            assert_eq!(cx.global::<ProblemPatterns>().iter().count(), 0);
         });
     }
 

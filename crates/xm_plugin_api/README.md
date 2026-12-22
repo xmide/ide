@@ -731,7 +731,8 @@ contribute what the IDE does by itself:
 - kinds of project (`contributes.projects`),
 - languages, with their grammars (`contributes.languages`),
 - language servers (`contributes.language-servers`, with the capability `process`),
-- debuggers (`contributes.debuggers`).
+- debuggers (`contributes.debuggers`),
+- how problems are written in the output of what is run (`contributes.problems`).
 
 A whole language plugin, with nothing to build but the grammar:
 
@@ -917,6 +918,52 @@ is, read the project's files with `guest::files`, or ask a tool with
 `process::spawn_background`, which does need `process`. With `debug`, the configuration can
 also be debugged; without, only run. The user adds configurations of their own in
 `.xmide/run.toml`, which are listed with the plugins'.
+
+## Problems in the output of what is run
+
+A compiler or a linter without a language server only prints what it finds. A plugin says how
+that is written, and the IDE lists it in the Problems panel and underlines it (decision-76):
+
+```toml
+[[contributes.problems]]
+projects = ["cargo"]         # ids of `contributes.projects` of this plugin
+source = "rustc"             # what found them, for the user
+lines = [
+    '^(?<severity>error|warning)(\[(?<code>\w+)\])?: (?<message>.+)$',
+    '^ *--> (?<file>.+):(?<line>\d+):(?<column>\d+)$',
+]
+```
+
+`lines` has a [regular expression](https://docs.rs/regex/latest/regex/#syntax) for each line a
+problem takes, which follow each other in the output. Write them between single quotes, where
+TOML leaves `\` alone. Their groups are the parts of the problem:
+
+- `file`, `line` and `message` are needed, in any of the lines. A file that is not absolute is
+  looked for from the folder the program runs in, and then from the folders above it up to the
+  root of the run. One that is not there is no problem.
+- `column`, or else the whole line is underlined; `end_line` and `end_column`, the place after
+  its last character. Lines and columns count from one, and columns in characters.
+- `severity`: what starts with `err`, `fatal`, `warn`, `info`, `note`, `hint` or `help`, or is
+  `E`, `F` or `W`. For any other, and without the group, the key `severity` says it: `"error"`
+  (the default), `"warning"`, `"info"` or `"hint"`.
+- `code`: its name for the program, as `E0308`.
+
+Some programs write the file once and its problems below it. With `repeat = true` the last line
+can come any number of times, and what the lines before it said is for all of them:
+
+```toml
+lines = [
+    '^(?<file>/.+)$',
+    '^ +(?<line>\d+):(?<column>\d+) +(?<severity>error|warning) +(?<message>.+?) {2,}(?<code>\S+)$',
+]
+repeat = true
+```
+
+The output of every run whose folder is inside a project of those kinds is read: the plugin's
+configurations, the user's, and what is built before debugging. Colours are taken off first.
+The problems stay until the same thing is run again. One that a language server says too is
+listed once, as the server says it: the same place and severity, and the same code or first
+line of the message. It needs no component and no capability.
 
 ## Tests
 

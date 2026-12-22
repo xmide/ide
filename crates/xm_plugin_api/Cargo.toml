@@ -7,8 +7,12 @@ publish = false
 [features]
 # The guest side: bindings and the `Plugin` trait for crates that are plugins.
 guest = ["dep:wit-bindgen"]
+# The IDE's side: the regular expressions of a manifest are checked too. Not for plugins,
+# whose lock files would have to follow what this needs.
+host = ["dep:regex"]
 
 [dependencies]
+regex = { workspace = true, optional = true }
 serde.workspace = true
 toml.workspace = true
 wit-bindgen = { workspace = true, optional = true }

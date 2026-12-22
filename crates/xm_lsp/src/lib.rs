@@ -46,7 +46,7 @@ pub use position::PositionEncoding;
 pub use rename::{RenameTarget, prepares_rename, provides_rename, rename_target};
 pub use server::{LanguageServer, ServerEvent, ServerSpec, file_uri};
 pub use symbols::{FoundSymbol, provides_workspace_symbols, workspace_symbols};
-pub use sync::{SyncedDocument, client_capabilities};
+pub use sync::{SyncedDocument, client_capabilities, difference};
 pub use watched_files::FileWatchers;
 pub use workspace_edit::{FileOperation, WorkspaceEdit, text_edit_ranges, workspace_edit};
 pub use xm_process::{Error, Exit, STOP_TIMEOUT, StartError};

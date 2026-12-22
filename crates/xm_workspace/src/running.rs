@@ -12,6 +12,7 @@ use async_channel::Receiver;
 use gpui::{App, Context, SharedString, Task};
 use xm_run::{RunEvent, RunSpec, Running};
 
+use crate::problem_patterns::OutputReader;
 use crate::{OutputChannels, RunConfiguration, RunConfigurations, Workspace};
 
 /// How a run stands.
@@ -53,12 +54,21 @@ pub(crate) struct Run {
     pending: Vec<u8>,
     /// Whether what it printed last did not end its line.
     midline: bool,
+    /// Finds the problems in what it prints, and the folder it runs in, from which it may
+    /// name their files.
+    reader: OutputReader,
+    folder: PathBuf,
     _news: Option<Task<()>>,
 }
 
 impl Run {
     fn is(&self, owner: &str, root: &Path, id: &str) -> bool {
         self.state.owner == owner && self.state.root == root && self.state.id == id
+    }
+
+    /// Whether it is the start `serial`.
+    pub(crate) fn is_start(&self, serial: u64) -> bool {
+        self.serial == serial
     }
 
     fn print(&mut self, text: &str, cx: &mut Context<Workspace>) {
@@ -257,6 +267,7 @@ impl Workspace {
         channels.open(channel.clone(), title);
         channels.clear(&channel);
 
+        let cwd = cwd.unwrap_or_else(|| root.to_path_buf());
         self.runs_started += 1;
         let serial = self.runs_started;
         let mut run = Run {
@@ -274,6 +285,8 @@ impl Workspace {
             process: None,
             pending: Vec::new(),
             midline: false,
+            reader: self.output_reader(&cwd, cx),
+            folder: cwd.clone(),
             _news: None,
         };
         // What is run, as the user would type it.
@@ -281,7 +294,6 @@ impl Workspace {
         command.extend(args.iter().cloned());
         run.say(&format!("> {}", command.join(" ")), cx);
 
-        let cwd = cwd.unwrap_or_else(|| root.to_path_buf());
         let spec = RunSpec {
             program,
             args,
@@ -309,6 +321,8 @@ impl Workspace {
             }
         };
         self.runs.push(run);
+        // Those of its last run are gone.
+        self.sync_run_problems(cx);
         cx.notify();
         launched
     }
@@ -319,7 +333,7 @@ impl Workspace {
         let Some(run) = runs.find(|run| run.serial == serial) else {
             return;
         };
-        match event {
+        let written = match event {
             RunEvent::Output(bytes) => {
                 // A character cut in two is shown once it is whole.
                 run.pending.extend(bytes);
@@ -330,10 +344,14 @@ impl Workspace {
                 let text = String::from_utf8_lossy(&run.pending[..whole]).into_owned();
                 run.pending.drain(..whole);
                 run.print(&text, cx);
+                run.reader.read(&text)
             }
             RunEvent::Exited(code) => {
                 let rest = std::mem::take(&mut run.pending);
-                run.print(&String::from_utf8_lossy(&rest), cx);
+                let rest = String::from_utf8_lossy(&rest);
+                run.print(&rest, cx);
+                let mut written = run.reader.read(&rest);
+                written.extend(run.reader.end_line());
                 run.process = None;
                 let (status, line) = match code {
                     _ if run.stopping => (RunStatus::Stopped, "Stopped.".to_string()),
@@ -349,8 +367,11 @@ impl Workspace {
                 run.state.status = status;
                 run.say(&line, cx);
                 cx.notify();
+                written
             }
-        }
+        };
+        let (folder, root) = (run.folder.clone(), run.state.root.clone());
+        self.problems_written(serial, &folder, &root, written, cx);
     }
 
     /// Another folder is opened, or the window closes: what runs is stopped, and what the
@@ -364,5 +385,6 @@ impl Workspace {
         for run in &runs {
             channels.remove(&run.channel);
         }
+        self.sync_run_problems(cx);
     }
 }

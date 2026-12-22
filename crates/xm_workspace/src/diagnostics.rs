@@ -156,14 +156,23 @@ impl Diagnostic {
 #[derive(Clone, Copy, Debug)]
 pub struct ListedProblem<'a> {
     pub problem: &'a Problem,
-    place: Place<'a>,
+    pub(crate) place: Place<'a>,
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Place<'a> {
+pub(crate) enum Place<'a> {
     /// The byte of the text of an open file.
     InText(&'a str, usize, PositionEncoding),
     Published(Position, PositionEncoding),
+}
+
+impl Place<'_> {
+    pub(crate) fn position(&self) -> Position {
+        match self {
+            Self::InText(text, offset, encoding) => encoding.position(text, *offset),
+            Self::Published(position, _) => *position,
+        }
+    }
 }
 
 /// A line and a character, from zero, and how characters are counted there.
@@ -177,10 +186,8 @@ impl ListedProblem<'_> {
     }
 
     pub(crate) fn place(&self) -> ProblemPlace {
-        match self.place {
-            Place::InText(text, offset, encoding) => (encoding.position(text, offset), encoding),
-            Place::Published(position, encoding) => (position, encoding),
-        }
+        let (Place::InText(_, _, encoding) | Place::Published(_, encoding)) = self.place;
+        (self.place.position(), encoding)
     }
 
     /// The byte of `text`, that of its file as it is now, it starts at.
@@ -279,7 +286,7 @@ impl Workspace {
 
     /// The diagnostics of the open file at `path`, from all its servers, in the order of
     /// the text; with them, what the IDE itself finds wrong in a file of its own
-    /// (`run_file_marks.rs`). The range of one with no text to be shown on is empty.
+    /// (`run_file_marks.rs`) and what runs wrote (`run_problems.rs`). The range of one with no text to be shown on is empty.
     pub fn diagnostics_of(&self, path: &Path) -> Vec<Diagnostic> {
         let documents = self
             .language_servers
@@ -289,12 +296,14 @@ impl Workspace {
         let mut diagnostics: Vec<Diagnostic> =
             of_file.flat_map(|open| open.problems()).cloned().collect();
         diagnostics.extend(self.run_file_problem_of(path));
+        self.run_problems.add_to(path, &mut diagnostics);
         diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.problem.severity));
         diagnostics
     }
 
     /// The problems the language servers of this window report, in all the files they
-    /// looked at, and what the IDE itself finds in a file of its own that is open, by file:
+    /// looked at, what the IDE itself finds in a file of its own that is open, and what the
+    /// runs wrote that no server says (`run_problems.rs`), by file:
     /// the path in the open folder as that folder really is. Those of a file are in the
     /// order they were given.
     pub fn problems(&self) -> BTreeMap<&Path, Vec<ListedProblem<'_>>> {
@@ -332,6 +341,7 @@ impl Workspace {
                 file.extend(problems.map(listed));
             }
         }
+        self.run_problems.list_in(&mut files);
         files
     }
 

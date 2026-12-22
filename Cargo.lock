@@ -8506,6 +8506,7 @@ dependencies = [
 name = "xm_plugin_api"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "serde",
  "toml 1.2.3+spec-1.1.0",
  "wit-bindgen 0.64.0",
@@ -8537,6 +8538,7 @@ dependencies = [
  "async-channel 2.5.0",
  "gpui",
  "image",
+ "regex",
  "serde_json",
  "xm_actions",
  "xm_editor",
@@ -8661,6 +8663,7 @@ dependencies = [
  "image",
  "objc2",
  "objc2-app-kit",
+ "regex",
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",

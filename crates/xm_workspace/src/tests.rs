@@ -8078,6 +8078,195 @@ fn what_a_server_both_publishes_and_answers_is_shown_once(cx: &mut TestAppContex
     assert_eq!(lines, 3);
 }
 
+/// Says how the programs of a deck of cards write problems: `file:line:column: message`, the
+/// column if they know it.
+fn declare_card_problems(cx: &mut App) {
+    let line = r"^(?<file>[^ :]+):(?<line>\d+)(:(?<column>\d+))?: (?<message>.+)$";
+    cx.default_global::<crate::ProblemPatterns>()
+        .register(crate::ProblemPattern {
+            owner: "cards".into(),
+            projects: vec!["deck".into()],
+            source: "check".into(),
+            severity: crate::Severity::Error,
+            lines: vec![regex::Regex::new(line).unwrap()],
+            repeats: false,
+        });
+}
+
+/// Runs a check that writes `report` in `folder`, for the root `home`, until it ends.
+fn run_check(
+    workspace: &Entity<Workspace>,
+    home: &std::path::Path,
+    folder: &str,
+    report: &str,
+    cx: &mut gpui::VisualTestContext,
+) {
+    std::fs::write(home.join("report.txt"), report).unwrap();
+    let check = RunConfiguration {
+        id: "check".into(),
+        label: "Check".into(),
+        program: "cat".into(),
+        args: vec![home.join("report.txt").to_string_lossy().into_owned()],
+        cwd: Some(home.join(folder)),
+        env: Vec::new(),
+        debug: None,
+    };
+    cx.update(|_, cx| {
+        let all = cx.default_global::<RunConfigurations>();
+        all.add_root("acme", home);
+        assert!(all.set("acme", home, vec![check]));
+    });
+    let start = |workspace: &mut Workspace, cx: &mut gpui::Context<Workspace>| {
+        workspace.start_run("acme", home, "check", cx)
+    };
+    assert!(workspace.update(cx, start));
+    let started = std::time::Instant::now();
+    let running = |workspace: &Workspace| {
+        workspace.run_status("acme", home, "check") == Some(&RunStatus::Running)
+    };
+    while workspace.read_with(cx, |workspace, _| running(workspace)) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+}
+
+/// Every problem of the window: its file from `home`, its line from one and what it says.
+fn all_problems(
+    workspace: &Entity<Workspace>,
+    home: &std::path::Path,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<String> {
+    workspace.read_with(cx, |workspace, _| {
+        let mut all = Vec::new();
+        for (path, problems) in workspace.problems() {
+            let path = path.strip_prefix(home).unwrap_or(path).display();
+            for it in problems {
+                let line = it.start().line + 1;
+                all.push(format!("{path} {line} {}", it.problem.message));
+            }
+        }
+        all
+    })
+}
+
+#[gpui::test]
+fn what_a_run_writes_as_problems_is_listed_until_it_runs_again(cx: &mut TestAppContext) {
+    let files = ["app/cards.toml", "app/a.card", "app/sub/b.card", "c.card"];
+    let folder = TestFolder::new("run-problems", &files);
+    let home = folder.0.canonicalize().unwrap();
+    let a = folder.0.join("app/a.card");
+    std::fs::write(&a, "one two\n  three\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        declare_card_server(&[], cx);
+        declare_card_problems(cx);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+
+    // From a folder inside the project, a file can be named from a folder above. What is said
+    // twice is listed once, and what is of no file is not.
+    let report = "a.card:1:5: torn\nb.card:7: lost\na.card:1:5: torn\nnone.card:1:1: gone\n\
+                  a.card:2: bent\ndone\n";
+    run_check(&workspace, &home, "app/sub", report, cx);
+    let listed = [
+        "app/a.card 1 torn",
+        "app/a.card 2 bent",
+        "app/sub/b.card 7 lost",
+    ];
+    assert_eq!(all_problems(&workspace, &home, cx), listed);
+    let counts = workspace.read_with(cx, |workspace, _| workspace.problem_counts());
+    assert_eq!(counts, (3, 0));
+
+    // In the open file they are the word and the line, underlined, and follow its text.
+    let ranges = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let found = workspace.diagnostics_of(&a);
+            let ranges: Vec<_> = found.into_iter().map(|it| it.range).collect();
+            let editor = workspace.active_editor(cx).unwrap().read(cx);
+            assert_eq!(editor.underlines().len(), ranges.len());
+            ranges
+        })
+    };
+    assert_eq!(ranges(cx), [4..7, 10..15]);
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(ranges(cx), [6..9, 12..17]);
+    let moved = [
+        "app/a.card 2 torn",
+        "app/a.card 3 bent",
+        "app/sub/b.card 7 lost",
+    ];
+    assert_eq!(all_problems(&workspace, &home, cx), moved);
+
+    // Run again, only what it writes now is there; out of the project it is not read.
+    run_check(&workspace, &home, "app", "a.card:3:3: bent\n", cx);
+    assert_eq!(all_problems(&workspace, &home, cx), ["app/a.card 3 bent"]);
+    assert_eq!(ranges(cx).len(), 1);
+    run_check(&workspace, &home, "", "c.card:1:1: torn\n", cx);
+    assert!(all_problems(&workspace, &home, cx).is_empty());
+    assert!(ranges(cx).is_empty());
+
+    // They go with the folder.
+    run_check(&workspace, &home, "app", "a.card:3:3: bent\n", cx);
+    assert_eq!(all_problems(&workspace, &home, cx).len(), 1);
+    let other = TestFolder::new("run-problems-other", &["x.txt"]);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&other.0, window, cx).unwrap();
+        assert!(workspace.runs().next().is_none() && workspace.problems().is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_problem_of_a_run_that_a_language_server_says_too_is_listed_once(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("run-twice", &["app/cards.toml", "app/a.card", "app/b.card"]);
+    let home = folder.0.canonicalize().unwrap();
+    let a = folder.0.join("app/a.card");
+    for file in ["app/a.card", "app/b.card"] {
+        std::fs::write(home.join(file), "one\ntwo\n").unwrap();
+    }
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        declare_card_server(&["--diagnose".to_owned()], cx);
+        declare_card_problems(cx);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    wait_for_messages(&workspace, &a, &["an error", "a warning"], cx);
+    let before = all_problems(&workspace, &home, cx);
+
+    // One the server says too, with its column and without it, and one it does not.
+    let report = "a.card:1:2: an error\na.card:1: an error\na.card:1:2: another\n";
+    run_check(&workspace, &home, "app", report, cx);
+    let after = all_problems(&workspace, &home, cx);
+    let more: Vec<_> = after.iter().filter(|it| !before.contains(it)).collect();
+    assert_eq!(more, ["app/a.card 1 another"]);
+    assert_eq!(after.len(), before.len() + 1);
+    // They stay one when the text moves.
+    cx.simulate_input("x");
+    assert_eq!(all_problems(&workspace, &home, cx).len(), after.len());
+    let shown = workspace.read_with(cx, |workspace, _| workspace.diagnostics_of(&a).len());
+    assert_eq!(shown, 3);
+
+    // The panel has them in the order of the text, whoever says them.
+    run_check(&workspace, &home, "app", "a.card:2:1: last\n", cx);
+    workspace.read_with(cx, |workspace, _| {
+        let problems = workspace.problems();
+        let mut errors: Vec<_> = problems[&*home.join("app/a.card")].iter().collect();
+        errors.retain(|it| it.problem.severity == crate::Severity::Error);
+        errors.sort_by_key(|it| it.order());
+        let said: Vec<_> = errors.iter().map(|it| &*it.problem.message).collect();
+        assert_eq!(said, ["an error", "last"]);
+    });
+}
+
 #[gpui::test]
 fn the_problems_of_a_file_are_kept_whole_whether_it_is_open_or_not(cx: &mut TestAppContext) {
     let files = ["app/cards.toml", "app/a.card", "app/quiet.card"];

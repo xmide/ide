@@ -105,7 +105,7 @@ xm_dap = { path = "crates/xm_dap" }
 xm_icons = { path = "crates/xm_icons" }
 xm_lsp = { path = "crates/xm_lsp" }
 xm_markdown = { path = "crates/xm_markdown" }
-xm_plugin_api = { path = "crates/xm_plugin_api" }
+xm_plugin_api = { path = "crates/xm_plugin_api", features = ["host"] }
 xm_plugin_host = { path = "crates/xm_plugin_host" }
 xm_plugins = { path = "crates/xm_plugins" }
 xm_process = { path = "crates/xm_process" }

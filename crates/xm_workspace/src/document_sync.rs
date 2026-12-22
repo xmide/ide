@@ -99,7 +99,10 @@ impl Workspace {
     /// Tells each ready server what changed among its documents since it was last told:
     /// those that are no longer its own are closed, the new ones opened, and the ones whose
     /// text is different are brought up to date.
+    ///
+    /// The problems of runs are brought up to date first, with a server or without.
     pub(crate) fn sync_documents(&mut self, cx: &mut Context<Self>) {
+        self.sync_run_problems(cx);
         if self.language_servers.is_empty() {
             return;
         }

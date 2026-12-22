@@ -8,6 +8,7 @@ publish = false
 async-channel.workspace = true
 futures.workspace = true
 gpui.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

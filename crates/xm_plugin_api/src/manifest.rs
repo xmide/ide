@@ -131,6 +131,23 @@
 //!                              # projects (decision-36)
 //! projects = ["cargo"]         # the project kinds, declared above, in whose roots it does
 //!
+//! [[contributes.problems]]     # optional, any number: how a program of some projects writes
+//!                              # a problem in its output, for the IDE to list it when it is
+//!                              # run (decision-76)
+//! projects = ["cargo"]         # the project kinds, declared above, in whose roots it does
+//! source = "rustc"             # what found them, for the user
+//! lines = [                    # a regular expression for each line a problem takes, one
+//!                              # after the other; what their groups are called says what they
+//!                              # are: file, line and message, and if they are written column,
+//!                              # end_line, end_column, severity and code
+//!     '^(?<severity>error|warning)(\[(?<code>\w+)\])?: (?<message>.+)$',
+//!     '^ *--> (?<file>.+):(?<line>\d+):(?<column>\d+)$',
+//! ]
+//! severity = "error"           # optional: how bad one is that does not say: "error" (the
+//!                              # default), "warning", "info" or "hint"
+//! repeat = false               # optional, only with several lines: whether the last one can
+//!                              # come again, for another problem of the same file
+//!
 //! [contributes.excludes]       # optional, once: files and folders left out while the plugin
 //!                              # is active, as by the user's settings (decision-67); patterns
 //!                              # as in a .gitignore, from the root of the project
@@ -646,6 +663,46 @@ pub struct RunContribution {
     pub projects: Vec<String>,
 }
 
+/// How a program writes a problem in its output (decision-76), for the IDE to find those of
+/// what is run in the plugin's projects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProblemsContribution {
+    /// The ids of project kinds of this plugin; at least one.
+    pub projects: Vec<String>,
+    /// What found the problems, for the user.
+    pub source: String,
+    /// A regular expression for each of the lines of a problem; at least one. Among them
+    /// they have the groups `file`, `line` and `message`, and no other than
+    /// [`PROBLEM_PARTS`].
+    pub lines: Vec<String>,
+    /// How bad a problem is that does not say.
+    pub severity: ProblemSeverity,
+    /// Whether the last line can come again, for another problem with the same start.
+    pub repeat: bool,
+}
+
+/// What the groups of [`ProblemsContribution::lines`] can be called, the needed ones first.
+pub const PROBLEM_PARTS: [&str; 8] = [
+    "file",
+    "line",
+    "message",
+    "column",
+    "end_line",
+    "end_column",
+    "severity",
+    "code",
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProblemSeverity {
+    #[default]
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+
 /// What a plugin leaves out of the project while it is active (decision-67): patterns as in
 /// a `.gitignore`, from the root of the project, as the user's `files.exclude` and
 /// `search.exclude`.
@@ -895,6 +952,7 @@ pub struct Manifest {
     pub decorations: Option<DecorationsContribution>,
     pub tests: Option<TestsContribution>,
     pub run: Option<RunContribution>,
+    pub problems: Vec<ProblemsContribution>,
     pub settings: Vec<SettingContribution>,
     pub excludes: ExcludesContribution,
 }
@@ -958,8 +1016,22 @@ struct RawContributions {
     tests: Option<RawTests>,
     run: Option<RawRun>,
     #[serde(default)]
+    problems: Vec<RawProblems>,
+    #[serde(default)]
     settings: Vec<RawSetting>,
     excludes: Option<RawExcludes>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProblems {
+    projects: Vec<String>,
+    source: String,
+    lines: Vec<String>,
+    #[serde(default)]
+    severity: ProblemSeverity,
+    #[serde(default)]
+    repeat: bool,
 }
 
 #[derive(Deserialize)]
@@ -1167,6 +1239,37 @@ struct RawTests {
 struct RawRun {
     #[serde(default)]
     projects: Vec<String>,
+}
+
+/// Checks the expressions of the lines of a problem, the list at `field`.
+#[cfg(feature = "host")]
+fn check_problem_lines(field: &str, lines: &[String]) -> Result<(), ManifestError> {
+    let mut parts = HashSet::new();
+    for (at, line) in lines.iter().enumerate() {
+        let wrong = |message: String| Err(invalid(format!("{field}[{at}]"), message));
+        let line = match regex::Regex::new(line) {
+            Ok(line) => line,
+            Err(error) => return wrong(error.to_string()),
+        };
+        for name in line.capture_names().flatten() {
+            if !PROBLEM_PARTS.contains(&name) {
+                let all = PROBLEM_PARTS.join(", ");
+                return wrong(format!("the group '{name}' is not one of: {all}"));
+            }
+            parts.insert(name.to_owned());
+        }
+    }
+    // Without these there is nothing to list.
+    match PROBLEM_PARTS[..3].iter().find(|it| !parts.contains(**it)) {
+        Some(missing) => Err(invalid(field, format!("no line has the group '{missing}'"))),
+        None => Ok(()),
+    }
+}
+
+/// A plugin does not read manifests: see the feature `host`.
+#[cfg(not(feature = "host"))]
+fn check_problem_lines(_: &str, _: &[String]) -> Result<(), ManifestError> {
+    Ok(())
 }
 
 /// The `buttons` of a view at `location`, the list at `field`, for `commands` of the plugin.
@@ -1820,6 +1923,28 @@ impl Manifest {
             None => None,
         };
 
+        let mut problems = Vec::new();
+        for (index, raw) in raw.contributes.problems.into_iter().enumerate() {
+            let field = |key: &str| format!("contributes.problems[{index}].{key}");
+            let declared = projects.iter().map(|kind| &kind.id);
+            let list = "contributes.projects";
+            check_references(&field("projects"), &raw.projects, list, declared)?;
+            if raw.source.trim().is_empty() {
+                return Err(invalid(field("source"), "must not be empty"));
+            }
+            check_problem_lines(&field("lines"), &raw.lines)?;
+            if raw.repeat && raw.lines.len() < 2 {
+                return Err(invalid(field("repeat"), "only with several lines"));
+            }
+            problems.push(ProblemsContribution {
+                projects: raw.projects,
+                source: raw.source,
+                lines: raw.lines,
+                severity: raw.severity,
+                repeat: raw.repeat,
+            });
+        }
+
         let mut seen = HashSet::new();
         let mut settings = Vec::new();
         for (index, raw) in raw.contributes.settings.into_iter().enumerate() {
@@ -1889,6 +2014,7 @@ impl Manifest {
             decorations,
             tests,
             run,
+            problems,
             settings,
             excludes,
         })
@@ -2167,6 +2293,61 @@ description = "Where the checker is."
             manifest.settings[0].description,
             "Checks the file each time it is saved."
         );
+    }
+
+    #[cfg(feature = "host")]
+    #[test]
+    fn how_a_plugins_programs_write_problems_is_read_and_needs_no_component() {
+        let start = "id = \"acme.c\"\nname = \"C\"\nversion = \"1.0.0\"\napi_version = \"0.1\"\n\
+                     [[contributes.projects]]\nid = \"make\"\nmarkers = [\"Makefile\"]\n\
+                     [[contributes.problems]]\n";
+        let with = |keys: &str| Manifest::parse(&format!("{start}{keys}"));
+        let line = "'^(?<file>.+):(?<line>\\d+): (?<message>.+)$'";
+        let head = "projects = [\"make\"]\nsource = \"gcc\"";
+        let read = with(&format!("{head}\nlines = [{line}]")).unwrap();
+        let expected = ProblemsContribution {
+            projects: vec!["make".into()],
+            source: "gcc".into(),
+            lines: vec![line.trim_matches('\'').into()],
+            severity: ProblemSeverity::Error,
+            repeat: false,
+        };
+        assert_eq!(read.problems, [expected]);
+        let more = format!("{head}\nlines = ['^In', {line}]\nseverity = \"info\"\nrepeat = true");
+        let read = with(&more).unwrap().problems.remove(0);
+        assert_eq!((read.severity, read.repeat), (ProblemSeverity::Info, true));
+
+        for (keys, field) in [
+            (
+                "projects = []\nsource = \"a\"\nlines = []".into(),
+                "projects",
+            ),
+            (
+                "projects = [\"b\"]\nsource = \"a\"\nlines = []".into(),
+                "projects[0]",
+            ),
+            (
+                "projects = [\"make\"]\nsource = \" \"\nlines = []".into(),
+                "source",
+            ),
+            (format!("{head}\nlines = []"), "lines"),
+            (format!("{head}\nlines = ['(?<file>a)(?<line>1)']"), "lines"),
+            (format!("{head}\nlines = [{line}, '(']"), "lines[1]"),
+            (
+                format!("{head}\nlines = [{line}, '(?<text>a)']"),
+                "lines[1]",
+            ),
+            (format!("{head}\nlines = [{line}]\nrepeat = true"), "repeat"),
+        ] {
+            match with(&keys) {
+                Err(ManifestError::Invalid { field: found, .. }) => {
+                    assert_eq!(found, format!("contributes.problems[0].{field}"));
+                }
+                other => panic!("{keys}: {other:?}"),
+            }
+        }
+        let bad = with(&format!("{head}\nlines = [{line}]\nseverity = \"bad\""));
+        assert!(matches!(bad, Err(ManifestError::Syntax(_))));
     }
 
     #[test]

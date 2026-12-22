@@ -176,6 +176,12 @@ debug = true
 [contributes.run]
 projects = ["cards"]
 
+# How what is run there writes what is wrong with a card: "birthday.greeting:3: no name".
+[[contributes.problems]]
+projects = ["cards"]
+source = "cards"
+lines = ['^(?<file>.+\.greeting):(?<line>\d+): (?<message>.+)$']
+
 # What it greets with, for the user or in a project.
 [[contributes.settings]]
 key = "greeting"
