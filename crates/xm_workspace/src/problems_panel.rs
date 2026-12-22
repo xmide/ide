@@ -424,16 +424,12 @@ impl ProblemsPanel {
     /// The field, the buttons and, while something is hidden, how many problems are shown.
     fn render_filter(&self, shown: usize, all: usize, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
-        let field = div()
+        let field = xm_theme::field(cx)
             .debug_selector(|| "problems-filter".into())
             .flex_1()
             .max_w(px(360.0))
             .min_w_0()
-            .px_1()
-            .py(px(2.0))
-            .rounded_sm()
-            .bg(colors.input_background)
-            .child(self.filter_editor.clone());
+            .child(div().flex_1().min_w_0().child(self.filter_editor.clone()));
         let buttons = SEVERITIES.map(|(severity, name)| {
             let is_hidden = self.hidden.contains(&severity);
             let (drawing, color) = severity_icon(severity, &colors);

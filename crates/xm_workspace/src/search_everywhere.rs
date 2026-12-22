@@ -288,13 +288,9 @@ impl SearchEverywhere {
 impl Render for SearchEverywhere {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
-        let input = div()
+        let input = xm_theme::field(cx)
             .mb(px(4.0))
-            .px(px(10.0))
-            .py(px(5.0))
-            .rounded(xm_theme::CONTROL_RADIUS)
-            .bg(colors.input_background)
-            .child(self.query_editor.clone());
+            .child(div().flex_1().min_w_0().child(self.query_editor.clone()));
         let muted = |text: SharedString| {
             div()
                 .flex_none()

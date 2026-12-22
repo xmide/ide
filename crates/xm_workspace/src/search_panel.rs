@@ -34,7 +34,7 @@ use gpui::{
     Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px,
     uniform_list,
 };
-use gpui::{PromptLevel, StrikethroughStyle};
+use gpui::{Div, PromptLevel, StrikethroughStyle};
 use xm_editor::{Editor, EditorEvent};
 use xm_icons::Icon;
 use xm_project::{FileMatches, LineMatch, Replacer, SearchQuery, SearchScope, TextSearch};
@@ -941,23 +941,19 @@ impl SearchPanel {
     }
 }
 
+/// The box of a field of the panel: as wide as there is room.
+fn field(cx: &App) -> Div {
+    xm_theme::field(cx).flex_1().min_w_0().gap_1()
+}
+
 impl Render for SearchPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
-        let field = || {
-            div()
-                .w_full()
-                .px_1()
-                .py(px(2.0))
-                .rounded_sm()
-                .bg(colors.input_background)
-        };
+        // Each as wide as there is room, around its editor.
+        let around = |editor: &Entity<Editor>| div().flex_1().min_w_0().child(editor.clone());
         let label = |text: &'static str| div().text_xs().text_color(colors.text_muted).child(text);
-        let query = field()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(div().flex_1().min_w_0().child(self.query_editor.clone()))
+        let query = field(cx)
+            .child(around(&self.query_editor))
             .child(self.render_toggle(Toggle::MatchCase, cx))
             .child(self.render_toggle(Toggle::WholeWord, cx))
             .child(self.render_toggle(Toggle::Regex, cx));
@@ -981,7 +977,7 @@ impl Render for SearchPanel {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(query)
+                    .child(div().flex().child(query))
                     .when(self.replace_open, |this| {
                         let replace_all = div()
                             .id("replace-all")
@@ -1004,7 +1000,7 @@ impl Render for SearchPanel {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(field().child(self.replace_editor.clone()))
+                                .child(field(cx).child(around(&self.replace_editor)))
                                 .child(replace_all),
                         )
                     }),
@@ -1024,9 +1020,17 @@ impl Render for SearchPanel {
                 .gap(px(2.0))
                 .pl(px(20.0))
                 .child(label("files to include"))
-                .child(field().child(self.include_editor.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .child(field(cx).child(around(&self.include_editor))),
+                )
                 .child(label("files to exclude").mt_1())
-                .child(field().child(self.exclude_editor.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .child(field(cx).child(around(&self.exclude_editor))),
+                )
         });
         let status = match &self.error {
             Some(error) => Some(div().text_color(gpui::red()).child(error.clone())),

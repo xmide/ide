@@ -1030,14 +1030,20 @@ impl Explorer {
                 };
                 let label = match shown {
                     Shown::Label(label) => label.into_any_element(),
-                    Shown::NameField => div()
+                    // The shared field, as tall as its row, with the border of what is
+                    // being typed in.
+                    Shown::NameField => xm_theme::field(cx)
+                        .h_full()
                         .flex_1()
                         .min_w_0()
                         .px_1()
-                        .border_1()
+                        .rounded(px(5.0))
                         .border_color(colors.accent)
-                        .bg(colors.input_background)
-                        .children(name_editor.clone())
+                        .children(
+                            name_editor
+                                .clone()
+                                .map(|editor| div().flex_1().min_w_0().child(editor)),
+                        )
                         .into_any_element(),
                     Shown::Error(message) => div()
                         .flex_1()
