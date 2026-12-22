@@ -41,7 +41,7 @@ impl FolderElsewhere for Reach {
 
     fn list(&self, root: &Path) -> Result<Vec<String>, String> {
         match self.through() {
-            Some((_, connection)) => list_files_there(&connection, root),
+            Some((_, connection)) => list_files_there(&connection, root, false),
             None => Err("the machine of the project is not connected".into()),
         }
     }

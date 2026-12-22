@@ -16,15 +16,16 @@ use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use ignore::WalkBuilder;
-use ignore::overrides::OverrideBuilder;
+use ignore::overrides::{Override, OverrideBuilder};
 use regex::{Regex, RegexBuilder};
 
+use crate::Files;
 use crate::excludes::Excludes;
 use crate::file::read_text_file;
 
@@ -106,7 +107,14 @@ impl std::error::Error for SearchError {}
 pub struct TextSearch {
     results: Receiver<FileMatches>,
     cancelled: Arc<AtomicBool>,
+    /// Why it ended without looking everywhere, if it did.
+    problem: Arc<Mutex<Option<String>>>,
 }
+
+/// What gives a search the files to look in, by name from the root with `/`, when the
+/// search runs: it may take long, and is to give up when the flag it is given is set. An
+/// error is why the search cannot be made, for the user.
+pub type Candidates = Box<dyn FnOnce(&AtomicBool) -> Result<Vec<String>, String> + Send>;
 
 impl TextSearch {
     /// Starts looking for `query` in the files of the project at `root`. `unsaved` has the
@@ -131,6 +139,7 @@ impl TextSearch {
         let search = Self {
             results,
             cancelled: cancelled.clone(),
+            problem: Arc::default(),
         };
         // Nothing to look for: the sender is dropped, so the search is over already.
         let Some(matcher) = matcher else {
@@ -172,6 +181,81 @@ impl TextSearch {
         Ok(search)
     }
 
+    /// [`Self::start`] where the folder is not walked: `candidates` says which files to
+    /// look in, and their text is read through `files`. For a folder of another machine,
+    /// which finds itself the files that may match. Of the candidates, those the scope
+    /// leaves out are not read; the results are the ones a walk of the same files gives,
+    /// in the same order.
+    pub fn start_in(
+        root: impl AsRef<Path>,
+        query: &SearchQuery,
+        scope: &SearchScope,
+        unsaved: HashMap<PathBuf, String>,
+        files: Arc<dyn Files>,
+        candidates: Candidates,
+    ) -> Result<Self, SearchError> {
+        let root = root.as_ref().to_path_buf();
+        let matcher = Matcher::new(query)?;
+        let folder = scope.folder.clone().unwrap_or_else(|| root.clone());
+        let mask = mask(&folder, &scope.file_mask)?;
+        let excludes = Excludes::new(&root, &scope.exclude);
+        let (sender, results) = mpsc::channel();
+        let search = Self {
+            results,
+            cancelled: Arc::default(),
+            problem: Arc::default(),
+        };
+        let Some(matcher) = matcher else {
+            return Ok(search);
+        };
+        let (cancelled, problem) = (search.cancelled.clone(), search.problem.clone());
+        thread::spawn(move || {
+            let mut names = match candidates(&cancelled) {
+                Ok(names) => names,
+                Err(why) => {
+                    *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+                    return;
+                }
+            };
+            // As a walk goes: name by name, a folder before what is inside the next.
+            names.sort_by(|a, b| a.split('/').cmp(b.split('/')));
+            names.dedup();
+            for name in names {
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                let path = root.join(&name);
+                let out = !path.starts_with(&folder)
+                    || mask.matched(&path, false).is_ignore()
+                    || excludes.excludes(&path, false);
+                if out {
+                    continue;
+                }
+                let lines = match unsaved.get(&path) {
+                    Some(text) => matcher.find(text),
+                    None => match futures::executor::block_on(files.read_text(&path)) {
+                        Ok(file) => matcher.find(&file.text),
+                        Err(_) => continue,
+                    },
+                };
+                let found = FileMatches { path: name, lines };
+                if !found.lines.is_empty() && sender.send(found).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(search)
+    }
+
+    /// Why the search ended without looking everywhere, once it has ended: the
+    /// candidates could not be had. `None` for a search that ran, or was cancelled.
+    pub fn problem(&self) -> Option<String> {
+        self.problem
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Stops the search. What was found so far is no longer handed out either.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
@@ -195,18 +279,22 @@ impl Drop for TextSearch {
     }
 }
 
-/// The files of `folder` to read: as the index lists them, filtered by the mask, in the
-/// order of their names so results come in a stable order.
-fn walk(folder: &Path, file_mask: &str, excludes: Excludes) -> Result<WalkBuilder, SearchError> {
+/// Which files of `folder` a file mask takes, by name.
+fn mask(folder: &Path, file_mask: &str) -> Result<Override, SearchError> {
     let mut mask = OverrideBuilder::new(folder);
     let globs = file_mask.split(',').map(str::trim);
     for glob in globs.filter(|glob| !glob.is_empty()) {
         mask.add(glob)
             .map_err(|error| SearchError::FileMask(error.to_string()))?;
     }
-    let mask = mask
-        .build()
-        .map_err(|error| SearchError::FileMask(error.to_string()))?;
+    mask.build()
+        .map_err(|error| SearchError::FileMask(error.to_string()))
+}
+
+/// The files of `folder` to read: as the index lists them, filtered by the mask, in the
+/// order of their names so results come in a stable order.
+fn walk(folder: &Path, file_mask: &str, excludes: Excludes) -> Result<WalkBuilder, SearchError> {
+    let mask = mask(folder, file_mask)?;
     let mut walk = WalkBuilder::new(folder);
     walk.hidden(false)
         .require_git(false)
@@ -586,6 +674,58 @@ mod tests {
         large.unwrap().set_len(crate::MAX_FILE_SIZE + 1).unwrap();
         let found = search(&folder, &query("needle"), &SearchScope::default());
         assert_eq!(found, ["src/lib.rs:1:1"]);
+    }
+
+    #[test]
+    fn given_the_files_a_search_finds_what_a_walk_of_them_does() {
+        let folder = text_files("given");
+        let all = ["src/c.rs", "a.rs", "b.md", "gone.rs", "a.rs"];
+        let found = |query: &SearchQuery, scope: &SearchScope| -> Vec<FileMatches> {
+            let names = all.map(str::to_owned).to_vec();
+            let files = Arc::new(crate::LocalFiles);
+            let given = Box::new(move |_: &AtomicBool| Ok(names));
+            let unsaved = HashMap::new();
+            let search = TextSearch::start_in(&folder.0, query, scope, unsaved, files, given);
+            search.unwrap().collect()
+        };
+        let walked = |query: &SearchQuery, scope: &SearchScope| -> Vec<FileMatches> {
+            let search = TextSearch::start(&folder.0, query, scope, HashMap::new());
+            search.unwrap().collect()
+        };
+        let everywhere = SearchScope::default();
+        let in_src = SearchScope {
+            folder: Some(folder.0.join("src")),
+            ..SearchScope::default()
+        };
+        let masked = SearchScope {
+            folder: None,
+            file_mask: "*.rs, !c*".into(),
+            exclude: vec!["b.md".into()],
+        };
+        let mut queries = vec![query("foo"), query("FOO"), query("x")];
+        queries.push(SearchQuery {
+            regex: true,
+            match_case: true,
+            whole_word: true,
+            ..query("[fF]oo")
+        });
+        for query in &queries {
+            for scope in [&everywhere, &in_src, &masked] {
+                let (given, walked) = (found(query, scope), walked(query, scope));
+                assert_eq!(given, walked, "{query:?} {scope:?}");
+            }
+        }
+        assert!(!found(&query("foo"), &everywhere).is_empty());
+
+        // The candidates cannot be had: nothing is found, and why is kept.
+        let files = Arc::new(crate::LocalFiles);
+        let none = Box::new(|_: &AtomicBool| Err("no rg there".to_owned()));
+        let unsaved = HashMap::new();
+        let mut search =
+            TextSearch::start_in(&folder.0, &query("foo"), &everywhere, unsaved, files, none)
+                .unwrap();
+        assert_eq!(search.next(), None);
+        assert_eq!(search.problem().as_deref(), Some("no rg there"));
     }
 
     #[test]

@@ -18,23 +18,29 @@ use crate::remote_open::tell;
 use crate::{NotificationLevel, Workspace};
 
 /// A list longer than this is cut: more bytes than any folder to work in has names.
-const MOST_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MOST_BYTES: usize = 64 * 1024 * 1024;
 
 /// The files of `root` on the machine of `connection`: paths from `root`, with `/`,
 /// sorted. Those git ignores are left out where `root` is in a repository and git is
-/// there. Or what ssh, or the other machine, says of why not.
+/// there, unless `ignored` asks for them too. Or what ssh, or the other machine, says of why not.
 ///
 /// The script is what `sh` reads, not an argument of ssh: the shell the user has there
 /// sees one word, and `root` is quoted in the script, so nothing in it is an option or a
 /// command.
-pub(crate) fn list_files_there(connection: &Remote, root: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn list_files_there(
+    connection: &Remote,
+    root: &Path,
+    ignored: bool,
+) -> Result<Vec<String>, String> {
     let Some(root) = root.to_str() else {
         return Err("the path of the folder is not text".into());
     };
+    let git = match ignored {
+        true => "",
+        false => "git ls-files -z --cached --others --exclude-standard 2>/dev/null && exit 0\n",
+    };
     let script = format!(
-        "cd -- {} || exit 1\n\
-         git ls-files -z --cached --others --exclude-standard 2>/dev/null && exit 0\n\
-         exec find . -name .git -prune -o -type f -print0\n",
+        "cd -- {} || exit 1\n{git}exec find . -name .git -prune -o -type f -print0\n",
         quoted(root)
     );
     let output = match connection {
@@ -96,11 +102,24 @@ impl Workspace {
             self.file_index = Some(FileIndex::given(&root));
         }
         let (connection, of) = (connection.clone(), root.clone());
-        let listing = cx.background_spawn(async move { list_files_there(&connection, &of) });
+        let ignored = self
+            .file_index
+            .as_ref()
+            .is_some_and(FileIndex::includes_ignored);
+        let listing =
+            cx.background_spawn(async move { list_files_there(&connection, &of, ignored) });
         cx.spawn(async move |this, cx| {
             let listed = listing.await;
             let _ = this.update(cx, |this, cx| {
                 this.remote_listing = false;
+                // Asked for the other way meanwhile: that is the list to have.
+                if this
+                    .file_index
+                    .as_ref()
+                    .is_some_and(|it| it.includes_ignored() != ignored)
+                {
+                    return this.list_remote_files(cx);
+                }
                 let index = this
                     .file_index
                     .as_ref()

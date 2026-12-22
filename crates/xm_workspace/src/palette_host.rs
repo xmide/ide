@@ -133,6 +133,8 @@ impl Workspace {
             if let Some(index) = &self.file_index {
                 index.set_include_ignored(*include);
             }
+            // That of another machine lists nothing itself.
+            self.list_remote_files(cx);
             return;
         }
         self.close_command_palette(window, cx);

@@ -245,16 +245,19 @@ impl SearchPanel {
     fn start_search(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let text = |editor: &Entity<Editor>| editor.read(cx).buffer().text();
         let query = self.query(cx);
-        // The search reads the disk of this machine: a folder of another is not on it.
+        // In a folder of another machine, that machine finds the files to look in.
         let workspace = self.workspace.upgrade();
-        let not_here = workspace.and_then(|it| it.read(cx).not_here("Find in Files"));
-        if let Some(why) = not_here {
-            self.search = None;
-            self.results.clear();
-            self.selected = None;
-            self.notice = Some(why.into());
-            return cx.notify();
-        }
+        let there = match workspace.map(|it| it.read(cx).search_there(&query)) {
+            Some(Err(why)) => {
+                self.search = None;
+                self.results.clear();
+                self.selected = None;
+                self.notice = Some(why.into());
+                return cx.notify();
+            }
+            Some(Ok(there)) => there,
+            None => None,
+        };
         let mut scope = SearchScope {
             folder: None,
             file_mask: file_mask(&text(&self.include_editor), &text(&self.exclude_editor)),
@@ -272,8 +275,12 @@ impl SearchPanel {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let search =
-                project.map(|(root, unsaved)| TextSearch::start(root, &query, &scope, unsaved));
+            let search = project.map(|(root, unsaved)| match there {
+                Some((files, candidates)) => {
+                    TextSearch::start_in(root, &query, &scope, unsaved, files, candidates)
+                }
+                None => TextSearch::start(root, &query, &scope, unsaved),
+            });
             let started = panel.update(cx, |panel, cx| {
                 panel.results.clear();
                 panel.selected = None;
@@ -298,13 +305,19 @@ impl SearchPanel {
             // `TextSearch` waits for each file: on a background thread, one at a time.
             let search = Arc::new(Mutex::new(search));
             loop {
-                let search = search.clone();
+                let searched = search.clone();
                 let next = cx.background_spawn(async move {
-                    search.lock().unwrap_or_else(PoisonError::into_inner).next()
+                    let mut search = searched.lock().unwrap_or_else(PoisonError::into_inner);
+                    // Why it ended, if it could not look everywhere.
+                    search.next().ok_or_else(|| search.problem())
                 });
-                let file = next.await;
+                let (file, problem) = match next.await {
+                    Ok(file) => (Some(file), None),
+                    Err(problem) => (None, problem),
+                };
                 let added = panel.update(cx, |panel, cx| {
                     panel.searching = file.is_some();
+                    panel.error = problem.map(Into::into).or(panel.error.take());
                     panel.add_file(file, cx)
                 });
                 if !matches!(added, Ok(true)) {

@@ -20203,7 +20203,9 @@ fn what_would_run_on_this_machine_says_so_in_a_window_on_another(cx: &mut TestAp
         (panel.rows_text(cx), panel.notice().map(str::to_owned))
     });
     assert_eq!(rows, [""; 0]);
-    assert!(notice.is_some_and(|notice| notice.starts_with("Find in Files is not available yet")));
+    assert!(notice.is_some_and(|notice| {
+        notice.starts_with("Find in Files is not available for a folder on ana@build")
+    }));
     workspace.read_with(cx, |workspace, cx| {
         let matches = workspace.text_matches(root.clone(), "notes.txt".into(), "n".into(), cx);
         assert!(matches.is_none());
@@ -20829,10 +20831,14 @@ fn go_to_file_lists_the_files_of_a_folder_of_another_machine(cx: &mut TestAppCon
     // name.
     let plain = server.folder.join("pl'ain $(touch made) -x");
     make(&plain, &["b.txt", "in/a b.txt", "in/-n"]);
-    let listed = list_files_there(&connection.clone().into(), &plain).unwrap();
+    let listed = list_files_there(&connection.clone().into(), &plain, false).unwrap();
     assert_eq!(listed, ["b.txt", "in/-n", "in/a b.txt"]);
     assert!(!plain.join("made").exists() && !server.folder.join("made").exists());
-    let gone = list_files_there(&connection.clone().into(), &server.folder.join("none"));
+    let gone = list_files_there(
+        &connection.clone().into(),
+        &server.folder.join("none"),
+        false,
+    );
     assert!(gone.is_err());
 
     // In a repository, not what git ignores; a file that is not added yet is listed.
@@ -20848,8 +20854,12 @@ fn go_to_file_lists_the_files_of_a_folder_of_another_machine(cx: &mut TestAppCon
         eprintln!("xm_workspace: the rest of the test is skipped: there is no git");
         return;
     }
-    let listed = list_files_there(&connection.clone().into(), &work).unwrap();
+    let listed = list_files_there(&connection.clone().into(), &work, false).unwrap();
     assert_eq!(listed, [".gitignore", "notes.txt", "src/main.rs"]);
+    // With those it ignores, as Go to File's Include ignored files asks.
+    let listed = list_files_there(&connection.clone().into(), &work, true).unwrap();
+    let all = [".gitignore", "notes.txt", "src/main.rs", "target/out.rs"];
+    assert_eq!(listed, all);
 
     // In the window: Go to File has them, and one made there later the next time.
     let files = xm_ssh::SftpFiles::open(&connection).unwrap();
@@ -20966,8 +20976,30 @@ fn a_folder_in_a_container_is_opened_edited_saved_and_run_in(cx: &mut TestAppCon
     let connected = crate::remote_open::connect_container(docker, container.0.clone());
     let (remote, files, home) = connected.recv_blocking().unwrap().unwrap();
     assert_eq!(home, std::path::Path::new("/"));
-    let listed = crate::remote_index::list_files_there(&remote, &work).unwrap();
+    let listed = crate::remote_index::list_files_there(&remote, &work, false).unwrap();
     assert_eq!(listed, ["notes.txt", "src/main.rs"]);
+
+    // A search there, where there is grep and no rg: text as it is typed is looked
+    // for by grep, and anything else is said to need rg.
+    let candidates = |text: &str, match_case: bool| {
+        let query = xm_project::SearchQuery {
+            text: text.into(),
+            match_case,
+            ..Default::default()
+        };
+        let programs = remote.programs();
+        let find =
+            crate::remote_search::candidates_there(programs, work.clone(), &query, "box".into());
+        find(&std::sync::atomic::AtomicBool::new(false))
+    };
+    assert_eq!(candidates("there", true), Ok(vec!["notes.txt".to_owned()]));
+    assert_eq!(candidates("-e $(touch /work/made)", true), Ok(Vec::new()));
+    assert_eq!(container.run(&["ls", "/work"]), "notes.txt\nsrc\n");
+    let needs = candidates("there", false).unwrap_err();
+    assert!(
+        needs.starts_with("Without rg (ripgrep) on box, only text"),
+        "{needs}"
+    );
 
     let (workspace, cx) = open_new_window(cx);
     let opening = workspace.update_in(cx, |workspace, window, cx| {

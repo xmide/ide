@@ -42,8 +42,8 @@ pub use rail_order::RailOrder;
 pub use recent::RecentFolders;
 pub use roots::{Marks, ProjectKind, ProjectRoot, find_roots};
 pub use search::{
-    FileMatches, LineMatch, Replacer, SearchError, SearchQuery, SearchScope, TextSearch,
-    line_starts,
+    Candidates, FileMatches, LineMatch, Replacer, SearchError, SearchQuery, SearchScope,
+    TextSearch, line_starts,
 };
 pub use session::{
     ChosenRun, DebugChoice, SESSIONS_DIR_VARIABLE, Session, SessionPanes, SessionTab,

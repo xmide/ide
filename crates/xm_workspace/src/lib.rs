@@ -107,6 +107,7 @@ mod remote_container;
 mod remote_index;
 mod remote_open;
 mod remote_reach;
+mod remote_search;
 mod remote_state;
 mod replace;
 mod run_compounds;
