@@ -5,6 +5,10 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+futures.workspace = true
+russh-sftp.workspace = true
+tokio.workspace = true
+xm_project.workspace = true
 
 [lints]
 workspace = true

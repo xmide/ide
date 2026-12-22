@@ -11,8 +11,8 @@ use super::*;
 
 /// An sshd on a port of this machine that lets one key in, and the files to reach it. Ended
 /// and deleted with the value.
-struct Server {
-    folder: PathBuf,
+pub(crate) struct Server {
+    pub(crate) folder: PathBuf,
     port: u16,
     sshd: Child,
     /// One test at a time: `close_all` closes the connections of them all.
@@ -21,7 +21,12 @@ struct Server {
 
 impl Server {
     /// `None`, after saying why, where the test cannot be made.
-    fn start(name: &str) -> Option<Self> {
+    pub(crate) fn start(name: &str) -> Option<Self> {
+        Self::start_with(name, "Subsystem sftp internal-sftp\n")
+    }
+
+    /// With `more` in the configuration of sshd, in place of its usual SFTP.
+    pub(crate) fn start_with(name: &str, more: &str) -> Option<Self> {
         static ALONE: Mutex<()> = Mutex::new(());
         let alone = ALONE.lock().unwrap_or_else(|it| it.into_inner());
         let program = ["/usr/sbin/sshd", "/usr/bin/sshd", "/sbin/sshd"];
@@ -51,7 +56,7 @@ impl Server {
         let sshd_config = format!(
             "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\n\
              PidFile none\nStrictModes no\nUsePAM no\nPasswordAuthentication no\n\
-             KbdInteractiveAuthentication no\n",
+             KbdInteractiveAuthentication no\n{more}",
             at("host_key"),
             at("authorized_keys"),
         );
@@ -108,7 +113,7 @@ impl Server {
         }
     }
 
-    fn open(&self, destination: &str) -> Result<Connection, ConnectError> {
+    pub(crate) fn open(&self, destination: &str) -> Result<Connection, ConnectError> {
         let destination = Destination::parse(destination).unwrap();
         Connection::open(&self.ssh(), &destination, &Cancel::default())
     }
@@ -128,7 +133,7 @@ impl Drop for Server {
 }
 
 /// What a command prints there, through the connection; or what ssh says if it fails.
-fn run(connection: &Connection, command: &str) -> Result<String, String> {
+pub(crate) fn run(connection: &Connection, command: &str) -> Result<String, String> {
     let output = connection
         .ssh(&[])
         .arg(command)
@@ -329,6 +334,14 @@ fn a_machine_of_the_user_is_connected_to() {
     let system = run(&connection, "uname -sm").unwrap();
     eprintln!("xm_ssh: {name} answers: {system}");
     assert!(!system.is_empty());
+    // And its files: the folder SFTP starts in, which is the user's own.
+    use xm_project::Files;
+    let files: std::sync::Arc<dyn Files> =
+        std::sync::Arc::new(crate::SftpFiles::open(&connection).unwrap());
+    let home = futures::executor::block_on(files.folder(Path::new("."))).unwrap();
+    let count = home.entries.len();
+    eprintln!("xm_ssh: {} has {count} entries", home.real_path.display());
+    drop(files);
     connection.close();
     fs::remove_dir(&folder).unwrap();
 }

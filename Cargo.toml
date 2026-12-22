@@ -18,6 +18,10 @@ futures = "0.3"
 # Unlicense OR MIT. Already built for `ignore`; the file patterns of language servers (xm_lsp)
 # and of the files a plugin asks for (xm_plugin_host).
 globset = "0.4"
+# Apache-2.0. The SFTP protocol, spoken over the pipes of the system's ssh (decision-54).
+russh-sftp = "4"
+# MIT. Already built for GPUI; runs russh-sftp and the ssh it talks to, inside xm_ssh only.
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "process", "io-util", "time"] }
 # Pinned exactly: GPUI is pre-1.0 and its API changes between patch releases.
 gpui = "=0.2.2"
 ignore = "0.4"

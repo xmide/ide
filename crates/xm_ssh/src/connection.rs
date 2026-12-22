@@ -300,4 +300,4 @@ fn socket_of(connection: &Connection) -> &std::path::Path {
 
 #[cfg(test)]
 #[path = "connection_tests.rs"]
-mod tests;
+pub(crate) mod tests;

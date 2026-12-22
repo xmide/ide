@@ -70,6 +70,14 @@ pub struct FileStamp {
     pub(crate) len: u64,
 }
 
+impl FileStamp {
+    /// The stamp of a file that was last written at `modified` and has `len` bytes, for
+    /// files that are not of this machine's disk.
+    pub fn new(modified: SystemTime, len: u64) -> Self {
+        Self { modified, len }
+    }
+}
+
 /// The stamp of a file as it is now. `None` if there is no such file, or it cannot be
 /// looked at.
 pub fn file_stamp(path: impl AsRef<Path>) -> Option<FileStamp> {
