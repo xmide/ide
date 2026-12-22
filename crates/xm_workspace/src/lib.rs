@@ -59,6 +59,7 @@ mod explorer;
 mod file_moves;
 mod file_nesting;
 mod file_tab;
+mod files;
 mod fuzzy;
 mod fuzzy_path;
 mod go_to_file;
@@ -559,6 +560,10 @@ pub struct Workspace {
     asked_editors: HashSet<String>,
     /// The folder the user opened, if any. See `project.rs`.
     project: Option<Worktree>,
+    /// The files of the machine the window works on. See `files.rs`.
+    files: std::sync::Arc<dyn xm_project::Files>,
+    /// The last write asked for of each file, closed once it ended. See `files.rs`.
+    writes: HashMap<std::path::PathBuf, async_channel::Receiver<()>>,
     /// Every file of that folder, listed in the background, for Go to File.
     file_index: Option<FileIndex>,
     /// The projects found in that folder. See `project_roots.rs`.
@@ -825,6 +830,8 @@ impl Workspace {
                 .and_then(|panels| panels.iter().next())
                 .map(|panel| panel.id.clone()),
             project: None,
+            files: std::sync::Arc::new(xm_project::LocalFiles),
+            writes: HashMap::new(),
             project_watch: None,
             settings_project: None,
             show_excluded_files: false,

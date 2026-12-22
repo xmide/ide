@@ -1,0 +1,99 @@
+//! The files of the window's machine (decision-54), asked without waiting on the UI thread.
+//!
+//! A request runs in the background. Files that are quick, as those of this machine are,
+//! get a moment to answer, and what follows is then done at once: a file of the local disk
+//! opens with no "Opening…" in between. Otherwise what follows is done when the answer
+//! comes, if the window is still there.
+
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{App, AppContext, Context, Task, Window};
+use xm_project::{FileFormat, FileStamp, FileTask, Files};
+
+use crate::Workspace;
+
+/// How long the UI thread waits for quick files before it goes on without the answer.
+const QUICK_WAIT: Duration = Duration::from_millis(4);
+
+impl Workspace {
+    /// The files of the machine this window works on.
+    pub fn files(&self) -> Arc<dyn Files> {
+        self.files.clone()
+    }
+
+    /// Makes the window work on the files of another machine.
+    pub fn set_files(&mut self, files: Arc<dyn Files>) {
+        self.files = files;
+    }
+
+    /// Runs a request to the files in the background. The answer, if it came in the moment
+    /// quick files are given; or else the task that will have it.
+    pub(crate) fn ask_files<T: Send + 'static>(
+        &self,
+        request: FileTask<T>,
+        cx: &App,
+    ) -> Result<T, Task<T>> {
+        let task = cx.background_spawn(request);
+        if !self.files.is_quick() {
+            return Err(task);
+        }
+        let waited = cx
+            .background_executor()
+            .block_with_timeout(QUICK_WAIT, task);
+        waited.map_err(|rest| cx.background_spawn(rest))
+    }
+
+    /// [`Self::ask_files`], and `then` with the answer: now if it came at once, later if
+    /// not, and never if the window was closed before.
+    pub(crate) fn after_files<T: Send + 'static, R: 'static>(
+        &mut self,
+        request: FileTask<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) -> R + 'static,
+    ) -> Task<Option<R>> {
+        match self.ask_files(request, cx) {
+            Ok(answer) => Task::ready(Some(then(self, answer, window, cx))),
+            Err(rest) => cx.spawn_in(window, async move |workspace, cx| {
+                let answer = rest.await;
+                let then = |workspace: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    then(workspace, answer, window, cx)
+                };
+                workspace.update_in(cx, then).ok()
+            }),
+        }
+    }
+
+    /// The request that writes `text` to the file at `path` once every write of it asked
+    /// for before has ended, so that they reach the file in that order. Its answer has how
+    /// the file looks afterwards.
+    pub(crate) fn write_in_order(
+        &mut self,
+        path: &Path,
+        text: String,
+        format: FileFormat,
+    ) -> FileTask<(io::Result<()>, Option<FileStamp>)> {
+        // Closed when this write ends, or is given up.
+        let (ended, end) = async_channel::bounded::<()>(1);
+        self.writes.retain(|_, end| !end.is_closed());
+        let before = self.writes.insert(path.to_path_buf(), end);
+        let (files, path) = (self.files.clone(), path.to_path_buf());
+        Box::pin(async move {
+            if let Some(before) = before {
+                let _ = before.recv().await;
+            }
+            let written = files.write_text(&path, &text, format).await;
+            let stamp = files.stamp(&path).await;
+            drop(ended);
+            (written, stamp)
+        })
+    }
+
+    /// Whether a write of the file at `path` was asked for and has not ended.
+    pub(crate) fn is_being_written(&self, path: &Path) -> bool {
+        self.writes.get(path).is_some_and(|end| !end.is_closed())
+    }
+}

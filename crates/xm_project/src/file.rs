@@ -66,8 +66,8 @@ pub struct TextFile {
 /// since. Two stamps of the same file are equal when it was not touched in between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStamp {
-    modified: SystemTime,
-    len: u64,
+    pub(crate) modified: SystemTime,
+    pub(crate) len: u64,
 }
 
 /// The stamp of a file as it is now. `None` if there is no such file, or it cannot be
@@ -119,36 +119,50 @@ pub fn read_text_file(path: impl AsRef<Path>) -> Result<TextFile, OpenError> {
 }
 
 fn read_with_limit(path: &Path, limit: u64) -> Result<TextFile, OpenError> {
+    TextFile::from_bytes(read_bytes(path, limit)?)
+}
+
+/// The bytes of a file, unless it has more than `limit`.
+pub(crate) fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, OpenError> {
     // The size is checked first, so that a huge file is never read into memory.
     let size = fs::metadata(path).map_err(OpenError::Io)?.len();
     if size > limit {
         return Err(OpenError::TooLarge { size, limit });
     }
-    let bytes = fs::read(path).map_err(OpenError::Io)?;
-    let mut text = String::from_utf8(bytes).map_err(|_| OpenError::NotUtf8)?;
-    let byte_order_mark = text.starts_with(BYTE_ORDER_MARK);
-    if byte_order_mark {
-        text.remove(0);
-    }
-    let line_ending = LineEnding::detect(&text);
-    Ok(TextFile {
-        text,
-        format: FileFormat {
+    fs::read(path).map_err(OpenError::Io)
+}
+
+impl TextFile {
+    /// The text that these bytes of a file are, if they are UTF-8.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, OpenError> {
+        let mut text = String::from_utf8(bytes).map_err(|_| OpenError::NotUtf8)?;
+        let byte_order_mark = text.starts_with(BYTE_ORDER_MARK);
+        if byte_order_mark {
+            text.remove(0);
+        }
+        let line_ending = LineEnding::detect(&text);
+        let format = FileFormat {
             line_ending,
             byte_order_mark,
-        },
-    })
+        };
+        Ok(Self { text, format })
+    }
 }
 
 /// Writes `text` to a file as `format` says, replacing what it had. Every line break is
 /// written as its line ending, whichever way it is in `text`: lines typed into a `\r\n` file
 /// get `\r\n` too.
 pub fn write_text_file(path: impl AsRef<Path>, text: &str, format: FileFormat) -> io::Result<()> {
+    fs::write(path, encode(text, format))
+}
+
+/// What a file holding `text` has, written as `format` says.
+pub(crate) fn encode(text: &str, format: FileFormat) -> String {
     let mut text = with_line_ending(text, format.line_ending);
     if format.byte_order_mark {
         text.insert(0, BYTE_ORDER_MARK);
     }
-    fs::write(path, text)
+    text
 }
 
 fn with_line_ending(text: &str, line_ending: LineEnding) -> String {

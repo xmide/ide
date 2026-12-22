@@ -31,7 +31,6 @@ use gpui::{
     AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, Focusable, Global, Render,
     SharedString, Task, Window,
 };
-use xm_project::file_stamp;
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 
 use xm_editor::Document;
@@ -596,13 +595,20 @@ impl Workspace {
             if matches!(request, EditorRequest::Undo | EditorRequest::Redo) {
                 return Ok(());
             }
-            let _ = workspace.update(cx, |workspace, cx| {
+            let of_view = |file: &&mut OpenFile| file.views.contains(&view);
+            let stamp = workspace.update(cx, |workspace, cx| {
                 data.update(cx, |data, cx| data.set_modified(false, cx));
-                let of_view = |file: &&mut OpenFile| file.views.contains(&view);
-                if let Some(file) = workspace.open_files.iter_mut().find(of_view) {
-                    file.disk = file_stamp(&file.path);
-                }
+                let file = workspace.open_files.iter_mut().find(of_view)?;
+                Some(cx.background_spawn(workspace.files.stamp(&file.path)))
             });
+            if let Ok(Some(stamp)) = stamp {
+                let disk = stamp.await;
+                let _ = workspace.update(cx, |workspace, _| {
+                    if let Some(file) = workspace.open_files.iter_mut().find(of_view) {
+                        file.disk = disk;
+                    }
+                });
+            }
             Ok(())
         })
     }
@@ -722,7 +728,7 @@ impl Workspace {
         let active = self.area.pane.clone();
         let tab = active.read(cx).active_view().map(|view| view.entity_id());
         for (path, views) in gone {
-            self.replace_file_tabs(&path, views, OpenWith::Default, window, cx);
+            self.replace_file_tabs(&path, views, OpenWith::Default, None, window, cx);
         }
         // Back to the pane and the tab the user was in, if they are still there.
         if self.all_panes().contains(&active) {
@@ -740,23 +746,26 @@ impl Workspace {
     /// of them was, and the user ends up in it. If the file's text is loaded, the new tab takes that document rather than read
     /// the file again, so unsaved changes and the undo history go along (unless the new
     /// editor is not one that works on text).
-    fn replace_file_tabs(
+    pub(crate) fn replace_file_tabs(
         &mut self,
         path: &Path,
         views: Vec<EntityId>,
         with: OpenWith,
+        loaded: Option<LoadedText>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let document = self.view_document(views[0], cx);
         let file = self.open_files.iter().find(|file| file.path == path);
-        let loaded = file.zip(document).and_then(|(file, document)| {
+        let of_file = || {
+            let (file, document) = file.zip(document)?;
             Some(LoadedText {
                 document,
                 format: file.format?,
                 disk: file.disk,
             })
-        });
+        };
+        let loaded = loaded.or_else(of_file);
         self.open_files.retain(|file| file.path != path);
         let mut place = None;
         if let Some(pane) = self.pane_of(views[0], cx) {
@@ -913,7 +922,7 @@ impl Workspace {
             return;
         }
         let with = editor.map_or(OpenWith::Text, OpenWith::Editor);
-        self.replace_file_tabs(&path, views, with, window, cx);
+        self.replace_file_tabs(&path, views, with, None, window, cx);
         cx.notify();
     }
 }

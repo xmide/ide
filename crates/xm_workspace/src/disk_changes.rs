@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{Context, Entity, EntityId, PromptLevel, Window};
 use xm_editor::Document;
-use xm_project::{file_stamp, read_text_file};
+use xm_project::FileStamp;
 
 use crate::file_tab::tab_title;
 use crate::{EditorRequest, Workspace};
@@ -22,49 +22,87 @@ use crate::{EditorRequest, Workspace};
 impl Workspace {
     /// Looks at the file of every open tab and deals with those another program changed.
     /// Called when the user comes back to the window and when the watcher of the project's
-    /// folder reports a change.
+    /// folder reports a change. The files are all asked about at once.
     pub(crate) fn check_open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for index in 0..self.open_files.len() {
-            let file = &self.open_files[index];
-            let Some(stamp) = file_stamp(&file.path) else {
-                continue;
-            };
-            if file.disk == Some(stamp) {
-                continue;
+        let paths: Vec<_> = self.open_files.iter().map(|it| it.path.clone()).collect();
+        // What is being saved here changes on disk, and not by another program.
+        let checked = paths.into_iter().filter(|it| !self.is_being_written(it));
+        for path in checked.collect::<Vec<_>>() {
+            let stamp = self.files.stamp(&path);
+            let then =
+                move |this: &mut Self, stamp, window: &mut Window, cx: &mut Context<Self>| {
+                    if let Some(stamp) = stamp {
+                        this.check_open_file(&path, stamp, window, cx);
+                    }
+                };
+            self.after_files(stamp, window, cx, then).detach();
+        }
+    }
+
+    /// The file at `path` looks like `stamp` now: deals with it if that is not how it
+    /// looked when it was read or last saved here.
+    fn check_open_file(
+        &mut self,
+        path: &Path,
+        stamp: FileStamp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.open_files.iter().position(|file| file.path == path);
+        let Some(index) = found.filter(|_| !self.is_being_written(path)) else {
+            return;
+        };
+        let file = &self.open_files[index];
+        if file.disk == Some(stamp) {
+            return;
+        }
+        let document = |view| self.view_document(view, cx);
+        let document = file.views.iter().copied().find_map(document);
+        let path = file.path.clone();
+        let Some(document) = document else {
+            // No text of ours: the tabs of editors that keep the data, if any.
+            let keeps_data = |view: &&EntityId| self.editor_data.contains_key(view);
+            let views: Vec<_> = file.views.iter().filter(keeps_data).copied().collect();
+            if !views.is_empty() {
+                self.open_files[index].disk = Some(stamp);
+                self.reload_editors(path, views, window, cx);
             }
-            let document = |view| self.view_document(view, cx);
-            let document = file.views.iter().copied().find_map(document);
-            let path = file.path.clone();
-            let Some(document) = document else {
-                // No text of ours: the tabs of editors that keep the data, if any.
-                let keeps_data = |view: &&EntityId| self.editor_data.contains_key(view);
-                let views: Vec<_> = file.views.iter().filter(keeps_data).copied().collect();
-                if !views.is_empty() {
-                    self.open_files[index].disk = Some(stamp);
-                    self.reload_editors(path, views, window, cx);
-                }
-                continue;
-            };
-            // Whatever is decided about this version of the file, it is decided once.
-            self.open_files[index].disk = Some(stamp);
-            if document.read(cx).is_modified() {
-                self.ask_about_changed_file(path, document, window, cx);
-            } else {
-                self.reload_file(&path, &document, cx);
-            }
+            return;
+        };
+        // Whatever is decided about this version of the file, it is decided once.
+        self.open_files[index].disk = Some(stamp);
+        if document.read(cx).is_modified() {
+            self.ask_about_changed_file(path, document, window, cx);
+        } else {
+            self.reload_file(path, document, false, window, cx);
         }
     }
 
     /// Replaces the text of an open file with what is on disk now, in all its tabs. If the
-    /// file cannot be read any more, the text stays.
-    fn reload_file(&mut self, path: &Path, document: &Entity<Document>, cx: &mut Context<Self>) {
-        let Ok(read) = read_text_file(path) else {
-            return;
+    /// file cannot be read any more, the text stays. So it does, and the user is asked, if
+    /// they did not ask for this (`asked`) and changed the text while the file was read.
+    fn reload_file(
+        &mut self,
+        path: PathBuf,
+        document: Entity<Document>,
+        asked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let read = self.files.read_text(&path);
+        let then = move |this: &mut Self, read, window: &mut Window, cx: &mut Context<Self>| {
+            let Ok(read): Result<xm_project::TextFile, _> = read else {
+                return;
+            };
+            if !asked && document.read(cx).is_modified() {
+                return this.ask_about_changed_file(path, document, window, cx);
+            }
+            if let Some(file) = this.open_files.iter_mut().find(|file| file.path == path) {
+                file.format = Some(read.format);
+            }
+            document.update(cx, |document, cx| document.reload(&read.text, cx));
         };
-        if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
-            file.format = Some(read.format);
-        }
-        document.update(cx, |document, cx| document.reload(&read.text, cx));
+        self.after_files(read, window, cx, then).detach();
     }
 
     /// The file of custom editors that keep its data changed on disk: they are asked to read
@@ -106,12 +144,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let answer = changed_file_prompt(&path, window, cx);
-        cx.spawn(async move |workspace, cx| {
+        cx.spawn_in(window, async move |workspace, cx| {
             // The index of the button, in the order given above.
             if answer.await == Some(1) {
                 workspace
-                    .update(cx, |workspace, cx| {
-                        workspace.reload_file(&path, &document, cx)
+                    .update_in(cx, |workspace, window, cx| {
+                        workspace.reload_file(path, document, true, window, cx)
                     })
                     .ok();
             }

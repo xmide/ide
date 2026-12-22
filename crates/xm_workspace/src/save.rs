@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{AnyView, Context, Entity, EntityId, PromptLevel, Task, Window};
 use xm_editor::{Document, Editor};
-use xm_project::{FileFormat, file_stamp, write_text_file};
+use xm_project::{FileFormat, FileStamp};
 
 use crate::file_tab::{OpenFile, same_file, tab_title};
 use crate::{EditorRequest, Workspace};
@@ -65,7 +65,7 @@ impl Workspace {
             return Task::ready(true);
         };
         let (path, format) = (file.path.clone(), file.format.unwrap_or_default());
-        Task::ready(self.write_document(&document, &path, format, window, cx))
+        self.save_document(&document, &path, format, window, cx)
     }
 
     /// Saves an editor that is in a tab, asking where if it has no file yet. The answer,
@@ -82,7 +82,7 @@ impl Workspace {
         if let Some(file) = self.open_files.iter().find(of_editor) {
             let (path, format) = (file.path.clone(), file.format.unwrap_or_default());
             let document = editor.read(cx).document().clone();
-            return Task::ready(self.write_document(&document, &path, format, window, cx));
+            return self.save_document(&document, &path, format, window, cx);
         }
 
         let document = editor.read(cx).document().clone();
@@ -152,17 +152,19 @@ impl Workspace {
             let Ok(Ok(Some(path))) = answer.await else {
                 return false;
             };
-            workspace
-                .update_in(cx, |workspace, window, cx| {
-                    workspace.move_document_to(view, &document, path, window, cx)
-                })
-                .unwrap_or(false)
+            let moving = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.move_document_to(view, &document, path, window, cx)
+            });
+            match moving {
+                Ok(moving) => moving.await,
+                Err(_) => false,
+            }
         })
     }
 
     /// Writes `document`, shown in the tab of `view`, to `path`, and every tab showing it
-    /// goes on with that file. Returns whether it was written: not over a file that has
-    /// unsaved changes in another tab, which would be lost.
+    /// goes on with that file. The answer is whether it was written: not over a file that
+    /// has unsaved changes in another tab, which would be lost.
     fn move_document_to(
         &mut self,
         view: EntityId,
@@ -170,7 +172,7 @@ impl Workspace {
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Task<bool> {
         self.forget_closed_tabs(cx);
         let own = self
             .open_files
@@ -182,7 +184,7 @@ impl Workspace {
         if let Some(target) = self.open_files.iter().find(|it| same_file(&it.path, &path)) {
             if target.views.contains(&view) {
                 let path = target.path.clone();
-                return self.write_document(document, &path, format, window, cx);
+                return self.save_document(document, &path, format, window, cx);
             }
             others.clone_from(&target.views);
         }
@@ -190,11 +192,35 @@ impl Workspace {
         if others.iter().any(|other| modified.contains(other)) {
             let reason = "It is open in another tab, with changes that are not saved.";
             self.say_not_saved(&path, reason, window, cx);
-            return false;
+            return Task::ready(false);
         }
-        if !self.write_document(document, &path, format, window, cx) {
-            return false;
-        }
+        let written = self.write_document(document, &path, format, window, cx);
+        let document = document.clone();
+        cx.spawn_in(window, async move |workspace, cx| {
+            let Some(disk) = written.await else {
+                return false;
+            };
+            let moved = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.go_on_with_file(view, &document, path, (format, disk), others, window, cx)
+            });
+            moved.is_ok()
+        })
+    }
+
+    /// `document`, shown in the tab of `view`, was written to `path`, where the file now
+    /// looks like `disk`: every tab showing it goes on with that file. `others` are the
+    /// tabs that showed what the file had before.
+    #[allow(clippy::too_many_arguments)]
+    fn go_on_with_file(
+        &mut self,
+        view: EntityId,
+        document: &Entity<Document>,
+        path: PathBuf,
+        (format, disk): (FileFormat, Option<FileStamp>),
+        others: Vec<EntityId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The tabs that showed what was there before.
         if !others.is_empty() {
             for other in others {
@@ -213,7 +239,6 @@ impl Workspace {
             .open_files
             .iter()
             .position(|it| it.views.contains(&view));
-        let disk = file_stamp(&path);
         let file = match own.map(|own| self.open_files.remove(own)) {
             Some(file) => OpenFile {
                 path: path.clone(),
@@ -239,7 +264,7 @@ impl Workspace {
         };
         // Closed while the dialog was open: it is written, and there is no tab to change.
         if file.views.is_empty() {
-            return true;
+            return;
         }
         for &view in &file.views {
             if let Some(pane) = self.pane_of(view, cx) {
@@ -257,12 +282,26 @@ impl Workspace {
         self.remember_recent_file(&path);
         self.sync_decorators(cx);
         self.save_session(cx);
-        true
     }
 
-    /// Writes a document's text to `path` and, if that worked, takes it as the saved text,
-    /// which clears the marker of every tab showing that text. If it did not, tells the user
-    /// why and leaves the document modified. Returns whether the file was written.
+    /// [`Self::write_document`], answering only whether the file was written.
+    fn save_document(
+        &mut self,
+        document: &Entity<Document>,
+        path: &Path,
+        format: FileFormat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let written = self.write_document(document, path, format, window, cx);
+        cx.spawn(async move |_, _| written.await.is_some())
+    }
+
+    /// Writes a document's text to `path`, after what was asked to be written there before,
+    /// and, if that worked, takes what was written as the saved text, which clears the
+    /// marker of every tab showing that text. If it did not, tells the user why and leaves
+    /// the document modified. The answer is how the file looks once written; `None` if it
+    /// was not, or the window was closed meanwhile.
     fn write_document(
         &mut self,
         document: &Entity<Document>,
@@ -270,17 +309,39 @@ impl Workspace {
         format: FileFormat,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let text = document.read(cx).buffer().text();
-        match write_text_file(path, &text, format) {
-            Ok(()) => {
-                document.update(cx, |document, cx| document.mark_saved(cx));
+    ) -> Task<Option<Option<FileStamp>>> {
+        let text = document.read(cx).buffer().clone();
+        let writing = self.write_in_order(path, text.text(), format);
+        let (document, path) = (document.clone(), path.to_path_buf());
+        let then = move |this: &mut Self,
+                         (written, disk): (std::io::Result<()>, _),
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            this.document_written(&document, text, &path, written.map(|()| disk), window, cx)
+        };
+        let written = self.after_files(writing, window, cx, then);
+        cx.spawn(async move |_, _| written.await.flatten())
+    }
+
+    /// What [`Self::write_document`] does when the file was written, or could not be.
+    fn document_written(
+        &mut self,
+        document: &Entity<Document>,
+        text: xm_text::Buffer,
+        path: &Path,
+        written: std::io::Result<Option<FileStamp>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<FileStamp>> {
+        match written {
+            Ok(disk) => {
+                document.update(cx, |document, cx| document.mark_saved_as(text, cx));
                 self.sync_saved_document(path, cx);
                 self.tests_may_have_changed();
                 self.run_configurations_may_have_changed();
                 // The file on disk is ours again: not a change made by someone else.
                 if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
-                    file.disk = file_stamp(path);
+                    file.disk = disk;
                     // Saving puts a deleted file back.
                     for view in file.views.clone() {
                         if let Some(pane) = self.pane_of(view, cx) {
@@ -291,11 +352,11 @@ impl Workspace {
                         }
                     }
                 }
-                true
+                Some(disk)
             }
             Err(error) => {
                 self.say_not_saved(path, &error.to_string(), window, cx);
-                false
+                None
             }
         }
     }

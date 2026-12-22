@@ -3,6 +3,7 @@
 //! This crate is a pure model. It reads the file system and knows nothing about windows.
 //!
 //! - `file`: reading a file as text, with its size and encoding checked, and writing it.
+//! - `files`: the files of a machine, behind an interface: this machine's, or another's.
 //! - `worktree`: the folder as a tree of files and directories, read one directory at a time.
 //! - `watch`: hearing from the system that directories changed.
 //! - `index`: every file of the folder, listed in the background, to find one by name.
@@ -13,6 +14,7 @@
 mod breakpoints;
 mod excludes;
 mod file;
+mod files;
 mod index;
 mod platform;
 mod rail_order;
@@ -33,6 +35,7 @@ pub use file::{
     FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile, file_stamp,
     read_text_file, write_text_file,
 };
+pub use files::{FileTask, Files, LocalFiles};
 pub use index::{FileChange, FileIndex, HiddenBy};
 pub use platform::{move_to_trash, user_data_dir};
 pub use rail_order::RailOrder;

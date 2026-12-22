@@ -189,7 +189,13 @@ impl Document {
 
     /// Takes the current text as the saved one. For whoever writes it to disk.
     pub fn mark_saved(&mut self, cx: &mut Context<Self>) {
-        self.change(cx, |document| document.saved = document.buffer.clone());
+        self.mark_saved_as(self.buffer.clone(), cx);
+    }
+
+    /// Takes `saved` as the saved text: what was written to disk, which is not the current
+    /// text if that was changed while it was being written.
+    pub fn mark_saved_as(&mut self, saved: Buffer, cx: &mut Context<Self>) {
+        self.change(cx, |document| document.saved = saved);
     }
 
     /// Takes `text` as the document's text and as the saved one: for when the file was

@@ -24,6 +24,9 @@ fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vis
 
 /// A window as it starts.
 fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
+    // The moment given to the local files to answer (`files.rs`) is always enough here:
+    // without this it is as long as the dice say, at times too short.
+    cx.executor().set_block_on_ticks(1000..=1000);
     cx.update(|cx| {
         xm_theme::init(cx);
         let mut registry = ActionRegistry::new();
@@ -19043,4 +19046,208 @@ fn the_title_bar_has_a_main_menu_and_window_buttons_where_the_system_has_none(
     cx.simulate_mouse_down(close.center(), MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
     assert_eq!(cx.cx.update(|cx| cx.windows().len()), 0);
+}
+
+/// How long an answer of [`SlowFiles`] takes, unless it is told otherwise.
+const SLOW: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The files of the disk, with every answer a while later than it was asked for: [`SLOW`],
+/// or for a write the first of `writes`, which then goes.
+struct SlowFiles {
+    executor: gpui::BackgroundExecutor,
+    writes: std::sync::Mutex<Vec<std::time::Duration>>,
+}
+
+impl SlowFiles {
+    fn later<T: 'static>(
+        &self,
+        wait: std::time::Duration,
+        answer: xm_project::FileTask<T>,
+    ) -> xm_project::FileTask<T> {
+        let wait = self.executor.timer(wait);
+        Box::pin(async move {
+            wait.await;
+            answer.await
+        })
+    }
+}
+
+impl xm_project::Files for SlowFiles {
+    fn read(
+        &self,
+        path: &std::path::Path,
+        limit: u64,
+    ) -> xm_project::FileTask<Result<Vec<u8>, xm_project::OpenError>> {
+        self.later(SLOW, xm_project::LocalFiles.read(path, limit))
+    }
+
+    fn write(
+        &self,
+        path: &std::path::Path,
+        bytes: Vec<u8>,
+    ) -> xm_project::FileTask<std::io::Result<()>> {
+        let mut writes = self.writes.lock().unwrap();
+        let wait = if writes.is_empty() {
+            SLOW
+        } else {
+            writes.remove(0)
+        };
+        self.later(wait, xm_project::LocalFiles.write(path, bytes))
+    }
+
+    fn stamp(&self, path: &std::path::Path) -> xm_project::FileTask<Option<xm_project::FileStamp>> {
+        self.later(SLOW, xm_project::LocalFiles.stamp(path))
+    }
+}
+
+/// Makes the window work on files that are slow, whose writes take as long as `writes` say.
+fn use_slow_files(workspace: &Entity<Workspace>, writes: &[u64], cx: &mut gpui::VisualTestContext) {
+    let writes = writes.iter().copied().map(std::time::Duration::from_millis);
+    let files = SlowFiles {
+        executor: cx.executor(),
+        writes: std::sync::Mutex::new(writes.collect()),
+    };
+    workspace.update(cx, |workspace, _| {
+        workspace.set_files(std::sync::Arc::new(files))
+    });
+}
+
+/// Lets `ms` milliseconds go by, in steps short enough for one request to follow another.
+fn pass_time(ms: u64, cx: &mut gpui::VisualTestContext) {
+    for _ in 0..ms / 50 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+    }
+}
+
+/// The titles of the tabs of the pane in use, and what the active one says if it shows a
+/// message in place of a file.
+fn tabs_and_message(
+    workspace: &Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> (Vec<String>, Option<String>) {
+    workspace.read_with(cx, |workspace, cx| {
+        let pane = workspace.area.pane.read(cx);
+        let title = |index| pane.title(index).unwrap().to_string();
+        let message = pane.active_view().cloned();
+        let message = message.and_then(|view| view.downcast::<FileMessage>().ok());
+        (
+            (0..pane.tab_count()).map(title).collect(),
+            message.map(|message| message.read(cx).message().to_string()),
+        )
+    })
+}
+
+#[gpui::test]
+fn a_file_that_takes_long_to_read_opens_without_waiting_for_it(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("slow-open", &["a.txt", "b.txt", "c.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    use_slow_files(&workspace, &[], cx);
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+        cx.run_until_parked();
+    };
+    let titles = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+
+    // The tab is there at once and says that the file is on its way.
+    open("a.txt", cx);
+    let opening = Some("Opening…".to_string());
+    assert_eq!(
+        tabs_and_message(&workspace, cx),
+        (titles(&["Untitled-1", "a.txt"]), opening.clone())
+    );
+    // Asked for again meanwhile, it is not opened twice.
+    open("a.txt", cx);
+    assert_eq!(tabs_and_message(&workspace, cx).0.len(), 2);
+    // When it is read the tab shows it, where it was.
+    pass_time(300, cx);
+    assert_eq!(
+        tabs_and_message(&workspace, cx),
+        (titles(&["Untitled-1", "a.txt"]), None)
+    );
+    assert_eq!(editors_state(&workspace, cx), [("one\n".to_string(), 0)]);
+
+    // The user went to another tab while it was read: they stay there.
+    open("b.txt", cx);
+    cx.simulate_keystrokes("ctrl-shift-tab");
+    pass_time(300, cx);
+    assert_eq!(
+        tabs_and_message(&workspace, cx).0,
+        titles(&["Untitled-1", "a.txt", "b.txt"])
+    );
+    assert_eq!(editors_state(&workspace, cx)[0].0, "one\n");
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(editors_state(&workspace, cx)[0].0, "");
+
+    // Its tab is closed while it is read: the file is not shown when it comes.
+    open("c.txt", cx);
+    cx.simulate_keystrokes("cmd-w");
+    pass_time(300, cx);
+    assert_eq!(
+        tabs_and_message(&workspace, cx).0,
+        titles(&["Untitled-1", "a.txt", "b.txt"])
+    );
+    assert_eq!(workspace.read_with(cx, |it, _| it.open_files.len()), 2);
+
+    // A file that cannot be read says why in the tab that waited for it.
+    open("none.txt", cx);
+    pass_time(300, cx);
+    let message = tabs_and_message(&workspace, cx).1.unwrap();
+    assert!(message.starts_with("This file could not be read"));
+
+    // The window is closed while a file is read.
+    cx.simulate_keystrokes("cmd-w");
+    open("c.txt", cx);
+    cx.update(|window, _| window.remove_window());
+    pass_time(300, cx);
+}
+
+#[gpui::test]
+fn two_saves_of_a_file_reach_it_in_the_order_they_were_asked_for(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("slow-save", &["a.txt"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("a.txt");
+    std::fs::write(&path, "zero\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+    // The first write takes longer than the second would.
+    use_slow_files(&workspace, &[300, 100], cx);
+    let on_disk = || std::fs::read_to_string(&path).unwrap();
+
+    cx.simulate_input("a");
+    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_input("b");
+    cx.simulate_keystrokes("cmd-s");
+    // Nothing waited for either, and the second does not get there first.
+    assert_eq!(editors_state(&workspace, cx)[0].0, "abzero\n");
+    pass_time(200, cx);
+    assert_eq!(on_disk(), "zero\n");
+    // The first is written: what was typed after it was asked for is not saved yet.
+    pass_time(250, cx);
+    assert_eq!(on_disk(), "azero\n");
+    assert_eq!(modified_marks(&workspace, cx), [true]);
+    pass_time(400, cx);
+    assert_eq!(on_disk(), "abzero\n");
+    assert_eq!(modified_marks(&workspace, cx), [false]);
+
+    // While it is being saved, what the file has is not taken for the work of another
+    // program, and what is typed meanwhile stays.
+    cx.simulate_input("c");
+    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_input("d");
+    pass_time(150, cx);
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    pass_time(600, cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(on_disk(), "abczero\n");
+    assert_eq!(editors_state(&workspace, cx)[0].0, "abcdzero\n");
+    assert_eq!(modified_marks(&workspace, cx), [true]);
 }

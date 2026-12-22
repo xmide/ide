@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    App, Context, Entity, EntityId, FocusHandle, Focusable, SharedString, Window, div, prelude::*,
+    AnyView, App, Context, Entity, EntityId, FocusHandle, Focusable, SharedString, Window, div,
+    prelude::*,
 };
 use xm_editor::{Document, DocumentEvent, Editor};
-use xm_project::{FileFormat, FileStamp, LineEnding, file_stamp, read_text_file};
+use xm_project::{FileFormat, FileStamp, LineEnding, OpenError, TextFile};
 use xm_syntax::{Language, SyntaxTree};
 use xm_text::Buffer;
 
@@ -61,7 +62,17 @@ pub(crate) struct LoadedText {
     pub(crate) disk: Option<FileStamp>,
 }
 
-/// What a tab shows for a file that cannot be opened as text: the reason.
+/// The text of a file that was read, for its first tab.
+fn loaded_text(read: TextFile, disk: Option<FileStamp>, cx: &mut App) -> LoadedText {
+    LoadedText {
+        document: cx.new(|_| Document::new(Buffer::from(read.text.as_str()))),
+        format: read.format,
+        disk,
+    }
+}
+
+/// What a tab shows for a file that cannot be opened as text, or is being opened: the
+/// reason, or that it is.
 pub struct FileMessage {
     message: SharedString,
     focus_handle: FocusHandle,
@@ -164,13 +175,11 @@ impl Workspace {
         if ask {
             self.ask_default_editor(path, window, cx);
         }
-        // Before reading: a change made while reading is then noticed, not missed.
-        let disk = file_stamp(path);
         let mut file = OpenFile {
             path: path.to_path_buf(),
             views: Vec::new(),
             format: None,
-            disk,
+            disk: None,
             language: None,
             syntax: None,
             custom_editor: None,
@@ -179,20 +188,52 @@ impl Workspace {
         };
         // An editor that shows the file its own way: the file is not read here.
         if let Some(editor) = editor.as_ref().filter(|editor| !editor.text_backed) {
-            file.views
-                .push(self.open_custom_tab(editor, path, None, title, window, cx));
+            let view = self.open_custom_tab(editor, path, None, title, window, cx);
+            file.views.push(view);
             file.custom_editor = Some((editor.id.clone(), editor.registration));
             self.open_files.push(file);
             self.watch_loaded_directories();
+            // How it looks now, to notice that another program changes it.
+            let then = move |this: &mut Self, disk, _: &mut Window, _: &mut Context<Self>| {
+                let of_view = |file: &&mut OpenFile| file.views.contains(&view);
+                if let Some(file) = this.open_files.iter_mut().find(of_view) {
+                    file.disk = disk;
+                }
+            };
+            let stamp = self.files.stamp(path);
+            self.after_files(stamp, window, cx, then).detach();
             return;
         }
-        let loaded = loaded.map(Ok).unwrap_or_else(|| {
-            read_text_file(path).map(|read| LoadedText {
-                document: cx.new(|_| Document::new(Buffer::from(read.text.as_str()))),
-                format: read.format,
-                disk,
-            })
-        });
+        let read = match loaded {
+            Some(loaded) => Ok(Ok(loaded)),
+            None => {
+                let (files, path) = (self.files.clone(), path.to_path_buf());
+                // How it looks before reading: a change made while reading is then noticed,
+                // not missed.
+                let read = async move { (files.stamp(&path).await, files.read_text(&path).await) };
+                self.ask_files(Box::pin(read), cx).map(|(disk, read)| {
+                    file.disk = disk;
+                    read.map(|read| loaded_text(read, disk, cx))
+                })
+            }
+        };
+        let loaded = match read {
+            Ok(loaded) => loaded,
+            // It takes a while: the tab says so until the file is read.
+            Err(reading) => {
+                let message = self.open_message_tab(title, "Opening…".into(), window, cx);
+                file.views.push(message.entity_id());
+                self.add_text_file(file, cx);
+                cx.spawn_in(window, async move |workspace, cx| {
+                    let (disk, read) = reading.await;
+                    let _ = workspace.update_in(cx, |workspace, window, cx| {
+                        workspace.show_read_file(&message, with, disk, read, window, cx)
+                    });
+                })
+                .detach();
+                return;
+            }
+        };
         match (loaded, editor) {
             // A text-backed editor: its view works on the document, which is ours to save.
             (Ok(loaded), Some(editor)) => {
@@ -215,20 +256,70 @@ impl Workspace {
                 (file.format, file.disk) = (Some(loaded.format), loaded.disk);
             }
             (Err(error), _) => {
-                let message = cx.new(|cx| FileMessage {
-                    message: error.to_string().into(),
-                    focus_handle: cx.focus_handle(),
-                });
-                let view = message.entity_id();
-                self.area.pane.update(cx, |pane, cx| {
-                    pane.open_tab(title, message, cx);
-                    cx.notify();
-                });
-                self.focus_active_tab(window, cx);
-                file.views.push(view);
+                let message = self.open_message_tab(title, error.to_string(), window, cx);
+                file.views.push(message.entity_id());
             }
         }
         self.add_text_file(file, cx);
+    }
+
+    /// Opens a tab that says something about a file in place of showing it.
+    fn open_message_tab(
+        &mut self,
+        title: String,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<FileMessage> {
+        let message = cx.new(|cx| FileMessage {
+            message: message.into(),
+            focus_handle: cx.focus_handle(),
+        });
+        self.area.pane.update(cx, |pane, cx| {
+            pane.open_tab(title, message.clone(), cx);
+            cx.notify();
+        });
+        self.focus_active_tab(window, cx);
+        message
+    }
+
+    /// The file whose tab said that it was being opened was read, or could not be: the tab
+    /// shows it, or why not, where it is and without taking the user to it. Nothing
+    /// happens if the tab was closed meanwhile.
+    fn show_read_file(
+        &mut self,
+        message: &Entity<FileMessage>,
+        with: OpenWith,
+        disk: Option<FileStamp>,
+        read: Result<TextFile, OpenError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.forget_closed_tabs(cx);
+        let view = message.entity_id();
+        let of_view = |file: &&mut OpenFile| file.views.contains(&view);
+        let Some(file) = self.open_files.iter_mut().find(of_view) else {
+            return;
+        };
+        file.disk = disk;
+        let path = file.path.clone();
+        let read = match read {
+            Ok(read) => read,
+            Err(error) => {
+                return message.update(cx, |message, cx| {
+                    message.message = error.to_string().into();
+                    cx.notify();
+                });
+            }
+        };
+        let loaded = loaded_text(read, disk, cx);
+        let pane = self.area.pane.clone();
+        let active = pane.read(cx).active_view().map(AnyView::entity_id);
+        self.replace_file_tabs(&path, vec![view], with, Some(loaded), window, cx);
+        if let Some(active) = active.filter(|active| *active != view) {
+            self.activate_pane(&pane, cx);
+            self.update_pane(window, cx, |pane| pane.activate_view(active));
+        }
     }
 
     /// `file` has its tabs, which show it as text: it is an open file from now on, with
