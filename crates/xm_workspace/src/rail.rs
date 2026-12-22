@@ -17,6 +17,7 @@ use xm_theme::{Appearance, ThemeColors, ToggleTheme};
 use crate::activity_bar::PanelDock;
 use crate::icon_button::Tooltip;
 use crate::owner_icons::render_owner_icon;
+use crate::rail_order::{DraggedPanel, in_order, is_built_in};
 use crate::{ContextMenuItem, PanelIcon, SidePanel, Workspace};
 
 const LABELS_KEY: &str = "rail.labels";
@@ -182,6 +183,35 @@ impl Workspace {
         }
     }
 
+    /// What the rail of a window this tall has: the IDE's panels on it, those of plugins on
+    /// it, and those under More. Each in the order the user gave them, or else as they were
+    /// registered.
+    pub(crate) fn rail_panels(&self, window_height: Pixels, cx: &App) -> [Vec<SidePanel>; 3] {
+        let sizes = xm_theme::sizes(cx);
+        let (built_in, of_plugins): (Vec<SidePanel>, Vec<SidePanel>) =
+            in_order(self.panels_here(PanelDock::Side, cx), cx)
+                .into_iter()
+                .partition(is_built_in);
+        let (over, under) = BUTTON_MARGINS;
+        let around = sizes.title_bar_height + sizes.status_bar_height + TOP_PADDING;
+        let room = window_height - around - over - BUTTON_SIZE - under;
+        let built_in_count = built_in.len();
+        let panels: Vec<SidePanel> = built_in.into_iter().chain(of_plugins).collect();
+        let active = self.active_panel.as_ref();
+        let active = panels.iter().position(|panel| Some(&panel.id) == active);
+        let entry = entry_height(self.rail_has_labels(cx));
+        let shown = panels_that_fit(panels.len(), built_in_count, active, room, entry);
+        let (mut built_in, mut of_plugins, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
+        for (place, panel) in panels.into_iter().enumerate() {
+            match (shown.contains(&place), place < built_in_count) {
+                (false, _) => hidden.push(panel),
+                (true, true) => built_in.push(panel),
+                (true, false) => of_plugins.push(panel),
+            }
+        }
+        [built_in, of_plugins, hidden]
+    }
+
     /// The rail of a window this tall.
     pub(crate) fn render_rail(&self, window_height: Pixels, cx: &mut Context<Self>) -> Div {
         let theme = xm_theme::theme(cx);
@@ -190,33 +220,22 @@ impl Workspace {
             Appearance::Dark => Icon::Sun,
             Appearance::Light => Icon::Moon,
         };
-        // Each in the order they were registered.
-        let (built_in, of_plugins): (Vec<SidePanel>, Vec<SidePanel>) = self
-            .panels_here(PanelDock::Side, cx)
-            .into_iter()
-            .partition(|panel| matches!(panel.icon, PanelIcon::Drawing(_)));
-        let (over, under) = BUTTON_MARGINS;
-        let around = sizes.title_bar_height + sizes.status_bar_height + TOP_PADDING;
-        let room = window_height - around - over - BUTTON_SIZE - under;
-        let built_in_count = built_in.len();
-        let panels: Vec<SidePanel> = built_in.into_iter().chain(of_plugins).collect();
-        let active = self.active_panel.as_ref();
-        let active = panels.iter().position(|panel| Some(&panel.id) == active);
         let labels = self.rail_has_labels(cx);
         let width = self.rail_width(cx);
         let entry = entry_height(labels);
-        let shown = panels_that_fit(panels.len(), built_in_count, active, room, entry);
-        let (mut built_in, mut of_plugins, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
-        for (place, panel) in panels.into_iter().enumerate() {
-            match (shown.contains(&place), place < built_in_count) {
-                (false, _) => hidden.push(panel),
-                (true, true) => built_in.push(self.render_rail_entry(panel, cx)),
-                (true, false) => of_plugins.push(self.render_rail_entry(panel, cx)),
-            }
-        }
+        let (over, under) = BUTTON_MARGINS;
+        let [built_in, of_plugins, hidden] = self.rail_panels(window_height, cx);
+        let shown = built_in.len() + of_plugins.len();
+        let mut entries = |panels: Vec<SidePanel>| -> Vec<Stateful<Div>> {
+            let entries = panels.into_iter();
+            entries
+                .map(|panel| self.render_rail_entry(panel, cx))
+                .collect()
+        };
+        let (built_in, of_plugins) = (entries(built_in), entries(of_plugins));
         let has_divider = !built_in.is_empty() && !of_plugins.is_empty();
         let more = (!hidden.is_empty()).then(|| {
-            let over = entries_height(shown.len(), has_divider, entry);
+            let over = entries_height(shown, has_divider, entry);
             self.render_more(hidden, sizes.title_bar_height + TOP_PADDING + over, cx)
         });
         let divider = has_divider.then(|| {
@@ -298,8 +317,12 @@ impl Workspace {
                         PanelIcon::Drawing(_) => SharedString::default(),
                     };
                     let id = panel.id.clone();
-                    ContextMenuItem::new(panel.title.clone(), ShowSidePanel { id })
-                        .with_icon(panel.icon.clone(), from)
+                    let show = ShowSidePanel { id: id.clone() };
+                    ContextMenuItem::new(panel.title.clone(), show).of_panel(
+                        id,
+                        panel.icon.clone(),
+                        from,
+                    )
                 });
                 this.open_header_menu(items.collect(), menu_at, window, cx);
                 this.more_menu = this.header_menu.as_ref().map(|(menu, _)| menu.entity_id());
@@ -324,10 +347,24 @@ impl Workspace {
             ..
         } = panel;
         let labels = self.rail_has_labels(cx);
-        rail_entry(&id, title, &icon, badge, (is_active, labels), cx).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _: &MouseDownEvent, _window, cx| this.select_panel(&id, cx)),
-        )
+        let dragged = DraggedPanel {
+            id: id.clone(),
+            title: title.clone(),
+            icon: icon.clone(),
+        };
+        let colors = xm_theme::colors(cx);
+        let (target, shown) = (id.clone(), id.clone());
+        rail_entry(&id, title, &icon, badge, (is_active, labels), cx)
+            // Once the button is let go, and not if the entry was dragged meanwhile.
+            .on_click(cx.listener(move |this, _, _window, cx| this.select_panel(&shown, cx)))
+            // To another place of its group: see `rail_order.rs`.
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .drag_over::<DraggedPanel>(move |style, _, _, _| {
+                style.bg(colors.frame_selection_background)
+            })
+            .on_drop(cx.listener(move |this, dragged: &DraggedPanel, _, cx| {
+                this.move_rail_panel(&dragged.id, &target, cx)
+            }))
     }
 }
 

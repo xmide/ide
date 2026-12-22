@@ -14,6 +14,7 @@ use gpui::{
 
 use crate::PanelIcon;
 use crate::rail::render_panel_icon;
+use crate::rail_order::DraggedPanel;
 
 const ROW_HEIGHT: Pixels = px(30.0);
 /// Of a row with an icon, which says more: see [`ContextMenuItem::with_icon`].
@@ -25,6 +26,8 @@ pub struct ContextMenuItem {
     label: SharedString,
     /// What is before the label, and the few dimmed words at the end of the row.
     icon: Option<(PanelIcon, SharedString)>,
+    /// The panel the row can be dragged as, onto the rail.
+    dragged: Option<DraggedPanel>,
     action: Box<dyn Action>,
 }
 
@@ -33,6 +36,7 @@ impl ContextMenuItem {
         Self {
             label: label.into(),
             icon: None,
+            dragged: None,
             action: Box::new(action),
         }
     }
@@ -42,6 +46,23 @@ impl ContextMenuItem {
     pub(crate) fn with_icon(mut self, icon: PanelIcon, from: SharedString) -> Self {
         self.icon = Some((icon, from));
         self
+    }
+
+    /// A row of the panel with this id, which can be dragged onto the rail: with its icon,
+    /// as [`Self::with_icon`].
+    pub(crate) fn of_panel(
+        mut self,
+        id: SharedString,
+        icon: PanelIcon,
+        from: SharedString,
+    ) -> Self {
+        let (title, dragged) = (self.label.clone(), icon.clone());
+        self.dragged = Some(DraggedPanel {
+            id,
+            title,
+            icon: dragged,
+        });
+        self.with_icon(icon, from)
     }
 }
 
@@ -160,6 +181,9 @@ impl Render for ContextMenu {
                     }
                 }))
                 .on_click(cx.listener(move |menu, _, window, cx| menu.choose(index, window, cx)))
+                .when_some(item.dragged.clone(), |row, dragged| {
+                    row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                })
                 .map(|row| match &item.icon {
                     None => row.child(item.label.clone()),
                     Some((icon, from)) => row

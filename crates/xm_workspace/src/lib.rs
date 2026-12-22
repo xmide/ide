@@ -96,6 +96,7 @@ mod problems_panel;
 mod project;
 mod project_roots;
 mod rail;
+mod rail_order;
 mod recent_folders;
 mod replace;
 mod run_compounds;
@@ -732,6 +733,7 @@ impl Workspace {
         Self::keep_file_excludes(cx);
         Self::keep_problem_marks(cx);
         Self::keep_rail_setting(cx);
+        rail_order::read_rail_order(cx);
         // Clear Recent can be used, or not any more.
         cx.observe_global::<RecentFolders>(|_, cx| cx.notify())
             .detach();

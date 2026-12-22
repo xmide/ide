@@ -18648,3 +18648,117 @@ fn the_filter_of_the_explorer_shows_the_files_with_a_name_and_their_folders(
     cx.simulate_input("READ");
     assert_eq!(explorer_rows(&explorer, cx), ["readme.md"]);
 }
+
+#[gpui::test]
+fn the_panels_of_the_rail_are_put_in_order_by_dragging_them(cx: &mut TestAppContext) {
+    let sessions = TestFolder::new("rail-order", &[]);
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let (workspace, cx) = open_workspace(cx);
+    let register = |ids: &[&'static str], cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let panels = cx.default_global::<SidePanelRegistry>();
+            let build = |_, _: &mut Window, cx: &mut App| cx.new(|_| gpui::Empty).into();
+            for id in ids {
+                let icon = PanelIcon::Owner {
+                    id: "acme".into(),
+                    name: "Acme Tools".into(),
+                };
+                panels.register(*id, *id, icon, build).unwrap();
+            }
+            cx.refresh_windows();
+        });
+        cx.run_until_parked();
+    };
+    register(&["one", "two", "three"], cx);
+    // What the rail has, top to bottom; `|` is the line, and `more` the entry of More.
+    let rail = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let height = cx.update(|window, _| window.viewport_size().height);
+        workspace.read_with(cx, |workspace, cx| {
+            let [built_in, of_plugins, hidden] = workspace.rail_panels(height, cx);
+            let ids = |panels: &[SidePanel]| {
+                let ids = panels.iter().map(|panel| panel.id.to_string());
+                ids.collect::<Vec<_>>().join(" ")
+            };
+            let more = if hidden.is_empty() { "" } else { " more" };
+            format!("{} | {}{more}", ids(&built_in), ids(&of_plugins))
+        })
+    };
+    let middle = |what: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds(what).expect(what).center()
+    };
+    let drag =
+        |from: gpui::Point<Pixels>, to: gpui::Point<Pixels>, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            let near = from + point(px(0.0), px(10.0));
+            cx.simulate_mouse_move(near, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+        };
+    let entry = |id: &str| -> &'static str { format!("rail-entry-{id}").leak() };
+    let drag_entry = |from: &str, to: &str, cx: &mut gpui::VisualTestContext| {
+        let (from, to) = (middle(entry(from), cx), middle(entry(to), cx));
+        drag(from, to, cx);
+    };
+    let active = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.active_panel().cloned().unwrap()
+        })
+    };
+    cx.simulate_resize(gpui::size(px(1200.0), px(900.0)));
+    assert_eq!(rail(cx), "explorer search debug tests | one two three");
+
+    // To another place of its group: up, and down. The panel shown is not changed.
+    drag_entry("debug", "explorer", cx);
+    assert_eq!(rail(cx), "debug explorer search tests | one two three");
+    drag_entry("one", "three", cx);
+    assert_eq!(rail(cx), "debug explorer search tests | two three one");
+    assert_eq!(active(cx), "explorer");
+    // Not across the line.
+    drag_entry("tests", "two", cx);
+    drag_entry("one", "debug", cx);
+    assert_eq!(rail(cx), "debug explorer search tests | two three one");
+    // A click still shows the panel.
+    let at = middle(entry("search"), cx);
+    cx.simulate_click(at, Modifiers::default());
+    assert_eq!(active(cx), "search");
+
+    // From More onto the rail: in a window with room for five and More.
+    cx.simulate_resize(gpui::size(px(1200.0), px(530.0)));
+    assert_eq!(rail(cx), "debug explorer search tests | two more");
+    let at = middle(entry("more"), cx);
+    cx.simulate_click(at, Modifiers::default());
+    cx.run_until_parked();
+    // Its rows are three and one.
+    let (from, to) = (middle("menu-row-1", cx), middle(entry("two"), cx));
+    drag(from, to, cx);
+    assert_eq!(rail(cx), "debug explorer search tests | one more");
+    assert!(workspace.read_with(cx, |workspace, _| workspace.header_menu.is_none()));
+
+    // A panel under More that is shown has the last place while it is, and no longer.
+    workspace.update(cx, |workspace, cx| {
+        workspace.select_panel(&"three".into(), cx)
+    });
+    assert_eq!(rail(cx), "debug explorer search tests | three more");
+    let at = middle(entry("debug"), cx);
+    cx.simulate_click(at, Modifiers::default());
+    assert_eq!(rail(cx), "debug explorer search tests | one more");
+    cx.simulate_resize(gpui::size(px(1200.0), px(900.0)));
+    assert_eq!(rail(cx), "debug explorer search tests | one two three");
+
+    // The panel of a plugin installed since is the last of those of plugins.
+    register(&["four"], cx);
+    assert_eq!(rail(cx), "debug explorer search tests | one two three four");
+    // Written for the next run, which reads it: also in another window of this one.
+    let saved = xm_project::RailOrder::load(&sessions.0).unwrap();
+    let expected = [
+        "debug", "explorer", "search", "tests", "one", "two", "three",
+    ];
+    assert_eq!(saved.panels, expected);
+    cx.update(|_, cx| {
+        cx.remove_global::<crate::rail_order::RailOrder>();
+        crate::rail_order::read_rail_order(cx);
+    });
+    assert_eq!(rail(cx), "debug explorer search tests | one two three four");
+}
