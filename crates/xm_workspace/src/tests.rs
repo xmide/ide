@@ -20468,7 +20468,10 @@ fn a_lost_connection_keeps_the_tabs_and_reconnect_saves_them(cx: &mut TestAppCon
 
     // The connection ends under the window. A save asked before that is noticed says
     // what SFTP does, and a file opened then has a tab that says it was not read.
+    let explorer = explorer_of(&workspace, cx);
+    assert_eq!(explorer_rows(&explorer, cx), ["notes.txt", "other.txt"]);
     connection.close();
+    workspace.update(cx, |workspace, cx| workspace.refresh_project(cx));
     cx.dispatch_action(Save);
     wait_until(&workspace, "the save that fails", cx, &|cx| {
         cx.has_pending_prompt()
@@ -20497,6 +20500,23 @@ fn a_lost_connection_keeps_the_tabs_and_reconnect_saves_them(cx: &mut TestAppCon
     assert_eq!(told(cx).len(), 1);
     assert_eq!(status(cx), "SSH: test (not connected)");
     assert_eq!(text(cx), None);
+    // The Explorer has the tree it had, also asked again before and after the loss was
+    // known; what is done in it says that the machine is not connected.
+    assert_eq!(explorer_rows(&explorer, cx), ["notes.txt", "other.txt"]);
+    workspace.update(cx, |workspace, cx| workspace.refresh_project(cx));
+    assert_eq!(explorer_rows(&explorer, cx), ["notes.txt", "other.txt"]);
+    let refused = workspace.update_in(cx, |workspace, window, cx| {
+        let project = workspace.project().unwrap();
+        let (root, file) = (project.root(), project.children(project.root())[0]);
+        let renamed = workspace.rename_entry(file, "new.txt", window, cx);
+        let created = workspace.create_entry(root, "more.txt", false, window, cx);
+        let created = futures::FutureExt::now_or_never(created).flatten();
+        [renamed.err(), created.and_then(Result::err)].map(|it| it.unwrap().to_string())
+    });
+    for why in refused {
+        assert!(why.starts_with("test is not connected."), "{why}");
+    }
+    assert!(!work.join("new.txt").exists() && !work.join("more.txt").exists());
     // The other tab is there with what was typed; saving says why it cannot, at once.
     open("notes.txt", cx);
     assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), true));

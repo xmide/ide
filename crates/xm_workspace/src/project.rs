@@ -52,6 +52,12 @@ impl Workspace {
         };
         let request = self.files.folder(&path);
         self.when_files(request, cx, move |this, answer, cx| {
+            // Why it was not read, if the machine is not there to read it.
+            let lost = this.not_connected().map(io::Error::other);
+            let answer = match lost {
+                Some(why) if answer.is_err() => Err(why),
+                _ => answer,
+            };
             if let Some(project) = this.project.as_mut() {
                 project.listed(id, &path, answer);
             }
@@ -253,6 +259,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<Moved> {
+        if let Some(why) = self.not_connected() {
+            return Err(io::Error::other(why));
+        }
         let Some(project) = &self.project else {
             return Ok(Moved::Done(None));
         };
@@ -279,6 +288,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<Moved> {
+        if let Some(why) = self.not_connected() {
+            return Err(io::Error::other(why));
+        }
         let Some(project) = &self.project else {
             return Ok(Moved::Done(None));
         };
@@ -327,6 +339,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Option<io::Result<Option<EntryId>>>> {
+        if let Some(why) = self.not_connected() {
+            return Task::ready(Some(Err(io::Error::other(why))));
+        }
         let Some(project) = &self.project else {
             return Task::ready(None);
         };
@@ -626,6 +641,10 @@ impl Workspace {
         let Some(project) = &self.project else {
             return;
         };
+        // Nothing is asked of a machine that is not connected: the tree stays as it was.
+        if self.not_connected().is_some() {
+            return;
+        }
         if self.tree_refresh.running {
             // Two at a time could be answered out of order, the older one last.
             self.tree_refresh.again = true;
@@ -648,8 +667,15 @@ impl Workspace {
                 return;
             }
             let again = std::mem::take(&mut this.tree_refresh).again;
+            let elsewhere = this.machine.is_some();
             let mut changed = false;
             for (id, path, answer) in answers {
+                // A connection that went while it was asked, before that is known: what
+                // the tree had of the other machine is more use than why it has no more.
+                let had = matches!(project.entry(id).listing(), xm_project::Listing::Loaded(_));
+                if elsewhere && had && answer.is_err() {
+                    continue;
+                }
                 changed |= project.listed(id, &path, answer);
             }
             if changed {
