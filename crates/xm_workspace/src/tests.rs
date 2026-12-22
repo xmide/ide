@@ -11,11 +11,24 @@ fn sizes() -> xm_theme::ThemeSizes {
 }
 
 /// Sets up actions and keys the way the binary does, and opens a workspace window.
-/// A window as it is once something was opened: with a tab, Untitled-1, and the docks.
+/// A window as it is once something was opened: with a tab that was used, Untitled-1, and
+/// the docks.
 fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
     let (workspace, cx) = open_new_window(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_untitled_tab(window, cx);
+        // Typed in and undone: a file that opens does not take the place of this tab.
+        let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
+        let document = view
+            .downcast::<Editor>()
+            .unwrap()
+            .read(cx)
+            .document()
+            .clone();
+        document.update(cx, |document, cx| {
+            document.replace(&[(0..0, "typed")], cx);
+            document.undo(cx);
+        });
         workspace.docks().into_iter().for_each(Dock::show);
         workspace.docks_await_folder = false;
     });
@@ -1907,6 +1920,61 @@ fn a_file_reached_through_another_path_goes_to_its_tab(cx: &mut TestAppContext) 
     // Another file of the same name is another tab.
     open(folder.0.join("other/notes.txt"), cx);
     assert_eq!(tabs(cx), 3);
+    std::fs::remove_dir_all(&folder.0).unwrap();
+}
+
+#[gpui::test]
+fn a_file_takes_the_place_of_the_untitled_tabs_never_typed_in(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("unused-untitled", &["a.txt", "b.txt", "c.txt", "d.txt"]);
+    std::fs::write(folder.0.join("d.txt"), [0xff, 0xd8, 0xff]).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(folder.0.join(name), window, cx)
+        });
+        cx.run_until_parked();
+    };
+    cx.simulate_keystrokes("cmd-n cmd-n");
+    assert_eq!(panes_state(&workspace, cx), "[Untitled-1,Untitled-2]");
+
+    // All those of the pane go, and the keyboard is in the file.
+    open("a.txt", cx);
+    assert_eq!(panes_state(&workspace, cx), "[a.txt]");
+    assert_eq!(focused_tab(&workspace, cx), Some(0));
+
+    // Going to a file that has its tab already opens nothing: the new tab stays.
+    cx.simulate_keystrokes("cmd-n");
+    open("a.txt", cx);
+    assert_eq!(panes_state(&workspace, cx), "[a.txt,Untitled-3]");
+
+    // One in another pane stays; the one of the pane the file opens in goes.
+    cx.simulate_keystrokes("ctrl-tab cmd-\\");
+    assert_eq!(
+        panes_state(&workspace, cx),
+        "a.txt,Untitled-3 | [Untitled-3]"
+    );
+    open("b.txt", cx);
+    assert_eq!(panes_state(&workspace, cx), "a.txt,Untitled-3 | [b.txt]");
+
+    // One that was typed in stays, also when what was typed is undone.
+    cx.simulate_keystrokes("cmd-n");
+    cx.simulate_input("x");
+    open("c.txt", cx);
+    let typed = "a.txt,Untitled-3 | [b.txt,Untitled-4,c.txt]";
+    assert_eq!(panes_state(&workspace, cx), typed);
+    workspace.update_in(cx, |workspace, _, cx| {
+        let view = workspace.area.pane.read(cx).view(1).unwrap().clone();
+        let editor = view.downcast::<Editor>().unwrap();
+        editor.update(cx, |editor, cx| editor.undo(cx));
+        assert!(!editor.read(cx).is_modified(cx));
+    });
+
+    // A file that cannot be shown has a tab as well, and takes the place of an unused one.
+    cx.simulate_keystrokes("cmd-n");
+    open("d.txt", cx);
+    let undone = "a.txt,Untitled-3 | [b.txt,Untitled-4,c.txt,d.txt]";
+    assert_eq!(panes_state(&workspace, cx), undone);
+    assert_eq!(focused_tab(&workspace, cx), Some(3));
     std::fs::remove_dir_all(&folder.0).unwrap();
 }
 
@@ -3972,7 +4040,7 @@ fn closing_a_modified_tab_asks_first(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn closing_the_window_or_quitting_asks_about_unsaved_changes(cx: &mut TestAppContext) {
-    let folder = TestFolder::new("quit", &["a.txt", "b.txt"]);
+    let folder = TestFolder::new("quit", &["a.txt", "b.txt", "c.txt"]);
     let root = std::fs::canonicalize(&folder.0).unwrap();
     let (workspace, cx) = open_workspace(cx);
     let window_count = |cx: &mut gpui::VisualTestContext| cx.windows().len();
@@ -3995,7 +4063,7 @@ fn closing_the_window_or_quitting_asks_about_unsaved_changes(cx: &mut TestAppCon
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.open_file(root.join(file), window, cx);
             if file == "a.txt" {
-                workspace.open_untitled_tab(window, cx);
+                workspace.open_file(root.join("c.txt"), window, cx);
                 workspace.open_file(root.join(file), window, cx);
             }
         });
@@ -4010,7 +4078,7 @@ fn closing_the_window_or_quitting_asks_about_unsaved_changes(cx: &mut TestAppCon
     answer("b.txt", "Cancel", cx);
     assert!(!cx.has_pending_prompt());
     assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one");
-    assert_eq!(titles(cx), ["Untitled-1", "Untitled-2", "b.txt"]);
+    assert_eq!(titles(cx), ["Untitled-1", "c.txt", "b.txt"]);
 
     // The same for the window: it stays open while there is something to ask...
     assert!(!cx.simulate_close());
@@ -16358,7 +16426,8 @@ fn the_settings_tab_lists_finds_and_shows_the_settings_of_each_scope(cx: &mut Te
     click("settings-open-file", cx);
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.lines().all(|line| line.starts_with('#')), "{text}");
-    let all_tabs = format!("{all_tabs},settings.toml");
+    // It takes the place of the new tab, which was not typed in.
+    let all_tabs = format!("{},settings.toml", all_tabs.replace(",Untitled-2", ""));
     assert_eq!(tabs(cx), in_front(&all_tabs, "settings.toml"));
     // The user's is there, and stays as it is.
     cx.simulate_keystrokes("cmd-,");

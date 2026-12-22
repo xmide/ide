@@ -13,7 +13,7 @@ use xm_syntax::{Language, SyntaxTree};
 use xm_text::Buffer;
 
 use crate::grammars::embed_languages;
-use crate::{CustomEditorRegistry, Workspace, custom_editors::OpenWith};
+use crate::{CustomEditorRegistry, Pane, Workspace, custom_editors::OpenWith};
 
 /// Whether `a` and `b` name the same file: the same path, or two spellings of it (through a
 /// symbolic link, or with `..`) that lead to the same place. A file that does not exist is
@@ -132,8 +132,44 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pane = self.area.pane.clone();
+        let tabs = pane.read(cx).tab_count();
         self.open_file_with(path.as_ref(), OpenWith::Default, None, window, cx);
+        // Not when the user was only taken to a tab the file had.
+        if pane.read(cx).tab_count() > tabs {
+            self.close_unused_untitled_tabs(&pane, cx);
+        }
         self.sync_decorators(cx);
+    }
+
+    /// Closes the untitled tabs of `pane` whose text was never edited: a file was opened
+    /// there, which is what the user wanted. One that was typed in stays, also if it is
+    /// empty again: there is something to undo.
+    fn close_unused_untitled_tabs(&self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
+        let is_unused = |view: &AnyView| {
+            let id = view.entity_id();
+            let has_file = self.open_files.iter().any(|file| file.views.contains(&id));
+            let editor = view.clone().downcast::<Editor>().ok();
+            !has_file && editor.is_some_and(|it| it.read(cx).document().read(cx).version() == 0)
+        };
+        let shown = pane.read(cx);
+        let views = (0..shown.tab_count()).filter_map(|index| shown.view(index));
+        let unused: Vec<EntityId> = views
+            .filter(|view| is_unused(view))
+            .map(AnyView::entity_id)
+            .collect();
+        if unused.is_empty() {
+            return;
+        }
+        // The file's tab is the active one and stays so: the keyboard does not move.
+        pane.update(cx, |pane, cx| {
+            for view in unused {
+                if let Some(index) = pane.index_of(view) {
+                    pane.close_tab(index);
+                }
+            }
+            cx.notify();
+        });
     }
 
     /// [`Workspace::open_file`], saying what the file opens in if it has no tab yet, and
