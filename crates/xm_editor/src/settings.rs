@@ -41,6 +41,7 @@ const FONT_SIZE_KEY: &str = "editor.font_size";
 pub const LINE_HEIGHT_KEY: &str = "editor.line_height";
 const TAB_SIZE_KEY: &str = "editor.tab_size";
 const INSERT_SPACES_KEY: &str = "editor.insert_spaces";
+const AUTO_CLOSE_KEY: &str = "editor.auto_close";
 const CURSOR_BLINK_KEY: &str = "editor.cursor_blink";
 const CURSOR_BLINK_INTERVAL_KEY: &str = "editor.cursor_blink_interval";
 
@@ -87,6 +88,13 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
              already goes on as it is, unless this is set for its language.",
         ),
         (
+            AUTO_CLOSE_KEY,
+            Kind::Bool,
+            Set::Bool(true),
+            "Whether an opening bracket or quote brings its closing one, or goes around what is \
+             selected, and backspace takes both of an empty pair.",
+        ),
+        (
             CURSOR_BLINK_KEY,
             Kind::Bool,
             Set::Bool(true),
@@ -105,7 +113,7 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
             kind,
             default,
             description: description.into(),
-            per_language: [TAB_SIZE_KEY, INSERT_SPACES_KEY].contains(&key),
+            per_language: [TAB_SIZE_KEY, INSERT_SPACES_KEY, AUTO_CLOSE_KEY].contains(&key),
         })?;
     }
     Ok(())
@@ -122,6 +130,8 @@ pub struct EditorOptions {
     pub indentation: Indentation,
     /// Whether it is also that of a text that does: the settings say it for its language.
     pub indentation_is_set: bool,
+    /// Whether brackets and quotes are typed in pairs. See `auto_close.rs`.
+    pub auto_close: bool,
     /// Whether the cursor blinks, and how long each half of it takes.
     pub cursor_blink: bool,
     pub cursor_blink_interval: Duration,
@@ -136,6 +146,7 @@ impl Default for EditorOptions {
             tab_size: TAB_SIZE,
             indentation: INDENTATION,
             indentation_is_set: false,
+            auto_close: true,
             cursor_blink: true,
             cursor_blink_interval: CURSOR_BLINK_INTERVAL,
         }
@@ -171,6 +182,7 @@ impl EditorOptions {
                 false => Indentation::Tab,
             },
             indentation_is_set: values.of_language(INSERT_SPACES_KEY).is_some(),
+            auto_close: values.get(AUTO_CLOSE_KEY, true),
             cursor_blink: values.get(CURSOR_BLINK_KEY, true),
             cursor_blink_interval: Duration::from_millis(interval),
         }
@@ -456,6 +468,25 @@ mod tests {
         cx.simulate_keystrokes("cmd-a right tab");
         let text = editor.read_with(cx, |editor, _| editor.buffer().text());
         assert_eq!(text, "a\n  b\n\tc\n\t");
+    }
+
+    #[gpui::test]
+    fn pairs_can_be_turned_off_for_all_or_for_a_language(cx: &mut TestAppContext) {
+        let files = Files::new("pairs", cx);
+        let (editor, cx) = open_editor("", cx);
+        click_in_the_editor(cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        document.update(cx, |it, cx| it.set_language(Some("rust".into()), cx));
+        let mut typed = |settings: &str| {
+            files.write("user.toml", settings, cx);
+            cx.simulate_keystrokes("cmd-a backspace");
+            cx.simulate_input("(");
+            editor.read_with(cx, |editor, _| editor.buffer().text())
+        };
+        assert_eq!(typed(""), "()");
+        assert_eq!(typed("languages.rust.editor.auto_close = false"), "(");
+        assert_eq!(typed("languages.c.editor.auto_close = false"), "()");
+        assert_eq!(typed("editor.auto_close = false"), "(");
     }
 
     #[gpui::test]

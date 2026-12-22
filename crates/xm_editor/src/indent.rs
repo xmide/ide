@@ -19,7 +19,7 @@ use crate::document::Change;
 use crate::editor::{Editor, EditorEvent};
 
 /// What opens a block in the text of any language, and what closes it.
-const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+pub(crate) const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 
 /// How far back the opening bracket of one that is typed is looked for: a key must not wait
 /// for the whole of a very long text.
@@ -530,6 +530,8 @@ pub(crate) mod tests {
             cx.simulate_keystrokes(keys);
             state(&editor, cx)
         };
+        // An opening one does not bring its closing one, which would be typed over.
+        editor.update(cx, |editor, _| editor.options.auto_close = false);
         // Written from nothing, as one step to undo and redo.
         cx.simulate_input("  a (b) {");
         cx.simulate_keystrokes("enter");

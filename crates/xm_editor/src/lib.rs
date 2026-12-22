@@ -10,6 +10,7 @@
 //! - `document`: the text itself, its saved state and undo history, shared by the editors
 //!   showing it.
 //! - `decorations`: colours and lines features give to stretches of the text, which follow it.
+//! - `auto_close`: brackets and quotes, which are typed, deleted and put around text in pairs.
 //! - `comment`: making lines, or what is selected, a comment and back.
 //! - `completion`: asking what could be written at the cursor, and the list to choose from.
 //! - `find`: the bar to find and replace in the text.
@@ -23,6 +24,7 @@
 //! - `scroll`: the scroll position, its limits and the rows it makes visible, also pure.
 
 mod actions;
+mod auto_close;
 mod comment;
 mod completion;
 mod decorations;

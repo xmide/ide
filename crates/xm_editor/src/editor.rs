@@ -95,7 +95,7 @@ pub struct Editor {
     /// Replaced after every change to the document, by this editor or by another.
     pub(crate) buffer: Buffer,
     /// The version of the document `buffer` was copied from.
-    document_version: u64,
+    pub(crate) document_version: u64,
     /// Listening to the document; kept because dropping a subscription stops it.
     _document_subscription: Subscription,
     /// What the settings say, in the window this is in. See `settings.rs`.
@@ -145,6 +145,9 @@ pub struct Editor {
     /// for its letter, or the syllables an input method is turning into a character. The
     /// next thing typed replaces it. It is in the buffer and drawn underlined.
     pub(crate) marked: Option<Range<usize>>,
+    /// The closing brackets and quotes that came with their opening ones and can be typed
+    /// over. See `auto_close.rs`.
+    pub(crate) auto_closed: crate::auto_close::AutoClosed,
     /// What makes this editor the one receiving the keyboard. The cursor is only drawn
     /// while it has the focus.
     pub(crate) focus_handle: FocusHandle,
@@ -246,6 +249,7 @@ impl Editor {
             buffer,
             selections: Selections::default(),
             marked: None,
+            auto_closed: Default::default(),
             char_width: px(0.0),
             focus_handle,
             cursor_hidden: false,
@@ -568,6 +572,7 @@ impl Editor {
     /// Given one selection, it is the only one afterwards.
     fn set_selection(&mut self, selections: impl Into<Selections>, cx: &mut Context<Self>) {
         self.selections = selections.into();
+        self.auto_closed.keep_around(&self.selections);
         // What is typed after moving is another undo step.
         self.close_undo_group(cx);
         self.show_cursor(cx);
@@ -791,9 +796,12 @@ impl Editor {
             }
         }
         let selections = self.selections.clone();
+        let version = self.document_version;
         let after = self.update_document(cx, |document, cx| {
             document.edit_all(&fitted, selections, cx)
         });
+        self.auto_closed
+            .follow(&fitted, version, self.document_version);
         if let Some(after) = after {
             self.selections = after;
         }
@@ -905,10 +913,14 @@ impl Editor {
     }
 
     /// Deletes what is selected. Where nothing is selected, deletes from the cursor to where
-    /// `movement` would take it: `Left` is backspace, `Right` is delete. At the edge of the
+    /// `movement` would take it: `Left` is backspace, which takes both brackets or quotes of
+    /// an empty pair, and `Right` is delete. At the edge of the
     /// buffer there is nothing to delete.
     pub(crate) fn delete(&mut self, movement: Movement, cx: &mut Context<Self>) {
         let range = |selection: Selection| match selection.is_empty() {
+            true if matches!(movement, Movement::Left) => self
+                .empty_pair(selection.head())
+                .unwrap_or_else(|| selection.extended(movement, &self.buffer).range()),
             true => selection.extended(movement, &self.buffer).range(),
             false => selection.range(),
         };
