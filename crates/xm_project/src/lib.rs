@@ -31,10 +31,7 @@ pub use breakpoints::{
     SavedBreakpoint,
 };
 pub use excludes::Excludes;
-pub use file::{
-    FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile, file_stamp,
-    read_text_file, write_text_file,
-};
+pub use file::{FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile};
 pub use files::{Delete, FileTask, Files, Folder, FolderElsewhere, Listed, LocalFiles, relocate};
 pub use index::{FileChange, FileIndex, HiddenBy};
 pub use platform::{has_trash, move_to_trash, user_data_dir};

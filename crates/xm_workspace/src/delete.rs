@@ -4,11 +4,10 @@
 //! Tabs of the files that went (the file, or those inside the directory) close, unless they
 //! have unsaved edits: those stay, marked as deleted, and saving puts the file back.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use gpui::{Context, EntityId, PromptLevel, Window};
-use xm_project::{Delete, file_stamp};
+use xm_project::{Delete, FileStamp};
 
 use crate::{Explorer, Workspace};
 
@@ -167,17 +166,44 @@ impl Workspace {
 
     /// What was deleted at `path` is there again: tabs that were marked are not any more.
     pub(crate) fn unmark_deleted(&mut self, path: &Path, cx: &mut Context<Self>) {
-        // A tab may spell its path another way, through a symbolic link.
-        let Ok(real) = fs::canonicalize(path) else {
+        let marked = self.open_files.iter().filter(|file| file.disk.is_none());
+        let marked: Vec<PathBuf> = marked.map(|file| file.path.clone()).collect();
+        if marked.is_empty() {
             return;
-        };
+        }
+        // A tab may spell its path another way, through a symbolic link: the files say
+        // where each really is, and how those that are back look.
+        let (files, path) = (self.files(), path.to_path_buf());
+        let asked = Box::pin(async move {
+            let Ok(real) = files.real_path(&path).await else {
+                return Vec::new();
+            };
+            let mut back = Vec::new();
+            for file in marked {
+                if files
+                    .real_path(&file)
+                    .await
+                    .is_ok_and(|it| it.starts_with(&real))
+                {
+                    let stamp = files.stamp(&file).await;
+                    back.push((file, stamp));
+                }
+            }
+            back
+        });
+        self.when_files(asked, cx, |this, back, cx| this.unmark_files(back, cx));
+    }
+
+    /// The tabs of the files in `back`, each with how it looks now, are not marked as
+    /// deleted any more.
+    fn unmark_files(&mut self, back: Vec<(PathBuf, Option<FileStamp>)>, cx: &mut Context<Self>) {
         for index in 0..self.open_files.len() {
             let file = &mut self.open_files[index];
-            let is_back = || fs::canonicalize(&file.path).is_ok_and(|it| it.starts_with(&real));
-            if file.disk.is_some() || !is_back() {
+            let is_back = back.iter().find(|(path, _)| *path == file.path);
+            let Some((_, stamp)) = is_back.filter(|_| file.disk.is_none()) else {
                 continue;
-            }
-            file.disk = file_stamp(&file.path);
+            };
+            file.disk = *stamp;
             for view in file.views.clone() {
                 if let Some(pane) = self.pane_of(view, cx) {
                     pane.update(cx, |pane, cx| {

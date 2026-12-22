@@ -10,11 +10,12 @@
 
 use std::fmt;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui::{App, Context, Entity};
 use xm_editor::Document;
-use xm_project::{LineMatch, line_starts, read_text_file, write_text_file};
+use xm_project::{Files, LineMatch, line_starts};
 use xm_text::Point;
 
 use crate::Workspace;
@@ -42,6 +43,15 @@ pub(crate) struct ReplaceReport {
     pub skipped: usize,
     /// Files that could not be read or written, with why.
     pub failed: Vec<String>,
+}
+
+impl ReplaceReport {
+    /// A file was gone through: so many of its matches were replaced, and so many left.
+    fn count(&mut self, replaced: usize, skipped: usize) {
+        self.replaced += replaced;
+        self.files += usize::from(replaced > 0);
+        self.skipped += skipped;
+    }
 }
 
 impl fmt::Display for ReplaceReport {
@@ -77,48 +87,52 @@ impl fmt::Display for ReplaceReport {
 
 impl Workspace {
     /// Makes the replacements, file by file, and remembers them to undo them as one.
+    /// `then` is given what was done: at once where the files answer at once, and later
+    /// where they are of another machine.
     pub(crate) fn apply_replacements(
         &mut self,
         files: Vec<FileReplacement>,
         cx: &mut Context<Self>,
-    ) -> ReplaceReport {
+        then: impl FnOnce(&mut Self, ReplaceReport, &mut Context<Self>) + 'static,
+    ) {
         let mut report = ReplaceReport::default();
-        // It writes files of this machine: there is nothing found to replace in another's.
+        // There is nothing found to replace in a folder of another machine yet.
         let Some(project) = self.project.as_ref().filter(|_| self.machine.is_none()) else {
-            return report;
+            return then(self, report, cx);
         };
         let root = project.entry(project.root()).path().to_path_buf();
         self.forget_closed_tabs(cx);
-        let (mut documents, mut written) = (Vec::new(), Vec::new());
+        let (mut documents, mut closed) = (Vec::new(), Vec::new());
         for file in files {
             let path = root.join(&file.path);
-            let (replaced, skipped) = match self.document_of(&path, cx) {
-                Some(document) => {
-                    let (part, replaced, skipped) =
-                        replace_in_document(&document, &path, &file.lines, cx);
-                    documents.extend(part);
-                    (replaced, skipped)
-                }
-                None => match replace_on_disk(&path, &file.lines) {
+            let Some(document) = self.document_of(&path, cx) else {
+                closed.push((file.path, replace_in_file(self.files(), path, file.lines)));
+                continue;
+            };
+            let (part, replaced, skipped) = replace_in_document(&document, &path, &file.lines, cx);
+            documents.extend(part);
+            report.count(replaced, skipped);
+        }
+        // Those that are not open: read, changed and written away from this thread.
+        let (names, work): (Vec<_>, Vec<_>) = closed.into_iter().unzip();
+        let work = Box::pin(futures::future::join_all(work));
+        self.when_files(work, cx, move |this, done, cx| {
+            let mut written = Vec::new();
+            for (name, done) in names.into_iter().zip(done) {
+                match done {
                     Ok((part, replaced, skipped)) => {
                         report.written += usize::from(replaced > 0);
                         written.extend(part);
-                        (replaced, skipped)
+                        report.count(replaced, skipped);
                     }
-                    Err(error) => {
-                        report.failed.push(format!("{}: {error}.", file.path));
-                        continue;
-                    }
-                },
-            };
-            report.replaced += replaced;
-            report.files += usize::from(replaced > 0);
-            report.skipped += skipped;
-        }
-        if let Some(made) = MadeEdit::of_replacement(documents, written) {
-            self.remember(made);
-        }
-        report
+                    Err(error) => report.failed.push(format!("{name}: {error}.")),
+                }
+            }
+            if let Some(made) = MadeEdit::of_replacement(documents, written) {
+                this.remember(made);
+            }
+            then(this, report, cx);
+        });
     }
 
     /// The document of the file at `path`, if it is open in an editor.
@@ -161,15 +175,17 @@ fn replace_in_document(
 
 /// Replaces in a file that is not open: reads it, changes it and writes it back, the way
 /// it was written. Returns what was done, and the matches replaced and skipped.
-fn replace_on_disk(
-    path: &Path,
-    lines: &[(LineMatch, Vec<String>)],
+async fn replace_in_file(
+    files: Arc<dyn Files>,
+    path: PathBuf,
+    lines: Vec<(LineMatch, Vec<String>)>,
 ) -> Result<(Option<FilePart>, usize, usize), String> {
-    let file = read_text_file(path).map_err(|error| error.to_string())?;
+    let file = files.read_text(&path).await;
+    let file = file.map_err(|error| error.to_string())?;
     let starts = line_starts(&file.text);
     let mut edits: Vec<(Range<usize>, &str)> = Vec::new();
     let mut skipped = 0;
-    for (found, replacements) in lines {
+    for (found, replacements) in &lines {
         let start = starts.get(found.line).copied();
         let end = start.map(|start| start + found.text.len());
         let unchanged = start.zip(end).is_some_and(|(start, end)| {
@@ -195,8 +211,9 @@ fn replace_on_disk(
     for (range, replacement) in edits.iter().rev() {
         text.replace_range(range.clone(), replacement);
     }
-    write_text_file(path, &text, file.format).map_err(|error| error.to_string())?;
+    let written = files.write_text(&path, &text, file.format).await;
+    written.map_err(|error| error.to_string())?;
     let replaced = edits.len();
-    let part = FilePart::written(path, file.text, text, file.format);
+    let part = FilePart::written(&path, file.text, text, file.format);
     Ok((Some(part), replaced, skipped))
 }

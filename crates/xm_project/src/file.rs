@@ -90,7 +90,7 @@ impl FileStamp {
 
 /// The stamp of a file as it is now. `None` if there is no such file, or it cannot be
 /// looked at.
-pub fn file_stamp(path: impl AsRef<Path>) -> Option<FileStamp> {
+pub(crate) fn file_stamp(path: impl AsRef<Path>) -> Option<FileStamp> {
     let metadata = fs::metadata(path).ok()?;
     Some(FileStamp {
         modified: metadata.modified().ok()?,
@@ -132,7 +132,7 @@ impl std::error::Error for OpenError {}
 
 /// Reads a file to show in an editor. Files over [`MAX_FILE_SIZE`] and files that are not
 /// UTF-8 are refused.
-pub fn read_text_file(path: impl AsRef<Path>) -> Result<TextFile, OpenError> {
+pub(crate) fn read_text_file(path: impl AsRef<Path>) -> Result<TextFile, OpenError> {
     read_with_limit(path.as_ref(), MAX_FILE_SIZE)
 }
 
@@ -167,14 +167,9 @@ impl TextFile {
     }
 }
 
-/// Writes `text` to a file as `format` says, replacing what it had. Every line break is
-/// written as its line ending, whichever way it is in `text`: lines typed into a `\r\n` file
-/// get `\r\n` too.
-pub fn write_text_file(path: impl AsRef<Path>, text: &str, format: FileFormat) -> io::Result<()> {
-    fs::write(path, encode(text, format))
-}
-
-/// What a file holding `text` has, written as `format` says.
+/// What a file holding `text` has, written as `format` says. Every line break is
+/// written as its line ending, whichever way it is in `text`: lines typed into a `\r\n`
+/// file get `\r\n` too.
 pub(crate) fn encode(text: &str, format: FileFormat) -> String {
     let mut text = with_line_ending(text, format.line_ending);
     if format.byte_order_mark {
@@ -230,7 +225,7 @@ mod tests {
         let bytes = "\u{feff}one\ntwo\n".as_bytes();
         let (file, written) = with_file("bom", bytes, |path| {
             let file = read_text_file(path).unwrap();
-            write_text_file(path, "ONE\ntwo\n", file.format).unwrap();
+            fs::write(path, encode("ONE\ntwo\n", file.format)).unwrap();
             (file, fs::read(path).unwrap())
         });
         assert_eq!(file.text, "one\ntwo\n");
@@ -257,13 +252,10 @@ mod tests {
                 line_ending: LineEnding::CrLf,
                 ..FileFormat::default()
             };
-            write_text_file(path, "héllo\nworld\n", format).unwrap();
+            fs::write(path, encode("héllo\nworld\n", format)).unwrap();
             fs::read(path).unwrap()
         });
         assert_eq!(written, "héllo\r\nworld\r\n".as_bytes());
-
-        let no_such_folder = std::env::temp_dir().join("xm_project-no-such-folder/file.txt");
-        assert!(write_text_file(no_such_folder, "text", FileFormat::default()).is_err());
     }
 
     #[test]

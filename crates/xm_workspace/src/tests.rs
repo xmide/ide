@@ -5491,7 +5491,16 @@ fn a_replace_in_files_is_undone_and_redone_as_one(cx: &mut TestAppContext) {
         });
         let files = files.collect();
         let cx: &mut gpui::VisualTestContext = cx;
-        workspace.update(cx, |workspace, cx| workspace.apply_replacements(files, cx))
+        let report = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let told = report.clone();
+        workspace.update(cx, |workspace, cx| {
+            workspace.apply_replacements(files, cx, move |_, report, _| {
+                *told.borrow_mut() = Some(report);
+            });
+        });
+        report
+            .take()
+            .expect("the files of this machine answer at once")
     };
     let all = [("a.rs", 0), ("b.rs", 0), ("c.rs", 1)];
     // The text of each file: in its tab if it is open, else on disk.

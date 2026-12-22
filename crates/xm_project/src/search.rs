@@ -26,7 +26,7 @@ use ignore::overrides::OverrideBuilder;
 use regex::{Regex, RegexBuilder};
 
 use crate::excludes::Excludes;
-use crate::read_text_file;
+use crate::file::read_text_file;
 
 /// What to look for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

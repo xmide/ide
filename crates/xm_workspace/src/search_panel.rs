@@ -632,17 +632,25 @@ impl SearchPanel {
         if self.replacer.is_none() || files.is_empty() {
             return;
         }
-        let report = self
-            .workspace
-            .update(cx, |workspace, cx| workspace.apply_replacements(files, cx));
-        // From the last, so the rows before keep their place.
-        for row in done.into_iter().rev() {
-            self.dismiss(row, cx);
-        }
-        if let Ok(report) = report {
-            self.notice = Some(report.to_string().into());
-        }
-        cx.notify();
+        let panel = cx.entity().downgrade();
+        let replaced = move |_: &mut Workspace,
+                             report: crate::replace::ReplaceReport,
+                             cx: &mut Context<Workspace>| {
+            // Once the workspace is done with this: the panel may be the one that asked.
+            cx.defer(move |cx| {
+                let _ = panel.update(cx, |panel, cx| {
+                    // From the last, so the rows before keep their place.
+                    for row in done.into_iter().rev() {
+                        panel.dismiss(row, cx);
+                    }
+                    panel.notice = Some(report.to_string().into());
+                    cx.notify();
+                });
+            });
+        };
+        let _ = self.workspace.update(cx, |workspace, cx| {
+            workspace.apply_replacements(files, cx, replaced);
+        });
     }
 
     /// Replace All, once the user confirms.

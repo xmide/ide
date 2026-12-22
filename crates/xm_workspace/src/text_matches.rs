@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{App, AppContext, AsyncApp, Context};
-use xm_project::{FileMatches, SearchQuery, SearchScope, TextSearch, line_starts, read_text_file};
+use xm_project::{FileMatches, Files, SearchQuery, SearchScope, TextSearch, line_starts};
 use xm_syntax::Language;
 use xm_text::SyntaxKind;
 
@@ -73,6 +73,7 @@ pub(crate) struct TextMatches {
     search: Arc<Mutex<TextSearch>>,
     /// The folder of the project, and the text of its files with unsaved changes.
     folder: PathBuf,
+    files: Arc<dyn Files>,
     unsaved: Arc<HashMap<PathBuf, String>>,
     old: String,
     new: String,
@@ -92,14 +93,15 @@ impl TextMatches {
             let path = self.folder.join(&name);
             let language = cx.update(|cx| language_of(&path, cx)).ok()?;
             let (unsaved, old) = (self.unsaved.clone(), self.old.clone());
+            let files = self.files.clone();
             let read = cx.background_spawn(async move {
                 let text = match unsaved.get(&path) {
                     Some(text) => text.clone(),
-                    None => read_text_file(&path).ok()?.text,
+                    None => files.read_text(&path).await.ok()?.text,
                 };
                 let (group, ranges) = places(&lines, &text, &old, language.as_ref());
                 let name = Path::new(&name).display().to_string();
-                let path = path.canonicalize().ok()?;
+                let path = files.real_path(&path).await.ok()?;
                 (!ranges.is_empty()).then_some(Found {
                     path,
                     name,
@@ -168,6 +170,7 @@ impl Workspace {
         Some(TextMatches {
             search: Arc::new(Mutex::new(search)),
             folder: root,
+            files: self.files(),
             unsaved: Arc::new(unsaved),
             old,
             new,
