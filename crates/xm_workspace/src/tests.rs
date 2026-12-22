@@ -4830,6 +4830,43 @@ fn comments_are_written_as_the_first_plugin_of_the_language_says(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn quotes_are_closed_unless_a_plugin_of_the_language_says_not(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("not-closed", &["a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(real.join("a.card"), window, cx)
+    });
+    // What typing a quote and a bracket makes in the tab, which is left empty.
+    let typed = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_input("'");
+        cx.simulate_keystrokes("end");
+        cx.simulate_input(" (");
+        let text = workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
+            let editor = view.downcast::<Editor>().unwrap();
+            editor.read(cx).buffer().text()
+        });
+        cx.simulate_keystrokes("cmd-a backspace");
+        text
+    };
+    assert_eq!(typed(cx), "'' ()");
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<LanguageIdRegistry>();
+        registry.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        registry.not_closed("first", "card", &['\'']);
+        registry.not_closed("second", "card", &['(']);
+        registry.not_closed("second", "other", &['"']);
+    });
+    assert_eq!(typed(cx), "' (");
+    cx.update(|_, cx| {
+        cx.default_global::<LanguageIdRegistry>()
+            .unregister_owner("first")
+    });
+    assert_eq!(typed(cx), "'' (");
+}
+
+#[gpui::test]
 fn a_split_starts_where_the_tab_it_came_from_is(cx: &mut TestAppContext) {
     // Enough lines to scroll.
     let folder = TestFolder::new("split-position", &["long.txt"]);

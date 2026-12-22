@@ -67,6 +67,8 @@
 //!                              # an opening bracket (decision-45)
 //! line_comment = "//"          # optional: what starts a comment up to the end of the line,
 //! block_comment = ["/*", "*/"] # and what starts and ends one anywhere (decision-74)
+//! not_closed = ["'"]           # optional: opening brackets and quotes that do not bring
+//!                              # their closing one when typed (decision-75)
 //! icon = "icons/rust.svg"      # optional: the picture of its files where files are listed,
 //! icon_dark = "icons/rust-dark.svg"  # and another for dark themes: as the plugin's own
 //!                              # icon above (decision-68)
@@ -369,6 +371,9 @@ pub struct LanguageContribution {
     pub line_comment: Option<String>,
     /// What starts and what ends a comment that can be anywhere (decision-74).
     pub block_comment: Option<(String, String)>,
+    /// The opening brackets and quotes, of [`PAIRED`], that do not bring their closing one
+    /// when typed, as they do in every language that says nothing (decision-75).
+    pub not_closed: Vec<char>,
     /// What the language is called for the user (`Rust`); the id without one.
     pub name: Option<String>,
     /// What its files are coloured with, if the plugin brings it (decision-57).
@@ -1035,6 +1040,8 @@ struct RawLanguage {
     indent_after: Vec<String>,
     line_comment: Option<String>,
     block_comment: Option<Vec<String>>,
+    #[serde(default)]
+    not_closed: Vec<String>,
     name: Option<String>,
     grammar: Option<String>,
     #[serde(rename = "grammar-name")]
@@ -1211,6 +1218,9 @@ fn check_buttons(
     }
     Ok(checked)
 }
+
+/// The opening brackets and quotes that bring their closing one when typed.
+pub const PAIRED: [char; 6] = ['(', '[', '{', '"', '\'', '`'];
 
 /// Checks a piece of a line of code: the spaces around it would not be looked at.
 fn check_code(field: String, text: &str) -> Result<(), ManifestError> {
@@ -1596,6 +1606,14 @@ impl Manifest {
                 }
                 None => None,
             };
+            let mut not_closed = Vec::with_capacity(language.not_closed.len());
+            for (at, text) in language.not_closed.iter().enumerate() {
+                let Some(open) = PAIRED.into_iter().find(|it| text.chars().eq([*it])) else {
+                    let message = "must be one of ( [ { \" ' `";
+                    return Err(invalid(field(&format!("not_closed[{at}]")), message));
+                };
+                not_closed.push(open);
+            }
             if language
                 .name
                 .as_ref()
@@ -1642,6 +1660,7 @@ impl Manifest {
                 indent_after: language.indent_after,
                 line_comment: language.line_comment,
                 block_comment,
+                not_closed,
                 name: language.name,
                 grammar,
                 icon,
@@ -1985,6 +2004,7 @@ patterns = ["*.cmake", "CMakeLists.txt"]
 indent_after = [":", "do"]
 line_comment = "rem"
 block_comment = ["(*", "*)"]
+not_closed = ["'", "{"]
 
 [[contributes.language-servers]]
 id = "rust-analyzer"
@@ -2701,6 +2721,14 @@ entry = "tiny.wasm"
                 "contributes.languages[1].block_comment[1]",
             ),
             (
+                changed("[\"'\", \"{\"]", "[\"'\", \"}\"]"),
+                "contributes.languages[1].not_closed[1]",
+            ),
+            (
+                changed("[\"'\", \"{\"]", "[\"''\"]"),
+                "contributes.languages[1].not_closed[0]",
+            ),
+            (
                 changed("id = \"build-files\"", "id = \"rust-analyzer\""),
                 "contributes.language-servers[1].id",
             ),
@@ -2921,6 +2949,8 @@ entry = "tiny.wasm"
         let block = Some(("(*".to_string(), "*)".to_string()));
         assert_eq!(cmake.block_comment, block);
         assert_eq!((&rust.line_comment, &rust.block_comment), (&None, &None));
+        assert_eq!(cmake.not_closed, ['\'', '{']);
+        assert!(rust.not_closed.is_empty());
         // What its files are coloured with, and what the user reads, if it says.
         let grammar = GrammarContribution {
             file: "grammars/rust.wasm".into(),

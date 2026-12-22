@@ -1661,6 +1661,7 @@ fn register_languages(manifest: &Manifest, folder: &Path, cx: &mut App) {
             block: contributed.block_comment.clone(),
         };
         registry.comments(&manifest.id, &contributed.id, markers);
+        registry.not_closed(&manifest.id, &contributed.id, &contributed.not_closed);
         if let Some(grammar) = &contributed.grammar {
             let name = contributed.name.as_ref().unwrap_or(&contributed.id);
             let grammar = DeclaredGrammar {
@@ -2753,7 +2754,8 @@ mod tests {
             let manifest = format!(
                 "id = \"{id}\"\nname = \"Cards\"\nversion = \"0.1.0\"\napi_version = \"0.1\"\n\
                  [[contributes.languages]]\nid = \"card\"\npatterns = [{patterns}]\n\
-                 icon = \"card.svg\"\nline_comment = \"#\"\nblock_comment = [\"(\", \")\"]\n"
+                 icon = \"card.svg\"\nline_comment = \"#\"\nblock_comment = [\"(\", \")\"]\n\
+                 not_closed = [\"'\"]\n"
             );
             let image = IconImage {
                 size: 1,
@@ -2798,6 +2800,9 @@ mod tests {
             block: Some(("(".into(), ")".into())),
         };
         assert_eq!(markers, Some(expected));
+        // And which quotes are not closed.
+        let left_open = cx.update(|cx| cx.global::<LanguageIdRegistry>().left_open("card"));
+        assert_eq!(left_open, ['\'']);
         // Another plugin with the same language: the files it knows by other names have
         // the picture of the first that gave the language one, and its own when that goes.
         load("acme.decks", "\"*.deck\"", cx);

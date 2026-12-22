@@ -1,9 +1,10 @@
 //! Brackets and quotes in pairs: an opening one that is typed brings its closing one, which
 //! is typed over when the user types it too; it goes around what is selected; and backspace
 //! between the two takes both. Not in a text field, nor with [`EditorOptions::auto_close`]
-//! off.
+//! off. A language can have some that are not closed: see [`Document::set_not_closed`].
 //!
 //! [`EditorOptions::auto_close`]: crate::EditorOptions::auto_close
+//! [`Document::set_not_closed`]: crate::Document::set_not_closed
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -133,7 +134,7 @@ impl Editor {
             self.surround(text, &close.to_string(), cx);
             return true;
         }
-        self.open_pair(text, close, ranges, cx)
+        self.document().read(cx).is_closed(typed) && self.open_pair(text, close, ranges, cx)
     }
 
     /// Goes past the closing `typed` that is next at every cursor, if the editor wrote it.
@@ -328,6 +329,21 @@ mod tests {
         // An escaped one is of the text.
         check("|", "\"\\\"", "\"\\\"|\"");
         check("|", "\"\\\\\"", "\"\\\\\"|");
+    }
+
+    #[gpui::test]
+    fn one_the_language_does_not_close_only_goes_around_what_is_selected(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("", cx);
+        click_in_the_editor(cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        assert_eq!(typed("a: |", "'", &editor, cx), "a: '|'");
+        document.update(cx, |document, _| document.set_not_closed(vec!['\'', '{']));
+        assert_eq!(typed("a: |", "'b", &editor, cx), "a: 'b|");
+        assert_eq!(typed("a |", "{(\"", &editor, cx), "a {(\"|\")");
+        typed("ab|", "", &editor, cx);
+        select(&editor, &[(0, 2)], cx);
+        cx.simulate_input("'");
+        assert_eq!(state(&editor, cx), "'[ab>'");
     }
 
     #[gpui::test]

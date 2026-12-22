@@ -631,6 +631,12 @@ too. Write the markers without spaces around: the IDE puts one between a marker 
 If two plugins say how comments are written in the same language, the one loaded first is
 listened to.
 
+`not_closed = ["'"]` lists the opening brackets and quotes that are not closed by themselves in
+the language (decision-75). In any other, typing one of ``( [ { " ' ` `` brings its closing one.
+It is for those that also stand alone, as the apostrophe of a lifetime in Rust. Typed with
+something selected, they still go around it. If several plugins say it of the same language, it
+is what any of them lists.
+
 ### File icons
 
 A language can have a picture for its files, drawn beside them in the Explorer (decision-68):

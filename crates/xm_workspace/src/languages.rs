@@ -7,8 +7,9 @@
 //! `grammars.rs`.
 //!
 //! What has to be known of a language to write in it (what opens a block, besides a
-//! bracket, and how comments are written) is registered there too, and the open files are told it, and which language
-//! they are in, for the settings it has.
+//! bracket, how comments are written, and which brackets and quotes are not closed when typed)
+//! is registered there too, and the open files are told it, and which language they are in, for
+//! the settings it has.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -37,6 +38,9 @@ pub struct LanguageIdRegistry {
     endings: Vec<(Arc<str>, Arc<str>, String)>,
     /// How comments are written: who says it, of which language, and how.
     comments: Vec<(Arc<str>, Arc<str>, CommentMarkers)>,
+    /// The brackets and quotes that are not closed when typed: who says it, of which
+    /// language, and which.
+    not_closed: Vec<(Arc<str>, Arc<str>, char)>,
 }
 
 impl Global for LanguageIdRegistry {}
@@ -73,11 +77,19 @@ impl LanguageIdRegistry {
         }
     }
 
+    /// As `owner` knows the language `id`, the brackets and quotes in `open` do not bring
+    /// their closing one when typed.
+    pub fn not_closed(&mut self, owner: &str, id: &str, open: &[char]) {
+        let open = open.iter().map(|open| (owner.into(), id.into(), *open));
+        self.not_closed.extend(open);
+    }
+
     /// Removes what `owner` registered, as when a plugin is unloaded.
     pub fn unregister_owner(&mut self, owner: &str) {
         self.languages.retain(|entry| &*entry.owner != owner);
         self.endings.retain(|(of, ..)| &**of != owner);
         self.comments.retain(|(of, ..)| &**of != owner);
+        self.not_closed.retain(|(of, ..)| &**of != owner);
     }
 
     /// What opens a block at the end of a line in the language `id`, as any owner says.
@@ -91,6 +103,13 @@ impl LanguageIdRegistry {
     pub fn markers(&self, id: &str) -> Option<&CommentMarkers> {
         let mut of_language = self.comments.iter().filter(|(_, of, _)| &**of == id);
         of_language.next().map(|(.., markers)| markers)
+    }
+
+    /// The brackets and quotes that are not closed in the language `id`, as any owner says
+    /// (decision-75).
+    pub fn left_open(&self, id: &str) -> Vec<char> {
+        let of_language = self.not_closed.iter().filter(|(_, of, _)| &**of == id);
+        of_language.map(|(.., open)| *open).collect()
     }
 
     /// The language of a file called `name`: the one that describes the name most closely,
@@ -166,9 +185,11 @@ impl Workspace {
             let endings = known.map(|(registry, language)| registry.endings(language));
             let markers = known.and_then(|(registry, language)| registry.markers(language));
             let markers = markers.cloned().unwrap_or_default();
+            let not_closed = known.map(|(registry, language)| registry.left_open(language));
             document.update(cx, |document, cx| {
                 document.set_indent_after(endings.unwrap_or_default());
                 document.set_comments(markers);
+                document.set_not_closed(not_closed.unwrap_or_default());
                 document.set_language(language, cx);
             });
         }

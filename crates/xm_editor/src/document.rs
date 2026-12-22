@@ -80,6 +80,8 @@ pub struct Document {
     indent_after: Vec<String>,
     /// See [`Document::set_comments`].
     comments: CommentMarkers,
+    /// See [`Document::set_not_closed`].
+    not_closed: Vec<char>,
     /// What features have put in the gutter, kept on its lines as the text changes.
     pub(crate) markers: GutterMarkers,
     /// How features have styled stretches of the text, kept on them as it changes.
@@ -102,6 +104,7 @@ impl Document {
             language: None,
             indent_after: Vec::new(),
             comments: CommentMarkers::default(),
+            not_closed: Vec::new(),
             markers: GutterMarkers::default(),
             decorations: Decorations::default(),
         }
@@ -162,6 +165,16 @@ impl Document {
 
     pub(crate) fn comments(&self) -> &CommentMarkers {
         &self.comments
+    }
+
+    /// Says which opening brackets and quotes do not bring their closing one when typed, in
+    /// the language of the text.
+    pub fn set_not_closed(&mut self, not_closed: Vec<char>) {
+        self.not_closed = not_closed;
+    }
+
+    pub(crate) fn is_closed(&self, open: char) -> bool {
+        !self.not_closed.contains(&open)
     }
 
     /// Whether `text`, a line without the spaces at its end, opens a block in the language
