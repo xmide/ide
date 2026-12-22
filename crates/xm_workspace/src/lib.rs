@@ -111,6 +111,7 @@ mod save;
 mod search_everywhere;
 mod search_panel;
 mod secondary_dock;
+mod seen;
 mod session;
 mod settings;
 mod settings_tab;

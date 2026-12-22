@@ -36,8 +36,9 @@ use xm_lsp::{
 use xm_project::{EntryId, FileTask, Folder};
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry};
 
+use crate::seen::Seen;
 use crate::text_matches::{Found, TextMatches};
-use crate::workspace_edit::{MadeEdit, NO_SERVER};
+use crate::workspace_edit::{MadeEdit, NO_SERVER, Plan};
 use crate::{LanguageServerState, Notification, NotificationLevel, Workspace, notify};
 
 /// How long the servers are waited for.
@@ -116,9 +117,12 @@ fn name_of(path: &Path) -> String {
 /// Whether a file would go to a place that is taken. Not by itself: a change of case finds
 /// the same file there on a file system that ignores case.
 pub(crate) fn is_taken(from: &Path, to: &Path) -> bool {
-    let case_only =
-        from.parent() == to.parent() && name_of(from).eq_ignore_ascii_case(&name_of(to));
-    !case_only && to.symlink_metadata().is_ok()
+    !only_case_differs(from, to) && to.symlink_metadata().is_ok()
+}
+
+/// Whether two paths are of the same directory and their names differ in case at most.
+pub(crate) fn only_case_differs(from: &Path, to: &Path) -> bool {
+    from.parent() == to.parent() && name_of(from).eq_ignore_ascii_case(&name_of(to))
 }
 
 impl Workspace {
@@ -337,7 +341,7 @@ impl Workspace {
         pending: PendingMove,
         mut edits: Vec<(u64, WorkspaceEdit)>,
         found: Option<(Found, TextMatches)>,
-        mut problem: Option<String>,
+        problem: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -351,43 +355,69 @@ impl Workspace {
             true => format!("Rename '{name}' to '{}'", name_of(&to)),
             false => format!("Move '{name}'"),
         };
-        let mut pending = Some(pending);
-        if let Some((_, last)) = edits.last_mut() {
-            // After the changes: they call the file by the name it has before.
-            last.operations.push(FileOperation::Rename {
-                from: from.clone(),
-                to: to.clone(),
-                overwrite: false,
-                ignore_if_exists: false,
-            });
-            // With no preview: the changes and the move, made as one that Undo takes back.
-            if pending.as_ref().is_some_and(|pending| !pending.preview) {
-                let plan = self.plan_workspace_edits(&edits, cx);
-                let made = plan.and_then(|plan| self.make_workspace_edit(plan, window, cx));
-                match made {
+        let Some((_, last)) = edits.last_mut() else {
+            return self.end_move(Some(pending), &name, problem, window, cx);
+        };
+        // After the changes: they call the file by the name it has before.
+        last.operations.push(FileOperation::Rename {
+            from: from.clone(),
+            to: to.clone(),
+            overwrite: false,
+            ignore_if_exists: false,
+        });
+        // With no preview: the changes and the move, made as one that Undo takes back.
+        if !pending.preview {
+            let made = move |this: &mut Self,
+                             plan: Result<Plan, String>,
+                             _: &Seen,
+                             window: &mut Window,
+                             cx: &mut Context<Self>| {
+                match plan.and_then(|plan| this.make_workspace_edit(plan, window, cx)) {
                     Ok(made) => {
-                        self.remember(made);
-                        self.tell_moved(pending.take().expect("checked above"), cx);
+                        this.remember(made);
+                        this.tell_moved(pending, cx);
+                        this.end_move(None, &name, problem, window, cx);
                     }
-                    Err(why) => problem = Some(why),
+                    Err(why) => this.end_move(Some(pending), &name, Some(why), window, cx),
                 }
-            } else {
-                match self.preview_edits(edits, verb, &mut pending, window, cx) {
-                    Ok(()) => {
-                        let (first, matches) = match found {
-                            Some((found, matches)) => (Some(found), Some(matches)),
-                            None => (None, self.old_mentions(&from, &to, directory, cx)),
-                        };
-                        if let Some(matches) = matches {
-                            self.offer_matches(matches, first, cx);
-                        }
-                    }
-                    Err(why) => problem = Some(why),
-                }
-            }
+            };
+            return self.with_plan(edits, Vec::new(), window, cx, made).detach();
         }
-        // Still here if nothing was shown or made.
+        let shown = move |this: &mut Self,
+                          shown: Result<(), (String, Option<PendingMove>)>,
+                          window: &mut Window,
+                          cx: &mut Context<Self>| {
+            match shown {
+                Ok(()) => {
+                    let (first, matches) = match found {
+                        Some((found, matches)) => (Some(found), Some(matches)),
+                        None => (None, this.old_mentions(&from, &to, directory, cx)),
+                    };
+                    if let Some(matches) = matches {
+                        this.offer_matches(matches, first, cx);
+                    }
+                    this.end_move(None, &name, problem, window, cx);
+                }
+                Err((why, pending)) => this.end_move(pending, &name, Some(why), window, cx),
+            }
+        };
+        self.preview_edits(edits, verb, Some(pending), window, cx, shown)
+            .detach();
+    }
+
+    /// The end of a move asked for: `pending` is it if nothing was shown or made of it, and
+    /// then the file is just moved. `problem` is what to tell the user of its references.
+    fn end_move(
+        &mut self,
+        pending: Option<PendingMove>,
+        name: &str,
+        problem: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(pending) = pending {
+            let (from, to, directory) =
+                (pending.from.clone(), pending.to.clone(), pending.directory);
             match self.move_now(&from, &to, directory, window, cx) {
                 Ok(Moved::Done(_)) => self.tell_moved(pending, cx),
                 // The files take their time: whoever asked hears when it is made.
@@ -398,7 +428,7 @@ impl Workspace {
                         }
                     })
                     .detach(),
-                Err(error) => return could_not_move(&name, &error, cx),
+                Err(error) => return could_not_move(name, &error, cx),
             }
         }
         if let Some(why) = problem {

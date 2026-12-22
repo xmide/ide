@@ -297,14 +297,21 @@ impl Workspace {
                 }
                 if preview || changes.operations.len() > MANY_FILES {
                     let edits = vec![(server, changes)];
-                    match this.preview_edits(edits, title, &mut None, window, cx) {
-                        Ok(()) => this.offer_old_name(server, old, new, cx),
-                        Err(why) => this.tell_not_made(server, &why, cx),
-                    }
-                    return;
+                    let shown = move |this: &mut Self,
+                                      shown: Result<(), (String, _)>,
+                                      _: &mut Window,
+                                      cx: &mut Context<Self>| {
+                        match shown {
+                            Ok(()) => this.offer_old_name(server, old, new, cx),
+                            Err((why, _)) => this.tell_not_made(server, &why, cx),
+                        }
+                    };
+                    let shown = this.preview_edits(edits, title, None, window, cx, shown);
+                    return shown.detach();
                 }
                 // If it cannot be made, this tells the user.
-                let _ = this.apply_workspace_edit(server, &changes, window, cx);
+                this.apply_workspace_edit(server, &changes, window, cx)
+                    .detach();
             });
         })
         .detach();

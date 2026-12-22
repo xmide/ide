@@ -29,6 +29,7 @@ use crate::file_moves::PendingMove;
 use crate::go_to_file::check_box;
 use crate::kept::is_kept;
 use crate::search_panel::{mark_style, preview};
+use crate::seen::Seen;
 use crate::workspace_edit::{CHANGED_SINCE, ChosenChanges, NO_SERVER, Plan};
 
 /// How much of a long line is shown before its change, in bytes.
@@ -588,34 +589,51 @@ pub(crate) struct OpenPreview {
     pub(crate) search: Option<Task<()>>,
 }
 
+/// Whether a preview was shown: if not, why, and the move it was for.
+pub(crate) type Shown = Result<(), (String, Option<PendingMove>)>;
+
 impl Workspace {
     /// Shows what `edits`, each asked for by the language server with that serial, would
     /// change, for the user to choose, in place of any preview that is open. If they are for
     /// the move of a file, that is taken from `pending` and hears when it is made. If they
-    /// cannot be made, says why, and there is nothing to choose.
-    pub(crate) fn preview_edits(
+    /// cannot be made, there is nothing to choose. `then` hears which, once the files said
+    /// what the edits are planned from: with why and with `pending` back if it is not shown.
+    pub(crate) fn preview_edits<R: 'static>(
         &mut self,
         edits: Vec<(u64, WorkspaceEdit)>,
         title: impl Into<SharedString>,
-        pending: &mut Option<PendingMove>,
+        pending: Option<PendingMove>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let plan = self.plan_workspace_edits(&edits, cx)?;
-        let root = self.project.as_ref();
-        let root = root.map(|project| project.entry(project.root()).path());
-        let view = cx.new(|cx| EditPreview::new(title.into(), &plan, root, cx));
-        let subscription = cx.subscribe_in(&view, window, Self::leave_preview);
-        view.focus_handle(cx).focus(window);
-        self.edit_preview = Some(OpenPreview {
-            edits,
-            pending: pending.take(),
-            view,
-            _subscription: subscription,
-            search: None,
-        });
-        cx.notify();
-        Ok(())
+        then: impl FnOnce(&mut Self, Shown, &mut Window, &mut Context<Self>) -> R + 'static,
+    ) -> Task<Option<R>> {
+        let title = title.into();
+        let asked = edits.clone();
+        let show = move |this: &mut Self,
+                         plan: Result<Plan, String>,
+                         _: &Seen,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            let plan = match plan {
+                Ok(plan) => plan,
+                Err(why) => return then(this, Err((why, pending)), window, cx),
+            };
+            let root = this.project.as_ref();
+            let root = root.map(|project| project.entry(project.root()).path());
+            let view = cx.new(|cx| EditPreview::new(title, &plan, root, cx));
+            let subscription = cx.subscribe_in(&view, window, Self::leave_preview);
+            view.focus_handle(cx).focus(window);
+            this.edit_preview = Some(OpenPreview {
+                edits,
+                pending,
+                view,
+                _subscription: subscription,
+                search: None,
+            });
+            cx.notify();
+            then(this, Ok(()), window, cx)
+        };
+        self.with_plan(asked, Vec::new(), window, cx, show)
     }
 
     fn leave_preview(
@@ -633,22 +651,32 @@ impl Workspace {
         if matches!(event, PreviewEvent::Cancelled) {
             return;
         }
-        let plan = self.plan_workspace_edits(&open.edits, cx);
-        let plan = plan.and_then(|mut plan| {
-            let view = open.view.read(cx);
-            if !view.is_of(&plan, cx) {
-                return Err(CHANGED_SINCE.into());
+        // The files of what the user chose besides are read with the rest.
+        let chosen = open.view.read(cx).chosen();
+        let chosen = chosen.into_iter().map(|chosen| chosen.path).collect();
+        let edits = open.edits.clone();
+        let make = move |this: &mut Self,
+                         plan: Result<Plan, String>,
+                         seen: &Seen,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            let plan = plan.and_then(|mut plan| {
+                let view = open.view.read(cx);
+                if !view.is_of(&plan, cx) {
+                    return Err(CHANGED_SINCE.into());
+                }
+                plan.keep(&view.ticks());
+                this.add_chosen(&mut plan, view.chosen(), seen, cx)?;
+                Ok(plan)
+            });
+            // If it cannot be made, this tells the user.
+            let server = open.edits.first().map_or(NO_SERVER, |(server, _)| *server);
+            let done = this.carry_out(server, plan, window, cx);
+            if let (Ok(()), Some(pending)) = (done, open.pending) {
+                this.tell_moved(pending, cx);
             }
-            plan.keep(&view.ticks());
-            self.add_chosen(&mut plan, view.chosen(), cx)?;
-            Ok(plan)
-        });
-        // If it cannot be made, this tells the user.
-        let server = open.edits.first().map_or(NO_SERVER, |(server, _)| *server);
-        let done = self.carry_out(server, plan, window, cx);
-        if let (Ok(()), Some(pending)) = (done, open.pending) {
-            self.tell_moved(pending, cx);
-        }
+        };
+        self.with_plan(edits, chosen, window, cx, make).detach();
     }
 
     /// The preview, if one is open, `height` tall.

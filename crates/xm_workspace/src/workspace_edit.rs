@@ -39,15 +39,15 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyView, App, Context, Entity, EntityId, Focusable, WeakEntity, Window};
+use gpui::{AnyView, App, Context, Entity, EntityId, Focusable, Task, WeakEntity, Window};
 use xm_editor::Document;
 use xm_lsp::{FileOperation, PositionEncoding, WorkspaceEdit, file_path, text_edit_ranges};
 use xm_project::{EntryId, FileFormat, FileTask, read_text_file, write_text_file};
 
-use crate::file_moves::{Moved, is_taken};
-use crate::file_tab::same_file;
+use crate::file_moves::{Moved, is_taken, only_case_differs};
 use crate::kept::{give_up, is_kept, place_for, relocate};
 use crate::notifications::{Notification, NotificationLevel, notify};
+use crate::seen::{Seen, ToSee};
 use crate::{Explorer, LanguageServerState, Workspace};
 
 /// In the place of the serial of a language server: what the user asked for, which only moves
@@ -61,6 +61,8 @@ pub(crate) const CHANGED_SINCE: &str = "a file changed since they were shown";
 pub(crate) struct Plan {
     resources: Vec<Resource>,
     files: Vec<Planned>,
+    /// The renames the tabs are to follow once it is made: see [`Workspace::tab_moves`].
+    moves: Vec<(PathBuf, PathBuf)>,
 }
 
 /// The changes to one text: ranges of it, each with what takes its place.
@@ -111,6 +113,9 @@ struct Resource {
     to: PathBuf,
 }
 
+/// Where what is at a path really is, links followed, if anything is there.
+type Real<'a> = &'a dyn Fn(&Path) -> Option<PathBuf>;
+
 /// Taking something from a place, if it is anywhere, to a place, if it is to be anywhere:
 /// creating, renaming, or removing what was created.
 type Step<'a> = (Option<&'a Path>, Option<&'a Path>);
@@ -140,9 +145,10 @@ fn renames(steps: &[Step]) -> Vec<(PathBuf, PathBuf)> {
         .collect()
 }
 
-/// Whether there is something at `path`, once the steps noted in `moved` are taken.
-fn is_there(moved: &HashMap<PathBuf, bool>, path: &Path) -> bool {
-    let on_disk = || path.symlink_metadata().is_ok();
+/// Whether there is something at `path`, once the steps noted in `moved` are taken;
+/// `before` says what was there before any of them.
+fn is_there(moved: &HashMap<PathBuf, bool>, path: &Path, before: impl Fn(&Path) -> bool) -> bool {
+    let on_disk = || before(path);
     let gone = |folder: &Path| moved.get(folder) == Some(&false);
     let inside_gone = || path.ancestors().skip(1).any(gone);
     let known = moved.get(path).copied();
@@ -169,12 +175,13 @@ fn origin_of(resources: &[Resource], path: &Path) -> PathBuf {
 /// nothing where it puts it.
 fn steps_fit(steps: &[Step]) -> Result<(), String> {
     let mut moved = HashMap::new();
+    let on_disk = |path: &Path| path.symlink_metadata().is_ok();
     for (from, to) in steps {
-        if let Some(from) = from.filter(|from| !is_there(&moved, from)) {
+        if let Some(from) = from.filter(|from| !is_there(&moved, from, on_disk)) {
             return Err(format!("{} is not there", from.display()));
         }
         let free = |to: &Path| from.is_some_and(|from| !is_taken(from, to));
-        if let Some(to) = to.filter(|to| is_there(&moved, to) && !free(to)) {
+        if let Some(to) = to.filter(|to| is_there(&moved, to, on_disk) && !free(to)) {
             return Err(format!("{} is there already", to.display()));
         }
         moved.extend(from.map(|from| (from.to_path_buf(), false)));
@@ -453,9 +460,76 @@ impl Workspace {
         edit: &WorkspaceEdit,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let plan = self.plan_workspace_edits(&[(server, edit.clone())], cx);
-        self.carry_out(server, plan, window, cx)
+    ) -> Task<Option<Result<(), String>>> {
+        let edits = vec![(server, edit.clone())];
+        let make =
+            move |this: &mut Self,
+                  plan: Result<Plan, String>,
+                  _: &Seen,
+                  window: &mut Window,
+                  cx: &mut Context<Self>| this.carry_out(server, plan, window, cx);
+        self.with_plan(edits, Vec::new(), window, cx, make)
+    }
+
+    /// Plans `edits`, each asked for by the language server with that serial, as one edit,
+    /// and gives the plan to `then`: at once with files that answer at once, when they have
+    /// answered with others, and never if the window is closed before. The files are asked
+    /// about every path the edits name, and about `more`, whose texts are read too.
+    pub(crate) fn with_plan<R: 'static>(
+        &mut self,
+        edits: Vec<(u64, WorkspaceEdit)>,
+        more: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<Plan, String>, &Seen, &mut Window, &mut Context<Self>) -> R
+        + 'static,
+    ) -> Task<Option<R>> {
+        let request = Seen::ask(&self.files(), self.to_see(&edits, more));
+        self.after_files(request, window, cx, move |this, seen, window, cx| {
+            let plan = this.plan_workspace_edits(&edits, &seen, cx);
+            then(this, plan, &seen, window, cx)
+        })
+    }
+
+    /// What the files are to be asked for `edits` to be planned.
+    fn to_see(&self, edits: &[(u64, WorkspaceEdit)], more: Vec<PathBuf>) -> ToSee {
+        let mut to_see = ToSee {
+            paths: more.clone(),
+            folders: Vec::new(),
+            texts: more,
+        };
+        // An edit names a file as the renames before it left it: where it is now is asked too.
+        let mut renames: Vec<Resource> = Vec::new();
+        for operation in edits.iter().flat_map(|(_, edit)| &edit.operations) {
+            match operation {
+                FileOperation::Edit { path, .. } => {
+                    let origin = origin_of(&renames, path);
+                    to_see.texts.extend([path.clone(), origin.clone()]);
+                    to_see.paths.extend([path.clone(), origin]);
+                }
+                FileOperation::Create { path, .. } => to_see.paths.push(path.clone()),
+                FileOperation::Rename { from, to, .. } => {
+                    to_see.paths.extend([from.clone(), to.clone()]);
+                    let (from, to) = (Some(from.clone()), to.clone());
+                    renames.push(Resource { from, to });
+                }
+                FileOperation::Delete {
+                    path, recursive, ..
+                } => {
+                    let origin = origin_of(&renames, path);
+                    if !recursive {
+                        to_see.folders.push(origin.clone());
+                    }
+                    to_see.paths.extend([path.clone(), origin]);
+                }
+            }
+        }
+        // To tell which open files, and whether the project, are inside what moves or goes.
+        let root = self.project.as_ref();
+        let root = root.map(|project| project.entry(project.root()).path().to_path_buf());
+        let open = self.open_files.iter().map(|file| file.path.clone());
+        to_see.paths.extend(open.chain(root));
+        to_see
     }
 
     /// Makes what was planned, if it could be, and remembers it to undo it as one. If it was
@@ -505,12 +579,15 @@ impl Workspace {
     }
 
     /// Checks every file of `edits`, each asked for by the language server with that serial,
-    /// and says what to do to each, as one edit.
-    pub(crate) fn plan_workspace_edits(
+    /// and says what to do to each, as one edit. What is on the machine is what the files
+    /// said (`seen`): see [`Self::with_plan`].
+    fn plan_workspace_edits(
         &mut self,
         edits: &[(u64, WorkspaceEdit)],
+        seen: &Seen,
         cx: &mut Context<Self>,
     ) -> Result<Plan, String> {
+        let before = |path: &Path| seen.is_there(path);
         // The server's versions must be of the texts as they are now.
         self.forget_closed_tabs(cx);
         self.sync_documents(cx);
@@ -556,13 +633,15 @@ impl Workspace {
                         FileOperation::Rename { from, .. } => Some(from),
                         _ => None,
                     };
-                    if let Some(from) = from.filter(|from| !is_there(&moved, from)) {
+                    if let Some(from) = from.filter(|from| !is_there(&moved, from, before)) {
                         return Err(format!("{} is not there", from.display()));
                     }
-                    if is_there(&moved, to) && from.is_none_or(|from| is_taken(from, to)) {
+                    // A change of case finds the file itself where case is ignored.
+                    let taken = |from: &PathBuf| !only_case_differs(from, to) && before(to);
+                    if is_there(&moved, to, before) && from.is_none_or(taken) {
                         match (overwrite, ignore_if_exists) {
                             (true, _) => {
-                                self.can_delete(to)?;
+                                self.can_delete(to, seen)?;
                                 planned.retain(|file| !file.path.starts_with(to));
                                 moved.insert(to.clone(), false);
                                 let (from, to) = (Some(to.clone()), place_for(to));
@@ -577,7 +656,7 @@ impl Workspace {
                     match from {
                         Some(from) => {
                             // It may have been in what it goes over.
-                            if !is_there(&moved, from) {
+                            if !is_there(&moved, from, before) {
                                 return Err(format!("{} is not there", from.display()));
                             }
                             moved.insert(from.clone(), false);
@@ -610,21 +689,18 @@ impl Workspace {
                     ignore_if_not_exists,
                 } => {
                     let name = path.display();
-                    if !is_there(&moved, path) {
+                    if !is_there(&moved, path, before) {
                         match ignore_if_not_exists {
                             true => continue,
                             false => return Err(format!("{name} is not there")),
                         }
                     }
-                    self.can_delete(path)?;
+                    self.can_delete(path, seen)?;
                     let origin = origin_of(&resources, path);
-                    let is_directory = origin.symlink_metadata().is_ok_and(|it| it.is_dir());
-                    if is_directory && !recursive {
-                        let inside = fs::read_dir(&origin).map_err(|it| format!("{name}: {it}"))?;
-                        let stays = |entry: fs::DirEntry| {
-                            moved.get(&path.join(entry.file_name())) != Some(&false)
-                        };
-                        if inside.flatten().any(stays) {
+                    // Asked only of what is not deleted with all that is in it.
+                    if let (Some(inside), false) = (seen.inside(&origin), recursive) {
+                        let stays = |name: &String| moved.get(&path.join(name)) != Some(&false);
+                        if inside.iter().any(stays) {
                             return Err(format!("{name} has files in it"));
                         }
                     }
@@ -667,9 +743,9 @@ impl Workspace {
                     Target::Document(document)
                 }
                 (None, None) => {
-                    let file =
-                        read_text_file(&origin).map_err(|error| format!("{name}: {error}"))?;
-                    Target::Disk(file.text, file.format)
+                    let file = seen.text(&origin);
+                    let file = file.map_err(|error| format!("{name}: {error}"))?;
+                    Target::Disk(file.text.clone(), file.format)
                 }
             };
             let ranges = match &target {
@@ -689,9 +765,15 @@ impl Workspace {
                 });
             }
         }
-        self.check_written_over(&steps(&resources, false), cx)?;
+        let real = |path: &Path| seen.real(path);
+        self.check_written_over(&steps(&resources, false), &real, cx)?;
+        let moves = self.tab_moves(&steps(&resources, false), &real);
         let files = planned;
-        Ok(Plan { resources, files })
+        Ok(Plan {
+            resources,
+            files,
+            moves,
+        })
     }
 
     /// Adds to `plan` what the user chose besides what the servers asked for. An error if a
@@ -700,10 +782,11 @@ impl Workspace {
         &self,
         plan: &mut Plan,
         chosen: Vec<ChosenChanges>,
+        seen: &Seen,
         cx: &App,
     ) -> Result<(), String> {
         for ChosenChanges { path, text, edits } in chosen {
-            let is_it = |other: &Path| same_file(other, &path);
+            let is_it = |other: &Path| seen.same_file(other, &path);
             let planned = plan.files.iter().position(|file| {
                 let origin = file.origin.as_deref();
                 origin.is_some_and(is_it)
@@ -722,9 +805,8 @@ impl Workspace {
                         Some(document) => Target::Document(document),
                         None => {
                             let name = path.display();
-                            let file = read_text_file(&path).map_err(|it| format!("{name}: {it}"));
-                            let file = file?;
-                            Target::Disk(file.text, file.format)
+                            let file = seen.text(&path).map_err(|it| format!("{name}: {it}"))?;
+                            Target::Disk(file.text.clone(), file.format)
                         }
                     };
                     plan.files.push(Planned {
@@ -751,10 +833,10 @@ impl Workspace {
     }
 
     /// Whether what is at `path` may go: not the folder of the project, or one it is in.
-    fn can_delete(&self, path: &Path) -> Result<(), String> {
+    fn can_delete(&self, path: &Path, seen: &Seen) -> Result<(), String> {
         let root = self.project.as_ref();
         let root = root.map(|project| project.entry(project.root()).path());
-        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let real = |path: &Path| seen.real(path).unwrap_or_else(|| path.to_path_buf());
         match root.is_some_and(|root| real(root).starts_with(real(path))) {
             true => Err(format!("{} has the project in it", path.display())),
             false => Ok(()),
@@ -762,8 +844,9 @@ impl Workspace {
     }
 
     /// An error if the `steps` write over a file that is open with unsaved changes: they
-    /// would be nowhere.
-    fn check_written_over(&self, steps: &[Step], cx: &App) -> Result<(), String> {
+    /// would be nowhere. `real` says where what is at a path really is.
+    fn check_written_over(&self, steps: &[Step], real: Real, cx: &App) -> Result<(), String> {
+        let real_of = real;
         for (gone, to) in steps {
             let Some(gone) = gone.filter(|_| to.is_some_and(is_kept)) else {
                 continue;
@@ -771,7 +854,7 @@ impl Workspace {
             if !steps.iter().any(|(_, to)| *to == Some(gone)) {
                 continue;
             }
-            let real = fs::canonicalize(gone).ok();
+            let real = real_of(gone);
             let unsaved = self.open_files.iter().find(|file| {
                 let is_modified = |view: &EntityId| {
                     let document = self.view_document(*view, cx);
@@ -779,7 +862,7 @@ impl Workspace {
                     document.is_some_and(|it| it.read(cx).is_modified())
                         || data.is_some_and(|it| it.read(cx).is_modified())
                 };
-                let inside = fs::canonicalize(&file.path).ok().zip(real.as_ref());
+                let inside = real_of(&file.path).zip(real.as_ref());
                 inside.is_some_and(|(path, real)| path.starts_with(real))
                     && file.views.iter().any(is_modified)
             });
@@ -799,7 +882,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<MadeEdit, String> {
-        let Plan { resources, files } = plan;
+        let Plan {
+            resources,
+            files,
+            moves,
+        } = plan;
         let (mut documents, mut parts) = (Vec::new(), Vec::new());
         for file in &files {
             let Target::Disk(before, format) = &file.target else {
@@ -818,7 +905,6 @@ impl Workspace {
                 format: *format,
             });
         }
-        let moves = self.tab_moves(&steps(&resources, false));
         take_steps(&steps(&resources, false))?;
         if let Err(why) = write_files(&parts, false) {
             let _ = take_steps(&steps(&resources, true));
@@ -856,8 +942,9 @@ impl Workspace {
 
     /// The renames the tabs are to follow once the `steps` are taken, to be asked before
     /// they are: a tab may spell the path of its file another way than the steps do (through
-    /// a symbolic link), which can only be found out while the file is still there.
-    fn tab_moves(&self, steps: &[Step]) -> Vec<(PathBuf, PathBuf)> {
+    /// a symbolic link), which can only be found out while the file is still there. `real`
+    /// says where what is at a path really is.
+    fn tab_moves(&self, steps: &[Step], real_of: Real) -> Vec<(PathBuf, PathBuf)> {
         let mut moves = Vec::new();
         for step in steps {
             let (Some(from), Some(to)) = *step else {
@@ -867,9 +954,9 @@ impl Workspace {
             if is_kept(to) && steps.contains(&(None, Some(from))) {
                 continue;
             }
-            let real = fs::canonicalize(from).ok();
+            let real = real_of(from);
             for file in &self.open_files {
-                let path = fs::canonicalize(&file.path).ok();
+                let path = real_of(&file.path);
                 let inside = path.as_ref().zip(real.as_ref());
                 let inside = inside.and_then(|(path, real)| path.strip_prefix(real).ok());
                 if let Some(inside) = inside.filter(|_| !file.path.starts_with(from)) {
@@ -997,10 +1084,11 @@ impl Workspace {
         };
         changed = changed.or(made.files.iter().find(differs).map(|file| &file.path));
         let steps = steps(&made.resources, undo);
-        let moves = self.tab_moves(&steps);
+        let on_disk: Real = &|path| fs::canonicalize(path).ok();
+        let moves = self.tab_moves(&steps, on_disk);
         let done = match changed {
             Some(path) => Err(format!("{} changed since", path.display())),
-            None => steps_fit(&steps).and_then(|()| self.check_written_over(&steps, cx)),
+            None => steps_fit(&steps).and_then(|()| self.check_written_over(&steps, on_disk, cx)),
         };
         // The texts are changed where the edit leaves the files: before they go back to
         // where they were, or after they are there again.
