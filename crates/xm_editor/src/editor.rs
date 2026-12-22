@@ -145,7 +145,7 @@ pub struct Editor {
     pub(crate) marked: Option<Range<usize>>,
     /// What makes this editor the one receiving the keyboard. The cursor is only drawn
     /// while it has the focus.
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     /// The hidden half of a blink. Always false while the cursor is not blinking.
     cursor_hidden: bool,
     /// The timer that makes the cursor blink, running only while the editor has the focus.
@@ -203,7 +203,8 @@ impl Editor {
         let document_version = document.read(cx).version();
         let document_subscription = cx.subscribe(&document, Self::on_document_event);
         let focus_handle = cx.focus_handle();
-        let on_focus = cx.on_focus(&focus_handle, window, |editor, _window, cx| {
+        let on_focus = cx.on_focus(&focus_handle, window, |editor, window, cx| {
+            Self::note_focused(window.window_handle(), cx);
             editor.restart_blink(cx);
         });
         let on_blur = cx.on_blur(&focus_handle, window, |editor, _window, cx| {
@@ -864,20 +865,32 @@ impl Editor {
         self.close_undo_group(cx);
     }
 
-    /// Types the text on the system clipboard, as an undo step of its own. With several
-    /// cursors and as many lines on the clipboard, each cursor gets its line: what was
-    /// copied from several cursors goes back to several cursors.
+    /// Types the text on the system clipboard: see [`Editor::replace_selection`].
     pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-            return;
-        };
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.replace_selection(&text, cx);
+        }
+    }
+
+    /// What is selected, each selection on a line of its own. `None` if nothing is.
+    pub fn selected_text(&self) -> Option<String> {
+        let selected = self.selections.iter().filter(|it| !it.is_empty());
+        let texts = selected.map(|it| self.buffer.text_in_range(it.range()));
+        let texts: Vec<String> = texts.collect();
+        (!texts.is_empty()).then(|| texts.join("\n"))
+    }
+
+    /// Types `text` in place of what is selected, as an undo step of its own. With several
+    /// cursors and as many lines in the text, each cursor gets its line: what was copied
+    /// from several cursors goes back to several cursors.
+    pub fn replace_selection(&mut self, text: &str, cx: &mut Context<Self>) {
         self.close_undo_group(cx);
         let cursors = self.selections.len();
         if cursors > 1 && text.lines().count() == cursors {
             let ranges = self.selections.iter().map(|selection| selection.range());
             self.replace_each(ranges.zip(text.lines()).collect(), cx);
         } else {
-            self.insert(&text, cx);
+            self.insert(text, cx);
         }
         self.close_undo_group(cx);
     }
@@ -2194,6 +2207,35 @@ pub(crate) mod tests {
             ("oneone\noneone\nthree\n".into(), 20, 20)
         );
         assert_eq!(clipboard(cx), Some("oneone\n".into()));
+    }
+
+    #[gpui::test]
+    fn the_selection_is_given_and_replaced_in_one_step(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("one two\nthree\n", cx);
+        click_in_the_editor(cx);
+        let selected =
+            |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.selected_text());
+        let replace = |text: &str, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| editor.replace_selection(text, cx));
+            text_and_selection(&editor, cx).0
+        };
+        assert_eq!(selected(cx), None);
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("alt-shift-right");
+        assert_eq!(selected(cx).as_deref(), Some("one"));
+        assert_eq!(replace("ONE", cx), "xONE two\nthree\n");
+        // What was typed before is another step.
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text_and_selection(&editor, cx).0, "xone two\nthree\n");
+
+        // Several selections: a line each, both ways.
+        let mut two = Selections::from(Selection::new(0, 1));
+        two.add(Selection::new(9, 14));
+        editor.update(cx, |editor, cx| editor.set_selections(two, cx));
+        assert_eq!(selected(cx).as_deref(), Some("x\nthree"));
+        assert_eq!(replace("X\nTHREE", cx), "Xone two\nTHREE\n");
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text_and_selection(&editor, cx).0, "xone two\nthree\n");
     }
 
     #[gpui::test]

@@ -5,6 +5,9 @@ pub use macos::*;
 #[cfg(not(target_os = "macos"))]
 pub use other::*;
 
+#[cfg(target_os = "macos")]
+mod services;
+
 /// Shows the xmide icon for the running application: in the Dock and the application
 /// switcher. Without it, a binary started outside an application bundle (`cargo run`) gets the
 /// system's generic icon.
@@ -71,6 +74,7 @@ mod macos {
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+        super::services::offer_text(cx);
     }
 
     /// The items between those of xmide and Quit.

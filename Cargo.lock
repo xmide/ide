@@ -8695,6 +8695,7 @@ dependencies = [
  "xm_plugins",
  "xm_settings",
  "xm_ssh",
+ "xm_text",
  "xm_theme",
  "xm_workspace",
 ]

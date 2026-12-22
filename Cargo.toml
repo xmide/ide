@@ -36,6 +36,7 @@ rustix = { version = "1", features = ["process"] }
 # MIT. Already built for GPUI; used directly to move files to the Trash on macOS.
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
+    "NSArray",
     "NSData",
     "NSDictionary",
     "NSError",
@@ -46,8 +47,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 # MIT. Already built for GPUI; the main-thread marker AppKit calls ask for (xmide and
 # xm_workspace, macOS only).
 objc2 = "0.6"
-# Zlib OR Apache-2.0 OR MIT. Already built for GPUI; sets the application icon (xmide) and
-# moves the window by our title bar (xm_workspace), macOS only.
+# Zlib OR Apache-2.0 OR MIT. Already built for GPUI; sets the application icon and gives text
+# to services (xmide), and moves the window by our title bar (xm_workspace), macOS only.
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
     "NSApplication",
@@ -56,6 +57,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSImage",
     "NSMenu",
     "NSMenuItem",
+    "NSPasteboard",
     "NSResponder",
     "NSWindow",
 ] }

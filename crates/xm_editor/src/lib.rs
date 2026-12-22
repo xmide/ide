@@ -17,6 +17,7 @@
 //! - `markers`: icons features put next to the line numbers, which follow the text.
 //! - `actions`: the editor's keyboard actions and their default keys.
 //! - `input`: how typed text reaches the editor, including dead keys and input methods.
+//! - `focused`: the editor that has the keyboard, for what the system asks of it.
 //! - `scroll`: the scroll position, its limits and the rows it makes visible, also pure.
 
 mod actions;
@@ -25,6 +26,7 @@ mod decorations;
 mod display;
 mod document;
 mod editor;
+mod focused;
 mod hover;
 mod indent;
 mod input;
