@@ -19112,6 +19112,31 @@ impl xm_project::Files for SlowFiles {
     fn stamp(&self, path: &std::path::Path) -> xm_project::FileTask<Option<xm_project::FileStamp>> {
         self.later(SLOW, xm_project::LocalFiles.stamp(path))
     }
+
+    fn create(
+        &self,
+        path: &std::path::Path,
+        directory: bool,
+    ) -> xm_project::FileTask<std::io::Result<()>> {
+        self.later(SLOW, xm_project::LocalFiles.create(path, directory))
+    }
+
+    fn rename(
+        &self,
+        from: &std::path::Path,
+        to: &std::path::Path,
+    ) -> xm_project::FileTask<std::io::Result<()>> {
+        self.later(SLOW, xm_project::LocalFiles.rename(from, to))
+    }
+
+    // There is no Trash here, as on another machine.
+    fn delete(
+        &self,
+        path: &std::path::Path,
+        how: xm_project::Delete,
+    ) -> xm_project::FileTask<std::io::Result<()>> {
+        self.later(SLOW, xm_project::LocalFiles.delete(path, how))
+    }
 }
 
 /// Makes the window work on files that are slow, whose writes take as long as `writes` say.
@@ -19362,4 +19387,70 @@ fn refreshing_the_tree_asks_for_its_open_folders_at_once(cx: &mut TestAppContext
     // this. (Twice one answer, as the folder's watcher may have asked just before.)
     pass_time(200, cx);
     assert_eq!(explorer_rows(&explorer, cx), rows("new.txt"));
+}
+
+#[gpui::test]
+fn creating_and_deleting_do_not_wait_and_a_place_with_no_trash_says_so(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("slow-create", &["src/main.rs", "readme.md"]);
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "readme.md"]);
+    use_slow_files(&workspace, &[], cx);
+
+    // Enter asks for the file and the field stays until the answer comes; a second Enter
+    // meanwhile asks for nothing.
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("notes.txt");
+    cx.simulate_keystrokes("enter enter");
+    assert!(explorer_rows(&explorer, cx).contains(&"[notes.txt]".to_string()));
+    assert!(!folder.0.join("notes.txt").exists());
+    pass_time(300, cx);
+    assert!(folder.0.join("notes.txt").is_file());
+    assert_eq!(
+        explorer_rows(&explorer, cx),
+        ["src/", "notes.txt", "readme.md"]
+    );
+    assert_eq!(active_tab(&workspace, cx).0, "notes.txt");
+    let selected = explorer.read_with(cx, |explorer, cx| explorer.selected_label(cx));
+    assert_eq!(selected.as_deref(), Some("notes.txt"));
+
+    // Something of that name is there by the time it is asked: it is left as it is, and
+    // the field says why.
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("late.txt");
+    std::fs::write(folder.0.join("late.txt"), "kept").unwrap();
+    cx.simulate_keystrokes("enter");
+    pass_time(300, cx);
+    let rows = explorer_rows(&explorer, cx);
+    assert!(rows.iter().any(|row| row.starts_with("! ")), "{rows:?}");
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("late.txt")).unwrap(),
+        "kept"
+    );
+    cx.simulate_keystrokes("escape");
+
+    // These files have no Trash: the question says that the deletion is for good.
+    let rows = explorer_rows(&explorer, cx);
+    let readme = rows.iter().position(|row| row == "readme.md").unwrap();
+    cx.simulate_click(explorer_row(readme), Modifiers::default());
+    cx.dispatch_action(DeleteEntry);
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "Delete 'readme.md' permanently?");
+    assert_eq!(detail, "There is no Trash here: it cannot be put back.");
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    assert!(folder.0.join("readme.md").exists());
+    pass_time(300, cx);
+    assert!(!folder.0.join("readme.md").exists());
+    assert!(!explorer_rows(&explorer, cx).contains(&"readme.md".to_string()));
+
+    // The window is closed while a folder is being made.
+    cx.dispatch_action(NewFolder);
+    cx.simulate_input("later");
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, _| window.remove_window());
+    pass_time(300, cx);
 }

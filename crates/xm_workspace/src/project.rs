@@ -288,7 +288,9 @@ impl Workspace {
     }
 
     /// Creates the file or directory `name` in the directory `parent` and, for a file, opens
-    /// it in a tab. Returns the new entry, once the project has read it.
+    /// it in a tab. Answers with the new entry, once the project has it, or with why it
+    /// could not be made: something of that name may have appeared since it was checked.
+    /// `None` if the window was closed before.
     pub(crate) fn create_entry(
         &mut self,
         parent: EntryId,
@@ -296,26 +298,42 @@ impl Workspace {
         directory: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> io::Result<Option<EntryId>> {
+    ) -> Task<Option<io::Result<Option<EntryId>>>> {
         let Some(project) = &self.project else {
-            return Ok(None);
+            return Task::ready(None);
         };
-        let path = project.entry(parent).path().join(name);
-        if directory {
-            fs::create_dir(&path)?;
-        } else {
-            // Never over a file that appeared since the name was checked.
-            fs::File::create_new(&path)?;
-        }
-        self.refresh_project(cx);
-        let created = self.project.as_ref().and_then(|project| {
-            let named = |id: &&EntryId| project.entry(**id).name() == name;
-            project.children(parent).iter().find(named).copied()
+        let folder = project.entry(parent).path().to_path_buf();
+        let (path, name) = (folder.join(name), name.to_owned());
+        let files = self.files();
+        let (new, inside) = (path.clone(), folder.clone());
+        let request = Box::pin(async move {
+            files.create(&new, directory).await?;
+            // The directory as it is now, for the tree to have the new entry.
+            Ok(files.folder(&inside).await)
         });
-        if !directory {
-            self.open_file(&path, window, cx);
-        }
-        Ok(created)
+        let made = move |this: &mut Self,
+                         made: io::Result<_>,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            let listed = made?;
+            let listed = this
+                .project
+                .as_mut()
+                .map(|it| it.listed(parent, &folder, listed));
+            if listed == Some(true) {
+                this.watch_loaded_directories();
+            }
+            let created = this.project.as_ref().and_then(|project| {
+                let named = |id: &&EntryId| project.entry(**id).name() == name;
+                project.children(parent).iter().find(named).copied()
+            });
+            if !directory {
+                this.open_file(&path, window, cx);
+            }
+            cx.notify();
+            Ok(created)
+        };
+        self.after_files(request, window, cx, made)
     }
 
     /// Keeps the watch on the directories of the project that were read and on those of the

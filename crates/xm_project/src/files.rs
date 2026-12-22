@@ -37,6 +37,15 @@ pub struct Folder {
     pub entries: Vec<Listed>,
 }
 
+/// Where what is deleted goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delete {
+    /// To the Trash of the machine, from where the user can put it back.
+    ToTrash,
+    /// Nowhere: it cannot be put back.
+    ForGood,
+}
+
 /// The files of a machine.
 pub trait Files: Send + Sync {
     /// What is in a directory, in no order. Only this directory, not the ones inside it.
@@ -53,6 +62,25 @@ pub trait Files: Send + Sync {
 
     /// How a file looks now. `None` if there is no such file, or it cannot be looked at.
     fn stamp(&self, path: &Path) -> FileTask<Option<FileStamp>>;
+
+    /// Makes an empty file, or a directory, in a directory that is there. Fails with
+    /// [`io::ErrorKind::AlreadyExists`] if something is at `path`, which is left as it is.
+    fn create(&self, path: &Path, directory: bool) -> FileTask<io::Result<()>>;
+
+    /// Gives the file or directory at `from` the path `to`. Never replaces: fails with
+    /// [`io::ErrorKind::AlreadyExists`] if something else is at `to`. A change of case only
+    /// is not a clash where the machine finds the file itself by its new name.
+    fn rename(&self, from: &Path, to: &Path) -> FileTask<io::Result<()>>;
+
+    /// Deletes the file at `path`, or the directory with everything in it.
+    /// [`Delete::ToTrash`] fails where [`Self::has_trash`] says there is none.
+    fn delete(&self, path: &Path, how: Delete) -> FileTask<io::Result<()>>;
+
+    /// Whether what is deleted can go to a Trash. Where it cannot, whoever deletes asks
+    /// the user first, saying that it is for good.
+    fn has_trash(&self) -> bool {
+        false
+    }
 
     /// Whether the answers take so little that waiting a moment for one is better than
     /// showing that it is on its way.
@@ -140,6 +168,52 @@ impl Files for LocalFiles {
         Box::pin(async move { file::file_stamp(path) })
     }
 
+    fn create(&self, path: &Path, directory: bool) -> FileTask<io::Result<()>> {
+        let path = path.to_path_buf();
+        Box::pin(async move {
+            match directory {
+                true => fs::create_dir(path),
+                false => fs::File::create_new(path).map(drop),
+            }
+        })
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> FileTask<io::Result<()>> {
+        let (from, to) = (from.to_path_buf(), to.to_path_buf());
+        Box::pin(async move {
+            // The same file under two spellings, as a change of case is on a file system
+            // that ignores it: not a clash. A link is never the file it leads to.
+            let is_link = |path: &Path| path.symlink_metadata().is_ok_and(|it| it.is_symlink());
+            let same = || {
+                !is_link(&from)
+                    && !is_link(&to)
+                    && fs::canonicalize(&from).ok() == fs::canonicalize(&to).ok()
+            };
+            // `fs::rename` replaces a file that is there: never do that.
+            if to.symlink_metadata().is_ok() && !same() {
+                let message = format!("there is something at {} already", to.display());
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
+            }
+            fs::rename(from, to)
+        })
+    }
+
+    fn delete(&self, path: &Path, how: Delete) -> FileTask<io::Result<()>> {
+        let path = path.to_path_buf();
+        Box::pin(async move {
+            match how {
+                Delete::ToTrash => crate::move_to_trash(&path),
+                // A link to a directory is a link: what it leads to stays.
+                Delete::ForGood if path.symlink_metadata()?.is_dir() => fs::remove_dir_all(path),
+                Delete::ForGood => fs::remove_file(path),
+            }
+        })
+    }
+
+    fn has_trash(&self) -> bool {
+        crate::has_trash()
+    }
+
     fn is_quick(&self) -> bool {
         true
     }
@@ -191,5 +265,55 @@ pub(crate) mod tests {
             Err(OpenError::TooLarge { limit: 3, .. })
         ));
         fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn the_local_files_create_rename_and_delete_without_replacing_what_is_there() {
+        let files: Arc<dyn Files> = Arc::new(LocalFiles);
+        let root = std::env::temp_dir().join(format!("xm_project-ops-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let at = |name: &str| root.join(name);
+        let kind = |result: io::Result<()>| result.map_err(|error| error.kind());
+        let taken = Err(io::ErrorKind::AlreadyExists);
+
+        // Nothing is made before the answer is asked for.
+        let create = files.create(&at("a.txt"), false);
+        assert!(!at("a.txt").exists());
+        now(create).unwrap();
+        now(files.create(&at("dir"), true)).unwrap();
+        assert!(at("a.txt").is_file() && at("dir").is_dir());
+        // Not over what is there, of either kind, and not in a directory that is not.
+        fs::write(at("a.txt"), "kept").unwrap();
+        assert_eq!(kind(now(files.create(&at("a.txt"), false))), taken);
+        assert_eq!(kind(now(files.create(&at("a.txt"), true))), taken);
+        assert_eq!(kind(now(files.create(&at("dir"), false))), taken);
+        assert!(now(files.create(&at("none/b.txt"), false)).is_err());
+
+        // A rename never replaces, a file or a directory; a change of case is no clash.
+        now(files.create(&at("b.txt"), false)).unwrap();
+        assert_eq!(kind(now(files.rename(&at("b.txt"), &at("a.txt")))), taken);
+        assert_eq!(kind(now(files.rename(&at("b.txt"), &at("dir")))), taken);
+        assert_eq!(fs::read_to_string(at("a.txt")).unwrap(), "kept");
+        now(files.rename(&at("b.txt"), &at("B.txt"))).unwrap();
+        #[cfg(unix)]
+        {
+            // A link to the file is something else that is there.
+            std::os::unix::fs::symlink(at("B.txt"), at("link")).unwrap();
+            assert_eq!(kind(now(files.rename(&at("B.txt"), &at("link")))), taken);
+            assert_eq!(kind(now(files.rename(&at("link"), &at("B.txt")))), taken);
+            fs::remove_file(at("link")).unwrap();
+        }
+        now(files.rename(&at("B.txt"), &at("dir/c.txt"))).unwrap();
+        assert!(at("dir/c.txt").is_file() && !at("b.txt").exists());
+        assert!(now(files.rename(&at("gone"), &at("d.txt"))).is_err());
+
+        // For good: a file, and a directory with what is in it.
+        now(files.delete(&at("a.txt"), Delete::ForGood)).unwrap();
+        now(files.delete(&at("dir"), Delete::ForGood)).unwrap();
+        assert!(!at("a.txt").exists() && !at("dir").exists());
+        assert!(now(files.delete(&at("a.txt"), Delete::ForGood)).is_err());
+        assert_eq!(files.has_trash(), cfg!(target_os = "macos"));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

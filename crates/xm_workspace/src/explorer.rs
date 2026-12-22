@@ -99,8 +99,8 @@ impl Render for DraggedEntry {
 struct NameEdit {
     /// The directory the entry goes in, or is in.
     parent: EntryId,
-    /// Where that directory is on disk, to check the name against what is there.
-    parent_path: PathBuf,
+    /// The entry was asked for with the name typed, and the answer has not come.
+    waiting: bool,
     /// New File (false) or New Folder (true); unused for a rename.
     directory: bool,
     /// The entry being renamed, with its name as it is; `None` for a new entry.
@@ -113,20 +113,32 @@ struct NameEdit {
 }
 
 impl NameEdit {
-    /// Why `name` cannot be used here, or `None` if it can.
-    fn error_of(&self, name: &str) -> Option<SharedString> {
+    /// Why `name` cannot be used here, or `None` if it can. The names that are taken are
+    /// those the project's tree has in the directory: the files are not asked at each key.
+    fn error_of(
+        &self,
+        name: &str,
+        workspace: &WeakEntity<Workspace>,
+        cx: &App,
+    ) -> Option<SharedString> {
         let original = self
             .renaming
             .as_ref()
             .map(|(_, original)| original.as_str());
-        name_error(name, &self.parent_path, original)
+        let taken = workspace.read_with(cx, |workspace, _| {
+            let project = workspace.project()?;
+            let named = |id: &EntryId| project.entry(*id).name() == name;
+            Some(project.children(self.parent).iter().any(named))
+        });
+        name_error(name, taken.ok().flatten() == Some(true), original)
     }
 }
 
-/// Why `name` cannot be the name of an entry in `parent`, or `None` if it can. An empty
-/// name is not an error: Enter then gives up. `original` is the name of the entry being
-/// renamed: it, or a change of its case only, is no clash.
-fn name_error(name: &str, parent: &Path, original: Option<&str>) -> Option<SharedString> {
+/// Why `name` cannot be the name of an entry in a directory, or `None` if it can; `taken`
+/// is whether the directory has an entry of that name. An empty name is not an error: Enter
+/// then gives up. `original` is the name of the entry being renamed: it, or a change of its
+/// case only, is no clash.
+fn name_error(name: &str, taken: bool, original: Option<&str>) -> Option<SharedString> {
     let is_original = original.is_some_and(|original| original.eq_ignore_ascii_case(name));
     let message = if name.contains(['/', std::path::MAIN_SEPARATOR]) {
         format!("A name cannot contain '{}'.", std::path::MAIN_SEPARATOR)
@@ -134,7 +146,7 @@ fn name_error(name: &str, parent: &Path, original: Option<&str>) -> Option<Share
         format!("'{name}' is not a valid name.")
     } else if name.trim() != name {
         "A name cannot start or end with a space.".into()
-    } else if !name.is_empty() && !is_original && parent.join(name).symlink_metadata().is_ok() {
+    } else if !name.is_empty() && !is_original && taken {
         format!("A file or folder named '{name}' already exists here.")
     } else {
         return None;
@@ -538,14 +550,14 @@ impl Explorer {
                 && let Some(new_entry) = &mut explorer.name_edit
             {
                 let name = editor.read(cx).buffer().text();
-                new_entry.error = new_entry.error_of(&name);
+                new_entry.error = new_entry.error_of(&name, &explorer.workspace, cx);
                 cx.notify();
             }
         });
         name_editor.focus_handle(cx).focus(window);
         self.name_edit = Some(NameEdit {
             parent,
-            parent_path: project.entry(parent).path().to_path_buf(),
+            waiting: false,
             directory,
             renaming: None,
             name_editor,
@@ -616,14 +628,14 @@ impl Explorer {
                 && let Some(name_edit) = &mut explorer.name_edit
             {
                 let name = editor.read(cx).buffer().text();
-                name_edit.error = name_edit.error_of(&name);
+                name_edit.error = name_edit.error_of(&name, &explorer.workspace, cx);
                 cx.notify();
             }
         });
         name_editor.focus_handle(cx).focus(window);
         self.name_edit = Some(NameEdit {
             parent,
-            parent_path: project.entry(parent).path().to_path_buf(),
+            waiting: false,
             directory: entry.is_directory(),
             renaming: Some((id, name)),
             name_editor,
@@ -646,40 +658,74 @@ impl Explorer {
             self.cancel_name_edit(window, cx);
             return;
         }
-        name_edit.error = name_edit.error_of(&name);
+        if name_edit.waiting {
+            return;
+        }
+        name_edit.error = name_edit.error_of(&name, &self.workspace, cx);
         if name_edit.error.is_some() {
             cx.notify();
             return;
         }
         let (parent, directory) = (name_edit.parent, name_edit.directory);
-        let renaming = name_edit.renaming.as_ref().map(|(id, _)| *id);
-        let done = self.workspace.update(cx, |workspace, cx| match renaming {
-            Some(id) => workspace.rename_entry(id, &name, window, cx),
-            None => {
-                let created = workspace.create_entry(parent, &name, directory, window, cx);
-                created.map(Moved::Done)
-            }
+        let Some(old) = name_edit.renaming.as_ref().map(|(id, _)| *id) else {
+            name_edit.waiting = true;
+            let created = self.workspace.update(cx, |workspace, cx| {
+                workspace.create_entry(parent, &name, directory, window, cx)
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let created = match created {
+                    Ok(created) => created.await,
+                    Err(_) => None,
+                };
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.entry_created(created, directory, window, cx)
+                });
+            })
+            .detach();
+            return;
+        };
+        let renamed = self.workspace.update(cx, |workspace, cx| {
+            workspace.rename_entry(old, &name, window, cx)
         });
-        match done {
+        match renamed {
             Ok(Ok(moved)) => {
                 self.name_edit = None;
-                match (renaming, moved) {
-                    (Some(old), moved) => self.follow(old, moved, cx),
-                    (None, Moved::Done(id)) => {
-                        self.selected = id;
-                        self.show_selected = true;
-                    }
-                    (None, Moved::Waiting(_)) => {}
-                }
-                if directory || renaming.is_some() {
-                    self.focus_handle.focus(window);
-                }
+                self.follow(old, moved, cx);
+                self.focus_handle.focus(window);
             }
             Ok(Err(error)) => {
                 let name_edit = self.name_edit.as_mut().expect("checked above");
                 name_edit.error = Some(error.to_string().into());
             }
             Err(_) => self.name_edit = None,
+        }
+        cx.notify();
+    }
+
+    /// The files answered for the entry whose name was typed: it is selected, or the name
+    /// field says why it could not be made. `None` if there is nobody to answer any more.
+    fn entry_created(
+        &mut self,
+        created: Option<std::io::Result<Option<EntryId>>>,
+        directory: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (created, &mut self.name_edit) {
+            (Some(Err(error)), Some(name_edit)) => {
+                name_edit.waiting = false;
+                name_edit.error = Some(error.to_string().into());
+            }
+            (Some(Ok(id)), _) => {
+                self.name_edit = None;
+                self.selected = id;
+                self.show_selected = true;
+                // A new file has the keyboard in its tab.
+                if directory {
+                    self.focus_handle.focus(window);
+                }
+            }
+            _ => self.name_edit = None,
         }
         cx.notify();
     }

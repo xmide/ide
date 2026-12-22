@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gpui::{Context, EntityId, PromptLevel, Window};
-use xm_project::file_stamp;
+use xm_project::{Delete, file_stamp};
 
 use crate::{Explorer, Workspace};
 
@@ -44,12 +44,29 @@ impl Workspace {
             return;
         }
         let path = entry.path().to_path_buf();
-        let message = format!("Move '{}' to the Trash?", entry.name());
-        let detail = match entry.is_directory() {
-            true => "The folder and everything in it can be put back from the Trash.",
-            false => "It can be put back from the Trash.",
+        // Where there is no Trash, as on another machine, the user hears that before.
+        let (message, detail, buttons) = match (self.files.has_trash(), entry.is_directory()) {
+            (true, true) => (
+                format!("Move '{}' to the Trash?", entry.name()),
+                "The folder and everything in it can be put back from the Trash.",
+                ["Move to Trash", "Cancel"],
+            ),
+            (true, false) => (
+                format!("Move '{}' to the Trash?", entry.name()),
+                "It can be put back from the Trash.",
+                ["Move to Trash", "Cancel"],
+            ),
+            (false, true) => (
+                format!("Delete '{}' permanently?", entry.name()),
+                "There is no Trash here: the folder and everything in it cannot be put back.",
+                ["Delete", "Cancel"],
+            ),
+            (false, false) => (
+                format!("Delete '{}' permanently?", entry.name()),
+                "There is no Trash here: it cannot be put back.",
+                ["Delete", "Cancel"],
+            ),
         };
-        let buttons = ["Move to Trash", "Cancel"];
         let answer = window.prompt(PromptLevel::Warning, &message, Some(detail), &buttons, cx);
         cx.spawn_in(window, async move |workspace, cx| {
             // The index of the button, in the order given above.
@@ -67,27 +84,42 @@ impl Workspace {
         .detach();
     }
 
-    /// Moves `path` to the Trash and deals with the tabs of what went. If it cannot be moved,
-    /// the user is told why.
+    /// Moves `path` to the Trash, or deletes it where there is none, and then deals with
+    /// the tabs of what went. If it cannot be done, the user is told why.
     pub(crate) fn delete_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(error) = trash(path) {
-            let name = path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy();
-            let message = format!("Could not move '{name}' to the Trash");
-            // Nothing depends on the answer: the alert only has to be seen.
-            drop(window.prompt(
-                PromptLevel::Critical,
-                &message,
-                Some(&error.to_string()),
-                &["OK"],
-                cx,
-            ));
-            return;
-        }
-        self.refresh_project(cx);
-        self.close_deleted(path, window, cx);
+        // In this crate's tests nothing goes to the Trash: they must not fill the user's.
+        let how = match self.files.has_trash() && !cfg!(test) {
+            true => Delete::ToTrash,
+            false => Delete::ForGood,
+        };
+        let (request, path) = (self.files.delete(path, how), path.to_path_buf());
+        let deleted = move |this: &mut Self,
+                            deleted: std::io::Result<()>,
+                            window: &mut Window,
+                            cx: &mut Context<Self>| {
+            if let Err(error) = deleted {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                let message = match how {
+                    Delete::ToTrash => format!("Could not move '{name}' to the Trash"),
+                    Delete::ForGood => format!("Could not delete '{name}'"),
+                };
+                // Nothing depends on the answer: the alert only has to be seen.
+                drop(window.prompt(
+                    PromptLevel::Critical,
+                    &message,
+                    Some(&error.to_string()),
+                    &["OK"],
+                    cx,
+                ));
+                return;
+            }
+            this.refresh_project(cx);
+            this.close_deleted(&path, window, cx);
+        };
+        self.after_files(request, window, cx, deleted).detach();
     }
 
     /// `path` was deleted: the tabs of the files that went close, but for those with unsaved

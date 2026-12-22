@@ -24,6 +24,11 @@ pub fn user_data_dir() -> Option<PathBuf> {
     }
 }
 
+/// Whether [`move_to_trash`] can work on this system.
+pub fn has_trash() -> bool {
+    cfg!(target_os = "macos")
+}
+
 /// Moves the file or directory at `path` to the system's Trash, from where the user can put
 /// it back.
 #[cfg(target_os = "macos")]
