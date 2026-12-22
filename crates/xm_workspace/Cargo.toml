@@ -20,6 +20,7 @@ xm_markdown.workspace = true
 xm_project.workspace = true
 xm_run.workspace = true
 xm_settings.workspace = true
+xm_ssh.workspace = true
 xm_tests.workspace = true
 xm_syntax.workspace = true
 xm_terminal.workspace = true

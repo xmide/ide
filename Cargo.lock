@@ -8658,6 +8658,7 @@ dependencies = [
  "xm_project",
  "xm_run",
  "xm_settings",
+ "xm_ssh",
  "xm_syntax",
  "xm_terminal",
  "xm_tests",

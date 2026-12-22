@@ -114,6 +114,7 @@ mod secondary_dock;
 mod session;
 mod settings;
 mod settings_tab;
+mod ssh_question;
 mod start_screen;
 mod status_bar;
 mod status_popup;
@@ -656,6 +657,8 @@ pub struct Workspace {
     breakpoint_edit: Option<breakpoint_edit::BreakpointEdit>,
     /// The popup of an item of the status bar, while one is open.
     status_popup: Option<status_popup::StatusPopup>,
+    /// What ssh asks while it connects, while it is shown. See `ssh_question.rs`.
+    ssh_question: Option<ssh_question::SshQuestion>,
     /// The field a symbol's new name is being typed in. See `lsp_rename.rs`.
     rename_edit: Option<lsp_rename::RenameEdit>,
     /// Changes shown for the user to choose. See `edit_preview.rs`.
@@ -876,6 +879,7 @@ impl Workspace {
             breakpoints: Breakpoints::default(),
             breakpoint_menu: None,
             status_popup: None,
+            ssh_question: None,
             breakpoint_edit: None,
             rename_edit: None,
             edit_preview: None,
@@ -1275,6 +1279,7 @@ impl Render for Workspace {
             .children(self.render_bottom_dock_menu(cx).filter(|_| !out))
             .children(self.render_header_menu(cx))
             .children(self.render_status_popup(window, cx))
+            .children(self.render_ssh_question(cx))
             .children(
                 self.breakpoint_menu
                     .as_ref()

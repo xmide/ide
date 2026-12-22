@@ -19454,3 +19454,135 @@ fn creating_and_deleting_do_not_wait_and_a_place_with_no_trash_says_so(cx: &mut 
     cx.update(|window, _| window.remove_window());
     pass_time(300, cx);
 }
+
+/// Something ssh asks while it connects to `ana@build:2222`.
+fn ssh_question(text: &str, kind: xm_ssh::QuestionKind) -> xm_ssh::Question {
+    xm_ssh::Question {
+        text: text.to_owned(),
+        machine: xm_ssh::Destination::parse("ana@build:2222").unwrap(),
+        kind,
+    }
+}
+
+#[gpui::test]
+fn what_ssh_asks_is_shown_over_the_window_and_what_is_typed_is_hidden(cx: &mut TestAppContext) {
+    use xm_ssh::QuestionKind::{Secret, YesOrNo};
+    let (workspace, cx) = open_workspace(cx);
+    let ask = |text: &str, kind, cx: &mut gpui::VisualTestContext| {
+        let question = ssh_question(text, kind);
+        let answered = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.ask_ssh(question, window, cx)
+        });
+        cx.run_until_parked();
+        answered
+    };
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| workspace.ssh_question_shown())
+    };
+    let click = |name: &'static str, cx: &mut gpui::VisualTestContext| {
+        let button = cx.debug_bounds(name).expect("the button is drawn");
+        cx.simulate_click(button.center(), Modifiers::default());
+    };
+    cx.simulate_input("text");
+
+    // A secret: it has the keyboard, and what is typed is counted and goes nowhere else.
+    let password = "ana@build's password: ";
+    let answered = ask(password, Secret, cx);
+    assert!(cx.debug_bounds("ssh-question").is_some() && cx.debug_bounds("ssh-secret").is_some());
+    cx.simulate_input("s3cret");
+    assert_eq!(shown(cx), Some((password.to_owned(), 6)));
+    cx.simulate_keystrokes("backspace");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("XY\n".into()));
+    cx.simulate_keystrokes("cmd-v cmd-a cmd-z");
+    assert_eq!(shown(cx), Some((password.to_owned(), 7)));
+    assert_eq!(editors_state(&workspace, cx)[0].0, "text");
+    assert!(answered.try_recv().is_err());
+    // Enter gives it, the question goes, and the keyboard is the editor's again.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(answered.try_recv(), Ok(Some("s3creXY".to_owned())));
+    assert_eq!(shown(cx), None);
+    cx.simulate_input("!");
+    assert_eq!(editors_state(&workspace, cx)[0].0, "text!");
+
+    // Its button gives it too; Cancel and Escape give up, whatever was typed.
+    let answered = ask(password, Secret, cx);
+    cx.simulate_input("abc");
+    click("ssh-ok", cx);
+    assert_eq!(answered.try_recv(), Ok(Some("abc".to_owned())));
+    let answered = ask("Verification code: ", Secret, cx);
+    cx.simulate_input("123");
+    click("ssh-cancel", cx);
+    assert_eq!(answered.try_recv(), Ok(None));
+    let answered = ask("Enter passphrase for key '/home/ana/.ssh/id': ", Secret, cx);
+    cx.simulate_input("abc");
+    cx.simulate_keystrokes("escape");
+    assert_eq!((answered.try_recv(), shown(cx)), (Ok(None), None));
+
+    // A machine that is not known: the words of ssh, with the fingerprint, and yes or no.
+    // Nothing is typed, and Enter trusts nothing.
+    let unknown = "The authenticity of host 'build' can't be established.\n\
+                   ED25519 key fingerprint is SHA256:abc.\n\
+                   Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
+    let answered = ask(unknown, YesOrNo, cx);
+    cx.simulate_input("yes");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx), Some((unknown.to_owned(), 0)));
+    assert!(answered.try_recv().is_err());
+    click("ssh-yes", cx);
+    assert_eq!(answered.try_recv(), Ok(Some("yes".to_owned())));
+    let answered = ask(unknown, YesOrNo, cx);
+    click("ssh-no", cx);
+    assert_eq!(answered.try_recv(), Ok(Some("no".to_owned())));
+    let answered = ask(unknown, YesOrNo, cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(answered.try_recv(), Ok(None));
+    assert_eq!(editors_state(&workspace, cx)[0].0, "text!");
+
+    // A question that comes while another is shown takes its place: the first is given up.
+    let first = ask(password, Secret, cx);
+    let second = ask(unknown, YesOrNo, cx);
+    assert_eq!(first.try_recv(), Ok(None));
+    click("ssh-yes", cx);
+    assert_eq!(second.try_recv(), Ok(Some("yes".to_owned())));
+}
+
+#[gpui::test]
+fn a_connection_made_on_another_thread_asks_in_its_window(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    let question = ssh_question("ana@build's password: ", xm_ssh::QuestionKind::Secret);
+    // The thread that connects asks, and waits for the user.
+    let asking = |cx: &mut gpui::VisualTestContext| {
+        let mut answers = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.ssh_answers(window, cx)
+        });
+        let question = question.clone();
+        std::thread::spawn(move || (answers(&question), answers(&question)))
+    };
+    let wait_for_question = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if workspace.read_with(cx, |it, _| it.ssh_question_shown().is_some()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the question did not reach the window");
+    };
+
+    let thread = asking(cx);
+    wait_for_question(cx);
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("enter");
+    // ssh asks again, as after a wrong password.
+    wait_for_question(cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(thread.join().unwrap(), (Some("one".to_owned()), None));
+
+    // The window is closed while it asks: the connection is given up.
+    let thread = asking(cx);
+    wait_for_question(cx);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert_eq!(thread.join().unwrap(), (None, None));
+}
