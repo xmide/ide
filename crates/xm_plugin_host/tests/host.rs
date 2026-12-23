@@ -616,6 +616,78 @@ fn a_file_too_large_for_the_plugin_is_refused_and_the_plugin_goes_on() {
     assert!(!plugin.is_failed());
 }
 
+/// Files that take longer to read and write than a call of a plugin under tight limits may.
+struct SlowFiles;
+
+impl SlowFiles {
+    const TIME: Duration = Duration::from_millis(400);
+}
+
+impl xm_project::Files for SlowFiles {
+    fn read(
+        &self,
+        path: &Path,
+        limit: u64,
+    ) -> xm_project::FileTask<Result<Vec<u8>, xm_project::OpenError>> {
+        std::thread::sleep(Self::TIME);
+        xm_project::LocalFiles.read(path, limit)
+    }
+
+    fn write(&self, path: &Path, bytes: Vec<u8>) -> xm_project::FileTask<std::io::Result<()>> {
+        std::thread::sleep(Self::TIME);
+        xm_project::LocalFiles.write(path, bytes)
+    }
+
+    fn list(&self, _: &Path) -> xm_project::FileTask<std::io::Result<Vec<xm_project::Listed>>> {
+        unimplemented!()
+    }
+
+    fn real_path(&self, _: &Path) -> xm_project::FileTask<std::io::Result<PathBuf>> {
+        unimplemented!()
+    }
+
+    fn stamp(&self, _: &Path) -> xm_project::FileTask<Option<xm_project::FileStamp>> {
+        unimplemented!()
+    }
+
+    fn create(&self, _: &Path, _: bool) -> xm_project::FileTask<std::io::Result<()>> {
+        unimplemented!()
+    }
+
+    fn rename(&self, _: &Path, _: &Path) -> xm_project::FileTask<std::io::Result<()>> {
+        unimplemented!()
+    }
+
+    fn delete(&self, _: &Path, _: xm_project::Delete) -> xm_project::FileTask<std::io::Result<()>> {
+        unimplemented!()
+    }
+
+    fn holding_folder(&self) -> PathBuf {
+        unimplemented!()
+    }
+}
+
+#[test]
+fn the_time_to_read_and_write_the_file_of_an_editor_is_not_the_plugins() {
+    let mut plugin = load_fixture_with_tight_limits();
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("card-slow");
+    fs::create_dir_all(&folder).unwrap();
+    let path = &folder.join("birthday.greeting");
+    fs::write(path, "Signed 2 times\n").unwrap();
+    let there = std::sync::Arc::new(There(Some(std::sync::Arc::new(SlowFiles))));
+    plugin
+        .open_editor_there("greeting-card", 7, path, Some(there))
+        .unwrap();
+    for request in [EditorRequest::Reload, EditorRequest::Save] {
+        let start = Instant::now();
+        assert_eq!(plugin.editor_request(7, request).unwrap(), Ok(()));
+        assert!(start.elapsed() >= SlowFiles::TIME);
+    }
+    // Its own time is still limited.
+    let result = plugin.run_command("spin");
+    assert!(matches!(result, Err(PluginError::Timeout { .. })));
+}
+
 #[test]
 fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
     let (mut plugin, recorder) = load_fixture();

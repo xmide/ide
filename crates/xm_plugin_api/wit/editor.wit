@@ -53,7 +53,8 @@ interface editor {
     /// Reads the whole file an open editor was opened for, as it is on disk now. For editors
     /// that keep the file's data, from their `open-editor` to their `close-editor`: an error
     /// for any other instance, and if the file cannot be read or is too large: over 128 MiB,
-    /// or 50 MiB on another machine. The error says the size and the limit.
+    /// or 50 MiB on another machine. The error says the size and the limit. The time it
+    /// and `write-file` take does not count in the budget of the call they are made in.
     read-file: func(instance: instance-id) -> result<list<u8>, string>;
 
     /// Replaces the contents of the file an open editor was opened for, on the same terms

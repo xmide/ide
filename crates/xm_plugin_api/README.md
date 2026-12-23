@@ -384,8 +384,9 @@ one, through the IDE (decision-16):
   a `Request::Save`. A file written at another time looks to the IDE like one changed by
   another program, and the editor is asked to reload it.
 
-Both answer `Err(message)` if the file cannot be read or written, and for an instance that
-is not open or belongs to an editor with `text = true`.
+The time these two take does not count in the five seconds of a call: a file of another
+machine may be slow. Both answer `Err(message)` if the file cannot be read or written, and
+for an instance that is not open or belongs to an editor with `text = true`.
 
 ### Editors of a file's text
 

@@ -336,7 +336,8 @@ const TICK: Duration = Duration::from_millis(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// How long one call into the plugin may run. Time spent inside the host's own functions
-    /// is not interrupted, and that of the `files` interface does not count.
+    /// is not interrupted, and that of the `files` interface and of reading and writing the
+    /// file of an editor does not count.
     pub call_timeout: Duration,
     /// How long the functions of the `files` interface may take, together, in one call.
     pub files_timeout: Duration,
@@ -508,11 +509,12 @@ struct State {
     max_editor_file: u64,
 }
 
-/// How long the functions of the `files` interface took.
+/// How long reading and writing files took.
 struct FilesTime {
-    /// What is left for them in the call that is running.
+    /// What is left for the functions of the `files` interface in the call that is running.
     left: Duration,
-    /// What they took and its deadline was not yet moved for.
+    /// What they, and `read-file` and `write-file` of an editor, took and the deadline of the
+    /// call was not yet moved for.
     owed: Duration,
 }
 
@@ -650,6 +652,7 @@ impl bindings::xmide::plugin::editor::Host for State {
     }
 
     fn read_file(&mut self, instance: EditorInstanceId) -> Result<Vec<u8>, String> {
+        let start = Instant::now();
         let (path, there) = self.editor_file(instance)?;
         let read = |files: &dyn xm_project::Files, limit| {
             let read = futures::executor::block_on(files.read(path, limit));
@@ -665,7 +668,9 @@ impl bindings::xmide::plugin::editor::Host for State {
             Some(there) => there_files(&**there)
                 .and_then(|files| read(&*files, limit.min(xm_project::MAX_FILE_SIZE))),
         };
-        read.map_err(|error| format!("cannot read {}: {error}", path.display()))
+        let read = read.map_err(|error| format!("cannot read {}: {error}", path.display()));
+        self.files_time.owed += start.elapsed();
+        read
     }
 
     #[allow(
@@ -673,6 +678,7 @@ impl bindings::xmide::plugin::editor::Host for State {
         reason = "this disk only for a file of this machine; one of another is written through its files"
     )]
     fn write_file(&mut self, instance: EditorInstanceId, bytes: Vec<u8>) -> Result<(), String> {
+        let start = Instant::now();
         let (path, there) = self.editor_file(instance)?;
         let written = match there {
             None => fs::write(path, bytes).map_err(|error| error.to_string()),
@@ -681,7 +687,9 @@ impl bindings::xmide::plugin::editor::Host for State {
                 written.map_err(|error| error.to_string())
             }),
         };
-        written.map_err(|error| format!("cannot write {}: {error}", path.display()))
+        let written = written.map_err(|error| format!("cannot write {}: {error}", path.display()));
+        self.files_time.owed += start.elapsed();
+        written
     }
 }
 
