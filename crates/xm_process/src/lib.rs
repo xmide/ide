@@ -20,7 +20,7 @@ pub use program::{
 
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Makes a process about to be started the leader of a process group of its own, so that it
 /// and the processes it starts (a server's build tools, the program being debugged) can be
@@ -34,16 +34,38 @@ pub fn own_group(command: &mut Command) {
 /// Ends a process started after [`own_group`] and the processes it started, except those
 /// that left its group. The process must not have been waited for: until then its id, which
 /// is also its group's, cannot have been given to another.
+///
+/// Returns when they have ended, which takes some milliseconds, or after [`KILL_TIMEOUT`];
+/// on Linux, at once.
 #[cfg(unix)]
 pub fn kill_tree(child: &mut Child) {
     use rustix::process::{Pid, Signal, kill_process_group};
     let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
-    let killed = group.is_some_and(|group| kill_process_group(group, Signal::KILL).is_ok());
-    if !killed {
+    let kill = || group.is_some_and(|group| kill_process_group(group, Signal::KILL).is_ok());
+    if !kill() {
         // Fails only if it has just ended by itself.
         let _ = child.kill();
+        return;
+    }
+    // Linux does not start a process for one that is being killed. macOS may: the new one
+    // is not reached by the signal and goes on by itself. It is in the group by the time
+    // the one that started it has ended, so the group is killed until nobody in it runs,
+    // which is when macOS refuses. Linux never does, for a process not yet waited for.
+    if cfg!(not(target_os = "linux")) {
+        let deadline = Instant::now() + KILL_TIMEOUT;
+        while kill() && Instant::now() < deadline {
+            std::thread::sleep(KILL_POLL);
+        }
     }
 }
+
+/// How long [`kill_tree`] waits at most for processes that take their time to end.
+#[cfg(unix)]
+const KILL_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How often it looks whether they have.
+#[cfg(unix)]
+const KILL_POLL: Duration = Duration::from_millis(1);
 
 /// A name no other program of this IDE has, for the file that says where one runs.
 pub fn token() -> String {
@@ -98,5 +120,32 @@ mod tests {
         output.read_to_string(&mut line).unwrap();
         assert!(killed.elapsed() < Duration::from_secs(20));
         assert!(!child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_process_that_is_just_being_started_ends_too() {
+        // In the moments after it has written its line, the shell starts `sleep`. A single
+        // kill misses it there in up to four of ten times on macOS.
+        for moment in 0..150 {
+            let mut command = Command::new("sh");
+            command.args(["-c", "echo started; sleep 30; echo late"]);
+            own_group(&mut command);
+            let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+            let mut output = BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+
+            // Not a sleep, which takes longer than it is told.
+            let written = Instant::now();
+            while written.elapsed() < Duration::from_micros(2 * moment) {
+                std::hint::spin_loop();
+            }
+            let killed = Instant::now();
+            kill_tree(&mut child);
+            output.read_to_string(&mut line).unwrap();
+            assert!(killed.elapsed() < Duration::from_secs(20), "one was left");
+            assert_eq!(line, "started\n");
+            child.wait().unwrap();
+        }
     }
 }
