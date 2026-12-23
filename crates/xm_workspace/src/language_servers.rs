@@ -35,6 +35,7 @@ use xm_lsp::{
 };
 use xm_project::{FileChange, ProjectRoot};
 
+use crate::asked_project::AskedProject;
 use crate::document_sync::{OpenDocument, RoutedFile};
 use crate::untold_files::UntoldFile;
 use crate::{Notification, NotificationLevel, OutputChannels, Workspace, notify};
@@ -197,6 +198,9 @@ pub(crate) struct Running {
     /// `asked_diagnostics.rs`.
     pub(crate) questions: u64,
     pub(crate) asking: Option<Task<()>>,
+    /// What it was asked, and answered, about files that are not open. See
+    /// `asked_project.rs`.
+    pub(crate) project: AskedProject,
     /// The files it asked to be told of when they change on disk.
     watchers: FileWatchers,
     /// Brings the server's events to this thread.
@@ -330,6 +334,7 @@ impl Workspace {
         running.state = LanguageServerState::Stopped;
         running.documents.clear();
         running.problems.clear();
+        running.project = AskedProject::default();
         running._events = None;
         cx.default_global::<OutputChannels>()
             .append(&running.channel, "\n[The language server was stopped.]\n");
@@ -422,6 +427,7 @@ impl Workspace {
             documents: Vec::new(),
             questions: 0,
             asking: None,
+            project: AskedProject::default(),
             problems: HashMap::new(),
             watchers: FileWatchers::new(folder),
             _events: None,
@@ -450,11 +456,15 @@ impl Workspace {
 
     /// Tells each ready server of the files that changed on disk since this was last called,
     /// whoever changed them: those it asked to hear of.
-    pub(crate) fn tell_changed_files(&mut self) {
+    pub(crate) fn tell_changed_files(&mut self, cx: &mut Context<Self>) {
         let Some(index) = &self.file_index else {
             return;
         };
         let changes = index.take_changes();
+        if changes.is_empty() {
+            return;
+        }
+        let mut told = Vec::new();
         for running in &self.language_servers {
             let (LanguageServerState::Ready, Some(server)) = (running.state, &running.server)
             else {
@@ -471,6 +481,10 @@ impl Workspace {
             if let Some(params) = running.watchers.params(changes) {
                 server.notify("workspace/didChangeWatchedFiles", params);
             }
+            told.push(running.serial);
+        }
+        for serial in told {
+            self.ask_project_later(serial, cx);
         }
     }
 
@@ -495,6 +509,7 @@ impl Workspace {
                 // Before any document.
                 self.tell_settings(cx);
                 self.sync_documents(cx);
+                self.ask_project(serial, cx);
             }
             // Nothing else a server asks for is done yet.
             ServerEvent::Request { id, method, params } => {
@@ -512,6 +527,7 @@ impl Workspace {
                 }
                 if refresh {
                     self.refresh_asked_diagnostics(serial, cx);
+                    self.ask_project_later(serial, cx);
                 }
                 return;
             }
@@ -532,6 +548,7 @@ impl Workspace {
                 running.state = LanguageServerState::Failed;
                 running.documents.clear();
                 running.problems.clear();
+                running.project = AskedProject::default();
                 running._events = None;
                 // What the shell there answers when it does not find the program.
                 let why = match (exit.code, machine) {

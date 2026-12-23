@@ -9,7 +9,7 @@
 //!
 //! An answer about a text that has changed since, or to a question that was asked again, is
 //! dropped. Until the next one arrives the problems stay on their text, as published ones do.
-//! They are of open files only: nobody asks about a closed one, so its answers go with it.
+//! They are of open files only, and go with them; `asked_project.rs` asks about the others.
 
 use std::time::Duration;
 

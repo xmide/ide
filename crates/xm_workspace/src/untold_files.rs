@@ -107,7 +107,7 @@ impl Workspace {
         if self
             .language_servers
             .iter()
-            .all(|it| it.problems.is_empty())
+            .all(|it| it.problems.is_empty() && it.project.found.is_empty())
         {
             return false;
         }
@@ -125,13 +125,26 @@ impl Workspace {
                 continue;
             };
             let encoding = encoding_of(server);
-            running.problems.retain(|path, file| {
-                changed |= match open.get(path) {
+            let mut follow = |file: &mut UntoldFile, tab: Option<&(PathBuf, Entity<Document>)>| {
+                changed |= match tab {
                     Some((tab, document)) => file.follow(tab, document.read(cx), encoding),
                     None => file.in_tab.take().is_some(),
                 };
                 !file.published.is_empty()
-            });
+            };
+            running
+                .problems
+                .retain(|path, file| follow(file, open.get(path)));
+            // Of those it was told of, it is asked about the text itself.
+            let documents = &running.documents;
+            let is_told = |path: &Path| documents.iter().any(|open| open.real_path == path);
+            let tab = |path: &PathBuf| open.get(path).filter(|_| !is_told(path));
+            let found = &mut running.project.found;
+            let before = found.len();
+            found.retain(|path, file| follow(file, tab(path)));
+            if found.len() < before {
+                running.project.forget_ids();
+            }
         }
         changed
     }

@@ -31,6 +31,7 @@
 
 mod activity_bar;
 mod asked_diagnostics;
+mod asked_project;
 mod bottom_dock;
 mod breakpoint_edit;
 mod breakpoints;

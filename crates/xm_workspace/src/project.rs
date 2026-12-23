@@ -419,7 +419,7 @@ impl Workspace {
                     workspace.sync_test_markers(cx);
                     workspace.refresh_language_servers(cx);
                     workspace.sync_documents(cx);
-                    workspace.tell_changed_files();
+                    workspace.tell_changed_files(cx);
                     workspace.sync_decorators(cx);
                 });
                 if alive.is_err() {

@@ -111,8 +111,9 @@ impl Workspace {
         let mut moved = false;
         // The servers with a document to ask about: now, or once the typing stops.
         let (mut ask, mut ask_later) = (Vec::new(), Vec::new());
+        let mut ask_project = Vec::new();
         for running in &mut self.language_servers {
-            let (mut opened, mut changed) = (false, false);
+            let (mut opened, mut changed, mut closed) = (false, false, false);
             let (LanguageServerState::Ready, Some(server)) = (running.state, &running.server)
             else {
                 continue;
@@ -126,6 +127,8 @@ impl Workspace {
                     true => documents.push(open),
                     false => {
                         moved |= !open.asked.diagnostics.is_empty();
+                        // What it answered about the whole project is shown again.
+                        moved |= running.project.found.contains_key(&open.real_path);
                         // What is wrong in it still is: it stays with the server.
                         if !open.diagnostics.is_empty() {
                             moved = true;
@@ -136,6 +139,7 @@ impl Workspace {
                             running.problems.insert(open.real_path, published.into());
                         }
                         open.synced.close(server);
+                        closed = true;
                     }
                 }
             }
@@ -172,13 +176,19 @@ impl Workspace {
                         let encoding = encoding_of(server);
                         let in_text = |it: Published| it.in_text(synced.text(), encoding);
                         let known = known.into_iter().flatten().map(in_text).collect();
+                        let mut asked = Asked::wanted();
+                        if let Some(found) = running.project.found.get(&file.real_path) {
+                            let found = found.published.iter().cloned();
+                            asked.diagnostics = found.map(in_text).collect();
+                            moved = true;
+                        }
                         documents.push(OpenDocument {
                             path: file.path.clone(),
                             real_path: file.real_path.clone(),
                             seen: document.version(),
                             synced,
                             diagnostics: known,
-                            asked: Asked::wanted(),
+                            asked,
                         });
                         opened = true;
                     }
@@ -187,6 +197,9 @@ impl Workspace {
             running.documents = documents;
             if opened {
                 ask.push(running.serial);
+            }
+            if changed || closed {
+                ask_project.push(running.serial);
             }
             if changed && running.wants_asking_after_change() {
                 ask_later.push(running.serial);
@@ -197,6 +210,9 @@ impl Workspace {
         }
         for serial in ask_later {
             self.ask_diagnostics_later(serial, cx);
+        }
+        for serial in ask_project {
+            self.ask_project_later(serial, cx);
         }
         moved |= self.sync_untold_files(cx);
         if moved {

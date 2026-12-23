@@ -16,6 +16,9 @@
 //!   refresh; none of them once `!` was typed. Asked again when neither changed, it says so.
 //!   When `~` was typed it answers late; when `%` was, it first says to ask again. When `@`
 //!   is, it asks for a refresh. With `--log`, it writes what it is asked.
+//! - `--ask-project`, with `--ask-diagnostics`: it can be asked about its whole project too
+//!   (`workspace/diagnostic`). Then there is `an error` in each file of its folder that says
+//!   `wrong` on disk. With `--hold`, it answers only once there is something new to say.
 //! - `--between-files`: it says that what is wrong in a file depends on others.
 //! - `--diagnose-beside`: when a document is opened, publishes for the `quiet.card` beside
 //!   it an error with all that a diagnostic can have, and a warning far past its end. When
@@ -218,6 +221,40 @@ impl Waiting {
     }
 }
 
+/// The reports about the project at `root`, whose files are in the current folder, for a
+/// client that holds what is in `params`; and whether any says something new.
+fn project_reports(root: &Value, params: &Value) -> (Vec<Value>, bool) {
+    let held = params["previousResultIds"].as_array().expect("it says so");
+    let mut held: HashMap<&str, &Value> = held
+        .iter()
+        .map(|it| (it["uri"].as_str().unwrap_or_default(), &it["value"]))
+        .collect();
+    let (mut reports, mut is_news) = (Vec::new(), false);
+    for file in env::current_dir().unwrap().read_dir().unwrap().flatten() {
+        let text = std::fs::read_to_string(file.path()).unwrap_or_default();
+        if !text.contains("wrong") {
+            continue;
+        }
+        let name = file.file_name().to_string_lossy().into_owned();
+        let uri = format!("{}/{name}", root.as_str().unwrap_or_default());
+        let report = match held.remove(uri.as_str()) == Some(&json!(text)) {
+            true => json!({"kind": "unchanged", "uri": uri, "version": null, "resultId": text}),
+            false => {
+                is_news = true;
+                let items = [diagnostic(0, 1, 3, 1, "an error")];
+                json!({"kind": "full", "uri": uri, "version": null, "resultId": text, "items": items})
+            }
+        };
+        reports.push(report);
+    }
+    // Those that were mended.
+    for uri in held.keys() {
+        is_news = true;
+        reports.push(json!({"kind": "full", "uri": uri, "version": null, "items": []}));
+    }
+    (reports, is_news)
+}
+
 fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
     let told = |argument: &str| arguments.iter().any(|given| given == argument);
@@ -240,6 +277,8 @@ fn main() {
     let mut offered = Value::Null;
     let mut shut_down = false;
     let mut waiting = Waiting::default();
+    // The question about the project that has no answer yet.
+    let mut held: Option<(Value, Value)> = None;
     while let Ok(Some(body)) = read_frame(&mut stdin) {
         let message: Value = serde_json::from_slice(&body).expect("the client sends JSON");
         let id = message["id"].clone();
@@ -248,7 +287,13 @@ fn main() {
         let about_files =
             |method: &str| method.starts_with("textDocument/") || method.starts_with("workspace/");
         let notified = id.is_null() && method.is_some_and(about_files);
-        let asked = method == Some("textDocument/diagnostic");
+        let asked = matches!(
+            method,
+            Some("textDocument/diagnostic" | "workspace/diagnostic")
+        );
+        if method == Some("workspace/diagnostic") {
+            held = Some((id.clone(), message["params"].clone()));
+        }
         if let (Some(log), true) = (&mut log, notified || asked) {
             // In one piece: whoever reads the log never finds half a line.
             let line = format!("{message}\n");
@@ -269,6 +314,14 @@ fn main() {
         }
         if let (true, Some(method)) = (told("--diagnose-project"), method) {
             diagnose_project(method, &message["params"]);
+        }
+        if let Some((question, params)) = &held {
+            let (reports, is_news) = project_reports(&root, params);
+            if is_news || !told("--hold") {
+                let result = json!({"items": reports});
+                send(json!({"jsonrpc": "2.0", "id": question, "result": result}));
+                held = None;
+            }
         }
         let asks = matches!(
             method,
@@ -330,7 +383,7 @@ fn main() {
                     result["capabilities"]["diagnosticProvider"] = json!({
                         "identifier": "fake",
                         "interFileDependencies": told("--between-files"),
-                        "workspaceDiagnostics": false,
+                        "workspaceDiagnostics": told("--ask-project"),
                     });
                 }
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));

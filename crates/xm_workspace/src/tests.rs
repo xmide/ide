@@ -8156,6 +8156,159 @@ fn what_a_server_both_publishes_and_answers_is_shown_once(cx: &mut TestAppContex
     assert_eq!(lines, 3);
 }
 
+/// Every question about the whole project so far: how many reports it was told are held.
+fn asked_about_project(log: &std::path::Path) -> Vec<usize> {
+    let log = std::fs::read_to_string(log).unwrap_or_default();
+    let lines = log.lines().map(|line| {
+        let line: serde_json::Value = serde_json::from_str(line).unwrap();
+        line
+    });
+    let asked = lines.filter(|line| line["method"] == "workspace/diagnostic");
+    let held = asked.map(|line| {
+        line["params"]["previousResultIds"]
+            .as_array()
+            .unwrap()
+            .len()
+    });
+    held.collect()
+}
+
+/// Waits until the problems of the window are `expected`.
+fn wait_for_problems(
+    workspace: &Entity<Workspace>,
+    folder: &TestFolder,
+    expected: &[&str],
+    cx: &mut gpui::VisualTestContext,
+) {
+    let home = folder.0.canonicalize().unwrap().join("app");
+    let start = std::time::Instant::now();
+    loop {
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_language_servers(cx);
+            workspace.sync_documents(cx);
+        });
+        cx.run_until_parked();
+        let found = all_problems(workspace, &home, cx);
+        if found == expected {
+            return;
+        }
+        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        assert!(waited, "waiting for {expected:?}, there were {found:?}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[gpui::test]
+fn the_problems_of_files_that_are_not_open_are_asked_for_and_those_of_open_ones_are_there_once(
+    cx: &mut TestAppContext,
+) {
+    use crate::asked_project::PROJECT_PAUSE;
+    let arguments = ["--ask-project", "--hold"];
+    let (folder, workspace, _, log, cx) = open_asked("asked-project", &arguments, cx);
+    let c = folder.0.join("app/c.card");
+    std::fs::write(&c, "wrong\n").unwrap();
+    let open = |name: &str, version: u32| {
+        let about = format!("{name} 1 version {version}, refresh 0");
+        [format!("{name} 1 an error"), about]
+    };
+    let shown = |closed: &[&str], opened: &[[String; 2]], cx: &mut gpui::VisualTestContext| {
+        let opened = opened.iter().flatten().map(String::as_str);
+        let mut all: Vec<&str> = closed.iter().copied().chain(opened).collect();
+        all.sort_unstable();
+        wait_for_problems(&workspace, &folder, &all, cx);
+    };
+    // The one that is not open, and the open ones as they answer about their text: once.
+    let (first, second) = (open("a.card", 1), open("b.card", 1));
+    shown(&["c.card 1 an error"], &[first.clone(), second.clone()], cx);
+
+    // Opened, it is asked about by itself; closed, it is as it was said of the project.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&c, window, cx);
+    });
+    let third = open("c.card", 1);
+    shown(&[], &[first.clone(), second.clone(), third], cx);
+    let underlines = workspace.read_with(cx, |workspace, cx| {
+        let editor = workspace.active_editor(cx).unwrap().read(cx);
+        editor.underlines().len()
+    });
+    assert_eq!(underlines, 2);
+    cx.simulate_keystrokes("cmd-w");
+    shown(&["c.card 1 an error"], &[first.clone(), second.clone()], cx);
+
+    // There was something new to say, so it is asked again, once, with what is held.
+    let wait_for_questions = |count: usize, cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while asked_about_project(&log).len() < count {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.executor().advance_clock(PROJECT_PAUSE);
+            cx.run_until_parked();
+        }
+    };
+    wait_for_questions(2, cx);
+    assert_eq!(asked_about_project(&log), [0, 1]);
+
+    // It answers that one when something else is so: what was mended goes.
+    std::fs::write(&c, "fine\n").unwrap();
+    cx.simulate_input("x");
+    shown(&[], &[first, second], cx);
+    wait_for_questions(3, cx);
+    assert_eq!(asked_about_project(&log), [0, 1, 0]);
+
+    // Nothing is left of a server that is stopped.
+    workspace.update(cx, |workspace, cx| {
+        let serial = workspace.language_servers[0].serial;
+        workspace.stop_language_server(serial, cx);
+    });
+    assert_eq!(all_problems(&workspace, &folder.0, cx), [""; 0]);
+}
+
+#[gpui::test]
+fn a_server_that_always_answers_about_the_project_is_only_asked_after_a_change(
+    cx: &mut TestAppContext,
+) {
+    use crate::asked_project::PROJECT_PAUSE;
+    let (folder, workspace, [_, b], log, cx) =
+        open_asked("asked-project-often", &["--ask-project", "--diagnose"], cx);
+    std::fs::write(folder.0.join("app/a.card.other"), "wrong\n").unwrap();
+    std::fs::write(folder.0.join("app/c.card"), "wrong\n").unwrap();
+    wait_for_messages(
+        &workspace,
+        &b,
+        &["version 1, refresh 0", "an error", "a warning"],
+        cx,
+    );
+    let ask = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.executor().advance_clock(PROJECT_PAUSE);
+            cx.run_until_parked();
+        }
+        asked_about_project(&log)
+    };
+    // It is asked after its first answer, and as the files above are noticed, and then no more.
+    let start = std::time::Instant::now();
+    let mut asked = 0;
+    while asked < 2 || ask(cx).len() != asked {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        asked = ask(cx).len();
+    }
+    // What it both publishes and answers of a file that is not open is there once.
+    let home = folder.0.canonicalize().unwrap().join("app");
+    let found = all_problems(&workspace, &home, cx);
+    let of = |name: &str| found.iter().filter(|it| it.starts_with(name)).count();
+    assert_eq!((of("a.card.other "), of("c.card ")), (2, 1), "{found:?}");
+
+    // A file changed on disk.
+    std::fs::write(folder.0.join("app/d.card"), "wrong\n").unwrap();
+    let start = std::time::Instant::now();
+    let new = "d.card 1 an error".to_owned();
+    while !all_problems(&workspace, &home, cx).contains(&new) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        ask(cx);
+    }
+}
+
 /// Says how the programs of a deck of cards write problems: `file:line:column: message`, the
 /// column if they know it.
 fn declare_card_problems(cx: &mut App) {
@@ -10009,7 +10162,7 @@ fn wait_until(
         workspace.update(cx, |workspace, cx| {
             workspace.refresh_language_servers(cx);
             workspace.sync_documents(cx);
-            workspace.tell_changed_files();
+            workspace.tell_changed_files(cx);
         });
         cx.run_until_parked();
         if done(cx) {

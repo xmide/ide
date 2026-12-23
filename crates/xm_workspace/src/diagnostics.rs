@@ -7,13 +7,13 @@
 //! file's editors underline them in the colour of their severity. For any other file they
 //! are with the server, at the lines and characters it gave, and in the text of its tab if
 //! it has one (`untold_files.rs`). A document that opens or closes takes them from one place
-//! to the other. What a server only says when asked is kept beside
-//! what it published (`asked_diagnostics.rs`). [`Workspace::problems`] gives them all by file,
-//! and the status bar counts them.
+//! to the other. What a server only says when asked is kept beside what it published
+//! (`asked_diagnostics.rs`, `asked_project.rs`). [`Workspace::problems`] gives them all by
+//! file, and the status bar counts them.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui::Context;
 use xm_editor::{Change, Underline};
@@ -24,6 +24,8 @@ use xm_lsp::lsp_types::{
 use xm_lsp::{LanguageServer, PositionEncoding, file_path};
 
 use crate::Workspace;
+use crate::language_servers::Running;
+use crate::untold_files::UntoldFile;
 
 /// How bad a problem is, from the worst.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -123,7 +125,7 @@ impl Published {
     }
 }
 
-impl Diagnostic {
+impl<R: PartialEq> Diagnostic<R> {
     /// Whether they are one problem to the user: as bad, in the same place, and of the same
     /// code or with the same words. rust-analyzer finds some of what `rustc` does and says it
     /// in its own words: published, it leaves its own out, but not when it is asked.
@@ -134,7 +136,9 @@ impl Diagnostic {
             && one.severity == two.severity
             && (same_code || one.message == two.message)
     }
+}
 
+impl Diagnostic {
     /// The diagnostic after `change` was made to the text. `None` if nothing is left of
     /// its text.
     pub(crate) fn moved(mut self, change: &Change) -> Option<Self> {
@@ -230,6 +234,25 @@ pub(crate) fn widened(text: &str, range: Range<usize>) -> Range<usize> {
     }
 }
 
+/// Those of `found` that are not in `said` already.
+fn not_in<'a, R: PartialEq>(
+    said: &'a [Diagnostic<R>],
+    found: &'a [Diagnostic<R>],
+) -> impl Iterator<Item = &'a Diagnostic<R>> {
+    let is_said = |it: &Diagnostic<R>| said.iter().any(|other| other.is_the_same_as(it));
+    found.iter().filter(move |it| !is_said(it))
+}
+
+/// What `running` finds wrong in each file it was not told is open: what it published, and
+/// what it answered, this with what it published of the same file.
+fn untold_of(
+    running: &Running,
+) -> impl Iterator<Item = ((&PathBuf, &UntoldFile), Option<&UntoldFile>)> {
+    let published = running.problems.iter().map(|file| (file, None));
+    let answered = running.found_in_project();
+    published.chain(answered.map(|file| (file, running.problems.get(file.0))))
+}
+
 /// How `server` counts characters.
 pub(crate) fn encoding_of(server: &LanguageServer) -> PositionEncoding {
     let capabilities = server.capabilities();
@@ -305,11 +328,14 @@ impl Workspace {
         let of_file = documents.filter(|open| open.path == path);
         let mut diagnostics: Vec<Diagnostic> =
             of_file.flat_map(|open| open.problems()).cloned().collect();
-        let untold = self.language_servers.iter();
-        let untold = untold.flat_map(|running| running.problems.values());
-        let in_tabs = untold.filter_map(|file| file.in_tab.as_ref());
-        for file in in_tabs.filter(|it| it.tab == path) {
-            diagnostics.extend(file.diagnostics.iter().cloned());
+        for running in &self.language_servers {
+            for (file, said) in untold_of(running) {
+                if let Some(tab) = file.1.in_tab.as_ref().filter(|it| it.tab == path) {
+                    let said = said.and_then(|it| it.in_tab.as_ref());
+                    let said = said.map_or(&[][..], |it| &it.diagnostics);
+                    diagnostics.extend(not_in(said, &tab.diagnostics).cloned());
+                }
+            }
         }
         diagnostics.extend(self.run_file_problem_of(path));
         self.run_problems.add_to(path, &mut diagnostics);
@@ -334,7 +360,7 @@ impl Workspace {
                 continue;
             };
             let encoding = encoding_of(server);
-            for (path, untold) in &running.problems {
+            for ((path, untold), said) in untold_of(running) {
                 if let Some(open) = &untold.in_tab {
                     let listed = |it| {
                         let Diagnostic { range, problem }: &Diagnostic = it;
@@ -342,8 +368,10 @@ impl Workspace {
                         ListedProblem { problem, place }
                     };
                     if !open.diagnostics.is_empty() {
+                        let said = said.and_then(|it| it.in_tab.as_ref());
+                        let said = said.map_or(&[][..], |it| &it.diagnostics);
                         let file = files.entry(path).or_default();
-                        file.extend(open.diagnostics.iter().map(listed));
+                        file.extend(not_in(said, &open.diagnostics).map(listed));
                     }
                     continue;
                 }
@@ -353,7 +381,8 @@ impl Workspace {
                     ListedProblem { problem, place }
                 };
                 let file = files.entry(path).or_default();
-                file.extend(untold.published.iter().map(listed));
+                let said = said.map_or(&[][..], |it| &it.published);
+                file.extend(not_in(said, &untold.published).map(listed));
             }
             for open in running.documents.iter() {
                 let mut problems = open.problems().peekable();

@@ -61,7 +61,7 @@ impl Workspace {
                     this.sync_test_markers(cx);
                     this.refresh_language_servers(cx);
                     this.sync_documents(cx);
-                    this.tell_changed_files();
+                    this.tell_changed_files(cx);
                     this.sync_decorators(cx);
                 });
                 if kept.is_err() {

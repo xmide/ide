@@ -1,9 +1,11 @@
-//! Diagnostics that are asked for (`textDocument/diagnostic`), of servers that wait to be
-//! asked instead of publishing them.
+//! Diagnostics that are asked for (`textDocument/diagnostic`, `workspace/diagnostic`), of
+//! servers that wait to be asked instead of publishing them.
+
+use std::collections::HashMap;
 
 use lsp_types::{
     Diagnostic, DiagnosticOptions, DiagnosticServerCapabilities, DocumentDiagnosticReport,
-    ServerCapabilities, Uri,
+    ServerCapabilities, Uri, WorkspaceDocumentDiagnosticReport,
 };
 use serde_json::{Value, json};
 
@@ -51,20 +53,9 @@ pub enum DiagnosticsAnswer {
 }
 
 pub fn diagnostics_answer(answer: Result<Value, RequestError>) -> DiagnosticsAnswer {
-    // `ServerCancelled` and `ContentModified` of the protocol.
-    const GAVE_UP: [i64; 2] = [-32802, -32801];
     let report = match answer {
         Ok(report) => report,
-        Err(RequestError::Response(error)) if GAVE_UP.contains(&error.code) => {
-            // Asking again is what it wants unless it says otherwise.
-            let again = error
-                .data
-                .and_then(|data| data["retriggerRequest"].as_bool());
-            return match again {
-                Some(false) => DiagnosticsAnswer::Nothing,
-                _ => DiagnosticsAnswer::AskAgain,
-            };
-        }
+        Err(error) if wants_asking_again(&error) => return DiagnosticsAnswer::AskAgain,
         Err(_) => return DiagnosticsAnswer::Nothing,
     };
     match serde_json::from_value(report) {
@@ -77,6 +68,80 @@ pub fn diagnostics_answer(answer: Result<Value, RequestError>) -> DiagnosticsAns
         }
         Err(_) => DiagnosticsAnswer::Nothing,
     }
+}
+
+/// Whether the server gave up on a question because something changed meanwhile.
+fn wants_asking_again(error: &RequestError) -> bool {
+    // `ServerCancelled` and `ContentModified` of the protocol.
+    const GAVE_UP: [i64; 2] = [-32802, -32801];
+    let RequestError::Response(error) = error else {
+        return false;
+    };
+    // Asking again is what it wants unless it says otherwise.
+    let data = error.data.as_ref();
+    let again = data.and_then(|data| data["retriggerRequest"].as_bool());
+    GAVE_UP.contains(&error.code) && again != Some(false)
+}
+
+/// The parameters to ask about the whole project with. `held` has the id the server gave
+/// the last report of each file, by the address it gave the file.
+pub fn project_params(options: &DiagnosticOptions, held: &HashMap<String, String>) -> Value {
+    let held = held
+        .iter()
+        .map(|(uri, id)| json!({"uri": uri, "value": id}));
+    let mut params = json!({"previousResultIds": held.collect::<Vec<_>>()});
+    if let Some(identifier) = &options.identifier {
+        params["identifier"] = json!(identifier);
+    }
+    params
+}
+
+/// What a server answered about one file of the project.
+#[derive(Debug, PartialEq)]
+pub struct FileReport {
+    pub uri: Uri,
+    /// The id of this report from now on, if it has one.
+    pub id: Option<String>,
+    /// All that is wrong in the file. `None` if the report that is held still holds.
+    pub found: Option<Vec<Diagnostic>>,
+}
+
+/// What a server answered about the whole project.
+#[derive(Debug, PartialEq)]
+pub enum ProjectAnswer {
+    /// Of a file that is not among them nothing new is said.
+    Reports(Vec<FileReport>),
+    /// It gave up, because something changed meanwhile: ask again.
+    AskAgain,
+    /// It cannot say.
+    Nothing,
+}
+
+pub fn project_answer(answer: Result<Value, RequestError>) -> ProjectAnswer {
+    let mut answer = match answer {
+        Ok(answer) => answer,
+        Err(error) if wants_asking_again(&error) => return ProjectAnswer::AskAgain,
+        Err(_) => return ProjectAnswer::Nothing,
+    };
+    let Value::Array(items) = answer["items"].take() else {
+        return ProjectAnswer::Nothing;
+    };
+    // One that cannot be read does not take the others with it.
+    let reports = items.into_iter().filter_map(|item| {
+        Some(match serde_json::from_value(item).ok()? {
+            WorkspaceDocumentDiagnosticReport::Full(file) => FileReport {
+                uri: file.uri,
+                id: file.full_document_diagnostic_report.result_id,
+                found: Some(file.full_document_diagnostic_report.items),
+            },
+            WorkspaceDocumentDiagnosticReport::Unchanged(file) => FileReport {
+                uri: file.uri,
+                id: Some(file.unchanged_document_diagnostic_report.result_id),
+                found: None,
+            },
+        })
+    });
+    ProjectAnswer::Reports(reports.collect())
 }
 
 #[cfg(test)]
@@ -143,5 +208,41 @@ mod tests {
         assert_eq!(failed(-32603, None), DiagnosticsAnswer::Nothing);
         let closed = diagnostics_answer(Err(RequestError::Closed));
         assert_eq!(closed, DiagnosticsAnswer::Nothing);
+    }
+
+    #[test]
+    fn a_project_is_asked_about_with_what_is_held_and_answered_by_file() {
+        let options = DiagnosticOptions {
+            identifier: Some("ty".into()),
+            ..DiagnosticOptions::default()
+        };
+        let held = HashMap::from([("file:///a".to_owned(), "7".to_owned())]);
+        let expected = json!({"identifier": "ty",
+            "previousResultIds": [{"uri": "file:///a", "value": "7"}]});
+        assert_eq!(project_params(&options, &held), expected);
+        let none = project_params(&DiagnosticOptions::default(), &HashMap::new());
+        assert_eq!(none, json!({"previousResultIds": []}));
+
+        let place = json!({"line": 0, "character": 1});
+        let wrong = json!({"range": {"start": place, "end": place}, "message": "wrong"});
+        let answer = project_answer(Ok(json!({"items": [
+            {"kind": "full", "uri": "file:///a", "version": null, "resultId": "8", "items": [wrong]},
+            {"kind": "a new one", "uri": "file:///b"},
+            {"kind": "unchanged", "uri": "file:///c", "version": 3, "resultId": "9"},
+        ]})));
+        let report = |uri: &str, id: &str, found| FileReport {
+            uri: uri.parse().unwrap(),
+            id: Some(id.to_owned()),
+            found,
+        };
+        let wrong = vec![serde_json::from_value(wrong).unwrap()];
+        let expected = vec![
+            report("file:///a", "8", Some(wrong)),
+            report("file:///c", "9", None),
+        ];
+        assert_eq!(answer, ProjectAnswer::Reports(expected));
+        assert_eq!(project_answer(Ok(Value::Null)), ProjectAnswer::Nothing);
+        let closed = project_answer(Err(RequestError::Closed));
+        assert_eq!(closed, ProjectAnswer::Nothing);
     }
 }
