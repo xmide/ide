@@ -13374,18 +13374,7 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
             (name, cursor.unwrap().line)
         })
     };
-    // Whether the variables of the chosen frame are listed. They stand over the call stack
-    // and come a moment after the frame is chosen: until then its rows move, and a click on
-    // one that moves between the press and the release is none.
-    let in_place = |cx: &mut gpui::VisualTestContext| {
-        workspace.read_with(cx, |workspace, _| {
-            let variables = &workspace.debug_stop().unwrap().variables;
-            let mut children = variables.children.values();
-            children.any(|children| !children.is_empty())
-        })
-    };
     let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
-        wait(&in_place, cx);
         let bounds = cx.debug_bounds(selector).expect("the view shows it");
         cx.simulate_click(bounds.center(), gpui::Modifiers::default());
     };
@@ -13946,10 +13935,45 @@ fn the_variables_of_the_chosen_frame_are_listed_and_asked_for_when_opened(cx: &m
     ];
     assert_eq!(variables(cx), only_globals);
 
-    // Another frame chosen: its variables instead.
+    // Another frame chosen: its variables instead. There are fewer, and they come a moment
+    // later, but the call stack under them stays where it is: a click that begins before
+    // they are there and ends after is a click.
+    let at = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds(selector).expect("the view shows it")
+    };
+    let (inner, stack) = ("call-stack-frame-1-0", at("call-stack-frame-1-0", cx));
     click("call-stack-frame-1-1", cx);
+    assert_eq!(at(inner, cx), stack);
+    let (position, button) = (stack.center(), gpui::MouseButton::Left);
+    cx.simulate_mouse_down(position, button, gpui::Modifiers::default());
     let outer = [row(0, Some(true), "Locals", ""), row(1, None, "total", "7")];
     wait(&outer, cx);
+    assert_eq!(at(inner, cx), stack);
+    cx.simulate_mouse_up(position, button, gpui::Modifiers::default());
+    wait(&closed, cx);
+
+    // More than there is room for: they scroll in their place, and the rest stays, also
+    // when the panel is so low that all of it scrolls.
+    workspace.update(cx, |workspace, cx| {
+        let (_, stop) = workspace.debug_sessions[0].stop.as_mut().unwrap();
+        let locals = stop.variables.children.get_mut(&100).unwrap();
+        *locals = vec![locals[0].clone(); 100];
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(at(inner, cx), stack);
+    cx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(260.0)));
+    cx.run_until_parked();
+    let (place, stack) = (at("debug-variables", cx), at(inner, cx));
+    assert!(at("variable-100", cx).top() > place.bottom());
+    let delta = gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-10_000.0)));
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: place.center(),
+        delta,
+        ..Default::default()
+    });
+    assert!(at("variable-100", cx).bottom() <= place.bottom());
+    assert_eq!(at(inner, cx), stack);
 
     // The program runs on: there are none.
     workspace.update(cx, |workspace, _| {

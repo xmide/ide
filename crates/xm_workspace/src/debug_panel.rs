@@ -14,7 +14,9 @@
 //!
 //! The variables are those of the frame chosen in the call stack (see
 //! `debug_variables.rs`): its scopes and, under each scope or variable that is open, what
-//! is in it. A click opens or closes one.
+//! is in it. A click opens or closes one. They have a place of their own that scrolls, as
+//! high with many as with none: those of another frame come a moment after it is chosen,
+//! and the call stack under them must not move meanwhile, with the mouse on it.
 //!
 //! The call stack is what the workspace knows of the stop (see `debug_stop.rs`): the
 //! threads and, under the one that stopped, its frames, innermost first. A click on a
@@ -27,8 +29,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, AnyView, App, Context, SharedString, Subscription, WeakEntity, Window, div,
-    prelude::*, px,
+    AnyElement, AnyView, App, Context, ScrollHandle, SharedString, Subscription, WeakEntity,
+    Window, div, prelude::*, px, relative,
 };
 use xm_project::{Breakpoint, BreakpointId, BreakpointShown, DebugSessionId};
 
@@ -38,6 +40,12 @@ use crate::debug_variables::DebugVariables;
 use crate::icon_button::{no_row_button, row_button};
 use crate::{PanelButton, RunConfigurations, RunStatus, Workspace, breakpoints::breakpoint_says};
 use xm_icons::Icon;
+
+/// How much of the height of the panel the variables have.
+const VARIABLES_HEIGHT: f32 = 0.3;
+
+/// The least they have, in a low panel: some four rows.
+const VARIABLES_MIN_HEIGHT: f32 = 96.0;
 
 /// One breakpoint as the panel lists it.
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +143,8 @@ pub struct CompoundRow {
 }
 
 pub struct DebugPanel {
+    /// How far the variables are scrolled in their place.
+    variables_scroll: ScrollHandle,
     workspace: WeakEntity<Workspace>,
     _workspace_changed: Option<Subscription>,
     _runs_changed: Subscription,
@@ -172,6 +182,7 @@ impl DebugPanel {
                     .upgrade()
                     .map(|workspace| cx.observe(&workspace, |_, _, cx| cx.notify()));
                 Self {
+                    variables_scroll: ScrollHandle::new(),
                     workspace,
                     _workspace_changed: changed,
                     _runs_changed: cx.observe_global::<RunConfigurations>(|_, cx| cx.notify()),
@@ -846,10 +857,26 @@ impl Render for DebugPanel {
             let title = div().px_2().py_1().text_xs().child("VARIABLES");
             stack.push(title.into_any_element());
         }
-        for (index, row) in self.variables(cx).iter().enumerate() {
-            stack.push(self.render_variable_row(index, row, cx));
-        }
         if !call_stack.is_empty() {
+            let variables = self.variables(cx);
+            let rows = variables.iter().enumerate();
+            let rows = rows.map(|(index, row)| self.render_variable_row(index, row, cx));
+            let scroll = self.variables_scroll.clone();
+            let place = div()
+                .id("debug-variables")
+                .debug_selector(|| "debug-variables".into())
+                .h(relative(VARIABLES_HEIGHT))
+                .min_h(px(VARIABLES_MIN_HEIGHT))
+                .overflow_y_scroll()
+                .track_scroll(&self.variables_scroll)
+                // GPUI would scroll the panel around them with the same wheel.
+                .on_scroll_wheel(move |_, _, cx| {
+                    if scroll.max_offset().height > px(0.0) {
+                        cx.stop_propagation();
+                    }
+                })
+                .children(rows);
+            stack.push(place.into_any_element());
             let title = div().px_2().py_1().text_xs().child("CALL STACK");
             stack.push(title.into_any_element());
         }
