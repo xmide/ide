@@ -189,8 +189,8 @@ impl Editor {
         self.completions.is_some()
     }
 
-    /// Up and down move in the list while it shows; otherwise, and for any other
-    /// movement, the cursor moves.
+    /// Up and down move in the list while it shows, or else through the ways of making a
+    /// call when several are shown; otherwise, and for any other movement, the cursor moves.
     pub(crate) fn move_cursor_or_choose(&mut self, movement: Movement, cx: &mut Context<Self>) {
         let shown = self.shown_completions().0.len();
         let step = match movement {
@@ -203,8 +203,13 @@ impl Editor {
             Some(session) if shown > 0 && step > 0 => {
                 session.chosen = (session.chosen + step) % shown;
                 cx.notify();
+                return;
             }
-            _ => self.move_cursor(movement, cx),
+            _ => {}
+        }
+        let vertical = matches!(movement, Movement::Up | Movement::Down);
+        if !vertical || !self.choose_signature(movement == Movement::Down, cx) {
+            self.move_cursor(movement, cx);
         }
     }
 

@@ -1138,6 +1138,8 @@ impl Workspace {
                 EditorEvent::CompletionsRequested(place) => {
                     this.request_completions(editor, *place, cx)
                 }
+                // No one answers yet.
+                EditorEvent::SignatureHelpRequested(_) => {}
                 EditorEvent::DefinitionRequested(place) => {
                     this.request_definition(editor, *place, window, cx)
                 }

@@ -52,6 +52,7 @@ mod popup;
 mod row_moves;
 mod scroll;
 pub mod settings;
+mod signature;
 mod wrap;
 
 pub use actions::*;
@@ -68,3 +69,4 @@ pub use settings::{
     EditorOptions, FORMAT_ON_SAVE_KEY, register_settings, set_language_indentation,
     set_window_project,
 };
+pub use signature::Signature;

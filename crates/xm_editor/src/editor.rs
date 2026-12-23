@@ -72,6 +72,9 @@ pub enum EditorEvent {
     /// The user wants to know what could be written at this offset of the text, where
     /// the cursor is. Answered with [`Editor::show_completions`].
     CompletionsRequested(usize),
+    /// The user may want to know how the call the cursor is in, at this offset of the
+    /// text, can be made. Answered with [`Editor::show_signatures`].
+    SignatureHelpRequested(usize),
     /// The user wants to go where the name at this offset of the text is defined: a key
     /// asked with the cursor there, or it was clicked with cmd (ctrl where that is the
     /// custom).
@@ -158,6 +161,7 @@ pub struct Editor {
     pub(crate) find: Option<crate::find::FindBar>,
     /// The open question of what could be written at the cursor, with its answers.
     pub(crate) completions: Option<crate::completion::Completions>,
+    pub(crate) signature: crate::signature::SignatureHelp,
     /// See [`Editor::set_completion_triggers`].
     pub(crate) completion_triggers: Vec<char>,
     /// What is selected: usually one selection, several with multiple cursors. A cursor is
@@ -300,6 +304,7 @@ impl Editor {
             line_view: None,
             find: None,
             completions: None,
+            signature: crate::signature::SignatureHelp::default(),
             completion_triggers: Vec::new(),
             single_line: false,
             read_only: false,
@@ -388,6 +393,7 @@ impl Editor {
         // They are placed by lines of the old height.
         self.hide_hover(cx);
         self.hide_completions(cx);
+        self.hide_signature(cx);
         if self.blink_task.is_some() {
             self.restart_blink(cx);
         }
@@ -639,6 +645,7 @@ impl Editor {
                 self.marked = None;
                 self.hide_hover(cx);
                 self.hide_completions(cx);
+                self.hide_signature(cx);
                 cx.emit(EditorEvent::Edited);
             }
         }
@@ -677,6 +684,7 @@ impl Editor {
         self.reveal_cursor = Some(Reveal::Nearest);
         self.hide_hover(cx);
         self.completions_after_cursor(cx);
+        self.signature_after_cursor(cx);
         self.restart_blink(cx);
     }
 
@@ -1021,6 +1029,7 @@ impl Editor {
         let edits = ranges.map(|range| (range, text)).collect();
         self.replace_each(edits, cx);
         self.completions_after_typing(text, cx);
+        self.signature_after_typing(text, cx);
     }
 
     /// Makes these replacements, given in the order of the text, as one undo step, and
@@ -1223,6 +1232,7 @@ impl Editor {
         self.blink_task = None;
         self.cursor_hidden = false;
         self.hide_completions(cx);
+        self.hide_signature(cx);
         self.close_undo_group(cx);
         cx.notify();
     }
@@ -1930,7 +1940,8 @@ impl Render for Editor {
         let hover = self.render_hover(window, cx);
         let line_view = self.render_line_view(visible_lines.clone());
         let completions = self.render_completions(window, cx);
-        let popup = self.has_hover() || self.has_completions();
+        let signature = self.render_signature(window, cx);
+        let popup = self.has_hover() || self.has_completions() || self.has_signature();
         let find_bar = self.render_find_bar(cx);
         let root = handle_actions(div(), !single_line, several, popup, cx);
         let root = match single_line {
@@ -1939,6 +1950,7 @@ impl Render for Editor {
         };
         root.children(line_view)
             .children(hover)
+            .children(signature)
             .children(completions)
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)

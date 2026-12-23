@@ -472,7 +472,7 @@ fn web_link_at(shown: &[Shown], position: gpui::Point<Pixels>) -> Option<Arc<str
 }
 
 /// The lines of a plain text. Those between lines that start with three backticks are code.
-fn plain_lines(text: &str, code_font: &SharedString) -> Vec<Div> {
+pub(crate) fn plain_lines(text: &str, code_font: &SharedString) -> Vec<Div> {
     let mut code = false;
     let mut lines = Vec::new();
     for line in text.lines() {

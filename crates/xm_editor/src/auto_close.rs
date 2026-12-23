@@ -216,6 +216,7 @@ impl Editor {
             self.select_typed(inside, cx);
         }
         self.completions_after_typing(open, cx);
+        self.signature_after_typing(open, cx);
         true
     }
 

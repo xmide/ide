@@ -57,6 +57,7 @@ actions!(
         RemoveSecondaryCursors,
         ShowHover,
         ShowCompletions,
+        ShowSignatureHelp,
         GoToDefinition,
         GoToReferences,
         FindAllReferences,
@@ -196,6 +197,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.show_completions",
         "Trigger Suggest",
         ShowCompletions,
+    )?;
+    registry.register(
+        "editor.show_signature_help",
+        "Trigger Parameter Hints",
+        ShowSignatureHelp,
     )?;
     registry.register(
         "editor.go_to_definition",
@@ -350,6 +356,7 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("escape", "editor.remove_secondary_cursors"),
         ("cmd-k cmd-i", "editor.show_hover"),
         ("ctrl-space", "editor.show_completions"),
+        ("cmd-shift-space", "editor.show_signature_help"),
         ("f12", "editor.go_to_definition"),
         ("shift-f12", "editor.go_to_references"),
         ("shift-alt-f12", "editor.find_all_references"),
@@ -498,6 +505,9 @@ pub(crate) fn handle_actions(
         .on_action(
             cx.listener(|editor, _: &ShowCompletions, _window, cx| editor.ask_completions(cx)),
         )
+        .on_action(
+            cx.listener(|editor, _: &ShowSignatureHelp, _window, cx| editor.ask_signature(cx)),
+        )
         .on_action(cx.listener(|editor, _: &GoToDefinition, _window, cx| editor.ask_definition(cx)))
         .on_action(cx.listener(|editor, _: &GoToReferences, _window, cx| editor.ask_references(cx)))
         .on_action(
@@ -509,6 +519,7 @@ pub(crate) fn handle_actions(
             element.on_action(cx.listener(|editor, _: &ClosePopup, _window, cx| {
                 editor.hide_hover(cx);
                 editor.hide_completions(cx);
+                editor.hide_signature(cx);
             }))
         });
     // While the list of completions shows, up and down move in it, and enter and tab
