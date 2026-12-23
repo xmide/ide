@@ -9698,6 +9698,89 @@ fn a_server_that_finds_no_implementations_is_said(cx: &mut TestAppContext) {
     assert_eq!(told(cx), refused);
 }
 
+/// The uses marked in `editor` once the cursor has rested and the server has answered
+/// whatever it was asked.
+fn uses_after_a_rest(
+    workspace: &Entity<Workspace>,
+    editor: &Entity<Editor>,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<(std::ops::Range<usize>, bool)> {
+    cx.executor()
+        .advance_clock(crate::asked_diagnostics::TYPING_PAUSE);
+    cx.run_until_parked();
+    // Answers come in the order they were asked: after the next one, that one has.
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = done.clone();
+    workspace.update(cx, |workspace, cx| {
+        let mut servers = workspace.language_servers.iter();
+        let server = servers.find_map(|it| it.server.as_ref()).unwrap();
+        let (sender, answer) = async_channel::bounded(1);
+        let params = serde_json::json!({"position": {"line": 9, "character": 0}});
+        server.request("textDocument/hover", params, move |_| {
+            let _ = sender.send_blocking(());
+        });
+        cx.spawn(async move |_, _| {
+            let _ = answer.recv().await;
+            seen.set(true);
+        })
+        .detach();
+    });
+    wait_until(workspace, "the answer", cx, &|_| done.get());
+    workspace.read_with(cx, |workspace, cx| workspace.symbol_uses_marked(editor, cx))
+}
+
+#[gpui::test]
+fn the_uses_of_the_symbol_at_the_cursor_are_marked_while_it_is_on_one(cx: &mut TestAppContext) {
+    let (_folder, workspace, editor, cx) = open_cards("lsp-highlights", &["--highlights"], cx);
+    let marked = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.symbol_uses_marked(&editor, cx)
+        })
+    };
+    let rested = |cx: &mut gpui::VisualTestContext| uses_after_a_rest(&workspace, &editor, cx);
+
+    // Not at once, but when the cursor has rested: the use that writes it is told from
+    // the one that reads it.
+    cx.simulate_keystrokes("cmd-up");
+    assert_eq!(marked(cx), []);
+    let uses = [(0..3, true), (4..7, false)];
+    assert_eq!(rested(cx), uses);
+    // They stay while the cursor goes about in them, and go as it leaves, where the
+    // server knows of no symbol.
+    cx.simulate_keystrokes("right");
+    assert_eq!(marked(cx), uses);
+    cx.simulate_keystrokes("down");
+    assert_eq!(marked(cx), uses);
+    cx.simulate_keystrokes("down");
+    assert_eq!(marked(cx), []);
+    assert_eq!(rested(cx), []);
+    cx.simulate_keystrokes("cmd-up");
+    assert_eq!(marked(cx), []);
+    assert_eq!(rested(cx), uses);
+
+    // They are of the text as it was: when it changes the server is asked again. And
+    // what is selected is no place to ask about.
+    cx.simulate_input("x");
+    assert_eq!(marked(cx), []);
+    assert_eq!(rested(cx), [(0..3, true), (5..8, false)]);
+    cx.simulate_keystrokes("shift-right");
+    assert_eq!(marked(cx), []);
+    assert_eq!(rested(cx), []);
+}
+
+#[gpui::test]
+fn the_uses_of_a_symbol_are_not_marked_when_the_setting_says_so(cx: &mut TestAppContext) {
+    let settings = TestFolder::new("lsp-highlights-off-settings", &["settings.toml"]);
+    let file = settings.0.join("settings.toml");
+    std::fs::write(&file, "editor.occurrences_highlight = false\n").unwrap();
+    let mut registry = xm_settings::SettingsRegistry::default();
+    xm_editor::register_settings(&mut registry).unwrap();
+    cx.update(|cx| init_settings(registry, Some(file), cx));
+    let (_folder, workspace, editor, cx) = open_cards("lsp-highlights-off", &["--highlights"], cx);
+    cx.simulate_keystrokes("cmd-up right");
+    assert_eq!(uses_after_a_rest(&workspace, &editor, cx), []);
+}
+
 #[gpui::test]
 fn the_folding_ranges_of_a_language_server_are_those_that_fold(cx: &mut TestAppContext) {
     use crate::asked_diagnostics::TYPING_PAUSE;

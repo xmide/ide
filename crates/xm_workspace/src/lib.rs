@@ -85,6 +85,7 @@ mod lsp_completion;
 mod lsp_definition;
 mod lsp_folding;
 mod lsp_formatting;
+mod lsp_highlights;
 mod lsp_hover;
 mod lsp_quick_fixes;
 mod lsp_references;
@@ -705,6 +706,8 @@ pub struct Workspace {
     found_references: Option<references_panel::FoundReferences>,
     /// The quick fixes of the line of the cursor. See `lsp_quick_fixes.rs`.
     quick_fixes: lsp_quick_fixes::QuickFixes,
+    /// The uses of the symbol at the cursor. See `lsp_highlights.rs`.
+    symbol_uses: lsp_highlights::SymbolUses,
     /// The window this workspace was made in, for what a language server asks to have done
     /// in it.
     main_window: gpui::AnyWindowHandle,
@@ -958,6 +961,7 @@ impl Workspace {
             language_servers_started: 0,
             found_references: None,
             quick_fixes: lsp_quick_fixes::QuickFixes::default(),
+            symbol_uses: lsp_highlights::SymbolUses::default(),
             main_window: window.window_handle(),
             debug_sessions: Vec::new(),
             debug_sessions_started: 0,
@@ -1108,6 +1112,7 @@ impl Workspace {
         cx.observe(&editor, |this, editor, cx| {
             this.note_place(cx);
             this.look_for_quick_fixes(&editor, cx);
+            this.look_for_symbol_uses(&editor, cx);
         })
         .detach();
         // The pane draws the tab but cannot ask its view anything, so the editor's state

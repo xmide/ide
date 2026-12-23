@@ -53,6 +53,10 @@
 //! that `b.card`, and on any other with nothing.
 //! - `--no-implementations`: it does not say it answers either.
 //!
+//! - `--highlights`: it answers `textDocument/documentHighlight`: asked on the first two
+//!   lines, with the first three characters of the first, as written, and of the second,
+//!   as read; on any other, with nothing.
+//!
 //! It answers `textDocument/references` by the line it is asked on: on the first, the first
 //! three characters of the `b.card` beside a document called `a.card`, those of the second
 //! line of the document, and those of its first line, in that order, the last only if the
@@ -434,6 +438,9 @@ fn main() {
                 if told("--signatures") {
                     result["capabilities"]["signatureHelpProvider"] = signatures;
                 }
+                if told("--highlights") {
+                    result["capabilities"]["documentHighlightProvider"] = json!(true);
+                }
                 if told("--fold") {
                     result["capabilities"]["foldingRangeProvider"] = json!(true);
                 }
@@ -573,6 +580,17 @@ fn main() {
                         "targetSelectionRange": range(0, 4),
                     }]),
                     (_, false) => Value::Null,
+                };
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/documentHighlight") => {
+                let range = |line: u32| json!({"start": {"line": line, "character": 0}, "end": {"line": line, "character": 3}});
+                let line = message["params"]["position"]["line"].as_u64();
+                let result = match line {
+                    Some(0 | 1) => {
+                        json!([{"range": range(0), "kind": 3}, {"range": range(1), "kind": 2}])
+                    }
+                    _ => Value::Null,
                 };
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }

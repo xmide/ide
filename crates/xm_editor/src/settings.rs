@@ -43,6 +43,7 @@ const TAB_SIZE_KEY: &str = "editor.tab_size";
 const INSERT_SPACES_KEY: &str = "editor.insert_spaces";
 const AUTO_CLOSE_KEY: &str = "editor.auto_close";
 const WORD_WRAP_KEY: &str = "editor.word_wrap";
+const OCCURRENCES_HIGHLIGHT_KEY: &str = "editor.occurrences_highlight";
 /// Read by what saves the file: the editor only says that there is such a setting.
 pub const FORMAT_ON_SAVE_KEY: &str = "editor.format_on_save";
 const CURSOR_BLINK_KEY: &str = "editor.cursor_blink";
@@ -105,6 +106,13 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
              scrolled to. Toggle Word Wrap changes it for one editor.",
         ),
         (
+            OCCURRENCES_HIGHLIGHT_KEY,
+            Kind::Bool,
+            Set::Bool(true),
+            "Whether the other uses in the file of the symbol the cursor is on are marked, \
+             where a language server finds them.",
+        ),
+        (
             FORMAT_ON_SAVE_KEY,
             Kind::Bool,
             Set::Bool(false),
@@ -135,6 +143,7 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
                 INSERT_SPACES_KEY,
                 AUTO_CLOSE_KEY,
                 WORD_WRAP_KEY,
+                OCCURRENCES_HIGHLIGHT_KEY,
                 FORMAT_ON_SAVE_KEY,
             ]
             .contains(&key),
@@ -158,6 +167,9 @@ pub struct EditorOptions {
     pub auto_close: bool,
     /// Whether long lines go on in the rows below. See `wrap.rs`.
     pub word_wrap: bool,
+    /// Whether the uses of the symbol at the cursor are marked. The editor only carries
+    /// it: whoever knows the uses reads it.
+    pub occurrences_highlight: bool,
     /// Whether the cursor blinks, and how long each half of it takes.
     pub cursor_blink: bool,
     pub cursor_blink_interval: Duration,
@@ -174,6 +186,7 @@ impl Default for EditorOptions {
             indentation_is_set: false,
             auto_close: true,
             word_wrap: false,
+            occurrences_highlight: true,
             cursor_blink: true,
             cursor_blink_interval: CURSOR_BLINK_INTERVAL,
         }
@@ -211,6 +224,7 @@ impl EditorOptions {
             indentation_is_set: values.of_language(INSERT_SPACES_KEY).is_some(),
             auto_close: values.get(AUTO_CLOSE_KEY, true),
             word_wrap: values.get(WORD_WRAP_KEY, false),
+            occurrences_highlight: values.get(OCCURRENCES_HIGHLIGHT_KEY, true),
             cursor_blink: values.get(CURSOR_BLINK_KEY, true),
             cursor_blink_interval: Duration::from_millis(interval),
         }
