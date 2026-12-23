@@ -72,7 +72,11 @@ actions!(
         ToggleLineComment,
         ToggleBlockComment,
         GoToBracket,
-        ToggleWordWrap
+        ToggleWordWrap,
+        MovePageUp,
+        MovePageDown,
+        SelectPageUp,
+        SelectPageDown
     ]
 );
 
@@ -243,6 +247,14 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.toggle_word_wrap",
         "Toggle Word Wrap",
         ToggleWordWrap,
+    )?;
+    registry.register("editor.move_page_up", "Cursor Page Up", MovePageUp)?;
+    registry.register("editor.move_page_down", "Cursor Page Down", MovePageDown)?;
+    registry.register("editor.select_page_up", "Select Page Up", SelectPageUp)?;
+    registry.register(
+        "editor.select_page_down",
+        "Select Page Down",
+        SelectPageDown,
     )
 }
 
@@ -303,6 +315,10 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("cmd-alt-shift-up", "editor.select_box_up"),
         ("cmd-alt-shift-down", "editor.select_box_down"),
         ("alt-z", "editor.toggle_word_wrap"),
+        ("pageup", "editor.move_page_up"),
+        ("pagedown", "editor.move_page_down"),
+        ("shift-pageup", "editor.select_page_up"),
+        ("shift-pagedown", "editor.select_page_down"),
         ("cmd-d", "editor.select_next_occurrence"),
         ("cmd-shift-l", "editor.select_all_occurrences"),
         ("escape", "editor.remove_secondary_cursors"),
@@ -357,6 +373,10 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
         MoveDown,
         SelectUp,
         SelectDown,
+        MovePageUp,
+        MovePageDown,
+        SelectPageUp,
+        SelectPageDown,
         AddCursorAbove,
         AddCursorBelow,
         SelectBoxLeft,
@@ -500,5 +520,11 @@ pub(crate) fn handle_actions(
         .on_action(cx.listener(|editor, _: &GoToBracket, _window, cx| editor.go_to_bracket(cx)))
         .on_action(
             cx.listener(|editor, _: &ToggleWordWrap, _window, cx| editor.toggle_word_wrap(cx)),
+        )
+        .on_action(cx.listener(|editor, _: &MovePageUp, _, cx| editor.move_page(false, false, cx)))
+        .on_action(cx.listener(|editor, _: &MovePageDown, _, cx| editor.move_page(true, false, cx)))
+        .on_action(cx.listener(|editor, _: &SelectPageUp, _, cx| editor.move_page(false, true, cx)))
+        .on_action(
+            cx.listener(|editor, _: &SelectPageDown, _, cx| editor.move_page(true, true, cx)),
         )
 }

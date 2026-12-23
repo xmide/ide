@@ -26,17 +26,9 @@ pub(crate) fn line_breaks(line: &str, width: usize, tab_size: usize) -> Vec<usiz
     let mut breaks = Vec::new();
     // Where the row being filled began, and the cells it has.
     let (mut row_start, mut row_cells) = (0, 0);
-    // Counted as the tab stops are: every character one, whatever it takes.
-    let mut column = 0;
     // The byte column after the last white space of the row, and the cells up to there.
     let mut after_space: Option<(usize, usize)> = None;
-    for (at, character) in line.char_indices() {
-        let cells = if character == '\t' && tab_size > 0 {
-            tab_size - column % tab_size
-        } else {
-            character.width().unwrap_or(1)
-        };
-        column += if character == '\t' { cells.max(1) } else { 1 };
+    for ((at, cells), character) in char_cells(line, tab_size).zip(line.chars()) {
         // Twice for a character that does not fit after the word it is carried with.
         while row_cells + cells > width && at > row_start {
             let (to, carried) = match after_space.take() {
@@ -52,6 +44,42 @@ pub(crate) fn line_breaks(line: &str, width: usize, tab_size: usize) -> Vec<usiz
         }
     }
     breaks
+}
+
+/// How many cells the characters of `line` from byte column `from` to `to` take, with
+/// tab stops counted from the start of the line.
+pub(crate) fn cells_between(line: &str, from: usize, to: usize, tab_size: usize) -> usize {
+    let cells = char_cells(line, tab_size);
+    let between = cells.filter(|(at, _)| (from..to).contains(at));
+    between.map(|(_, cells)| cells).sum()
+}
+
+/// The byte column of the character of `line` that is `cells` cells after the one at
+/// column `from`: the end of the line if it is not that long.
+pub(crate) fn column_at_cells(line: &str, from: usize, cells: usize, tab_size: usize) -> usize {
+    let mut before = 0;
+    for (at, taken) in char_cells(line, tab_size).filter(|(at, _)| *at >= from) {
+        if before + taken > cells {
+            return at;
+        }
+        before += taken;
+    }
+    line.len()
+}
+
+/// The byte column of each character of `line` and the cells it takes.
+fn char_cells(line: &str, tab_size: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+    // Counted as the tab stops are: every character one, whatever it takes.
+    let mut column = 0;
+    line.char_indices().map(move |(at, character)| {
+        let cells = if character == '\t' && tab_size > 0 {
+            tab_size - column % tab_size
+        } else {
+            character.width().unwrap_or(1)
+        };
+        column += if character == '\t' { cells.max(1) } else { 1 };
+        (at, cells)
+    })
 }
 
 /// Which row of its line the byte `column` is in, the first being 0: `breaks` are those
@@ -185,6 +213,21 @@ mod tests {
         assert_eq!(rows("cafe\u{301}s", 5), ["cafe\u{301}s"]);
         // A wide character that does not fit after the word carried with it.
         assert_eq!(rows("a bc日", 3), ["a ", "bc", "日"]);
+    }
+
+    #[test]
+    fn cells_are_counted_and_found_from_any_column() {
+        // `a`, a tab to the fourth cell, a wide character, `b`.
+        let line = "a\t日b";
+        assert_eq!(cells_between(line, 0, line.len(), 4), 7);
+        assert_eq!(cells_between(line, 1, 2, 4), 3);
+        assert_eq!(cells_between(line, 2, 2, 4), 0);
+        let columns: Vec<usize> = (0..8)
+            .map(|cells| column_at_cells(line, 0, cells, 4))
+            .collect();
+        assert_eq!(columns, [0, 1, 1, 1, 2, 2, 5, 6]);
+        assert_eq!(column_at_cells(line, 2, 2, 4), 5);
+        assert_eq!(column_at_cells(line, 5, 9, 4), 6);
     }
 
     #[test]

@@ -47,6 +47,7 @@ mod measure;
 mod occurrences;
 mod platform;
 mod popup;
+mod row_moves;
 mod scroll;
 pub mod settings;
 mod wrap;

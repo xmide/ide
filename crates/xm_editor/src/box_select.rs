@@ -122,6 +122,9 @@ impl Editor {
         let (line, x) = self.place_at(position);
         // Before the start of the line is its start: a negative number becomes 0.
         let column = self.cells(gpui::px(x)).round() as usize;
+        // The rectangle is of lines and their columns: on a row that is not its line's
+        // first, the column goes on from those of the rows before it.
+        let column = column + self.cells_before_row(position);
         let head = Corner { line, column };
         // The mouse moves many times inside one cell.
         if self.current_box().is_none_or(|it| it.head != head) {

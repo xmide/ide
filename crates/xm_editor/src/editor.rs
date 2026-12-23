@@ -212,7 +212,9 @@ pub struct Editor {
     /// wrap as many as each line needs. See `wrap.rs`.
     pub(crate) rows: WrapMap,
     /// What `rows` was made for: the version of the text, the width and the tab size.
-    rows_key: (u64, Option<usize>, usize),
+    pub(crate) rows_key: (u64, Option<usize>, usize),
+    /// See `row_moves.rs`.
+    pub(crate) row_goals: crate::row_moves::RowGoals,
     /// How many cells wide the rows are while lines are wrapped; `None` while they are not.
     pub(crate) wrap_width: Option<usize>,
     /// What Toggle Word Wrap chose for this editor, in place of what the settings say.
@@ -310,6 +312,7 @@ impl Editor {
             dragging_box: false,
             rows,
             rows_key,
+            row_goals: Default::default(),
             wrap_width: None,
             wrap_override: None,
             #[cfg(test)]
@@ -623,12 +626,19 @@ impl Editor {
     /// not move (pressing an arrow key brings back a cursor that was scrolled away).
     /// Cursors that end up in the same place become one.
     pub(crate) fn move_cursor(&mut self, movement: Movement, cx: &mut Context<Self>) {
+        if let Some(by_rows) = self.by_rows(movement) {
+            return self.move_rows(by_rows, false, cx);
+        }
         self.set_selection(self.selections.moved(movement, &self.buffer), cx);
     }
 
     /// Changes the selection the way the user does: the cursor is shown and kept on screen.
     /// Given one selection, it is the only one afterwards.
-    fn set_selection(&mut self, selections: impl Into<Selections>, cx: &mut Context<Self>) {
+    pub(crate) fn set_selection(
+        &mut self,
+        selections: impl Into<Selections>,
+        cx: &mut Context<Self>,
+    ) {
         self.selections = selections.into();
         self.auto_closed.keep_around(&self.selections);
         // What is typed after moving is another undo step.
@@ -868,6 +878,9 @@ impl Editor {
 
     /// Moves the cursor like [`Self::move_cursor`], selecting what it passes over.
     pub(crate) fn select(&mut self, movement: Movement, cx: &mut Context<Self>) {
+        if let Some(by_rows) = self.by_rows(movement) {
+            return self.move_rows(by_rows, true, cx);
+        }
         self.set_selection(self.selections.extended(movement, &self.buffer), cx);
     }
 
