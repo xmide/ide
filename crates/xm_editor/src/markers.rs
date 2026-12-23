@@ -201,13 +201,17 @@ impl Editor {
     ) -> Option<GutterPlace> {
         let x = position.x - (self.text_origin.x - self.gutter_width);
         let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
-        let line = (y / f32::from(self.options.line_height)).floor();
-        if x < px(0.0) || line < 0.0 || line as usize >= self.buffer.line_count() {
+        let row = (y / f32::from(self.options.line_height)).floor();
+        if x < px(0.0) || row < 0.0 || row as usize >= self.rows.row_count() {
+            return None;
+        }
+        // Any row of a line is the line.
+        let (line, _) = self.rows.line_at(row as usize);
+        if line >= self.buffer.line_count() {
             return None;
         }
         let markers = &self.document().read(cx).markers;
         let owner = markers.owners().nth((x / LANE_WIDTH) as usize)?.clone();
-        let line = line as usize;
         Some(GutterPlace { owner, line })
     }
 
@@ -220,11 +224,12 @@ impl Editor {
         }
     }
 
-    /// The marker column for the lines `rows`, already known to be the visible ones, and
-    /// the tooltip of the marker the pointer is on with the row it belongs to.
+    /// The marker column for `rows`, the rows that are drawn: the line each is of and
+    /// whether it is the line's first, which is the one that has its marker. And the tooltip
+    /// of the marker the pointer is on, with which of those rows it belongs to.
     pub(crate) fn render_markers(
         &self,
-        rows: std::ops::Range<usize>,
+        rows: &[(usize, bool)],
         cx: &mut Context<Self>,
     ) -> (Stateful<Div>, Option<(usize, SharedString)>) {
         let colors = xm_theme::colors(cx);
@@ -233,22 +238,23 @@ impl Editor {
         for (owner, lane) in &self.document().read(cx).markers.lanes {
             // Only the markers on screen, and the first of each line.
             let mut on_line = HashMap::new();
-            let visible = |marker: &&GutterMarker| rows.contains(&marker.line);
+            let lines = self.visible_lines();
+            let visible = |marker: &&GutterMarker| lines.contains(&marker.line);
             for marker in lane.markers.iter().filter(visible).rev() {
                 on_line.insert(marker.line, &marker.look);
             }
             let hovered = self.gutter_hover.as_ref();
             let hovered = hovered.filter(|place| place.owner == *owner);
-            let cells = rows.clone().map(|line| {
-                let pointed = hovered.is_some_and(|place| place.line == line);
-                let marker = on_line.get(&line).copied();
+            let cells = rows.iter().enumerate().map(|(row, &(line, first))| {
+                let pointed = first && hovered.is_some_and(|place| place.line == line);
+                let marker = on_line.get(&line).copied().filter(|_| first);
                 let ghost = lane.ghost.as_ref().filter(|_| pointed && marker.is_none());
                 let shown = marker.or(ghost);
                 if let Some(text) = shown
                     .filter(|_| pointed)
                     .and_then(|look| look.tooltip.clone())
                 {
-                    tooltip = Some((line - rows.start, text));
+                    tooltip = Some((row, text));
                 }
                 let cell = div()
                     .h(self.options.line_height)
@@ -382,6 +388,52 @@ mod tests {
         assert_eq!(lines_after(TEXT, &[2, 3], 7..8, ""), [1, 2]);
         // Everything replaced.
         assert_eq!(lines_after(TEXT, &[0, 3], 0..15, "x"), [0, 0]);
+    }
+
+    #[gpui::test]
+    fn any_row_of_a_wrapped_line_is_that_line_in_the_gutter(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, point};
+        use std::{cell::RefCell, rc::Rc};
+
+        let long = "word ".repeat(300);
+        let (editor, cx) = crate::editor::tests::open_editor(&format!("{long}\nend"), cx);
+        crate::editor::tests::click_in_the_editor(cx);
+        cx.simulate_keystrokes("alt-z");
+        let clicked = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let clicked = clicked.clone();
+            let listen = move |_, event: &EditorEvent, _: &mut gpui::App| {
+                if let EditorEvent::GutterClicked(place) = event {
+                    clicked.borrow_mut().push(place.line);
+                }
+            };
+            cx.subscribe(&editor, listen).detach();
+        });
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        document.update(cx, |document, cx| {
+            let look = MarkerLook {
+                icon: MarkerIcon::Ring,
+                color: Color::Text,
+                tooltip: None,
+            };
+            document.set_gutter_ghost(OWNER, Some(look), cx);
+        });
+        cx.run_until_parked();
+        let (origin, gutter, rows) = editor.read_with(cx, |editor, _| {
+            (
+                editor.text_origin,
+                editor.gutter_width,
+                editor.rows.rows_of(0),
+            )
+        });
+        assert!(rows > 2);
+        // Its first row, its last, the row of the line after it, and below the text.
+        for row in [0, rows - 1, rows, rows + 1] {
+            let down = LINE_HEIGHT * (row as f32 + 0.5);
+            let position = origin + point(LANE_WIDTH * 0.5 - gutter, down);
+            cx.simulate_click(position, Modifiers::default());
+        }
+        assert_eq!(*clicked.borrow(), [0, 0, 1]);
     }
 
     #[gpui::test]

@@ -58,9 +58,10 @@ impl LinePlace {
 }
 
 impl Editor {
-    /// The place of a popup about what is `x` into the text of `line`.
-    pub(crate) fn line_place(&self, line: usize, x: Pixels, side: Side) -> LinePlace {
-        let top = self.text_origin.y + self.options.line_height * line as f32 - px(self.scroll.y);
+    /// The place of a popup about what is `x` across the row `row` of the text, which is
+    /// the line of that number while lines are not wrapped. See [`Editor::row_place`].
+    pub(crate) fn line_place(&self, row: usize, x: Pixels, side: Side) -> LinePlace {
+        let top = self.text_origin.y + self.options.line_height * row as f32 - px(self.scroll.y);
         LinePlace {
             x: self.text_origin.x + x - px(self.scroll.x),
             line: top..top + self.options.line_height,

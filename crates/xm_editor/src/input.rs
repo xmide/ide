@@ -166,10 +166,10 @@ impl EntityInputHandler for Editor {
         let position = self.buffer.offset_to_point(offset).ok()?;
         let line = self.buffer.line_text(position.line).ok()?;
         let measure = self.measure_line(position.line, &line, self.char_width, window, cx);
-        let across = measure.x(position.column);
+        let (row, across) = self.row_place(position.line, position.column, &line, &measure);
         // `element_bounds` is the text area: the same origin the rows are drawn from.
         let x = across - px(self.scroll.x);
-        let y = self.options.line_height * position.line as f32 - px(self.scroll.y);
+        let y = self.options.line_height * row as f32 - px(self.scroll.y);
         Some(Bounds::new(
             element_bounds.origin + point(x, y),
             size(self.char_width, self.options.line_height),

@@ -400,7 +400,9 @@ impl Editor {
         let color = xm_theme::colors(cx).accent.opacity(MATCH_OPACITY);
         let row_height = self.options.line_height;
         let (left, right) = (px(self.scroll.x), px(self.scroll.x) + self.text_area.width);
-        for (row, line) in rows.enumerate() {
+        // Wrapped, a line is all in view across, and what is in view is told by its rows.
+        let wrapped = self.wrap_width.is_some();
+        for line in rows {
             let Ok(start) = self.buffer.point_to_offset(Point::new(line, 0)) else {
                 continue;
             };
@@ -413,15 +415,27 @@ impl Editor {
             let measure = self.measure_line(line, &text, char_width, window, cx);
             let x = |offset: usize| measure.x(offset.saturating_sub(start));
             // Of a very long line, only those in view.
-            let from = found.partition_point(|it| x(it.end) < left);
-            let found = found[from..].iter().take_while(|it| x(it.start) <= right);
-            drawn.extend(found.filter_map(|range| {
-                let (columns, line_ending) = selected_columns(&text, start, range)?;
-                let (from, to) = (measure.x(columns.start), measure.x(columns.end));
-                let ending = if line_ending { char_width } else { px(0.0) };
-                let place = div().absolute().top(row_height * row as f32).left(from);
-                Some(place.w(to - from + ending).h(row_height).bg(color))
-            }));
+            let from = found.partition_point(|it| !wrapped && x(it.end) < left);
+            let found = found[from..].iter();
+            for range in found.take_while(|it| wrapped || x(it.start) <= right) {
+                let Some((columns, line_ending)) = selected_columns(&text, start, range) else {
+                    continue;
+                };
+                let spans = self.row_spans(line, columns, &text, &measure);
+                let last = spans.len().saturating_sub(1);
+                for (at, (row, from, to)) in spans.into_iter().enumerate() {
+                    let Some(top) = self.row_top(row) else {
+                        continue;
+                    };
+                    // The line ending is after the last of its rows.
+                    let ending = match line_ending && at == last {
+                        true => char_width,
+                        false => px(0.0),
+                    };
+                    let place = div().absolute().top(top).left(from);
+                    drawn.push(place.w(to - from + ending).h(row_height).bg(color));
+                }
+            }
         }
         drawn
     }

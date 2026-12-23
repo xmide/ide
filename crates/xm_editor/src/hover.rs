@@ -111,8 +111,8 @@ impl Editor {
     ) -> Option<(Range<usize>, usize)> {
         let x = position.x - self.text_origin.x;
         let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
-        let line = (y / f32::from(self.options.line_height)).floor();
-        if x < px(0.0) || line < 0.0 || line as usize >= self.buffer.line_count() {
+        let row = (y / f32::from(self.options.line_height)).floor();
+        if x < px(0.0) || row < 0.0 || row as usize >= self.rows.row_count() {
             return None;
         }
         let offset = self.offset_at(position, false, window, cx);
@@ -137,11 +137,14 @@ impl Editor {
     ) -> Option<DrawnText> {
         let x = position.x - self.text_origin.x + px(self.scroll.x);
         let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
-        let line = (y / f32::from(self.options.line_height)).floor();
-        if x < px(0.0) || line < 0.0 || line as usize >= self.buffer.line_count() {
+        let row = (y / f32::from(self.options.line_height)).floor();
+        if x < px(0.0) || row < 0.0 || row as usize >= self.rows.row_count() {
             return None;
         }
-        let line = line as usize;
+        let (line, row) = self.rows.line_at(row as usize);
+        if line >= self.buffer.line_count() {
+            return None;
+        }
         let decorations = &self.document().read(cx).decorations;
         if decorations.is_empty() {
             return None;
@@ -150,6 +153,18 @@ impl Editor {
         let start = self.buffer.point_to_offset(xm_text::Point::new(line, 0));
         let start = start.ok()?;
         let measure = self.measure_line(line, &text, self.char_width, window, cx);
+        // Across the line, as the measure is, not across the row the point is in; past the
+        // end of a row that is not the line's last there is nothing.
+        let breaks = match self.rows.rows_of(line) > 1 {
+            true => self.breaks_of(&text),
+            false => Vec::new(),
+        };
+        let columns = crate::wrap::columns_of_row(&breaks, text.len(), row);
+        let last = row >= breaks.len();
+        let x = x + measure.x(columns.start);
+        if !last && x >= measure.x(columns.end) {
+            return None;
+        }
         let inline = decorations.inline_owned_in(start, text.len()).into_iter();
         let mut inline = inline.zip(measure.inset_spans());
         if let Some(((owner, inline), _)) = inline.find(|(_, span)| span.contains(&x)) {
@@ -164,7 +179,10 @@ impl Editor {
                 action: inline.action.clone(),
             });
         }
-        // After the line, each behind its gap: as `render` lays them out.
+        // After the line, each behind its gap: as `render` lays them out, on its last row.
+        if !last {
+            return None;
+        }
         let mut left = measure.width();
         for (owner, after) in self.texts_after(decorations, line) {
             left += self.char_width * crate::editor::LINE_TEXT_GAP as f32;
@@ -369,8 +387,8 @@ impl Editor {
             .ok()?;
         let line_text = self.buffer.line_text(place.line).ok()?;
         let measure = self.measure_line(place.line, &line_text, self.char_width, window, cx);
-        let x = measure.x(place.column);
-        let place = self.line_place(place.line, x, Side::Above);
+        let (row, x) = self.row_place(place.line, place.column, &line_text, &measure);
+        let place = self.line_place(row, x, Side::Above);
 
         let colors = xm_theme::colors(cx);
         let font = window.text_style().font();

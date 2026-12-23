@@ -193,6 +193,8 @@ pub struct Editor {
     scroll_limits: ScrollLimits,
     /// The lines the last render drew. See [`Editor::visible_lines`].
     visible_lines: Range<usize>,
+    /// The rows of the text the last render drew.
+    pub(crate) shown_rows: Range<usize>,
     /// Size of the area the text is drawn in, measured while painting. Zero until the first
     /// frame has been painted.
     pub(crate) text_area: Size<Pixels>,
@@ -304,6 +306,7 @@ impl Editor {
             scroll: Scroll::default(),
             scroll_limits: ScrollLimits::default(),
             visible_lines: 0..0,
+            shown_rows: 0..0,
             text_area: size(px(0.0), px(0.0)),
             text_origin: point(px(0.0), px(0.0)),
             gutter_width: px(0.0),
@@ -699,6 +702,62 @@ impl Editor {
             Some(width) => line_breaks(text, width, self.options.tab_size),
             None => Vec::new(),
         }
+    }
+
+    /// The row of the text the position at byte `column` of `line` is drawn in, and how
+    /// far across that row. `text` is the line's and `measure` its measure.
+    pub(crate) fn row_place(
+        &self,
+        line: usize,
+        column: usize,
+        text: &str,
+        measure: &LineMeasure,
+    ) -> (usize, Pixels) {
+        let wrap = (&self.rows, self.wrap_width, self.options.tab_size);
+        row_place(wrap, line, column, text, measure)
+    }
+
+    /// The stretches of rows that the byte columns `columns` of `line` are drawn over, in
+    /// order: for each, the row of the text, and from where to where across it. No columns
+    /// are one stretch with no width, where they would be.
+    pub(crate) fn row_spans(
+        &self,
+        line: usize,
+        columns: Range<usize>,
+        text: &str,
+        measure: &LineMeasure,
+    ) -> Vec<(usize, Pixels, Pixels)> {
+        let first = self.rows.first_row(line);
+        let breaks = match self.rows.rows_of(line) > 1 {
+            true => self.breaks_of(text),
+            false => Vec::new(),
+        };
+        let from = row_of_column(&breaks, columns.start);
+        let to = row_of_column(&breaks, columns.end.max(columns.start));
+        let spans = (from..=to).filter_map(|row| {
+            let of_row = columns_of_row(&breaks, text.len(), row);
+            let start = columns.start.max(of_row.start);
+            let end = columns.end.min(of_row.end).max(start);
+            // Columns that end where a row begins have nothing in that row.
+            if start == end && row != from {
+                return None;
+            }
+            let origin = measure.x(of_row.start);
+            Some((
+                first + row,
+                measure.x(start) - origin,
+                measure.x(end) - origin,
+            ))
+        });
+        spans.collect()
+    }
+
+    /// How far below the first row drawn the row `row` of the text is drawn: `None` if it
+    /// is not one of those the last render drew.
+    pub(crate) fn row_top(&self, row: usize) -> Option<Pixels> {
+        let below = row.checked_sub(self.shown_rows.start)?;
+        let shown = self.shown_rows.contains(&row);
+        shown.then(|| self.options.line_height * below as f32)
     }
 
     /// The row of the text at a point of the window, the nearest if there is none, and how
@@ -1260,6 +1319,7 @@ impl Render for Editor {
         let (last_line, _) = self.rows.line_at(shown_rows.end.saturating_sub(1));
         let visible_lines = first_line..last_line.max(first_line) + 1;
         self.visible_lines = visible_lines.clone();
+        self.shown_rows = shown_rows.clone();
         let lines = display_lines(&self.buffer, visible_lines.clone(), tab_size);
         let line_text = |line| self.buffer.line_text(line).unwrap_or_default();
         let raw_lines: Vec<String> = visible_lines.clone().map(line_text).collect();
@@ -1560,7 +1620,10 @@ impl Render for Editor {
         let marker_width = self.marker_column_width(cx);
         self.gutter_width = char_width * digits as f32 + px(28.0) + marker_width;
         let (markers, marker_tooltip) = match marker_width > px(0.0) && !self.single_line {
-            true => self.render_markers(visible_lines.clone(), cx),
+            true => {
+                let rows = drawn_rows.iter().map(|row| (row.line, row.first));
+                self.render_markers(&rows.collect::<Vec<_>>(), cx)
+            }
             false => (div().id("gutter-markers"), None),
         };
         let marker_tooltip = marker_tooltip.map(|(row, text)| {
@@ -1734,21 +1797,18 @@ impl Render for Editor {
         // Text being composed is underlined, the way macOS shows it everywhere.
         let marked_underline = self.marked.clone().and_then(|marked| {
             let start = self.buffer.offset_to_point(marked.start).ok()?;
-            let row = visible_lines.clone().position(|line| line == start.line)?;
             let line = self.buffer.line_text(start.line).ok()?;
             let measure = self.measure_line(start.line, &line, char_width, window, cx);
-            let from = measure.x(start.column);
-            let to = measure.x(start.column + marked.len());
-            Some(
-                div()
-                    .absolute()
-                    .top(row_height * (row + 1) as f32 - px(2.0))
-                    .left(from)
-                    .w((to - from).max(px(0.0)))
-                    .h(px(1.0))
-                    .bg(colors.editor_foreground),
-            )
+            let columns = start.column..start.column + marked.len();
+            let spans = self.row_spans(start.line, columns, &line, &measure);
+            let lines = spans.into_iter().filter_map(|(row, from, to)| {
+                let top = self.row_top(row)? + row_height - px(2.0);
+                let line = div().absolute().top(top).left(from);
+                Some(line.w(to - from).h(px(1.0)).bg(colors.editor_foreground))
+            });
+            Some(lines.collect::<Vec<_>>())
         });
+        let marked_underline = marked_underline.unwrap_or_default();
 
         let placeholder = self
             .placeholder
@@ -2119,6 +2179,44 @@ pub(crate) mod tests {
         let rows = 1500usize.div_ceil(row);
         assert_eq!(after(rows, 1.2, 1, cx), (1502, 1502));
         assert_eq!(after(rows + 5, 1.2, 1, cx), (1502, 1502));
+    }
+
+    #[gpui::test]
+    fn a_stretch_of_a_wrapped_line_is_a_stretch_of_each_of_its_rows(cx: &mut TestAppContext) {
+        let long = "word ".repeat(300);
+        let (editor, cx) = open_editor(&format!("{long}\nend"), cx);
+        let width = wrap(&editor, cx);
+        let row = width - width % 5;
+        let rows = 1500usize.div_ceil(row);
+        let spans = |line: usize, columns: Range<usize>, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let editor = editor.read(cx);
+                let text = editor.buffer.line_text(line).unwrap();
+                let measure = editor.measure_line(line, &text, editor.char_width, window, cx);
+                let spans = editor.row_spans(line, columns, &text, &measure);
+                let cells = |x: Pixels| (x / editor.char_width).round() as usize;
+                let spans = spans.into_iter();
+                spans
+                    .map(|(row, from, to)| (row, cells(from), cells(to)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(spans(0, 2..4, cx), [(0, 2, 4)]);
+        // Over a break: the end of one row and the start of the next.
+        assert_eq!(
+            spans(0, row - 3..row + 4, cx),
+            [(0, row - 3, row), (1, 0, 4)]
+        );
+        // Up to a break is all in the row before it; from it, all in the row it begins.
+        assert_eq!(spans(0, row - 3..row, cx), [(0, row - 3, row)]);
+        assert_eq!(spans(0, row..row + 1, cx), [(1, 0, 1)]);
+        assert_eq!(spans(0, 2 * row..2 * row, cx), [(2, 0, 0)]);
+        assert_eq!(spans(0, 0..2 * row + 1, cx).len(), 3);
+        // The line after it begins where its rows end.
+        assert_eq!(spans(1, 1..3, cx), [(rows, 1, 3)]);
+        // Only the rows that are drawn have a place.
+        let tops = editor.read_with(cx, |editor, _| (editor.row_top(1), editor.row_top(9999)));
+        assert_eq!(tops, (Some(LINE_HEIGHT), None));
     }
 
     #[gpui::test]

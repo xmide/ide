@@ -276,12 +276,12 @@ impl Editor {
         let place = self.buffer.offset_to_point(session.word_start).ok()?;
         let line_text = self.buffer.line_text(place.line).ok()?;
         let measure = self.measure_line(place.line, &line_text, self.char_width, window, cx);
-        let x = measure.x(place.column);
+        let (row, x) = self.row_place(place.line, place.column, &line_text, &measure);
         // The side is the one for all the items, not only for those that match now: the
         // list does not jump to the other while typing makes it shorter.
         let around = (PADDING + BORDER) * 2.0;
         let all = ROW_HEIGHT * session.items.len().min(MAX_ROWS) as f32 + around;
-        let place = self.line_place(place.line, x, Side::Below(all));
+        let place = self.line_place(row, x, Side::Below(all));
         // No more rows than fit beside the line.
         let room = place.max_height(window.viewport_size().height) - around;
         let max_rows = ((room / ROW_HEIGHT) as usize).clamp(1, MAX_ROWS);

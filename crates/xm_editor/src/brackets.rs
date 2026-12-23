@@ -145,19 +145,20 @@ impl Editor {
         let boxes = [("bracket", at), ("other-bracket", other)].into_iter();
         let boxes = boxes.filter_map(|(id, offset)| {
             let place = self.buffer.offset_to_point(offset).ok()?;
-            let row = place.line.checked_sub(rows.start)?;
             if !rows.contains(&place.line) {
                 return None;
             }
             let line = self.buffer.line_text(place.line).ok()?;
             let measure = self.measure_line(place.line, &line, char_width, window, cx);
-            let (from, to) = (measure.x(place.column), measure.x(place.column + 1));
+            let width = measure.x(place.column + 1) - measure.x(place.column);
+            let (row, from) = self.row_place(place.line, place.column, &line, &measure);
+            let top = self.row_top(row)?;
             let bracket = div()
                 .debug_selector(|| id.into())
                 .absolute()
-                .top(row_height * row as f32)
+                .top(top)
                 .left(from)
-                .w((to - from).max(px(2.0)))
+                .w(width.max(px(2.0)))
                 .h(row_height)
                 .border_1()
                 .border_color(colors.text_muted);
@@ -260,6 +261,38 @@ mod tests {
         // Every cursor for itself; one that is at none stays.
         let expected = pair("a(\n{ b |}\n) |c", "a(\n|{ b }\n) |c");
         assert_eq!(after(&[(3, 3), (11, 11)], cx), expected);
+    }
+
+    #[gpui::test]
+    fn the_boxes_are_drawn_on_the_rows_of_wrapped_lines(cx: &mut TestAppContext) {
+        // The bracket ends a line of several rows; the other is on the line after it.
+        let long = "word ".repeat(300);
+        let (editor, cx) = open_editor(&format!("{long}(\n)"), cx);
+        click_in_the_editor(cx);
+        cx.simulate_keystrokes("alt-z");
+        select(&editor, &[(1500, 1500)], cx);
+        cx.run_until_parked();
+        let (origin, width, row) = editor.read_with(cx, |editor, _| {
+            let row = editor.wrap_width.unwrap();
+            (editor.text_origin, editor.char_width, row - row % 5)
+        });
+        let height = editor.read_with(cx, |editor, _| editor.options.line_height);
+        let rows = 1501usize.div_ceil(row);
+        // The view went to the cursor: what was scrolled is taken back.
+        let scrolled = editor.read_with(cx, |editor, _| px(editor.scroll.y));
+        let open = cx.debug_bounds("bracket").unwrap();
+        let close = cx.debug_bounds("other-bracket").unwrap();
+        let near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.0);
+        assert!(near(
+            open.origin.y - origin.y + scrolled,
+            height * (rows - 1) as f32
+        ));
+        assert!(near(
+            open.origin.x - origin.x,
+            width * (1500 - (rows - 1) * row) as f32
+        ));
+        assert!(near(close.origin.y - open.origin.y, height));
+        assert!(near(close.origin.x, origin.x));
     }
 
     #[gpui::test]
