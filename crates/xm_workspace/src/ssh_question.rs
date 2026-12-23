@@ -26,6 +26,8 @@ pub(crate) struct SshQuestion {
     before: Option<FocusHandle>,
     /// Where the answer goes. Dropped without one, the connection is given up.
     answer: Sender<Option<String>>,
+    /// What the button that answers `yes` says.
+    yes: &'static str,
 }
 
 impl Workspace {
@@ -35,6 +37,18 @@ impl Workspace {
     pub fn ask_ssh(
         &mut self,
         question: Question,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Receiver<Option<String>> {
+        self.ask_to_connect(question, "Trust and Connect", window, cx)
+    }
+
+    /// [`Self::ask_ssh`], for a question of yes or no whose yes is not about trust: the
+    /// button says `yes`.
+    pub(crate) fn ask_to_connect(
+        &mut self,
+        question: Question,
+        yes: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Receiver<Option<String>> {
@@ -50,6 +64,7 @@ impl Workspace {
             focus_handle,
             before,
             answer,
+            yes,
         });
         cx.notify();
         answered
@@ -186,7 +201,7 @@ impl Workspace {
             ],
             false => [
                 button("ssh-no", "Don't Connect", false, Some("no")),
-                button("ssh-yes", "Trust and Connect", true, Some("yes")),
+                button("ssh-yes", asked.yes, true, Some("yes")),
             ],
         };
         // One dot for each character typed, and never the characters.

@@ -366,6 +366,10 @@ fn main() {
         if let Some(sessions) = xm_workspace::SessionStore::of_user() {
             cx.set_global(sessions);
         }
+        // The certificates of FTP servers that the user accepted are remembered here.
+        if let Some(certificates) = xm_workspace::FtpCertificates::of_user() {
+            cx.set_global(certificates);
+        }
         xm_workspace::RecentFolders::init(cx);
         set_menus(cx);
         cx.observe_global::<xm_workspace::RecentFolders>(set_menus)

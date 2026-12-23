@@ -21745,6 +21745,171 @@ fn open_ftp_folder_asks_for_the_password_and_opens_a_folder_with_files_only(
     saved("edited again from there\n", cx);
 }
 
+/// What Open FTP Folder shows in its palette, and what it asks over the window.
+fn ftp_rows(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    workspace.read_with(cx, |workspace, cx| {
+        let palette = workspace.command_palette.as_ref();
+        let rows = palette.map(|(it, _)| it.read(cx).rows().map(ToString::to_string).collect());
+        rows.unwrap_or_else(Vec::<String>::new)
+    })
+}
+
+/// Waits for a question over the window, and gives its words.
+fn ftp_question(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> String {
+    let asked = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.ssh_question_shown())
+    };
+    wait_until(workspace, "a question", cx, &|cx| asked(cx).is_some());
+    asked(cx).unwrap().0
+}
+
+fn click_named(name: &'static str, cx: &mut gpui::VisualTestContext) {
+    cx.run_until_parked();
+    let button = cx.debug_bounds(name).expect("the button is drawn");
+    cx.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_certificate_that_is_not_valid_is_asked_about_once_for_a_server(cx: &mut TestAppContext) {
+    use xm_ftp::test_server::{PASSWORD, TestServer};
+    let Some(server) = TestServer::start("ftp-certificate", true) else {
+        return;
+    };
+    // Its authority is not one this system trusts, and nothing says here that it is.
+    let folder = TestFolder::new("ftp-known", &[]);
+    let known = folder.0.join("own/ftp-certificates");
+    let (workspace, cx) = open_new_window(cx);
+    cx.update(|_, cx| cx.set_global(crate::FtpCertificates(known.clone())));
+    let connect = |cx: &mut gpui::VisualTestContext| {
+        cx.dispatch_action(crate::OpenFtpFolder);
+        cx.simulate_input(&format!("tester@localhost:{}", server.port));
+        cx.simulate_keystrokes("enter");
+        let asked = ftp_question(&workspace, cx);
+        assert_eq!(asked, "Password of tester on localhost (FTPS)");
+        cx.simulate_input(PASSWORD);
+        cx.simulate_keystrokes("enter");
+    };
+    let browsing =
+        |cx: &mut gpui::VisualTestContext| ftp_rows(&workspace, cx).contains(&"Open /".to_owned());
+    let gone = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.ssh_question_shown().is_none())
+    };
+
+    // Why it is not valid is said, with the fingerprint; no is no connection, and
+    // nothing is remembered. Enter is not yes.
+    connect(cx);
+    wait_until(&workspace, "the password taken", cx, &gone);
+    let asked = ftp_question(&workspace, cx);
+    let lines: Vec<&str> = asked.lines().collect();
+    let why = "The certificate of the server is not valid: \
+               it is not signed by anyone this system trusts.";
+    assert_eq!(lines[0], why);
+    assert_eq!(lines[1], "Its fingerprint (SHA-256):");
+    assert_eq!((lines[2].len(), lines[3].len()), (48, 47), "{asked}");
+    let end = "Whoever answers may not be localhost. Trust this certificate and connect?";
+    assert_eq!(lines[4], end);
+    cx.simulate_keystrokes("enter");
+    assert!(!gone(cx));
+    click_named("ssh-no", cx);
+    pass_time(500, cx);
+    assert!(workspace.read_with(cx, |it, _| it.remote_connection.is_none()));
+    assert!(!known.exists() && told(cx).is_empty());
+    cx.simulate_keystrokes("escape");
+
+    // Yes connects, and the certificate is remembered for the server.
+    connect(cx);
+    wait_until(&workspace, "the password taken", cx, &gone);
+    assert_eq!(ftp_question(&workspace, cx), asked);
+    click_named("ssh-yes", cx);
+    wait_until(&workspace, "the folder there", cx, &browsing);
+    let fingerprint = format!("{}{}", lines[2], lines[3]);
+    let remembered = format!("localhost:{} {fingerprint}\n", server.port);
+    assert_eq!(std::fs::read_to_string(&known).unwrap(), remembered);
+    cx.simulate_keystrokes("escape");
+
+    // The next time it is not asked about.
+    connect(cx);
+    wait_until(&workspace, "the folder there", cx, &browsing);
+    assert!(gone(cx));
+    cx.simulate_keystrokes("escape");
+
+    // Another certificate than the accepted one is asked about, saying that it is.
+    let other = remembered.replace(|it: char| it.is_ascii_uppercase(), "0");
+    std::fs::write(&known, format!("elsewhere:21 AB\n{other}")).unwrap();
+    connect(cx);
+    wait_until(&workspace, "the password taken", cx, &gone);
+    let asked = ftp_question(&workspace, cx);
+    let changed = "It is not the certificate that was accepted for this server before.";
+    assert_eq!(asked.lines().nth(1), Some(changed));
+    click_named("ssh-yes", cx);
+    wait_until(&workspace, "the folder there", cx, &browsing);
+    let both = format!("elsewhere:21 AB\n{remembered}");
+    assert_eq!(std::fs::read_to_string(&known).unwrap(), both);
+}
+
+#[gpui::test]
+fn plain_ftp_is_connected_to_only_after_saying_that_nothing_is_encrypted(cx: &mut TestAppContext) {
+    use xm_ftp::test_server::{PASSWORD, TestServer};
+    let Some(server) = TestServer::start("ftp-plain", false) else {
+        return;
+    };
+    std::fs::create_dir_all(server.files.join("site")).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let ask = |cx: &mut gpui::VisualTestContext| {
+        cx.dispatch_action(crate::OpenFtpFolder);
+        cx.simulate_input(&format!("ftp://tester@localhost:{}", server.port));
+        let row = "Connect to localhost as tester, without encryption (plain FTP)";
+        assert_eq!(ftp_rows(&workspace, cx), [row]);
+        cx.simulate_keystrokes("enter");
+        ftp_question(&workspace, cx)
+    };
+    let gone = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.ssh_question_shown().is_none())
+    };
+
+    // Before anything is sent: what plain FTP means. No, and Enter, connect to nothing.
+    let asked = ask(cx);
+    let said = "Plain FTP encrypts nothing: the password and the files can be read, and \
+                changed, by anyone between this machine and the server.\n\
+                Connect without encryption?";
+    assert_eq!(asked, said);
+    cx.simulate_keystrokes("enter");
+    assert!(!gone(cx));
+    click_named("ssh-no", cx);
+    pass_time(300, cx);
+    assert!(gone(cx) && ftp_rows(&workspace, cx).is_empty());
+    assert!(workspace.read_with(cx, |it, _| it.remote_connection.is_none()));
+
+    // Yes: the password is asked for, saying how it travels, and the folder is opened.
+    assert_eq!(ask(cx), said);
+    click_named("ssh-yes", cx);
+    let password = "Password of tester on localhost (plain FTP, not encrypted)";
+    wait_until(&workspace, "the password", cx, &|cx| {
+        workspace.read_with(cx, |it, _| it.ssh_question_shown()) == Some((password.into(), 0))
+    });
+    cx.simulate_input(PASSWORD);
+    cx.simulate_keystrokes("enter");
+    wait_until(&workspace, "the folder there", cx, &|cx| {
+        ftp_rows(&workspace, cx).contains(&"site/".to_owned())
+    });
+    cx.simulate_input("site");
+    cx.simulate_keystrokes("enter");
+    wait_until(&workspace, "the folder inside", cx, &|cx| {
+        ftp_rows(&workspace, cx).contains(&"Open /site".to_owned())
+    });
+    cx.simulate_keystrokes("enter");
+    wait_until(&workspace, "the project", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    });
+    // The window says how it is connected.
+    let status = workspace.read_with(cx, |it, _| it.remote_status().map(|it| it.to_string()));
+    assert_eq!(
+        status.as_deref(),
+        Some("FTP (not encrypted): tester@localhost")
+    );
+}
+
 #[gpui::test]
 fn a_remote_folder_asked_for_in_a_window_with_a_folder_gets_a_new_window(cx: &mut TestAppContext) {
     let folder = TestFolder::new("remote-new-window", &["notes.txt"]);

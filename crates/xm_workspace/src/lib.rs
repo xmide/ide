@@ -226,7 +226,7 @@ pub use recent_folders::{
     remote_folder_argument,
 };
 pub use remote_container::register_container_settings;
-pub use remote_ftp::FtpRoots;
+pub use remote_ftp::{FtpCertificates, FtpRoots};
 pub use remote_open::{NewWindows, RemoteSsh};
 pub use remote_reach::FoldersElsewhere;
 pub use run_compounds::{CompoundMember, RunCompound};

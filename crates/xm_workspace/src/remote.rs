@@ -29,6 +29,8 @@ pub(crate) enum Remote {
 pub(crate) struct FtpAccess {
     pub server: xm_ftp::Server,
     pub password: Arc<str>,
+    /// The fingerprint of its certificate, if the user accepted one that is not valid.
+    pub accepted: Option<String>,
 }
 
 impl From<xm_ssh::Connection> for Remote {
@@ -43,7 +45,10 @@ impl Remote {
         match self {
             Self::Ssh(_) => "SSH",
             Self::Container { .. } => "Container",
-            Self::Ftp(_) => "FTPS",
+            Self::Ftp(access) => match access.server.security {
+                xm_ftp::Security::Ftps => "FTPS",
+                xm_ftp::Security::PlainFtp => "FTP (not encrypted)",
+            },
         }
     }
 
