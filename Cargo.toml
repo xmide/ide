@@ -22,6 +22,26 @@ globset = "0.4"
 russh-sftp = "4"
 # MIT. Already built for GPUI; runs russh-sftp and the ssh it talks to, inside xm_ssh only.
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "process", "io-util", "time"] }
+# MIT OR Apache-2.0. The FTP protocol, with rustls for FTPS (xm_ftp, decision-54).
+suppaftp = { version = "13", features = ["rustls-ring"] }
+# Apache-2.0 OR ISC OR MIT. Already built for GPUI; checks the certificate of an FTPS
+# server, and says why one is not valid (xm_ftp).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# Apache-2.0 OR ISC OR MIT. Already built for GPUI; the certificates the system trusts (xm_ftp).
+rustls-native-certs = "0.8"
+# Apache-2.0 AND ISC. Already built for rustls; the fingerprint of a certificate (xm_ftp).
+ring = "0.17"
+# Unlicense OR MIT. Already built for russh-sftp; the time a file was written, as an FTP
+# server says it (xm_ftp).
+jiff = { version = "1", default-features = false, features = ["std"] }
+# MIT OR Apache-2.0. Already built for GPUI; the trait of the test FTP server (xm_ftp tests).
+async-trait = "0.1"
+# Apache-2.0. The FTP server that the tests of xm_ftp start: never in the application.
+libunftp = { version = "0.27", default-features = false, features = ["ring"] }
+# Apache-2.0. Built for libunftp; how that server is told who may log in (xm_ftp tests).
+unftp-core = "0.1"
+# Apache-2.0. The folder that server serves, in the tests of xm_ftp.
+unftp-sbe-fs = "0.4"
 # Pinned exactly: GPUI is pre-1.0 and its API changes between patch releases.
 gpui = "=0.2.2"
 ignore = "0.4"

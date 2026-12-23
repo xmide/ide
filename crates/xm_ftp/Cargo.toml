@@ -1,0 +1,24 @@
+[package]
+name = "xm_ftp"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+futures.workspace = true
+jiff.workspace = true
+ring.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+suppaftp.workspace = true
+xm_project.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+libunftp.workspace = true
+tokio.workspace = true
+unftp-core.workspace = true
+unftp-sbe-fs.workspace = true
+
+[lints]
+workspace = true
