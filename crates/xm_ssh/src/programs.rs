@@ -49,6 +49,29 @@ pub fn terminal_command(
     Some((text(command.get_program()), arguments))
 }
 
+/// What ends by force the group noted in `file`, a word of the shell, or the process alone.
+/// No file: it ended by itself.
+///
+/// As with a program of this machine (`xm_process::kill_tree`), one kill may miss a process
+/// that is just being started, except on Linux. So it is repeated until nobody in the group
+/// runs, 50 times at most: about a second.
+fn stop_script(file: &str) -> String {
+    format!(
+        r#"p=$(cat {file} 2>/dev/null) || exit 0
+if kill -s KILL -- "-$p" 2>/dev/null; then
+    n=0
+    [ "$(uname)" = Linux ] && n=50
+    while [ $n -lt 50 ] && sleep 0.01 && kill -s KILL -- "-$p" 2>/dev/null; do
+        n=$((n + 1))
+    done
+else
+    kill -s KILL "$p" 2>/dev/null
+fi
+rm -f {file}
+"#
+    )
+}
+
 /// Starts programs on the machine of a connection.
 pub struct SshPrograms {
     connection: Connection,
@@ -102,12 +125,7 @@ impl Programs for SshPrograms {
             self.connection.clone(),
             self.connection.destination().to_string(),
         );
-        // Ended by force, like a program of this machine. No file: it ended by itself.
-        let stop = format!(
-            "p=$(cat {file} 2>/dev/null) || exit 0\n\
-             kill -s KILL -- \"-$p\" 2>/dev/null || kill -s KILL \"$p\" 2>/dev/null\n\
-             rm -f {file}\n"
-        );
+        let stop = stop_script(&file);
         let before_kill = move || {
             let mut ssh = connection.ssh(&[]);
             ssh.arg(line(&stop))
@@ -306,5 +324,37 @@ mod tests {
         let _ = std::process::Command::new("pkill")
             .args(["-f", &mark])
             .status();
+    }
+
+    #[test]
+    fn stopping_a_program_there_ends_what_it_is_just_starting() {
+        let Some(server) = Server::start("starting") else {
+            return;
+        };
+        let connection = server.open("test").unwrap();
+        let programs = SshPrograms::new(&connection);
+        let mark = format!("sleep 5{:05}.25", std::process::id() % 100_000);
+        // Busy starting others when it is stopped. A single kill misses one of them on macOS
+        // in three to six of ten times.
+        let script = format!("echo started; for i in $(seq 300); do {mark} & done; wait");
+        let mut left = Vec::new();
+        for _ in 0..10 {
+            let args = ["-c".to_owned(), script.clone()];
+            let (program, mut pipes) = programs.start("sh", &args, &[], &server.folder).unwrap();
+            pipes.stdout.read_exact(&mut [0; 8]).unwrap();
+            program.kill();
+            program.read_stderr(pipes.stderr, |_| ());
+            assert_eq!(program.wait_for_exit().error, None);
+            // One that was killed may take a moment to go; one that was missed stays.
+            let waited = std::time::Instant::now();
+            while running(&mark) > 0 && waited.elapsed().as_secs() < 1 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            left.push(running(&mark));
+            let _ = std::process::Command::new("pkill")
+                .args(["-KILL", "-f", &mark])
+                .status();
+        }
+        assert_eq!(left, [0; 10]);
     }
 }
