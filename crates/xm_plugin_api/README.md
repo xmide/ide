@@ -377,7 +377,9 @@ A plugin has no access to files of its own. Such an editor reaches its file, and
 one, through the IDE (decision-16):
 
 - `guest::editor::read_file(instance)` returns the bytes of the file as it is on disk now:
-  in `open_editor` to show it, and for a `Request::Reload`.
+  in `open_editor` to show it, and for a `Request::Reload`. A file can be 128 MiB at most,
+  half of the memory a plugin has, and 50 MiB on another machine. For a larger one the `Err`
+  says its size and the limit: show it, or answer the `Reload` with it.
 - `guest::editor::write_file(instance, &bytes)` replaces the file's contents: the answer to
   a `Request::Save`. A file written at another time looks to the IDE like one changed by
   another program, and the editor is asked to reload it.

@@ -504,6 +504,8 @@ struct State {
     wasi: WasiCtx,
     table: ResourceTable,
     limits: StoreLimits,
+    /// The largest file, in bytes, that `read-file` gives an editor (decision-78).
+    max_editor_file: u64,
 }
 
 /// How long the functions of the `files` interface took.
@@ -647,19 +649,21 @@ impl bindings::xmide::plugin::editor::Host for State {
             .set_editor_modified(&self.plugin_id, instance, modified);
     }
 
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "this disk only for a file of this machine; one of another is read through its files"
-    )]
     fn read_file(&mut self, instance: EditorInstanceId) -> Result<Vec<u8>, String> {
         let (path, there) = self.editor_file(instance)?;
+        let read = |files: &dyn xm_project::Files, limit| {
+            let read = futures::executor::block_on(files.read(path, limit));
+            read.map_err(|error| match error {
+                xm_project::OpenError::Io(error) => error.to_string(),
+                other => other.to_string(),
+            })
+        };
+        let limit = self.max_editor_file;
         let read = match there {
-            None => fs::read(path).map_err(|error| error.to_string()),
+            None => read(&xm_project::LocalFiles, limit),
             // On the machine of the file, and nothing of it on this one (decision-73).
-            Some(there) => there_files(&**there).and_then(|files| {
-                let read = files.read(path, xm_project::MAX_FILE_SIZE);
-                futures::executor::block_on(read).map_err(|error| error.to_string())
-            }),
+            Some(there) => there_files(&**there)
+                .and_then(|files| read(&*files, limit.min(xm_project::MAX_FILE_SIZE))),
         };
         read.map_err(|error| format!("cannot read {}: {error}", path.display()))
     }
@@ -1088,6 +1092,9 @@ impl PluginHost {
                 .memory_size(self.limits.max_memory)
                 .trap_on_grow_failure(true)
                 .build(),
+            // Half of the memory: the plugin holds what it reads, and a file that does not
+            // fit stops it.
+            max_editor_file: self.limits.max_memory as u64 / 2,
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.limits);

@@ -591,6 +591,32 @@ fn an_editor_of_a_file_of_another_machine_reads_and_writes_it_there() {
 }
 
 #[test]
+fn a_file_too_large_for_the_plugin_is_refused_and_the_plugin_goes_on() {
+    let mut plugin = load_fixture_with_tight_limits();
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("card-too-large");
+    fs::create_dir_all(&folder).unwrap();
+    let there = std::sync::Arc::new(There(Some(std::sync::Arc::new(xm_project::LocalFiles))));
+    // A file of this machine, and one reached as those of another are.
+    for (instance, name, there) in [(7, "here", None), (8, "there", Some(there as _))] {
+        let path = &folder.join(name).with_extension("greeting");
+        // Larger than the 32 MiB the plugin has.
+        fs::File::create(path).unwrap().set_len(40 << 20).unwrap();
+        plugin
+            .open_editor_there("greeting-card", instance, path, there)
+            .unwrap();
+        let mut reload = || plugin.editor_request(instance, EditorRequest::Reload);
+        let expected = format!(
+            "cannot read {}: This file is too large to open (40 MB; the limit is 16 MB).",
+            path.display()
+        );
+        assert_eq!(reload().unwrap(), Err(expected));
+        fs::write(path, "Signed 2 times\n").unwrap();
+        assert_eq!(reload().unwrap(), Ok(()));
+    }
+    assert!(!plugin.is_failed());
+}
+
+#[test]
 fn an_editor_is_opened_per_instance_answers_events_and_is_closed() {
     let (mut plugin, recorder) = load_fixture();
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("card-host");
