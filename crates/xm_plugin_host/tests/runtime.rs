@@ -17,7 +17,9 @@ use common::{WASM, fixture_folder};
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, PluginEvent, PluginRuntime, discover, drawing,
-    tests::TestState, view,
+    scm::{FileState, RepositoryKind},
+    tests::TestState,
+    view,
 };
 
 /// Installs the fixture plugin as `name`, with its id replaced when `id` is given and without
@@ -376,6 +378,46 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         PluginEvent::RunDiscoveryFailed { root, error, .. }
             if root == cards && error.contains("finds nothing to run in cargo")
     ));
+    // Two repositories of a provider of source control, as events; closed, a repository is
+    // not heard of again; one that cannot be opened is reported.
+    runtime.open_repository("xmide.hello", 1, "/decks/red".into(), ".deck".into());
+    runtime.open_repository("xmide.hello", 2, "/decks/red/spare".into(), "a.pile".into());
+    for (id, name, kind, parent) in [
+        (1, "red", RepositoryKind::Main, None),
+        (2, "spare", RepositoryKind::Worktree, Some("/decks/red")),
+    ] {
+        assert!(matches!(
+            next(&events),
+            PluginEvent::RepositorySet { plugin_id, repository, info }
+                if plugin_id == "xmide.hello" && repository == id && info.name == name
+                    && info.kind == kind && info.parent.as_deref() == parent
+                    && info.head.as_ref().is_some_and(|head| !head.detached)
+        ));
+        assert!(matches!(
+            next(&events),
+            PluginEvent::RepositoryChangesSet { repository, groups, .. }
+                if repository == id && groups.len() == 2 && groups[0].id == "hand"
+                    && groups[0].files[1].state == FileState::Renamed
+                    && groups[0].files[1].original_path.as_deref() == Some("ace.greeting")
+        ));
+    }
+    runtime.close_repository("xmide.hello", 1);
+    assert!(matches!(next(&events), PluginEvent::Message { .. }));
+    runtime.run_command("xmide.hello", "draw-a-card");
+    assert!(matches!(
+        next(&events),
+        PluginEvent::RepositoryChangesSet { repository: 2, groups, .. }
+            if groups[0].files.len() == 3
+    ));
+    assert!(matches!(next(&events), PluginEvent::CommandFinished { .. }));
+    runtime.open_repository("xmide.hello", 4, "/decks/red".into(), ".git".into());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::RepositoryCallFailed { repository: 4, error, .. }
+            if error.contains("no repositories marked by .git")
+    ));
+    runtime.close_repository("xmide.hello", 2);
+    assert!(matches!(next(&events), PluginEvent::Message { .. }));
     // A view tab the plugin opens itself: an instance of the host's, with its tree.
     runtime.run_command("xmide.hello", "open-card");
     assert!(matches!(

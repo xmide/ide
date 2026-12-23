@@ -34,6 +34,7 @@ pub mod bindings {
 use decorations::DocumentId;
 use editor::{InstanceId, Request};
 use process::{OutputStream, ProcessId};
+use scm::RepositoryId;
 use tests::RunId;
 use view::{Event, Node, NodeKind, Tree};
 
@@ -143,6 +144,15 @@ pub trait Plugin {
     /// Asks for what can be run in the project at `root`, of the kind `project`. It is given with
     /// [`set_configurations`](run::set_configurations), now or later.
     fn discover_run_configurations(root: String, project: String) {}
+
+    /// Asks the plugin, a provider of source control, to look after the repository in the
+    /// folder `root`, which holds `marker`. What it is and what changed in it are said with
+    /// [`set_repository`](scm::set_repository) and [`set_changes`](scm::set_changes), now and
+    /// whenever they change.
+    fn open_repository(repository: RepositoryId, root: String, marker: String) {}
+
+    /// A repository is not open any more: what is said of it from now on is dropped.
+    fn close_repository(repository: RepositoryId) {}
 
     /// A project the plugin was asked about, with one of the two above, is not open in any
     /// window any more: what is kept of it can be forgotten.
@@ -254,6 +264,14 @@ impl<P: Plugin> bindings::Guest for P {
         <P as Plugin>::handle_project_closed(root, project)
     }
 
+    fn open_repository(repository: RepositoryId, root: String, marker: String) {
+        <P as Plugin>::open_repository(repository, root, marker)
+    }
+
+    fn close_repository(repository: RepositoryId) {
+        <P as Plugin>::close_repository(repository)
+    }
+
     fn handle_settings_changed(keys: Vec<String>) {
         <P as Plugin>::handle_settings_changed(keys)
     }
@@ -335,6 +353,15 @@ pub mod tests {
 pub mod run {
     pub use super::bindings::xmide::plugin::run::{
         BuildStep, DebugRequest, RunConfiguration, RunDebug, set_configurations,
+    };
+}
+
+/// The repositories a provider of source control looks after, and what changed in each: the
+/// `scm` interface.
+pub mod scm {
+    pub use super::bindings::xmide::plugin::scm::{
+        ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryId, RepositoryKind,
+        set_changes, set_repository,
     };
 }
 

@@ -97,6 +97,7 @@ world plugin {
     use host.{notification-id};
         use decorations.{document-id};
     use tests.{run-id};
+    use scm.{repository-id};
 
     import host;
     import process;
@@ -107,6 +108,7 @@ world plugin {
     import run;
     import language-servers;
     import files;
+    import scm;
 
     /// Called once, after the component is loaded and before anything else.
     export activate: func();
@@ -242,6 +244,21 @@ world plugin {
     /// the plugin was asked about. Runs of its tests that are going still have to be
     /// finished. If the project comes back the plugin is asked about it again.
     export handle-project-closed: func(root: string, project: string);
+
+    /// Asks the plugin, a provider of source control, to look after a repository: `root` is
+    /// its folder, as an absolute path, which holds something called `marker`, one of the
+    /// names of the manifest's `contributes.scm`. `repository` names it from now on. The
+    /// plugin says what it is and what changed in it with `set-repository` and `set-changes`
+    /// of the `scm` interface, now or later and again whenever it sees that something
+    /// changed. Only called for a plugin with `contributes.scm`. A folder that only looks
+    /// like a repository is opened too: the plugin then says nothing of it.
+    export open-repository: func(repository: repository-id, root: string, marker: string);
+
+    /// Tells the plugin that a repository is not open any more: its marker is gone, or the
+    /// last window that had its folder closed. Called once for a repository that was
+    /// opened; what the plugin keeps of it can be forgotten, and what it still says of it
+    /// is dropped. If it comes back it is opened again, with another id.
+    export close-repository: func(repository: repository-id);
 
     /// Tells the plugin that a notification it showed with `show-notification` is gone:
     /// `action` is the index in its `actions` of the button the user clicked, or empty if

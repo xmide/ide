@@ -18,6 +18,7 @@ use crate::{
     decorations::{DecorationSet, DocumentId},
     platform,
     run::{RunConfiguration, RunDebug},
+    scm::{ChangeGroup, Repository, RepositoryId},
     tests::{RunId, TestItem, TestResult},
     view,
 };
@@ -249,6 +250,29 @@ pub enum PluginEvent {
     ProjectCloseFailed {
         plugin_id: String,
         root: PathBuf,
+        error: String,
+    },
+    /// A plugin, a provider of source control, said what a repository is, one it was asked to
+    /// look after with [`PluginRuntime::open_repository`] and that is still open: all of it,
+    /// replacing what it said before.
+    RepositorySet {
+        plugin_id: String,
+        repository: RepositoryId,
+        info: Repository,
+    },
+    /// A plugin said what changed in such a repository: every group, replacing what it said
+    /// before.
+    RepositoryChangesSet {
+        plugin_id: String,
+        repository: RepositoryId,
+        groups: Vec<ChangeGroup>,
+    },
+    /// A plugin could not be asked to look after a repository, or told that it is closed, as
+    /// [`PluginEvent::ViewEventFailed`]. Nothing more arrives for a repository that could not
+    /// be opened.
+    RepositoryCallFailed {
+        plugin_id: String,
+        repository: RepositoryId,
         error: String,
     },
     /// A plugin opened a view tab: an editor instance without a file, to be shown in a tab
@@ -523,6 +547,27 @@ impl HostHandler for Forward {
         });
     }
 
+    fn set_repository(&mut self, plugin_id: &str, repository: RepositoryId, info: Repository) {
+        (self.emit)(PluginEvent::RepositorySet {
+            plugin_id: plugin_id.into(),
+            repository,
+            info,
+        });
+    }
+
+    fn set_repository_changes(
+        &mut self,
+        plugin_id: &str,
+        repository: RepositoryId,
+        groups: Vec<ChangeGroup>,
+    ) {
+        (self.emit)(PluginEvent::RepositoryChangesSet {
+            plugin_id: plugin_id.into(),
+            repository,
+            groups,
+        });
+    }
+
     fn set_language_server_settings(
         &mut self,
         plugin_id: &str,
@@ -699,6 +744,16 @@ enum Request {
         plugin_id: String,
         root: PathBuf,
         project: String,
+    },
+    OpenRepository {
+        plugin_id: String,
+        repository: RepositoryId,
+        root: PathBuf,
+        marker: String,
+    },
+    CloseRepository {
+        plugin_id: String,
+        repository: RepositoryId,
     },
     RootElsewhere {
         plugin_id: String,
@@ -1153,6 +1208,37 @@ impl PluginRuntime {
         let _ = self.requests.send(Request::Tests { plugin_id, call });
     }
 
+    /// Asks the plugin, a provider of source control, to look after the repository in the
+    /// folder `root`, which holds `marker`, one of the names of its manifest's
+    /// `contributes.scm`, as `repository`: an id of the caller's that it does not use again
+    /// for that plugin. What the plugin says of it arrives, now or later and as often as it
+    /// likes, as [`PluginEvent::RepositorySet`] and [`PluginEvent::RepositoryChangesSet`],
+    /// until [`PluginRuntime::close_repository`]; a failure as
+    /// [`PluginEvent::RepositoryCallFailed`].
+    pub fn open_repository(
+        &self,
+        plugin_id: &str,
+        repository: RepositoryId,
+        root: PathBuf,
+        marker: String,
+    ) {
+        let _ = self.requests.send(Request::OpenRepository {
+            plugin_id: plugin_id.into(),
+            repository,
+            root,
+            marker,
+        });
+    }
+
+    /// Tells the plugin that a repository is not open any more: nothing it says of it
+    /// arrives after that. A plugin that is not running is not told.
+    pub fn close_repository(&self, plugin_id: &str, repository: RepositoryId) {
+        let _ = self.requests.send(Request::CloseRepository {
+            plugin_id: plugin_id.into(),
+            repository,
+        });
+    }
+
     /// Says where the project at `root` is, as [`Plugin::set_root_elsewhere`]: before the
     /// plugin is asked about it, every time, since requests are served in order.
     pub fn set_root_elsewhere(
@@ -1523,6 +1609,38 @@ impl Plugins {
                     (self.emit)(PluginEvent::RunDiscoveryFailed {
                         plugin_id,
                         root,
+                        error,
+                    });
+                }
+            }
+            Request::OpenRepository {
+                plugin_id,
+                repository,
+                root,
+                marker,
+            } => {
+                let asked =
+                    |plugin: &mut Plugin| plugin.open_repository(repository, &root, &marker);
+                if let Err(error) = self.call(&plugin_id, asked) {
+                    (self.emit)(PluginEvent::RepositoryCallFailed {
+                        plugin_id,
+                        repository,
+                        error,
+                    });
+                }
+            }
+            Request::CloseRepository {
+                plugin_id,
+                repository,
+            } => {
+                if !self.running.contains_key(&plugin_id) {
+                    return;
+                }
+                let told = |plugin: &mut Plugin| plugin.close_repository(repository);
+                if let Err(error) = self.call(&plugin_id, told) {
+                    (self.emit)(PluginEvent::RepositoryCallFailed {
+                        plugin_id,
+                        repository,
                         error,
                     });
                 }

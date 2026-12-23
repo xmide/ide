@@ -942,6 +942,67 @@ is, read the project's files with `guest::files`, or ask a tool with
 also be debugged; without, only run. The user adds configurations of their own in
 `.xmide/run.toml`, which are listed with the plugins'.
 
+## Source control
+
+A plugin can be a provider of source control: it knows a tool (Git, Mercurial) and says what
+the repositories of the open folders are and what changed in each. The IDE finds the
+repositories and owns everything the user sees of them; the plugin never draws
+(`guest::scm`, from [`wit/scm.wit`](wit/scm.wit), decision-82).
+
+```toml
+[contributes.scm]
+name = "Git"                 # what the user reads
+markers = [".git"]           # a folder that holds a file or folder named so is a repository
+```
+
+For each folder with a marker the IDE calls `open_repository(repository, root, marker)`:
+`repository` is the id the plugin names it by from then on, `root` its folder, and `marker`
+what was found there, which says what kind it is when a tool marks them differently (for Git,
+a folder `.git` is a repository and a file `.git` a worktree or a submodule). A window's
+folder may hold many repositories, each opened on its own. The plugin answers then or later,
+and again whenever something changed, always with the whole of it:
+
+```rust,ignore
+fn open_repository(repository: scm::RepositoryId, root: String, _marker: String) {
+    scm::set_repository(repository, &scm::Repository {
+        name: "ide".into(),              // what the user reads
+        kind: scm::RepositoryKind::Main, // or Worktree, or Submodule
+        parent: None,                    // the folder of the repository those two belong to
+        head: Some(scm::Head {
+            name: "main".into(),         // a branch, a tag or a short version
+            detached: false,
+            upstream: Some("origin/main".into()),
+            ahead: 2,                    // versions to send
+            behind: 0,                   // versions to take
+            operation: None,             // "Rebasing 2/5", while one is not finished
+        }),
+    });
+    scm::set_changes(repository, &[scm::ChangeGroup {
+        id: "staged".into(),             // the same from one answer to the next
+        label: "Staged Changes".into(),  // what the user reads
+        files: vec![scm::ChangedFile {
+            path: "src/main.rs".into(),  // from the root, with `/`
+            state: scm::FileState::Modified,
+            original_path: None,         // where a renamed or copied file comes from
+        }],
+    }]);
+}
+
+fn close_repository(repository: scm::RepositoryId) {
+    // Forget it: what is said of it from now on is dropped.
+}
+```
+
+The groups and their names are the plugin's: the IDE shows them in the order they come. A
+state is one of `Modified`, `Added`, `Deleted`, `Renamed`, `Copied`, `Untracked` and
+`Conflict`, and the IDE gives each its letter and colour. A repository that is closed and
+found again is opened with another id. To look at a repository the plugin starts its tool in
+`root` with `process::spawn_background`, which needs the `process` capability; in a folder on
+another machine the tool runs there.
+
+In API 0.1 the IDE has the calls and nothing that uses them yet: finding the repositories and
+the Source Control view come next, then the actions on a repository and its files.
+
 ## Problems in the output of what is run
 
 A compiler or a linter without a language server only prints what it finds. A plugin says how
@@ -1116,6 +1177,8 @@ away.
 | `tests::debug(run, how)` | Says what to debug, for a run started with `debug_test` |
 | `tests::finish(run)` | Ends a run |
 | `run::set_configurations(root, configurations)` | Says what can be run in a project |
+| `scm::set_repository(repository, info)` | Says what a repository the plugin looks after is |
+| `scm::set_changes(repository, groups)` | Says what changed in it, in groups |
 | `language_servers::set_settings(server, root, settings)` | Gives one of the plugin's language servers its settings in a project |
 | `files::list_files(root, patterns)` | The files of a project the IDE asked about |
 | `files::read_file(root, path)` | Reads one of them |

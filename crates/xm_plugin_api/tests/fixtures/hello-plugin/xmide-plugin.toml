@@ -176,6 +176,11 @@ debug = true
 [contributes.run]
 projects = ["cards"]
 
+# A folder that holds a .deck is a deck of cards, with a history: a repository.
+[contributes.scm]
+name = "Decks"
+markers = [".deck", "*.pile"]
+
 # How what is run there writes what is wrong with a card: "birthday.greeting:3: no name".
 [[contributes.problems]]
 projects = ["cards"]

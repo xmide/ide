@@ -151,6 +151,29 @@ fn no_process_is_started_here_in_a_project_of_a_machine_that_is_not_reached() {
 }
 
 #[test]
+fn a_repository_keeps_its_folder_on_the_other_machine_when_the_project_there_is_closed() {
+    let (mut plugin, _shown, events) = load(true);
+    let root = std::env::temp_dir();
+    plugin.set_root_elsewhere(&root, Some(std::sync::Arc::new(Elsewhere::default())));
+    plugin.discover_tests(&root, "cards").unwrap();
+    plugin.open_repository(1, &root, ".deck").unwrap();
+
+    // The project goes and the repository stays: its tool is still not started here.
+    plugin.project_closed(&root, "cards").unwrap();
+    let error = plugin.run_command("run-in-project").unwrap_err();
+    let refused = "cannot start echo: the machine of its folder is not connected";
+    assert!(error.to_string().ends_with(refused), "{error}");
+    assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+
+    // Closed too, the folder is one of this machine again.
+    plugin.close_repository(1).unwrap();
+    plugin.run_command("run-in-project").unwrap();
+    let exited = |event| matches!(event, SidecarEvent::Exited { code: Some(0), .. });
+    let mut events = events.iter();
+    assert!(events.any(exited));
+}
+
+#[test]
 fn a_process_in_a_project_of_another_machine_runs_there() {
     let Some(server) = xm_ssh::test_server::Server::start("plugin-process") else {
         return;

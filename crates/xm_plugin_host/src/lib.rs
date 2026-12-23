@@ -136,6 +136,15 @@ pub mod run {
 }
 use run::{RunConfiguration, RunDebug};
 
+/// The repositories a provider of source control looks after (decision-82): the types of the
+/// `scm` interface.
+pub mod scm {
+    pub use super::bindings::xmide::plugin::scm::{
+        ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryId, RepositoryKind,
+    };
+}
+use scm::{ChangeGroup, Repository, RepositoryId};
+
 /// What the IDE asks of an open editor that keeps the file's data: save, undo, redo, reload.
 pub use bindings::xmide::plugin::editor::Request as EditorRequest;
 
@@ -266,6 +275,21 @@ pub trait HostHandler: Send + 'static {
         _plugin_id: &str,
         _root: &str,
         _configurations: Vec<RunConfiguration>,
+    ) {
+    }
+
+    /// The plugin says what the repository `repository` is, one it was asked to look after
+    /// with [`Plugin::open_repository`] and that is still open: all of it, replacing what it
+    /// said before. By default it is dropped.
+    fn set_repository(&mut self, _plugin_id: &str, _repository: RepositoryId, _info: Repository) {}
+
+    /// The plugin says what changed in such a repository: every group, replacing what it
+    /// said before. By default it is dropped.
+    fn set_repository_changes(
+        &mut self,
+        _plugin_id: &str,
+        _repository: RepositoryId,
+        _groups: Vec<ChangeGroup>,
     ) {
     }
 
@@ -404,6 +428,14 @@ pub enum PluginError {
     /// The plugin was asked what can be run in a kind of project its manifest does not
     /// name in `contributes.run`.
     NoRunConfigurations { plugin_id: String, project: String },
+    /// The plugin was asked to look after a repository that `marker` marks, which its
+    /// manifest's `contributes.scm` does not name, or it has no `contributes.scm`.
+    NoScm { plugin_id: String, marker: String },
+    /// The plugin was asked to look after a repository as one it already looks after.
+    RepositoryOpen {
+        plugin_id: String,
+        repository: RepositoryId,
+    },
 }
 
 impl fmt::Display for PluginError {
@@ -458,6 +490,21 @@ impl fmt::Display for PluginError {
             Self::NoRunConfigurations { plugin_id, project } => {
                 write!(f, "plugin {plugin_id} finds nothing to run in {project}")
             }
+            Self::NoScm { plugin_id, marker } => {
+                write!(
+                    f,
+                    "plugin {plugin_id} has no repositories marked by {marker}"
+                )
+            }
+            Self::RepositoryOpen {
+                plugin_id,
+                repository,
+            } => {
+                write!(
+                    f,
+                    "plugin {plugin_id} already has a repository {repository}"
+                )
+            }
         }
     }
 }
@@ -485,7 +532,10 @@ struct State {
     test_roots: HashSet<String>,
     /// The project roots the plugin was asked what can be run in.
     run_roots: HashSet<String>,
-    /// Those of them that are on another machine, each with how it is reached
+    /// The repositories the plugin was asked to look after and that are open, each with its
+    /// folder: those it may say something of.
+    repositories: HashMap<RepositoryId, String>,
+    /// Those roots and folders that are on another machine, each with how it is reached
     /// (decision-73): nothing of such a root is read or run on this machine.
     elsewhere: HashMap<String, Arc<dyn FolderElsewhere>>,
     /// The language servers of the manifest that take settings.
@@ -782,6 +832,23 @@ impl bindings::xmide::plugin::language_servers::Host for State {
     }
 }
 
+/// What is said of a repository that is not open, or not any more, is dropped here.
+impl bindings::xmide::plugin::scm::Host for State {
+    fn set_repository(&mut self, repository: RepositoryId, info: Repository) {
+        if self.repositories.contains_key(&repository) {
+            self.handler
+                .set_repository(&self.plugin_id, repository, info);
+        }
+    }
+
+    fn set_changes(&mut self, repository: RepositoryId, groups: Vec<ChangeGroup>) {
+        if self.repositories.contains_key(&repository) {
+            self.handler
+                .set_repository_changes(&self.plugin_id, repository, groups);
+        }
+    }
+}
+
 /// The tests of a root the plugin was not asked about, and what is said of a run that is
 /// not going, are dropped here.
 impl bindings::xmide::plugin::tests::Host for State {
@@ -1070,6 +1137,7 @@ impl PluginHost {
             documents: HashSet::new(),
             test_roots: HashSet::new(),
             run_roots: HashSet::new(),
+            repositories: HashMap::new(),
             elsewhere: HashMap::new(),
             settable_servers: {
                 let servers = manifest.language_servers.iter();
@@ -1516,7 +1584,10 @@ impl Plugin {
         if !state.projects.iter().any(|(other, _)| *other == root) {
             state.test_roots.remove(&root);
             state.run_roots.remove(&root);
-            state.elsewhere.remove(&root);
+            // A repository in the same folder still runs its tool there.
+            if !state.repositories.values().any(|of| *of == root) {
+                state.elsewhere.remove(&root);
+            }
             for (server, _) in state.set_servers.extract_if(|(_, of)| *of == root) {
                 state
                     .handler
@@ -1564,6 +1635,71 @@ impl Plugin {
             return Ok(());
         }
         self.call(|exports, store| exports.call_handle_settings_changed(store, &changed))
+    }
+
+    /// Asks the plugin, a provider of source control, to look after the repository in the
+    /// folder `root`, which holds `marker`, as `repository`: an id of the caller's that it
+    /// does not use again for this plugin. From now until [`Plugin::close_repository`] what
+    /// the plugin says of it reaches the handler, whenever it says it. For a folder on
+    /// another machine, [`Plugin::set_root_elsewhere`] comes first.
+    ///
+    /// # Errors
+    /// [`PluginError::NoScm`] for a marker the plugin's manifest does not name in
+    /// `contributes.scm`, and [`PluginError::RepositoryOpen`] for an id that is open (the
+    /// plugin is not called); otherwise as [`Plugin::editor_event`], and the repository is
+    /// not open.
+    pub fn open_repository(
+        &mut self,
+        repository: RepositoryId,
+        root: &Path,
+        marker: &str,
+    ) -> Result<(), PluginError> {
+        let plugin_id = || self.manifest.id.clone();
+        if !self
+            .manifest
+            .scm
+            .as_ref()
+            .is_some_and(|scm| scm.marks(marker))
+        {
+            return Err(PluginError::NoScm {
+                plugin_id: plugin_id(),
+                marker: marker.into(),
+            });
+        }
+        if self.store.data().repositories.contains_key(&repository) {
+            return Err(PluginError::RepositoryOpen {
+                plugin_id: plugin_id(),
+                repository,
+            });
+        }
+        let root = root.to_string_lossy().into_owned();
+        let repositories = &mut self.store.data_mut().repositories;
+        repositories.insert(repository, root.clone());
+        let opened = self
+            .call(|exports, store| exports.call_open_repository(store, repository, &root, marker));
+        // It is not open for a plugin that failed: what it still says of it is dropped.
+        if opened.is_err() {
+            self.store.data_mut().repositories.remove(&repository);
+        }
+        opened
+    }
+
+    /// Tells the plugin that a repository is not open any more: from now on what it says of
+    /// it is dropped. Does nothing for one that is not open.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn close_repository(&mut self, repository: RepositoryId) -> Result<(), PluginError> {
+        let state = self.store.data_mut();
+        let Some(root) = state.repositories.remove(&repository) else {
+            return Ok(());
+        };
+        let used = state.repositories.values().any(|of| *of == root)
+            || state.projects.iter().any(|(of, _)| *of == root);
+        if !used {
+            state.elsewhere.remove(&root);
+        }
+        self.call(|exports, store| exports.call_close_repository(store, repository))
     }
 
     fn no_tests(&self, place: &str) -> PluginError {

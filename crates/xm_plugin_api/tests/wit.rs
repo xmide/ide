@@ -76,6 +76,8 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "cancel-test-run",
             "discover-run-configurations",
             "handle-project-closed",
+            "open-repository",
+            "close-repository",
             "handle-notification-closed",
             "handle-process-output",
             "handle-process-exit"
@@ -94,6 +96,10 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "kill"
         ]
     );
+
+    let scm = &resolve.interfaces[package.interfaces["scm"]];
+    let functions: Vec<&str> = scm.functions.keys().map(String::as_str).collect();
+    assert_eq!(functions, ["set-repository", "set-changes"]);
 
     let files = &resolve.interfaces[package.interfaces["files"]];
     let functions: Vec<&str> = files.functions.keys().map(String::as_str).collect();

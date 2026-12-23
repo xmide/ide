@@ -23,6 +23,9 @@ use xm_plugin_api::guest::{
     files, language_servers,
     process::{self, OutputStream, ProcessId, SpawnOptions},
     run::{self, BuildStep, DebugRequest, RunConfiguration, RunDebug},
+    scm::{
+        self, ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryId, RepositoryKind,
+    },
     tab,
     tests::{self, TestItem, TestResult, TestState},
     view::{
@@ -42,6 +45,61 @@ fn tell_server(root: &str) {
         let settings = format!(r#"{{"cards": {{"greeting": "{greeting}"}}}}"#);
         let _ = language_servers::set_settings("cards-ls", root, &settings);
     }
+}
+
+/// The repositories it looks after, and those it was told are closed: it goes on saying what
+/// changed in all of them, which the IDE takes only for the first.
+static DECKS: Mutex<Vec<(RepositoryId, String)>> = Mutex::new(Vec::new());
+static CLOSED_DECKS: Mutex<Vec<RepositoryId>> = Mutex::new(Vec::new());
+
+/// Says what the deck in `root` is: a pile is a worktree of the deck in the folder above it.
+fn report_deck(repository: RepositoryId, root: &str, marker: &str) {
+    let (above, name) = root.rsplit_once('/').unwrap_or(("", root));
+    let pile = marker != ".deck";
+    let info = Repository {
+        name: name.into(),
+        kind: match pile {
+            true => RepositoryKind::Worktree,
+            false => RepositoryKind::Main,
+        },
+        parent: pile.then(|| above.into()),
+        head: Some(Head {
+            name: if pile { "spare" } else { "main" }.into(),
+            detached: false,
+            upstream: (!pile).then(|| "table/main".into()),
+            ahead: if pile { 0 } else { 2 },
+            behind: if pile { 0 } else { 1 },
+            operation: pile.then(|| "Shuffling 1/3".into()),
+        }),
+    };
+    scm::set_repository(repository, &info);
+}
+
+/// Says what changed in a deck: `drawn` cards more than the two it always has.
+fn report_changes(repository: RepositoryId, drawn: u32) {
+    let file = |path: &str, state, from: Option<&str>| ChangedFile {
+        path: path.into(),
+        state,
+        original_path: from.map(Into::into),
+    };
+    let mut hand = vec![
+        file("hearts/queen.greeting", FileState::Modified, None),
+        file("spades/ace.greeting", FileState::Renamed, Some("ace.greeting")),
+    ];
+    hand.extend((0..drawn).map(|at| file(&format!("drawn-{at}.greeting"), FileState::Added, None)));
+    let groups = [
+        ChangeGroup {
+            id: "hand".into(),
+            label: "In Hand".into(),
+            files: hand,
+        },
+        ChangeGroup {
+            id: "table".into(),
+            label: "On the Table".into(),
+            files: vec![file("joker.greeting", FileState::Untracked, None)],
+        },
+    ];
+    scm::set_changes(repository, &groups);
 }
 
 // Node ids of the view. They never change, so the IDE keeps the typed text across updates.
@@ -339,6 +397,16 @@ impl Plugin for Hello {
                 for (server, root, settings) in tries {
                     let refused = language_servers::set_settings(server, root, settings);
                     guest::show_message(MessageLevel::Info, &format!("{refused:?}"));
+                }
+                Ok(())
+            }
+            // Not in the manifest: a card is drawn in every deck it ever looked after, closed
+            // or not, and in one it was never given.
+            "draw-a-card" => {
+                let open: Vec<_> = DECKS.lock().unwrap().iter().map(|(id, _)| *id).collect();
+                let closed = CLOSED_DECKS.lock().unwrap().clone();
+                for repository in open.into_iter().chain(closed).chain([999]) {
+                    report_changes(repository, 1);
                 }
                 Ok(())
             }
@@ -929,6 +997,24 @@ impl Plugin for Hello {
         };
         let text = format!("Closed the {project} in {root}: its files are {files}");
         guest::show_message(MessageLevel::Info, &text);
+    }
+
+    /// A deck is looked after: what it is and what changed in it are said at once.
+    fn open_repository(repository: RepositoryId, root: String, marker: String) {
+        report_deck(repository, &root, &marker);
+        report_changes(repository, 0);
+        DECKS.lock().unwrap().push((repository, root));
+    }
+
+    fn close_repository(repository: RepositoryId) {
+        let mut decks = DECKS.lock().unwrap();
+        let root = decks.iter().find(|(id, _)| *id == repository);
+        let root = root.map(|(_, root)| root.clone()).unwrap_or_default();
+        decks.retain(|(id, _)| *id != repository);
+        CLOSED_DECKS.lock().unwrap().push(repository);
+        // Said too late: the IDE has closed it already.
+        report_deck(repository, &root, ".deck");
+        guest::show_message(MessageLevel::Info, &format!("Closed the deck in {root}"));
     }
 
     /// A project of cards can be dealt and shuffled.

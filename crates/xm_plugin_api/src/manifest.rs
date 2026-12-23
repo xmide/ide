@@ -135,6 +135,12 @@
 //!                              # projects (decision-36)
 //! projects = ["cargo"]         # the project kinds, declared above, in whose roots it does
 //!
+//! [contributes.scm]            # optional, once: the plugin is a provider of source control
+//!                              # (decision-82)
+//! name = "Git"                 # what the user reads
+//! markers = [".git"]           # a folder that holds a file or folder named so is one of
+//!                              # its repositories; patterns as above
+//!
 //! [[contributes.problems]]     # optional, any number: how a program of some projects writes
 //!                              # a problem in its output, for the IDE to list it when it is
 //!                              # run (decision-76)
@@ -675,6 +681,27 @@ pub struct RunContribution {
     pub projects: Vec<String>,
 }
 
+/// The plugin is a provider of source control (decision-82): it looks after the repositories
+/// the IDE finds by their markers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScmContribution {
+    /// What the user reads: the name of the tool.
+    pub name: String,
+    /// The names, or patterns of names, of the files and folders that mark the folder they
+    /// are in as a repository; at least one.
+    pub markers: Vec<String>,
+}
+
+impl ScmContribution {
+    /// Whether a file or folder called `name` marks the folder it is in as a repository of
+    /// this provider.
+    #[must_use]
+    pub fn marks(&self, name: &str) -> bool {
+        let mut markers = self.markers.iter();
+        markers.any(|marker| pattern_matches(marker, name))
+    }
+}
+
 /// How a program writes a problem in its output (decision-76), for the IDE to find those of
 /// what is run in the plugin's projects.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -964,6 +991,7 @@ pub struct Manifest {
     pub decorations: Option<DecorationsContribution>,
     pub tests: Option<TestsContribution>,
     pub run: Option<RunContribution>,
+    pub scm: Option<ScmContribution>,
     pub problems: Vec<ProblemsContribution>,
     pub settings: Vec<SettingContribution>,
     pub excludes: ExcludesContribution,
@@ -1027,6 +1055,7 @@ struct RawContributions {
     decorations: Option<RawDecorations>,
     tests: Option<RawTests>,
     run: Option<RawRun>,
+    scm: Option<RawScm>,
     #[serde(default)]
     problems: Vec<RawProblems>,
     #[serde(default)]
@@ -1269,6 +1298,14 @@ struct RawTests {
 struct RawRun {
     #[serde(default)]
     projects: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawScm {
+    name: String,
+    #[serde(default)]
+    markers: Vec<String>,
 }
 
 /// Checks the expressions of the lines of a problem, the list at `field`.
@@ -1960,6 +1997,20 @@ impl Manifest {
             None => None,
         };
 
+        let scm = match raw.contributes.scm {
+            Some(raw) => {
+                if raw.name.trim().is_empty() {
+                    return Err(invalid("contributes.scm.name", "must not be empty"));
+                }
+                check_patterns("contributes.scm.markers", &raw.markers)?;
+                Some(ScmContribution {
+                    name: raw.name,
+                    markers: raw.markers,
+                })
+            }
+            None => None,
+        };
+
         let mut problems = Vec::new();
         for (index, raw) in raw.contributes.problems.into_iter().enumerate() {
             let field = |key: &str| format!("contributes.problems[{index}].{key}");
@@ -2024,6 +2075,7 @@ impl Manifest {
                 ("decorations", decorations.is_some()),
                 ("tests", tests.is_some()),
                 ("run", run.is_some()),
+                ("scm", scm.is_some()),
                 ("settings", !settings.is_empty()),
             ];
             if let Some((what, _)) = calls.iter().find(|(_, contributed)| *contributed) {
@@ -2051,6 +2103,7 @@ impl Manifest {
             decorations,
             tests,
             run,
+            scm,
             problems,
             settings,
             excludes,
@@ -2227,6 +2280,10 @@ projects = ["dotnet", "cargo"]
 [contributes.run]
 projects = ["cargo"]
 
+[contributes.scm]
+name = "Git"
+markers = [".git", "*.repo"]
+
 [contributes.excludes]
 files = ["target/", "*.orig"]
 search = ["*.lock"]
@@ -2274,6 +2331,9 @@ description = "Where the checker is."
 
     /// The table of `FULL` that says where the plugin finds what can be run.
     const RUN: &str = "[contributes.run]\nprojects = [\"cargo\"]";
+
+    /// The table of `FULL` that says the plugin is a provider of source control.
+    const SCM: &str = "[contributes.scm]\nname = \"Git\"\nmarkers = [\".git\", \"*.repo\"]";
 
     /// The line of `FULL` that says which projects a view is for.
     const VIEW_PROJECTS: &str = "projects = [\"cargo\", \"dotnet\"]";
@@ -3051,6 +3111,21 @@ entry = "tiny.wasm"
                 "contributes.run.projects",
             ),
             (
+                changed(SCM, "[contributes.scm]\nname = \" \"\nmarkers = [\".git\"]"),
+                "contributes.scm.name",
+            ),
+            (
+                changed(SCM, "[contributes.scm]\nname = \"Git\"\nmarkers = []"),
+                "contributes.scm.markers",
+            ),
+            (
+                changed(
+                    SCM,
+                    "[contributes.scm]\nname = \"Git\"\nmarkers = [\"a/.git\"]",
+                ),
+                "contributes.scm.markers[0]",
+            ),
+            (
                 changed("name = \"Attach\"", "name = \"Debug file\""),
                 "contributes.debuggers[0].configurations[1].name",
             ),
@@ -3462,6 +3537,33 @@ name = "Debug"
     }
 
     #[test]
+    fn a_provider_of_source_control_names_what_marks_its_repositories() {
+        let manifest = Manifest::parse(FULL).unwrap();
+        let scm = manifest.scm.as_ref().unwrap();
+        assert_eq!(scm.name, "Git");
+        assert!(scm.marks(".git") && scm.marks("old.repo"));
+        assert!(!scm.marks(".gitignore") && !scm.marks("git"));
+
+        // The table is there once, with a name, and nothing but the two.
+        let twice = format!("{FULL}\n{SCM}\n");
+        assert!(matches!(
+            Manifest::parse(&twice),
+            Err(ManifestError::Syntax(_))
+        ));
+        for other in ["markers = [\".git\"]", "name = \"Git\"\nbranch = \"main\""] {
+            let text = changed(SCM, &format!("[contributes.scm]\n{other}"));
+            assert!(matches!(
+                Manifest::parse(&text),
+                Err(ManifestError::Syntax(_))
+            ));
+        }
+
+        // A plugin that is no provider says nothing.
+        let text = changed(SCM, "");
+        assert_eq!(Manifest::parse(&text).unwrap().scm, None);
+    }
+
+    #[test]
     fn a_command_a_view_and_an_editor_may_share_an_id() {
         let text = changed("id = \"greetings\"", "id = \"say-hello\"");
         let text = text.replacen("id = \"notebook\"", "id = \"say-hello\"", 1);
@@ -3591,6 +3693,7 @@ languages = ["toml"]
             "[contributes.decorations]\nlanguages = [\"toml\"]",
             "[contributes.tests]\nprojects = [\"cargo\"]",
             "[contributes.run]\nprojects = [\"cargo\"]",
+            "[contributes.scm]\nname = \"Git\"\nmarkers = [\".git\"]",
         ];
         for contribution in asks {
             let (field, message) = refusal(&format!("{only}\n{contribution}\n"));

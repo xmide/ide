@@ -1,0 +1,108 @@
+/// Source control: the repositories of the folders the user has open, and what changed in
+/// each. The IDE owns the Source Control view and finds the repositories; the plugin, a
+/// provider, knows the tool (decision-82).
+///
+/// The manifest's `contributes.scm` names what marks a folder as a repository of the
+/// provider. For each folder with such a marker the IDE asks with `open-repository` of the
+/// `plugin` world, giving the repository an id; the provider says what it is with
+/// `set-repository` here and what changed in it with `set-changes`, then and again whenever
+/// it likes, until the IDE says `close-repository`.
+///
+/// Everything is said of one repository, by its id: never of a window or of a project. A
+/// folder may hold several repositories, and each is opened on its own.
+///
+/// None of the functions needs a capability. A provider that starts a tool to look at a
+/// repository does so through the `process` interface, which does.
+interface scm {
+    /// Identifies one open repository. Chosen by the IDE and never reused while the plugin
+    /// runs: a repository that is closed and opened again has another.
+    type repository-id = u64;
+
+    /// What a repository is among the others.
+    enum repository-kind {
+        /// One that stands on its own.
+        main,
+        /// Another folder of files of a repository, with a head of its own.
+        worktree,
+        /// A repository kept inside another, at a version that one names.
+        submodule,
+    }
+
+    /// Where a repository is: what the files in its folder are a version of.
+    record head {
+        /// What the user reads: a branch, a tag, or the short name of a version.
+        name: string,
+        /// It is on no branch: what is committed there belongs to none.
+        detached: bool,
+        /// What `name` follows somewhere else, as the user reads it ("origin/main"), if it
+        /// follows anything.
+        upstream: option<string>,
+        /// How many versions the head has that its upstream lacks. 0 without an upstream.
+        ahead: u32,
+        /// How many versions the upstream has that the head lacks. 0 without an upstream.
+        behind: u32,
+        /// Something begun in the repository and not finished, as the user reads it
+        /// ("Rebasing 2/5", "Merging").
+        operation: option<string>,
+    }
+
+    /// What a provider says a repository is.
+    record repository {
+        /// What the user reads, usually the name of its folder.
+        name: string,
+        kind: repository-kind,
+        /// The folder, as an absolute path, of the repository it belongs to: the one a
+        /// worktree is of, the one a submodule is kept in. That one may be outside the
+        /// folders the user has open. Ignored for a `main` one.
+        parent: option<string>,
+        /// Without one the repository has no version yet, or the provider does not know it.
+        head: option<head>,
+    }
+
+    /// What happened to a file. The IDE gives each a letter and a colour of the theme.
+    enum file-state {
+        modified,
+        added,
+        deleted,
+        /// It has another name now: `original-path` is the one it had.
+        renamed,
+        /// It was made from another file, `original-path`, which is still there.
+        copied,
+        /// The repository does not know the file.
+        untracked,
+        /// Two versions of it could not be put together, and the user has to.
+        conflict,
+    }
+
+    /// A file that changed.
+    record changed-file {
+        /// Its path from the folder of the repository, with `/` between the parts.
+        path: string,
+        state: file-state,
+        /// For a file that is `renamed` or `copied`, the path it comes from, as `path`.
+        original-path: option<string>,
+    }
+
+    /// Files that changed in the same way, as the provider sees it: those that will be
+    /// part of the next version, those that will not, those in conflict. The groups and
+    /// their names are the provider's; the IDE shows them as they come.
+    record change-group {
+        /// The provider's own name for it: unique among the groups of the repository, and
+        /// the same from one `set-changes` to the next.
+        id: string,
+        /// What the user reads.
+        label: string,
+        /// A file may be in several groups, and once in each.
+        files: list<changed-file>,
+    }
+
+    /// Says what a repository is: all of it, replacing what the provider said before.
+    /// Ignored for a repository that is not open.
+    set-repository: func(repository: repository-id, info: repository);
+
+    /// Says what changed in a repository: every group, in the order to show them,
+    /// replacing what the provider said before. A group without files is shown or not as
+    /// the IDE sees fit; no groups at all is a repository where nothing changed. Ignored
+    /// for a repository that is not open.
+    set-changes: func(repository: repository-id, groups: list<change-group>);
+}

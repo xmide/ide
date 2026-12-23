@@ -1118,6 +1118,16 @@ impl Plugins {
             PluginEvent::SettingsChangeFailed { plugin_id, error } => {
                 eprintln!("xmide: [{plugin_id}] failed when its settings changed: {error}");
             }
+            // Nothing opens a repository yet, so nothing is said of one (decision-82): the
+            // model of source control comes with TASK-580.
+            PluginEvent::RepositorySet { .. } | PluginEvent::RepositoryChangesSet { .. } => {}
+            PluginEvent::RepositoryCallFailed {
+                plugin_id,
+                repository,
+                error,
+            } => {
+                eprintln!("xmide: [{plugin_id}] failed with the repository {repository}: {error}");
+            }
             PluginEvent::ProjectCloseFailed {
                 plugin_id,
                 root,

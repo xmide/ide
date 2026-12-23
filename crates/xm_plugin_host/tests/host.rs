@@ -22,6 +22,7 @@ use xm_plugin_host::{
     decorations::DecorationSet,
     run::RunConfiguration,
     run::RunDebug,
+    scm::{ChangeGroup, Repository},
     tests::{TestItem, TestResult},
     view,
 };
@@ -157,6 +158,39 @@ impl HostHandler for Recorder {
                 it.cwd, it.env
             );
             lines.push(line);
+        }
+        self.0.lock().unwrap().push(lines.join(" | "));
+    }
+
+    fn set_repository(&mut self, plugin_id: &str, repository: u64, info: Repository) {
+        let head = info.head.map(|head| {
+            let (ahead, behind) = (head.ahead, head.behind);
+            format!(
+                "{} (detached: {}) after {:?} +{ahead} -{behind}, {:?}",
+                head.name, head.detached, head.upstream, head.operation
+            )
+        });
+        let line = format!(
+            "{plugin_id} repository {repository}: {} {:?} of {:?} at {head:?}",
+            info.name, info.kind, info.parent
+        );
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn set_repository_changes(&mut self, plugin_id: &str, repository: u64, all: Vec<ChangeGroup>) {
+        let mut lines = vec![format!("{plugin_id} changes of {repository}:")];
+        for group in all {
+            let file = |file: &xm_plugin_host::scm::ChangedFile| match &file.original_path {
+                Some(from) => format!("{} {:?} from {from}", file.path, file.state),
+                None => format!("{} {:?}", file.path, file.state),
+            };
+            let files: Vec<_> = group.files.iter().map(file).collect();
+            lines.push(format!(
+                "{} ({}): {}",
+                group.id,
+                group.label,
+                files.join(", ")
+            ));
         }
         self.0.lock().unwrap().push(lines.join(" | "));
     }
@@ -1011,6 +1045,73 @@ fn a_plugin_is_asked_what_can_be_run_in_a_project() {
          shuffle (Shuffle): bin/shuffle [] in Some(\"/cards/tools\") with []",
     ];
     assert_eq!(recorder.calls()[start..], expected);
+}
+
+#[test]
+fn a_provider_of_source_control_says_what_its_repositories_are_until_they_are_closed() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let since = |start: usize| recorder.calls()[start..].to_vec();
+    let start = recorder.calls().len();
+    let (red, spare) = (Path::new("/decks/red"), Path::new("/decks/red/spare"));
+
+    // Only for what its manifest says marks a repository: the plugin is not called.
+    let refused = plugin.open_repository(1, red, ".git").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "plugin xmide.hello has no repositories marked by .git"
+    );
+    assert!(since(start).is_empty());
+
+    // Two repositories, each on its own: what they are and what changed in them.
+    plugin.open_repository(1, red, ".deck").unwrap();
+    plugin.open_repository(2, spare, "spare.pile").unwrap();
+    let hand = "hand (In Hand): hearts/queen.greeting FileState::Modified, \
+                spades/ace.greeting FileState::Renamed from ace.greeting";
+    let table = "table (On the Table): joker.greeting FileState::Untracked";
+    let changes = |repository: u64, drawn: &str| {
+        format!("xmide.hello changes of {repository}: | {hand}{drawn} | {table}")
+    };
+    let expected = [
+        "xmide.hello repository 1: red RepositoryKind::Main of None at \
+         Some(\"main (detached: false) after Some(\\\"table/main\\\") +2 -1, None\")"
+            .to_string(),
+        changes(1, ""),
+        "xmide.hello repository 2: spare RepositoryKind::Worktree of Some(\"/decks/red\") at \
+         Some(\"spare (detached: false) after None +0 -0, Some(\\\"Shuffling 1/3\\\")\")"
+            .to_string(),
+        changes(2, ""),
+    ];
+    assert_eq!(since(start), expected);
+
+    // An id that is open is not given to another repository.
+    assert!(matches!(
+        plugin.open_repository(2, red, ".deck"),
+        Err(PluginError::RepositoryOpen { repository: 2, .. })
+    ));
+
+    // It reports again when it likes; what it says of one it was never given is dropped.
+    let start = recorder.calls().len();
+    plugin.run_command("draw-a-card").unwrap();
+    let drawn = ", drawn-0.greeting FileState::Added";
+    assert_eq!(since(start), [changes(1, drawn), changes(2, drawn)]);
+
+    // Closed, it is told once, and what it says of that one from then on is dropped.
+    let start = recorder.calls().len();
+    plugin.close_repository(1).unwrap();
+    plugin.close_repository(1).unwrap();
+    plugin.close_repository(7).unwrap();
+    let told = "xmide.hello message MessageLevel::Info: Closed the deck in /decks/red";
+    assert_eq!(since(start), [told]);
+    let start = recorder.calls().len();
+    plugin.run_command("draw-a-card").unwrap();
+    assert_eq!(since(start), [changes(2, drawn)]);
+
+    // It comes back with another id, and is a repository as any other.
+    let start = recorder.calls().len();
+    plugin.open_repository(3, red, ".deck").unwrap();
+    assert_eq!(since(start).len(), 2);
+    assert_eq!(since(start)[1], changes(3, ""));
 }
 
 #[test]
