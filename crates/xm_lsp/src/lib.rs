@@ -6,7 +6,7 @@
 //!
 //! - `message`: what a body is in JSON-RPC 2.0: a request, a notification or a response.
 //! - `connection`: both directions of a conversation, over any reader and writer.
-//! - `hover`, `completion`, `definition`, `references`, `formatting`, `rename`,
+//! - `hover`, `completion`, `signature`, `definition`, `references`, `formatting`, `rename`,
 //!   `code_action`: reading a server's answers to those questions.
 //! - `diagnostics`: asking what is wrong in a document or in the whole project, of servers
 //!   that wait for it.
@@ -29,6 +29,7 @@ mod position;
 mod references;
 mod rename;
 mod server;
+mod signature;
 mod symbols;
 mod sync;
 mod watched_files;
@@ -56,6 +57,7 @@ pub use position::PositionEncoding;
 pub use references::{provides_references, reference_places};
 pub use rename::{RenameTarget, prepares_rename, provides_rename, rename_target};
 pub use server::{LanguageServer, ServerEvent, ServerSpec, file_uri};
+pub use signature::{Signature, provides_signature_help, signature_help, signature_triggers};
 pub use symbols::{FoundSymbol, provides_workspace_symbols, workspace_symbols};
 pub use sync::{SyncedDocument, client_capabilities, difference};
 pub use watched_files::FileWatchers;

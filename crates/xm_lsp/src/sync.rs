@@ -14,12 +14,13 @@ use lsp_types::{
     CodeActionKindLiteralSupport, CodeActionLiteralSupport, DiagnosticClientCapabilities,
     DiagnosticTag, DiagnosticWorkspaceClientCapabilities, DidChangeWatchedFilesClientCapabilities,
     DynamicRegistrationClientCapabilities, FailureHandlingKind, FoldingRangeClientCapabilities,
-    GeneralClientCapabilities, HoverClientCapabilities, MarkupKind, PrepareSupportDefaultBehavior,
-    PublishDiagnosticsClientCapabilities, RenameClientCapabilities, ResourceOperationKind,
-    ServerCapabilities, TagSupport, TextDocumentClientCapabilities, TextDocumentSyncCapability,
-    TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri, WorkspaceClientCapabilities,
-    WorkspaceEditClientCapabilities, WorkspaceFileOperationsClientCapabilities,
-    WorkspaceSymbolClientCapabilities,
+    GeneralClientCapabilities, HoverClientCapabilities, MarkupKind, ParameterInformationSettings,
+    PrepareSupportDefaultBehavior, PublishDiagnosticsClientCapabilities, RenameClientCapabilities,
+    ResourceOperationKind, ServerCapabilities, SignatureHelpClientCapabilities,
+    SignatureInformationSettings, TagSupport, TextDocumentClientCapabilities,
+    TextDocumentSyncCapability, TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri,
+    WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
+    WorkspaceFileOperationsClientCapabilities, WorkspaceSymbolClientCapabilities,
 };
 use serde_json::{Value, json};
 
@@ -42,6 +43,16 @@ pub fn client_capabilities() -> ClientCapabilities {
             hover: Some(HoverClientCapabilities {
                 content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
                 ..HoverClientCapabilities::default()
+            }),
+            signature_help: Some(SignatureHelpClientCapabilities {
+                signature_information: Some(SignatureInformationSettings {
+                    documentation_format: Some(vec![MarkupKind::PlainText]),
+                    parameter_information: Some(ParameterInformationSettings {
+                        label_offset_support: Some(true),
+                    }),
+                    active_parameter_support: Some(true),
+                }),
+                ..SignatureHelpClientCapabilities::default()
             }),
             rename: Some(RenameClientCapabilities {
                 prepare_support: Some(true),
