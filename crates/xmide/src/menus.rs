@@ -188,6 +188,7 @@ fn go() -> Menu {
     let items = vec![
         MenuItem::action("Go to File...", GoToFile),
         MenuItem::action("Go to Definition", GoToDefinition),
+        MenuItem::action("Go to Bracket", GoToBracket),
         MenuItem::separator(),
         MenuItem::action("Next Search Result", NextSearchResult),
         MenuItem::action("Previous Search Result", PreviousSearchResult),

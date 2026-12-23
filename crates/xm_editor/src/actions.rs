@@ -64,7 +64,8 @@ actions!(
         ToggleFindWholeWord,
         ToggleFindRegex,
         ToggleLineComment,
-        ToggleBlockComment
+        ToggleBlockComment,
+        GoToBracket
     ]
 );
 
@@ -203,7 +204,8 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.toggle_block_comment",
         "Toggle Block Comment",
         ToggleBlockComment,
-    )
+    )?;
+    registry.register("editor.go_to_bracket", "Go to Bracket", GoToBracket)
 }
 
 /// Adds the editor's default keys (the macOS ones) to a keymap. They only apply inside an
@@ -265,6 +267,8 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("f2", "editor.rename_symbol"),
         ("shift-f6", "editor.rename_symbol"),
         ("cmd-/", "editor.toggle_line_comment"),
+        // shift-\\ on a US keyboard: with shift, a key is called what it writes.
+        ("cmd-|", "editor.go_to_bracket"),
         ("shift-alt-a", "editor.toggle_block_comment"),
         ("cmd-f", "editor.find"),
         ("cmd-alt-f", "editor.replace"),
@@ -315,6 +319,7 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
         Outdent,
         ToggleLineComment,
         ToggleBlockComment,
+        GoToBracket,
         ShowHover,
         ShowCompletions,
         GoToDefinition,
@@ -421,4 +426,5 @@ pub(crate) fn handle_actions(
         .on_action(cx.listener(|editor, _: &ToggleBlockComment, _window, cx| {
             editor.toggle_block_comment(cx)
         }))
+        .on_action(cx.listener(|editor, _: &GoToBracket, _window, cx| editor.go_to_bracket(cx)))
 }

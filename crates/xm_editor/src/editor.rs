@@ -148,6 +148,8 @@ pub struct Editor {
     /// The closing brackets and quotes that came with their opening ones and can be typed
     /// over. See `auto_close.rs`.
     pub(crate) auto_closed: crate::auto_close::AutoClosed,
+    /// The brackets last shown. See `brackets.rs`.
+    pub(crate) brackets: crate::brackets::BracketPair,
     /// What makes this editor the one receiving the keyboard. The cursor is only drawn
     /// while it has the focus.
     pub(crate) focus_handle: FocusHandle,
@@ -250,6 +252,7 @@ impl Editor {
             selections: Selections::default(),
             marked: None,
             auto_closed: Default::default(),
+            brackets: Default::default(),
             char_width: px(0.0),
             focus_handle,
             cursor_hidden: false,
@@ -447,6 +450,7 @@ impl Editor {
     pub fn set_highlights(&mut self, mut spans: Vec<HighlightSpan>, cx: &mut Context<Self>) {
         spans.sort_by_key(|span| span.range.start);
         self.highlights = spans;
+        self.brackets.forget();
         cx.notify();
     }
 
@@ -1457,6 +1461,7 @@ impl Render for Editor {
         }
 
         let matches = self.render_matches(visible.rows.clone(), char_width, window, cx);
+        let brackets = self.render_brackets(visible.rows.clone(), char_width, window, cx);
 
         // Text being composed is underlined, the way macOS shows it everywhere.
         let marked_underline = self.marked.clone().and_then(|marked| {
@@ -1505,6 +1510,7 @@ impl Render for Editor {
                     // is drawn over it, and the matches before it.
                     .children(matches)
                     .children(selection_rows)
+                    .children(brackets)
                     .children(placeholder)
                     .children(
                         styled_lines
