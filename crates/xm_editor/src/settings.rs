@@ -42,6 +42,8 @@ pub const LINE_HEIGHT_KEY: &str = "editor.line_height";
 const TAB_SIZE_KEY: &str = "editor.tab_size";
 const INSERT_SPACES_KEY: &str = "editor.insert_spaces";
 const AUTO_CLOSE_KEY: &str = "editor.auto_close";
+/// Read by what saves the file: the editor only says that there is such a setting.
+pub const FORMAT_ON_SAVE_KEY: &str = "editor.format_on_save";
 const CURSOR_BLINK_KEY: &str = "editor.cursor_blink";
 const CURSOR_BLINK_INTERVAL_KEY: &str = "editor.cursor_blink_interval";
 
@@ -95,6 +97,13 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
              selected, and backspace takes both of an empty pair.",
         ),
         (
+            FORMAT_ON_SAVE_KEY,
+            Kind::Bool,
+            Set::Bool(false),
+            "Whether a file is formatted by its language server before it is saved. A server \
+             that does not answer in a moment does not keep the file from being saved.",
+        ),
+        (
             CURSOR_BLINK_KEY,
             Kind::Bool,
             Set::Bool(true),
@@ -113,7 +122,13 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
             kind,
             default,
             description: description.into(),
-            per_language: [TAB_SIZE_KEY, INSERT_SPACES_KEY, AUTO_CLOSE_KEY].contains(&key),
+            per_language: [
+                TAB_SIZE_KEY,
+                INSERT_SPACES_KEY,
+                AUTO_CLOSE_KEY,
+                FORMAT_ON_SAVE_KEY,
+            ]
+            .contains(&key),
         })?;
     }
     Ok(())

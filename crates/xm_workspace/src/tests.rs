@@ -9645,6 +9645,144 @@ fn format_document_makes_the_changes_the_language_server_says(cx: &mut TestAppCo
     assert_eq!(state(cx), ("//2 one\ntwo\nthree\nx".to_string(), 19));
 }
 
+/// Saves a file that was just edited, in a project called `project` (the fake server
+/// refuses to format in `broken`, and never answers in `deaf`), with `settings` as the
+/// user's. What is in the file then, and whether the save had to wait for as long as a
+/// server is waited for.
+fn saved_with_format_on_save(
+    project: &str,
+    settings: &str,
+    cx: &mut TestAppContext,
+) -> (String, bool) {
+    let name = format!("format-on-save-{project}-{}", settings.len());
+    let (toml, card) = (format!("{project}/cards.toml"), format!("{project}/a.card"));
+    let folder = TestFolder::new(&name, &[toml.as_str(), card.as_str(), "settings.toml"]);
+    let file = folder.0.join(card);
+    std::fs::write(&file, "one\n  two\nthree\n").unwrap();
+    std::fs::write(folder.0.join("settings.toml"), settings).unwrap();
+    let mut registry = xm_settings::SettingsRegistry::default();
+    xm_editor::register_settings(&mut registry).unwrap();
+    cx.update(|cx| init_settings(registry, Some(folder.0.join("settings.toml")), cx));
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&[], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&file, window, cx);
+    });
+    expect_project_roots(&workspace, &[(project, "cards/deck")], cx);
+    // Whether `done` says so within so many seconds, doing meanwhile what the workspace
+    // does every `WATCH_INTERVAL`. The clock of the test does not move.
+    let wait = |seconds: u64,
+                cx: &mut gpui::VisualTestContext,
+                done: &dyn Fn(&mut gpui::VisualTestContext) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+            if done(cx) {
+                return true;
+            }
+            if start.elapsed() > std::time::Duration::from_secs(seconds) {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let ready = wait(20, cx, &|cx| {
+        let servers = workspace.read_with(cx, |workspace, _| workspace.language_servers());
+        servers
+            .iter()
+            .any(|server| server.state == LanguageServerState::Ready)
+    });
+    assert!(ready, "the server did not start");
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("x");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_tab(window, cx)
+    });
+    let on_disk = || std::fs::read_to_string(&file).unwrap();
+    // Two seconds are more than any server of these takes, and the clock of the test,
+    // which is the one the wait for the server goes by, does not move in them.
+    let saved = |_: &mut gpui::VisualTestContext| !on_disk().starts_with("one");
+    let waited = !wait(2, cx, &saved);
+    if waited {
+        cx.executor()
+            .advance_clock(crate::lsp_formatting::FORMAT_ON_SAVE_WAIT);
+        assert!(wait(20, cx, &saved), "not saved after the wait");
+    }
+    // What was formatted is one step to undo, and the edit another.
+    if on_disk().starts_with("//") {
+        cx.simulate_keystrokes("cmd-z");
+        let text = workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.editor_of(workspace.open_files[0].views[0], cx);
+            editor.unwrap().read(cx).buffer().text()
+        });
+        assert_eq!(text, "xone\n  two\nthree\n");
+    }
+    (on_disk(), waited)
+}
+
+const FORMATTED: &str = "//2 xone\ntwo\nthree\n";
+const AS_TYPED: &str = "xone\n  two\nthree\n";
+
+#[gpui::test]
+fn a_file_is_formatted_before_it_is_saved_where_the_settings_say_so(cx: &mut TestAppContext) {
+    let on = "editor.format_on_save = true\n";
+    assert_eq!(
+        saved_with_format_on_save("app", on, cx),
+        (FORMATTED.into(), false)
+    );
+}
+
+#[gpui::test]
+fn a_file_is_not_formatted_before_it_is_saved_unless_asked(cx: &mut TestAppContext) {
+    assert_eq!(
+        saved_with_format_on_save("app", "", cx),
+        (AS_TYPED.into(), false)
+    );
+}
+
+#[gpui::test]
+fn format_on_save_is_set_for_a_language(cx: &mut TestAppContext) {
+    let only = "[languages.card]\neditor.format_on_save = true\n";
+    assert_eq!(
+        saved_with_format_on_save("app", only, cx),
+        (FORMATTED.into(), false)
+    );
+}
+
+#[gpui::test]
+fn format_on_save_is_unset_for_a_language(cx: &mut TestAppContext) {
+    let but = "editor.format_on_save = true\n[languages.card]\neditor.format_on_save = false\n";
+    assert_eq!(
+        saved_with_format_on_save("app", but, cx),
+        (AS_TYPED.into(), false)
+    );
+}
+
+#[gpui::test]
+fn a_server_that_refuses_to_format_does_not_keep_a_file_from_being_saved(cx: &mut TestAppContext) {
+    let on = "editor.format_on_save = true\n";
+    assert_eq!(
+        saved_with_format_on_save("broken", on, cx),
+        (AS_TYPED.into(), false)
+    );
+}
+
+#[gpui::test]
+fn a_server_that_does_not_answer_is_waited_for_a_moment_and_the_file_saved(
+    cx: &mut TestAppContext,
+) {
+    let on = "editor.format_on_save = true\n";
+    assert_eq!(
+        saved_with_format_on_save("deaf", on, cx),
+        (AS_TYPED.into(), true)
+    );
+}
+
 #[gpui::test]
 fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContext) {
     use serde_json::json;

@@ -43,7 +43,8 @@
 //!
 //! It answers `textDocument/formatting`, a little late, with two changes, the second
 //! first: `// ` before the first line, or `//2 ` if asked to indent with two spaces, and
-//! the first two characters of the second line taken away.
+//! the first two characters of the second line taken away. Running in a folder called
+//! `broken` it refuses, and in one called `deaf` it never answers.
 //!
 //! It renames: asked to prepare it on the first line, the name is `one`, its first three
 //! characters; on the second, it refuses (`not yours to rename`); on any other, nothing.
@@ -509,6 +510,17 @@ fn main() {
             }
             Some("textDocument/formatting") => {
                 thread::sleep(Duration::from_millis(100));
+                let folder = env::current_dir().unwrap();
+                match &*folder.file_name().unwrap_or_default().to_string_lossy() {
+                    "deaf" => continue,
+                    "broken" => {
+                        send(
+                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": 9, "message": "no formatting today"}}),
+                        );
+                        continue;
+                    }
+                    _ => {}
+                }
                 let edit = |line: u32, characters: u32, text: &str| {
                     let start = json!({"line": line, "character": 0});
                     let end = json!({"line": line, "character": characters});

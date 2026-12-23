@@ -61,5 +61,6 @@ pub use editor::{Editor, EditorEvent, Underline, ViewPosition};
 pub use hover::HOVER_DELAY;
 pub use markers::{GutterMarker, GutterPlace, MarkerIcon, MarkerLook, MarkerOwner};
 pub use settings::{
-    EditorOptions, register_settings, set_language_indentation, set_window_project,
+    EditorOptions, FORMAT_ON_SAVE_KEY, register_settings, set_language_indentation,
+    set_window_project,
 };

@@ -68,7 +68,8 @@ impl Workspace {
         self.save_document(&document, &path, format, window, cx)
     }
 
-    /// Saves an editor that is in a tab, asking where if it has no file yet. The answer,
+    /// Saves an editor that is in a tab, asking where if it has no file yet; one with a
+    /// file is formatted first where the settings say so (`lsp_formatting.rs`). The answer,
     /// which may take as long as the user takes with the dialog, is whether the text is now
     /// on disk: `false` if the user cancelled or the file could not be written.
     pub(crate) fn save_editor(
@@ -82,7 +83,19 @@ impl Workspace {
         if let Some(file) = self.open_files.iter().find(of_editor) {
             let (path, format) = (file.path.clone(), file.format.unwrap_or_default());
             let document = editor.read(cx).document().clone();
-            return self.save_document(&document, &path, format, window, cx);
+            let Some(formatting) = self.format_before_save(&editor, &path, cx) else {
+                return self.save_document(&document, &path, format, window, cx);
+            };
+            return cx.spawn_in(window, async move |workspace, cx| {
+                formatting.await;
+                let saving = workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.save_document(&document, &path, format, window, cx)
+                });
+                match saving {
+                    Ok(saving) => saving.await,
+                    Err(_) => false,
+                }
+            });
         }
 
         let document = editor.read(cx).document().clone();
