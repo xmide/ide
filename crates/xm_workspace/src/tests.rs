@@ -22106,7 +22106,14 @@ fn a_folder_in_a_container_is_opened_edited_saved_and_run_in(cx: &mut TestAppCon
     assert_eq!(candidates("there", true), Ok(vec!["notes.txt".to_owned()]));
     assert_eq!(candidates("-e $(touch /work/made)", true), Ok(Vec::new()));
     assert_eq!(container.run(&["ls", "/work"]), "notes.txt\nsrc\n");
-    let needs = candidates("there", false).unwrap_err();
+    // Ignoring case too, if it is all ASCII; and a link to a file is looked in.
+    container.run(&["ln", "-s", "/work/notes.txt", "/work/src/link.txt"]);
+    let both = ["notes.txt", "src/link.txt"].map(str::to_owned);
+    let mut found = candidates("THERE", false).unwrap();
+    found.sort();
+    assert_eq!(found, both);
+    container.run(&["rm", "/work/src/link.txt"]);
+    let needs = candidates("th\u{e9}re", false).unwrap_err();
     assert!(
         needs.starts_with("Without rg (ripgrep) on box, only text"),
         "{needs}"
@@ -22633,4 +22640,131 @@ fn two_spellings_of_a_file_of_another_machine_are_one_file(cx: &mut TestAppConte
     // Asked about before: it goes to the tab at once.
     open(&real, cx);
     assert_eq!(tabs(cx), [linked]);
+}
+
+#[gpui::test]
+fn find_in_files_searches_a_folder_of_another_machine_and_stops_there_when_it_is_given_up(
+    cx: &mut TestAppContext,
+) {
+    let Some(server) = xm_ssh::test_server::Server::start("panel-search") else {
+        return;
+    };
+    let work = server.folder.join("work");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    std::fs::write(work.join("a.txt"), "a needle here\n").unwrap();
+    std::fs::write(work.join("src/b.txt"), "none\nthe Needle\n").unwrap();
+    std::os::unix::fs::symlink(work.join("a.txt"), work.join("src/link.txt")).unwrap();
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    cx.update(|_, cx| cx.set_global(crate::RemoteSsh(server.ssh())));
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    wait_until(&workspace, "the project", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    });
+    drop(opening);
+    // The programs of this machine that have `text` among their arguments: what looks
+    // for it on the other one, which is this one too, and the ssh that started it.
+    let looking = |text: &str| {
+        let found = std::process::Command::new("pgrep")
+            .args(["-f", text])
+            .output();
+        String::from_utf8_lossy(&found.unwrap().stdout)
+            .lines()
+            .count()
+    };
+
+    // From the panel: found there, read from there, shown as on this machine.
+    cx.dispatch_action(crate::FindInFiles);
+    cx.simulate_input("needle");
+    let found = [
+        "a.txt",
+        "  1: a [needle] here",
+        "src/b.txt",
+        "  2: the [Needle]",
+        "src/link.txt",
+        "  1: a [needle] here",
+    ];
+    expect_search(&found, Some("3 results in 3 files"), &workspace, cx);
+
+    // Replace, in a file that is not open: read, changed and written there.
+    cx.dispatch_action(crate::ReplaceInFiles);
+    let panel = search_panel(&workspace, cx);
+    let [_, _, _, replace] = panel.read_with(cx, |panel, _| panel.fields());
+    let document = replace.read_with(cx, |editor, _| editor.document().clone());
+    document.update(cx, |document, cx| document.reload("thread", cx));
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        panel.replace_rows(&[search_panel::Row::Line(1, 0)], cx)
+    });
+    let notice = |cx: &mut gpui::VisualTestContext| {
+        panel.read_with(cx, |panel, _| panel.notice().map(str::to_string))
+    };
+    wait_until(&workspace, "what was replaced", cx, &|cx| {
+        notice(cx).is_some()
+    });
+    let said = "Replaced 1 occurrence in 1 file; 1 file not open saved on disk.";
+    assert_eq!(notice(cx).as_deref(), Some(said));
+    // The panel stays, with what is left to replace.
+    pass_time(3000, cx);
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(
+            workspace.active_panel().map(|id| id.as_ref()),
+            Some(SearchPanel::ID)
+        );
+    });
+    let there = std::fs::read_to_string(work.join("src/b.txt")).unwrap();
+    assert_eq!(there, "none\nthe thread\n");
+
+    // What the panel does with a search it no longer waits for, as when another query
+    // is typed: what is looked for on that machine, in a file that takes it several
+    // seconds, is stopped there at once. (Here the panel's own wait would hold the test.)
+    let lines = "nothing to find in this line of the file\n".repeat(1 << 14);
+    let mut large = std::fs::File::create(work.join("large.txt")).unwrap();
+    for _ in 0..768 {
+        std::io::Write::write_all(&mut large, lines.as_bytes()).unwrap();
+    }
+    drop(large);
+    // Text that nothing else on this machine has among its arguments.
+    let sought = format!("xmide-sought-{}", std::process::id());
+    let query = xm_project::SearchQuery {
+        text: sought.clone(),
+        ..Default::default()
+    };
+    let (root, there) = workspace.read_with(cx, |workspace, _| {
+        let project = workspace.project().unwrap();
+        let root = project.entry(project.root()).path().to_path_buf();
+        (root, workspace.search_there(&query))
+    });
+    let (files, candidates) = there.unwrap().unwrap();
+    let (scope, unsaved) = (xm_project::SearchScope::default(), HashMap::new());
+    let search = xm_project::TextSearch::start_in(root, &query, &scope, unsaved, files, candidates);
+    let mut search = search.unwrap();
+    let stops = search.stops_when_dropped();
+    let waiting = std::thread::spawn(move || search.next());
+    let waited = std::time::Instant::now();
+    while looking(&sought) == 0 {
+        assert!(
+            !waiting.is_finished(),
+            "that machine was through the file too soon"
+        );
+        assert!(
+            waited.elapsed().as_secs() < 20,
+            "it was never looked for there"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(stops);
+    let waited = std::time::Instant::now();
+    while looking(&sought) > 0 {
+        assert!(
+            waited.elapsed().as_secs() < 2,
+            "it is still looked for there"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(waiting.join().unwrap(), None);
 }

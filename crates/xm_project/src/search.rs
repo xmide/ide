@@ -260,6 +260,22 @@ impl TextSearch {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
+
+    /// What stops the search when it is dropped, for whoever cannot drop the search
+    /// itself: one that is waited on for its next file, on another thread, is not
+    /// dropped until that file comes.
+    pub fn stops_when_dropped(&self) -> StopsSearch {
+        StopsSearch(self.cancelled.clone())
+    }
+}
+
+/// Stops a search when dropped: see [`TextSearch::stops_when_dropped`].
+pub struct StopsSearch(Arc<AtomicBool>);
+
+impl Drop for StopsSearch {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 impl Iterator for TextSearch {
