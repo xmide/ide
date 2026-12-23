@@ -244,7 +244,7 @@ impl Workspace {
     ) -> Option<(u64, Receiver<RunEvent>)> {
         // On another machine it runs there, which needs a connection.
         let elsewhere = self.machine.is_some();
-        let unreachable = elsewhere && self.remote_connection.is_none();
+        let unreachable = elsewhere && !self.runs_there();
         if unreachable && self.tell_not_here("Running a program", cx) {
             return None;
         }

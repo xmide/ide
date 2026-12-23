@@ -117,8 +117,11 @@ impl Workspace {
         // A folder of another machine is not one of this: the same path here is another,
         // and so is the same name for a container and for a machine.
         let machine = self.machine.as_ref().map(|machine| {
-            let container = matches!(self.remote_connection, Some(Remote::Container { .. }));
-            let kind = if container { "container" } else { "ssh" };
+            let kind = match self.remote_connection {
+                Some(Remote::Container { .. }) => "container",
+                Some(Remote::Ftp(_)) => "ftp",
+                _ => "ssh",
+            };
             format!("{kind}:{machine}")
         });
         Some((cx.try_global::<SessionStore>()?.0.clone(), machine, folder))

@@ -109,7 +109,8 @@ impl Workspace {
             match &self.remote_connection {
                 Some(Remote::Ssh(_)) => recent.ssh = Some(machine.to_owned()),
                 Some(Remote::Container { .. }) => recent.container = Some(machine.to_owned()),
-                None => return,
+                // Not kept yet: it could not be gone back to (backlog task 157.6).
+                Some(Remote::Ftp(_)) | None => return,
             }
             return RecentFolders::change(|all| all.opened(recent), cx);
         }

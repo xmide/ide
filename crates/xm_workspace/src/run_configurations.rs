@@ -323,7 +323,7 @@ impl Workspace {
     pub(crate) fn sync_run_roots(&mut self, cx: &mut Context<Self>) {
         // With no connection to the machine of the folder there is nowhere to run them.
         let elsewhere = self.machine.is_some();
-        if elsewhere && self.remote_connection.is_none() {
+        if elsewhere && !self.runs_there() {
             return;
         }
         let project = self.project.as_ref();

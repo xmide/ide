@@ -21623,6 +21623,129 @@ fn open_remote_folder_connects_browses_and_opens(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn open_ftp_folder_asks_for_the_password_and_opens_a_folder_with_files_only(
+    cx: &mut TestAppContext,
+) {
+    use xm_ftp::test_server::{PASSWORD, TestServer};
+    let Some(server) = TestServer::start("open-ftp", true) else {
+        return;
+    };
+    std::fs::create_dir_all(server.files.join("work/src")).unwrap();
+    std::fs::write(server.files.join("work/notes.txt"), "from there\n").unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    cx.update(|_, cx| cx.set_global(crate::FtpRoots(vec![server.root.clone().unwrap()])));
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let palette = workspace.command_palette.as_ref();
+            let rows = palette.map(|(it, _)| it.read(cx).rows().map(ToString::to_string).collect());
+            rows.unwrap_or_else(Vec::<String>::new)
+        })
+    };
+    let shows = |row: &'static str| {
+        move |cx: &mut gpui::VisualTestContext| rows(cx).contains(&row.to_owned())
+    };
+    let asked = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.ssh_question_shown())
+    };
+    let password = "Password of tester on localhost (FTPS)";
+    // Who logs in and where is typed; the password is asked for in the window.
+    let connect = |with: &str, cx: &mut gpui::VisualTestContext| {
+        cx.dispatch_action(crate::OpenFtpFolder);
+        assert!(rows(cx).is_empty());
+        cx.simulate_input(&format!("tester@localhost:{}", server.port));
+        assert_eq!(rows(cx), ["Connect to localhost as tester"]);
+        cx.simulate_keystrokes("enter");
+        wait_until(&workspace, "the question", cx, &|cx| asked(cx).is_some());
+        assert_eq!(asked(cx), Some((password.to_owned(), 0)));
+        cx.simulate_input(with);
+        cx.simulate_keystrokes("enter");
+    };
+
+    // A wrong one: not connected, in the words of the server.
+    connect("wrong", cx);
+    wait_until(&workspace, "the refusal", cx, &|cx| !told(cx).is_empty());
+    let said = told(cx);
+    assert!(
+        said[0].starts_with("tester@localhost was not connected to: "),
+        "{said:?}"
+    );
+    assert!(workspace.read_with(cx, |it, _| it.remote_connection.is_none()));
+
+    // The right one: the folder the user is in is shown, and one inside it is opened.
+    connect(PASSWORD, cx);
+    wait_until(&workspace, "the folder there", cx, &shows("Open /"));
+    assert!(rows(cx).contains(&"work/".to_owned()));
+    cx.simulate_input("work");
+    cx.simulate_keystrokes("enter");
+    wait_until(&workspace, "the folder inside", cx, &shows("Open /work"));
+    cx.simulate_keystrokes("enter");
+    wait_until(&workspace, "the project", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    });
+    let status = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.remote_status().map(|it| it.to_string()))
+    };
+    assert_eq!(status(cx).as_deref(), Some("FTPS: tester@localhost"));
+
+    // A file of the server is read, edited and saved there.
+    let notes = std::path::Path::new("/work/notes.txt");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(notes, window, cx);
+    });
+    let read = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, cx| it.active_editor(cx).is_some())
+    };
+    wait_until(&workspace, "the file", cx, &read);
+    cx.simulate_input("edited ");
+    cx.dispatch_action(Save);
+    // The save waits on the clock of the test and on the server, which has its own.
+    let saved = |text: &str, cx: &mut gpui::VisualTestContext| {
+        let on_disk = || std::fs::read_to_string(server.files.join("work/notes.txt")).unwrap();
+        for _ in 0..200 {
+            if on_disk() == text {
+                return;
+            }
+            pass_time(100, cx);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the file on the server has {:?}", on_disk());
+    };
+    saved("edited from there\n", cx);
+
+    // Nothing runs there, and what would says so.
+    workspace.read_with(cx, |workspace, _| {
+        assert!(!workspace.runs_there());
+        let why = "Running a program is not available for a folder on tester@localhost: \
+                   nothing can be run on a server reached by FTP.";
+        assert_eq!(
+            workspace.not_here("Running a program").as_deref(),
+            Some(why)
+        );
+        let found = workspace.search_there(&xm_project::SearchQuery::default());
+        let why = found.err().expect("nothing searches there");
+        assert!(why.starts_with("Find in Files is not available"), "{why}");
+    });
+
+    // Connected again, as when the server drops a connection that was idle: with the
+    // password the window has, nothing is asked, and what was not saved is still there.
+    cx.simulate_input("again ");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.reconnect_remote(window, cx)
+    });
+    assert_eq!(
+        status(cx).as_deref(),
+        Some("FTPS: tester@localhost (connecting...)")
+    );
+    wait_until(&workspace, "the connection", cx, &|cx| {
+        status(cx).as_deref() == Some("FTPS: tester@localhost")
+    });
+    assert_eq!(asked(cx), None);
+    assert_eq!(active_tab(&workspace, cx), ("notes.txt".into(), true));
+    cx.dispatch_action(Save);
+    saved("edited again from there\n", cx);
+}
+
+#[gpui::test]
 fn a_remote_folder_asked_for_in_a_window_with_a_folder_gets_a_new_window(cx: &mut TestAppContext) {
     let folder = TestFolder::new("remote-new-window", &["notes.txt"]);
     let (workspace, cx) = open_workspace(cx);
@@ -22710,7 +22833,7 @@ fn a_folder_in_a_container_is_opened_edited_saved_and_run_in(cx: &mut TestAppCon
             match_case,
             ..Default::default()
         };
-        let programs = remote.programs();
+        let programs = remote.programs().unwrap();
         let find =
             crate::remote_search::candidates_there(programs, work.clone(), &query, "box".into());
         let mut named = Vec::new();

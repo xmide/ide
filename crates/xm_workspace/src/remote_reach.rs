@@ -48,7 +48,7 @@ impl FolderElsewhere for Reach {
 
     fn programs(&self) -> Option<Arc<dyn xm_process::Programs>> {
         let (_, connection) = self.through()?;
-        connection.is_open().then(|| connection.programs())
+        connection.programs().filter(|_| connection.is_open())
     }
 }
 

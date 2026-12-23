@@ -251,6 +251,9 @@ impl TerminalPanel {
                 match (workspace.remote_terminal(folder), workspace.not_connected()) {
                     (_, Some(why)) => Err(why),
                     (Some(command), None) => Ok(command),
+                    (None, None) if workspace.only_files("The terminal").is_some() => {
+                        Err(workspace.only_files("The terminal").unwrap_or_default())
+                    }
                     (None, None) => Err(format!(
                         "The terminal is not available yet for a folder on {machine}: \
                      it would run on this machine."

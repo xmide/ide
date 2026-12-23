@@ -30,6 +30,7 @@ use xm_process::Programs;
 use xm_project::{Candidates, Files, SearchQuery};
 
 use crate::Workspace;
+use crate::remote::Remote;
 use crate::remote_index::MOST_BYTES;
 
 /// How the script ends where the query needs `rg` and there is none.
@@ -222,14 +223,15 @@ impl Workspace {
         if let Some(why) = self.not_connected() {
             return Err(why);
         }
-        let Some(connection) = &self.remote_connection else {
+        let programs = self.remote_connection.as_ref().and_then(Remote::programs);
+        let Some(programs) = programs else {
             return Err(format!(
                 "Find in Files is not available for a folder on {machine}: its files are \
                  read and written, but nothing can be run there to search them."
             ));
         };
         let root = project.entry(project.root()).path().to_path_buf();
-        let candidates = candidates_there(connection.programs(), root, query, machine.to_owned());
+        let candidates = candidates_there(programs, root, query, machine.to_owned());
         Ok(Some((self.files(), candidates)))
     }
 }

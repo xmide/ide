@@ -112,6 +112,7 @@ mod recent_folders;
 mod remote;
 mod remote_changes;
 mod remote_container;
+mod remote_ftp;
 mod remote_index;
 mod remote_open;
 mod remote_reach;
@@ -225,6 +226,7 @@ pub use recent_folders::{
     remote_folder_argument,
 };
 pub use remote_container::register_container_settings;
+pub use remote_ftp::FtpRoots;
 pub use remote_open::{NewWindows, RemoteSsh};
 pub use remote_reach::FoldersElsewhere;
 pub use run_compounds::{CompoundMember, RunCompound};
@@ -295,6 +297,7 @@ actions!(
         OpenFolder,
         OpenRemoteFolder,
         OpenContainerFolder,
+        OpenFtpFolder,
         ReconnectRemote,
         DisconnectRemote,
         ClearRecent,
@@ -418,6 +421,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.open_container_folder",
         "Open Folder in Container...",
         OpenContainerFolder,
+    )?;
+    registry.register(
+        "workspace.open_ftp_folder",
+        "Open FTP Folder...",
+        OpenFtpFolder,
     )?;
     registry.register(
         "workspace.reconnect_remote",
@@ -1319,6 +1327,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenContainerFolder, window, cx| {
                 this.choose_container(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenFtpFolder, window, cx| {
+                this.choose_ftp_server(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ReconnectRemote, window, cx| {
                 this.reconnect_remote(window, cx);

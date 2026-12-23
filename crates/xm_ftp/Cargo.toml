@@ -12,13 +12,25 @@ rustls.workspace = true
 rustls-native-certs.workspace = true
 suppaftp.workspace = true
 xm_project.workspace = true
+# For the server of the tests only (the feature `test-server`).
+async-trait = { workspace = true, optional = true }
+libunftp = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+unftp-core = { workspace = true, optional = true }
+unftp-sbe-fs = { workspace = true, optional = true }
 
 [dev-dependencies]
-async-trait.workspace = true
-libunftp.workspace = true
-tokio.workspace = true
-unftp-core.workspace = true
-unftp-sbe-fs.workspace = true
+xm_ftp = { path = ".", features = ["test-server"] }
+
+[features]
+# The FTP server that the tests start, for the tests of other crates.
+test-server = [
+    "dep:async-trait",
+    "dep:libunftp",
+    "dep:tokio",
+    "dep:unftp-core",
+    "dep:unftp-sbe-fs",
+]
 
 [lints]
 workspace = true

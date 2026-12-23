@@ -248,7 +248,7 @@ impl Workspace {
             return;
         };
         // A folder of another machine with no connection to it: nowhere to start them.
-        if self.machine.is_some() && self.remote_connection.is_none() {
+        if self.machine.is_some() && !self.runs_there() {
             return;
         }
         let folder = project.entry(project.root()).path().to_path_buf();

@@ -502,6 +502,9 @@ impl Workspace {
     /// machine.
     pub(crate) fn not_here(&self, what: &str) -> Option<String> {
         let machine = self.machine.as_ref()?;
+        if let Some(only_files) = self.only_files(what) {
+            return Some(only_files);
+        }
         Some(format!(
             "{what} is not available yet for a folder on {machine}: it would run on this machine."
         ))

@@ -62,14 +62,21 @@ impl FtpFiles {
         Self::open_trusting(server, password, accepted, &[])
     }
 
-    /// [`Self::open`], trusting also the certificates signed by `more_roots`: for the
-    /// server of the tests, which no system trusts.
-    pub(crate) fn open_trusting(
+    /// [`Self::open`], trusting also the certificates signed by `more_roots`, each in
+    /// DER: for a server whose authority the system does not know, as the one of the
+    /// tests.
+    pub fn open_trusting(
         server: &Server,
         password: &str,
         accepted: Option<&str>,
-        more_roots: &[CertificateDer<'static>],
+        more_roots: &[Vec<u8>],
     ) -> Result<Self, ConnectError> {
+        let more_roots: Vec<_> = more_roots
+            .iter()
+            .cloned()
+            .map(CertificateDer::from)
+            .collect();
+        let more_roots = more_roots.as_slice();
         let (ftp, home) = connect(server, password, accepted, more_roots)?;
         let mut session = Session {
             ftp,

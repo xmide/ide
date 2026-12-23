@@ -16,8 +16,8 @@
 mod certificate;
 mod connect;
 mod files;
-#[cfg(test)]
-mod test_server;
+#[cfg(feature = "test-server")]
+pub mod test_server;
 #[cfg(test)]
 mod tests;
 

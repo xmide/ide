@@ -58,6 +58,7 @@ pub(crate) fn list_files_there(
         }
         // No shell of the user's in between: the script is a word of its own.
         Remote::Container { docker, id } => docker.exec(id, &script, &[], None),
+        Remote::Ftp(_) => return Err("nothing can be run on a server reached by FTP".into()),
     };
     let output = output.map_err(|error| error.to_string())?;
     if !output.status.success() {
@@ -90,7 +91,11 @@ impl Workspace {
         let (Some(connection), Some(project)) = (&self.remote_connection, &self.project) else {
             return;
         };
-        if self.machine().is_none() || std::mem::replace(&mut self.remote_listing, true) {
+        // A server that only has files lists nothing by itself.
+        if self.machine().is_none() || connection.programs().is_none() {
+            return;
+        }
+        if std::mem::replace(&mut self.remote_listing, true) {
             return;
         }
         let root = project.entry(project.root()).path().to_path_buf();

@@ -17,18 +17,18 @@ use unftp_sbe_fs::Filesystem;
 
 use crate::{Security, Server};
 
-pub(crate) const USER: &str = "tester";
-pub(crate) const PASSWORD: &str = "open sesame";
+pub const USER: &str = "tester";
+pub const PASSWORD: &str = "open sesame";
 
 /// A server on a port of this machine that lets one user in. Ended and deleted with the
 /// value.
-pub(crate) struct TestServer {
+pub struct TestServer {
     /// What it serves: the root of the user.
     pub files: PathBuf,
     folder: PathBuf,
     pub port: u16,
-    /// What signed its certificate, which no system trusts.
-    pub root: Option<CertificateDer<'static>>,
+    /// What signed its certificate, which no system trusts, in DER.
+    pub root: Option<Vec<u8>>,
     _runtime: Runtime,
 }
 
@@ -57,7 +57,7 @@ impl Authenticator for OneUser {
 impl TestServer {
     /// With FTPS if `encrypted`, and without it otherwise. `None`, after saying why,
     /// where the test cannot be made.
-    pub(crate) fn start(name: &str, encrypted: bool) -> Option<Self> {
+    pub fn start(name: &str, encrypted: bool) -> Option<Self> {
         let folder = std::env::temp_dir().join(format!("xm_ftp-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         let files = folder.join("files");
@@ -92,7 +92,7 @@ impl TestServer {
     }
 
     /// The server as `localhost`, which its certificate is for.
-    pub(crate) fn server(&self, security: Security) -> Server {
+    pub fn server(&self, security: Security) -> Server {
         Server {
             host: "localhost".into(),
             port: self.port,
@@ -110,7 +110,7 @@ impl Drop for TestServer {
 
 /// Makes, with the openssl of this machine, an authority and a certificate for
 /// `localhost` signed by it, in `folder`. The certificate of the authority.
-fn certificate(name: &str, folder: &std::path::Path) -> Option<CertificateDer<'static>> {
+fn certificate(name: &str, folder: &std::path::Path) -> Option<Vec<u8>> {
     let at = |file: &str| folder.join(file).display().to_string();
     let openssl = |args: &[&str]| {
         let mut openssl = Command::new("openssl");
@@ -167,5 +167,5 @@ fn certificate(name: &str, folder: &std::path::Path) -> Option<CertificateDer<'s
         eprintln!("xm_ftp: test `{name}` skipped: openssl made no certificate on this machine");
         return None;
     }
-    Some(CertificateDer::from_pem_file(root).unwrap())
+    Some(CertificateDer::from_pem_file(root).unwrap().to_vec())
 }

@@ -78,6 +78,7 @@ fn file(recent: &[RecentFolder]) -> Menu {
         MenuItem::action("Open Folder...", OpenFolder),
         MenuItem::action("Open Remote Folder...", OpenRemoteFolder),
         MenuItem::action("Open Folder in Container...", OpenContainerFolder),
+        MenuItem::action("Open FTP Folder...", OpenFtpFolder),
         MenuItem::submenu(menu("Open Recent", open_recent)),
         MenuItem::action("Reopen With...", ReopenWith),
         MenuItem::separator(),

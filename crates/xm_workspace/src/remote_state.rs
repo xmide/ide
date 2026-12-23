@@ -14,6 +14,7 @@ use gpui::{Context, SharedString, Stateful, Window, div, prelude::*};
 use xm_ssh::{Cancel, Question};
 
 use crate::remote::Remote;
+use crate::remote_ftp::connect_ftp;
 use crate::remote_open::{connect, connect_container, ssh, tell};
 use crate::{CommandPalette, NotificationLevel, PaletteEvent, Workspace};
 
@@ -157,6 +158,8 @@ impl Workspace {
                 connect(ssh(cx), to, Cancel::default(), answers)
             }
             Remote::Container { docker, id } => connect_container(docker.clone(), id.clone()),
+            // With the password it has: nothing is asked.
+            Remote::Ftp(access) => connect_ftp(access.clone(), crate::remote_ftp::roots(cx)),
         };
         cx.spawn_in(window, async move |this, cx| {
             let connected = connected.recv().await;
@@ -214,15 +217,36 @@ impl Workspace {
     pub(crate) fn programs(&self) -> Arc<dyn xm_process::Programs> {
         let remote = self.remote_connection.as_ref();
         match remote.filter(|_| self.machine().is_some()) {
-            Some(remote) => remote.programs(),
+            Some(remote) => remote
+                .programs()
+                .unwrap_or_else(|| Arc::new(crate::remote::NoPrograms)),
             None => Arc::new(xm_process::LocalPrograms),
         }
+    }
+
+    /// Whether programs can be started on the machine of the window's folder: not
+    /// without a connection to it, and not on a server that only has files.
+    pub(crate) fn runs_there(&self) -> bool {
+        let remote = self.remote_connection.as_ref();
+        remote.is_some_and(|remote| remote.programs().is_some())
     }
 
     /// The command that is a terminal on the machine of the window, in `folder` there:
     /// see [`Remote::terminal_command`]. `None` with no connection.
     pub(crate) fn remote_terminal(&self, folder: Option<&Path>) -> Option<(String, Vec<String>)> {
         self.remote_connection.as_ref()?.terminal_command(folder?)
+    }
+
+    /// Why `what` is not done in this window, if its folder is on a server that only has
+    /// files.
+    pub(crate) fn only_files(&self, what: &str) -> Option<String> {
+        let machine = self.machine()?;
+        matches!(self.remote_connection, Some(Remote::Ftp(_))).then(|| {
+            format!(
+                "{what} is not available for a folder on {machine}: nothing can be run on \
+                 a server reached by FTP."
+            )
+        })
     }
 
     /// What the status bar says of the connection; nothing in a window of this machine.

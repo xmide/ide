@@ -1,6 +1,7 @@
-//! What a window that works on another machine works through: a connection of ssh, or
-//! a container of this machine by way of the docker command (decision-54). Everything
-//! that needs the other side asks here, and not ssh or docker itself.
+//! What a window that works on another machine works through: a connection of ssh, a
+//! container of this machine by way of the docker command, or a server reached by FTP,
+//! which has files and nothing else (decision-54). Everything that needs the other side
+//! asks here, and not ssh, docker or FTP itself.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -17,6 +18,17 @@ pub(crate) enum Remote {
         docker: Docker,
         id: String,
     },
+    /// A server reached by FTP: files only. The connection itself is in the files of the
+    /// window; this is how it is made again when the server drops it.
+    Ftp(FtpAccess),
+}
+
+/// A server reached by FTP and what logs in to it. The password is here, in memory,
+/// for as long as the window has the folder, and nowhere else.
+#[derive(Clone, PartialEq)]
+pub(crate) struct FtpAccess {
+    pub server: xm_ftp::Server,
+    pub password: Arc<str>,
 }
 
 impl From<xm_ssh::Connection> for Remote {
@@ -31,6 +43,7 @@ impl Remote {
         match self {
             Self::Ssh(_) => "SSH",
             Self::Container { .. } => "Container",
+            Self::Ftp(_) => "FTPS",
         }
     }
 
@@ -39,6 +52,8 @@ impl Remote {
         match self {
             Self::Ssh(connection) => connection.is_open(),
             Self::Container { docker, id } => docker.is_running(id),
+            // Known by asking its files: see `Workspace::keep_remote`.
+            Self::Ftp(_) => true,
         }
     }
 
@@ -49,13 +64,14 @@ impl Remote {
         }
     }
 
-    /// Where programs are started there.
-    pub(crate) fn programs(&self) -> Arc<dyn Programs> {
+    /// Where programs are started there. `None` where nothing can be run.
+    pub(crate) fn programs(&self) -> Option<Arc<dyn Programs>> {
         match self {
-            Self::Ssh(connection) => Arc::new(xm_ssh::SshPrograms::new(connection)),
+            Self::Ssh(connection) => Some(Arc::new(xm_ssh::SshPrograms::new(connection))),
             Self::Container { docker, id } => {
-                Arc::new(xm_container::ContainerPrograms::new(docker, id))
+                Some(Arc::new(xm_container::ContainerPrograms::new(docker, id)))
             }
+            Self::Ftp(_) => None,
         }
     }
 
@@ -66,6 +82,25 @@ impl Remote {
             Self::Container { docker, id } => {
                 xm_container::terminal_command(docker, id, folder, None)
             }
+            Self::Ftp(_) => None,
         }
+    }
+}
+
+/// The programs of a machine where nothing can be run: starting one says so.
+pub(crate) struct NoPrograms;
+
+impl Programs for NoPrograms {
+    fn start(
+        &self,
+        program: &str,
+        _: &[String],
+        _: &[(String, String)],
+        _: &Path,
+    ) -> Result<(xm_process::Program, xm_process::Pipes), xm_process::StartError> {
+        Err(xm_process::StartError {
+            program: program.to_owned(),
+            reason: "nothing can be run on a server reached by FTP".into(),
+        })
     }
 }
