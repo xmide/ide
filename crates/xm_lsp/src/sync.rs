@@ -12,12 +12,13 @@ use std::path::Path;
 use lsp_types::{
     ClientCapabilities, DiagnosticClientCapabilities, DiagnosticTag,
     DiagnosticWorkspaceClientCapabilities, DidChangeWatchedFilesClientCapabilities,
-    FailureHandlingKind, GeneralClientCapabilities, HoverClientCapabilities, MarkupKind,
-    PrepareSupportDefaultBehavior, PublishDiagnosticsClientCapabilities, RenameClientCapabilities,
-    ResourceOperationKind, ServerCapabilities, TagSupport, TextDocumentClientCapabilities,
-    TextDocumentSyncCapability, TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri,
-    WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
-    WorkspaceFileOperationsClientCapabilities, WorkspaceSymbolClientCapabilities,
+    FailureHandlingKind, FoldingRangeClientCapabilities, GeneralClientCapabilities,
+    HoverClientCapabilities, MarkupKind, PrepareSupportDefaultBehavior,
+    PublishDiagnosticsClientCapabilities, RenameClientCapabilities, ResourceOperationKind,
+    ServerCapabilities, TagSupport, TextDocumentClientCapabilities, TextDocumentSyncCapability,
+    TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri, WorkspaceClientCapabilities,
+    WorkspaceEditClientCapabilities, WorkspaceFileOperationsClientCapabilities,
+    WorkspaceSymbolClientCapabilities,
 };
 use serde_json::{Value, json};
 
@@ -56,6 +57,11 @@ pub fn client_capabilities() -> ClientCapabilities {
             // Some servers find nothing unless they can be asked for it, and others then
             // publish less.
             diagnostic: Some(DiagnosticClientCapabilities::default()),
+            // A fold hides whole lines: the server gives the last line to hide.
+            folding_range: Some(FoldingRangeClientCapabilities {
+                line_folding_only: Some(true),
+                ..FoldingRangeClientCapabilities::default()
+            }),
             ..TextDocumentClientCapabilities::default()
         }),
         // What `apply_workspace_edit` of the workspace does.

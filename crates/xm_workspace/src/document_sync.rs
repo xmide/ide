@@ -43,7 +43,7 @@ pub(crate) struct OpenDocument {
     /// The path the server knows it by. See [`RoutedFile`].
     pub(crate) real_path: PathBuf,
     /// The version of the editor's document the server was last told of.
-    seen: u64,
+    pub(crate) seen: u64,
     pub(crate) synced: SyncedDocument,
     /// What the server last published as wrong in it, where it is now. See `diagnostics.rs`.
     pub(crate) diagnostics: Vec<Diagnostic>,
@@ -111,6 +111,8 @@ impl Workspace {
         let mut moved = false;
         // The servers with a document to ask about: now, or once the typing stops.
         let (mut ask, mut ask_later) = (Vec::new(), Vec::new());
+        // And those with a document whose folding ranges are to be asked for.
+        let (mut fold, mut fold_later) = (Vec::new(), Vec::new());
         let mut ask_project = Vec::new();
         for running in &mut self.language_servers {
             let (mut opened, mut changed, mut closed) = (false, false, false);
@@ -197,6 +199,10 @@ impl Workspace {
             running.documents = documents;
             if opened {
                 ask.push(running.serial);
+                fold.push(running.serial);
+            }
+            if changed {
+                fold_later.push(running.serial);
             }
             if changed || closed {
                 ask_project.push(running.serial);
@@ -210,6 +216,12 @@ impl Workspace {
         }
         for serial in ask_later {
             self.ask_diagnostics_later(serial, cx);
+        }
+        for serial in fold {
+            self.ask_folding(serial, cx);
+        }
+        for serial in fold_later {
+            self.ask_folding_later(serial, cx);
         }
         for serial in ask_project {
             self.ask_project_later(serial, cx);

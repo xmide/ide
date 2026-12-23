@@ -20,6 +20,7 @@ mod connection;
 mod definition;
 mod diagnostics;
 mod file_operations;
+mod folding;
 mod formatting;
 mod hover;
 mod message;
@@ -40,6 +41,7 @@ pub use diagnostics::{
     diagnostics_params, project_answer, project_params,
 };
 pub use file_operations::{asks_before_rename, hears_of_rename, rename_files_params};
+pub use folding::{folding_ranges, provides_folding_ranges};
 pub use formatting::{formatting_edits, provides_formatting};
 pub use hover::{HoverText, hover_text, provides_hover};
 pub use lsp_types;

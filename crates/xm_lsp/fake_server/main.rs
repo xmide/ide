@@ -58,6 +58,9 @@
 //! only its file; in `broken`, it refuses; in `deaf`, it never answers. A query that
 //! starts with `late` is answered late, as if it were without that.
 //! - `--no-symbols`: it does not say it answers `workspace/symbol`.
+//! - `--fold`: it answers `textDocument/foldingRange`, with the third and fourth lines and,
+//!   given first, from the first line to as many lines after it as times it was asked. In
+//!   a folder called `broken` it refuses.
 //! - `--file-operations`: it wants to know of `.card` files and of folders that are renamed.
 //!   Asked before, it wants the first three characters of `a.card` and `b.card` beside the
 //!   file (by the names they have then) to be `new`; but for a folder nothing, to `bad.card`
@@ -278,6 +281,8 @@ fn main() {
     let mut offered = Value::Null;
     let mut shut_down = false;
     let mut waiting = Waiting::default();
+    // How many times it was asked what can be folded.
+    let mut folds_asked = 0;
     // The question about the project that has no answer yet.
     let mut held: Option<(Value, Value)> = None;
     while let Ok(Some(body)) = read_frame(&mut stdin) {
@@ -380,6 +385,9 @@ fn main() {
                     },
                     "serverInfo": {"name": "fake", "version": folder.to_string_lossy()},
                 });
+                if told("--fold") {
+                    result["capabilities"]["foldingRangeProvider"] = json!(true);
+                }
                 if told("--ask-diagnostics") {
                     result["capabilities"]["diagnosticProvider"] = json!({
                         "identifier": "fake",
@@ -507,6 +515,20 @@ fn main() {
                     ),
                     _ => send(json!({"jsonrpc": "2.0", "id": id, "result": found})),
                 }
+            }
+            Some("textDocument/foldingRange") => {
+                folds_asked += 1;
+                let folder = env::current_dir().unwrap();
+                let answer = match folder.file_name().is_some_and(|name| name == "broken") {
+                    true => {
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": 9, "message": "no folding today"}})
+                    }
+                    false => json!({"jsonrpc": "2.0", "id": id, "result": [
+                        {"startLine": 2, "endLine": 3},
+                        {"startLine": 0, "endLine": folds_asked},
+                    ]}),
+                };
+                send(answer);
             }
             Some("textDocument/formatting") => {
                 thread::sleep(Duration::from_millis(100));

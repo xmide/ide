@@ -82,6 +82,7 @@ mod languages;
 mod line_messages;
 mod lsp_completion;
 mod lsp_definition;
+mod lsp_folding;
 mod lsp_formatting;
 mod lsp_hover;
 mod lsp_rename;
@@ -675,6 +676,8 @@ pub struct Workspace {
     language_servers: Vec<language_servers::Running>,
     /// The symbols of the project last asked for. See `lsp_symbols.rs`.
     project_symbols: lsp_symbols::ProjectSymbols,
+    /// What the language servers said can be folded. See `lsp_folding.rs`.
+    folding: lsp_folding::FoldingRanges,
     /// The workspace edits made, to undo and redo each as one. See `workspace_edit.rs`.
     made_edits: Vec<workspace_edit::MadeEdit>,
     /// Whether one of them is being undone or redone: the files have not answered yet.
@@ -925,6 +928,7 @@ impl Workspace {
             project_roots: project_roots::FoundRoots::default(),
             language_servers: Vec::new(),
             project_symbols: lsp_symbols::ProjectSymbols::default(),
+            folding: lsp_folding::FoldingRanges::default(),
             made_edits: Vec::new(),
             edit_travels: false,
             language_servers_started: 0,

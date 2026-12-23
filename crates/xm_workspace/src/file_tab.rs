@@ -455,7 +455,14 @@ impl Workspace {
     /// time the whole text is parsed, after that only what the edit changed (nothing, when
     /// another editor of the file already reported that edit). Does nothing for a tab
     /// without a file or a file without a known language.
+    ///
+    /// What can be folded in them follows the text as well: see `lsp_folding.rs`.
     pub(crate) fn highlight_view(&mut self, view: EntityId, cx: &mut Context<Self>) {
+        self.colour_view(view, cx);
+        self.give_fold_blocks(view, cx);
+    }
+
+    fn colour_view(&mut self, view: EntityId, cx: &mut Context<Self>) {
         let Some(editor) = self.editor_of(view, cx) else {
             return;
         };
@@ -476,14 +483,9 @@ impl Workspace {
         };
         embed_languages(syntax, cx);
         let spans = syntax.spans().to_vec();
-        // What can be folded is what the syntax says, too.
-        let blocks = syntax.blocks();
         for view in file.views.clone() {
             if let Some(editor) = self.editor_of(view, cx) {
-                editor.update(cx, |editor, cx| {
-                    editor.set_highlights(spans.clone(), cx);
-                    editor.set_fold_blocks(Some(blocks.clone()), cx);
-                });
+                editor.update(cx, |editor, cx| editor.set_highlights(spans.clone(), cx));
             }
         }
     }

@@ -9627,6 +9627,103 @@ fn go_to_definition_asks_the_language_server_and_goes_there(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn the_folding_ranges_of_a_language_server_are_those_that_fold(cx: &mut TestAppContext) {
+    use crate::asked_diagnostics::TYPING_PAUSE;
+    let folder = TestFolder::new(
+        "lsp-folding",
+        &[
+            "app/cards.toml",
+            "app/a.card",
+            "broken/cards.toml",
+            "broken/b.card",
+        ],
+    );
+    let files = ["app/a.card", "broken/b.card"].map(|file| folder.0.join(file));
+    // By its indentation, the second line and the two after it are a block.
+    for file in &files {
+        std::fs::write(file, "one\ntwo\n  three\n  four\nfive\nsix\n").unwrap();
+    }
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&["--fold".to_owned()], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&files[0], window, cx);
+    });
+    let roots = [("app", "cards/deck"), ("broken", "cards/deck")];
+    expect_project_roots(&workspace, &roots, cx);
+    let editor = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
+            view.downcast::<Editor>().unwrap()
+        })
+    };
+    // Waits until the active editor was given `expected` to fold, doing meanwhile what the
+    // workspace does every `WATCH_INTERVAL`.
+    let wait_for = |expected: Option<Vec<std::ops::RangeInclusive<usize>>>,
+                    cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        loop {
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+            let given = editor(cx).read_with(cx, |editor, _| editor.fold_blocks());
+            if given == expected {
+                return;
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "waiting for {expected:?}, there was {given:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let fold_all = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("cmd-k cmd-0");
+        cx.run_until_parked();
+        let folded = editor(cx).read_with(cx, |editor, _| editor.folded_lines());
+        cx.simulate_keystrokes("cmd-k cmd-j");
+        folded
+    };
+
+    // What the server says of the file as it was opened, in the order of the text.
+    wait_for(Some(vec![0..=1, 2..=3]), cx);
+    assert_eq!(fold_all(cx), [0, 2]);
+    // After a change that is of another text: until the server is asked again, once the
+    // typing stops, and answers, the file folds by its indentation.
+    cx.simulate_input("x");
+    assert_eq!(
+        editor(cx).read_with(cx, |editor, _| editor.fold_blocks()),
+        None
+    );
+    assert_eq!(fold_all(cx), [1]);
+    cx.executor().advance_clock(TYPING_PAUSE);
+    wait_for(Some(vec![0..=2, 2..=3]), cx);
+    // The other tab of the file folds the same.
+    cx.simulate_keystrokes("cmd-\\");
+    cx.run_until_parked();
+    wait_for(Some(vec![0..=2, 2..=3]), cx);
+
+    // A server that refuses: by indentation.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&files[1], window, cx);
+    });
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(500) {
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_language_servers(cx);
+            workspace.sync_documents(cx);
+        });
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        editor(cx).read_with(cx, |editor, _| editor.fold_blocks()),
+        None
+    );
+    assert_eq!(fold_all(cx), [1]);
+}
+
+#[gpui::test]
 fn format_document_makes_the_changes_the_language_server_says(cx: &mut TestAppContext) {
     let folder = TestFolder::new("lsp-formatting", &["app/cards.toml", "app/a.card"]);
     let file = folder.0.join("app/a.card");
