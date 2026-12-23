@@ -14224,6 +14224,21 @@ fn the_debug_panel_lists_the_debug_sessions_to_select_stop_and_restart_each(
             CallStackRow::Thread { .. } => None,
         })
     };
+    // Waits until the call stack listed has `wanted` on top: the frames of a session
+    // arrive after its row says that it has stopped.
+    let wait_top = |wanted: &str, cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        loop {
+            cx.run_until_parked();
+            let top = top(cx);
+            if top.as_deref() == Some(wanted) {
+                return;
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "the top frame is {top:?}, not {wanted:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
     assert_eq!(rows(cx), []);
     assert!(cx.debug_bounds("debug-session-1").is_none());
 
@@ -14235,7 +14250,7 @@ fn the_debug_panel_lists_the_debug_sessions_to_select_stop_and_restart_each(
         &[row(1, "Debug card", false), row(2, "Debug dice", true)],
         cx,
     );
-    assert_eq!(top(cx).as_deref(), Some("b.dice:2"));
+    wait_top("b.dice:2", cx);
 
     // A click selects one: the call stack is its.
     click("debug-session-1", cx);
@@ -14243,7 +14258,7 @@ fn the_debug_panel_lists_the_debug_sessions_to_select_stop_and_restart_each(
         rows(cx),
         [row(1, "Debug card", true), row(2, "Debug dice", false)]
     );
-    assert_eq!(top(cx).as_deref(), Some("a.card:3"));
+    wait_top("a.card:3", cx);
 
     // Its Stop ends that one alone, and does not select it.
     click("debug-session-stop-2", cx);
@@ -14262,7 +14277,7 @@ fn the_debug_panel_lists_the_debug_sessions_to_select_stop_and_restart_each(
         &[row(3, "Debug dice", false), row(4, "Debug card", true)],
         cx,
     );
-    assert_eq!(top(cx).as_deref(), Some("a.card:3"));
+    wait_top("a.card:3", cx);
 
     click("debug-session-stop-4", cx);
     wait(&[row(3, "Debug dice", true)], cx);
