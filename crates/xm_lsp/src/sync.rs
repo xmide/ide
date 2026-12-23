@@ -45,8 +45,9 @@ pub fn client_capabilities() -> ClientCapabilities {
                 prepare_support_default_behavior: Some(PrepareSupportDefaultBehavior::IDENTIFIER),
                 ..RenameClientCapabilities::default()
             }),
-            // Without this a server may leave the tags out.
+            // Without these a server may leave the related places and the tags out.
             publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
+                related_information: Some(true),
                 tag_support: Some(TagSupport {
                     value_set: vec![DiagnosticTag::UNNECESSARY, DiagnosticTag::DEPRECATED],
                 }),
@@ -241,10 +242,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_client_says_it_knows_unnecessary_and_deprecated_code() {
+    fn the_client_says_what_it_knows_of_a_diagnostic() {
         let said = serde_json::to_value(client_capabilities()).unwrap();
-        let tags = &said["textDocument"]["publishDiagnostics"]["tagSupport"];
-        assert_eq!(*tags, json!({"valueSet": [1, 2]}));
+        let known = &said["textDocument"]["publishDiagnostics"];
+        // Unnecessary and deprecated code.
+        assert_eq!(known["tagSupport"], json!({"valueSet": [1, 2]}));
+        assert_eq!(known["relatedInformation"], json!(true));
     }
 
     #[test]

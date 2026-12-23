@@ -139,7 +139,12 @@ fn diagnose_beside(uri: &Value) {
     error["codeDescription"] = json!({"href": "https://example.com/308"});
     error["tags"] = json!([1]);
     let place = json!({"uri": uri, "range": error["range"]});
-    error["relatedInformation"] = json!([{"location": place, "message": "because of this"}]);
+    // One is in no file.
+    let nowhere = json!({"uri": "fake:/deck", "range": error["range"]});
+    error["relatedInformation"] = json!([
+        {"location": nowhere, "message": "made up"},
+        {"location": place, "message": "because of this"},
+    ]);
     let warning = diagnostic(90, 5, 9, 2, "a warning");
     let quiet = json!(format!("{folder}/quiet.card"));
     publish(&quiet, None, json!([error, warning]));

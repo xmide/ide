@@ -8413,7 +8413,7 @@ fn the_problems_of_a_file_are_kept_whole_whether_it_is_open_or_not(cx: &mut Test
     assert_eq!(problem.code_link.as_deref(), link);
     let unnecessary = xm_lsp::lsp_types::DiagnosticTag::UNNECESSARY;
     assert_eq!(problem.tags, std::slice::from_ref(&unnecessary));
-    assert_eq!(problem.related[0].message, "because of this");
+    assert_eq!(problem.related[1].message, "because of this");
 
     // Opened: underlined with what is known, for the server says nothing more. The one past
     // the end of the text is listed at its end, with nothing there to underline.
@@ -8707,6 +8707,8 @@ fn the_problems_panel_lists_them_by_file_and_goes_to_them(cx: &mut TestAppContex
         "Warning a warning 2:1",
         "quiet.card",
         "Error an error 2:1",
+        // The place it has to do with. The one that is in no file has no row.
+        "- because of this a.card 2:1",
         "Warning a warning 91:6",
     ];
     assert_eq!(rows(cx), expected);
@@ -8735,10 +8737,10 @@ fn the_problems_panel_lists_them_by_file_and_goes_to_them(cx: &mut TestAppContex
     assert_eq!(shown_of(cx), (2, 6));
     assert!(cx.debug_bounds("problems-shown").is_some());
     filter("a warn", cx);
-    let warnings = [&all[0], &all[2], &all[3], &all[5], &all[6], &all[8]];
+    let warnings = [&all[0], &all[2], &all[3], &all[5], &all[6], &all[9]];
     assert_eq!(rows(cx).iter().collect::<Vec<_>>(), warnings);
     filter("308", cx);
-    assert_eq!(rows(cx), all[6..8]);
+    assert_eq!(rows(cx), all[6..9]);
     filter("fake", cx);
     assert_eq!(rows(cx), all);
     filter("nothing has this", cx);
@@ -8761,7 +8763,7 @@ fn the_problems_panel_lists_them_by_file_and_goes_to_them(cx: &mut TestAppContex
     click("problem-row-0", cx);
     cx.simulate_keystrokes("cmd-f");
     cx.simulate_input("quiet");
-    assert_eq!(rows(cx).len(), 3);
+    assert_eq!(rows(cx).len(), 4);
     filter("", cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.show_bottom_panel(&id, window, cx);
@@ -8796,11 +8798,27 @@ fn the_problems_panel_lists_them_by_file_and_goes_to_them(cx: &mut TestAppContex
     assert_eq!(rows(cx)[3..5], ["> a.card.other", "quiet.card"]);
     click("problem-row-5", cx);
     assert_eq!(cursor(cx), "2:1");
-    let active = workspace.read_with(cx, |workspace, _| {
-        workspace.open_files.last().unwrap().path.clone()
-    });
-    assert_eq!(active, quiet.canonicalize().unwrap());
-    cx.simulate_keystrokes("up");
+    let active = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.active_editor(cx).unwrap().entity_id();
+            let mut files = workspace.open_files.iter();
+            let file = files.find(|file| file.views.contains(&view)).unwrap();
+            file.path.canonicalize().unwrap()
+        })
+    };
+    assert_eq!(active(cx), quiet.canonicalize().unwrap());
+
+    // So does one on a related place, in its own file, and Left goes from it to its problem
+    // and from there to the file.
+    cx.simulate_keystrokes("down");
+    assert_eq!(rows(cx)[6], "> - because of this a.card 2:1");
+    cx.run_until_parked();
+    click("problem-row-6", cx);
+    assert_eq!(active(cx), first.canonicalize().unwrap());
+    assert_eq!(cursor(cx), "2:1");
+    cx.simulate_keystrokes("left");
+    assert_eq!(rows(cx)[5], "> Error an error 2:1");
+    cx.simulate_keystrokes("left");
     assert_eq!(rows(cx)[4], "> quiet.card");
 
     // A file with warnings only is after those with errors, and the row stays selected.
@@ -8821,9 +8839,9 @@ fn the_problems_panel_lists_them_by_file_and_goes_to_them(cx: &mut TestAppContex
     });
     cx.run_until_parked();
     let texts = rows(cx);
-    assert_eq!(texts.len(), 20_008);
+    assert_eq!(texts.len(), 20_009);
     assert_eq!(texts[4], "> quiet.card");
-    assert_eq!(texts[7], "many.card");
+    assert_eq!(texts[8], "many.card");
     assert!(cx.debug_bounds("problem-row-0").is_some());
     assert!(cx.debug_bounds("problem-row-10000").is_none());
 

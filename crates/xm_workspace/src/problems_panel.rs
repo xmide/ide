@@ -11,6 +11,10 @@
 //! A click on a problem shows it in its file, and Enter does and goes there; on a file, they
 //! close or open it. Up and Down walk the rows, Left and Right close and open a file.
 //!
+//! The other places a problem has to do with, if its server says any, are rows under it,
+//! each with what is said there, and are gone to in the same way. They are where the server
+//! said, and do not follow edits as the problem does.
+//!
 //! Over the list, a field keeps the problems with what is typed in it, and a button for each
 //! severity hides those of it. They are only about what is listed: the counts in the status
 //! bar and in the tab, and Go to Next Problem, are of all the problems.
@@ -28,6 +32,8 @@ use gpui::{
 };
 use xm_editor::{Editor, EditorEvent};
 use xm_icons::{Icon, icon};
+use xm_lsp::file_path;
+use xm_lsp::lsp_types::Position;
 use xm_text::Selection;
 use xm_theme::ThemeColors;
 
@@ -36,12 +42,21 @@ use crate::icon_button::icon_button;
 use crate::rail::render_badge;
 use crate::{ListedProblem, Problem, Severity, Workspace};
 
-/// A row of the panel: a file, or the problem at an index of its list in
-/// [`Workspace::problems`].
+/// A row of the panel: a file, the problem at an index of its list in
+/// [`Workspace::problems`], or one of the related places of that problem.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
     path: Rc<Path>,
     problem: Option<usize>,
+    /// The index in [`Problem::related`].
+    related: Option<usize>,
+}
+
+impl Row {
+    /// How many rows it is under.
+    fn depth(&self) -> usize {
+        usize::from(self.problem.is_some()) + usize::from(self.related.is_some())
+    }
 }
 
 /// The row the user is on.
@@ -51,6 +66,8 @@ struct Selected {
     path: Rc<Path>,
     /// The problem and the line it was on, unless it is the row of the file.
     problem: Option<(Problem, u32)>,
+    /// Which of the related places of the problem, if it is the row of one.
+    related: Option<usize>,
 }
 
 /// The severities there is a button for, in the order of the buttons, and what the button
@@ -98,10 +115,13 @@ fn is_listed(problem: &Problem) -> bool {
     problem.severity != Severity::Hint
 }
 
-/// The files of the list, each with the indexes of its problems, and how many problems
-/// there would be without the filter.
+/// The index of a problem, and those of its related places that have a row.
+type ListedIndexes = (usize, Vec<usize>);
+
+/// The files of the list, each with its problems, and how many problems there would be
+/// without the filter.
 struct Listed {
-    files: Vec<(PathBuf, Vec<usize>)>,
+    files: Vec<(PathBuf, Vec<ListedIndexes>)>,
     all: usize,
 }
 
@@ -197,6 +217,8 @@ impl ProblemsPanel {
                     .first()
                     .map(|index| problems[*index].problem.severity)
                 {
+                    let related = |index: usize| (index, related_of(problems[index].problem));
+                    let listed: Vec<_> = listed.into_iter().map(related).collect();
                     files.push((worst, path.to_path_buf(), listed));
                 }
             }
@@ -220,13 +242,18 @@ impl ProblemsPanel {
         for (path, order) in listed.files {
             let is_open = !self.closed.contains(&path);
             let path: Rc<Path> = path.into();
-            let row = |problem| Row {
+            let row = |problem, related| Row {
                 path: path.clone(),
                 problem,
+                related,
             };
-            rows.push(row(None));
-            if is_open {
-                rows.extend(order.into_iter().map(|index| row(Some(index))));
+            rows.push(row(None, None));
+            if !is_open {
+                continue;
+            }
+            for (problem, related) in order {
+                rows.push(row(Some(problem), None));
+                rows.extend(related.into_iter().map(|it| row(Some(problem), Some(it))));
             }
         }
         rows
@@ -249,7 +276,8 @@ impl ProblemsPanel {
             _ => None,
         };
         let of_file = rows.iter().enumerate();
-        let of_file = of_file.filter(|(_, row)| row.path == selected.path);
+        let of_file =
+            of_file.filter(|(_, row)| row.path == selected.path && row.related == selected.related);
         let same = of_file.filter_map(|(index, row)| Some((distance(row)?, index)));
         let last = rows.len().checked_sub(1)?;
         Some(
@@ -267,6 +295,7 @@ impl ProblemsPanel {
             index,
             path: row.path.clone(),
             problem: listed,
+            related: row.related,
         });
         cx.notify();
     }
@@ -305,10 +334,15 @@ impl ProblemsPanel {
             return;
         };
         self.select(index, &rows, cx);
-        match self.with_problem(row, cx, |it| it.place()) {
+        let goes_to = self.with_problem(row, cx, |it| match row.related {
+            Some(related) => related_place(it, related),
+            None => Some((row.path.to_path_buf(), it.place())),
+        });
+        match goes_to {
             Some(place) => {
                 let _ = self.workspace.update(cx, |workspace, cx| {
-                    workspace.go_to_problem(&row.path, place, window, cx)
+                    let (path, place) = place?;
+                    Some(workspace.go_to_problem(&path, place, window, cx))
                 });
             }
             None => self.set_open(&row.path, self.closed.contains(&*row.path), cx),
@@ -337,9 +371,10 @@ impl ProblemsPanel {
             ("up", Some(at)) => at.saturating_sub(1),
             ("down", Some(at)) => (at + 1).min(rows.len() - 1),
             ("up" | "down", None) => 0,
-            // From a problem to its file, and closes that.
+            // To the row it is under, up to the file, and closes that.
             ("left", Some(at)) if rows[at].problem.is_some() => {
-                let above = rows[..at].iter().rposition(|row| row.problem.is_none());
+                let depth = rows[at].depth();
+                let above = rows[..at].iter().rposition(|row| row.depth() < depth);
                 above.unwrap_or(0)
             }
             ("left" | "right", Some(at)) if rows[at].problem.is_none() => {
@@ -393,9 +428,12 @@ impl ProblemsPanel {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.activate(index, false, window, cx);
                 }));
-            let line = match row.problem {
-                Some(problem) => problem_row(line.pl_8(), listed.get(problem)?, &colors),
-                None => {
+            let line = match (row.problem, row.related) {
+                (Some(problem), Some(related)) => {
+                    related_row(line.pl_16(), listed.get(problem)?, related, &colors)?
+                }
+                (Some(problem), None) => problem_row(line.pl_8(), listed.get(problem)?, &colors),
+                (None, _) => {
                     let count = filter.listed(&row.path, listed).len();
                     let mark = match self.closed.contains(&*row.path) {
                         true => Icon::ChevronRight,
@@ -485,6 +523,13 @@ impl ProblemsPanel {
         let text = |(index, row): (usize, &Row)| {
             let mark = if selected == Some(index) { "> " } else { "" };
             let said = self.with_problem(row, cx, |it| {
+                if let Some(related) = row.related {
+                    let (path, (start, _)) = related_place(it, related).unwrap();
+                    let name = path.file_name().unwrap().to_string_lossy();
+                    let message = &it.problem.related[related].message;
+                    let place = format!("{}:{}", start.line + 1, start.character + 1);
+                    return format!("- {message} {name} {place}");
+                }
                 let start = it.start();
                 let place = format!("{}:{}", start.line + 1, start.character + 1);
                 format!("{:?} {} {place}", it.problem.severity, it.problem.message)
@@ -505,6 +550,47 @@ fn file_words(path: &Path, folder: Option<&Path>) -> (SharedString, SharedString
     (words(name), words(inside.unwrap_or(above)))
 }
 
+/// Which of the related places of a problem have a row: those in a file, for there is
+/// nowhere to go to for another.
+fn related_of(problem: &Problem) -> Vec<usize> {
+    let related = problem.related.iter().enumerate();
+    let in_file = related.filter(|(_, it)| file_path(&it.location.uri).is_some());
+    in_file.map(|(index, _)| index).collect()
+}
+
+/// The file and the place in it of one of the related places of a problem.
+fn related_place(listed: &ListedProblem, related: usize) -> Option<(PathBuf, ProblemPlace)> {
+    let location = &listed.problem.related.get(related)?.location;
+    // The same server says both.
+    let (_, encoding) = listed.place();
+    Some((file_path(&location.uri)?, (location.range.start, encoding)))
+}
+
+/// What a row says of where it goes to.
+fn place_words(place: Position) -> String {
+    format!("[Ln {}, Col {}]", place.line + 1, place.character + 1)
+}
+
+/// Fills the row of a related place: the first line of what is said there, its file and
+/// where it is in it.
+fn related_row<E: ParentElement>(
+    row: E,
+    listed: &ListedProblem,
+    related: usize,
+    colors: &ThemeColors,
+) -> Option<E> {
+    let (path, (start, _)) = related_place(listed, related)?;
+    let message = &listed.problem.related.get(related)?.message;
+    let message = message.lines().next().unwrap_or_default().to_owned();
+    let (name, _) = file_words(&path, None);
+    let muted = || div().flex_none().text_color(colors.text_muted);
+    let row = row.child(div().min_w_0().one_line().child(message));
+    Some(
+        row.child(muted().child(name))
+            .child(muted().child(place_words(start))),
+    )
+}
+
 /// Fills the row of a problem: how bad it is, the first line of its message, what found it
 /// with the code it gives it, and where it is.
 fn problem_row<E: ParentElement>(row: E, listed: &ListedProblem, colors: &ThemeColors) -> E {
@@ -516,8 +602,7 @@ fn problem_row<E: ParentElement>(row: E, listed: &ListedProblem, colors: &ThemeC
         Some(code) => format!("{source}({code})"),
         None => source.to_owned(),
     };
-    let start = listed.start();
-    let place = format!("[Ln {}, Col {}]", start.line + 1, start.character + 1);
+    let place = place_words(listed.start());
     let muted = |text: String| div().flex_none().text_color(colors.text_muted).child(text);
     row.child(icon(drawing, px(14.0), color))
         .child(div().min_w_0().one_line().child(message.to_owned()))
