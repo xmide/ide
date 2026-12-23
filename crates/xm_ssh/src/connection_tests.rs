@@ -206,3 +206,26 @@ fn a_machine_of_the_user_is_connected_to() {
     connection.close();
     fs::remove_dir(&folder).unwrap();
 }
+
+#[test]
+fn a_connection_left_open_ends_with_the_server_of_its_test() {
+    let Some(server) = Server::start("left") else {
+        return;
+    };
+    // Kept past the server, as a window that a test leaves keeps its own.
+    let connection = server.open("test").unwrap();
+    assert!(is_running(master_of(&connection)));
+    drop(server);
+    let started = std::time::Instant::now();
+    let ended = || {
+        let mut master = connection.0.master.lock().unwrap();
+        matches!(master.as_mut().unwrap().try_wait(), Ok(Some(_)))
+    };
+    while !ended() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "ssh is still there"
+        );
+        thread::sleep(LOOK_EVERY);
+    }
+}

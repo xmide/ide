@@ -16,7 +16,7 @@ use crate::platform::private_folder;
 use crate::{Cancel, ConnectError, Connection, Destination, Ssh};
 
 /// An sshd on a port of this machine that lets one key in, and the files to reach it. Ended
-/// and deleted with the value.
+/// and deleted with the value, and so are the connections to it that are still open.
 pub struct Server {
     pub folder: PathBuf,
     pub port: u16,
@@ -147,10 +147,33 @@ impl Server {
     pub fn sockets(&self) -> usize {
         fs::read_dir(self.folder.join("s")).map_or(0, Iterator::count)
     }
+
+    /// Ends the ssh of every connection that is still open: one that a test left to a
+    /// window, which is never closed, would stay when the test process is gone.
+    fn close_connections(&self) {
+        let sockets = fs::read_dir(self.folder.join("s")).into_iter().flatten();
+        for socket in sockets.flatten().map(|it| it.path()) {
+            // Where the questions of an ssh that is connecting arrive: not a connection.
+            if socket.extension().is_some() {
+                continue;
+            }
+            let _ = Command::new("ssh")
+                .arg("-F")
+                .arg(self.folder.join("config"))
+                .arg("-S")
+                .arg(&socket)
+                .args(["-O", "exit", "--", "test"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
+        self.close_connections();
         let _ = self.sshd.kill();
         let _ = self.sshd.wait();
         let _ = fs::remove_dir_all(&self.folder);
