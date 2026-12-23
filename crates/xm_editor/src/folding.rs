@@ -9,12 +9,19 @@
 //! side of the fold. Anything else that puts a cursor there (a jump, a search result, an
 //! undo) unfolds what hides it: [`Editor::reveal_cursors`], before every draw.
 
-use gpui::Context;
+use std::collections::HashSet;
+
+use gpui::{Context, Div, MouseButton, MouseDownEvent, Stateful, Window, div, prelude::*, px};
+use xm_icons::{Icon, icon};
 use xm_text::{Buffer, Movement, Point, Selection, Selections};
 
 use crate::Editor;
 use crate::document::Change;
 use crate::fold::{Block, blocks_by_indentation};
+
+/// The width of what the gutter has between the line numbers and the text: the chevrons
+/// that fold.
+pub(crate) const FOLD_COLUMN: gpui::Pixels = px(14.0);
 
 impl Editor {
     /// The first line of every fold, in order.
@@ -75,6 +82,76 @@ impl Editor {
         if self.folds.unfold_all() {
             self.folds_changed(cx);
         }
+    }
+
+    /// Folds the block that begins at `line`, or unfolds it if it is folded.
+    pub fn toggle_fold(&mut self, line: usize, cx: &mut Context<Self>) {
+        let changed = match self.folds.fold_at(line) {
+            Some(_) => self.folds.unfold(line),
+            None => {
+                let block = self.blocks().into_iter().find(|block| block.first == line);
+                block.is_some_and(|block| self.folds.fold(block))
+            }
+        };
+        if changed {
+            self.folds_changed(cx);
+        }
+    }
+
+    /// The pointer is over the gutter, or left it: over it, every line that can be folded
+    /// shows it.
+    pub(crate) fn set_gutter_pointed(&mut self, pointed: bool, cx: &mut Context<Self>) {
+        if pointed != self.gutter_pointed {
+            self.gutter_pointed = pointed;
+            cx.notify();
+        }
+    }
+
+    /// The lines that show in the gutter that they can be folded: none unless the pointer
+    /// is over it.
+    pub(crate) fn foldable_lines(&self) -> HashSet<usize> {
+        match self.gutter_pointed {
+            true => self.blocks().into_iter().map(|block| block.first).collect(),
+            false => HashSet::new(),
+        }
+    }
+
+    /// Whether `line` has a chevron in the gutter, `foldable` being the lines that show
+    /// that they can be folded, and if so whether it is that of a folded line.
+    fn chevron_of(&self, line: usize, foldable: &HashSet<usize>) -> Option<bool> {
+        let folded = self.folds.fold_at(line).is_some();
+        (folded || foldable.contains(&line)).then_some(folded)
+    }
+
+    /// What the gutter has after the number of `line`, as wide as [`FOLD_COLUMN`]: if the
+    /// line is folded, a chevron to the right that unfolds it; if it is one of `foldable`,
+    /// one that points down and folds it; or else nothing.
+    pub(crate) fn fold_chevron(
+        &self,
+        line: usize,
+        foldable: &HashSet<usize>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let cell = div().id(("fold", line)).flex_none().w(FOLD_COLUMN);
+        let Some(folded) = self.chevron_of(line, foldable) else {
+            return cell;
+        };
+        let colors = xm_theme::colors(cx);
+        let (shape, color) = match folded {
+            true => (Icon::ChevronRight, colors.text),
+            false => (Icon::ChevronDown, colors.text_muted),
+        };
+        let pressed =
+            move |editor: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+                editor.toggle_fold(line, cx);
+            };
+        cell.debug_selector(|| format!("fold-chevron-{line}"))
+            .h_full()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(icon(shape, px(12.0), color))
+            .on_mouse_down(MouseButton::Left, cx.listener(pressed))
     }
 
     /// The folds are others: the rows are made again, and a cursor in a line that is hidden
@@ -299,6 +376,69 @@ mod tests {
         );
         // The end of the text is not hidden here, and is gone to.
         assert_eq!(after("cmd-down", &editor, cx).1, (TEXT.len(), TEXT.len()));
+    }
+
+    /// The middle of the chevron in the gutter of each of these lines that has one.
+    fn chevrons(cx: &mut VisualTestContext) -> Vec<(usize, gpui::Point<gpui::Pixels>)> {
+        const NAMES: [&str; 3] = ["fold-chevron-0", "fold-chevron-1", "fold-chevron-5"];
+        let lines = [0, 1, 5].into_iter().zip(NAMES);
+        let shown = lines.filter_map(|(line, name)| Some((line, cx.debug_bounds(name)?.center())));
+        shown.collect()
+    }
+
+    /// The lines with a chevron in the gutter, and whether it is that of a folded line.
+    /// Not by what is drawn: GPUI keeps the bounds of what was drawn once.
+    fn chevron_lines(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<(usize, bool)> {
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let foldable = editor.foldable_lines();
+            let chevron = |line| Some((line, editor.chevron_of(line, &foldable)?));
+            (0..9).filter_map(chevron).collect()
+        })
+    }
+
+    #[gpui::test]
+    fn blocks_are_folded_and_unfolded_with_a_click_in_the_gutter(cx: &mut TestAppContext) {
+        let (editor, cx) = folding(cx);
+        assert!(chevrons(cx).is_empty(), "the pointer is in the text");
+        // Over the gutter, on any line: the lines that begin a block show it.
+        let width = editor.read_with(cx, |editor, _| editor.gutter_width);
+        let in_gutter = at(8, 0.0, &editor, cx) - gpui::point(width / 2.0, px(0.0));
+        cx.simulate_mouse_move(in_gutter, None, Modifiers::default());
+        assert_eq!(
+            chevron_lines(&editor, cx),
+            [(0, false), (1, false), (5, false)]
+        );
+        assert_eq!(chevrons(cx).len(), 3);
+        // A click on one folds its block. The cursor was not in it and stays.
+        let chevron = chevrons(cx)[2].1;
+        let cursor = editor.read_with(cx, |editor, _| editor.selection());
+        cx.simulate_click(chevron, Modifiers::default());
+        assert_eq!(
+            after("", &editor, cx),
+            (vec![5], (cursor.anchor(), cursor.head()))
+        );
+        assert_eq!(drawn(&editor, cx)[5..], ["fn d() {", "}", "end"]);
+        // Folded, the line shows it without the pointer, and no other does.
+        let in_text = at(7, 3.0, &editor, cx);
+        cx.simulate_mouse_move(in_text, None, Modifiers::default());
+        assert_eq!(chevron_lines(&editor, cx), [(5, true)]);
+        // A click there unfolds it, the pointer being over the gutter again.
+        cx.simulate_mouse_move(chevron, None, Modifiers::default());
+        cx.simulate_click(chevron, Modifiers::default());
+        assert!(after("", &editor, cx).0.is_empty());
+        assert_eq!(
+            chevron_lines(&editor, cx),
+            [(0, false), (1, false), (5, false)]
+        );
+        // The outer block, over one folded inside it.
+        for line in [1, 0] {
+            let chevron = chevrons(cx)[line].1;
+            cx.simulate_click(chevron, Modifiers::default());
+            cx.run_until_parked();
+        }
+        assert_eq!(after("", &editor, cx).0, [0]);
+        assert_eq!(drawn(&editor, cx)[..2], ["fn a() {", "}"]);
     }
 
     #[gpui::test]

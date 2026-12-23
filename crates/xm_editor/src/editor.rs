@@ -218,6 +218,8 @@ pub struct Editor {
     /// What is folded, and the text those folds are of. See `folding.rs`.
     pub(crate) folds: crate::fold::Folds,
     pub(crate) folds_text: Buffer,
+    /// Whether the pointer is over the gutter.
+    pub(crate) gutter_pointed: bool,
     /// See `row_moves.rs`.
     pub(crate) row_goals: crate::row_moves::RowGoals,
     /// How many cells wide the rows are while lines are wrapped; `None` while they are not.
@@ -321,6 +323,7 @@ impl Editor {
             row_goals: Default::default(),
             folds: Default::default(),
             folds_text: Buffer::new(),
+            gutter_pointed: false,
             wrap_width: None,
             wrap_override: None,
             #[cfg(test)]
@@ -1651,6 +1654,10 @@ impl Render for Editor {
         let digits = line_count.to_string().len();
         let marker_width = self.marker_column_width(cx);
         self.gutter_width = char_width * digits as f32 + px(28.0) + marker_width;
+        let foldable = self.foldable_lines();
+        let pointed = |editor: &mut Self, over: &bool, _: &mut Window, cx: &mut Context<Self>| {
+            editor.set_gutter_pointed(*over, cx);
+        };
         let (markers, marker_tooltip) = match marker_width > px(0.0) && !self.single_line {
             true => {
                 let rows = drawn_rows.iter().map(|row| (row.line, row.first));
@@ -1666,6 +1673,8 @@ impl Render for Editor {
                 .child(text)
         });
         let gutter = div()
+            .id("gutter")
+            .on_hover(cx.listener(pointed))
             .flex_none()
             .flex()
             .w(self.gutter_width)
@@ -1680,10 +1689,14 @@ impl Render for Editor {
                     .flex()
                     .flex_col()
                     .items_end()
-                    .pr_3()
-                    // A line has its number on its first row.
+                    // A line has its number on its first row, and after it what folds it.
                     .children(drawn_rows.iter().map(|drawn| {
-                        row().children(drawn.first.then(|| (drawn.line + 1).to_string()))
+                        let number = drawn.first.then(|| (drawn.line + 1).to_string());
+                        let fold = match drawn.first && !self.single_line {
+                            true => self.fold_chevron(drawn.line, &foldable, cx),
+                            false => div().id("no-fold").w(crate::folding::FOLD_COLUMN),
+                        };
+                        row().flex().children(number).child(fold)
                     })),
             );
 

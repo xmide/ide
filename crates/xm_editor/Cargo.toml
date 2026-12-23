@@ -12,6 +12,7 @@ xm_actions.workspace = true
 xm_markdown.workspace = true
 xm_settings.workspace = true
 xm_text.workspace = true
+xm_icons.workspace = true
 xm_theme.workspace = true
 
 [dev-dependencies]
