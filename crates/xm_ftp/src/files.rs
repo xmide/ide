@@ -8,18 +8,27 @@
 //! A folder is listed with `MLSD`, whose answer is the same on every server, and with
 //! `LIST` where the server has none. FTP does not say where a link leads: a link is a
 //! folder if the server lets it be entered, and the real path of a file is its path
-//! made whole.
+//! made whole. Some servers do not even say in `MLSD` that a name is a link, and show
+//! what it leads to: before a folder is deleted with what is in it, and before a file
+//! is put in the place of another, `LIST` is asked too, which shows links as `ls` does.
+//!
+//! Saving a file sends another beside it, which then takes its place: a transfer that
+//! is cut leaves the file as it was. See [`Session::save`] for where that cannot be.
+//! FTP has no way to make a file only if none is there, nor to rename without
+//! replacing: what is there is looked at first, and something that appears between the
+//! look and the act is not seen.
 
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::channel::oneshot;
 use rustls::pki_types::CertificateDer;
 use suppaftp::list::{File, ListParser};
-use suppaftp::{FtpError, RustlsFtpStream, Status};
+use suppaftp::{FtpError, RustlsFtpStream, Status, TlsStream, TransferStream};
 use xm_project::{Delete, FileStamp, FileTask, Files, Listed, OpenError, holding_name};
 
 use crate::connect::{ConnectError, Server, connect, io_error};
@@ -27,7 +36,7 @@ use crate::connect::{ConnectError, Server, connect, io_error};
 type Job = Box<dyn FnOnce(&mut Session) + Send>;
 
 /// The connection, and what was learnt of the server on it.
-struct Session {
+pub(crate) struct Session {
     ftp: RustlsFtpStream,
     home: String,
     /// The server has no `MLSD`: folders are listed with `LIST`.
@@ -85,6 +94,15 @@ impl FtpFiles {
         &self.home
     }
 
+    /// What `ask` answers on the connection, waited for.
+    #[cfg(test)]
+    pub(crate) fn in_session<T: Send + 'static>(
+        &self,
+        ask: impl FnOnce(&mut Session) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        futures::executor::block_on(self.ask(ask))
+    }
+
     /// As against a server that has no `MLSD`.
     #[cfg(test)]
     pub(crate) fn without_mlsd(&self) {
@@ -133,12 +151,13 @@ fn sent(path: &Path) -> String {
 }
 
 impl Session {
-    /// What a folder has, each with whether it is a folder.
-    fn list(&mut self, path: &str) -> io::Result<Vec<Listed>> {
-        let files = match self.no_mlsd {
+    /// What a folder has, as the server lists it, without the folder itself and the
+    /// one above.
+    fn entries(&mut self, path: &str) -> io::Result<Vec<File>> {
+        let mut files = match self.no_mlsd {
             true => self.list_with_list(path)?,
             false => match self.ftp.mlsd(Some(path)) {
-                Ok(lines) => parsed(&lines, ListParser::parse_mlsd),
+                Ok(lines) => parsed(&lines, |line| ListParser::parse_mlsd(&link_as_link(line))),
                 Err(FtpError::UnexpectedResponse(response))
                     if matches!(
                         response.status,
@@ -151,12 +170,15 @@ impl Session {
                 Err(error) => return Err(io_error(error)),
             },
         };
+        files.retain(|file| file.name() != "." && file.name() != "..");
+        Ok(files)
+    }
+
+    /// What a folder has, each with whether it is a folder.
+    fn list(&mut self, path: &str) -> io::Result<Vec<Listed>> {
         let mut listed = Vec::new();
-        for file in files {
+        for file in self.entries(path)? {
             let name = file.name();
-            if name == "." || name == ".." {
-                continue;
-            }
             let is_directory = match file.is_symlink() {
                 true => self.can_be_entered(&format!("{}/{name}", path.trim_end_matches('/'))),
                 false => file.is_directory(),
@@ -238,15 +260,206 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Whether something is at `path`: a file, a folder, or a link to one.
+    fn is_there(&mut self, path: &str) -> bool {
+        self.stamp(path).is_some() || self.can_be_entered(path)
+    }
+
+    /// Replaces what the file at `path` has with what `bytes` gives, or makes the file.
+    ///
+    /// The bytes go to a new file beside it, which then takes its place: if the transfer
+    /// is cut, the file is as it was. The new file is given the permissions of the old
+    /// one where the server says them and takes `SITE CHMOD`; elsewhere it has the ones
+    /// the server gives a new file.
+    ///
+    /// Where the server does not put one file in the place of another, the old one is
+    /// removed and then the new one named: between the two there is no file by that
+    /// name, and the new one is beside it. Where no file can be made in the folder, and
+    /// for a file opened by a link, the file is written where it is: only then can it be
+    /// left half written.
+    pub(crate) fn save(&mut self, path: &str, bytes: &mut dyn Read) -> io::Result<()> {
+        let old = self.ftp.mlst(Some(path)).ok();
+        if old.is_none() && self.ftp.size(path).is_err() {
+            return self.send(path, bytes);
+        }
+        // A link stays a link: written through, since another file in its place would
+        // not be one, and FTP does not say where it leads.
+        let (folder, name) = parent_and_name(path);
+        if self.links_in(folder).iter().any(|link| link == name) {
+            return self.send(path, bytes);
+        }
+        let new = beside(path);
+        // Nothing of `bytes` is taken before the server lets the new file be made.
+        let Ok(transfer) = self.ftp.put_with_stream(&new) else {
+            return self.send(path, bytes);
+        };
+        receive(transfer, bytes).inspect_err(|_| {
+            let _ = self.ftp.rm(&new);
+        })?;
+        if let Some(mode) = old.as_deref().and_then(mode_in) {
+            let _ = self.ftp.site(format!("CHMOD {mode} {new}"));
+        }
+        if self.ftp.rename(new.as_str(), path).is_ok() {
+            return Ok(());
+        }
+        if let Err(error) = self.ftp.rm(path) {
+            let _ = self.ftp.rm(&new);
+            return Err(io_error(error));
+        }
+        self.ftp.rename(new.as_str(), path).map_err(|error| {
+            let error = io_error(error);
+            let message = format!("{error}; what was to be saved is at {new}");
+            io::Error::new(error.kind(), message)
+        })
+    }
+
+    /// Sends what `bytes` gives to the file at `path`, which is made or written over.
+    fn send(&mut self, path: &str, bytes: &mut dyn Read) -> io::Result<()> {
+        let transfer = self.ftp.put_with_stream(path).map_err(io_error)?;
+        receive(transfer, bytes)
+    }
+
+    /// Makes an empty file, or a folder, where nothing is.
+    fn create(&mut self, path: &str, directory: bool) -> io::Result<()> {
+        if self.is_there(path) {
+            return Err(taken(path));
+        }
+        match directory {
+            true => self.ftp.mkdir(path).map_err(io_error),
+            false => self.send(path, &mut io::empty()),
+        }
+    }
+
+    /// Gives what is at `from` the path `to`, if nothing else is there.
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        if self.is_there(to) {
+            // The same file under two spellings, as a change of case is where case is
+            // ignored: not a clash. It is the same if its folder lists the old name
+            // and not the new one, which then only finds the old.
+            let (folder, old) = parent_and_name(from);
+            let (to_folder, new) = parent_and_name(to);
+            let same = folder == to_folder && {
+                let listed = self.entries(folder)?;
+                let has = |name: &str| listed.iter().any(|file| file.name() == name);
+                has(old) && !has(new)
+            };
+            if !same {
+                return Err(taken(to));
+            }
+        }
+        self.ftp.rename(from, to).map_err(io_error)
+    }
+
+    /// Deletes the file at `path`, or the folder with everything in it. A link is
+    /// deleted, and what it leads to stays.
+    fn delete(&mut self, path: &str) -> io::Result<()> {
+        let (folder, name) = parent_and_name(path);
+        let listed = self.entries(folder)?;
+        let Some(found) = listed.iter().find(|file| file.name() == name) else {
+            let message = format!("{path} is not on the server.");
+            return Err(io::Error::new(io::ErrorKind::NotFound, message));
+        };
+        let folder = found.is_directory() && !self.links_in(folder).iter().any(|it| it == name);
+        match folder {
+            true => self.delete_folder(path),
+            false => self.ftp.rm(path).map_err(io_error),
+        }
+    }
+
+    fn delete_folder(&mut self, path: &str) -> io::Result<()> {
+        let links = self.links_in(path);
+        for file in self.entries(path)? {
+            let inside = format!("{}/{}", path.trim_end_matches('/'), file.name());
+            let folder = file.is_directory() && !links.iter().any(|it| it == file.name());
+            match folder {
+                true => self.delete_folder(&inside)?,
+                false => self.ftp.rm(&inside).map_err(io_error)?,
+            }
+        }
+        self.ftp.rmdir(path).map_err(io_error)
+    }
+
+    /// The names in a folder that are links, by either way of listing it: a server may
+    /// say so in one and not in the other.
+    fn links_in(&mut self, path: &str) -> Vec<String> {
+        let mut listed = self.entries(path).unwrap_or_default();
+        if !self.no_mlsd {
+            listed.extend(self.list_with_list(path).unwrap_or_default());
+        }
+        let links = listed.iter().filter(|file| file.is_symlink());
+        links.map(|file| file.name().to_owned()).collect()
+    }
+}
+
+/// Sends what `bytes` gives over a transfer that is open, and ends it. If `bytes` fails,
+/// the transfer is ended all the same, so that the server expects the next request: it
+/// cannot be told that the file is not whole, which is why a file is not sent to its
+/// own name.
+fn receive<T: TlsStream>(mut transfer: TransferStream<T>, bytes: &mut dyn Read) -> io::Result<()> {
+    let copied = io::copy(bytes, &mut transfer);
+    let ended = transfer.finish().map_err(io_error);
+    copied.and(ended)
+}
+
+/// The folder of a path and its name in it.
+fn parent_and_name(path: &str) -> (&str, &str) {
+    match path.trim_end_matches('/').rsplit_once('/') {
+        Some(("", name)) => ("/", name),
+        Some((folder, name)) => (folder, name),
+        None => (".", path),
+    }
+}
+
+/// A name for a file beside `path` that nothing else has: it starts with a dot, so that
+/// it is not seen while it is there.
+fn beside(path: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (folder, name) = parent_and_name(path);
+    let moment = SystemTime::now().duration_since(UNIX_EPOCH);
+    let moment = moment.map_or(0, |it| it.subsec_nanos());
+    let unique = format!(
+        "{:x}{:x}{:x}",
+        std::process::id(),
+        moment,
+        NEXT.fetch_add(1, Relaxed)
+    );
+    format!("{}/.{name}.xmide-{unique}", folder.trim_end_matches('/'))
+}
+
+/// The permissions in what `MLST` says of a file (`UNIX.mode=0644;`), if it says them.
+pub(crate) fn mode_in(facts: &str) -> Option<&str> {
+    let facts = facts.trim_start().split(' ').next()?;
+    let mode = facts.split(';').find_map(|fact| {
+        let (name, value) = fact.split_once('=')?;
+        name.eq_ignore_ascii_case("unix.mode").then_some(value)
+    })?;
+    let octal = (3..=4).contains(&mode.len()) && mode.bytes().all(|it| (b'0'..=b'7').contains(&it));
+    octal.then_some(mode)
+}
+
+/// A line of `MLSD` whose type is a link as servers on Unix say it (`OS.unix=slink:to`,
+/// `OS.unix=symlink`), with the type that the parser knows for one.
+pub(crate) fn link_as_link(line: &str) -> std::borrow::Cow<'_, str> {
+    let lower = line.to_ascii_lowercase();
+    let Some(start) = lower.find("type=os.unix=s") else {
+        return line.into();
+    };
+    let end = lower[start..]
+        .find(';')
+        .map_or(line.len(), |end| start + end);
+    format!("{}type=link{}", &line[..start], &line[end..]).into()
+}
+
+/// The error for a place that something has already.
+fn taken(path: &str) -> io::Error {
+    let message = format!("there is something at {path} already");
+    io::Error::new(io::ErrorKind::AlreadyExists, message)
+}
+
 /// The lines of a listing that say something of a file.
 fn parsed<E>(lines: &[String], parse: impl Fn(&str) -> Result<File, E>) -> Vec<File> {
     lines.iter().filter_map(|line| parse(line).ok()).collect()
-}
-
-/// Writing is not there yet (backlog task 157.2).
-fn not_yet<T: Send + 'static>() -> FileTask<io::Result<T>> {
-    let why = "Files are not written over FTP yet.";
-    Box::pin(async move { Err(io::Error::new(io::ErrorKind::Unsupported, why)) })
 }
 
 impl Files for FtpFiles {
@@ -276,8 +489,9 @@ impl Files for FtpFiles {
         Box::pin(async move { read.await.map_err(OpenError::Io)? })
     }
 
-    fn write(&self, _: &Path, _: Vec<u8>) -> FileTask<io::Result<()>> {
-        not_yet()
+    fn write(&self, path: &Path, bytes: Vec<u8>) -> FileTask<io::Result<()>> {
+        let path = sent(&self.whole(path));
+        self.ask(move |session| session.save(&path, &mut bytes.as_slice()))
     }
 
     fn stamp(&self, path: &Path) -> FileTask<Option<FileStamp>> {
@@ -286,16 +500,25 @@ impl Files for FtpFiles {
         Box::pin(async move { stamp.await.ok()? })
     }
 
-    fn create(&self, _: &Path, _: bool) -> FileTask<io::Result<()>> {
-        not_yet()
+    fn create(&self, path: &Path, directory: bool) -> FileTask<io::Result<()>> {
+        let path = sent(&self.whole(path));
+        self.ask(move |session| session.create(&path, directory))
     }
 
-    fn rename(&self, _: &Path, _: &Path) -> FileTask<io::Result<()>> {
-        not_yet()
+    fn rename(&self, from: &Path, to: &Path) -> FileTask<io::Result<()>> {
+        let (from, to) = (sent(&self.whole(from)), sent(&self.whole(to)));
+        self.ask(move |session| session.rename(&from, &to))
     }
 
-    fn delete(&self, _: &Path, _: Delete) -> FileTask<io::Result<()>> {
-        not_yet()
+    fn delete(&self, path: &Path, how: Delete) -> FileTask<io::Result<()>> {
+        let path = sent(&self.whole(path));
+        self.ask(move |session| match how {
+            Delete::ToTrash => {
+                let message = "There is no Trash on a server reached by FTP.";
+                Err(io::Error::new(io::ErrorKind::Unsupported, message))
+            }
+            Delete::ForGood => session.delete(&path),
+        })
     }
 
     fn holding_folder(&self) -> PathBuf {

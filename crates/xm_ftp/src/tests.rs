@@ -6,7 +6,7 @@ use std::net::TcpListener;
 use std::path::Path;
 
 use futures::executor::block_on;
-use xm_project::{Files, Listed, OpenError};
+use xm_project::{Delete, Files, Listed, OpenError};
 
 use crate::test_server::{PASSWORD, TestServer};
 use crate::{ConnectError, FtpFiles, Security};
@@ -58,10 +58,6 @@ fn listed_and_read(files: &FtpFiles) {
     assert_eq!(real("sub/../a.txt").unwrap(), Path::new("/a.txt"));
     assert_eq!(real("/sub/.").unwrap(), Path::new("/sub"));
     assert_eq!(real("/none").unwrap_err().kind(), ErrorKind::NotFound);
-
-    // Writing is another task: said, not done.
-    let written = block_on(files.write(Path::new("/a.txt"), b"x".to_vec())).unwrap_err();
-    assert_eq!(written.kind(), ErrorKind::Unsupported);
 }
 
 fn fill(server: &TestServer) {
@@ -175,4 +171,165 @@ fn a_wrong_password_and_a_server_that_is_not_there_say_why() {
     };
     let start = format!("localhost, port {port}, was not reached: ");
     assert!(why.starts_with(&start), "{why}");
+}
+
+/// The files of a server that has what [`fill`] makes, over FTPS; and the server.
+fn filled(name: &str, without_mlsd: bool) -> Option<(TestServer, FtpFiles)> {
+    let server = TestServer::start(name, true)?;
+    fill(&server);
+    let roots = [server.root.clone().unwrap()];
+    let files =
+        FtpFiles::open_trusting(&server.server(Security::Ftps), PASSWORD, None, &roots).unwrap();
+    if without_mlsd {
+        files.without_mlsd();
+    }
+    Some((server, files))
+}
+
+/// Every name in a folder of this disk, hidden ones too, sorted.
+fn on_disk(folder: &Path) -> Vec<String> {
+    let listed = fs::read_dir(folder).unwrap();
+    let mut names: Vec<_> = listed
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Gives a few bytes and then fails, as a transfer that is cut.
+struct Cut(bool);
+
+impl std::io::Read for Cut {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        if std::mem::replace(&mut self.0, true) {
+            return Err(std::io::Error::other("cut"));
+        }
+        bytes[..4].copy_from_slice(b"half");
+        Ok(4)
+    }
+}
+
+#[test]
+fn a_file_is_saved_whole_and_stays_as_it_was_if_the_transfer_is_cut() {
+    let Some((server, files)) = filled("save", false) else {
+        return;
+    };
+    let at = |name: &str| server.files.join(name);
+    let write =
+        |path: &str, text: &str| block_on(files.write(Path::new(path), text.as_bytes().to_vec()));
+    let all = ["a.txt", "sub", "to-a.txt", "to-sub"];
+    // Over what was there, and nothing is left beside it.
+    write("/a.txt", "new\r\ntext\n").unwrap();
+    assert_eq!(fs::read(at("a.txt")).unwrap(), b"new\r\ntext\n");
+    assert_eq!(on_disk(&server.files), all);
+    // A file that was not there is made; in a folder that is not there, it is not.
+    write("sub/c.txt", "made").unwrap();
+    assert_eq!(fs::read(at("sub/c.txt")).unwrap(), b"made");
+    let nowhere = write("/none/c.txt", "x").unwrap_err();
+    assert_eq!(nowhere.kind(), ErrorKind::NotFound, "{nowhere}");
+    // By a link: the file it leads to is written, and the link stays one.
+    write("/to-a.txt", "by the link").unwrap();
+    assert_eq!(fs::read(at("a.txt")).unwrap(), b"by the link");
+    assert!(at("to-a.txt").is_symlink());
+    assert_eq!(on_disk(&server.files), all);
+
+    // Cut on the way: the file is as it was, nothing is left beside it, and the
+    // connection goes on.
+    let cut = files.in_session(|session| session.save("/a.txt", &mut Cut(false)));
+    assert_eq!(cut.unwrap_err().to_string(), "cut");
+    assert_eq!(fs::read(at("a.txt")).unwrap(), b"by the link");
+    assert_eq!(on_disk(&server.files), all);
+    assert_eq!(names(&files, "sub"), ["b.txt", "c.txt"]);
+    write("/a.txt", "after").unwrap();
+    assert_eq!(fs::read(at("a.txt")).unwrap(), b"after");
+}
+
+fn created_renamed_and_deleted(name: &str, without_mlsd: bool) {
+    let Some((server, files)) = filled(name, without_mlsd) else {
+        return;
+    };
+    let at = |name: &str| server.files.join(name);
+    let kind = |answer: std::io::Result<()>| answer.map_err(|error| error.kind());
+    let taken = Err(ErrorKind::AlreadyExists);
+    let missing = Err(ErrorKind::NotFound);
+
+    // Made where nothing is; what is there is left as it is.
+    let create = |path: &str, directory| kind(block_on(files.create(Path::new(path), directory)));
+    assert_eq!(create("/n.txt", false), Ok(()));
+    assert_eq!(fs::read(at("n.txt")).unwrap(), b"");
+    assert_eq!(create("/d", true), Ok(()));
+    assert!(at("d").is_dir());
+    for (path, directory) in [
+        ("/a.txt", false),
+        ("/a.txt", true),
+        ("/sub", false),
+        ("/d", true),
+    ] {
+        assert_eq!(create(path, directory), taken, "{path}");
+    }
+    assert_eq!(fs::read(at("a.txt")).unwrap(), b"one\r\ntwo\n");
+    assert!(create("/none/x.txt", false).is_err());
+
+    // Renamed and moved, never over something else.
+    let rename =
+        |from: &str, to: &str| kind(block_on(files.rename(Path::new(from), Path::new(to))));
+    assert_eq!(rename("/n.txt", "/d/m.txt"), Ok(()));
+    assert_eq!(on_disk(&at("d")), ["m.txt"]);
+    assert_eq!(rename("/d", "/e"), Ok(()));
+    assert_eq!(on_disk(&at("e")), ["m.txt"]);
+    assert_eq!(rename("/e/m.txt", "/a.txt"), taken);
+    assert_eq!(rename("/e", "/sub"), taken);
+    assert_eq!(fs::read(at("a.txt")).unwrap(), b"one\r\ntwo\n");
+    assert_eq!(on_disk(&at("sub")), ["b.txt"]);
+    assert!(rename("/none.txt", "/x.txt").is_err());
+    assert!(!at("x.txt").exists());
+
+    // Deleted: a file, a link without what it leads to, a folder with what is in it.
+    let delete = |path: &str, how| kind(block_on(files.delete(Path::new(path), how)));
+    assert_eq!(
+        delete("/a.txt", Delete::ToTrash),
+        Err(ErrorKind::Unsupported)
+    );
+    assert_eq!(delete("/e/m.txt", Delete::ForGood), Ok(()));
+    fs::write(at("e/kept.txt"), "kept").unwrap();
+    assert_eq!(delete("/to-sub", Delete::ForGood), Ok(()));
+    assert_eq!(on_disk(&at("sub")), ["b.txt"]);
+    fs::create_dir_all(at("sub/deep/deeper")).unwrap();
+    fs::write(at("sub/deep/deeper/f.txt"), "f").unwrap();
+    std::os::unix::fs::symlink("../../e", at("sub/deep/to-e")).unwrap();
+    assert_eq!(delete("/sub", Delete::ForGood), Ok(()));
+    // What a link in it led to is not gone into.
+    assert_eq!(on_disk(&server.files), ["a.txt", "e", "to-a.txt"]);
+    assert_eq!(on_disk(&at("e")), ["kept.txt"]);
+    assert_eq!(delete("/none", Delete::ForGood), missing);
+    assert_eq!(delete("/e/none.txt", Delete::ForGood), missing);
+}
+
+#[test]
+fn files_and_folders_are_created_renamed_and_deleted_without_replacing_what_is_there() {
+    created_renamed_and_deleted("change", false);
+}
+
+#[test]
+fn files_and_folders_are_changed_the_same_on_a_server_that_lists_only_with_list() {
+    created_renamed_and_deleted("change-list", true);
+}
+
+#[test]
+fn the_permissions_of_a_file_are_read_from_what_the_server_says_of_it() {
+    use crate::files::{link_as_link, mode_in};
+    let link = "type=OS.unix=slink:/srv/a b;size=4; to-a";
+    assert_eq!(link_as_link(link), "type=link;size=4; to-a");
+    assert_eq!(link_as_link("Type=OS.unix=symlink; l"), "type=link; l");
+    assert_eq!(
+        link_as_link("type=file;size=4; a.txt"),
+        "type=file;size=4; a.txt"
+    );
+    assert_eq!(
+        mode_in("type=file;size=9;UNIX.mode=0755; a.txt"),
+        Some("0755")
+    );
+    assert_eq!(mode_in(" Type=file;unix.mode=644; /a b.txt"), Some("644"));
+    assert_eq!(mode_in("type=file;size=9; UNIX.mode=0755;"), None);
+    assert_eq!(mode_in("type=file;UNIX.mode=rwx; a.txt"), None);
 }
