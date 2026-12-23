@@ -21,6 +21,7 @@ use crate::markers::GutterPlace;
 use crate::measure::LineMeasure;
 use crate::scroll::{Scroll, ScrollLimits, centring, revealing, visible_rows};
 use crate::settings::{EditorOptions, observe_settings};
+use crate::wrap::{WrapMap, columns_of_row, line_breaks, row_of_column};
 
 /// Empty space kept to the right of the longest line, in characters, so its end is not glued
 /// to the edge when scrolled all the way right.
@@ -207,6 +208,18 @@ pub struct Editor {
     dragging: bool,
     /// What it selects is a rectangle.
     dragging_box: bool,
+    /// The rows of the text, as the last render made them: one for each line, or with word
+    /// wrap as many as each line needs. See `wrap.rs`.
+    pub(crate) rows: WrapMap,
+    /// What `rows` was made for: the version of the text, the width and the tab size.
+    rows_key: (u64, Option<usize>, usize),
+    /// How many cells wide the rows are while lines are wrapped; `None` while they are not.
+    pub(crate) wrap_width: Option<usize>,
+    /// What Toggle Word Wrap chose for this editor, in place of what the settings say.
+    wrap_override: Option<bool>,
+    /// The text of each row last drawn, for tests to look at.
+    #[cfg(test)]
+    pub(crate) drawn_rows: std::cell::RefCell<Vec<String>>,
     /// Width of the widest line drawn so far. Finding the widest line of a large file would
     /// mean measuring all of it, so horizontal scrolling goes as far as the widest line
     /// seen, like VS Code.
@@ -245,6 +258,8 @@ impl Editor {
         document.update(cx, |document, _| {
             document.set_default_indentation(options.indentation, options.indentation_is_set)
         });
+        let rows = WrapMap::unwrapped(buffer.line_count());
+        let rows_key = (document_version, None, options.tab_size);
         Self {
             document,
             document_version,
@@ -293,6 +308,12 @@ impl Editor {
             gutter_hover: None,
             dragging: false,
             dragging_box: false,
+            rows,
+            rows_key,
+            wrap_width: None,
+            wrap_override: None,
+            #[cfg(test)]
+            drawn_rows: Default::default(),
             widest_line_seen: px(0.0),
         }
     }
@@ -364,7 +385,7 @@ impl Editor {
     /// has not been drawn yet.
     pub fn shows_end(&self) -> bool {
         let height = f32::from(self.text_area.height);
-        let end = self.buffer.line_count() as f32 * f32::from(self.options.line_height);
+        let end = self.rows.row_count() as f32 * f32::from(self.options.line_height);
         height <= 0.0 || self.scroll.y + height >= end - 1.0
     }
 
@@ -647,6 +668,38 @@ impl Editor {
         )
     }
 
+    /// Whether long lines go on in the rows below: what the settings say, or what Toggle
+    /// Word Wrap chose for this editor. Never in a text field.
+    pub fn wraps(&self) -> bool {
+        !self.single_line && self.wrap_override.unwrap_or(self.options.word_wrap)
+    }
+
+    /// Wraps the long lines of this editor, or no longer, whatever the settings say.
+    pub fn toggle_word_wrap(&mut self, cx: &mut Context<Self>) {
+        self.wrap_override = Some(!self.wraps());
+        self.hide_hover(cx);
+        self.hide_completions(cx);
+        cx.notify();
+    }
+
+    /// The byte columns at which the line with this text goes on in a new row: none while
+    /// lines are not wrapped.
+    pub(crate) fn breaks_of(&self, text: &str) -> Vec<usize> {
+        match self.wrap_width {
+            Some(width) => line_breaks(text, width, self.options.tab_size),
+            None => Vec::new(),
+        }
+    }
+
+    /// The row of the text at a point of the window, the nearest if there is none, and how
+    /// far across it the point is, which can be past its end.
+    pub(crate) fn row_at(&self, position: gpui::Point<Pixels>) -> (usize, f32) {
+        let x = f32::from(position.x - self.text_origin.x) + self.scroll.x;
+        let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
+        let row = (y / f32::from(self.options.line_height)).max(0.0) as usize;
+        (row.min(self.rows.row_count() - 1), x)
+    }
+
     /// The position in the text at a point of the window. `nearest` picks the closest
     /// place a cursor can be, which is what a click wants; without it the result is the
     /// start of the character under the point, to know which word was double-clicked.
@@ -658,16 +711,35 @@ impl Editor {
         window: &Window,
         cx: &App,
     ) -> usize {
-        let (line, x) = self.place_at(position);
-        self.offset_on_line(line, x, nearest, window, cx)
+        let (row, x) = self.row_at(position);
+        let (line, of_line) = self.rows.line_at(row);
+        // The rows are those last drawn: the text may be shorter by now.
+        let line = line.min(self.buffer.line_count() - 1);
+        if self.rows.rows_of(line) == 1 {
+            return self.offset_on_line(line, x, nearest, window, cx);
+        }
+        let text = self.buffer.line_text(line).unwrap_or_default();
+        let breaks = self.breaks_of(&text);
+        let columns = columns_of_row(&breaks, text.len(), of_line);
+        let measure = self.measure_line(line, &text, self.char_width, window, cx);
+        let x = x + f32::from(measure.x(columns.start));
+        let offset = self.offset_on_line(line, x, nearest, window, cx);
+        // A place of this row: the end of a row that is not the line's last is where the
+        // next begins, so the last place of such a row is before its last character.
+        let end = match of_line == breaks.len() {
+            true => columns.end,
+            false => text.floor_char_boundary(columns.end.saturating_sub(1)),
+        };
+        let start = self.buffer.point_to_offset(Point::new(line, 0));
+        let start = start.unwrap_or(0);
+        offset.clamp(start + columns.start, start + end.max(columns.start))
     }
 
     /// The line at a point of the window, the nearest if there is none, and how far across
-    /// the text the point is, which can be past the end of the line.
+    /// its row the point is, which can be past the end of the line.
     pub(crate) fn place_at(&self, position: gpui::Point<Pixels>) -> (usize, f32) {
-        let x = f32::from(position.x - self.text_origin.x) + self.scroll.x;
-        let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
-        let line = (y / f32::from(self.options.line_height)).max(0.0) as usize;
+        let (row, x) = self.row_at(position);
+        let (line, _) = self.rows.line_at(row);
         (line.min(self.buffer.line_count() - 1), x)
     }
 
@@ -1079,6 +1151,33 @@ impl Render for Editor {
             .unwrap_or(options.font_size * 0.6);
         self.char_width = char_width;
 
+        // The rows of the text: one for each line, or as many as a line needs at the width
+        // of the editor, less a cell for the cursor at the end of a full row.
+        let wrap_width = self.wraps().then(|| {
+            let width = match self.text_area.width > px(0.0) {
+                true => self.text_area.width,
+                false => window.viewport_size().width - self.gutter_width,
+            };
+            ((width / char_width).floor() as usize)
+                .saturating_sub(1)
+                .max(1)
+        });
+        let rows_key = (self.document_version, wrap_width, tab_size);
+        if rows_key != self.rows_key {
+            let rows = match wrap_width {
+                Some(width) => WrapMap::new(&self.buffer, width, tab_size),
+                None => WrapMap::unwrapped(line_count),
+            };
+            // Wrapped another way, the line at the top stays there.
+            if wrap_width != self.rows_key.1 {
+                let (top, _) = self.rows.line_at((self.scroll.y / line_height) as usize);
+                self.scroll.y = rows.first_row(top) as f32 * line_height;
+            }
+            (self.rows, self.rows_key, self.wrap_width) = (rows, rows_key, wrap_width);
+        }
+        let row_count = self.rows.row_count();
+        let wrap = (&self.rows, wrap_width, tab_size);
+
         // Before the first paint the text area has not been measured; the window is at least
         // as tall, so using its height only builds a few rows too many, once.
         let viewport = if self.text_area.height > px(0.0) {
@@ -1088,7 +1187,7 @@ impl Render for Editor {
         };
         let viewport_height = viewport.height;
 
-        // Where a cursor is: its line, and how far across that line it is drawn.
+        // Where a cursor is: its row, and how far across that row it is drawn.
         let cursor_at = |selection: Selection, window: &mut Window, cx: &App| {
             let head = self.buffer.clip_offset(selection.head());
             let cursor = self.buffer.offset_to_point(head).unwrap_or_default();
@@ -1098,14 +1197,14 @@ impl Render for Editor {
             let measure = measure_line(
                 buffer, document, line, &line_text, char_width, &options, window,
             );
-            (cursor.line, measure.x(cursor.column))
+            row_place(wrap, cursor.line, cursor.column, &line_text, &measure)
         };
         // The view follows the primary one.
-        let (cursor_line, cursor_x) = cursor_at(self.selection(), window, cx);
+        let (cursor_row, cursor_x) = cursor_at(self.selection(), window, cx);
         let reveal = self.reveal_cursor.take();
         if let Some(reveal) = reveal {
             let height = f32::from(viewport_height);
-            let top = cursor_line as f32 * line_height;
+            let top = cursor_row as f32 * line_height;
             // Below the find bar, if the text above leaves room to.
             let covered = f32::from(self.find_bar_height()).min(top);
             let shown = |scroll| revealing(scroll, top - covered, line_height + covered, height);
@@ -1132,7 +1231,7 @@ impl Render for Editor {
         // As for the cursor: only once the real height is known.
         if self.reveal_end && self.text_area.height > px(0.0) {
             self.reveal_end = false;
-            let end = line_count as f32 * line_height;
+            let end = row_count as f32 * line_height;
             self.scroll.y = (end - f32::from(viewport_height)).max(0.0);
         }
 
@@ -1140,11 +1239,38 @@ impl Render for Editor {
             self.scroll.y,
             line_height,
             f32::from(viewport_height),
-            line_count,
+            row_count,
         );
-        self.visible_lines = visible.rows.clone();
-        let first_number = visible.rows.start + 1;
-        let lines = display_lines(&self.buffer, visible.rows.clone(), tab_size);
+        // The rows to draw, and the lines they are of.
+        let shown_rows = visible.rows.clone();
+        let (first_line, _) = self.rows.line_at(shown_rows.start);
+        let (last_line, _) = self.rows.line_at(shown_rows.end.saturating_sub(1));
+        let visible_lines = first_line..last_line.max(first_line) + 1;
+        self.visible_lines = visible_lines.clone();
+        let lines = display_lines(&self.buffer, visible_lines.clone(), tab_size);
+        let line_text = |line| self.buffer.line_text(line).unwrap_or_default();
+        let raw_lines: Vec<String> = visible_lines.clone().map(line_text).collect();
+        let breaks: Vec<Vec<usize>> = raw_lines
+            .iter()
+            .map(|text| match wrap_width {
+                Some(width) => line_breaks(text, width, tab_size),
+                None => Vec::new(),
+            })
+            .collect();
+        let drawn_rows: Vec<DrawnRow> = shown_rows
+            .clone()
+            .filter_map(|row| {
+                let (line, of_line) = self.rows.line_at(row);
+                let at = line.checked_sub(first_line)?;
+                let (text, breaks) = (raw_lines.get(at)?, breaks.get(at)?);
+                Some(DrawnRow {
+                    line,
+                    columns: columns_of_row(breaks, text.len(), of_line),
+                    first: of_line == 0,
+                    last: of_line >= breaks.len(),
+                })
+            })
+            .collect();
 
         // The spans that touch the visible text, found once so each line only looks at these.
         let offset_of_line = |line: usize| {
@@ -1153,9 +1279,9 @@ impl Render for Editor {
                 .point_to_offset(Point::new(line, 0))
                 .unwrap_or(0)
         };
-        let visible_start = offset_of_line(visible.rows.start);
-        let visible_end = match visible.rows.end < line_count {
-            true => offset_of_line(visible.rows.end),
+        let visible_start = offset_of_line(visible_lines.start);
+        let visible_end = match visible_lines.end < line_count {
+            true => offset_of_line(visible_lines.end),
             false => self.buffer.len(),
         };
         let highlights: Vec<HighlightSpan> = self
@@ -1188,12 +1314,16 @@ impl Render for Editor {
         selected.sort_by_key(|range| range.start);
         #[cfg(test)]
         self.drawn_styles.borrow_mut().clear();
-        let styled_lines: Vec<_> = lines
+        // Each line as it is drawn: its text, how it is styled, and the texts features put
+        // inside it, which are not in that text yet.
+        type Styled = Vec<(Range<usize>, HighlightStyle)>;
+        type Inlaid = Vec<(usize, String, HighlightStyle)>;
+        let styled_lines: Vec<(String, Styled, Inlaid)> = lines
             .iter()
-            .zip(visible.rows.clone())
+            .zip(visible_lines.clone())
             .map(|(drawn, line)| {
                 if plain && !decorated && !inlaid {
-                    return StyledText::new(drawn.clone());
+                    return (drawn.clone(), Vec::new(), Vec::new());
                 }
                 let text = self.buffer.line_text(line).unwrap_or_default();
                 let start = offset_of_line(line);
@@ -1278,9 +1408,6 @@ impl Render for Editor {
                 self.drawn_styles.borrow_mut().insert(line, runs.clone());
                 // The texts features put inside the line: drawn with it, in its row.
                 let inline = document.decorations.inline_in(start, text.len());
-                if inline.is_empty() {
-                    return StyledText::new(drawn.clone()).with_highlights(runs);
-                }
                 let insertions = inline.iter().map(|inline| {
                     let color = inline.color.map(|color| color.resolve(&colors));
                     let style = HighlightStyle {
@@ -1288,20 +1415,55 @@ impl Render for Editor {
                         ..HighlightStyle::default()
                     };
                     let at = drawn_offset(&text, inline.offset.saturating_sub(start), tab_size);
-                    (at, inline.text.as_ref(), style)
+                    (at, inline.text.to_string(), style)
                 });
                 let insertions: Vec<_> = insertions.collect();
-                let (drawn, runs) = with_insertions(drawn, &runs, &insertions);
                 #[cfg(test)]
-                self.drawn_inlaid.borrow_mut().insert(line, drawn.clone());
-                StyledText::new(drawn).with_highlights(runs)
+                if !insertions.is_empty() {
+                    let texts = insertions.iter();
+                    let texts = texts.map(|(at, text, style)| (*at, text.as_str(), *style));
+                    let (drawn, _) = with_insertions(drawn, &runs, &texts.collect::<Vec<_>>());
+                    self.drawn_inlaid.borrow_mut().insert(line, drawn);
+                }
+                (drawn.clone(), runs, insertions)
             })
             .collect();
 
+        // The part of its line each row shows.
+        #[cfg(test)]
+        self.drawn_rows.borrow_mut().clear();
+        let row_texts = drawn_rows.iter().map(|row| {
+            let at = row.line - first_line;
+            let (drawn, runs, insertions) = &styled_lines[at];
+            let from = drawn_offset(&raw_lines[at], row.columns.start, tab_size);
+            let to = match row.last {
+                true => drawn.len(),
+                false => drawn_offset(&raw_lines[at], row.columns.end, tab_size),
+            };
+            let runs = runs
+                .iter()
+                .filter(|(run, _)| run.start < to && run.end > from);
+            let cut = |run: &Range<usize>| run.start.max(from) - from..run.end.min(to) - from;
+            let runs: Styled = runs.map(|(run, style)| (cut(run), *style)).collect();
+            // A text put where a row begins is in that row, not at the end of the one before.
+            let inside = |at: usize| from <= at && (at < to || row.last);
+            let insertions = insertions.iter().filter(|(at, ..)| inside(*at));
+            let insertions: Vec<_> = insertions
+                .map(|(at, text, style)| (*at - from, text.as_str(), *style))
+                .collect();
+            let (text, runs) = with_insertions(&drawn[from..to], &runs, &insertions);
+            #[cfg(test)]
+            self.drawn_rows.borrow_mut().push(text.clone());
+            match runs.is_empty() {
+                true => StyledText::new(text),
+                false => StyledText::new(text).with_highlights(runs),
+            }
+        });
+        let row_texts: Vec<StyledText> = row_texts.collect();
+
         // The texts features put after the end of lines: elements of their own next to the
         // line's text, which nothing that works on the text ever sees.
-        let line_texts: Vec<Vec<gpui::Div>> = visible
-            .rows
+        let mut line_texts: Vec<Vec<gpui::Div>> = visible_lines
             .clone()
             .map(|line| {
                 let after = self.texts_after(&document.decorations, line);
@@ -1318,7 +1480,7 @@ impl Render for Editor {
             .collect();
         #[cfg(test)]
         {
-            let drawn = visible.rows.clone().map(|line| {
+            let drawn = visible_lines.clone().map(|line| {
                 let after = self.texts_after(&document.decorations, line);
                 (
                     line,
@@ -1330,22 +1492,31 @@ impl Render for Editor {
 
         // How wide each visible line is drawn. Counting cells is enough for a line of only
         // ASCII; any other is measured, because its characters can be of any width.
-        let widths = lines.iter().zip(visible.rows.clone()).map(|(drawn, line)| {
-            // What features put after the line is drawn too, and can be scrolled to.
-            let after = self.texts_after(&document.decorations, line);
-            let after = after.map(|(_, after)| LINE_TEXT_GAP + after.text.chars().count());
-            let after = char_width * after.sum::<usize>() as f32;
-            if drawn.is_ascii() && !inlaid {
-                return char_width * drawn.len() as f32 + after;
+        let widths = lines
+            .iter()
+            .zip(visible_lines.clone())
+            .map(|(drawn, line)| {
+                // What features put after the line is drawn too, and can be scrolled to.
+                let after = self.texts_after(&document.decorations, line);
+                let after = after.map(|(_, after)| LINE_TEXT_GAP + after.text.chars().count());
+                let after = char_width * after.sum::<usize>() as f32;
+                if drawn.is_ascii() && !inlaid {
+                    return char_width * drawn.len() as f32 + after;
+                }
+                let text = self.buffer.line_text(line).unwrap_or_default();
+                let measure = self.measure_line(line, &text, char_width, window, cx);
+                measure.width() + after
+            });
+        // Wrapped lines are never wider than the editor: there is nothing to scroll across.
+        let content_width = match wrap_width {
+            Some(_) => px(0.0),
+            None => {
+                let widest_visible = widths.fold(px(0.0), |widest, width| widest.max(width));
+                self.widest_line_seen = self.widest_line_seen.max(widest_visible);
+                self.widest_line_seen + char_width * RIGHT_MARGIN_COLUMNS as f32
             }
-            let text = self.buffer.line_text(line).unwrap_or_default();
-            let measure = self.measure_line(line, &text, char_width, window, cx);
-            measure.width() + after
-        });
-        let widest_visible = widths.fold(px(0.0), |widest, width| widest.max(width));
-        self.widest_line_seen = self.widest_line_seen.max(widest_visible);
-        let content_width = self.widest_line_seen + char_width * RIGHT_MARGIN_COLUMNS as f32;
-        if reveal.is_some() {
+        };
+        if reveal.is_some() && wrap_width.is_none() {
             // One character of room, so the cursor is not glued to the edge.
             self.scroll.x = revealing(
                 self.scroll.x,
@@ -1355,7 +1526,7 @@ impl Render for Editor {
             );
         }
         self.scroll_limits = ScrollLimits::new(
-            line_count,
+            row_count,
             line_height,
             f32::from(content_width),
             f32::from(self.text_area.width),
@@ -1376,7 +1547,7 @@ impl Render for Editor {
         let marker_width = self.marker_column_width(cx);
         self.gutter_width = char_width * digits as f32 + px(28.0) + marker_width;
         let (markers, marker_tooltip) = match marker_width > px(0.0) && !self.single_line {
-            true => self.render_markers(visible.rows.clone(), cx),
+            true => self.render_markers(visible_lines.clone(), cx),
             false => (div().id("gutter-markers"), None),
         };
         let marker_tooltip = marker_tooltip.map(|(row, text)| {
@@ -1402,10 +1573,10 @@ impl Render for Editor {
                     .flex_col()
                     .items_end()
                     .pr_3()
-                    .children(
-                        (first_number..first_number + styled_lines.len())
-                            .map(|number| row().child(number.to_string())),
-                    ),
+                    // A line has its number on its first row.
+                    .children(drawn_rows.iter().map(|drawn| {
+                        row().children(drawn.first.then(|| (drawn.line + 1).to_string()))
+                    })),
             );
 
         // A canvas is an element that only runs code while the window is laid out and
@@ -1425,6 +1596,11 @@ impl Render for Editor {
             move |bounds, window, cx| {
                 editor.update(cx, |editor, cx| {
                     let first_measure = editor.text_area.height <= px(0.0);
+                    // Lines wrapped at another width are wrapped again.
+                    if editor.wrap_width.is_some() && editor.text_area.width != bounds.size.width {
+                        let id = cx.entity_id();
+                        cx.defer(move |cx| cx.notify(id));
+                    }
                     editor.text_area = bounds.size;
                     editor.text_origin = bounds.origin;
                     // A reveal waits for this measure: render again to do it, once this
@@ -1488,11 +1664,11 @@ impl Render for Editor {
         let cursors = in_view.iter().filter(|_| cursors_shown);
         let cursor_bars: Vec<_> = cursors
             .map(|selection| cursor_at(*selection, window, cx))
-            .filter(|(line, _)| visible.rows.contains(line))
-            .map(|(line, x)| {
+            .filter(|(row, _)| shown_rows.contains(row))
+            .map(|(row, x)| {
                 div()
                     .absolute()
-                    .top(row_height * (line - visible.rows.start) as f32)
+                    .top(row_height * (row - shown_rows.start) as f32)
                     .left(x)
                     .w(CURSOR_WIDTH)
                     .h(row_height)
@@ -1500,25 +1676,31 @@ impl Render for Editor {
             })
             .collect();
 
-        // One rectangle per visible line each selection covers.
+        // One rectangle per visible row each selection covers.
         let mut selection_rows = Vec::new();
-        for (row, line) in visible.rows.clone().enumerate() {
-            let Ok(line_text) = self.buffer.line_text(line) else {
-                continue;
-            };
+        for (row, drawn) in drawn_rows.iter().enumerate() {
+            let (line, line_text) = (drawn.line, &raw_lines[drawn.line - first_line]);
             let line_start = offset_of_line(line);
             let mut measure = None;
             for selection in in_view.iter().filter(|selection| !selection.is_empty()) {
                 let selected = selection.range();
-                let columns = selected_columns(&line_text, line_start, &selected);
+                let columns = selected_columns(line_text, line_start, &selected);
                 let Some((columns, line_ending)) = columns else {
                     continue;
                 };
-                // Measured once per line, and only for a line with something selected.
+                // What of it is in this row; the line ending is after the last.
+                let from = columns.start.max(drawn.columns.start);
+                let to = columns.end.min(drawn.columns.end);
+                let line_ending = line_ending && drawn.last;
+                if from > to || (from == to && !line_ending) {
+                    continue;
+                }
+                // Measured once per row, and only for a row with something selected.
                 let measure = measure.get_or_insert_with(|| {
-                    self.measure_line(line, &line_text, char_width, window, cx)
+                    self.measure_line(line, line_text, char_width, window, cx)
                 });
-                let (left, right) = (measure.x(columns.start), measure.x(columns.end));
+                let origin = measure.x(drawn.columns.start);
+                let (left, right) = (measure.x(from) - origin, measure.x(to) - origin);
                 // A selected line ending shows as one more cell.
                 let line_ending = if line_ending { char_width } else { px(0.0) };
                 selection_rows.push(
@@ -1533,13 +1715,13 @@ impl Render for Editor {
             }
         }
 
-        let matches = self.render_matches(visible.rows.clone(), char_width, window, cx);
-        let brackets = self.render_brackets(visible.rows.clone(), char_width, window, cx);
+        let matches = self.render_matches(visible_lines.clone(), char_width, window, cx);
+        let brackets = self.render_brackets(visible_lines.clone(), char_width, window, cx);
 
         // Text being composed is underlined, the way macOS shows it everywhere.
         let marked_underline = self.marked.clone().and_then(|marked| {
             let start = self.buffer.offset_to_point(marked.start).ok()?;
-            let row = visible.rows.clone().position(|line| line == start.line)?;
+            let row = visible_lines.clone().position(|line| line == start.line)?;
             let line = self.buffer.line_text(start.line).ok()?;
             let measure = self.measure_line(start.line, &line, char_width, window, cx);
             let from = measure.x(start.column);
@@ -1561,7 +1743,7 @@ impl Render for Editor {
             .filter(|_| self.buffer.is_empty())
             .map(|hint| div().absolute().text_color(colors.text_muted).child(hint));
 
-        // Long lines are not wrapped. The rows are moved left by the horizontal scroll and
+        // Each row is drawn by itself, cut where `wrap.rs` says. The rows are moved left by the horizontal scroll and
         // what falls outside the column is clipped by `overflow_hidden`.
         let text = div()
             .flex_1()
@@ -1585,12 +1767,14 @@ impl Render for Editor {
                     .children(selection_rows)
                     .children(brackets)
                     .children(placeholder)
-                    .children(
-                        styled_lines
-                            .into_iter()
-                            .zip(line_texts)
-                            .map(|(line, after)| row().flex().child(line).children(after)),
-                    )
+                    // What features put after a line is after its last row.
+                    .children(row_texts.into_iter().zip(&drawn_rows).map(|(text, drawn)| {
+                        let after = match drawn.last {
+                            true => std::mem::take(&mut line_texts[drawn.line - first_line]),
+                            false => Vec::new(),
+                        };
+                        row().flex().child(text).children(after)
+                    }))
                     .children(marked_underline)
                     .children(cursor_bars),
             );
@@ -1600,7 +1784,7 @@ impl Render for Editor {
         let single_line = self.single_line;
         let several = self.selections.len() > 1;
         let hover = self.render_hover(window, cx);
-        let line_view = self.render_line_view(visible.rows.clone());
+        let line_view = self.render_line_view(visible_lines.clone());
         let completions = self.render_completions(window, cx);
         let popup = self.has_hover() || self.has_completions();
         let find_bar = self.render_find_bar(cx);
@@ -1632,6 +1816,35 @@ impl Render for Editor {
             .children(marker_tooltip)
             .children(find_bar)
     }
+}
+
+/// One row of the text as it is drawn: the line it is of, the byte columns of the line it
+/// shows, and whether it is the first and the last row of the line.
+struct DrawnRow {
+    line: usize,
+    columns: Range<usize>,
+    first: bool,
+    last: bool,
+}
+
+/// The row of the text the position at byte `column` of `line` is drawn in, and how far
+/// across that row: `text` is the line's and `measure` its measure. With the rows of the
+/// text, the width they are wrapped at if they are, and the tab size.
+fn row_place(
+    (rows, wrap_width, tab_size): (&WrapMap, Option<usize>, usize),
+    line: usize,
+    column: usize,
+    text: &str,
+    measure: &LineMeasure,
+) -> (usize, Pixels) {
+    let first = rows.first_row(line);
+    let Some(width) = wrap_width.filter(|_| rows.rows_of(line) > 1) else {
+        return (first, measure.x(column));
+    };
+    let breaks = line_breaks(text, width, tab_size);
+    let row = row_of_column(&breaks, column);
+    let start = columns_of_row(&breaks, text.len(), row).start;
+    (first + row, measure.x(column) - measure.x(start))
 }
 
 /// [`Editor::measure_line`], for an editor showing `buffer`, the text of `document`.
@@ -1805,6 +2018,115 @@ pub(crate) mod tests {
     const MOUSE_TEXT: &str = "one two\n\tthree four\nfive";
     // Offsets: `one two` 0..7; the tab at 8, `three` 9..14, `four` 15..19; `five` 20..24.
     // Cells of the second line: the tab fills 0..4, `three` 4..9, `four` 10..14.
+
+    /// Wraps the lines of an editor, as the key does, and gives how many cells its rows are.
+    fn wrap(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> usize {
+        click_in_the_editor(cx);
+        cx.simulate_keystrokes("alt-z");
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| editor.wrap_width.unwrap())
+    }
+
+    fn drawn_rows(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<String> {
+        editor.read_with(cx, |editor, _| editor.drawn_rows.borrow().clone())
+    }
+
+    #[gpui::test]
+    fn a_long_line_is_drawn_in_rows_when_lines_are_wrapped(cx: &mut TestAppContext) {
+        let long = "word ".repeat(300);
+        let (editor, cx) = open_editor(&format!("{long}\n\tend"), cx);
+        assert_eq!(drawn_rows(&editor, cx), [long.as_str(), "    end"]);
+        scroll_by(500.0, 0.0, cx);
+        assert_eq!(scroll_of(&editor, cx).0, 500.0);
+
+        // As wide as the editor, and nothing to scroll across.
+        let width = wrap(&editor, cx);
+        let area = editor.read_with(cx, |editor, _| editor.text_area.width / editor.char_width);
+        assert!(width > 20 && (width as f32) < area && area < width as f32 + 2.0);
+        let rows = drawn_rows(&editor, cx);
+        let of_line = 1500usize.div_ceil(width - width % 5);
+        assert_eq!(rows.len(), of_line + 1);
+        assert!(rows.iter().all(|row| row.len() <= width));
+        assert_eq!(
+            (rows[..of_line].concat(), rows[of_line].as_str()),
+            (long, "    end")
+        );
+        assert_eq!(scroll_of(&editor, cx), (0.0, 0.0));
+        scroll_by(500.0, 0.0, cx);
+        assert_eq!(scroll_of(&editor, cx).0, 0.0);
+        // Down, the last row can be brought to the top, as the last line can.
+        scroll_by(0.0, 1e6, cx);
+        assert_eq!(
+            scroll_of(&editor, cx).1,
+            of_line as f32 * f32::from(LINE_HEIGHT)
+        );
+        assert_eq!(drawn_rows(&editor, cx), ["    end"]);
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.visible_lines()),
+            1..2
+        );
+
+        // And back: the line at the top stays there.
+        cx.simulate_keystrokes("alt-z");
+        cx.run_until_parked();
+        assert_eq!(scroll_of(&editor, cx).1, f32::from(LINE_HEIGHT));
+        assert_eq!(drawn_rows(&editor, cx), ["    end"]);
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_wrapped_line_goes_to_the_character_under_it(cx: &mut TestAppContext) {
+        let long = "word ".repeat(300);
+        let (editor, cx) = open_editor(&format!("{long}\nend"), cx);
+        let width = wrap(&editor, cx);
+        // How many bytes a row of the long line is: whole words.
+        let row = width - width % 5;
+        let after = |row, cells, clicks, cx: &mut VisualTestContext| {
+            click(
+                at(row, cells, &editor, cx),
+                clicks,
+                Modifiers::default(),
+                cx,
+            );
+            selected(&editor, cx)
+        };
+        assert_eq!(after(0, 2.2, 1, cx), (2, 2));
+        assert_eq!(after(1, 2.2, 1, cx), (row + 2, row + 2));
+        assert_eq!(after(2, 0.0, 1, cx), (2 * row, 2 * row));
+        // Past the end of a row is its last place, not the start of the next row.
+        assert_eq!(
+            after(1, width as f32 + 0.5, 1, cx),
+            (2 * row - 1, 2 * row - 1)
+        );
+        assert_eq!(after(3, 6.5, 2, cx), (3 * row + 5, 3 * row + 9));
+        // With shift, from there to the row below: the selection goes over the break.
+        let down = at(4, 1.0, &editor, cx);
+        click(down, 1, Modifiers::shift(), cx);
+        assert_eq!(selected(&editor, cx), (3 * row + 5, 4 * row + 1));
+        // The line after it is where its rows end.
+        let rows = 1500usize.div_ceil(row);
+        assert_eq!(after(rows, 1.2, 1, cx), (1502, 1502));
+        assert_eq!(after(rows + 5, 1.2, 1, cx), (1502, 1502));
+    }
+
+    #[gpui::test]
+    fn the_view_follows_the_cursor_to_its_row(cx: &mut TestAppContext) {
+        let line = "word ".repeat(300);
+        let (editor, cx) = open_editor(&format!("{line}\n").repeat(20), cx);
+        let width = wrap(&editor, cx);
+        let rows = 1500usize.div_ceil(width - width % 5);
+        // The end of the sixteenth line is in its last row, far below what sixteen lines take.
+        editor.update(cx, |editor, cx| {
+            editor.jump_to(Selection::cursor(16 * 1501 - 1), cx)
+        });
+        cx.run_until_parked();
+        let (height, y) = (
+            editor.read_with(cx, |editor, _| f32::from(editor.text_area.height)),
+            scroll_of(&editor, cx).1,
+        );
+        let top = (16 * rows - 1) as f32 * f32::from(LINE_HEIGHT);
+        assert!(y <= top && top + f32::from(LINE_HEIGHT) <= y + height);
+        assert!(top > height, "the text is too short for this test");
+    }
 
     #[gpui::test]
     fn a_click_on_a_character_of_several_code_points_goes_to_its_nearer_edge(

@@ -42,6 +42,7 @@ pub const LINE_HEIGHT_KEY: &str = "editor.line_height";
 const TAB_SIZE_KEY: &str = "editor.tab_size";
 const INSERT_SPACES_KEY: &str = "editor.insert_spaces";
 const AUTO_CLOSE_KEY: &str = "editor.auto_close";
+const WORD_WRAP_KEY: &str = "editor.word_wrap";
 /// Read by what saves the file: the editor only says that there is such a setting.
 pub const FORMAT_ON_SAVE_KEY: &str = "editor.format_on_save";
 const CURSOR_BLINK_KEY: &str = "editor.cursor_blink";
@@ -97,6 +98,13 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
              selected, and backspace takes both of an empty pair.",
         ),
         (
+            WORD_WRAP_KEY,
+            Kind::Bool,
+            Set::Bool(false),
+            "Whether a line too long for the editor goes on in the rows below it, or is \
+             scrolled to. Toggle Word Wrap changes it for one editor.",
+        ),
+        (
             FORMAT_ON_SAVE_KEY,
             Kind::Bool,
             Set::Bool(false),
@@ -126,6 +134,7 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
                 TAB_SIZE_KEY,
                 INSERT_SPACES_KEY,
                 AUTO_CLOSE_KEY,
+                WORD_WRAP_KEY,
                 FORMAT_ON_SAVE_KEY,
             ]
             .contains(&key),
@@ -147,6 +156,8 @@ pub struct EditorOptions {
     pub indentation_is_set: bool,
     /// Whether brackets and quotes are typed in pairs. See `auto_close.rs`.
     pub auto_close: bool,
+    /// Whether long lines go on in the rows below. See `wrap.rs`.
+    pub word_wrap: bool,
     /// Whether the cursor blinks, and how long each half of it takes.
     pub cursor_blink: bool,
     pub cursor_blink_interval: Duration,
@@ -162,6 +173,7 @@ impl Default for EditorOptions {
             indentation: INDENTATION,
             indentation_is_set: false,
             auto_close: true,
+            word_wrap: false,
             cursor_blink: true,
             cursor_blink_interval: CURSOR_BLINK_INTERVAL,
         }
@@ -198,6 +210,7 @@ impl EditorOptions {
             },
             indentation_is_set: values.of_language(INSERT_SPACES_KEY).is_some(),
             auto_close: values.get(AUTO_CLOSE_KEY, true),
+            word_wrap: values.get(WORD_WRAP_KEY, false),
             cursor_blink: values.get(CURSOR_BLINK_KEY, true),
             cursor_blink_interval: Duration::from_millis(interval),
         }
@@ -502,6 +515,36 @@ mod tests {
         assert_eq!(typed("languages.rust.editor.auto_close = false"), "(");
         assert_eq!(typed("languages.c.editor.auto_close = false"), "()");
         assert_eq!(typed("editor.auto_close = false"), "(");
+    }
+
+    #[gpui::test]
+    fn lines_are_wrapped_where_the_settings_say_or_the_editor_was_told(cx: &mut TestAppContext) {
+        let files = Files::new("wrap", cx);
+        let (editor, cx) = open_editor("", cx);
+        click_in_the_editor(cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        document.update(cx, |it, cx| it.set_language(Some("markdown".into()), cx));
+        let wraps = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.wraps());
+        assert!(!wraps(cx));
+        files.write(
+            "user.toml",
+            "languages.markdown.editor.word_wrap = true",
+            cx,
+        );
+        assert!(wraps(cx));
+        files.write("user.toml", "languages.rust.editor.word_wrap = true", cx);
+        assert!(!wraps(cx));
+        files.write("user.toml", "editor.word_wrap = true", cx);
+        assert!(wraps(cx));
+        // What the editor was told goes before the settings, whatever they say later.
+        cx.simulate_keystrokes("alt-z");
+        assert!(!wraps(cx));
+        files.write("user.toml", "", cx);
+        files.write("user.toml", "editor.word_wrap = true", cx);
+        assert!(!wraps(cx));
+        // A text field never wraps.
+        let field = cx.update(|window, cx| cx.new(|cx| Editor::single_line(window, cx)));
+        assert!(!field.read_with(cx, |field, _| field.wraps()));
     }
 
     #[gpui::test]

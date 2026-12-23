@@ -49,8 +49,6 @@ mod platform;
 mod popup;
 mod scroll;
 pub mod settings;
-// Word wrap is made in pieces: the editor uses this from TASK-350.2 on.
-#[allow(dead_code)]
 mod wrap;
 
 pub use actions::*;

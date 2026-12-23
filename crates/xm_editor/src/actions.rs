@@ -71,7 +71,8 @@ actions!(
         ToggleFindRegex,
         ToggleLineComment,
         ToggleBlockComment,
-        GoToBracket
+        GoToBracket,
+        ToggleWordWrap
     ]
 );
 
@@ -237,7 +238,12 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Select All Occurrences",
         SelectAllOccurrences,
     )?;
-    registry.register("editor.go_to_bracket", "Go to Bracket", GoToBracket)
+    registry.register("editor.go_to_bracket", "Go to Bracket", GoToBracket)?;
+    registry.register(
+        "editor.toggle_word_wrap",
+        "Toggle Word Wrap",
+        ToggleWordWrap,
+    )
 }
 
 /// Adds the editor's default keys (the macOS ones) to a keymap. They only apply inside an
@@ -296,6 +302,7 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("cmd-alt-shift-right", "editor.select_box_right"),
         ("cmd-alt-shift-up", "editor.select_box_up"),
         ("cmd-alt-shift-down", "editor.select_box_down"),
+        ("alt-z", "editor.toggle_word_wrap"),
         ("cmd-d", "editor.select_next_occurrence"),
         ("cmd-shift-l", "editor.select_all_occurrences"),
         ("escape", "editor.remove_secondary_cursors"),
@@ -491,4 +498,7 @@ pub(crate) fn handle_actions(
             }),
         )
         .on_action(cx.listener(|editor, _: &GoToBracket, _window, cx| editor.go_to_bracket(cx)))
+        .on_action(
+            cx.listener(|editor, _: &ToggleWordWrap, _window, cx| editor.toggle_word_wrap(cx)),
+        )
 }
