@@ -1,0 +1,228 @@
+//! Word wrap: where a line goes on in a new row, and the rows of a whole text. Pure
+//! functions, no GPUI.
+//!
+//! A *row* is what is drawn across the editor once: a line that fits is one row, a longer
+//! one as many as it needs. Widths are counted in cells, the width of a character of the
+//! monospace font: a tab takes the cells up to its tab stop, a wide character (CJK, most
+//! emoji) two, a combining one none. A row is drawn by itself, so what the text system
+//! makes of a line never moves a break.
+//!
+//! A line breaks after the last white space that fits in the row, which stays at the end
+//! of it, or inside a word that is longer than a row. White space that does not fit is in
+//! the next row, as any other character. A position at a break is at the
+//! start of the row that begins there, not at the end of the one before.
+
+use std::ops::Range;
+
+use unicode_width::UnicodeWidthChar;
+use xm_text::Buffer;
+
+/// The byte columns of `line` at which a new row begins, in order: none for a line that
+/// fits in `width` cells. A row has at least one character, however narrow `width` is.
+///
+/// `line` is the line's text without its ending. Tab stops are counted from the start of
+/// the line, as it is drawn (see `display::expand_tabs`), not from the start of the row.
+pub(crate) fn line_breaks(line: &str, width: usize, tab_size: usize) -> Vec<usize> {
+    let mut breaks = Vec::new();
+    // Where the row being filled began, and the cells it has.
+    let (mut row_start, mut row_cells) = (0, 0);
+    // Counted as the tab stops are: every character one, whatever it takes.
+    let mut column = 0;
+    // The byte column after the last white space of the row, and the cells up to there.
+    let mut after_space: Option<(usize, usize)> = None;
+    for (at, character) in line.char_indices() {
+        let cells = if character == '\t' && tab_size > 0 {
+            tab_size - column % tab_size
+        } else {
+            character.width().unwrap_or(1)
+        };
+        column += if character == '\t' { cells.max(1) } else { 1 };
+        // Twice for a character that does not fit after the word it is carried with.
+        while row_cells + cells > width && at > row_start {
+            let (to, carried) = match after_space.take() {
+                Some((to, before)) => (to, row_cells - before),
+                None => (at, 0),
+            };
+            breaks.push(to);
+            (row_start, row_cells) = (to, carried);
+        }
+        row_cells += cells;
+        if character.is_whitespace() {
+            after_space = Some((at + character.len_utf8(), row_cells));
+        }
+    }
+    breaks
+}
+
+/// Which row of its line the byte `column` is in, the first being 0: `breaks` are those
+/// of the line ([`line_breaks`]).
+pub(crate) fn row_of_column(breaks: &[usize], column: usize) -> usize {
+    breaks.partition_point(|at| *at <= column)
+}
+
+/// The byte columns of a row of a line `len` bytes long: from where it begins to where the
+/// next one does, or the line ends. A row the line does not have is its last.
+pub(crate) fn columns_of_row(breaks: &[usize], len: usize, row: usize) -> Range<usize> {
+    let row = row.min(breaks.len());
+    let start = row.checked_sub(1).map_or(0, |before| breaks[before]);
+    start..breaks.get(row).copied().unwrap_or(len)
+}
+
+/// The rows of every line of a text, for a width.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WrapMap {
+    /// The row each line begins at and, last, how many rows there are in all: one more
+    /// entry than lines.
+    starts: Vec<usize>,
+}
+
+impl WrapMap {
+    /// The rows of `buffer` wrapped at `width` cells.
+    pub(crate) fn new(buffer: &Buffer, width: usize, tab_size: usize) -> Self {
+        // No character takes more cells than this for each of its bytes.
+        let widest = tab_size.max(1);
+        let rows = (0..buffer.line_count()).map(|line| {
+            // Nearly all lines are short: those are not even read.
+            let len = buffer.line_len(line).unwrap_or(0);
+            if len * widest <= width {
+                return 1;
+            }
+            let text = buffer.line_text(line).unwrap_or_default();
+            line_breaks(&text, width, tab_size).len() + 1
+        });
+        Self::of_rows(rows)
+    }
+
+    /// The rows of a text that is not wrapped: one for each of its `lines`.
+    pub(crate) fn unwrapped(lines: usize) -> Self {
+        Self::of_rows(std::iter::repeat_n(1, lines.max(1)))
+    }
+
+    fn of_rows(rows: impl Iterator<Item = usize>) -> Self {
+        let mut starts = vec![0];
+        let mut next = 0;
+        for rows in rows {
+            next += rows;
+            starts.push(next);
+        }
+        Self { starts }
+    }
+
+    /// How many rows the whole text is.
+    pub(crate) fn row_count(&self) -> usize {
+        self.starts[self.starts.len() - 1]
+    }
+
+    /// The row `line` begins at. A line the text does not have is its last.
+    pub(crate) fn first_row(&self, line: usize) -> usize {
+        self.starts[line.min(self.starts.len() - 2)]
+    }
+
+    /// How many rows `line` is.
+    pub(crate) fn rows_of(&self, line: usize) -> usize {
+        let line = line.min(self.starts.len() - 2);
+        self.starts[line + 1] - self.starts[line]
+    }
+
+    /// The line `row` is of, and which of the line's rows it is, the first being 0. A row
+    /// the text does not have is its last.
+    pub(crate) fn line_at(&self, row: usize) -> (usize, usize) {
+        let row = row.min(self.row_count() - 1);
+        let line = self.starts.partition_point(|start| *start <= row) - 1;
+        (line, row - self.starts[line])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rows `line` is drawn in.
+    fn rows(line: &str, width: usize) -> Vec<&str> {
+        let breaks = line_breaks(line, width, 4);
+        (0..=breaks.len())
+            .map(|row| &line[columns_of_row(&breaks, line.len(), row)])
+            .collect()
+    }
+
+    #[test]
+    fn a_line_that_fits_is_one_row() {
+        assert_eq!(rows("", 10), [""]);
+        assert_eq!(rows("0123456789", 10), ["0123456789"]);
+        // White space is a character as any other: one that does not fit is in the next row,
+        // where a cursor after it can be seen.
+        assert_eq!(rows("0123456789 ", 10), ["0123456789", " "]);
+        assert_eq!(rows("one two ", 8), ["one two "]);
+    }
+
+    #[test]
+    fn a_line_breaks_after_the_last_space_that_fits() {
+        assert_eq!(rows("one two three", 8), ["one two ", "three"]);
+        assert_eq!(rows("one two three", 7), ["one ", "two ", "three"]);
+        assert_eq!(rows("ab cdefg", 5), ["ab ", "cdefg"]);
+        // The spaces between words stay together where they fit.
+        assert_eq!(rows("one   two", 6), ["one   ", "two"]);
+    }
+
+    #[test]
+    fn a_word_longer_than_a_row_breaks_inside() {
+        assert_eq!(rows("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(rows("a bcdefghij k", 4), ["a ", "bcde", "fghi", "j k"]);
+        // Never a row of nothing, however narrow.
+        assert_eq!(rows("abc", 0), ["a", "b", "c"]);
+        assert_eq!(rows("日本", 1), ["日", "本"]);
+    }
+
+    #[test]
+    fn tabs_and_wide_characters_count_for_the_cells_they_take() {
+        // A tab goes to the next stop of four: `a` and three cells, then `b`.
+        assert_eq!(rows("a\tb", 4), ["a\t", "b"]);
+        assert_eq!(rows("a\tb", 5), ["a\tb"]);
+        // Two cells each.
+        assert_eq!(rows("日本語", 4), ["日本", "語"]);
+        assert_eq!(rows("日本語", 5), ["日本", "語"]);
+        // An accent that combines takes none: five letters in five cells.
+        assert_eq!(rows("cafe\u{301}s", 5), ["cafe\u{301}s"]);
+        // A wide character that does not fit after the word carried with it.
+        assert_eq!(rows("a bc日", 3), ["a ", "bc", "日"]);
+    }
+
+    #[test]
+    fn a_column_is_in_the_row_that_begins_at_or_before_it() {
+        let line = "one two three";
+        let breaks = line_breaks(line, 7, 4);
+        assert_eq!(breaks, [4, 8]);
+        let rows: Vec<usize> = [0, 3, 4, 7, 8, 13, 99]
+            .iter()
+            .map(|column| row_of_column(&breaks, *column))
+            .collect();
+        assert_eq!(rows, [0, 0, 1, 1, 2, 2, 2]);
+        assert_eq!(columns_of_row(&breaks, line.len(), 1), 4..8);
+        assert_eq!(columns_of_row(&breaks, line.len(), 9), 8..13);
+        assert_eq!(columns_of_row(&[], 5, 0), 0..5);
+    }
+
+    #[test]
+    fn the_rows_of_a_text_are_counted_and_found() {
+        let buffer = Buffer::from("short\none two three\n\n\tx");
+        let map = WrapMap::new(&buffer, 7, 4);
+        // 1, 3, 1 and 1 rows.
+        assert_eq!(map.row_count(), 6);
+        let first: Vec<usize> = (0..5).map(|line| map.first_row(line)).collect();
+        assert_eq!(first, [0, 1, 4, 5, 5]);
+        assert_eq!((map.rows_of(1), map.rows_of(2), map.rows_of(9)), (3, 1, 1));
+        let lines: Vec<(usize, usize)> = (0..7).map(|row| map.line_at(row)).collect();
+        assert_eq!(
+            lines,
+            [(0, 0), (1, 0), (1, 1), (1, 2), (2, 0), (3, 0), (3, 0)]
+        );
+
+        // A tab makes a short line long.
+        assert_eq!(WrapMap::new(&buffer, 4, 4).rows_of(3), 2);
+        // Not wrapped, a row is a line; no text is one empty line.
+        let plain = WrapMap::unwrapped(buffer.line_count());
+        assert_eq!((plain.row_count(), plain.line_at(2)), (4, (2, 0)));
+        assert_eq!(WrapMap::unwrapped(0).row_count(), 1);
+        assert_eq!(WrapMap::new(&Buffer::from(""), 80, 4).row_count(), 1);
+    }
+}
