@@ -57,6 +57,11 @@
 //!   lines, with the first three characters of the first, as written, and of the second,
 //!   as read; on any other, with nothing.
 //!
+//! - `--outline`: it answers `textDocument/documentSymbol` with a tree: `Deck`, a class that
+//!   is the first two lines and says how many times it was asked (`asked 2`), with `two`
+//!   in it, a method that is the first three characters of the second line; and `last`, a
+//!   variable that is the start of the third line, given first.
+//!
 //! It answers `textDocument/references` by the line it is asked on: on the first, the first
 //! three characters of the `b.card` beside a document called `a.card`, those of the second
 //! line of the document, and those of its first line, in that order, the last only if the
@@ -316,6 +321,8 @@ fn main() {
     let mut stdin = BufReader::new(io::stdin().lock());
     let mut root = Value::Null;
     let mut offered = Value::Null;
+    // How many times the symbols of a document were asked for.
+    let mut outlines = 0;
     let mut shut_down = false;
     let mut waiting = Waiting::default();
     // How many times it was asked what can be folded.
@@ -440,6 +447,9 @@ fn main() {
                 }
                 if told("--highlights") {
                     result["capabilities"]["documentHighlightProvider"] = json!(true);
+                }
+                if told("--outline") {
+                    result["capabilities"]["documentSymbolProvider"] = json!(true);
                 }
                 if told("--fold") {
                     result["capabilities"]["foldingRangeProvider"] = json!(true);
@@ -592,6 +602,31 @@ fn main() {
                     }
                     _ => Value::Null,
                 };
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/documentSymbol") => {
+                outlines += 1;
+                let range = |from: (u32, u32), to: (u32, u32)| {
+                    json!({
+                        "start": {"line": from.0, "character": from.1},
+                        "end": {"line": to.0, "character": to.1},
+                    })
+                };
+                let two = json!({
+                    "name": "two", "kind": 6,
+                    "range": range((1, 0), (1, 3)), "selectionRange": range((1, 1), (1, 3)),
+                });
+                let result = json!([
+                    {
+                        "name": "last", "kind": 13,
+                        "range": range((2, 0), (2, 0)), "selectionRange": range((2, 0), (2, 0)),
+                    },
+                    {
+                        "name": "Deck", "kind": 5, "detail": format!("asked {outlines}"),
+                        "range": range((0, 0), (1, 3)), "selectionRange": range((0, 0), (0, 3)),
+                        "children": [two],
+                    },
+                ]);
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
             Some("textDocument/references") => {

@@ -81,6 +81,7 @@ impl EditorArea {
         cx.observe(&pane, |this, _, cx| {
             this.save_session(cx);
             this.note_place(cx);
+            this.look_for_outline(cx);
         })
         .detach();
         pane

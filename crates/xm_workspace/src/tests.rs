@@ -9782,6 +9782,80 @@ fn the_uses_of_a_symbol_are_not_marked_when_the_setting_says_so(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn the_symbols_of_the_active_file_are_kept_as_its_server_tells_them(cx: &mut TestAppContext) {
+    let (folder, workspace, _, cx) = open_cards("lsp-outline", &["--outline"], cx);
+    // Each symbol after as many dots as it is deep, with what else is known of it.
+    let outline = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        workspace.read_with(cx, |workspace, _| {
+            let line = |it: &OutlineSymbol| {
+                let detail = it.detail.as_deref().unwrap_or("-");
+                let (depth, range) = (".".repeat(it.depth), &it.range);
+                format!("{depth}{} {detail} {range:?} at {}", it.name, it.place)
+            };
+            workspace.outline().iter().map(line).collect()
+        })
+    };
+    let at_cursor = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.outline_at_cursor(cx))
+    };
+    let asked = |times: usize, cx: &mut gpui::VisualTestContext| {
+        let wanted = format!("asked {times}");
+        wait_until(&workspace, &wanted, cx, &|cx| {
+            cx.executor()
+                .advance_clock(crate::asked_diagnostics::TYPING_PAUSE);
+            outline(cx).iter().any(|it| it.contains(&wanted))
+        });
+    };
+
+    // The server gave them as a tree, the last first: they are in the order of the text.
+    asked(1, cx);
+    let symbols = [
+        "Deck asked 1 0..7 at 0",
+        ".two - 4..7 at 5",
+        "last - 8..8 at 8",
+    ];
+    assert_eq!(outline(cx), symbols);
+    assert_eq!(
+        workspace.read_with(cx, |it, _| it.outline()[1].kind),
+        xm_lsp::lsp_types::SymbolKind::METHOD
+    );
+    // The cursor is in the innermost of those around it, or in none.
+    cx.simulate_keystrokes("cmd-up");
+    assert_eq!(at_cursor(cx), Some(0));
+    cx.simulate_keystrokes("down");
+    assert_eq!(at_cursor(cx), Some(1));
+    cx.simulate_keystrokes("down");
+    assert_eq!(at_cursor(cx), Some(2));
+    cx.simulate_keystrokes("down");
+    assert_eq!(at_cursor(cx), None);
+
+    // When the text changes they stay until the server has told them again, a moment
+    // after: no one is asked while nothing changes.
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("x");
+    assert_eq!(outline(cx), symbols);
+    asked(2, cx);
+    assert_eq!(outline(cx)[1], ".two - 5..8 at 6");
+    cx.simulate_keystrokes("right left");
+    cx.executor()
+        .advance_clock(crate::asked_diagnostics::TYPING_PAUSE * 4);
+    cx.run_until_parked();
+    assert_eq!(outline(cx)[0], "Deck asked 2 0..8 at 0");
+
+    // Those of another file go at once and its own come; a text that is no file has none.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("app/b.card"), window, cx)
+    });
+    assert_eq!(outline(cx), [""; 0]);
+    asked(3, cx);
+    assert_eq!(outline(cx)[0], "Deck asked 3 0..9 at 0");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_untitled_tab(window, cx);
+    });
+    assert_eq!(outline(cx), [""; 0]);
+}
+
+#[gpui::test]
 fn the_folding_ranges_of_a_language_server_are_those_that_fold(cx: &mut TestAppContext) {
     use crate::asked_diagnostics::TYPING_PAUSE;
     let folder = TestFolder::new(

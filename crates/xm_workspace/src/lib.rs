@@ -87,6 +87,7 @@ mod lsp_folding;
 mod lsp_formatting;
 mod lsp_highlights;
 mod lsp_hover;
+mod lsp_outline;
 mod lsp_quick_fixes;
 mod lsp_references;
 mod lsp_rename;
@@ -214,6 +215,7 @@ pub use language_servers::{
     DeclaredLanguageServer, LanguageServerRegistry, LanguageServerState, RunningLanguageServer,
 };
 pub use languages::{LanguageIcons, LanguageIdRegistry, language_icon, language_id};
+pub use lsp_outline::OutlineSymbol;
 pub use lsp_quick_fixes::QUICK_FIX_MARKERS;
 pub use lsp_symbols::ProjectSymbol;
 pub use main_menu::OpenMainMenu;
@@ -706,6 +708,8 @@ pub struct Workspace {
     found_references: Option<references_panel::FoundReferences>,
     /// The quick fixes of the line of the cursor. See `lsp_quick_fixes.rs`.
     quick_fixes: lsp_quick_fixes::QuickFixes,
+    /// The symbols of the active file. See `lsp_outline.rs`.
+    outline: lsp_outline::Outline,
     /// The uses of the symbol at the cursor. See `lsp_highlights.rs`.
     symbol_uses: lsp_highlights::SymbolUses,
     /// The window this workspace was made in, for what a language server asks to have done
@@ -961,6 +965,7 @@ impl Workspace {
             language_servers_started: 0,
             found_references: None,
             quick_fixes: lsp_quick_fixes::QuickFixes::default(),
+            outline: lsp_outline::Outline::default(),
             symbol_uses: lsp_highlights::SymbolUses::default(),
             main_window: window.window_handle(),
             debug_sessions: Vec::new(),
@@ -1113,6 +1118,7 @@ impl Workspace {
             this.note_place(cx);
             this.look_for_quick_fixes(&editor, cx);
             this.look_for_symbol_uses(&editor, cx);
+            this.look_for_outline(cx);
         })
         .detach();
         // The pane draws the tab but cannot ask its view anything, so the editor's state
