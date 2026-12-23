@@ -38,6 +38,9 @@ mod document;
 mod editor;
 mod find;
 mod focused;
+// Folding is made in pieces: the editor uses this from TASK-351.2 on.
+#[allow(dead_code)]
+mod fold;
 mod hover;
 mod indent;
 mod input;
