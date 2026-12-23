@@ -192,6 +192,7 @@ fn init_settings(cx: &mut App) {
         .and_then(|()| xm_workspace::register_theme_settings(&mut registry))
         .and_then(|()| xm_workspace::register_exclude_settings(&mut registry))
         .and_then(|()| xm_workspace::register_container_settings(&mut registry))
+        .and_then(|()| xm_workspace::register_auto_save_settings(&mut registry))
         .and_then(|()| xm_workspace::register_file_move_settings(&mut registry))
         .and_then(|()| xm_workspace::register_file_nesting_settings(&mut registry))
         .and_then(|()| xm_workspace::register_problem_settings(&mut registry))

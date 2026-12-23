@@ -24283,3 +24283,139 @@ fn the_tests_of_a_folder_of_another_machine_are_asked_of_their_providers(cx: &mu
     let written = std::fs::read_to_string(&cards).unwrap();
     assert_eq!(written, "deck\nqueen\nace\nking\n");
 }
+
+/// A workspace with `settings` as the user's and the files `a.txt` and `b.txt`, which say
+/// "one", in a folder; `a.txt` is open and has the keyboard, in a window that is in use.
+fn workspace_with_auto_save<'a>(
+    name: &str,
+    settings: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Workspace>,
+    TestFolder,
+    &'a mut gpui::VisualTestContext,
+) {
+    let folder = TestFolder::new(name, &["a.txt", "b.txt", "settings.toml"]);
+    for file in ["a.txt", "b.txt"] {
+        std::fs::write(folder.0.join(file), "one").unwrap();
+    }
+    std::fs::write(folder.0.join("settings.toml"), settings).unwrap();
+    let mut registry = xm_settings::SettingsRegistry::default();
+    crate::register_auto_save_settings(&mut registry).unwrap();
+    cx.update(|cx| init_settings(registry, Some(folder.0.join("settings.toml")), cx));
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|window, _| window.activate_window());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("a.txt"), window, cx);
+    });
+    cx.run_until_parked();
+    (workspace, folder, cx)
+}
+
+#[gpui::test]
+fn a_file_is_saved_a_moment_after_its_last_edit_where_the_settings_say_so(cx: &mut TestAppContext) {
+    let settings = "[files]\nauto_save = 'after_delay'\nauto_save_delay = 500\n";
+    let (workspace, folder, cx) = workspace_with_auto_save("auto-save-delay", settings, cx);
+    let on_disk = || std::fs::read_to_string(folder.0.join("a.txt")).unwrap();
+    cx.simulate_input("x");
+    pass_time(400, cx);
+    // The delay is counted from the last edit.
+    cx.simulate_input("y");
+    pass_time(400, cx);
+    assert_eq!(on_disk(), "one");
+    pass_time(200, cx);
+    wait_until(&workspace, "the file to be saved", cx, &|_| {
+        on_disk() == "xyone"
+    });
+    let modified = workspace.read_with(cx, |workspace, cx| workspace.modified_views(cx).len());
+    assert_eq!(modified, 0);
+
+    // A tab that has no file yet is left alone: nothing asks where to save it.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_untitled_tab(window, cx)
+    });
+    cx.simulate_input("z");
+    pass_time(1000, cx);
+    let modified = workspace.read_with(cx, |workspace, cx| workspace.modified_views(cx).len());
+    assert_eq!((modified, cx.has_pending_prompt()), (1, false));
+}
+
+#[gpui::test]
+fn a_file_is_not_saved_by_itself_unless_the_settings_say_so(cx: &mut TestAppContext) {
+    let (workspace, folder, cx) = workspace_with_auto_save("auto-save-off", "", cx);
+    cx.simulate_input("x");
+    pass_time(5000, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("b.txt"), window, cx);
+    });
+    cx.deactivate_window();
+    pass_time(5000, cx);
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("a.txt")).unwrap(),
+        "one"
+    );
+}
+
+#[gpui::test]
+fn a_file_is_saved_when_its_editor_loses_the_keyboard_where_the_settings_say_so(
+    cx: &mut TestAppContext,
+) {
+    let settings = "files.auto_save = 'on_focus_change'\n";
+    let (workspace, folder, cx) = workspace_with_auto_save("auto-save-focus", settings, cx);
+    let on_disk = |file: &str| std::fs::read_to_string(folder.0.join(file)).unwrap();
+    cx.simulate_input("x");
+    pass_time(5000, cx);
+    assert_eq!(on_disk("a.txt"), "one");
+
+    // To another tab.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("b.txt"), window, cx);
+    });
+    wait_until(&workspace, "the file to be saved", cx, &|_| {
+        on_disk("a.txt") == "xone"
+    });
+
+    // To another program.
+    cx.simulate_input("y");
+    cx.run_until_parked();
+    assert_eq!(on_disk("b.txt"), "one");
+    cx.deactivate_window();
+    wait_until(&workspace, "the other file to be saved", cx, &|_| {
+        on_disk("b.txt") == "yone"
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_file_that_could_not_be_saved_by_itself_is_told_once(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let settings = "[files]\nauto_save = 'after_delay'\nauto_save_delay = 500\n";
+    let (workspace, folder, cx) = workspace_with_auto_save("auto-save-failed", settings, cx);
+    let file = folder.0.join("a.txt");
+    let allow = |mode| std::fs::set_permissions(&folder.0, PermissionsExt::from_mode(mode));
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o444)).unwrap();
+    allow(0o555).unwrap();
+    cx.simulate_input("x");
+    pass_time(600, cx);
+    wait_until(&workspace, "the alert", cx, &|cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Ok");
+    cx.simulate_input("y");
+    pass_time(600, cx);
+    let told_again = cx.has_pending_prompt();
+    allow(0o755).unwrap();
+    assert!(!told_again);
+
+    // Once a save of it works, it is saved by itself again.
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_tab(window, cx)
+    });
+    wait_until(&workspace, "the file to be saved", cx, &|_| {
+        std::fs::read_to_string(&file).unwrap() == "xyone"
+    });
+    cx.simulate_input("z");
+    pass_time(600, cx);
+    wait_until(&workspace, "the file to be saved by itself", cx, &|_| {
+        std::fs::read_to_string(&file).unwrap() == "xyzone"
+    });
+}

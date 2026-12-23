@@ -32,6 +32,7 @@
 mod activity_bar;
 mod asked_diagnostics;
 mod asked_project;
+mod auto_save;
 mod bottom_dock;
 mod breakpoint_edit;
 mod breakpoints;
@@ -158,6 +159,7 @@ mod window_frame;
 mod window_place;
 mod workspace_edit;
 
+pub use auto_save::register_auto_save_settings;
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
 pub use breakpoint_edit::BreakpointOption;
 pub use breakpoints::{BREAKPOINT_MARKERS, BreakpointLanguages, breakpoints_allowed};
@@ -752,6 +754,8 @@ pub struct Workspace {
     session: Session,
     /// The project's breakpoints, saved with the session. See `breakpoints.rs`.
     breakpoints: Breakpoints,
+    /// See `auto_save.rs`.
+    auto_save: auto_save::AutoSave,
     /// The menu a right-click in the breakpoints' lane opened, and the field one of a
     /// breakpoint's options is being typed in. See `breakpoint_edit.rs`.
     breakpoint_menu: Option<(Entity<ContextMenu>, Subscription)>,
@@ -1000,6 +1004,7 @@ impl Workspace {
             recent_files: Vec::new(),
             session: Session::default(),
             breakpoints: Breakpoints::default(),
+            auto_save: auto_save::AutoSave::default(),
             breakpoint_menu: None,
             status_popup: None,
             ssh_question: None,
@@ -1092,7 +1097,9 @@ impl Workspace {
                     this.check_run_file(editor.entity_id(), cx);
                     this.sync_documents(cx);
                     this.sync_decorators(cx);
+                    this.auto_save_after_edit(editor, window, cx);
                 }
+                EditorEvent::FocusLost => this.auto_save_on_focus_change(editor, window, cx),
                 EditorEvent::HoverRequested(place) => this.request_hover(editor, *place, cx),
                 EditorEvent::CompletionsRequested(place) => {
                     this.request_completions(editor, *place, cx)

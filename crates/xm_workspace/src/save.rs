@@ -305,7 +305,7 @@ impl Workspace {
     }
 
     /// [`Self::write_document`], answering only whether the file was written.
-    fn save_document(
+    pub(crate) fn save_document(
         &mut self,
         document: &Entity<Document>,
         path: &Path,
@@ -362,6 +362,7 @@ impl Workspace {
         match written {
             Ok(disk) => {
                 document.update(cx, |document, cx| document.mark_saved_as(text, cx));
+                self.auto_saved(document.entity_id());
                 self.sync_saved_document(path, cx);
                 self.tests_may_have_changed();
                 self.run_configurations_may_have_changed();

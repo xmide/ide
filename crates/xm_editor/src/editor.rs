@@ -84,6 +84,9 @@ pub enum EditorEvent {
     GutterMenuRequested(GutterPlace),
     /// The pointer is now on this lane and line of the marker column, or left the column.
     GutterHovered(Option<GutterPlace>),
+    /// The editor had the keyboard and no longer has it: it went elsewhere in the window,
+    /// or the window is no longer the one in use.
+    FocusLost,
 }
 
 /// How far the next render scrolls to show the line of the cursor.
@@ -234,6 +237,7 @@ impl Editor {
         });
         let on_blur = cx.on_blur(&focus_handle, window, |editor, _window, cx| {
             editor.stop_blink(cx);
+            cx.emit(EditorEvent::FocusLost);
         });
         let window = window.window_handle().window_id();
         let language = document.read(cx).language().cloned();
