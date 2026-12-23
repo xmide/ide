@@ -281,6 +281,10 @@ impl Workspace {
     /// The file a program called `file`: from the folder it runs in or, as cargo says those
     /// of a workspace from inside one of its packages, from a folder above it in the
     /// project. `None` if there is none, which only the disk of this machine is asked about.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "asked only in a window of this machine; a file of another machine is taken to be there"
+    )]
     fn written_file(&self, file: &str, folder: &Path, root: &Path) -> Option<PathBuf> {
         let file = Path::new(file.strip_prefix("file://").unwrap_or(file));
         if self.machine.is_some() {
@@ -323,13 +327,8 @@ impl Workspace {
 
     /// The open file at `path`, however its tab spells it, with its text.
     fn open_text_file(&self, path: &Path, cx: &App) -> Option<(PathBuf, Entity<Document>)> {
-        let is_it = |tab: &Path| {
-            tab == path
-                || self.machine.is_none()
-                    && tab.file_name() == path.file_name()
-                    && std::fs::canonicalize(tab).is_ok_and(|real| real == path)
-        };
-        let file = self.open_files.iter().find(|file| is_it(&file.path))?;
+        let mut open = self.open_files.iter();
+        let file = open.find(|file| self.same_file(&file.path, path))?;
         let document = self.view_document(*file.views.first()?, cx)?;
         Some((file.path.clone(), document))
     }
