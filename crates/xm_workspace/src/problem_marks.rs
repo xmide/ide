@@ -111,7 +111,7 @@ impl Workspace {
             let known = documents().find(|open| open.path == path);
             let path = match known {
                 Some(open) => &open.real_path,
-                None => self.run_problems.real_path(path).unwrap_or(path),
+                None => self.server_path(path),
             };
             marks.get(path).map(|mark| mark.worst)
         };

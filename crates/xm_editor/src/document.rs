@@ -213,6 +213,11 @@ impl Document {
         self.buffer != self.saved
     }
 
+    /// The text as it was opened or last saved.
+    pub fn saved(&self) -> &Buffer {
+        &self.saved
+    }
+
     /// Takes the current text as the saved one. For whoever writes it to disk.
     pub fn mark_saved(&mut self, cx: &mut Context<Self>) {
         self.mark_saved_as(self.buffer.clone(), cx);

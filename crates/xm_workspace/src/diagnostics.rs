@@ -5,8 +5,9 @@
 //! document the server was told of ([`OpenDocument`](crate::document_sync::OpenDocument)),
 //! as ranges of its text that move with every edit until the server publishes again; the
 //! file's editors underline them in the colour of their severity. For any other file they
-//! are with the server, at the lines and characters it gave. A file that opens or closes
-//! takes them from one place to the other. What a server only says when asked is kept beside
+//! are with the server, at the lines and characters it gave, and in the text of its tab if
+//! it has one (`untold_files.rs`). A document that opens or closes takes them from one place
+//! to the other. What a server only says when asked is kept beside
 //! what it published (`asked_diagnostics.rs`). [`Workspace::problems`] gives them all by file,
 //! and the status bar counts them.
 
@@ -80,7 +81,7 @@ pub struct Diagnostic<R = Range<usize>> {
     pub problem: Problem,
 }
 
-/// A problem of a file that is not open.
+/// A problem of a file its server was not told is open.
 pub(crate) type Published = Diagnostic<lsp_types::Range>;
 
 impl Published {
@@ -276,10 +277,19 @@ impl Workspace {
             self.underline_diagnostics(cx);
         } else {
             let published: Vec<Published> = published.collect();
-            match published.is_empty() {
+            let known = running.problems.get(&path);
+            // The same again says nothing new: they stay where the edits took them.
+            if known.is_some_and(|known| known.published == published) {
+                return;
+            }
+            let known = match published.is_empty() {
                 true => running.problems.remove(&path),
-                false => running.problems.insert(path, published),
+                false => running.problems.insert(path, published.into()),
             };
+            let was_shown = known.is_some_and(|known| known.in_tab.is_some());
+            if self.sync_untold_files(cx) || was_shown {
+                self.underline_diagnostics(cx);
+            }
         }
         cx.notify();
     }
@@ -295,6 +305,12 @@ impl Workspace {
         let of_file = documents.filter(|open| open.path == path);
         let mut diagnostics: Vec<Diagnostic> =
             of_file.flat_map(|open| open.problems()).cloned().collect();
+        let untold = self.language_servers.iter();
+        let untold = untold.flat_map(|running| running.problems.values());
+        let in_tabs = untold.filter_map(|file| file.in_tab.as_ref());
+        for file in in_tabs.filter(|it| it.tab == path) {
+            diagnostics.extend(file.diagnostics.iter().cloned());
+        }
         diagnostics.extend(self.run_file_problem_of(path));
         self.run_problems.add_to(path, &mut diagnostics);
         diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.problem.severity));
@@ -318,14 +334,26 @@ impl Workspace {
                 continue;
             };
             let encoding = encoding_of(server);
-            for (path, published) in &running.problems {
+            for (path, untold) in &running.problems {
+                if let Some(open) = &untold.in_tab {
+                    let listed = |it| {
+                        let Diagnostic { range, problem }: &Diagnostic = it;
+                        let place = Place::InText(&open.text, range.start, encoding);
+                        ListedProblem { problem, place }
+                    };
+                    if !open.diagnostics.is_empty() {
+                        let file = files.entry(path).or_default();
+                        file.extend(open.diagnostics.iter().map(listed));
+                    }
+                    continue;
+                }
                 let listed = |it| {
                     let Diagnostic { range, problem }: &Published = it;
                     let place = Place::Published(range.start, encoding);
                     ListedProblem { problem, place }
                 };
                 let file = files.entry(path).or_default();
-                file.extend(published.iter().map(listed));
+                file.extend(untold.published.iter().map(listed));
             }
             for open in running.documents.iter() {
                 let mut problems = open.problems().peekable();

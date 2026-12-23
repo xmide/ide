@@ -20,6 +20,10 @@
 //! - `--diagnose-beside`: when a document is opened, publishes for the `quiet.card` beside
 //!   it an error with all that a diagnostic can have, and a warning far past its end. When
 //!   `quiet.card` itself is opened, nothing.
+//! - `--diagnose-project`: publishes an error for the `cards.toml` beside a document, which
+//!   is in none of its languages: when a document is opened, on the second and third
+//!   characters of its second line; when one is changed, on those of its first line, but if
+//!   `!` was typed, none, and if `=` was, the same as when it was opened.
 //!
 //! It answers `textDocument/hover` with where it was asked (`hover at <line>:<character>`
 //! and a line of code): late on the second line of a document, and with nothing on the
@@ -141,6 +145,20 @@ fn diagnose_beside(uri: &Value) {
     publish(&quiet, None, json!([error, warning]));
 }
 
+/// What `--diagnose-project` says about a document notification.
+fn diagnose_project(method: &str, params: &Value) {
+    let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+    let (folder, _) = uri.rsplit_once('/').unwrap_or_default();
+    let error = |line: u32| json!([diagnostic(line, 1, 3, 1, "no such key")]);
+    let found = match (method, params["contentChanges"][0]["text"].as_str()) {
+        ("textDocument/didOpen", _) | ("textDocument/didChange", Some("=")) => error(1),
+        ("textDocument/didChange", Some("!")) => json!([]),
+        ("textDocument/didChange", _) => error(0),
+        _ => return,
+    };
+    publish(&json!(format!("{folder}/cards.toml")), None, found);
+}
+
 /// What `--ask-diagnostics` knows.
 #[derive(Default)]
 struct Waiting {
@@ -240,6 +258,9 @@ fn main() {
         }
         if told("--diagnose-beside") && method == Some("textDocument/didOpen") {
             diagnose_beside(&message["params"]["textDocument"]["uri"]);
+        }
+        if let (true, Some(method)) = (told("--diagnose-project"), method) {
+            diagnose_project(method, &message["params"]);
         }
         let asks = matches!(
             method,

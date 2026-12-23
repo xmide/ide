@@ -150,6 +150,7 @@ mod theme_create;
 mod themes;
 mod this_machine;
 mod title_bar;
+mod untold_files;
 mod user_run_configurations;
 mod window_frame;
 mod window_place;

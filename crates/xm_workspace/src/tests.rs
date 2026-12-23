@@ -8494,6 +8494,150 @@ fn the_problems_of_a_file_are_kept_whole_whether_it_is_open_or_not(cx: &mut Test
 }
 
 #[gpui::test]
+fn problems_in_a_file_its_server_was_not_told_of_are_shown_in_its_tab(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("problems-untold", &["app/cards.toml", "app/a.card"]);
+    let (card, deck) = (folder.0.join("app/a.card"), folder.0.join("app/cards.toml"));
+    std::fs::write(&deck, "[deck]\nkey = 1\n").unwrap();
+    let real_deck = folder.0.canonicalize().unwrap().join("app/cards.toml");
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| declare_card_server(&["--diagnose-project".to_owned()], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&card, window, cx);
+        workspace.open_file(&deck, window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+
+    let underlined = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.active_editor(cx).unwrap().read(cx);
+            let lines = editor.underlines().iter();
+            lines
+                .map(|it| (it.range.start, it.range.end))
+                .collect::<Vec<_>>()
+        })
+    };
+    let wait_for = |expected: &[(usize, usize)], cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while underlined(cx) != expected {
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "{:?} is not {expected:?}", underlined(cx));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_language_servers(cx);
+                workspace.sync_documents(cx);
+            });
+            cx.run_until_parked();
+        }
+    };
+    // The lines and characters the problems listed start at, all of them in the deck.
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let problems = workspace.problems();
+            assert!(problems.keys().all(|path| *path == real_deck));
+            let starts = problems.values().flatten().map(|it| it.start());
+            starts.map(|it| (it.line, it.character)).collect::<Vec<_>>()
+        })
+    };
+    // The server says what it does when this is typed in the card.
+    let type_in_card = |text: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let mut files = workspace.open_files.iter();
+            let view = files.find(|file| file.path == card).unwrap().views[0];
+            let document = workspace.view_document(view, cx).unwrap();
+            document.update(cx, |document, cx| document.replace(&[(0..0, text)], cx));
+            workspace.sync_documents(cx);
+        });
+    };
+    let reopen = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let mut files = workspace.open_files.iter();
+            let view = files.find(|file| file.path == deck).unwrap().views[0];
+            workspace.close_view(view, window, cx);
+            workspace.forget_closed_tabs(cx);
+            workspace.sync_documents(cx);
+        });
+        let closed = listed(cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(&deck, window, cx);
+            workspace.sync_documents(cx);
+        });
+        cx.run_until_parked();
+        closed
+    };
+
+    // Underlined, said on hover, and marked on the tab.
+    wait_for(&[(8, 10)], cx);
+    assert_eq!(listed(cx), [(1, 1)]);
+    let editor = workspace.read_with(cx, |workspace, cx| workspace.active_editor(cx).unwrap());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.step_problem(true, window, cx);
+    });
+    cx.run_until_parked();
+    let said = editor.read_with(cx, |editor, _| editor.hover_text());
+    assert_eq!(said.as_deref(), Some("fake: no such key"));
+    let mark = workspace.read_with(cx, |workspace, cx| {
+        let pane = workspace.area.pane.read(cx);
+        pane.tab_problem(pane.tab_count() - 1)
+    });
+    assert_eq!(mark, Some(Severity::Error));
+
+    // It follows the edits, at once.
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("x\n");
+    assert_eq!(underlined(cx), [(10, 12)]);
+    assert_eq!(listed(cx), [(2, 1)]);
+    // What is published now is about the text on disk: its first line is the second here.
+    type_in_card("?", cx);
+    wait_for(&[(3, 5)], cx);
+    type_in_card("=", cx);
+    wait_for(&[(10, 12)], cx);
+
+    // Its text deleted, it is gone, also if the server says the same again; undone, it is
+    // where the server said.
+    workspace.update(cx, |workspace, cx| {
+        let view = workspace.active_editor(cx).unwrap().entity_id();
+        let document = workspace.view_document(view, cx).unwrap();
+        document.update(cx, |document, cx| document.replace(&[(8..14, "")], cx));
+        workspace.sync_documents(cx);
+        assert!(workspace.diagnostics_of(&deck).is_empty());
+        let place = |character: u32| serde_json::json!({"line": 1, "character": character});
+        let range = serde_json::json!({"start": place(1), "end": place(3)});
+        let error = serde_json::json!({
+            "range": range, "severity": 1, "source": "fake", "message": "no such key",
+        });
+        let uri = xm_lsp::file_uri(&real_deck).unwrap();
+        let params = serde_json::json!({"uri": uri, "diagnostics": [error]});
+        let serial = workspace.language_servers[0].serial;
+        workspace.diagnostics_published(serial, params, cx);
+    });
+    assert!(underlined(cx).is_empty());
+    assert_eq!(listed(cx), []);
+    cx.simulate_keystrokes("cmd-z cmd-z cmd-z");
+    let modified = editor.read_with(cx, |editor, cx| editor.is_modified(cx));
+    assert!(!modified);
+    assert_eq!(underlined(cx), [(8, 10)]);
+
+    // Closed without saving, it is where it is on disk; saved, where the edit took it.
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("x\n");
+    assert_eq!(underlined(cx), [(10, 12)]);
+    assert_eq!(reopen(cx), [(1, 1)]);
+    assert_eq!(underlined(cx), [(8, 10)]);
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("x\n");
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    assert_eq!(reopen(cx), [(2, 1)]);
+    assert_eq!(underlined(cx), [(10, 12)]);
+
+    // The server finds nothing wrong any more.
+    type_in_card("!", cx);
+    wait_for(&[], cx);
+    assert_eq!(listed(cx), []);
+}
+
+#[gpui::test]
 fn the_problems_panel_lists_them_by_file_and_goes_to_them(cx: &mut TestAppContext) {
     let files = ["app/cards.toml", "app/a.card", "app/quiet.card"];
     let folder = TestFolder::new("problems-panel", &files);
@@ -8672,7 +8816,7 @@ fn the_problems_panel_lists_them_by_file_and_goes_to_them(cx: &mut TestAppContex
             };
             20_000
         ];
-        running.problems.insert("/a/many.card".into(), many);
+        running.problems.insert("/a/many.card".into(), many.into());
         cx.notify();
     });
     cx.run_until_parked();
@@ -8953,13 +9097,13 @@ fn files_with_problems_are_marked_in_the_explorer_and_on_their_tabs(cx: &mut Tes
         hint.severity = Severity::Hint;
         let problems = &mut workspace.language_servers[0].problems;
         let warning = Diagnostic { range, problem };
-        problems.insert(real.join("app/src/b.card"), vec![warning]);
+        problems.insert(real.join("app/src/b.card"), vec![warning].into());
         // A hint alone is nothing to mark.
         let hint = Diagnostic {
             range,
             problem: hint,
         };
-        problems.insert(real.join("app/cards.toml"), vec![hint]);
+        problems.insert(real.join("app/cards.toml"), vec![hint].into());
         cx.notify();
     });
     let both = [

@@ -198,13 +198,6 @@ impl RunProblems {
         }
     }
 
-    /// The file whose tab has `path`, as it is called here.
-    pub(crate) fn real_path(&self, path: &Path) -> Option<&Path> {
-        let of_tab = |file: &FileProblems| file.open.as_ref().is_some_and(|it| it.tab == path);
-        let mut files = self.0.iter();
-        Some(files.find(|(_, file)| of_tab(file))?.0)
-    }
-
     fn count_of(&self, run: u64) -> usize {
         let all = self.0.values().flat_map(|file| &file.problems);
         all.filter(|it| it.run == run).count()

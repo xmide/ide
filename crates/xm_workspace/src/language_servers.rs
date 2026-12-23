@@ -35,8 +35,8 @@ use xm_lsp::{
 };
 use xm_project::{FileChange, ProjectRoot};
 
-use crate::diagnostics::Published;
 use crate::document_sync::{OpenDocument, RoutedFile};
+use crate::untold_files::UntoldFile;
 use crate::{Notification, NotificationLevel, OutputChannels, Workspace, notify};
 
 /// A language server, as someone declared it.
@@ -183,8 +183,8 @@ pub(crate) struct Running {
     /// The id of its output channel.
     channel: SharedString,
     /// What it finds wrong in the files that are not among its `documents`, for each that
-    /// has any. See `diagnostics.rs`.
-    pub(crate) problems: HashMap<PathBuf, Vec<Published>>,
+    /// has any. See `untold_files.rs`.
+    pub(crate) problems: HashMap<PathBuf, UntoldFile>,
     /// Which start of this workspace it was, to tell its events from those of an earlier
     /// server for the same root.
     pub(crate) serial: u64,

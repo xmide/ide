@@ -132,7 +132,8 @@ impl Workspace {
                             let (text, encoding) = (open.synced.text(), encoding_of(server));
                             let published = open.diagnostics.into_iter();
                             let published = published.map(|it| it.published(text, encoding));
-                            running.problems.insert(open.real_path, published.collect());
+                            let published: Vec<Published> = published.collect();
+                            running.problems.insert(open.real_path, published.into());
                         }
                         open.synced.close(server);
                     }
@@ -166,6 +167,7 @@ impl Workspace {
                         };
                         // What the server already said of it is shown at once.
                         let known = running.problems.remove(&file.real_path);
+                        let known = known.map(|file| file.published);
                         moved |= known.is_some();
                         let encoding = encoding_of(server);
                         let in_text = |it: Published| it.in_text(synced.text(), encoding);
@@ -196,6 +198,7 @@ impl Workspace {
         for serial in ask_later {
             self.ask_diagnostics_later(serial, cx);
         }
+        moved |= self.sync_untold_files(cx);
         if moved {
             self.underline_diagnostics(cx);
         }
