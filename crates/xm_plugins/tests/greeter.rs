@@ -217,6 +217,77 @@ fn a_plugin_is_installed_from_a_folder_and_reloaded(cx: &mut TestAppContext) {
     );
 }
 
+/// The capabilities the user is asked about before a plugin is installed (decision-80).
+#[gpui::test]
+fn a_plugin_that_runs_programs_is_installed_only_if_the_user_allows_it(cx: &mut TestAppContext) {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-allow");
+    let source = plugins_dir.join("../xm-plugins-allow-source");
+    let _ = fs::remove_dir_all(&plugins_dir);
+    fs::create_dir_all(&source).unwrap();
+    let write = |capabilities: &str| {
+        let manifest = format!(
+            "id = \"acme.tools\"\nname = \"Tools\"\nversion = \"0.1.0\"\n\
+             api_version = \"0.1\"\ncapabilities = [{capabilities}]\n"
+        );
+        fs::write(source.join(MANIFEST_FILE), manifest).unwrap();
+    };
+    let install = |cx: &mut TestAppContext| {
+        cx.update(|cx| xm_plugins::install_from_folder(source.clone(), cx))
+            .detach();
+    };
+    let installed = plugins_dir.join("acme.tools").join(MANIFEST_FILE);
+    start(&plugins_dir, cx);
+
+    // With no window there is nobody to ask.
+    write("\"process\"");
+    install(cx);
+    wait_for("the refusal", cx, |cx| !notifications(cx).is_empty());
+    let refusal = notifications(cx).remove(0);
+    assert!(
+        refusal.contains("there is no window to ask in"),
+        "{refusal}"
+    );
+    assert!(!installed.exists());
+
+    let (_, cx) = cx.add_window_view(|_, _| Host(None));
+    let active = |cx: &mut TestAppContext| cx.update(|cx| cx.global::<Plugins>().active().len());
+    for answer in ["Cancel", "Install"] {
+        install(cx);
+        wait_for("the question", cx, |cx| cx.has_pending_prompt());
+        let (message, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(message, "Install 'Tools'?");
+        assert!(
+            detail.starts_with("The plugin acme.tools asks to:") && detail.contains("Run programs"),
+            "{detail}"
+        );
+        // Nothing is there before the answer.
+        assert!(!installed.exists() && active(cx) == 0);
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+        assert!(answer == "Install" || !installed.exists());
+    }
+    wait_for("the plugin", cx, |cx| active(cx) == 1);
+
+    // The same again asks nothing; one that wants more asks for that alone.
+    install(cx);
+    wait_for("the second install", cx, |cx| notifications(cx).len() == 3);
+    assert!(!cx.has_pending_prompt());
+    wait_for("the new plugin", cx, |cx| active(cx) == 1);
+    write("\"process\", \"network\"");
+    install(cx);
+    wait_for("the question", cx, |cx| cx.has_pending_prompt());
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "Update 'Tools'?");
+    assert!(
+        detail.contains("Use the network") && !detail.contains("Run programs"),
+        "{detail}"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    let kept = fs::read_to_string(&installed).unwrap();
+    assert!(!kept.contains("network") && active(cx) == 1);
+}
+
 #[gpui::test]
 fn the_greeter_panel_shows_the_plugins_tree_and_greets(cx: &mut TestAppContext) {
     let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-greeter");

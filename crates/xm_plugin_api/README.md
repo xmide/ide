@@ -454,6 +454,10 @@ declare the capability, or `spawn` returns an error:
 capabilities = ["process"]
 ```
 
+The user is asked to allow it when they install the plugin, and again only if a later version
+declares more (decision-80). If they refuse, the plugin is not installed. So declare what the
+plugin uses, and no more.
+
 ```rust
 let server = process::spawn(&process::SpawnOptions {
     program: "rust-analyzer".into(), // a path, or a name looked up in PATH

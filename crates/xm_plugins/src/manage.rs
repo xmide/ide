@@ -5,12 +5,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::{App, AppContext, PathPromptOptions, Task, actions};
+use gpui::{App, AppContext, AsyncApp, PathPromptOptions, PromptLevel, Task, Window, actions};
 use xm_actions::{ActionRegistry, DuplicateActionId};
-use xm_plugin_api::{MANIFEST_FILE, Manifest};
+use xm_plugin_api::{Capability, MANIFEST_FILE, Manifest};
 use xm_workspace::{Notification, NotificationLevel};
 
-use crate::Plugins;
+use crate::{ActivePlugin, Plugins};
 
 actions!(
     plugins,
@@ -67,8 +67,9 @@ fn tell(level: NotificationLevel, text: String, cx: &mut App) {
 /// Installs the plugin of `source` and starts it, in place of the one with the same id if it
 /// is running: its manifest and its component are copied into the plugins folder, under the
 /// plugin's id. A folder that does not hold a plugin is refused with a notification, and so
-/// is one whose plugin then fails to start. The task ends when the files are in place; the
-/// plugin is started in the background.
+/// is one whose plugin then fails to start. The user is asked first if it declares
+/// capabilities they have not allowed it (decision-80); if they refuse, nothing changes. The
+/// task ends when the files are in place; the plugin is started in the background.
 pub fn install_from_folder(source: PathBuf, cx: &mut App) -> Task<()> {
     let plugins = cx.global::<Plugins>();
     let Some(plugins_dir) = plugins
@@ -80,14 +81,20 @@ pub fn install_from_folder(source: PathBuf, cx: &mut App) -> Task<()> {
         tell(NotificationLevel::Error, text.into(), cx);
         return Task::ready(());
     };
-    let running: Vec<(String, PathBuf)> = plugins
-        .active
-        .iter()
-        .map(|plugin| (plugin.manifest.id.clone(), plugin.folder.clone()))
-        .collect();
-    let copying = cx.background_spawn(async move { copy_plugin(&source, &plugins_dir, &running) });
+    let running = plugins.active.clone();
+    let checking = cx.background_spawn(async move { check_plugin(source, &plugins_dir, &running) });
     cx.spawn(async move |cx| {
-        let copied = copying.await;
+        let copied = match checking.await {
+            Ok(checked) => match allowed(&checked, cx).await {
+                Ok(true) => {
+                    cx.background_spawn(async move { copy_plugin(checked) })
+                        .await
+                }
+                Ok(false) => return,
+                Err(reason) => Err(not_installed(&checked.source, &reason)),
+            },
+            Err(error) => Err(error),
+        };
         let _ = cx.update(|cx| match copied {
             Ok((manifest, folder)) => {
                 let plugins = cx.global_mut::<Plugins>();
@@ -105,21 +112,37 @@ pub fn install_from_folder(source: PathBuf, cx: &mut App) -> Task<()> {
     })
 }
 
-/// Checks that `source` holds a plugin and copies it where it is installed: the folder the
-/// plugin with that id runs from, or `<plugins_dir>/<plugin id>`. Only the manifest and the
-/// files it names are copied (the component, the icons, the grammars and their queries): a
-/// plugin's folder is often its whole crate, build folder included.
-fn copy_plugin(
-    source: &Path,
+/// A plugin that can be installed, and what the user has to say first.
+struct CheckedPlugin {
+    source: PathBuf,
+    manifest: Manifest,
+    /// The text of the manifest: what is installed is what the user was asked about, also
+    /// if the file has changed by then.
+    manifest_text: String,
+    /// Where it is installed.
+    folder: PathBuf,
+    /// Whether it takes the place of one that is installed.
+    is_update: bool,
+    /// The capabilities it declares that the one installed does not.
+    asks_for: Vec<Capability>,
+}
+
+fn not_installed(source: &Path, reason: &str) -> String {
+    format!("{} was not installed: {reason}", source.display())
+}
+
+/// Checks that `source` holds a plugin, and finds where it is installed: the folder the
+/// plugin with that id runs from, or `<plugins_dir>/<plugin id>`. Changes nothing.
+fn check_plugin(
+    source: PathBuf,
     plugins_dir: &Path,
-    running: &[(String, PathBuf)],
-) -> Result<(Manifest, PathBuf), String> {
-    let not_installed =
-        |reason: String| format!("{} was not installed: {reason}", source.display());
-    let manifest_file = source.join(MANIFEST_FILE);
-    let text = fs::read_to_string(&manifest_file)
+    running: &[ActivePlugin],
+) -> Result<CheckedPlugin, String> {
+    let not_installed = |reason: String| not_installed(&source, &reason);
+    let manifest_text = fs::read_to_string(source.join(MANIFEST_FILE))
         .map_err(|error| not_installed(format!("cannot read {MANIFEST_FILE}: {error}")))?;
-    let manifest = Manifest::parse(&text).map_err(|error| not_installed(error.to_string()))?;
+    let manifest =
+        Manifest::parse(&manifest_text).map_err(|error| not_installed(error.to_string()))?;
     if let Some(entry) = manifest
         .entry
         .as_ref()
@@ -131,34 +154,112 @@ fn copy_plugin(
         );
         return Err(not_installed(reason));
     }
-
-    // What the manifest names besides the component: icons, grammars and their queries.
-    let files = || manifest.entry.iter().chain(manifest.files());
     if let Some(file) = manifest.files().find(|file| !source.join(file).is_file()) {
         let reason = format!("its file {} does not exist", file.display());
         return Err(not_installed(reason));
     }
 
-    let installed = running.iter().find(|(id, _)| *id == manifest.id);
-    let folder = installed.map_or_else(
-        || plugins_dir.join(&manifest.id),
-        |(_, folder)| folder.clone(),
-    );
+    // What the user allowed is what the installed manifest declares: nothing else keeps it.
+    let runs = running.iter().find(|it| it.manifest.id == manifest.id);
+    let folder = runs.map_or_else(|| plugins_dir.join(&manifest.id), |it| it.folder.clone());
+    let installed = runs.map(|it| it.manifest.clone()).or_else(|| {
+        let text = fs::read_to_string(folder.join(MANIFEST_FILE)).ok()?;
+        Manifest::parse(&text).ok()
+    });
+    let allowed = installed.as_ref().map_or(&[][..], |it| &it.capabilities);
+    let mut asks_for = manifest.capabilities.clone();
+    asks_for.retain(|capability| !allowed.contains(capability));
+    Ok(CheckedPlugin {
+        is_update: installed.is_some(),
+        source,
+        manifest,
+        manifest_text,
+        folder,
+        asks_for,
+    })
+}
+
+/// What a capability lets a plugin do, for the user.
+fn in_words(capability: Capability) -> &'static str {
+    match capability {
+        Capability::Fs => "Read and change files outside the folders you open",
+        Capability::Process => "Run programs, which can do all that you can on this computer",
+        Capability::Network => "Use the network",
+    }
+}
+
+/// The name of a plugin as it is put in the question: on one line and not long, so that a name
+/// cannot pass for the rest of it.
+fn in_question(name: &str) -> String {
+    const MAX_LENGTH: usize = 60;
+    let line = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MAX_LENGTH) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
+/// Asks the user to allow what the plugin asks for, if anything: whether it is installed.
+///
+/// # Errors
+/// If there is no window to ask in.
+async fn allowed(plugin: &CheckedPlugin, cx: &mut AsyncApp) -> Result<bool, String> {
+    if plugin.asks_for.is_empty() {
+        return Ok(true);
+    }
+    let id = &plugin.manifest.id;
+    let name = in_question(&plugin.manifest.name);
+    let (message, what, button) = match plugin.is_update {
+        true => (format!("Update '{name}'?"), "now also asks to", "Update"),
+        false => (format!("Install '{name}'?"), "asks to", "Install"),
+    };
+    let asked: Vec<_> = plugin.asks_for.iter().map(|it| in_words(*it)).collect();
+    let detail = format!("The plugin {id} {what}:\n\n• {}", asked.join("\n• "));
+    let answer = cx
+        .update(|cx| {
+            let window = cx
+                .active_window()
+                .or_else(|| cx.windows().into_iter().next())?;
+            let ask = |_, window: &mut Window, cx: &mut App| {
+                let buttons = [button, "Cancel"];
+                window.prompt(PromptLevel::Warning, &message, Some(&detail), &buttons, cx)
+            };
+            window.update(cx, ask).ok()
+        })
+        .ok()
+        .flatten()
+        .ok_or("there is no window to ask in whether it may do what it asks for")?;
+    // The index of the button, in the order given above.
+    Ok(answer.await == Ok(0))
+}
+
+/// Copies the plugin where it is installed. Only the manifest and the files it names are
+/// copied (the component, the icons, the grammars and their queries): a plugin's folder is
+/// often its whole crate, build folder included.
+fn copy_plugin(plugin: CheckedPlugin) -> Result<(Manifest, PathBuf), String> {
+    let CheckedPlugin {
+        source,
+        manifest,
+        manifest_text,
+        folder,
+        ..
+    } = plugin;
     // Already where it runs from (a plugins folder set up for development): nothing to copy.
-    let in_place =
-        fs::canonicalize(&folder).is_ok_and(|folder| fs::canonicalize(source).ok() == Some(folder));
+    let in_place = fs::canonicalize(&folder)
+        .is_ok_and(|folder| fs::canonicalize(&source).ok() == Some(folder));
     if !in_place {
         let copy = || -> std::io::Result<()> {
-            for file in files() {
+            for file in manifest.entry.iter().chain(manifest.files()) {
                 let copy = folder.join(file);
                 fs::create_dir_all(copy.parent().unwrap_or(&folder))?;
                 fs::copy(source.join(file), copy)?;
             }
-            fs::copy(&manifest_file, folder.join(MANIFEST_FILE))?;
-            Ok(())
+            fs::create_dir_all(&folder)?;
+            fs::write(folder.join(MANIFEST_FILE), manifest_text)
         };
         copy().map_err(|error| {
-            not_installed(format!("cannot write to {}: {error}", folder.display()))
+            let reason = format!("cannot write to {}: {error}", folder.display());
+            not_installed(&source, &reason)
         })?;
     }
     Ok((manifest, folder))
@@ -227,7 +328,8 @@ highlights = "queries/highlights.scm"
         fs::write(source.join("notes.txt"), "not named").unwrap();
 
         // A file the manifest names is missing: said, and nothing is installed.
-        let refused = copy_plugin(&source, &plugins, &[]).unwrap_err();
+        let check = || check_plugin(source.clone(), &plugins, &[]);
+        let refused = check().err().unwrap();
         assert!(
             refused.ends_with("its file queries/highlights.scm does not exist"),
             "{refused}"
@@ -235,7 +337,7 @@ highlights = "queries/highlights.scm"
         assert!(!plugins.exists());
 
         fs::write(source.join("queries/highlights.scm"), "query").unwrap();
-        let (manifest, folder) = copy_plugin(&source, &plugins, &[]).unwrap();
+        let (manifest, folder) = copy_plugin(check().unwrap()).unwrap();
         assert_eq!(
             (manifest.id.as_str(), &folder),
             ("acme.toml", &plugins.join("acme.toml"))
@@ -245,6 +347,49 @@ highlights = "queries/highlights.scm"
         assert_eq!(read("queries/highlights.scm").as_deref(), Some("query"));
         assert!(folder.join(MANIFEST_FILE).is_file());
         assert_eq!(read("notes.txt"), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_name_of_a_plugin_cannot_pass_for_the_question() {
+        assert_eq!(in_question("WebAssembly Tools"), "WebAssembly Tools");
+        assert_eq!(in_question("Tools'?\n\nIt is  safe"), "Tools'? It is safe");
+        let long = in_question(&"é".repeat(61));
+        assert_eq!(long, format!("{}…", "é".repeat(60)));
+    }
+
+    #[test]
+    fn a_plugin_asks_only_for_what_the_installed_one_does_not_declare() {
+        let root = std::env::temp_dir().join(format!("xmide-asks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (source, plugins) = (root.join("source"), root.join("plugins"));
+        fs::create_dir_all(&source).unwrap();
+        let check = |capabilities: &str, running: &[ActivePlugin]| {
+            let manifest = format!(
+                "id = \"acme.tools\"\nname = \"Tools\"\nversion = \"0.1.0\"\n\
+                 api_version = \"0.1\"\ncapabilities = [{capabilities}]\n"
+            );
+            fs::write(source.join(MANIFEST_FILE), manifest).unwrap();
+            check_plugin(source.clone(), &plugins, running).unwrap()
+        };
+        let asked = |plugin: &CheckedPlugin| (plugin.is_update, plugin.asks_for.clone());
+
+        assert_eq!(asked(&check("", &[])), (false, vec![]));
+        let first = check("\"process\"", &[]);
+        assert_eq!(asked(&first), (false, vec![Capability::Process]));
+
+        // What is copied is what was asked about, not what the file says by then.
+        check("\"process\", \"fs\"", &[]);
+        let (manifest, folder) = copy_plugin(first).unwrap();
+        let again = check("\"process\"", &[]);
+        assert_eq!(asked(&again), (true, vec![]));
+        let more = check("\"process\", \"network\"", &[]);
+        assert_eq!(asked(&more), (true, vec![Capability::Network]));
+
+        // While it runs, what counts is what it was started with, wherever its folder is.
+        fs::remove_dir_all(&plugins).unwrap();
+        let running = [ActivePlugin { manifest, folder }];
+        assert_eq!(asked(&check("\"process\"", &running)), (true, vec![]));
         fs::remove_dir_all(&root).unwrap();
     }
 }
