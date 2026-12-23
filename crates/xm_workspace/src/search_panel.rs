@@ -37,7 +37,9 @@ use gpui::{
 use gpui::{Div, PromptLevel, StrikethroughStyle};
 use xm_editor::{Editor, EditorEvent};
 use xm_icons::Icon;
-use xm_project::{FileMatches, LineMatch, Replacer, SearchQuery, SearchScope, TextSearch};
+use xm_project::{
+    FileMatches, LineMatch, Replacer, SearchQuery, SearchScope, TextSearch, walk_order,
+};
 use xm_text::{Point, Selection};
 
 use crate::excludes::{FILES_EXCLUDE_KEY, SEARCH_EXCLUDE_KEY, changes, excludes};
@@ -55,6 +57,16 @@ struct FileResult {
     path: SharedString,
     lines: Vec<LineMatch>,
     collapsed: bool,
+}
+
+impl FileResult {
+    /// Which of its lines is line `line` of the file with that text, if one is.
+    fn row_of(&self, line: usize, text: &str) -> Option<usize> {
+        let lines = &self.lines;
+        lines
+            .iter()
+            .position(|it| it.line == line && it.text == text)
+    }
 }
 
 /// A row of the results tree.
@@ -331,16 +343,27 @@ impl SearchPanel {
     }
 
     /// Adds a file to the results; `false` when there is none, the search being over.
+    /// It goes where a walk of the folder has it: the files of another machine come as
+    /// they are found there, in any order.
     fn add_file(&mut self, file: Option<FileMatches>, cx: &mut Context<Self>) -> bool {
         cx.notify();
         let Some(file) = file else {
             return false;
         };
-        self.results.push(FileResult {
+        let before = |listed: &FileResult| walk_order(&listed.path, &file.path).is_lt();
+        let at = self.results.partition_point(before);
+        // The rows from there on are one file further down.
+        if let Some((Row::File(index) | Row::Line(index, _), _)) = &mut self.selected
+            && *index >= at
+        {
+            *index += 1;
+        }
+        let result = FileResult {
             path: file.path.into(),
             lines: file.lines,
             collapsed: false,
-        });
+        };
+        self.results.insert(at, result);
         true
     }
 
@@ -625,6 +648,8 @@ impl SearchPanel {
     pub(crate) fn replace_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
         let mut files: Vec<FileReplacement> = Vec::new();
         let mut done: Vec<Row> = Vec::new();
+        // The lines that are replaced: the name of their file, their number and text.
+        let mut changed: Vec<(String, usize, String)> = Vec::new();
         for &row in rows {
             let (file, lines) = match row {
                 Row::File(file) => (file, 0..self.results[file].lines.len()),
@@ -636,12 +661,13 @@ impl SearchPanel {
                 (line.clone(), replacements)
             });
             let path = result.path.to_string();
+            let lines: Vec<_> = lines.collect();
+            for (line, _) in &lines {
+                changed.push((path.clone(), line.line, line.text.clone()));
+            }
             match files.last_mut() {
                 Some(last) if last.path == path => last.lines.extend(lines),
-                _ => files.push(FileReplacement {
-                    path,
-                    lines: lines.collect(),
-                }),
+                _ => files.push(FileReplacement { path, lines }),
             }
             done.push(row);
         }
@@ -660,12 +686,71 @@ impl SearchPanel {
                         panel.dismiss(row, cx);
                     }
                     panel.notice = Some(report.to_string().into());
+                    panel.dismiss_under_other_names(changed, cx);
                     cx.notify();
                 });
             });
         };
         let _ = self.workspace.update(cx, |workspace, cx| {
             workspace.apply_replacements(files, cx, replaced);
+        });
+    }
+
+    /// The file of a line that was replaced may be listed under another name too, its own
+    /// and that of a link to it: the same line there no longer has the text its row shows,
+    /// and leaves the list. Only rows with such a line make the files be asked which file
+    /// each name leads to.
+    fn dismiss_under_other_names(
+        &mut self,
+        changed: Vec<(String, usize, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let has = |file: &FileResult, (path, line, text): &(String, usize, String)| {
+            file.path.as_ref() != path.as_str() && file.row_of(*line, text).is_some()
+        };
+        let others = self.results.iter();
+        let others = others.filter(|file| changed.iter().any(|line| has(file, line)));
+        let mut names: Vec<String> = others.map(|file| file.path.to_string()).collect();
+        let Some(workspace) = self.workspace.upgrade().filter(|_| !names.is_empty()) else {
+            return;
+        };
+        names.extend(changed.iter().map(|(path, ..)| path.clone()));
+        names.sort();
+        names.dedup();
+        let panel = cx.entity().downgrade();
+        workspace.update(cx, |workspace, cx| {
+            let Some(project) = workspace.project() else {
+                return;
+            };
+            let root = project.entry(project.root()).path().to_path_buf();
+            let files = workspace.files();
+            let asked = names.iter().map(|name| files.real_path(&root.join(name)));
+            let asked = Box::pin(futures::future::join_all(asked));
+            workspace.when_files(asked, cx, move |_, real, cx| {
+                let real = names.into_iter().zip(real);
+                let real: HashMap<String, PathBuf> = real
+                    .filter_map(|(name, real)| Some((name, real.ok()?)))
+                    .collect();
+                // Once the workspace is done with this: the panel may be the one that asked.
+                cx.defer(move |cx| {
+                    let _ = panel.update(cx, |panel, cx| {
+                        for (path, line, text) in &changed {
+                            let Some(file) = real.get(path) else {
+                                continue;
+                            };
+                            // From the last, so the files before keep their place.
+                            for index in (0..panel.results.len()).rev() {
+                                let listed = &panel.results[index];
+                                let same = listed.path.as_ref() != path.as_str()
+                                    && real.get(listed.path.as_ref()) == Some(file);
+                                if let Some(row) = listed.row_of(*line, text).filter(|_| same) {
+                                    panel.dismiss(Row::Line(index, row), cx);
+                                }
+                            }
+                        }
+                    });
+                });
+            });
         });
     }
 

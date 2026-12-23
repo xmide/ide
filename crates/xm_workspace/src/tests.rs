@@ -22483,7 +22483,11 @@ fn a_folder_in_a_container_is_opened_edited_saved_and_run_in(cx: &mut TestAppCon
         let programs = remote.programs();
         let find =
             crate::remote_search::candidates_there(programs, work.clone(), &query, "box".into());
-        find(&std::sync::atomic::AtomicBool::new(false))
+        let mut named = Vec::new();
+        find(&std::sync::atomic::AtomicBool::new(false), &mut |name| {
+            named.push(name)
+        })
+        .map(|()| named)
     };
     assert_eq!(candidates("there", true), Ok(vec!["notes.txt".to_owned()]));
     assert_eq!(candidates("-e $(touch /work/made)", true), Ok(Vec::new()));
@@ -23100,6 +23104,21 @@ fn find_in_files_searches_a_folder_of_another_machine_and_stops_there_when_it_is
     });
     let there = std::fs::read_to_string(work.join("src/b.txt")).unwrap();
     assert_eq!(there, "none\nthe thread\n");
+
+    // A file that is listed twice, by its name and by that of a link to it: replaced
+    // under one, the row of the other, which no longer has that text, leaves too.
+    let left = ["a.txt", "  1: a [needle\u{2192}thread] here"];
+    let left = [&left[..], &["src/link.txt", left[1]]].concat();
+    expect_search(&left, Some("2 results in 2 files"), &workspace, cx);
+    panel.update(cx, |panel, cx| {
+        panel.replace_rows(&[search_panel::Row::Line(1, 0)], cx)
+    });
+    wait_until(&workspace, "no row left", cx, &|cx| {
+        !panel.read_with(cx, |panel, _| panel.has_results())
+    });
+    assert_eq!(notice(cx).as_deref(), Some(said));
+    let there = std::fs::read_to_string(work.join("a.txt")).unwrap();
+    assert_eq!(there, "a thread here\n");
 
     // What the panel does with a search it no longer waits for, as when another query
     // is typed: what is looked for on that machine, in a file that takes it several

@@ -43,7 +43,7 @@ pub use recent::{RecentFolder, RecentFolders};
 pub use roots::{Marks, ProjectKind, ProjectRoot, find_roots};
 pub use search::{
     Candidates, FileMatches, LineMatch, Replacer, SearchError, SearchQuery, SearchScope,
-    StopsSearch, TextSearch, line_starts,
+    StopsSearch, TextSearch, line_starts, walk_order,
 };
 pub use session::{
     ChosenRun, DebugChoice, SESSIONS_DIR_VARIABLE, Session, SessionPanes, SessionTab,

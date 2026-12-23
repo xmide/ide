@@ -12,7 +12,7 @@
 //!
 //! Matches are found within a line: a regular expression never matches across lines.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -112,9 +112,17 @@ pub struct TextSearch {
 }
 
 /// What gives a search the files to look in, by name from the root with `/`, when the
-/// search runs: it may take long, and is to give up when the flag it is given is set. An
-/// error is why the search cannot be made, for the user.
-pub type Candidates = Box<dyn FnOnce(&AtomicBool) -> Result<Vec<String>, String> + Send>;
+/// search runs: each as it is found, in any order, to what it is given. It may take long,
+/// and is to give up when the flag it is given is set. An error is why the search cannot
+/// be made, for the user.
+pub type Candidates =
+    Box<dyn FnOnce(&AtomicBool, &mut dyn FnMut(String)) -> Result<(), String> + Send>;
+
+/// The order a walk gives the files in, by their names from the root: name by name, a
+/// folder before what is inside the next.
+pub fn walk_order(a: &str, b: &str) -> std::cmp::Ordering {
+    a.split('/').cmp(b.split('/'))
+}
 
 impl TextSearch {
     /// Starts looking for `query` in the files of the project at `root`. `unsaved` has the
@@ -185,7 +193,7 @@ impl TextSearch {
     /// look in, and their text is read through `files`. For a folder of another machine,
     /// which finds itself the files that may match. Of the candidates, those the scope
     /// leaves out are not read; the results are the ones a walk of the same files gives,
-    /// in the same order.
+    /// each as soon as its file is named and read: in the order of the candidates.
     pub fn start_in(
         root: impl AsRef<Path>,
         query: &SearchQuery,
@@ -210,18 +218,9 @@ impl TextSearch {
         };
         let (cancelled, problem) = (search.cancelled.clone(), search.problem.clone());
         thread::spawn(move || {
-            let mut names = match candidates(&cancelled) {
-                Ok(names) => names,
-                Err(why) => {
-                    *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
-                    return;
-                }
-            };
-            // As a walk goes: name by name, a folder before what is inside the next.
-            names.sort_by(|a, b| a.split('/').cmp(b.split('/')));
-            names.dedup();
-            for name in names {
-                if cancelled.load(Ordering::Acquire) {
+            let mut named = HashSet::new();
+            let mut look = |name: String| {
+                if cancelled.load(Ordering::Acquire) || !named.insert(name.clone()) {
                     return;
                 }
                 let path = root.join(&name);
@@ -229,19 +228,23 @@ impl TextSearch {
                     || mask.matched(&path, false).is_ignore()
                     || excludes.excludes(&path, false);
                 if out {
-                    continue;
+                    return;
                 }
                 let lines = match unsaved.get(&path) {
                     Some(text) => matcher.find(text),
                     None => match futures::executor::block_on(files.read_text(&path)) {
                         Ok(file) => matcher.find(&file.text),
-                        Err(_) => continue,
+                        Err(_) => return,
                     },
                 };
                 let found = FileMatches { path: name, lines };
+                // The receiver is gone: nobody wants the results, nor the candidates.
                 if !found.lines.is_empty() && sender.send(found).is_err() {
-                    return;
+                    cancelled.store(true, Ordering::Release);
                 }
+            };
+            if let Err(why) = candidates(&cancelled, &mut look) {
+                *problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
             }
         });
         Ok(search)
@@ -699,10 +702,21 @@ mod tests {
         let found = |query: &SearchQuery, scope: &SearchScope| -> Vec<FileMatches> {
             let names = all.map(str::to_owned).to_vec();
             let files = Arc::new(crate::LocalFiles);
-            let given = Box::new(move |_: &AtomicBool| Ok(names));
+            // In any order, and one twice: each is looked in once, as it is given.
+            let given = Box::new(move |_: &AtomicBool, look: &mut dyn FnMut(String)| {
+                names
+                    .iter()
+                    .rev()
+                    .chain(names.first())
+                    .cloned()
+                    .for_each(look);
+                Ok(())
+            });
             let unsaved = HashMap::new();
             let search = TextSearch::start_in(&folder.0, query, scope, unsaved, files, given);
-            search.unwrap().collect()
+            let mut found: Vec<FileMatches> = search.unwrap().collect();
+            found.sort_by(|a, b| walk_order(&a.path, &b.path));
+            found
         };
         let walked = |query: &SearchQuery, scope: &SearchScope| -> Vec<FileMatches> {
             let search = TextSearch::start(&folder.0, query, scope, HashMap::new());
@@ -735,7 +749,8 @@ mod tests {
 
         // The candidates cannot be had: nothing is found, and why is kept.
         let files = Arc::new(crate::LocalFiles);
-        let none = Box::new(|_: &AtomicBool| Err("no rg there".to_owned()));
+        let none =
+            Box::new(|_: &AtomicBool, _: &mut dyn FnMut(String)| Err("no rg there".to_owned()));
         let unsaved = HashMap::new();
         let mut search =
             TextSearch::start_in(&folder.0, &query("foo"), &everywhere, unsaved, files, none)

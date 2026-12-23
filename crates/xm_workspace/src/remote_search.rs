@@ -4,6 +4,9 @@
 //! (decision-54). The other machine finds the files that may match, with what it has, and
 //! the IDE reads only those and looks in them as it does in the files of this machine
 //! ([`TextSearch::start_in`](xm_project::TextSearch::start_in)): the results are its own.
+//! Each file is read as soon as it is named, so the first results do not wait for a
+//! large file elsewhere in the folder: the programs are told to print each name at once
+//! (a grep that cannot, as the one of busybox, names its files when it has read them all).
 //!
 //! With `rg` there, any query: it walks the folder and reads patterns as the IDE does.
 //! It passes over links, which the IDE does not when they are to files: those are found
@@ -35,7 +38,8 @@ const NEEDS_RG: i32 = 3;
 /// What `sh` runs there, in the folder: `$1` is how grep can do it (`grep` as text,
 /// `egrep` as a pattern, anything else not at all), `$2` what is searched for, `$3`
 /// what grep is given for it, `$4` the options of rg that are of the query, and the rest
-/// all its options. It says first which of the two answers.
+/// all its options. It prints the files, one on each line: a name with a line break in
+/// it is not found.
 const SCRIPT: &str = r#"can=$1 text=$2 pattern=$3 flags=$4
 shift 4
 list() {
@@ -43,13 +47,12 @@ list() {
     find . -name .git -prune -o '(' -type f -o -type l ')' -print0
 }
 if command -v rg >/dev/null 2>&1; then
-  printf 'rg\0'
   rg "$@" -e "$text" -- .
   code=$?
   list | XM_TEXT=$text XM_FLAGS=$flags xargs -0 sh -c '
     for it; do
       [ -L "$it" ] && [ -f "$it" ] &&
-        rg --no-config -l -0 -a --regex-size-limit 16M $XM_FLAGS -e "$XM_TEXT" -- "$it"
+        rg --no-config -l -a --regex-size-limit 16M $XM_FLAGS -e "$XM_TEXT" -- "$it"
     done
     exit 0' sh
   exit $code
@@ -59,9 +62,11 @@ case $can in
   egrep) how=-E ;;
   *) exit 3 ;;
 esac
-printf 'grep\n'
+at_once=
+grep --line-buffered -q x /dev/null 2>/dev/null
+[ $? -lt 2 ] && at_once=--line-buffered
 list | xargs -0 sh -c 'for it; do [ -f "$it" ] && printf "%s\0" "$it"; done; exit 0' sh |
-  LC_ALL=C xargs -0 grep -l $how -e "$pattern" --
+  LC_ALL=C xargs -0 grep -l $at_once $how -e "$pattern" --
 exit 0
 "#;
 
@@ -88,11 +93,12 @@ fn either_case(text: &str) -> Option<String> {
 }
 
 /// The options of rg that make it look where the IDE looks on this machine: every file
-/// that is not ignored, hidden ones too, whatever is in them, and patterns as large.
+/// that is not ignored, hidden ones too, whatever is in them, and patterns as large. Each
+/// name is printed when its file is found, not when there are enough to fill a buffer.
 const RG: [&str; 10] = [
     "--no-config",
     "-l",
-    "-0",
+    "--line-buffered",
     "-a",
     "--hidden",
     "--no-require-git",
@@ -128,10 +134,10 @@ pub(crate) fn candidates_there(
     args.extend(RG.map(str::to_owned));
     args.extend(flags.into_iter().map(str::to_owned));
     let literal = !query.regex;
-    Box::new(move |cancelled| {
+    Box::new(move |cancelled, look| {
         // Nothing matches across lines, and both programs would read it otherwise.
         if literal && lines {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let started = programs.start("sh", &args, &[], &root);
         let (program, pipes) = started.map_err(|error| error.to_string())?;
@@ -150,23 +156,37 @@ pub(crate) fn candidates_there(
         let (sender, answer) = mpsc::channel();
         let mut stdout = pipes.stdout.take(MOST_BYTES as u64);
         thread::spawn(move || {
-            let mut answered = Vec::new();
-            let _ = stdout.read_to_end(&mut answered);
-            let _ = sender.send(answered);
-        });
-        let answered = loop {
-            match answer.recv_timeout(Duration::from_millis(50)) {
-                Ok(answered) => break answered,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break Vec::new(),
-                Err(mpsc::RecvTimeoutError::Timeout) if cancelled.load(Ordering::Acquire) => {
-                    // Nobody wants it any more: it is ended there too.
-                    program.set_stopping();
-                    program.kill();
-                    return Ok(Vec::new());
+            let mut bytes = [0; 8192];
+            while let Ok(count @ 1..) = stdout.read(&mut bytes) {
+                if sender.send(bytes[..count].to_vec()).is_err() {
+                    break;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-        };
+        });
+        // The names, as they are printed; `rest` is the start of one that is not whole.
+        let (mut rest, mut any) = (Vec::new(), false);
+        loop {
+            if cancelled.load(Ordering::Acquire) {
+                // Nobody wants it any more: it is ended there too.
+                program.set_stopping();
+                program.kill();
+                return Ok(());
+            }
+            match answer.recv_timeout(Duration::from_millis(50)) {
+                Ok(bytes) => rest.extend(bytes),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            }
+            while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+                let name: Vec<u8> = rest.drain(..=end).take(end).collect();
+                if let Ok(name) = String::from_utf8(name)
+                    && !name.is_empty()
+                {
+                    any = true;
+                    look(name.trim_start_matches("./").to_owned());
+                }
+            }
+        }
         let exit = program.wait_for_exit();
         if exit.code == Some(NEEDS_RG) {
             return Err(format!(
@@ -174,29 +194,17 @@ pub(crate) fn candidates_there(
                  for there, and with Match Case off only if all of it is plain ASCII."
             ));
         }
-        let names = if let Some(names) = answered.strip_prefix(b"rg\0") {
-            names.split(|byte| *byte == 0).collect::<Vec<_>>()
-        } else if let Some(names) = answered.strip_prefix(b"grep\n") {
-            names.split(|byte| *byte == b'\n').collect()
-        } else {
-            Vec::new()
-        };
-        let names = names.into_iter().filter(|name| !name.is_empty());
-        let names = names.filter_map(|name| std::str::from_utf8(name).ok());
-        let names: Vec<_> = names
-            .map(|name| name.trim_start_matches("./").to_owned())
-            .collect();
         // 0 and 1 are found and not found; xargs has its own for a grep that found none.
         // Anything else with nothing found is why it was not searched, not "no results".
         let failed = !matches!(exit.code, Some(0 | 1 | 123));
-        if names.is_empty() && failed {
+        if !any && failed {
             let said = said.lock().unwrap_or_else(PoisonError::into_inner);
             return Err(match said.trim() {
                 "" => format!("The search on {machine} {exit}."),
                 said => format!("The search on {machine} failed: {said}"),
             });
         }
-        Ok(names)
+        Ok(())
     })
 }
 
@@ -245,7 +253,7 @@ mod tests {
             let folder = std::env::temp_dir().join(format!("xmide-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&folder);
             std::fs::create_dir_all(&folder).unwrap();
-            for program in ["sh", "grep", "find", "xargs", "git"] {
+            for program in ["sh", "grep", "find", "xargs", "git", "sleep"] {
                 let places = ["/bin", "/usr/bin"].map(|place| PathBuf::from(place).join(program));
                 if let Some(place) = places.iter().find(|place| place.is_file()) {
                     std::os::unix::fs::symlink(place, folder.join(program)).unwrap();
@@ -288,7 +296,8 @@ mod tests {
         let files = Arc::new(LocalFiles);
         let mut search =
             TextSearch::start_in(root, query, &scope, HashMap::new(), files, candidates).unwrap();
-        let found: Vec<_> = search.by_ref().collect();
+        let mut found: Vec<_> = search.by_ref().collect();
+        found.sort_by(|a, b| xm_project::walk_order(&a.path, &b.path));
         (search.problem().map_or(Ok(found), Err), walked.collect())
     }
 
@@ -412,10 +421,49 @@ mod tests {
             &query("foo", false, true),
             "x".into(),
         );
-        assert_eq!(
-            slow(&AtomicBool::new(true)).map(|it| it.len() <= 4),
-            Ok(true)
-        );
+        let mut named = 0;
+        assert_eq!(slow(&AtomicBool::new(true), &mut |_| named += 1), Ok(()));
+        assert_eq!(named, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn a_file_is_looked_in_as_soon_as_the_other_machine_names_it() {
+        let root = std::env::temp_dir().join(format!("xmide-as-found-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(root.join(name), "foo\n").unwrap();
+        }
+        // An rg that names one file and is long with the next: until `go` is there.
+        let programs = Arc::new(WithoutRg::new("as-found-path"));
+        let rg = programs.0.join("rg");
+        let slow = "#!/bin/sh\necho ./a.txt\nwhile [ ! -e go ]; do sleep 0.05; done\n\
+                    echo ./b.txt\n";
+        std::fs::write(&rg, slow).unwrap();
+        let run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&rg, run).unwrap();
+        let query = SearchQuery {
+            text: "foo".into(),
+            match_case: true,
+            ..SearchQuery::default()
+        };
+        let candidates = candidates_there(programs.clone(), root.clone(), &query, "x".into());
+        let (scope, files) = (SearchScope::default(), Arc::new(LocalFiles));
+        let search = TextSearch::start_in(&root, &query, &scope, HashMap::new(), files, candidates);
+        let (sender, found) = mpsc::channel();
+        thread::spawn(move || {
+            for file in search.unwrap() {
+                let _ = sender.send(file.path);
+            }
+        });
+        // The first is a result while the program still runs.
+        let wait = Duration::from_secs(20);
+        assert_eq!(found.recv_timeout(wait).as_deref(), Ok("a.txt"));
+        assert!(found.recv_timeout(Duration::from_millis(300)).is_err());
+        std::fs::write(root.join("go"), "").unwrap();
+        assert_eq!(found.recv_timeout(wait).as_deref(), Ok("b.txt"));
+        assert!(found.recv_timeout(wait).is_err());
+        let _ = std::fs::remove_dir_all(&programs.0);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
