@@ -61,6 +61,13 @@
 //! - `--fold`: it answers `textDocument/foldingRange`, with the third and fourth lines and,
 //!   given first, from the first line to as many lines after it as times it was asked. In
 //!   a folder called `broken` it refuses.
+//! - `--actions`: it answers `textDocument/codeAction`. Asked about a place that starts on
+//!   the first line: `Shout`, which makes the first three characters of the document and of
+//!   the `b.card` beside it `ONE`; then, for each diagnostic it is given, `Mend <about>`,
+//!   preferred, which writes `mended` over it, `<about>` being what the diagnostic was
+//!   published with for the server alone (`data`); and what cannot be chosen yet: an
+//!   action that is disabled, a command, and an action without its changes. On the second
+//!   line it refuses; on any other, nothing.
 //! - `--file-operations`: it wants to know of `.card` files and of folders that are renamed.
 //!   Asked before, it wants the first three characters of `a.card` and `b.card` beside the
 //!   file (by the names they have then) to be `new`; but for a folder nothing, to `bad.card`
@@ -97,7 +104,9 @@ fn diagnostic(line: u32, start: u32, end: u32, severity: u32, message: &str) -> 
         "start": {"line": line, "character": start},
         "end": {"line": line, "character": end},
     });
-    json!({"range": range, "severity": severity, "source": "fake", "message": message})
+    // `data` is for the server alone: it is given back with a question about the diagnostic.
+    let data = json!({"about": message});
+    json!({"range": range, "severity": severity, "source": "fake", "message": message, "data": data})
 }
 
 fn publish(uri: &Value, version: Option<i64>, diagnostics: Value) {
@@ -385,6 +394,9 @@ fn main() {
                     },
                     "serverInfo": {"name": "fake", "version": folder.to_string_lossy()},
                 });
+                if told("--actions") {
+                    result["capabilities"]["codeActionProvider"] = json!(true);
+                }
                 if told("--fold") {
                     result["capabilities"]["foldingRangeProvider"] = json!(true);
                 }
@@ -529,6 +541,34 @@ fn main() {
                     ]}),
                 };
                 send(answer);
+            }
+            Some("textDocument/codeAction") => {
+                let params = &message["params"];
+                let here = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                let write = |range: &Value, text: &str| json!([{"range": range, "newText": text}]);
+                let name = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}});
+                let shout = write(&name, "ONE");
+                let both = json!({here: shout, here.replace("a.card", "b.card"): shout});
+                let mut actions = vec![
+                    json!({"title": "Not here", "edit": {"changes": both}, "disabled": {"reason": "no"}}),
+                    json!({"title": "A command", "command": "fake.command"}),
+                    json!({"title": "Not yet", "kind": "refactor", "data": 1}),
+                    json!({"title": "Shout", "kind": "refactor.rewrite", "edit": {"changes": both}}),
+                ];
+                let none = Vec::new();
+                let given = params["context"]["diagnostics"].as_array().unwrap_or(&none);
+                actions.extend(given.iter().map(|diagnostic| {
+                    let title = format!("Mend {}", diagnostic["data"]["about"].as_str().unwrap_or("?"));
+                    let changes = json!({here: write(&diagnostic["range"], "mended")});
+                    json!({"title": title, "kind": "quickfix", "isPreferred": true, "diagnostics": [diagnostic], "edit": {"changes": changes}})
+                }));
+                send(match params["range"]["start"]["line"].as_u64() {
+                    Some(0) => json!({"jsonrpc": "2.0", "id": id, "result": actions}),
+                    Some(1) => {
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": 9, "message": "no actions today"}})
+                    }
+                    _ => json!({"jsonrpc": "2.0", "id": id, "result": null}),
+                });
             }
             Some("textDocument/formatting") => {
                 thread::sleep(Duration::from_millis(100));

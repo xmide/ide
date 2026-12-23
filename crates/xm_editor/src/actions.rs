@@ -59,6 +59,7 @@ actions!(
         ShowCompletions,
         GoToDefinition,
         RenameSymbol,
+        CodeActions,
         ClosePopup,
         Find,
         Replace,
@@ -200,6 +201,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         GoToDefinition,
     )?;
     registry.register("editor.rename_symbol", "Rename Symbol", RenameSymbol)?;
+    registry.register("editor.code_actions", "Code Actions...", CodeActions)?;
     registry.register(
         "editor.close_popup",
         "Close Hover and Suggestions",
@@ -339,6 +341,7 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("f12", "editor.go_to_definition"),
         ("f2", "editor.rename_symbol"),
         ("shift-f6", "editor.rename_symbol"),
+        ("cmd-.", "editor.code_actions"),
         ("cmd-/", "editor.toggle_line_comment"),
         // shift-\\ on a US keyboard: with shift, a key is called what it writes.
         ("cmd-|", "editor.go_to_bracket"),
@@ -406,7 +409,8 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
         ShowHover,
         ShowCompletions,
         GoToDefinition,
-        RenameSymbol
+        RenameSymbol,
+        CodeActions
     )
 }
 
@@ -480,6 +484,7 @@ pub(crate) fn handle_actions(
         )
         .on_action(cx.listener(|editor, _: &GoToDefinition, _window, cx| editor.ask_definition(cx)))
         .on_action(cx.listener(|editor, _: &RenameSymbol, _window, cx| editor.ask_rename(cx)))
+        .on_action(cx.listener(|editor, _: &CodeActions, _window, cx| editor.ask_code_actions(cx)))
         .when(popup, |element| {
             element.on_action(cx.listener(|editor, _: &ClosePopup, _window, cx| {
                 editor.hide_hover(cx);

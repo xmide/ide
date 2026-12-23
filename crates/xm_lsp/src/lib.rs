@@ -6,14 +6,15 @@
 //!
 //! - `message`: what a body is in JSON-RPC 2.0: a request, a notification or a response.
 //! - `connection`: both directions of a conversation, over any reader and writer.
-//! - `hover`, `completion`, `definition`, `formatting`, `rename`: reading a server's answers to
-//!   those questions.
+//! - `hover`, `completion`, `definition`, `formatting`, `rename`, `code_action`: reading a
+//!   server's answers to those questions.
 //! - `diagnostics`: asking what is wrong in a document or in the whole project, of servers
 //!   that wait for it.
 //! - `configuration`: answering a server that asks for its settings.
 //! - `workspace_edit`: reading the changes a server wants made to several files.
 //! - `server`: a language server as a process, greeted, and ended.
 
+mod code_action;
 mod completion;
 mod configuration;
 mod connection;
@@ -32,6 +33,7 @@ mod sync;
 mod watched_files;
 mod workspace_edit;
 
+pub use code_action::{CodeAction, code_actions, provides_code_actions};
 pub use completion::{Completed, completion_items, completion_triggers, provides_completion};
 pub use configuration::{configuration_answer, settings_over};
 pub use connection::{Connection, Incoming, RequestError};

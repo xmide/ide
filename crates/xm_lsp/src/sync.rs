@@ -10,7 +10,8 @@ use std::ops::Range;
 use std::path::Path;
 
 use lsp_types::{
-    ClientCapabilities, DiagnosticClientCapabilities, DiagnosticTag,
+    ClientCapabilities, CodeActionClientCapabilities, CodeActionKindLiteralSupport,
+    CodeActionLiteralSupport, DiagnosticClientCapabilities, DiagnosticTag,
     DiagnosticWorkspaceClientCapabilities, DidChangeWatchedFilesClientCapabilities,
     FailureHandlingKind, FoldingRangeClientCapabilities, GeneralClientCapabilities,
     HoverClientCapabilities, MarkupKind, PrepareSupportDefaultBehavior,
@@ -22,6 +23,7 @@ use lsp_types::{
 };
 use serde_json::{Value, json};
 
+use crate::code_action::KINDS;
 use crate::{LanguageServer, PositionEncoding, file_uri};
 
 /// What this client can do, for [`ServerSpec::capabilities`](crate::ServerSpec).
@@ -52,6 +54,9 @@ pub fn client_capabilities() -> ClientCapabilities {
                 tag_support: Some(TagSupport {
                     value_set: vec![DiagnosticTag::UNNECESSARY, DiagnosticTag::DEPRECATED],
                 }),
+                // A server is given its diagnostics back whole when it is asked what can be
+                // done about them.
+                data_support: Some(true),
                 ..PublishDiagnosticsClientCapabilities::default()
             }),
             // Some servers find nothing unless they can be asked for it, and others then
@@ -61,6 +66,16 @@ pub fn client_capabilities() -> ClientCapabilities {
             folding_range: Some(FoldingRangeClientCapabilities {
                 line_folding_only: Some(true),
                 ..FoldingRangeClientCapabilities::default()
+            }),
+            // Actions come with their changes: none is asked for afterwards.
+            code_action: Some(CodeActionClientCapabilities {
+                code_action_literal_support: Some(CodeActionLiteralSupport {
+                    code_action_kind: CodeActionKindLiteralSupport {
+                        value_set: KINDS.iter().map(ToString::to_string).collect(),
+                    },
+                }),
+                is_preferred_support: Some(true),
+                ..CodeActionClientCapabilities::default()
             }),
             ..TextDocumentClientCapabilities::default()
         }),

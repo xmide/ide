@@ -11501,6 +11501,96 @@ fn rename_symbol_says_when_the_server_does_not_rename(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn code_actions_are_listed_and_the_chosen_one_is_made_as_one_step(cx: &mut TestAppContext) {
+    let args = ["--actions", "--diagnose"];
+    let (folder, workspace, editor, cx) = open_cards("lsp-code-actions", &args, cx);
+    let file = folder.0.join("app/a.card");
+    wait_until(&workspace, "the diagnostics", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.diagnostics_of(&file).len() == 2
+        })
+    });
+    let list = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+    // What is offered where these keys take the cursor, or select.
+    let offered = |keys: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes("cmd-.");
+        wait_until(&workspace, "the list", cx, &|cx| list(cx).is_some());
+        list(cx).unwrap()
+    };
+    // The text of the open file, and of the other on disk.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let other = std::fs::read_to_string(folder.0.join("app/b.card")).unwrap();
+        (
+            editor.read_with(cx, |editor, _| editor.buffer().text()),
+            other,
+        )
+    };
+    let texts = |a: &str, b: &str| (a.to_string(), b.to_string());
+    let before = texts("one\ntwo\n\n", "one more\n");
+
+    // Only what comes with its changes and can be done. Nothing is wrong at the start of
+    // the line; Escape changes nothing, and the keyboard is the editor's again.
+    assert_eq!(offered("cmd-up", cx), ["Shout"]);
+    cx.simulate_keystrokes("escape");
+    assert_eq!((list(cx), state(cx)), (None, before.clone()));
+    assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)));
+    // The server is given its diagnostics of the place, as it published them, and what
+    // it prefers is first: at the cursor, and in a selection.
+    assert_eq!(offered("right", cx), ["Mend an error", "Shout"]);
+    cx.simulate_keystrokes("escape");
+    let all = ["Mend a warning", "Mend an error", "Shout"];
+    assert_eq!(offered("cmd-up shift-down shift-right", cx), all);
+    cx.simulate_keystrokes("escape");
+
+    // Enter makes the first; undo takes it back.
+    assert_eq!(offered("cmd-up right", cx).len(), 2);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(list(cx), None);
+    let mended = texts("omended\ntwo\n\n", "one more\n");
+    wait_until(&workspace, "the fix", cx, &|cx| state(cx) == mended);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+    // One that changes two files is one step too.
+    offered("cmd-up", cx);
+    cx.simulate_input("shout");
+    cx.simulate_keystrokes("enter");
+    let shouted = texts("ONE\ntwo\n\n", "ONE more\n");
+    wait_until(&workspace, "both files", cx, &|cx| state(cx) == shouted);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+    assert_eq!(told(cx), [""; 0]);
+
+    // A server that refuses, or offers nothing: the user is told there is nothing.
+    cx.simulate_keystrokes("cmd-up down cmd-.");
+    wait_until(&workspace, "the refusal", cx, &|cx| told(cx).len() == 1);
+    cx.simulate_keystrokes("down cmd-.");
+    wait_until(&workspace, "nothing", cx, &|cx| told(cx).len() == 2);
+    assert_eq!(list(cx), None);
+    // An action for a text that changed since is not made.
+    offered("cmd-up", cx);
+    let document = editor.read_with(cx, |editor, _| editor.document().clone());
+    document.update(cx, |document, cx| document.replace(&[(0..0, "x")], cx));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(told(cx).len(), 3);
+    assert_eq!(state(cx), texts("xone\ntwo\n\n", "one more\n"));
+    // A file that is no server's.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("app/cards.toml"), window, cx)
+    });
+    cx.simulate_keystrokes("cmd-.");
+    let none = "No code actions available here.";
+    let changed = "Nothing was done: the text changed meanwhile.";
+    assert_eq!(told(cx), [none, none, changed, none]);
+}
+
+#[gpui::test]
 fn hover_on_a_diagnostic_says_it_above_what_the_server_answers(cx: &mut TestAppContext) {
     let folder = TestFolder::new("diagnostic-hover", &["app/cards.toml", "app/a.card"]);
     let file = folder.0.join("app/a.card");

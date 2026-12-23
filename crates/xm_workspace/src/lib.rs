@@ -80,6 +80,7 @@ mod language_servers;
 mod language_servers_popup;
 mod languages;
 mod line_messages;
+mod lsp_code_actions;
 mod lsp_completion;
 mod lsp_definition;
 mod lsp_folding;
@@ -1114,6 +1115,9 @@ impl Workspace {
                 }
                 EditorEvent::RenameRequested(place) => {
                     this.request_rename(editor, *place, window, cx)
+                }
+                EditorEvent::CodeActionsRequested(range) => {
+                    this.request_code_actions(editor, range.clone(), window, cx)
                 }
                 EditorEvent::GutterClicked(place) if place.owner == BREAKPOINT_MARKERS => {
                     this.toggle_breakpoint_in(editor.entity_id(), place.line, cx)

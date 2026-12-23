@@ -116,6 +116,7 @@ fn edit() -> Menu {
         MenuItem::action("Toggle Block Comment", ToggleBlockComment),
         MenuItem::separator(),
         MenuItem::action("Rename Symbol", RenameSymbol),
+        MenuItem::action("Code Actions...", CodeActions),
         MenuItem::action("Format Document", FormatDocument),
     ];
     menu("Edit", items)

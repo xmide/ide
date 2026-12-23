@@ -78,6 +78,9 @@ pub enum EditorEvent {
     DefinitionRequested(usize),
     /// The user wants to rename the name at this offset of the text, where the cursor is.
     RenameRequested(usize),
+    /// The user wants to know what can be done about this range of the text: the
+    /// selection, which is empty at the cursor.
+    CodeActionsRequested(Range<usize>),
     /// The left button was pressed on this lane and line of the gutter's marker column,
     /// with or without a marker there. See `markers.rs`.
     GutterClicked(GutterPlace),
@@ -937,6 +940,11 @@ impl Editor {
     /// Asks to rename the name at the cursor.
     pub(crate) fn ask_rename(&mut self, cx: &mut Context<Self>) {
         cx.emit(EditorEvent::RenameRequested(self.selection().head()));
+    }
+
+    /// Asks what can be done about the selection, or at the cursor.
+    pub(crate) fn ask_code_actions(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::CodeActionsRequested(self.selection().range()));
     }
 
     /// The mouse moved, anywhere in the window, while a drag was going on.

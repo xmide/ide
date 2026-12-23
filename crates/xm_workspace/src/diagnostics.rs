@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui::Context;
 use xm_editor::{Change, Underline};
@@ -51,6 +52,9 @@ pub struct Problem {
     pub tags: Vec<DiagnosticTag>,
     /// Other places that have to do with it, each with what is said there.
     pub related: Vec<DiagnosticRelatedInformation>,
+    /// The diagnostic as a language server gave it, which is how the server is given it
+    /// back ([`Diagnostic::given_back`]). `None` for a problem no server found.
+    pub(crate) given: Option<Arc<lsp_types::Diagnostic>>,
 }
 
 impl Problem {
@@ -64,6 +68,7 @@ impl Problem {
             code_link: None,
             tags: Vec::new(),
             related: Vec::new(),
+            given: None,
         }
     }
 
@@ -88,6 +93,7 @@ pub(crate) type Published = Diagnostic<lsp_types::Range>;
 
 impl Published {
     pub(crate) fn new(given: lsp_types::Diagnostic) -> Self {
+        let whole = Arc::new(given.clone());
         let severity = match given.severity {
             Some(DiagnosticSeverity::WARNING) => Severity::Warning,
             Some(DiagnosticSeverity::INFORMATION) => Severity::Information,
@@ -109,6 +115,7 @@ impl Published {
                 code_link: given.code_description.map(|about| about.href.to_string()),
                 tags: given.tags.unwrap_or_default(),
                 related: given.related_information.unwrap_or_default(),
+                given: Some(whole),
             },
         }
     }
@@ -145,6 +152,28 @@ impl Diagnostic {
         let had_text = !self.range.is_empty();
         self.range = change.moved(self.range.start)..change.moved(self.range.end);
         (!had_text || !self.range.is_empty()).then_some(self)
+    }
+
+    /// The diagnostic as its server gave it, for the server to know it again when it is
+    /// asked what can be done about it, where it is now in `text`: at the lines and
+    /// characters it was given with, if that is still its place. `None` for a problem no
+    /// server found.
+    pub(crate) fn given_back(
+        &self,
+        text: &str,
+        encoding: PositionEncoding,
+    ) -> Option<lsp_types::Diagnostic> {
+        let mut given = lsp_types::Diagnostic::clone(self.problem.given.as_ref()?);
+        let offset = |position| encoding.offset(text, position);
+        let (start, end) = (offset(given.range.start), offset(given.range.end));
+        // An empty range was given a character to be drawn on, which the server knows
+        // nothing of.
+        if widened(text, start..end.max(start)) != self.range {
+            let position = |offset| encoding.position(text, offset);
+            given.range =
+                lsp_types::Range::new(position(self.range.start), position(self.range.end));
+        }
+        Some(given)
     }
 
     /// The problem by lines and characters of `text`, as its server counts them.
@@ -522,6 +551,40 @@ mod tests {
         // Two without a code do not have the same one.
         let bare = found(3, "one", None, "rustc");
         assert!(!bare.is_the_same_as(&found(3, "two", None, "rustc")));
+    }
+
+    #[test]
+    fn a_server_is_given_its_diagnostic_back_where_it_is_now() {
+        let given = serde_json::json!({
+            "range": {"start": {"line": 1, "character": 2}, "end": {"line": 1, "character": 2}},
+            "code": 308,
+            "message": "missing",
+            "data": {"fix": [1, 2]},
+        });
+        let given: lsp_types::Diagnostic = serde_json::from_value(given).unwrap();
+        let encoding = PositionEncoding::Utf16;
+        let text = "é\nab\n";
+        let found = Published::new(given.clone()).in_text(text, encoding);
+        // It is drawn on a character, and given back as it came: with its code as a
+        // number and what the server put in it for itself.
+        assert_eq!(found.range, 4..5);
+        assert_eq!(found.given_back(text, encoding), Some(given.clone()));
+        // After a line is typed above it, it is where its text went.
+        let change = Change {
+            range: 0..0,
+            new_len: 2,
+        };
+        let moved = found.moved(&change).unwrap();
+        let back = moved.given_back("x\né\nab\n", encoding).unwrap();
+        let position = |line, character| Position { line, character };
+        let there = lsp_types::Range::new(position(2, 1), position(2, 2));
+        assert_eq!((back.range, &back.data), (there, &given.data));
+        // What no server found is not a server's to be given.
+        let own = Diagnostic {
+            range: 0..1,
+            problem: Problem::error("wrong".into(), "test"),
+        };
+        assert_eq!(own.given_back(text, encoding), None);
     }
 
     #[test]
