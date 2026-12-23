@@ -107,8 +107,12 @@ impl Workspace {
         let debugging = self.debug_status();
         // On the right, before the items there.
         let position = self.position_status(cx).map(|position| {
+            let open = cx.listener(|this, _, window, cx| this.toggle_go_to_line(window, cx));
             div()
+                .id("cursor-position")
                 .debug_selector(|| "cursor-position".into())
+                .cursor_pointer()
+                .on_click(open)
                 .child(position)
         });
         let line_ending = self.line_ending_status(cx);

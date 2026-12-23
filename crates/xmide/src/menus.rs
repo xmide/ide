@@ -187,6 +187,7 @@ fn view(themes: &ThemeChoices) -> Menu {
 fn go() -> Menu {
     let items = vec![
         MenuItem::action("Go to File...", GoToFile),
+        MenuItem::action("Go to Line...", GoToLine),
         MenuItem::action("Go to Definition", GoToDefinition),
         MenuItem::action("Go to Bracket", GoToBracket),
         MenuItem::separator(),

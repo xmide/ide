@@ -67,6 +67,7 @@ mod files;
 mod fuzzy;
 mod fuzzy_path;
 mod go_to_file;
+mod go_to_line;
 mod grammars;
 mod icon_button;
 mod icon_themes;
@@ -277,6 +278,7 @@ actions!(
         NewTerminal,
         ToggleCommandPalette,
         GoToFile,
+        GoToLine,
         SearchEverywhere,
         GoBack,
         GoForward,
@@ -372,6 +374,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         ToggleCommandPalette,
     )?;
     registry.register("workspace.go_to_file", "Go to File...", GoToFile)?;
+    registry.register("workspace.go_to_line", "Go to Line...", GoToLine)?;
     registry.register(
         "workspace.search_everywhere",
         "Search Everywhere...",

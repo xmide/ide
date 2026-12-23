@@ -54,6 +54,7 @@ fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vi
             .bind("cmd-j", "workspace.toggle_bottom_dock")
             .bind("cmd-shift-p", "workspace.toggle_command_palette")
             .bind("cmd-shift-o", "workspace.go_to_file")
+            .bind("ctrl-g", "workspace.go_to_line")
             .bind("cmd-p", "workspace.search_everywhere")
             .bind("ctrl--", "workspace.go_back")
             .bind("ctrl-shift--", "workspace.go_forward")
@@ -3728,6 +3729,81 @@ fn active_tab(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -
             pane.is_tab_modified(index),
         )
     })
+}
+
+#[gpui::test]
+fn go_to_line_moves_the_cursor_and_shows_it(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("go-to-line", &["long.txt"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("long.txt");
+    std::fs::write(&path, "a line\n".repeat(499) + "ñandú").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx)
+    });
+    cx.run_until_parked();
+    // Where the cursor is, which has to be in view.
+    let position = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.active_editor(cx).unwrap().read(cx);
+            let head = editor.selection().head();
+            let line = editor.buffer().offset_to_point(head).unwrap().line;
+            assert!(editor.visible_lines().contains(&line), "line {line}");
+            workspace.position_status(cx).unwrap().to_string()
+        })
+    };
+    // What the popup says: its row, or what is there without one.
+    let says = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (popup, _) = workspace.command_palette.as_ref()?;
+            let popup = popup.read(cx);
+            let row = popup.rows().next();
+            Some(row.unwrap_or(popup.nothing_matches()).to_string())
+        })
+    };
+    cx.simulate_keystrokes("ctrl-g");
+    assert_eq!(
+        says(cx).as_deref(),
+        Some("A line from 1 to 500, or line:column")
+    );
+    cx.simulate_input("300");
+    assert_eq!(says(cx).as_deref(), Some("Go to line 300"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!((says(cx), position(cx).as_str()), (None, "300:1"));
+    // The keyboard is back in the text, and the place left can be gone back to.
+    cx.simulate_keystrokes("right");
+    assert_eq!(position(cx), "300:2");
+    cx.simulate_keystrokes("ctrl--");
+    assert_eq!(position(cx), "1:1");
+
+    // From the status bar, to a column; a line that is not there is the last.
+    let place = cx.debug_bounds("cursor-position").unwrap().center();
+    cx.simulate_click(place, gpui::Modifiers::none());
+    cx.simulate_input("900:3");
+    assert_eq!(says(cx).as_deref(), Some("Go to line 500, column 3"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(position(cx), "500:3");
+
+    // What is no place goes nowhere, nor does giving up.
+    cx.simulate_keystrokes("ctrl-g");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("enter");
+    assert!(says(cx).is_some());
+    cx.simulate_keystrokes("escape");
+    assert_eq!((says(cx), position(cx).as_str()), (None, "500:3"));
+
+    // From the palette, and only with a text to go to a line of.
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("Go to Line");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("2");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(position(cx), "2:1");
+    // The untitled tab goes too.
+    cx.simulate_keystrokes("cmd-w cmd-w");
+    assert!(workspace.read_with(cx, |it, cx| it.active_editor(cx).is_none()));
+    cx.simulate_keystrokes("ctrl-g");
+    assert_eq!(says(cx), None);
 }
 
 #[gpui::test]

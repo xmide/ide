@@ -40,6 +40,7 @@ fn default_keymap() -> Keymap {
         .bind("ctrl-shift-`", "workspace.new_terminal")
         .bind("cmd-shift-p", "workspace.toggle_command_palette")
         .bind("cmd-shift-o", "workspace.go_to_file")
+        .bind("ctrl-g", "workspace.go_to_line")
         .bind("cmd-p", "workspace.search_everywhere")
         .bind("ctrl--", "workspace.go_back")
         .bind("ctrl-shift--", "workspace.go_forward")

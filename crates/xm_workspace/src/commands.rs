@@ -103,6 +103,9 @@ impl Workspace {
         let palette: Act = |it, w, cx| it.toggle_command_palette(w, cx);
         let root = on::<ToggleCommandPalette>(root, true, palette, cx);
         let root = on::<GoToFile>(root, true, |it, w, cx| it.toggle_go_to_file(w, cx), cx);
+        // In any text of a tab, also one of no file.
+        let any_text = self.active_editor(cx).is_some();
+        let root = on::<GoToLine>(root, any_text, |it, w, cx| it.toggle_go_to_line(w, cx), cx);
         let everywhere: Act = |it, w, cx| it.toggle_search_everywhere(w, cx);
         let root = on::<SearchEverywhere>(root, true, everywhere, cx);
         let (back, forward) = (self.places.can_go(true), self.places.can_go(false));
