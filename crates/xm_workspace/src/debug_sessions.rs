@@ -616,7 +616,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if let Some(why) = self.not_here("Debugging") {
+        // On another machine the adapter runs there, which needs the connection.
+        if let Some(why) = self.not_connected() {
             return Err(why);
         }
         let started_on = (file.clone(), (debugger.clone(), configuration.clone()));
@@ -639,7 +640,10 @@ impl Workspace {
         // The adapter's events come on threads of its own.
         let (news, events) = async_channel::unbounded();
         let sender = news.clone();
-        let adapter = DebugAdapter::start(spec, move |event| {
+        // Where the folder is: this machine, or the one the window is connected to. The
+        // paths the adapter is given, and those it names, are paths of that machine.
+        let programs = self.programs();
+        let adapter = DebugAdapter::start_through(&*programs, spec, move |event| {
             let _ = sender.send_blocking(SessionNews::Adapter(event));
         });
         let adapter = adapter.map_err(|error| {

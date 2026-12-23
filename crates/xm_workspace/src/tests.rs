@@ -22844,3 +22844,136 @@ fn find_in_files_searches_a_folder_of_another_machine_and_stops_there_when_it_is
     }
     assert_eq!(waiting.join().unwrap(), None);
 }
+
+#[gpui::test]
+fn a_folder_of_another_machine_is_debugged_there(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+    use xm_project::{Breakpoint, BreakpointState, DebugSessionId};
+
+    let Some(server) = xm_ssh::test_server::Server::start("debug") else {
+        return;
+    };
+    let folder = server.folder.canonicalize().unwrap();
+    let (work, outside) = (folder.join("work"), folder.join("lib/b.card"));
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(work.join("a.card"), "one\ntwo\n").unwrap();
+    std::fs::write(&outside, "one\ntwo\nthree\nfour\n").unwrap();
+    let (a, record, started) = (
+        work.join("a.card"),
+        folder.join("record"),
+        folder.join("started"),
+    );
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    cx.update(|_, cx| {
+        cx.set_global(crate::RemoteSsh(server.ssh()));
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        cx.default_global::<BreakpointLanguages>()
+            .register("cards", "card");
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            // The program stops on the third line of a file outside the folder.
+            args: vec![
+                format!("--record={}", record.display()),
+                format!("--record-start={}", started.display()),
+                format!("--stop={}:3", outside.display()),
+            ],
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(
+                    |variable| json!({ "program": variable("file"), "cwd": variable("root") }),
+                ),
+            }],
+            launch: DebugLaunchFields::default(),
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    wait_until(&workspace, "the project", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    });
+    drop(opening);
+    let breakpoint = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&a, window, cx);
+        workspace.set_breakpoint(&a, Breakpoint::at(1), cx)
+    });
+    let state = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.breakpoints().state(DebugSessionId(1), breakpoint)
+        })
+    };
+    let stop = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.debug_stop().cloned())
+    };
+
+    wait_until(&workspace, "the file", cx, &|cx| {
+        workspace.read_with(cx, |workspace, cx| workspace.document_of(&a, cx).is_some())
+    });
+
+    // Started through the connection: the adapter is a program of that machine, in the
+    // folder, and what it is given names the file and the folder as they are there.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
+    wait_until(&workspace, "the stop", cx, &|cx| {
+        stop(cx).is_some_and(|stop| !stop.frames.is_empty())
+            && state(cx) != BreakpointState::Unverified
+    });
+    let adapter = fake_debug_adapter().to_string_lossy().into_owned();
+    let through = std::process::Command::new("pgrep")
+        .args(["-fl", &adapter])
+        .output()
+        .unwrap();
+    let through = String::from_utf8_lossy(&through.stdout).into_owned();
+    let folder_text = server.folder.to_string_lossy().into_owned();
+    let by_ssh = |line: &str| line.contains("ssh ") && line.contains(&folder_text);
+    assert!(through.lines().any(by_ssh), "{through}");
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let given: Value = serde_json::from_str(&std::fs::read_to_string(&started).unwrap()).unwrap();
+    assert_eq!(given, json!({ "program": text(&a), "cwd": text(&work) }));
+
+    // The breakpoint was sent with the path of that machine, and is as the adapter says.
+    let record = std::fs::read_to_string(&record).unwrap();
+    let sent: Value = serde_json::from_str(record.lines().next().unwrap()).unwrap();
+    assert_eq!(sent["source"]["path"], json!(text(&a)));
+    assert_eq!(sent["breakpoints"], json!([{ "line": 2 }]));
+    assert_eq!(state(cx), BreakpointState::Verified { line: 1 });
+
+    // Where it stopped is a file outside the folder: read from that machine, in a tab.
+    let frames = stop(cx).unwrap().frames;
+    assert_eq!(frames[0].file.as_deref(), Some(outside.as_path()));
+    wait_until(&workspace, "the file it stopped in", cx, &|cx| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.document_of(&outside, cx).is_some()
+        })
+    });
+    let shown = workspace.update(cx, |workspace, cx| {
+        let document = workspace.document_of(&outside, cx).unwrap();
+        document.read(cx).buffer().text()
+    });
+    assert_eq!(shown, "one\ntwo\nthree\nfour\n");
+
+    // Stopped, it ends there. Then, not connected, nothing is started: it says so.
+    workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    wait_until(&workspace, "its end", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| workspace.debug_sessions().is_empty())
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.disconnect_remote(cx);
+        workspace.start_debugging(window, cx);
+    });
+    let said = told(cx);
+    let why = "test is not connected. Reconnect, in the status bar, and try again.";
+    assert_eq!(said.last().map(String::as_str), Some(why), "{said:?}");
+}
