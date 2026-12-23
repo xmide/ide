@@ -86,6 +86,7 @@ mod lsp_definition;
 mod lsp_folding;
 mod lsp_formatting;
 mod lsp_hover;
+mod lsp_quick_fixes;
 mod lsp_rename;
 mod lsp_symbols;
 mod missing_program;
@@ -209,6 +210,7 @@ pub use language_servers::{
     DeclaredLanguageServer, LanguageServerRegistry, LanguageServerState, RunningLanguageServer,
 };
 pub use languages::{LanguageIcons, LanguageIdRegistry, language_icon, language_id};
+pub use lsp_quick_fixes::QUICK_FIX_MARKERS;
 pub use lsp_symbols::ProjectSymbol;
 pub use main_menu::OpenMainMenu;
 pub use notifications::{
@@ -685,6 +687,8 @@ pub struct Workspace {
     edit_travels: bool,
     /// How many were started so far: the last one's number.
     language_servers_started: u64,
+    /// The quick fixes of the line of the cursor. See `lsp_quick_fixes.rs`.
+    quick_fixes: lsp_quick_fixes::QuickFixes,
     /// The window this workspace was made in, for what a language server asks to have done
     /// in it.
     main_window: gpui::AnyWindowHandle,
@@ -936,6 +940,7 @@ impl Workspace {
             made_edits: Vec::new(),
             edit_travels: false,
             language_servers_started: 0,
+            quick_fixes: lsp_quick_fixes::QuickFixes::default(),
             main_window: window.window_handle(),
             debug_sessions: Vec::new(),
             debug_sessions_started: 0,
@@ -1083,8 +1088,11 @@ impl Workspace {
     ) -> Entity<Editor> {
         let editor = cx.new(|cx| Editor::for_document(document, window, cx));
         // Its cursor may have moved: see `places.rs`.
-        cx.observe(&editor, |this, _, cx| this.note_place(cx))
-            .detach();
+        cx.observe(&editor, |this, editor, cx| {
+            this.note_place(cx);
+            this.look_for_quick_fixes(&editor, cx);
+        })
+        .detach();
         // The pane draws the tab but cannot ask its view anything, so the editor's state
         // is passed on. The subscription ends by itself when the tab closes and the editor
         // is dropped.
@@ -1128,6 +1136,9 @@ impl Workspace {
                 }
                 EditorEvent::GutterMenuRequested(place) if place.owner == BREAKPOINT_MARKERS => {
                     this.open_breakpoint_menu(editor, place.line, window, cx)
+                }
+                EditorEvent::GutterClicked(place) if place.owner == QUICK_FIX_MARKERS => {
+                    this.quick_fix_lane_clicked(editor, place.line, window, cx)
                 }
                 EditorEvent::GutterClicked(place) if place.owner == TEST_MARKERS => {
                     this.test_marker_clicked(editor.entity_id(), place, cx)

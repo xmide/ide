@@ -15,6 +15,7 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
+use async_channel::Receiver;
 use gpui::{Context, Entity, Focusable, SharedString, Window, prelude::*};
 use serde_json::{Value, json};
 use xm_editor::Editor;
@@ -30,7 +31,8 @@ use crate::{CommandPalette, Notification, NotificationLevel, PaletteEvent, Works
 const NONE: &str = "No code actions available here.";
 
 /// An action a server offered.
-struct Offered {
+#[derive(Clone)]
+pub(crate) struct Offered {
     /// The serial of the language server.
     server: u64,
     action: CodeAction,
@@ -46,23 +48,51 @@ fn tell(level: NotificationLevel, text: impl Into<SharedString>, cx: &mut gpui::
     notify(Notification::new(level, "Code Actions", text), cx);
 }
 
+/// The answers that are on their way: the serial of each server asked, the documents it
+/// had been told of, each with its version, and where its actions come.
+pub(crate) type Answers = Vec<(u64, Vec<(PathBuf, i32)>, Receiver<Vec<CodeAction>>)>;
+
+/// All that the servers offer, once every one has answered: each server's in its order.
+pub(crate) async fn all_offered(answers: Answers) -> Vec<Offered> {
+    let mut offered = Vec::new();
+    for (server, asked, answer) in answers {
+        // A server that went away answers nothing.
+        let actions = answer.recv().await.unwrap_or_default();
+        offered.extend(actions.into_iter().map(|action| Offered {
+            server,
+            action,
+            asked: asked.clone(),
+        }));
+    }
+    offered
+}
+
+/// Whether an action of kind `kind` is one of the kind `wanted`: that one, or one under it
+/// (`quickfix.spelling` is a `quickfix`).
+fn is_of_kind(kind: Option<&str>, wanted: &str) -> bool {
+    let rest = kind.and_then(|kind| kind.strip_prefix(wanted));
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
 impl Workspace {
     /// Asks every language server that has the file of `editor` open, and gives code
-    /// actions, what can be done about `range` of its text: the selection, or the cursor.
-    /// When all have answered the user chooses one from a list, or is told there is none.
-    pub(crate) fn request_code_actions(
+    /// actions, what can be done about `range` of its text, telling each which of its own
+    /// diagnostics are there. With `only`, for the actions of that kind alone. `by_user`
+    /// is whether the user asked, which servers are told.
+    pub(crate) fn ask_code_actions(
         &mut self,
         editor: &Entity<Editor>,
         range: Range<usize>,
-        window: &mut Window,
+        only: Option<&'static str>,
+        by_user: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Answers {
         // The servers must have the text the place is in.
         self.sync_documents(cx);
         let view = editor.entity_id();
         let of_view = |file: &&crate::file_tab::OpenFile| file.views.contains(&view);
         let Some(file) = self.open_files.iter().find(of_view) else {
-            return;
+            return Vec::new();
         };
         let mut answers = Vec::new();
         for running in &self.language_servers {
@@ -84,38 +114,54 @@ impl Workspace {
             let diagnostics: Vec<_> = there
                 .filter_map(|it| it.given_back(text, encoding))
                 .collect();
+            let mut context = json!({
+                "diagnostics": diagnostics,
+                "triggerKind": if by_user { 1 } else { 2 },
+            });
+            if let Some(only) = only {
+                context["only"] = json!([only]);
+            }
             let params = json!({
                 "textDocument": {"uri": open.synced.uri()},
                 "range": {"start": position(range.start), "end": position(range.end)},
-                // Because the user asked.
-                "context": {"diagnostics": diagnostics, "triggerKind": 1},
+                "context": context,
             });
             // The answer comes on a thread of the server's; a refusal is nothing to do.
             let (sender, answer) = async_channel::bounded(1);
             let resolves = resolves_code_actions(capabilities);
             server.request("textDocument/codeAction", params, move |answer| {
                 let actions = answer.map(|answer| code_actions(answer, resolves));
-                let _ = sender.send_blocking(actions.unwrap_or_default());
+                let mut actions = actions.unwrap_or_default();
+                // A server may give more than it was asked for.
+                if let Some(only) = only {
+                    actions.retain(|it| is_of_kind(it.kind.as_deref(), only));
+                }
+                let _ = sender.send_blocking(actions);
             });
             let serial = running.serial;
             answers.push((serial, self.texts_of_server(serial), answer));
         }
+        answers
+    }
+
+    /// Code Actions: what can be done about `range` of the text of `editor`, the
+    /// selection or the cursor, is asked ([`Self::ask_code_actions`]). When all have
+    /// answered the user chooses one from a list, or is told there is none.
+    pub(crate) fn request_code_actions(
+        &mut self,
+        editor: &Entity<Editor>,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answers = self.ask_code_actions(editor, range, None, true, cx);
         if answers.is_empty() {
             return tell(NotificationLevel::Info, NONE, cx);
         }
         let asked = editor.read(cx).document().read(cx).version();
         let editor = editor.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let mut offered = Vec::new();
-            for (server, asked, answer) in answers {
-                // A server that went away answers nothing.
-                let actions = answer.recv().await.unwrap_or_default();
-                offered.extend(actions.into_iter().map(|action| Offered {
-                    server,
-                    action,
-                    asked: asked.clone(),
-                }));
-            }
+            let offered = all_offered(answers).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 // The user went on to something else: not the time to show a list.
                 let now = editor.read(cx).document().read(cx).version();
@@ -128,7 +174,7 @@ impl Workspace {
     }
 
     /// Lets the user choose one of `offered`, or says that there is none.
-    fn show_code_actions(
+    pub(crate) fn show_code_actions(
         &mut self,
         mut offered: Vec<Offered>,
         window: &mut Window,
@@ -200,11 +246,7 @@ impl Workspace {
             running.request("codeAction/resolve", given, send);
             answer
         });
-        let chosen = Offered {
-            server,
-            action: chosen.action.clone(),
-            asked: chosen.asked.clone(),
-        };
+        let chosen = chosen.clone();
         cx.spawn_in(window, async move |this, cx| {
             let mut action = chosen.action.clone();
             if let Some(answer) = resolved {
@@ -317,5 +359,21 @@ fn refusal(error: RequestError) -> String {
     match error {
         RequestError::Response(error) => error.message,
         RequestError::Closed => "The language server ended before it answered.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_action_is_of_a_kind_or_of_one_above_it() {
+        assert!(is_of_kind(Some("quickfix"), "quickfix"));
+        assert!(is_of_kind(Some("quickfix.spelling"), "quickfix"));
+        assert!(is_of_kind(Some("source.organizeImports"), "source"));
+        assert!(!is_of_kind(Some("quickfixes"), "quickfix"));
+        assert!(!is_of_kind(Some("refactor"), "quickfix"));
+        assert!(!is_of_kind(Some("source"), "source.organizeImports"));
+        assert!(!is_of_kind(None, "quickfix"));
     }
 }

@@ -11647,6 +11647,93 @@ fn a_code_action_is_asked_for_its_changes_and_its_command_run_by_the_server(
 }
 
 #[gpui::test]
+fn a_line_whose_diagnostic_has_a_quick_fix_shows_it_and_lists_them(cx: &mut TestAppContext) {
+    use crate::asked_diagnostics::TYPING_PAUSE;
+    use xm_editor::GutterPlace;
+    let args = ["--actions", "--diagnose"];
+    let (folder, workspace, editor, cx) = open_cards("lsp-quick-fix-mark", &args, cx);
+    let file = folder.0.join("app/a.card");
+    wait_until(&workspace, "the diagnostics", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.diagnostics_of(&file).len() == 2
+        })
+    });
+    let mark = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.quick_fix_mark(&editor, cx))
+    };
+    // The mark is there once the cursor has rested on the line and the server answered.
+    // That there is none is only known by giving the server its time.
+    let wait_mark = |line: Option<usize>, cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        let enough = std::time::Duration::from_millis(300);
+        loop {
+            cx.executor().advance_clock(TYPING_PAUSE);
+            workspace.update(cx, |workspace, cx| workspace.sync_documents(cx));
+            cx.run_until_parked();
+            match (mark(cx) == line, line) {
+                (true, Some(_)) => return,
+                (true, None) if start.elapsed() > enough => return,
+                (false, None) => panic!("a mark on line {:?}", mark(cx)),
+                _ => {}
+            }
+            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            assert!(waited, "timed out waiting for the mark on {line:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let list = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+    let click = |line: usize, cx: &mut gpui::VisualTestContext| {
+        let place = GutterPlace {
+            owner: QUICK_FIX_MARKERS,
+            line,
+        };
+        editor.update(cx, |_, cx| cx.emit(EditorEvent::GutterClicked(place)));
+        cx.run_until_parked();
+    };
+    let text =
+        |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |editor, _| editor.buffer().text());
+
+    // The first line, where the cursor is, has an error the server can mend.
+    wait_mark(Some(0), cx);
+    // It goes with the cursor: at once, and the line below has a warning, but the server
+    // refuses there; the one after has nothing wrong, and is not asked about.
+    cx.simulate_keystrokes("down");
+    assert_eq!(mark(cx), None);
+    wait_mark(None, cx);
+    cx.simulate_keystrokes("down");
+    wait_mark(None, cx);
+    cx.simulate_keystrokes("cmd-up");
+    assert_eq!(mark(cx), None);
+    wait_mark(Some(0), cx);
+
+    // A click elsewhere in its lane does nothing. On it: the quick fixes of the line,
+    // without what the server offers there that mends nothing.
+    click(1, cx);
+    assert_eq!(list(cx), None);
+    click(0, cx);
+    assert_eq!(list(cx).unwrap(), ["Mend an error"]);
+    cx.simulate_keystrokes("enter");
+    wait_until(&workspace, "the fix", cx, &|cx| {
+        text(cx) == "omended\ntwo\n\n"
+    });
+    // The mark was of the text as it was. What is wrong is still on its text, so the
+    // server is asked again.
+    assert_eq!(mark(cx), None);
+    wait_mark(Some(0), cx);
+    // Typing takes it away until the typing stops.
+    cx.simulate_keystrokes("cmd-right");
+    cx.simulate_input("x");
+    assert_eq!(mark(cx), None);
+    wait_mark(Some(0), cx);
+}
+
+#[gpui::test]
 fn hover_on_a_diagnostic_says_it_above_what_the_server_answers(cx: &mut TestAppContext) {
     let folder = TestFolder::new("diagnostic-hover", &["app/cards.toml", "app/a.card"]);
     let file = folder.0.join("app/a.card");

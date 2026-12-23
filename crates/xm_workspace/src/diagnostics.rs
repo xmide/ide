@@ -493,6 +493,7 @@ impl Workspace {
             });
         }
         self.show_line_messages(cx);
+        self.look_again_for_quick_fixes(cx);
         // The list and the counts of the problems too.
         cx.notify();
     }
