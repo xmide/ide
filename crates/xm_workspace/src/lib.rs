@@ -89,6 +89,7 @@ mod lsp_hover;
 mod lsp_quick_fixes;
 mod lsp_references;
 mod lsp_rename;
+mod lsp_signature;
 mod lsp_symbols;
 mod missing_program;
 mod notifications;
@@ -1138,8 +1139,9 @@ impl Workspace {
                 EditorEvent::CompletionsRequested(place) => {
                     this.request_completions(editor, *place, cx)
                 }
-                // No one answers yet.
-                EditorEvent::SignatureHelpRequested(_) => {}
+                EditorEvent::SignatureHelpRequested(place) => {
+                    this.request_signature_help(editor, *place, cx)
+                }
                 EditorEvent::DefinitionRequested(place) => {
                     this.request_definition(editor, *place, window, cx)
                 }

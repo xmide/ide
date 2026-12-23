@@ -37,6 +37,12 @@
 //! Asked after a `.`, it puts `dot` before them, which replaces the `.` with `->dot` and
 //! adds a line `# dot` at the top.
 //!
+//! - `--signatures`: it answers `textDocument/signatureHelp`, and wants to be asked after
+//!   `(` and, in a call, after `,`. Asked on the first line, it gives `deal(cards, to)`,
+//!   which says where it was asked, and `deal(all)`: before the seventh character at the
+//!   first parameter, after it at the second, and further on nothing. On
+//!   the second line it refuses.
+//!
 //! It answers `textDocument/definition` by the line it is asked on: on the first, a place
 //! in `b.card` beside a document called `a.card`; on the second, a place in the document
 //! and one in `b.card`; on any other, none.
@@ -397,6 +403,7 @@ fn main() {
                     true => json!({"willRename": filters, "didRename": filters}),
                     false => json!({}),
                 };
+                let signatures = json!({"triggerCharacters": ["("], "retriggerCharacters": [","]});
                 let mut result = json!({
                     "capabilities": {
                         "completionProvider": {"triggerCharacters": ["."]},
@@ -415,6 +422,9 @@ fn main() {
                     result["capabilities"]["codeActionProvider"] = json!({"resolveProvider": true});
                     result["capabilities"]["executeCommandProvider"] =
                         json!({"commands": ["fake.write"]});
+                }
+                if told("--signatures") {
+                    result["capabilities"]["signatureHelpProvider"] = signatures;
                 }
                 if told("--fold") {
                     result["capabilities"]["foldingRangeProvider"] = json!(true);
@@ -495,6 +505,29 @@ fn main() {
                 }
                 let result = json!({"isIncomplete": false, "items": items});
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/signatureHelp") => {
+                let position = &message["params"]["position"];
+                let (line, character) = (&position["line"], position["character"].as_u64());
+                let character = character.unwrap_or_default();
+                let deal = json!({
+                    "label": "deal(cards, to)",
+                    "documentation": format!("Deals at {line}:{character}."),
+                    "parameters": [
+                        {"label": "cards", "documentation": "How many."},
+                        {"label": [12, 14]},
+                    ],
+                });
+                let all = json!({"label": "deal(all)", "parameters": [{"label": "all"}]});
+                let help = |parameter: u32| json!({"signatures": [deal, all], "activeSignature": 0, "activeParameter": parameter});
+                send(match (line.as_u64(), character) {
+                    (Some(0), ..6) => json!({"jsonrpc": "2.0", "id": id, "result": help(0)}),
+                    (Some(0), 6) => json!({"jsonrpc": "2.0", "id": id, "result": help(1)}),
+                    (Some(1), _) => {
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": 9, "message": "no signatures today"}})
+                    }
+                    _ => json!({"jsonrpc": "2.0", "id": id, "result": null}),
+                });
             }
             Some("textDocument/definition") => {
                 let params = &message["params"];

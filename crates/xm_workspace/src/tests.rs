@@ -11967,6 +11967,73 @@ fn go_to_references_says_when_the_server_does_not_find_them(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn the_signature_of_a_call_is_shown_while_it_is_written(cx: &mut TestAppContext) {
+    let (_folder, workspace, editor, cx) = open_cards("lsp-signature", &["--signatures"], cx);
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        let shown = editor.read_with(cx, |editor, _| editor.shown_signature());
+        shown.map(|(label, which, several)| format!("{label} {which}/{several}"))
+    };
+    // What the server last answered is there when the editor waits for nothing.
+    let answered = |cx: &mut gpui::VisualTestContext| {
+        // Answers come in the order they were asked: after the next one, this one has.
+        let done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = done.clone();
+        workspace.update(cx, |workspace, cx| {
+            let mut servers = workspace.language_servers.iter();
+            let server = servers.find_map(|it| it.server.as_ref()).unwrap();
+            let (sender, answer) = async_channel::bounded(1);
+            let params = serde_json::json!({"position": {"line": 9, "character": 0}});
+            server.request("textDocument/hover", params, move |_| {
+                let _ = sender.send_blocking(());
+            });
+            cx.spawn(async move |_, _| {
+                let _ = answer.recv().await;
+                seen.set(true);
+            })
+            .detach();
+        });
+        wait_until(&workspace, "the answer", cx, &|_| done.get());
+        shown(cx)
+    };
+
+    // The character that starts a call asks, and the first parameter is the one to write.
+    cx.simulate_keystrokes("cmd-up cmd-right");
+    cx.simulate_input("x");
+    assert_eq!(answered(cx), None);
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_input("(");
+    assert_eq!(answered(cx).as_deref(), Some("deal([cards], to) 1/2"));
+    // It follows what is written, to the next parameter, which another way of making the
+    // call does not have.
+    cx.simulate_input("1");
+    assert_eq!(answered(cx).as_deref(), Some("deal([cards], to) 1/2"));
+    cx.simulate_input(",");
+    assert_eq!(answered(cx).as_deref(), Some("deal(cards, [to]) 1/2"));
+    cx.simulate_keystrokes("down");
+    assert_eq!(answered(cx).as_deref(), Some("deal(all) 2/2"));
+    cx.simulate_keystrokes("left");
+    assert_eq!(answered(cx).as_deref(), Some("deal([all]) 2/2"));
+    // Past the call the server has nothing to say, and the popup goes.
+    cx.simulate_keystrokes("right right");
+    assert_eq!(answered(cx), None);
+    let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+    assert_eq!(text, "one(1,)\ntwo\n\n");
+
+    // The key asks too; Escape closes it; and a server that refuses shows nothing.
+    cx.simulate_keystrokes("left left cmd-shift-space");
+    assert_eq!(answered(cx).as_deref(), Some("deal([cards], to) 1/2"));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(answered(cx), None);
+    cx.simulate_keystrokes("down cmd-shift-space");
+    let open = editor.read_with(cx, |editor, _| editor.signature_place());
+    assert_eq!(open, Some(11));
+    assert_eq!(answered(cx), None);
+    let open = editor.read_with(cx, |editor, _| editor.signature_place());
+    assert_eq!(open, None);
+    assert_eq!(told(cx), [""; 0]);
+}
+
+#[gpui::test]
 fn hover_on_a_diagnostic_says_it_above_what_the_server_answers(cx: &mut TestAppContext) {
     let folder = TestFolder::new("diagnostic-hover", &["app/cards.toml", "app/a.card"]);
     let file = folder.0.join("app/a.card");
