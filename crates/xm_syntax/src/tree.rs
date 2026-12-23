@@ -1,7 +1,7 @@
 //! The syntax of a text that is being edited, kept up to date cheaply.
 
 use std::collections::{BTreeSet, HashMap};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
 use tree_sitter::{InputEdit, Parser, Point, Tree};
@@ -66,6 +66,17 @@ impl SyntaxTree {
     /// What each piece of the text is: in order, not overlapping.
     pub fn spans(&self) -> &[HighlightSpan] {
         self.text.spans()
+    }
+
+    /// The blocks of the text that can be folded, as the lines of each: in the order of
+    /// their first line, which no two share. Those of the pieces in other languages too.
+    /// See `blocks.rs`.
+    pub fn blocks(&self) -> Vec<RangeInclusive<usize>> {
+        let mut blocks = Vec::new();
+        self.text.blocks(0, &mut blocks);
+        blocks.sort_by_key(|lines| (*lines.start(), std::cmp::Reverse(*lines.end())));
+        blocks.dedup_by_key(|lines| *lines.start());
+        blocks
     }
 
     /// Brings the tree and the spans up to date with the text as it is now. The result is
@@ -152,6 +163,18 @@ impl ParsedText {
 
     fn spans(&self) -> &[HighlightSpan] {
         self.with_pieces.as_ref().unwrap_or(&self.spans)
+    }
+
+    /// Adds its blocks and those of its pieces, `first_line` being the line of the whole
+    /// text that this one begins at.
+    fn blocks(&self, first_line: usize, blocks: &mut Vec<RangeInclusive<usize>>) {
+        blocks.extend(crate::blocks::blocks(&self.tree, &self.text, first_line));
+        for piece in &self.pieces {
+            if let Some(parsed) = &piece.parsed {
+                let line = first_line + point_at(&self.text, piece.range.start).row;
+                parsed.blocks(line, blocks);
+            }
+        }
     }
 
     fn embedded(&self, names: &mut BTreeSet<String>) {

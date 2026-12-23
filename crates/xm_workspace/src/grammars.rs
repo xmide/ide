@@ -305,10 +305,13 @@ impl Workspace {
             }
         }
         for views in changed {
-            // None of the old language's colours stay.
+            // None of the old language's colours stay, nor what it says can be folded.
             for &view in &views {
                 if let Some(editor) = self.editor_of(view, cx) {
-                    editor.update(cx, |editor, cx| editor.set_highlights(Vec::new(), cx));
+                    editor.update(cx, |editor, cx| {
+                        editor.set_highlights(Vec::new(), cx);
+                        editor.set_fold_blocks(None, cx);
+                    });
                 }
             }
             if let Some(&view) = views.first() {

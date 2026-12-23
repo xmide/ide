@@ -10,6 +10,7 @@
 //! undo) unfolds what hides it: [`Editor::reveal_cursors`], before every draw.
 
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 
 use gpui::{Context, Div, MouseButton, MouseDownEvent, Stateful, Window, div, prelude::*, px};
 use xm_icons::{Icon, icon};
@@ -32,9 +33,45 @@ impl Editor {
         (0..self.buffer.line_count()).filter(seen).collect()
     }
 
-    /// The blocks of the text that can be folded.
+    /// The blocks of the text that can be folded: those it was given, or else those its
+    /// indentation tells.
     fn blocks(&self) -> Vec<Block> {
-        blocks_by_indentation(&self.buffer, self.options.tab_size)
+        // Given for a text that has changed since, some may be of lines it has no more.
+        let lines = self.buffer.line_count();
+        match &self.given_blocks {
+            Some(blocks) => blocks
+                .iter()
+                .copied()
+                .filter(|block| block.last < lines)
+                .collect(),
+            None => blocks_by_indentation(&self.buffer, self.options.tab_size),
+        }
+    }
+
+    /// See [`Self::set_fold_blocks`].
+    pub fn fold_blocks(&self) -> Option<Vec<RangeInclusive<usize>>> {
+        let lines = |block: &Block| block.first..=block.last;
+        Some(self.given_blocks.as_ref()?.iter().map(lines).collect())
+    }
+
+    /// The blocks of the text that can be folded, as the lines of each: in the order of
+    /// their first line, which no two share. From whoever knows the text better than its
+    /// indentation tells, and again when the text changes; `None` for those of indentation.
+    /// What is folded stays so.
+    pub fn set_fold_blocks(
+        &mut self,
+        blocks: Option<Vec<RangeInclusive<usize>>>,
+        cx: &mut Context<Self>,
+    ) {
+        let block = |lines: RangeInclusive<usize>| Block {
+            first: *lines.start(),
+            last: *lines.end(),
+        };
+        let blocks = blocks.map(|blocks| blocks.into_iter().map(block).collect());
+        if blocks != self.given_blocks {
+            self.given_blocks = blocks;
+            cx.notify();
+        }
     }
 
     /// Folds the innermost block each cursor is in that is not folded yet.
@@ -439,6 +476,32 @@ mod tests {
         }
         assert_eq!(after("", &editor, cx).0, [0]);
         assert_eq!(drawn(&editor, cx)[..2], ["fn a() {", "}"]);
+    }
+
+    #[gpui::test]
+    fn blocks_given_to_the_editor_are_folded_in_place_of_those_of_indentation(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, cx) = folding(cx);
+        // As a syntax tree tells them: the closing lines stay, and a block of the last two
+        // lines that indentation does not see. One is of lines the text does not have.
+        let given = vec![0..=3, 1..=2, 5..=6, 7..=8, 9..=12];
+        editor.update(cx, |editor, cx| {
+            editor.set_fold_blocks(Some(given.clone()), cx)
+        });
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.fold_blocks()),
+            Some(given)
+        );
+        go(TEXT.len(), &editor, cx);
+        let end = start(8) - 1;
+        assert_eq!(after("cmd-alt-[", &editor, cx), (vec![7], (end, end)));
+        assert_eq!(after("cmd-k cmd-0", &editor, cx).0, [0, 5, 7]);
+        assert_eq!(drawn(&editor, cx), ["fn a() {", "}", "fn d() {", "}"]);
+        // Without them, by indentation again; what is folded stays so.
+        editor.update(cx, |editor, cx| editor.set_fold_blocks(None, cx));
+        assert_eq!(after("cmd-k cmd-j", &editor, cx).0, Vec::<usize>::new());
+        assert_eq!(after("cmd-alt-[", &editor, cx).0, Vec::<usize>::new());
     }
 
     #[gpui::test]

@@ -156,9 +156,11 @@ impl Workspace {
             file.views.push(copy.entity_id());
         }
         let spans = editor.read(cx).highlights().to_vec();
+        let blocks = editor.read(cx).fold_blocks();
         let position = editor.read(cx).view_position();
         copy.update(cx, |copy, cx| {
             copy.set_highlights(spans, cx);
+            copy.set_fold_blocks(blocks, cx);
             copy.set_view_position(position, cx);
         });
     }

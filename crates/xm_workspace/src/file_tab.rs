@@ -476,9 +476,14 @@ impl Workspace {
         };
         embed_languages(syntax, cx);
         let spans = syntax.spans().to_vec();
+        // What can be folded is what the syntax says, too.
+        let blocks = syntax.blocks();
         for view in file.views.clone() {
             if let Some(editor) = self.editor_of(view, cx) {
-                editor.update(cx, |editor, cx| editor.set_highlights(spans.clone(), cx));
+                editor.update(cx, |editor, cx| {
+                    editor.set_highlights(spans.clone(), cx);
+                    editor.set_fold_blocks(Some(blocks.clone()), cx);
+                });
             }
         }
     }

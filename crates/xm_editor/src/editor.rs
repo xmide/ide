@@ -218,6 +218,8 @@ pub struct Editor {
     /// What is folded, and the text those folds are of. See `folding.rs`.
     pub(crate) folds: crate::fold::Folds,
     pub(crate) folds_text: Buffer,
+    /// The blocks that can be folded, if they were given. See `folding.rs`.
+    pub(crate) given_blocks: Option<Vec<crate::fold::Block>>,
     /// Whether the pointer is over the gutter.
     pub(crate) gutter_pointed: bool,
     /// See `row_moves.rs`.
@@ -323,6 +325,7 @@ impl Editor {
             row_goals: Default::default(),
             folds: Default::default(),
             folds_text: Buffer::new(),
+            given_blocks: None,
             gutter_pointed: false,
             wrap_width: None,
             wrap_override: None,

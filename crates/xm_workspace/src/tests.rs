@@ -4374,6 +4374,56 @@ fn files_in_a_known_language_are_highlighted(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn files_in_a_known_language_fold_by_their_syntax(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("fold-syntax", &["main.rs", "notes.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    // The comment and the call are blocks to Rust and not to indentation, which has the
+    // function up to the line before the one that closes the call.
+    let text = "/* Says\nhello. */\nfn main() {\n    hello(\n1,\n2);\n}\n";
+    std::fs::write(root.join("main.rs"), text).unwrap();
+    std::fs::write(root.join("notes.txt"), text).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let editor = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
+            view.downcast::<Editor>().unwrap()
+        })
+    };
+    let open = |file: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(file), window, cx)
+        });
+        cx.run_until_parked();
+    };
+    let fold_all = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("cmd-k cmd-0");
+        cx.run_until_parked();
+        editor(cx).read_with(cx, |editor, _| editor.folded_lines())
+    };
+
+    open("notes.txt", cx);
+    assert_eq!(
+        editor(cx).read_with(cx, |editor, _| editor.fold_blocks()),
+        None
+    );
+    assert_eq!(fold_all(cx), [2]);
+
+    open("main.rs", cx);
+    let blocks = |cx: &mut gpui::VisualTestContext| {
+        editor(cx).read_with(cx, |editor, _| editor.fold_blocks())
+    };
+    assert_eq!(blocks(cx), Some(vec![0..=1, 2..=5, 3..=5]));
+    // What is typed moves them. Folded, the function shows the line that closes it.
+    cx.simulate_input("\n");
+    assert_eq!(blocks(cx), Some(vec![1..=2, 3..=6, 4..=6]));
+    assert_eq!(fold_all(cx), [1, 3]);
+    // The other tab of the file folds by its syntax as well.
+    cx.simulate_keystrokes("cmd-\\");
+    cx.run_until_parked();
+    assert_eq!(blocks(cx), Some(vec![1..=2, 3..=6, 4..=6]));
+}
+
+#[gpui::test]
 fn the_editor_area_splits_into_panes_with_one_active(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, point};
     let (workspace, cx) = open_workspace(cx);
