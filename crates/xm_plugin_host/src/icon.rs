@@ -75,6 +75,10 @@ impl PluginIcon {
     }
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the icons of a plugin are in its folder, on this machine"
+)]
 fn read_icon(path: &Path) -> Result<IconImage, String> {
     let size = fs::metadata(path).map_err(|error| error.to_string())?.len();
     if size > MAX_ICON_FILE {

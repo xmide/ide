@@ -1,5 +1,8 @@
 //! Starts the plugin runtime on a folder of plugins and follows its events.
 
+// Tests make the folders they work on, on this disk (see clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use std::{

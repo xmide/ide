@@ -1,5 +1,8 @@
 //! Loads and calls the fixture plugin (see `common`).
 
+// Tests make the folders they work on, on this disk (see clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use std::{

@@ -22126,10 +22126,102 @@ fn a_place_asked_for_in_a_file_that_is_being_read_is_gone_to_once_it_is_shown(
     pass_time(300, cx);
     assert_eq!(active_tab(&workspace, cx).0, "b.txt");
     cx.dispatch_action(GoBack);
-    assert_eq!(position(cx), None);
-    pass_time(300, cx);
+    // The files are asked first whether it is still there: nothing moves until they say.
+    assert_eq!(active_tab(&workspace, cx).0, "b.txt");
+    pass_time(600, cx);
     assert_eq!(active_tab(&workspace, cx).0, "a.txt");
     assert_eq!(position(cx).as_deref(), Some("3:1"));
+}
+
+#[gpui::test]
+fn go_back_passes_over_a_file_that_is_gone_where_the_files_take_time(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("places-slow", &["a.txt", "b.txt", "c.txt", "d.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        std::fs::write(root.join(name), "one\ntwo\nthree\n").unwrap();
+    }
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap();
+    });
+    use_slow_files(&workspace, &[], cx);
+    let position = |cx: &mut gpui::VisualTestContext| {
+        let position = workspace.read_with(cx, |workspace, cx| workspace.position_status(cx));
+        position.map(|position| position.to_string())
+    };
+    // A place in each file, in turn; then the tabs of the two in the middle are closed.
+    for (name, line) in [("a.txt", 1), ("b.txt", 2), ("c.txt", 1), ("d.txt", 2)] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_line(&root.join(name), line, window, cx)
+        });
+        pass_time(300, cx);
+        assert_eq!(active_tab(&workspace, cx).0, name);
+    }
+    for name in ["b.txt", "c.txt"] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx);
+        });
+        cx.dispatch_action(CloseActiveTab);
+        pass_time(300, cx);
+    }
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(root.join("d.txt"), window, cx);
+    });
+    pass_time(300, cx);
+    assert_eq!(position(cx).as_deref(), Some("3:1"));
+
+    // The two before are deleted by another program: Go Back asks the files, which take
+    // their time, and passes over both.
+    std::fs::remove_file(root.join("b.txt")).unwrap();
+    std::fs::remove_file(root.join("c.txt")).unwrap();
+    cx.dispatch_action(GoBack);
+    assert_eq!(active_tab(&workspace, cx).0, "d.txt");
+    pass_time(600, cx);
+    assert_eq!(active_tab(&workspace, cx).0, "a.txt");
+    assert_eq!(position(cx).as_deref(), Some("2:1"));
+    assert_eq!(
+        tabs_and_message(&workspace, cx).0,
+        ["Untitled-1", "a.txt", "d.txt"]
+    );
+    // And forward again, to where it came from.
+    cx.dispatch_action(GoForward);
+    pass_time(300, cx);
+    assert_eq!(active_tab(&workspace, cx).0, "d.txt");
+    assert_eq!(position(cx).as_deref(), Some("3:1"));
+}
+
+#[gpui::test]
+fn a_place_in_a_file_open_under_another_spelling_is_gone_to_in_its_tab(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("place-other-spelling", &["a.txt", "sub/b.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    std::fs::write(root.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    std::os::unix::fs::symlink(root.join("a.txt"), root.join("sub/link.txt")).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap();
+    });
+    use_slow_files(&workspace, &[], cx);
+    let show = |path: &str, line: usize, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_line(&root.join(path), line, window, cx)
+        })
+    };
+    let position = |cx: &mut gpui::VisualTestContext| {
+        let position = workspace.read_with(cx, |workspace, cx| workspace.position_status(cx));
+        position.map(|position| position.to_string())
+    };
+    show("a.txt", 0, cx);
+    pass_time(300, cx);
+    assert_eq!(position(cx).as_deref(), Some("1:1"));
+
+    // The same file by a link: its tab is joined with the first when the files say so,
+    // and the place asked for is gone to there. Through `..` it is the same.
+    for (path, line, at) in [("sub/link.txt", 2, "3:1"), ("sub/../a.txt", 3, "4:1")] {
+        assert!(!show(path, line, cx));
+        pass_time(300, cx);
+        assert_eq!(tabs_and_message(&workspace, cx).0, ["Untitled-1", "a.txt"]);
+        assert_eq!(position(cx).as_deref(), Some(at));
+    }
 }
 
 #[gpui::test]

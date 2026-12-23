@@ -21,6 +21,9 @@
 //! [`HostHandler::sidecar_events`]; whoever receives it gives it back to the plugin with
 //! [`Plugin::process_output`] and [`Plugin::process_exited`].
 
+// Tests make the folders they work on, on this disk. Outside them, see clippy.toml.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt, fs,
@@ -644,6 +647,10 @@ impl bindings::xmide::plugin::editor::Host for State {
             .set_editor_modified(&self.plugin_id, instance, modified);
     }
 
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "this disk only for a file of this machine; one of another is read through its files"
+    )]
     fn read_file(&mut self, instance: EditorInstanceId) -> Result<Vec<u8>, String> {
         let (path, there) = self.editor_file(instance)?;
         let read = match there {
@@ -657,6 +664,10 @@ impl bindings::xmide::plugin::editor::Host for State {
         read.map_err(|error| format!("cannot read {}: {error}", path.display()))
     }
 
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "this disk only for a file of this machine; one of another is written through its files"
+    )]
     fn write_file(&mut self, instance: EditorInstanceId, bytes: Vec<u8>) -> Result<(), String> {
         let (path, there) = self.editor_file(instance)?;
         let written = match there {
@@ -1002,6 +1013,10 @@ impl PluginHost {
     ///
     /// # Errors
     /// See [`PluginError`]; load errors name the file that is wrong.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the folder of a plugin is on this machine"
+    )]
     pub fn load(
         &self,
         folder: &Path,

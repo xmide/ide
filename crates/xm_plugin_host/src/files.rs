@@ -178,6 +178,10 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
 }
 
 /// What is in the file at `path` of `root`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a root of this machine; one of another is read with read_elsewhere"
+)]
 pub(crate) fn read(root: &Path, path: &str) -> Result<Vec<u8>, String> {
     let error = |error: std::io::Error| format!("cannot read {path}: {error}");
     let file = inside(root, path).map_err(error)?;
@@ -198,6 +202,10 @@ pub(crate) fn read(root: &Path, path: &str) -> Result<Vec<u8>, String> {
 
 /// Where the `path` of a plugin leads, with no links left in it. `None` if that is not under
 /// `root`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a root of this machine; on another its files say where a path leads"
+)]
 fn inside(root: &Path, path: &str) -> std::io::Result<Option<PathBuf>> {
     let mut parts = Path::new(path).components();
     if !parts.all(|part| matches!(part, Component::Normal(_))) {

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{Context, Window};
+use xm_text::{Point, Selection};
 
 use crate::Workspace;
 
@@ -75,6 +76,22 @@ impl Workspace {
         if gone.iter().any(|view| modified.contains(view)) {
             return;
         }
+        // What was to be done in the editor of the new tab once its file was read, as going
+        // to a position, is done in the tab that stays. Or the file was read already: the
+        // cursor the new tab was given, if it is not at the very start, is where to go.
+        let wanted = gone
+            .iter()
+            .find_map(|view| self.wanted_in_editor.remove(view));
+        let cursor = gone.iter().find_map(|view| {
+            let editor = self.editor_of(*view, cx)?;
+            let editor = editor.read(cx);
+            let head = editor.selection().head();
+            editor
+                .buffer()
+                .offset_to_point(head)
+                .ok()
+                .filter(|_| head > 0)
+        });
         for view in gone {
             self.close_view(view, window, cx);
         }
@@ -86,6 +103,21 @@ impl Workspace {
             self.activate_pane(&pane, cx);
         }
         self.update_pane(window, cx, |pane| pane.activate_view(view));
+        if let Some(wanted) = wanted {
+            self.in_active_editor(cx, wanted);
+        } else if let Some(at) = cursor {
+            self.in_active_editor(cx, move |_, editor, cx| {
+                editor.update(cx, |editor, cx| {
+                    // The tab that stays may have another text: as near as there is.
+                    let buffer = editor.buffer();
+                    let line = at.line.min(buffer.line_count() - 1);
+                    let offset = buffer
+                        .point_to_offset(Point::new(line, at.column))
+                        .or_else(|_| buffer.point_to_offset(Point::new(line, 0)));
+                    editor.jump_to(Selection::cursor(offset.unwrap_or(0)), cx);
+                });
+            });
+        }
     }
 
     /// Where what is at `path` really is, if the files said: see

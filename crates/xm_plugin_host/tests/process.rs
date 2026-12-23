@@ -1,5 +1,8 @@
 //! The process interface of the plugin API, with the fixture plugin (see `common`) and real
 //! processes (`echo`, `cat`).
+
+// Tests make the folders they work on, on this disk (see clippy.toml).
+#![allow(clippy::disallowed_methods)]
 #![cfg(unix)]
 
 mod common;

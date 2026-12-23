@@ -1,4 +1,7 @@
 //! Sidecars, with real processes. The programs used (`sh`, `cat`) exist on every Unix.
+
+// Tests make the folders they work on, on this disk (see clippy.toml).
+#![allow(clippy::disallowed_methods)]
 #![cfg(unix)]
 
 use std::{

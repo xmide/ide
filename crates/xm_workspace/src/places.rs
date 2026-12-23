@@ -65,6 +65,27 @@ impl Places {
         }
     }
 
+    /// The place a step that way would try first: the nearest that is not where the user
+    /// is already.
+    fn next(&mut self, back: bool) -> Option<&Place> {
+        let from = match back {
+            true => &mut self.back,
+            false => &mut self.forward,
+        };
+        while from.last().is_some() && from.last() == self.now.as_ref() {
+            from.pop();
+        }
+        from.last()
+    }
+
+    /// Its file is gone: it is not a place any more.
+    fn forget_next(&mut self, back: bool) {
+        match back {
+            true => self.back.pop(),
+            false => self.forward.pop(),
+        };
+    }
+
     /// The place before the one the user is at, or after it, which is where they are from
     /// now on. Those whose file `is_there` denies are forgotten on the way. `None` if there
     /// is none.
@@ -124,17 +145,48 @@ impl Workspace {
 
     /// Go Back, or Go Forward: shows the place before this one, or the one gone back from,
     /// in its tab or in a new one if its file was closed. A place whose file is gone is
-    /// passed over.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "asked only in a window of this machine; a file of another machine is taken to be there"
-    )]
+    /// passed over: the files of the window are asked (decision-54), so on another machine
+    /// the step is made when they answer.
     pub fn go_to_place(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Where the user is now may not have been told yet.
         self.note_place(cx);
-        // Whether a file of another machine is still there is not asked of this disk.
-        let elsewhere = self.machine.is_some();
-        let Some(place) = self.places.step(back, |path| elsewhere || path.is_file()) else {
+        self.go_to_next_place(back, window, cx);
+    }
+
+    /// Goes to the nearest place on that side whose file is there, forgetting those before
+    /// it whose file is not.
+    fn go_to_next_place(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.places.next(back).map(|place| place.path.clone()) else {
+            cx.notify();
+            return;
+        };
+        // A machine that is not reached cannot say: its files are taken to be there.
+        if self.not_connected().is_some() {
+            return self.step_to_place(back, window, cx);
+        }
+        let asked = self.files.stamp(&path);
+        let then = move |this: &mut Self,
+                         stamp: Option<xm_project::FileStamp>,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            // The user went somewhere else while the files were asked.
+            if this.places.next(back).map(|place| &place.path) != Some(&path) {
+                return;
+            }
+            match stamp {
+                Some(_) => this.step_to_place(back, window, cx),
+                None => {
+                    this.places.forget_next(back);
+                    this.go_to_next_place(back, window, cx);
+                }
+            }
+        };
+        self.after_files(asked, window, cx, then).detach();
+    }
+
+    /// Shows the next place of that side, which is where the user is from now on.
+    fn step_to_place(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.places.step(back, |_| true) else {
             cx.notify();
             return;
         };

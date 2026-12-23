@@ -38,6 +38,10 @@ pub fn plugins_dir() -> Option<PathBuf> {
 /// The plugin folders inside `plugins_dir`: its direct subfolders that hold a manifest, in
 /// name order. A folder that does not exist has no plugins.
 #[must_use]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the folder of the plugins is on this machine"
+)]
 pub fn discover(plugins_dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(plugins_dir) else {
         return Vec::new();
