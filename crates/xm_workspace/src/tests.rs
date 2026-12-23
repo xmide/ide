@@ -11535,22 +11535,26 @@ fn code_actions_are_listed_and_the_chosen_one_is_made_as_one_step(cx: &mut TestA
     let texts = |a: &str, b: &str| (a.to_string(), b.to_string());
     let before = texts("one\ntwo\n\n", "one more\n");
 
-    // Only what comes with its changes and can be done. Nothing is wrong at the start of
-    // the line; Escape changes nothing, and the keyboard is the editor's again.
-    assert_eq!(offered("cmd-up", cx), ["Shout"]);
+    // Only what can be done. Nothing is wrong at the start of the line; Escape changes
+    // nothing, and the keyboard is the editor's again.
+    let always = ["A command", "Later", "Stale", "Foreign", "Shout"];
+    assert_eq!(offered("cmd-up", cx), always);
     cx.simulate_keystrokes("escape");
     assert_eq!((list(cx), state(cx)), (None, before.clone()));
     assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)));
     // The server is given its diagnostics of the place, as it published them, and what
     // it prefers is first: at the cursor, and in a selection.
-    assert_eq!(offered("right", cx), ["Mend an error", "Shout"]);
+    assert_eq!(
+        offered("right", cx),
+        [&["Mend an error"][..], &always].concat()
+    );
     cx.simulate_keystrokes("escape");
-    let all = ["Mend a warning", "Mend an error", "Shout"];
+    let all = [&["Mend a warning", "Mend an error"][..], &always].concat();
     assert_eq!(offered("cmd-up shift-down shift-right", cx), all);
     cx.simulate_keystrokes("escape");
 
     // Enter makes the first; undo takes it back.
-    assert_eq!(offered("cmd-up right", cx).len(), 2);
+    assert_eq!(offered("cmd-up right", cx).len(), 6);
     cx.simulate_keystrokes("enter");
     assert_eq!(list(cx), None);
     let mended = texts("omended\ntwo\n\n", "one more\n");
@@ -11588,6 +11592,58 @@ fn code_actions_are_listed_and_the_chosen_one_is_made_as_one_step(cx: &mut TestA
     let none = "No code actions available here.";
     let changed = "Nothing was done: the text changed meanwhile.";
     assert_eq!(told(cx), [none, none, changed, none]);
+}
+
+#[gpui::test]
+fn a_code_action_is_asked_for_its_changes_and_its_command_run_by_the_server(
+    cx: &mut TestAppContext,
+) {
+    let (_folder, workspace, editor, cx) = open_cards("lsp-action-commands", &["--actions"], cx);
+    let is_listed = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.command_palette.is_some())
+    };
+    // Chooses the action called so at the start of the text.
+    let choose = |name: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("cmd-up cmd-.");
+        wait_until(&workspace, "the list", cx, &|cx| is_listed(cx));
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("enter");
+    };
+    let text =
+        |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |editor, _| editor.buffer().text());
+    let wait_text = |text_then: &str, cx: &mut gpui::VisualTestContext| {
+        wait_until(&workspace, text_then, cx, &|cx| text(cx) == text_then);
+    };
+
+    // One that comes without its changes: the server is asked for them, they are made,
+    // and then it runs the command, which has the client make a change of its own.
+    choose("later", cx);
+    wait_text("then LAT\ntwo\n\n", cx);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(cx), "LAT\ntwo\n\n");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(cx), "one\ntwo\n\n");
+    // One that is only a command.
+    choose("a command", cx);
+    wait_text("cmd one\ntwo\n\n", cx);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!((text(cx).as_str(), told(cx)), ("one\ntwo\n\n", vec![]));
+
+    // A command the server does not run is not sent to it.
+    choose("foreign", cx);
+    wait_until(&workspace, "the refusal", cx, &|cx| told(cx).len() == 1);
+    // A change the server asks for that cannot be made: the user is told why, and so is
+    // the server, whose command fails.
+    choose("stale", cx);
+    wait_until(&workspace, "the failure", cx, &|cx| told(cx).len() == 3);
+    assert_eq!(text(cx), "one\ntwo\n\n");
+    let told = told(cx);
+    let foreign = "The language server does not run the command editor.foreign.";
+    assert_eq!(told[0], foreign);
+    assert!(told[1].starts_with("The changes were not made: "));
+    assert!(told[1].ends_with("a.card changed since they were worked out."));
+    assert!(told[2].starts_with("not written: "));
+    assert!(told[2].ends_with("a.card changed since they were worked out"));
 }
 
 #[gpui::test]

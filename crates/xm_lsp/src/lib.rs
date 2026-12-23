@@ -33,7 +33,10 @@ mod sync;
 mod watched_files;
 mod workspace_edit;
 
-pub use code_action::{CodeAction, code_actions, provides_code_actions};
+pub use code_action::{
+    CodeAction, ServerCommand, code_actions, provides_code_actions, resolved_code_action,
+    resolves_code_actions, runs_command,
+};
 pub use completion::{Completed, completion_items, completion_triggers, provides_completion};
 pub use configuration::{configuration_answer, settings_over};
 pub use connection::{Connection, Incoming, RequestError};

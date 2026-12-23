@@ -525,6 +525,9 @@ impl Workspace {
             }
             // Nothing else a server asks for is done yet.
             ServerEvent::Request { id, method, params } => {
+                if method == "workspace/applyEdit" {
+                    return self.server_asks_edit(serial, id, &params, cx);
+                }
                 let refresh = method == "workspace/diagnostic/refresh";
                 let answer = if method == "workspace/configuration" {
                     Ok(configuration_answer(running.settings.as_ref(), &params))

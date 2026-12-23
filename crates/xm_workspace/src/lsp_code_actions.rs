@@ -5,14 +5,24 @@
 //! its own diagnostics are there. What they answer is listed for the user to choose from,
 //! the ones a server prefers first. The chosen one is made as a workspace edit
 //! (`workspace_edit.rs`): in every file or in none, and undone as one.
+//!
+//! An action may come without its changes: the server is asked for them when it is chosen
+//! (`codeAction/resolve`). It may also have a command, or be only that: the server is told
+//! to run it (`workspace/executeCommand`) once the changes are made. What a server asks to
+//! have changed meanwhile, or at any other time (`workspace/applyEdit`), is made the same
+//! way, and the server is told whether it was.
 
 use std::ops::Range;
 use std::path::PathBuf;
 
 use gpui::{Context, Entity, Focusable, SharedString, Window, prelude::*};
-use serde_json::json;
+use serde_json::{Value, json};
 use xm_editor::Editor;
-use xm_lsp::{CodeAction, PositionEncoding, code_actions, provides_code_actions};
+use xm_lsp::{
+    CodeAction, PositionEncoding, RequestError, RequestId, ServerCommand, code_actions,
+    provides_code_actions, resolved_code_action, resolves_code_actions, runs_command,
+    workspace_edit,
+};
 
 use crate::{CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, notify};
 
@@ -29,7 +39,10 @@ struct Offered {
     asked: Vec<(PathBuf, i32)>,
 }
 
-fn tell(level: NotificationLevel, text: &'static str, cx: &mut gpui::App) {
+/// What the user is told of an action for texts that are no longer those.
+const CHANGED: &str = "Nothing was done: the text changed meanwhile.";
+
+fn tell(level: NotificationLevel, text: impl Into<SharedString>, cx: &mut gpui::App) {
     notify(Notification::new(level, "Code Actions", text), cx);
 }
 
@@ -79,8 +92,10 @@ impl Workspace {
             });
             // The answer comes on a thread of the server's; a refusal is nothing to do.
             let (sender, answer) = async_channel::bounded(1);
+            let resolves = resolves_code_actions(capabilities);
             server.request("textDocument/codeAction", params, move |answer| {
-                let _ = sender.send_blocking(answer.map(code_actions).unwrap_or_default());
+                let actions = answer.map(|answer| code_actions(answer, resolves));
+                let _ = sender.send_blocking(actions.unwrap_or_default());
             });
             let serial = running.serial;
             answers.push((serial, self.texts_of_server(serial), answer));
@@ -153,16 +168,154 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Makes the changes of an action, unless the texts it was offered for are no longer
-    /// those: a server need not say which versions its changes are for.
-    fn apply_code_action(&mut self, chosen: &Offered, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the texts `chosen` was offered for are still those: a server need not say
+    /// which versions its changes are for.
+    fn is_for_these_texts(&mut self, chosen: &Offered, cx: &mut Context<Self>) -> bool {
         self.sync_documents(cx);
         let now = self.texts_of_server(chosen.server);
-        if !chosen.asked.iter().all(|text| now.contains(text)) {
-            let text = "Nothing was done: the text changed meanwhile.";
-            return tell(NotificationLevel::Warning, text, cx);
+        chosen.asked.iter().all(|text| now.contains(text))
+    }
+
+    /// Does what an action is: its changes are made, asked for first if it came without
+    /// them, and then its command is run by the server. Nothing is done for texts that are
+    /// no longer those it was offered for, and no command is run if the changes were not
+    /// made.
+    fn apply_code_action(&mut self, chosen: &Offered, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_for_these_texts(chosen, cx) {
+            return tell(NotificationLevel::Warning, CHANGED, cx);
         }
-        // If it cannot be made, this tells the user.
-        drop(self.apply_workspace_edit(chosen.server, &chosen.action.edit, window, cx));
+        let server = chosen.server;
+        let running = self.language_servers.iter().find(|it| it.serial == server);
+        let Some(running) = running.and_then(|it| it.server.as_ref()) else {
+            return tell(
+                NotificationLevel::Warning,
+                refusal(RequestError::Closed),
+                cx,
+            );
+        };
+        // The answer comes on a thread of the server's.
+        let resolved = chosen.action.to_resolve.clone().map(|given| {
+            let (sender, answer) = async_channel::bounded(1);
+            let send = move |answer| drop(sender.send_blocking(answer));
+            running.request("codeAction/resolve", given, send);
+            answer
+        });
+        let chosen = Offered {
+            server,
+            action: chosen.action.clone(),
+            asked: chosen.asked.clone(),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let mut action = chosen.action.clone();
+            if let Some(answer) = resolved {
+                let answer = answer.recv().await.unwrap_or(Err(RequestError::Closed));
+                let resolved = answer.map(|answer| resolved_code_action(answer, &action));
+                let nothing = "The language server gave nothing to do.".to_owned();
+                match resolved.map_err(refusal).and_then(|it| it.ok_or(nothing)) {
+                    Ok(resolved) => action = resolved,
+                    Err(why) => {
+                        let warning = NotificationLevel::Warning;
+                        return this.update(cx, |_, cx| tell(warning, why, cx)).ok();
+                    }
+                }
+            }
+            if let Some(edit) = action.edit.filter(|it| !it.operations.is_empty()) {
+                let made = this.update_in(cx, |this, window, cx| {
+                    if !this.is_for_these_texts(&chosen, cx) {
+                        tell(NotificationLevel::Warning, CHANGED, cx);
+                        return None;
+                    }
+                    // If it cannot be made, this tells the user.
+                    Some(this.apply_workspace_edit(server, &edit, window, cx))
+                });
+                if !matches!(made.ok()??.await, Ok(Ok(()))) {
+                    return None;
+                }
+            }
+            let command = action.command?;
+            this.update(cx, |this, cx| this.run_server_command(server, &command, cx))
+                .ok()
+        })
+        .detach();
+    }
+
+    /// Has the language server started as `server` run a command of its own. The user is
+    /// told if it is not one of its commands, or if it fails.
+    fn run_server_command(&mut self, server: u64, command: &ServerCommand, cx: &mut Context<Self>) {
+        let warning = NotificationLevel::Warning;
+        let running = self.language_servers.iter().find(|it| it.serial == server);
+        let Some(running) = running.and_then(|it| it.server.as_ref()) else {
+            return tell(warning, refusal(RequestError::Closed), cx);
+        };
+        if !running
+            .capabilities()
+            .is_some_and(|it| runs_command(it, &command.name))
+        {
+            let name = &command.name;
+            let text = format!("The language server does not run the command {name}.");
+            return tell(warning, text, cx);
+        }
+        // The answer comes on a thread of the server's.
+        let (sender, answer) = async_channel::bounded(1);
+        let send = move |answer| drop(sender.send_blocking(answer));
+        running.request("workspace/executeCommand", command.params(), send);
+        cx.spawn(async move |_, cx| {
+            let answer = answer.recv().await.unwrap_or(Err(RequestError::Closed));
+            if let Err(error) = answer {
+                let _ = cx.update(|cx| tell(warning, refusal(error), cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The language server started as `serial` asks for changes to the files
+    /// (`workspace/applyEdit`): they are made as a workspace edit, and it is answered with
+    /// whether they were.
+    pub(crate) fn server_asks_edit(
+        &mut self,
+        serial: u64,
+        id: RequestId,
+        params: &Value,
+        cx: &mut Context<Self>,
+    ) {
+        let edit = workspace_edit(params["edit"].clone());
+        let window = self.main_window;
+        cx.spawn(async move |this, cx| {
+            let made = match edit {
+                Some(edit) => {
+                    // If it cannot be made, this tells the user.
+                    let told = window.update(cx, |_, window, cx| {
+                        let apply = |this: &mut Self, cx: &mut Context<Self>| {
+                            this.apply_workspace_edit(serial, &edit, window, cx)
+                        };
+                        this.update(cx, apply)
+                    });
+                    match told {
+                        Ok(Ok(told)) => told.await.unwrap_or(Err("the window was closed".into())),
+                        _ => Err("the window was closed".into()),
+                    }
+                }
+                None => Err("the changes cannot be understood".into()),
+            };
+            let answer = match made {
+                Ok(()) => json!({"applied": true}),
+                Err(why) => json!({"applied": false, "failureReason": why}),
+            };
+            let _ = this.update(cx, |this, _| {
+                let running = this.language_servers.iter().find(|it| it.serial == serial);
+                if let Some(server) = running.and_then(|it| it.server.as_ref()) {
+                    server.respond(&id, Ok(answer));
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+/// What a server says of a question it did not answer.
+fn refusal(error: RequestError) -> String {
+    match error {
+        RequestError::Response(error) => error.message,
+        RequestError::Closed => "The language server ended before it answered.".into(),
     }
 }

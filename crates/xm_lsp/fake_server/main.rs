@@ -62,12 +62,17 @@
 //!   given first, from the first line to as many lines after it as times it was asked. In
 //!   a folder called `broken` it refuses.
 //! - `--actions`: it answers `textDocument/codeAction`. Asked about a place that starts on
-//!   the first line: `Shout`, which makes the first three characters of the document and of
+//!   the first line: `Not here`, which is disabled; `A command`, its command `fake.write`
+//!   alone, to write `cmd ` at the start of the document; `Later`, without its changes:
+//!   resolved, it makes the first three characters `LAT` and then has `fake.write` write
+//!   `then `; `Stale`, the command to write `stale`; `Foreign`, whose command is not one of
+//!   the server's; `Shout`, which makes the first three characters of the document and of
 //!   the `b.card` beside it `ONE`; then, for each diagnostic it is given, `Mend <about>`,
 //!   preferred, which writes `mended` over it, `<about>` being what the diagnostic was
-//!   published with for the server alone (`data`); and what cannot be chosen yet: an
-//!   action that is disabled, a command, and an action without its changes. On the second
-//!   line it refuses; on any other, nothing.
+//!   published with for the server alone (`data`). On the second line it refuses; on any
+//!   other, nothing. It runs `fake.write` by asking the client to make the change
+//!   (`workspace/applyEdit`), for a version the document never had if the text is `stale`,
+//!   and fails (`not written: <why>`) if the client says it was not made.
 //! - `--file-operations`: it wants to know of `.card` files and of folders that are renamed.
 //!   Asked before, it wants the first three characters of `a.card` and `b.card` beside the
 //!   file (by the names they have then) to be `new`; but for a folder nothing, to `bad.card`
@@ -292,6 +297,10 @@ fn main() {
     let mut waiting = Waiting::default();
     // How many times it was asked what can be folded.
     let mut folds_asked = 0;
+    // The commands it is running, each by the id of the change it asked the client for;
+    // and how many it has run.
+    let mut executing: HashMap<String, Value> = HashMap::new();
+    let mut executed = 0;
     // The question about the project that has no answer yet.
     let mut held: Option<(Value, Value)> = None;
     while let Ok(Some(body)) = read_frame(&mut stdin) {
@@ -395,7 +404,9 @@ fn main() {
                     "serverInfo": {"name": "fake", "version": folder.to_string_lossy()},
                 });
                 if told("--actions") {
-                    result["capabilities"]["codeActionProvider"] = json!(true);
+                    result["capabilities"]["codeActionProvider"] = json!({"resolveProvider": true});
+                    result["capabilities"]["executeCommandProvider"] =
+                        json!({"commands": ["fake.write"]});
                 }
                 if told("--fold") {
                     result["capabilities"]["foldingRangeProvider"] = json!(true);
@@ -549,10 +560,13 @@ fn main() {
                 let name = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}});
                 let shout = write(&name, "ONE");
                 let both = json!({here: shout, here.replace("a.card", "b.card"): shout});
+                let foreign = json!({"title": "x", "command": "editor.foreign"});
                 let mut actions = vec![
                     json!({"title": "Not here", "edit": {"changes": both}, "disabled": {"reason": "no"}}),
-                    json!({"title": "A command", "command": "fake.command"}),
-                    json!({"title": "Not yet", "kind": "refactor", "data": 1}),
+                    json!({"title": "A command", "command": "fake.write", "arguments": [here, "cmd "]}),
+                    json!({"title": "Later", "kind": "refactor", "data": here}),
+                    json!({"title": "Stale", "command": "fake.write", "arguments": [here, "stale"]}),
+                    json!({"title": "Foreign", "command": foreign}),
                     json!({"title": "Shout", "kind": "refactor.rewrite", "edit": {"changes": both}}),
                 ];
                 let none = Vec::new();
@@ -568,6 +582,50 @@ fn main() {
                         json!({"jsonrpc": "2.0", "id": id, "error": {"code": 9, "message": "no actions today"}})
                     }
                     _ => json!({"jsonrpc": "2.0", "id": id, "result": null}),
+                });
+            }
+            Some("codeAction/resolve") => {
+                let mut action = message["params"].clone();
+                let here = action["data"].as_str().unwrap_or_default().to_owned();
+                let name = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}});
+                // One it gave whole is as it was.
+                if !here.is_empty() {
+                    action["edit"] =
+                        json!({"changes": {&here: [{"range": name, "newText": "LAT"}]}});
+                    action["command"] = json!({"title": "Then", "command": "fake.write", "arguments": [here, "then "]});
+                }
+                send(json!({"jsonrpc": "2.0", "id": id, "result": action}));
+            }
+            Some("workspace/executeCommand") => {
+                let arguments = &message["params"]["arguments"];
+                let (uri, text) = (&arguments[0], arguments[1].as_str().unwrap_or_default());
+                let start = json!({"line": 0, "character": 0});
+                let edits = json!([{"range": {"start": start, "end": start}, "newText": text}]);
+                let document = json!({"uri": uri, "version": 999});
+                let edit = match text == "stale" {
+                    true => {
+                        json!({"documentChanges": [{"textDocument": document, "edits": edits}]})
+                    }
+                    false => json!({"changes": {uri.as_str().unwrap_or_default(): edits}}),
+                };
+                let question = format!("e{}", executing.len() + executed);
+                executing.insert(question.clone(), id.clone());
+                let params = json!({"label": "Write", "edit": edit});
+                send(
+                    json!({"jsonrpc": "2.0", "id": question, "method": "workspace/applyEdit", "params": params}),
+                );
+            }
+            // The client made the change, or not: the command is done.
+            None if executing.contains_key(id.as_str().unwrap_or_default()) => {
+                let command = executing.remove(id.as_str().unwrap_or_default());
+                executed += 1;
+                let result = &message["result"];
+                let why = result["failureReason"].as_str().unwrap_or("?");
+                send(match result["applied"] == true {
+                    true => json!({"jsonrpc": "2.0", "id": command, "result": null}),
+                    false => {
+                        json!({"jsonrpc": "2.0", "id": command, "error": {"code": 9, "message": format!("not written: {why}")}})
+                    }
                 });
             }
             Some("textDocument/formatting") => {

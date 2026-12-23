@@ -10,11 +10,11 @@ use std::ops::Range;
 use std::path::Path;
 
 use lsp_types::{
-    ClientCapabilities, CodeActionClientCapabilities, CodeActionKindLiteralSupport,
-    CodeActionLiteralSupport, DiagnosticClientCapabilities, DiagnosticTag,
-    DiagnosticWorkspaceClientCapabilities, DidChangeWatchedFilesClientCapabilities,
-    FailureHandlingKind, FoldingRangeClientCapabilities, GeneralClientCapabilities,
-    HoverClientCapabilities, MarkupKind, PrepareSupportDefaultBehavior,
+    ClientCapabilities, CodeActionCapabilityResolveSupport, CodeActionClientCapabilities,
+    CodeActionKindLiteralSupport, CodeActionLiteralSupport, DiagnosticClientCapabilities,
+    DiagnosticTag, DiagnosticWorkspaceClientCapabilities, DidChangeWatchedFilesClientCapabilities,
+    DynamicRegistrationClientCapabilities, FailureHandlingKind, FoldingRangeClientCapabilities,
+    GeneralClientCapabilities, HoverClientCapabilities, MarkupKind, PrepareSupportDefaultBehavior,
     PublishDiagnosticsClientCapabilities, RenameClientCapabilities, ResourceOperationKind,
     ServerCapabilities, TagSupport, TextDocumentClientCapabilities, TextDocumentSyncCapability,
     TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri, WorkspaceClientCapabilities,
@@ -67,7 +67,7 @@ pub fn client_capabilities() -> ClientCapabilities {
                 line_folding_only: Some(true),
                 ..FoldingRangeClientCapabilities::default()
             }),
-            // Actions come with their changes: none is asked for afterwards.
+            // The changes of an action may be asked for when it is chosen.
             code_action: Some(CodeActionClientCapabilities {
                 code_action_literal_support: Some(CodeActionLiteralSupport {
                     code_action_kind: CodeActionKindLiteralSupport {
@@ -75,12 +75,19 @@ pub fn client_capabilities() -> ClientCapabilities {
                     },
                 }),
                 is_preferred_support: Some(true),
+                data_support: Some(true),
+                resolve_support: Some(CodeActionCapabilityResolveSupport {
+                    properties: vec!["edit".to_owned()],
+                }),
                 ..CodeActionClientCapabilities::default()
             }),
             ..TextDocumentClientCapabilities::default()
         }),
         // What `apply_workspace_edit` of the workspace does.
         workspace: Some(WorkspaceClientCapabilities {
+            // A server asks for changes while it runs a command.
+            apply_edit: Some(true),
+            execute_command: Some(DynamicRegistrationClientCapabilities::default()),
             workspace_edit: Some(WorkspaceEditClientCapabilities {
                 document_changes: Some(true),
                 resource_operations: Some(vec![

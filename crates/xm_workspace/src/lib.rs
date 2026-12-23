@@ -685,6 +685,9 @@ pub struct Workspace {
     edit_travels: bool,
     /// How many were started so far: the last one's number.
     language_servers_started: u64,
+    /// The window this workspace was made in, for what a language server asks to have done
+    /// in it.
+    main_window: gpui::AnyWindowHandle,
     /// What is being debugged from this window. See `debug_sessions.rs`.
     debug_sessions: Vec<debug_sessions::DebugSession>,
     /// How many debug sessions this workspace started so far: the id of the last one.
@@ -933,6 +936,7 @@ impl Workspace {
             made_edits: Vec::new(),
             edit_travels: false,
             language_servers_started: 0,
+            main_window: window.window_handle(),
             debug_sessions: Vec::new(),
             debug_sessions_started: 0,
             selected_debug_session: None,
