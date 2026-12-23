@@ -48,6 +48,8 @@ actions!(
         Outdent,
         AddCursorAbove,
         AddCursorBelow,
+        SelectNextOccurrence,
+        SelectAllOccurrences,
         RemoveSecondaryCursors,
         ShowHover,
         ShowCompletions,
@@ -205,6 +207,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Toggle Block Comment",
         ToggleBlockComment,
     )?;
+    registry.register(
+        "editor.select_next_occurrence",
+        "Select Next Occurrence",
+        SelectNextOccurrence,
+    )?;
+    registry.register(
+        "editor.select_all_occurrences",
+        "Select All Occurrences",
+        SelectAllOccurrences,
+    )?;
     registry.register("editor.go_to_bracket", "Go to Bracket", GoToBracket)
 }
 
@@ -260,6 +272,8 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("shift-tab", "editor.outdent"),
         ("cmd-alt-up", "editor.add_cursor_above"),
         ("cmd-alt-down", "editor.add_cursor_below"),
+        ("cmd-d", "editor.select_next_occurrence"),
+        ("cmd-shift-l", "editor.select_all_occurrences"),
         ("escape", "editor.remove_secondary_cursors"),
         ("cmd-k cmd-i", "editor.show_hover"),
         ("ctrl-space", "editor.show_completions"),
@@ -314,6 +328,8 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
         SelectDown,
         AddCursorAbove,
         AddCursorBelow,
+        SelectNextOccurrence,
+        SelectAllOccurrences,
         Newline,
         InsertTab,
         Outdent,
@@ -426,5 +442,15 @@ pub(crate) fn handle_actions(
         .on_action(cx.listener(|editor, _: &ToggleBlockComment, _window, cx| {
             editor.toggle_block_comment(cx)
         }))
+        .on_action(
+            cx.listener(|editor, _: &SelectNextOccurrence, _window, cx| {
+                editor.select_next_occurrence(cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|editor, _: &SelectAllOccurrences, _window, cx| {
+                editor.select_all_occurrences(cx)
+            }),
+        )
         .on_action(cx.listener(|editor, _: &GoToBracket, _window, cx| editor.go_to_bracket(cx)))
 }

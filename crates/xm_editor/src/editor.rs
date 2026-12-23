@@ -161,6 +161,9 @@ pub struct Editor {
     pub(crate) auto_closed: crate::auto_close::AutoClosed,
     /// The brackets last shown. See `brackets.rs`.
     pub(crate) brackets: crate::brackets::BracketPair,
+    /// What is selected, if it is words selected one after another from a cursor. See
+    /// `occurrences.rs`.
+    pub(crate) selected_words: Option<Selections>,
     /// What makes this editor the one receiving the keyboard. The cursor is only drawn
     /// while it has the focus.
     pub(crate) focus_handle: FocusHandle,
@@ -264,6 +267,7 @@ impl Editor {
             marked: None,
             auto_closed: Default::default(),
             brackets: Default::default(),
+            selected_words: None,
             char_width: px(0.0),
             focus_handle,
             cursor_hidden: false,

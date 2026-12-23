@@ -19,6 +19,7 @@
 //! - `indent`: what the tab key, shift-tab and Enter do.
 //! - `line_view`: a view some feature shows under a line.
 //! - `markers`: icons features put next to the line numbers, which follow the text.
+//! - `occurrences`: selecting the other places that have what is selected.
 //! - `actions`: the editor's keyboard actions and their default keys.
 //! - `input`: how typed text reaches the editor, including dead keys and input methods.
 //! - `focused`: the editor that has the keyboard, for what the system asks of it.
@@ -41,6 +42,7 @@ mod input;
 mod line_view;
 mod markers;
 mod measure;
+mod occurrences;
 mod platform;
 mod popup;
 mod scroll;

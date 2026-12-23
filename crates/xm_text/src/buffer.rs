@@ -284,13 +284,13 @@ impl Buffer {
     }
 
     /// The characters from `offset` to the end of the buffer.
-    pub(crate) fn chars_after(&self, offset: usize) -> impl Iterator<Item = char> + '_ {
+    pub fn chars_after(&self, offset: usize) -> impl Iterator<Item = char> + '_ {
         self.rope
             .chars_at(self.rope.byte_to_char(self.clip_offset(offset)))
     }
 
     /// The characters before `offset`, nearest first, back to the start of the buffer.
-    pub(crate) fn chars_before(&self, offset: usize) -> impl Iterator<Item = char> + '_ {
+    pub fn chars_before(&self, offset: usize) -> impl Iterator<Item = char> + '_ {
         let mut chars = self
             .rope
             .chars_at(self.rope.byte_to_char(self.clip_offset(offset)));

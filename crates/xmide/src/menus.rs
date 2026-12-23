@@ -131,6 +131,9 @@ fn selection() -> Menu {
         MenuItem::separator(),
         MenuItem::action("Add Cursor Above", AddCursorAbove),
         MenuItem::action("Add Cursor Below", AddCursorBelow),
+        MenuItem::separator(),
+        MenuItem::action("Select Next Occurrence", SelectNextOccurrence),
+        MenuItem::action("Select All Occurrences", SelectAllOccurrences),
     ];
     menu("Selection", items)
 }

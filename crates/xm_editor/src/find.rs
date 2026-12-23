@@ -35,10 +35,10 @@ const MATCH_OPACITY: f32 = 0.3;
 
 /// How the query is meant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct FindOptions {
-    match_case: bool,
-    whole_word: bool,
-    regex: bool,
+pub(crate) struct FindOptions {
+    pub(crate) match_case: bool,
+    pub(crate) whole_word: bool,
+    pub(crate) regex: bool,
 }
 
 /// One of the options, to turn it on and off.
@@ -67,7 +67,7 @@ pub(crate) struct FindBar {
 }
 
 /// The expression that finds `query`. `None` for an empty query.
-fn expression(query: &str, options: FindOptions) -> Result<Option<Regex>, regex::Error> {
+pub(crate) fn expression(query: &str, options: FindOptions) -> Result<Option<Regex>, regex::Error> {
     if query.is_empty() {
         return Ok(None);
     }
@@ -88,7 +88,7 @@ fn expression(query: &str, options: FindOptions) -> Result<Option<Regex>, regex:
 
 /// Where `regex` matches in `buffer`: only what can be selected, so not nothing (`a*`
 /// matches that everywhere) nor a part of a character of several code points.
-fn matches(regex: &Regex, whole_word: bool, buffer: &Buffer) -> Vec<Range<usize>> {
+pub(crate) fn matches(regex: &Regex, whole_word: bool, buffer: &Buffer) -> Vec<Range<usize>> {
     let text = buffer.text();
     let in_word = |c: char| c.is_alphanumeric() || c == '_';
     let is_whole = |range: &Range<usize>| {
