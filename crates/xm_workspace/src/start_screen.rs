@@ -7,12 +7,12 @@ use xm_icons::{Icon, icon};
 use xm_theme::OneLine;
 
 use crate::{
-    NewTab, NewTerminal, OpenContainerFolder, OpenFolder, OpenRemoteFolder, ToggleCommandPalette,
-    Workspace,
+    NewTab, NewTerminal, OpenContainerFolder, OpenFolder, OpenFtpFolder, OpenRemoteFolder,
+    ToggleCommandPalette, Workspace,
 };
 
 /// What is offered: its icon, its name, and the action with the id its shortcut is under.
-fn entries() -> [(Icon, &'static str, &'static str, Box<dyn Action>); 6] {
+fn entries() -> [(Icon, &'static str, &'static str, Box<dyn Action>); 7] {
     [
         (
             Icon::FolderOpen,
@@ -32,6 +32,12 @@ fn entries() -> [(Icon, &'static str, &'static str, Box<dyn Action>); 6] {
             "Open Folder in Container...",
             "workspace.open_container_folder",
             Box::new(OpenContainerFolder),
+        ),
+        (
+            Icon::Plug,
+            "Open FTP Folder...",
+            "workspace.open_ftp_folder",
+            Box::new(OpenFtpFolder),
         ),
         (
             Icon::FilePlus,

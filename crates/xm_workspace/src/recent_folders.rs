@@ -68,17 +68,23 @@ pub fn recent_folder_label(folder: &Path) -> String {
 /// if it is not this one, as the status bar names it.
 pub fn recent_label(recent: &RecentFolder) -> String {
     let folder = recent.folder.display();
-    match (&recent.ssh, &recent.container) {
-        (Some(machine), _) => format!("{folder} (SSH: {machine})"),
-        (_, Some(container)) => format!("{folder} (Container: {container})"),
+    let ftp = recent.ftp.as_deref().map(crate::remote_ftp::server);
+    match (&recent.ssh, &recent.container, ftp) {
+        (Some(machine), ..) => format!("{folder} (SSH: {machine})"),
+        (_, Some(container), _) => format!("{folder} (Container: {container})"),
+        (.., Some(Ok(server))) => {
+            let kind = crate::remote_ftp::kind(server.security);
+            format!("{folder} ({kind}: {}@{})", server.user, server.host)
+        }
         _ => recent_folder_label(&recent.folder),
     }
 }
 
 /// The folder of another machine that `argument` names, to start with: a folder reached
 /// with ssh is `ssh://user@host:port/path`, user and port only if needed, and one of a
-/// container that is running is `container://name/path`. `None` for anything else, which
-/// is a path of this machine.
+/// container that is running is `container://name/path`; one of a server reached by FTP
+/// is `ftps://user@host:port/path`, or `ftp://` without encryption. `None` for anything
+/// else, which is a path of this machine.
 pub fn remote_folder_argument(argument: &str) -> Option<RecentFolder> {
     let (kind, rest) = argument.split_once("://")?;
     let (machine, path) = rest.split_once('/')?;
@@ -88,6 +94,10 @@ pub fn remote_folder_argument(argument: &str) -> Option<RecentFolder> {
             recent.ssh = Some(machine.to_owned());
         }
         "container" if !machine.is_empty() => recent.container = Some(machine.to_owned()),
+        "ftp" | "ftps" => {
+            let server = crate::remote_ftp::server(&format!("{kind}://{machine}")).ok()?;
+            recent.ftp = Some(crate::remote_ftp::address(&server));
+        }
         _ => return None,
     }
     Some(recent)
@@ -109,8 +119,11 @@ impl Workspace {
             match &self.remote_connection {
                 Some(Remote::Ssh(_)) => recent.ssh = Some(machine.to_owned()),
                 Some(Remote::Container { .. }) => recent.container = Some(machine.to_owned()),
-                // Not kept yet: it could not be gone back to (backlog task 157.6).
-                Some(Remote::Ftp(_)) | None => return,
+                // The server, and not its password: that is asked for again.
+                Some(Remote::Ftp(access)) => {
+                    recent.ftp = Some(crate::remote_ftp::address(&access.server));
+                }
+                None => return,
             }
             return RecentFolders::change(|all| all.opened(recent), cx);
         }
@@ -143,9 +156,11 @@ impl Workspace {
                 return;
             }
             let there = Some(recent.clone());
-            return match (&recent.ssh, &recent.container) {
-                (Some(machine), _) => self.connect_remote(machine, there, window, cx),
-                (_, Some(name)) => self.connect_container(name, name, there, window, cx),
+            let ftp = recent.ftp.as_deref().map(crate::remote_ftp::server);
+            return match (&recent.ssh, &recent.container, ftp) {
+                (Some(machine), ..) => self.connect_remote(machine, there, window, cx),
+                (_, Some(name), _) => self.connect_container(name, name, there, window, cx),
+                (.., Some(Ok(server))) => self.connect_ftp_server(server, there, window, cx),
                 _ => {}
             };
         }

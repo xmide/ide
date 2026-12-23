@@ -21857,6 +21857,122 @@ fn click_named(name: &'static str, cx: &mut gpui::VisualTestContext) {
 }
 
 #[gpui::test]
+fn a_recent_folder_of_an_ftp_server_asks_for_the_password_and_has_its_tabs_again(
+    cx: &mut TestAppContext,
+) {
+    use xm_ftp::test_server::{PASSWORD, TestServer};
+    let Some(server) = TestServer::start("recent-ftp", true) else {
+        return;
+    };
+    std::fs::create_dir_all(server.files.join("work")).unwrap();
+    std::fs::write(server.files.join("work/one.txt"), "one").unwrap();
+    let sessions = TestFolder::new("recent-ftp-sessions", &[]);
+    cx.update(|cx| {
+        cx.set_global(SessionStore(sessions.0.clone()));
+        cx.set_global(crate::FtpRoots(vec![server.root.clone().unwrap()]));
+        RecentFolders::init(cx);
+    });
+    let address = format!("ftps://tester@localhost:{}", server.port);
+    let there = crate::remote_folder_argument(&format!("{address}/work")).unwrap();
+    assert_eq!(there.ftp.as_deref(), Some(address.as_str()));
+    assert_eq!(there.folder, PathBuf::from("/work"));
+    assert!(!there.is_local() && there.ssh.is_none() && there.container.is_none());
+    assert_eq!(
+        crate::recent_label(&there),
+        "/work (FTPS: tester@localhost)"
+    );
+    let plain = crate::remote_folder_argument("ftp://ana@files.example/site").unwrap();
+    assert_eq!(plain.ftp.as_deref(), Some("ftp://ana@files.example:21"));
+    let label = "/site (FTP (not encrypted): ana@files.example)";
+    assert_eq!(crate::recent_label(&plain), label);
+    let open = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let names = workspace.open_files.iter();
+            let names = names.map(|file| file.path.file_name().unwrap().to_string_lossy());
+            let names = names.map(|name| name.into_owned()).collect::<Vec<_>>();
+            workspace.project().map(|_| names)
+        })
+    };
+    {
+        // Opened with the command: the folder is listed with its server.
+        let (first, cx) = open_new_window(cx);
+        cx.dispatch_action(crate::OpenFtpFolder);
+        cx.simulate_input(&format!("tester@localhost:{}", server.port));
+        cx.simulate_keystrokes("enter");
+        ftp_question(&first, cx);
+        cx.simulate_input(PASSWORD);
+        cx.simulate_keystrokes("enter");
+        wait_until(&first, "the folder there", cx, &|cx| {
+            ftp_rows(&first, cx).contains(&"work/".to_owned())
+        });
+        cx.simulate_input("work");
+        cx.simulate_keystrokes("enter");
+        wait_until(&first, "the folder inside", cx, &|cx| {
+            ftp_rows(&first, cx).contains(&"Open /work".to_owned())
+        });
+        cx.simulate_keystrokes("enter");
+        wait_until(&first, "the project", cx, &|cx| open(&first, cx).is_some());
+        cx.update(|_, cx| assert_eq!(RecentFolders::folders(cx), std::slice::from_ref(&there)));
+        let menu = first.read_with(cx, |workspace, cx| workspace.project_menu(cx));
+        assert_eq!(
+            menu[1].label().to_string(),
+            "/work (FTPS: tester@localhost)"
+        );
+        first.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(PathBuf::from("/work/one.txt"), window, cx);
+            workspace.save_session(cx);
+        });
+    }
+    // Nothing that is written has the password.
+    let mut written = Vec::new();
+    let mut folders = vec![sessions.0.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            match entry.path() {
+                path if path.is_dir() => folders.push(path),
+                path => written.push(std::fs::read_to_string(path).unwrap()),
+            }
+        }
+    }
+    assert!(written.len() >= 2, "the recent folders and the session");
+    assert!(written.iter().any(|text| text.contains(&address)));
+    assert!(written.iter().all(|text| !text.contains(PASSWORD)));
+
+    // Chosen from the list in another window: the password is asked for; a wrong one
+    // is told, with a way to try again.
+    let (second, cx) = open_new_window(cx);
+    cx.dispatch_action(OpenRecent(there.clone()));
+    let asked = ftp_question(&second, cx);
+    assert_eq!(asked, "Password of tester on localhost (FTPS)");
+    cx.simulate_input("wrong");
+    cx.simulate_keystrokes("enter");
+    wait_until(&second, "what is said", cx, &|cx| !told(cx).is_empty());
+    assert!(told(cx)[0].starts_with("tester@localhost was not connected to: "));
+    assert_eq!(open(&second, cx), None);
+    let center = cx.update(|_, cx| NotificationCenter::global(cx));
+    center.update(cx, |center, cx| {
+        let (id, asked) = center.shown().next().unwrap();
+        assert_eq!(asked.actions, ["Try Again"]);
+        center.answer(id, 0, cx);
+    });
+    // The right one: the folder, with no folders to choose from, and its tab.
+    assert_eq!(ftp_question(&second, cx), asked);
+    cx.simulate_input(PASSWORD);
+    cx.simulate_keystrokes("enter");
+    wait_until(&second, "the tab of the session", cx, &|cx| {
+        open(&second, cx).is_some_and(|open| open == ["one.txt"])
+    });
+    let status = second.read_with(cx, |it, _| it.remote_status().map(|it| it.to_string()));
+    assert_eq!(status.as_deref(), Some("FTPS: tester@localhost"));
+    cx.update(|_, cx| assert_eq!(RecentFolders::folders(cx), std::slice::from_ref(&there)));
+    // The start screen has the command.
+    let (third, cx) = open_new_window(cx);
+    cx.run_until_parked();
+    assert!(third.read_with(cx, |it, cx| it.is_start_screen_shown(cx)));
+    assert!(cx.debug_bounds("start-workspace.open_ftp_folder").is_some());
+}
+
+#[gpui::test]
 fn a_certificate_that_is_not_valid_is_asked_about_once_for_a_server(cx: &mut TestAppContext) {
     use xm_ftp::test_server::{PASSWORD, TestServer};
     let Some(server) = TestServer::start("ftp-certificate", true) else {

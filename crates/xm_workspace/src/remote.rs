@@ -45,10 +45,7 @@ impl Remote {
         match self {
             Self::Ssh(_) => "SSH",
             Self::Container { .. } => "Container",
-            Self::Ftp(access) => match access.server.security {
-                xm_ftp::Security::Ftps => "FTPS",
-                xm_ftp::Security::PlainFtp => "FTP (not encrypted)",
-            },
+            Self::Ftp(access) => crate::remote_ftp::kind(access.server.security),
         }
     }
 

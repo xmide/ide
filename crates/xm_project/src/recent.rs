@@ -35,12 +35,16 @@ pub struct RecentFolder {
     /// The container of this machine, by its name.
     #[serde(default)]
     pub container: Option<String>,
+    /// The server reached by FTP: `ftps://user@host:port`, or `ftp://` for one without
+    /// encryption. Never its password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ftp: Option<String>,
 }
 
 impl RecentFolder {
     /// Whether it is of this machine.
     pub fn is_local(&self) -> bool {
-        self.ssh.is_none() && self.container.is_none()
+        self.ssh.is_none() && self.container.is_none() && self.ftp.is_none()
     }
 }
 
@@ -142,6 +146,7 @@ mod tests {
             folder: "/work/5".into(),
             ssh: ssh.map(str::to_owned),
             container: container.map(str::to_owned),
+            ftp: None,
         };
         recent.opened(there(Some("user@server"), None));
         recent.opened(there(None, Some("builder")));

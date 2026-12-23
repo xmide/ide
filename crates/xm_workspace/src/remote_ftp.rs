@@ -21,11 +21,12 @@ use std::sync::Arc;
 use gpui::{App, AppContext, Context, Global, Window};
 use xm_ftp::{ConnectError, FtpFiles, Security, Server};
 use xm_project::Files;
+use xm_project::RecentFolder;
 use xm_ssh::{Destination, Question, QuestionKind};
 
 use crate::remote::{FtpAccess, Remote};
 use crate::remote_open::Connected;
-use crate::{CommandPalette, NotificationLevel, PaletteEvent, Workspace};
+use crate::{CommandPalette, PaletteEvent, Workspace};
 
 /// Certificates, in DER, that FTPS servers are also trusted by, besides the ones the
 /// system trusts: the authority of the server of the tests.
@@ -102,9 +103,26 @@ fn certificate_question(server: &Server, why: &str, fingerprint: &str, changed: 
     )
 }
 
+/// `server` as [`server`] reads it, whole: what is remembered of a folder opened there.
+pub(crate) fn address(server: &Server) -> String {
+    let kind = match server.security {
+        Security::Ftps => "ftps",
+        Security::PlainFtp => "ftp",
+    };
+    format!("{kind}://{}@{}:{}", server.user, server.host, server.port)
+}
+
+/// What the window calls a connection of this kind.
+pub(crate) fn kind(security: Security) -> &'static str {
+    match security {
+        Security::Ftps => "FTPS",
+        Security::PlainFtp => "FTP (not encrypted)",
+    }
+}
+
 /// Who logs in and where, as it is typed: `user@host`, or `user@host:port`, for FTPS;
 /// with `ftp://` before it, for plain FTP.
-fn server(text: &str) -> Result<Server, String> {
+pub(crate) fn server(text: &str) -> Result<Server, String> {
     let format = "user@host, or user@host:port; ftp:// before it for plain FTP";
     let text = text.trim();
     let (security, text) = match text.strip_prefix("ftp://") {
@@ -188,7 +206,7 @@ impl Workspace {
                 if let PaletteEvent::Confirmed(typed) = event
                     && let Ok(server) = server(typed)
                 {
-                    this.connect_ftp_server(server, window, cx);
+                    this.connect_ftp_server(server, None, window, cx);
                 }
             },
         );
@@ -197,15 +215,17 @@ impl Workspace {
     }
 
     /// Connects to `server`: to one reached by plain FTP only once the user, told that
-    /// nothing is encrypted, says so.
+    /// nothing is encrypted, says so. Then the folders are shown to choose one, or the
+    /// folder of `recent` is opened.
     pub(crate) fn connect_ftp_server(
         &mut self,
         server: Server,
+        recent: Option<RecentFolder>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if server.security == Security::Ftps {
-            return self.connect_ftp_asking(server, window, cx);
+            return self.connect_ftp_asking(server, recent, window, cx);
         }
         let Ok(machine) = Destination::parse(&format!("{}@{}", server.user, server.host)) else {
             return;
@@ -224,7 +244,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                this.connect_ftp_asking(server, window, cx);
+                this.connect_ftp_asking(server, recent, window, cx);
             });
         })
         .detach();
@@ -234,7 +254,13 @@ impl Workspace {
     /// shows the folder the user is in on the server. A certificate that is not valid is
     /// asked about, and remembered if it is accepted. Until then the window says that it
     /// is connecting, and Enter or Escape gives up.
-    fn connect_ftp_asking(&mut self, server: Server, window: &mut Window, cx: &mut Context<Self>) {
+    fn connect_ftp_asking(
+        &mut self,
+        server: Server,
+        recent: Option<RecentFolder>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = format!("{}@{}", server.user, server.host);
         let Ok(machine) = Destination::parse(&name) else {
             return;
@@ -294,11 +320,14 @@ impl Workspace {
                 match connected {
                     Ok(Ok((server, files, home))) => {
                         this.keep_remote(server, window, cx);
-                        this.browse_remote(files, name, home, window, cx);
+                        match recent {
+                            Some(recent) => this.open_remote_at(files, name, recent, window, cx),
+                            None => this.browse_remote(files, name, home, window, cx),
+                        }
                     }
                     Ok(Err(why)) => {
                         let text = format!("{name} was not connected to: {why}");
-                        crate::remote_open::tell(NotificationLevel::Error, text, cx);
+                        this.tell_not_opened(text, recent, window, cx);
                     }
                     // The password was not given.
                     Err(_) => {}

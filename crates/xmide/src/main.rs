@@ -269,7 +269,8 @@ fn init_contributions(cx: &mut App) {
 
 /// The folder to open at startup: the first command-line argument (`xmide path/to/folder`),
 /// unless it looks like an option. One of another machine is `xmide ssh://host/path` or
-/// `xmide container://name/path` (`xm_workspace::remote_folder_argument`).
+/// `xmide container://name/path`, or `xmide ftps://user@host/path`
+/// (`xm_workspace::remote_folder_argument`).
 fn folder_argument() -> Option<RecentFolder> {
     let argument = std::env::args_os().nth(1)?;
     let text = argument.to_string_lossy();
