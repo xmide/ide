@@ -42,9 +42,10 @@ impl Workspace {
     }
 
     /// Does, in a window that works on another machine, what the watch of a local folder
-    /// does besides looking at the disk: keeps the project roots, the language servers and
-    /// what they know of the documents up to date. Nothing of it asks the other machine,
-    /// except a server that is started or told something.
+    /// does besides looking at the disk: keeps the project roots, their tests and what can
+    /// be run in them, the language servers and what they know of the documents up to
+    /// date. Nothing of it asks the other machine, except a server that is started or told
+    /// something, and what a provider of tests or of runs does when it is asked.
     pub(crate) fn keep_remote_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remote_work = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -55,8 +56,10 @@ impl Workspace {
                     this.tell_reach(cx);
                     this.refresh_file_finder(cx);
                     this.refresh_project_roots(cx);
-                    this.refresh_language_servers(cx);
+                    this.sync_test_roots(cx);
                     this.sync_run_roots(cx);
+                    this.sync_test_markers(cx);
+                    this.refresh_language_servers(cx);
                     this.sync_documents(cx);
                     this.tell_changed_files();
                     this.sync_decorators(cx);

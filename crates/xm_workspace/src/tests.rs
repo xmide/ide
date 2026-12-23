@@ -23150,3 +23150,126 @@ fn a_folder_of_another_machine_is_debugged_there(cx: &mut TestAppContext) {
     let why = "test is not connected. Reconnect, in the status bar, and try again.";
     assert_eq!(said.last().map(String::as_str), Some(why), "{said:?}");
 }
+
+#[gpui::test]
+fn the_tests_of_a_folder_of_another_machine_are_asked_of_their_providers(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+
+    let Some(server) = xm_ssh::test_server::Server::start("tests-there") else {
+        return;
+    };
+    let work = server.folder.canonicalize().unwrap().join("work");
+    let deck = work.join("box");
+    let cards = deck.join("cards.toml");
+    std::fs::create_dir_all(&deck).unwrap();
+    std::fs::write(&cards, "deck\nace\nking\n").unwrap();
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let asked: Rc<RefCell<Vec<TestRequest>>> = Rc::default();
+    cx.update(|_, cx| {
+        cx.set_global(crate::RemoteSsh(server.ssh()));
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let marks = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", marks).unwrap();
+        let asked = asked.clone();
+        let ask = move |request, _: &mut App| asked.borrow_mut().push(request);
+        let tests = cx.default_global::<Tests>();
+        tests.register("acme", vec!["cards".into()], ask).unwrap();
+    });
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    // Only what the window does by itself every `WATCH_INTERVAL`: nothing here asks it to
+    // look for the roots or their tests.
+    let wait = |what: &str,
+                cx: &mut gpui::VisualTestContext,
+                done: &dyn Fn(&mut gpui::VisualTestContext) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            cx.executor().advance_clock(project::WATCH_INTERVAL);
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(start.elapsed().as_secs() < 20, "waiting for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+
+    // The root there is in the model, and its provider asked for its tests, with the
+    // folder as it is on that machine.
+    wait("the provider to be asked", cx, &|_| {
+        !asked.borrow().is_empty()
+    });
+    drop(opening);
+    let discover = TestRequest::Discover {
+        root: deck.clone(),
+        kind: "cards".into(),
+    };
+    assert_eq!(asked.borrow()[0], discover);
+    let roots = workspace.read_with(cx, |workspace, _| {
+        let root = |(owner, root): (&str, &std::path::Path)| (owner.to_string(), root.to_owned());
+        workspace.test_roots().map(root).collect::<Vec<_>>()
+    });
+    assert_eq!(roots, [("acme".to_string(), deck.clone())]);
+
+    // What the provider answers is the tests of the window; one is gone to in its file,
+    // which is read from that machine, and has its marker there.
+    let ace = TestItem {
+        id: "ace".into(),
+        parent: None,
+        label: "Ace".into(),
+        file: Some(cards.clone()),
+        line: Some(1),
+    };
+    cx.update(|_, cx| {
+        let tests = cx.global_mut::<Tests>().explorer_mut();
+        assert!(tests.set_items("acme", &deck, vec![ace.clone()]));
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        // Not there yet: the file is being read, and the cursor goes to the line after.
+        workspace.go_to_test("acme", &deck, "ace", window, cx)
+    });
+    let marked = |cx: &mut gpui::VisualTestContext| {
+        let document = workspace.read_with(cx, |workspace, cx| workspace.document_of(&cards, cx));
+        let lines = document.map(|document| {
+            document.read_with(cx, |document, _| {
+                let markers = document.gutter_markers(TEST_MARKERS);
+                markers.iter().map(|marker| marker.line).collect::<Vec<_>>()
+            })
+        });
+        lines.unwrap_or_default()
+    };
+    wait("the marker of the test", cx, &|cx| marked(cx) == [1]);
+    let text = workspace.read_with(cx, |workspace, cx| {
+        let document = workspace.document_of(&cards, cx).unwrap();
+        document.read(cx).buffer().text()
+    });
+    assert_eq!(text, "deck\nace\nking\n");
+
+    // A run is asked of the provider with that folder; a file saved there has the
+    // provider asked again for the tests.
+    asked.borrow_mut().clear();
+    let run = cx.update(|_, cx| run_tests("acme", &deck, vec!["ace".into()], cx));
+    let run = run.expect("a run");
+    let request = TestRequest::Run {
+        run,
+        root: deck.clone(),
+        tests: vec!["ace".into()],
+    };
+    assert_eq!(*asked.borrow(), [request]);
+    cx.update(|_, cx| assert!(finish_test_run("acme", run, cx)));
+    asked.borrow_mut().clear();
+    cx.simulate_input("queen\n");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_tab(window, cx);
+    });
+    wait("the provider to be asked again", cx, &|_| {
+        asked.borrow().contains(&discover)
+    });
+    // Written on the line of the test, where the cursor was put.
+    let written = std::fs::read_to_string(&cards).unwrap();
+    assert_eq!(written, "deck\nqueen\nace\nking\n");
+}
