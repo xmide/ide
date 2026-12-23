@@ -1,16 +1,53 @@
-//! Go to definition: where a server says a name is defined.
+//! Go to definition, and to the other places a name leads to: where a server says a name
+//! is defined, what implements it, and where its type is defined.
 
 use std::path::PathBuf;
 
-use lsp_types::{GotoDefinitionResponse, OneOf, Position, ServerCapabilities, Uri};
+use lsp_types::{
+    GotoDefinitionResponse, ImplementationProviderCapability, OneOf, Position, ServerCapabilities,
+    TypeDefinitionProviderCapability, Uri,
+};
 use serde_json::Value;
 
-/// Whether a server answers `textDocument/definition`.
-pub fn provides_definition(capabilities: &ServerCapabilities) -> bool {
-    !matches!(
-        capabilities.definition_provider,
-        None | Some(OneOf::Left(false))
-    )
+/// A place a name leads to, which a server is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoTo {
+    /// Where it is defined.
+    Definition,
+    /// What implements it: the types of a trait, the bodies of a method.
+    Implementation,
+    /// Where the type of what it names is defined.
+    TypeDefinition,
+}
+
+impl GoTo {
+    /// The request that asks for it. All are answered in the same forms, read by
+    /// [`definition_places`].
+    pub fn method(self) -> &'static str {
+        match self {
+            GoTo::Definition => "textDocument/definition",
+            GoTo::Implementation => "textDocument/implementation",
+            GoTo::TypeDefinition => "textDocument/typeDefinition",
+        }
+    }
+
+    /// Whether a server answers that request.
+    pub fn provided(self, capabilities: &ServerCapabilities) -> bool {
+        match self {
+            GoTo::Definition => !matches!(
+                capabilities.definition_provider,
+                None | Some(OneOf::Left(false))
+            ),
+            GoTo::Implementation => !matches!(
+                capabilities.implementation_provider,
+                None | Some(ImplementationProviderCapability::Simple(false))
+            ),
+            GoTo::TypeDefinition => !matches!(
+                capabilities.type_definition_provider,
+                None | Some(TypeDefinitionProviderCapability::Simple(false))
+            ),
+        }
+    }
 }
 
 /// The places of an answer to `textDocument/definition`, in whichever of its forms it came
@@ -73,6 +110,30 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_server_says_which_places_it_leads_to() {
+        let provided = |capabilities: Value| {
+            let capabilities: ServerCapabilities = serde_json::from_value(capabilities).unwrap();
+            let all = [GoTo::Definition, GoTo::Implementation, GoTo::TypeDefinition];
+            all.map(|it| it.provided(&capabilities))
+        };
+        assert_eq!(provided(json!({})), [false; 3]);
+        let none = json!({
+            "definitionProvider": false, "implementationProvider": false,
+            "typeDefinitionProvider": false,
+        });
+        assert_eq!(provided(none), [false; 3]);
+        let all = json!({
+            "definitionProvider": true, "implementationProvider": {},
+            "typeDefinitionProvider": {"id": "types"},
+        });
+        assert_eq!(provided(all), [true; 3]);
+        let one = json!({"implementationProvider": true});
+        assert_eq!(provided(one), [false, true, false]);
+        assert_eq!(GoTo::Implementation.method(), "textDocument/implementation");
+        assert_eq!(GoTo::TypeDefinition.method(), "textDocument/typeDefinition");
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_answer_is_read_in_each_of_its_forms() {
@@ -122,7 +183,7 @@ mod tests {
     #[test]
     fn a_server_says_whether_it_answers_definition() {
         let provides = |capabilities: Value| {
-            provides_definition(&serde_json::from_value(capabilities).unwrap())
+            GoTo::Definition.provided(&serde_json::from_value(capabilities).unwrap())
         };
         assert!(provides(json!({"definitionProvider": true})));
         assert!(provides(

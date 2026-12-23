@@ -1143,8 +1143,22 @@ impl Workspace {
                     this.request_signature_help(editor, *place, cx)
                 }
                 EditorEvent::DefinitionRequested(place) => {
-                    this.request_definition(editor, *place, window, cx)
+                    this.request_definition(editor, *place, xm_lsp::GoTo::Definition, window, cx)
                 }
+                EditorEvent::ImplementationRequested(place) => this.request_definition(
+                    editor,
+                    *place,
+                    xm_lsp::GoTo::Implementation,
+                    window,
+                    cx,
+                ),
+                EditorEvent::TypeDefinitionRequested(place) => this.request_definition(
+                    editor,
+                    *place,
+                    xm_lsp::GoTo::TypeDefinition,
+                    window,
+                    cx,
+                ),
                 EditorEvent::ReferencesRequested(place) => {
                     this.request_references(editor, *place, false, window, cx)
                 }

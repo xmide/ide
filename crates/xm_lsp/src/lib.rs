@@ -42,7 +42,7 @@ pub use code_action::{
 pub use completion::{Completed, completion_items, completion_triggers, provides_completion};
 pub use configuration::{configuration_answer, settings_over};
 pub use connection::{Connection, Incoming, RequestError};
-pub use definition::{definition_places, file_path, provides_definition};
+pub use definition::{GoTo, definition_places, file_path};
 pub use diagnostics::{
     DiagnosticsAnswer, FileReport, ProjectAnswer, asked_diagnostics, diagnostics_answer,
     diagnostics_params, project_answer, project_params,

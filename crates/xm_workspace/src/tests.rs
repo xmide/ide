@@ -9628,6 +9628,77 @@ fn go_to_definition_asks_the_language_server_and_goes_there(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn go_to_implementations_and_to_the_type_definition_ask_the_server_too(cx: &mut TestAppContext) {
+    let (_folder, workspace, _, cx) = open_cards("lsp-implementation", &[], cx);
+    // The file whose editor is active, and where its cursor is.
+    let cursor = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.active_editor(cx).unwrap();
+            let view = editor.entity_id();
+            let of_view = |file: &&crate::file_tab::OpenFile| file.views.contains(&view);
+            let path = &workspace.open_files.iter().find(of_view).unwrap().path;
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, editor.read(cx).selection().head())
+        })
+    };
+    let picker = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+
+    // Several implementations: the user picks from a list, here the one in the other file.
+    cx.simulate_keystrokes("cmd-up cmd-f12");
+    wait_until(&workspace, "the list", cx, &|cx| picker(cx).is_some());
+    let separator = std::path::MAIN_SEPARATOR;
+    let offered = vec![
+        format!("app{separator}a.card:2:1"),
+        format!("app{separator}b.card:1:1"),
+    ];
+    assert_eq!(picker(cx).unwrap(), offered);
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(cursor(cx), ("b.card".to_string(), 0));
+    // None, on another line: the user is told.
+    cx.simulate_keystrokes("cmd-down cmd-f12");
+    wait_until(&workspace, "the message", cx, &|cx| !told(cx).is_empty());
+    assert_eq!(told(cx), ["No implementation found"]);
+
+    // The type of a name is defined in one place: the user is taken there, and told when
+    // the server knows of none.
+    cx.simulate_keystrokes("cmd-up");
+    cx.dispatch_action(xm_editor::GoToTypeDefinition);
+    wait_until(&workspace, "the type", cx, &|cx| cursor(cx).1 == 4);
+    assert_eq!(cursor(cx), ("b.card".to_string(), 4));
+    cx.simulate_keystrokes("cmd-down");
+    cx.dispatch_action(xm_editor::GoToTypeDefinition);
+    wait_until(&workspace, "the message", cx, &|cx| told(cx).len() == 2);
+    assert_eq!(told(cx)[1], "No type definition found");
+}
+
+#[gpui::test]
+fn a_server_that_finds_no_implementations_is_said(cx: &mut TestAppContext) {
+    let args = ["--no-implementations"];
+    let (_folder, workspace, _, cx) = open_cards("lsp-no-implementation", &args, cx);
+    cx.simulate_keystrokes("cmd-up cmd-f12");
+    cx.dispatch_action(xm_editor::GoToTypeDefinition);
+    let refused = [
+        "The language server of Cards does not find implementations.",
+        "The language server of Cards does not find type definitions.",
+    ];
+    assert_eq!(told(cx), refused);
+    let listed = workspace.read_with(cx, |workspace, _| workspace.command_palette.is_some());
+    assert!(!listed);
+    // A definition it does find, and one it did not would not be said: a click asks too.
+    cx.simulate_keystrokes("f12");
+    wait_until(&workspace, "the definition", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| workspace.open_files.len() == 2)
+    });
+    assert_eq!(told(cx), refused);
+}
+
+#[gpui::test]
 fn the_folding_ranges_of_a_language_server_are_those_that_fold(cx: &mut TestAppContext) {
     use crate::asked_diagnostics::TYPING_PAUSE;
     let folder = TestFolder::new(

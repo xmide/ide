@@ -47,6 +47,12 @@
 //! in `b.card` beside a document called `a.card`; on the second, a place in the document
 //! and one in `b.card`; on any other, none.
 //!
+//! It answers `textDocument/implementation` on the first line with the second line of the
+//! document and the start of the `b.card` beside it, and on any other with none; and
+//! `textDocument/typeDefinition` on the first line with a link to the fifth character of
+//! that `b.card`, and on any other with nothing.
+//! - `--no-implementations`: it does not say it answers either.
+//!
 //! It answers `textDocument/references` by the line it is asked on: on the first, the first
 //! three characters of the `b.card` beside a document called `a.card`, those of the second
 //! line of the document, and those of its first line, in that order, the last only if the
@@ -408,6 +414,8 @@ fn main() {
                     "capabilities": {
                         "completionProvider": {"triggerCharacters": ["."]},
                         "definitionProvider": true,
+                        "implementationProvider": !told("--no-implementations"),
+                        "typeDefinitionProvider": !told("--no-implementations"),
                         "referencesProvider": !told("--no-references"),
                         "documentFormattingProvider": true,
                         "hoverProvider": true,
@@ -541,6 +549,30 @@ fn main() {
                     Some(0) => at(&other, 1, 3),
                     Some(1) => json!([at(here, 2, 1), at(&other, 0, 0)]),
                     _ => Value::Null,
+                };
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some(method @ ("textDocument/implementation" | "textDocument/typeDefinition")) => {
+                let params = &message["params"];
+                let here = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                let other = here.replace("a.card", "b.card");
+                let range = |line: u32, character: u32| {
+                    let position = json!({"line": line, "character": character});
+                    json!({"start": position, "end": position})
+                };
+                let first = params["position"]["line"] == 0;
+                let result = match (method, first) {
+                    ("textDocument/implementation", true) => json!([
+                        {"uri": here, "range": range(1, 0)},
+                        {"uri": other, "range": range(0, 0)},
+                    ]),
+                    ("textDocument/implementation", false) => json!([]),
+                    (_, true) => json!([{
+                        "targetUri": other,
+                        "targetRange": range(0, 0),
+                        "targetSelectionRange": range(0, 4),
+                    }]),
+                    (_, false) => Value::Null,
                 };
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }

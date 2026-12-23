@@ -79,6 +79,12 @@ pub enum EditorEvent {
     /// asked with the cursor there, or it was clicked with cmd (ctrl where that is the
     /// custom).
     DefinitionRequested(usize),
+    /// The user wants to go to what implements the name at this offset of the text, where
+    /// the cursor is.
+    ImplementationRequested(usize),
+    /// The user wants to go where the type of the name at this offset of the text, where
+    /// the cursor is, is defined.
+    TypeDefinitionRequested(usize),
     /// The user wants to know where the name at this offset of the text, where the cursor
     /// is, is used.
     ReferencesRequested(usize),
@@ -948,6 +954,20 @@ impl Editor {
     /// Asks where the name at the cursor is defined.
     pub(crate) fn ask_definition(&mut self, cx: &mut Context<Self>) {
         cx.emit(EditorEvent::DefinitionRequested(self.selection().head()));
+    }
+
+    /// Asks what implements the name at the cursor.
+    pub(crate) fn ask_implementation(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::ImplementationRequested(
+            self.selection().head(),
+        ));
+    }
+
+    /// Asks where the type of the name at the cursor is defined.
+    pub(crate) fn ask_type_definition(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::TypeDefinitionRequested(
+            self.selection().head(),
+        ));
     }
 
     /// Asks where the name at the cursor is used.

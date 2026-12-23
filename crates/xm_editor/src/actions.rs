@@ -59,6 +59,8 @@ actions!(
         ShowCompletions,
         ShowSignatureHelp,
         GoToDefinition,
+        GoToImplementation,
+        GoToTypeDefinition,
         GoToReferences,
         FindAllReferences,
         RenameSymbol,
@@ -207,6 +209,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.go_to_definition",
         "Go to Definition",
         GoToDefinition,
+    )?;
+    registry.register(
+        "editor.go_to_implementation",
+        "Go to Implementations",
+        GoToImplementation,
+    )?;
+    registry.register(
+        "editor.go_to_type_definition",
+        "Go to Type Definition",
+        GoToTypeDefinition,
     )?;
     registry.register(
         "editor.go_to_references",
@@ -358,6 +370,7 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("ctrl-space", "editor.show_completions"),
         ("cmd-shift-space", "editor.show_signature_help"),
         ("f12", "editor.go_to_definition"),
+        ("cmd-f12", "editor.go_to_implementation"),
         ("shift-f12", "editor.go_to_references"),
         ("shift-alt-f12", "editor.find_all_references"),
         ("f2", "editor.rename_symbol"),
@@ -430,6 +443,8 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
         ShowHover,
         ShowCompletions,
         GoToDefinition,
+        GoToImplementation,
+        GoToTypeDefinition,
         GoToReferences,
         FindAllReferences,
         RenameSymbol,
@@ -509,6 +524,16 @@ pub(crate) fn handle_actions(
             cx.listener(|editor, _: &ShowSignatureHelp, _window, cx| editor.ask_signature(cx)),
         )
         .on_action(cx.listener(|editor, _: &GoToDefinition, _window, cx| editor.ask_definition(cx)))
+        .on_action(
+            cx.listener(|editor, _: &GoToImplementation, _window, cx| {
+                editor.ask_implementation(cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|editor, _: &GoToTypeDefinition, _window, cx| {
+                editor.ask_type_definition(cx)
+            }),
+        )
         .on_action(cx.listener(|editor, _: &GoToReferences, _window, cx| editor.ask_references(cx)))
         .on_action(
             cx.listener(|editor, _: &FindAllReferences, _window, cx| editor.ask_all_references(cx)),
