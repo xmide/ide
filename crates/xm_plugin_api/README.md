@@ -786,6 +786,11 @@ which one is missing, and then `install` as it is written: "To get it: rustup co
 rust-analyzer". It is one line of at most 200 characters, a command or a few words, and should
 be right on every platform. The IDE only shows it: it never runs it.
 
+One that is started and fails before it answers anything may be missing too: the `rust-analyzer`
+of rustup is in the `PATH` also when the toolchain has none. The user is told how it ended, and
+then "If it is not installed: rustup component add rust-analyzer". Of one that answered, only
+how it ended.
+
 One server is started for each project root of the kinds named, the first time a file of one
 of its languages is opened there, in the folder of the root. A file is told only to the
 server of its own root, so two projects in one folder never see each other's files. The

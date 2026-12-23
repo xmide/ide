@@ -11873,6 +11873,55 @@ fn a_breakpoints_condition_hit_count_and_log_message_are_typed_under_its_line(
 }
 
 #[gpui::test]
+fn a_language_server_that_fails_before_it_is_ready_is_told_with_how_to_get_it(
+    cx: &mut TestAppContext,
+) {
+    let folder = TestFolder::new("lsp-never-ready", &["app/cards.toml", "app/a.card"]);
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        declare_card_server(&[], cx);
+        // One that answers the greeting and dies, and one that dies before.
+        let ready = DeclaredLanguageServer {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-ls".into(),
+            languages: vec!["card".into()],
+            projects: vec!["deck".into()],
+            program: fake_language_server().to_string_lossy().into_owned(),
+            args: vec!["--crash".into()],
+            install: Some("cargo install it".into()),
+            settings: None,
+        };
+        let never = DeclaredLanguageServer {
+            id: "never-ls".into(),
+            program: "sh".into(),
+            args: vec!["-c".into(), "exit 1".into()],
+            ..ready.clone()
+        };
+        let registry = cx.default_global::<LanguageServerRegistry>();
+        registry.unregister_owner("cards");
+        registry.register(ready);
+        registry.register(never);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(folder.0.join("app/a.card"), window, cx)
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    wait_until(&workspace, "both ends", cx, &|cx| told(cx).len() == 2);
+    let mut told = told(cx);
+    told.sort();
+    assert_eq!(
+        told,
+        [
+            "The language server card-ls in app exited with code 3.",
+            "The language server never-ls in app exited with code 1 before it was ready. If it \
+             is not installed: cargo install it",
+        ]
+    );
+}
+
+#[gpui::test]
 fn a_language_server_has_an_output_channel_with_what_it_prints(cx: &mut TestAppContext) {
     let folder = TestFolder::new("lsp-output", &["app/cards.toml", "app/a.card"]);
     let file = folder.0.join("app/a.card");
@@ -12688,6 +12737,31 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
     let missing = "The debugger card-debug was not started: a program it needs is not installed, \
                    or is not in the PATH. To get it: cargo install it";
     assert_eq!(said(cx).as_deref(), Some(missing));
+
+    // One that fails before it says anything may not be installed; one that answered is.
+    let ends_with = |program: Option<&str>, args: &[&str], cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let registry = cx.default_global::<DebuggerRegistry>();
+            let mut debugger = registry.debuggers()[0].clone();
+            debugger.program = program.map_or_else(
+                || fake_debug_adapter().to_string_lossy().into_owned(),
+                str::to_owned,
+            );
+            debugger.args = args.iter().map(ToString::to_string).collect();
+            registry.unregister_owner("cards");
+            registry.register(debugger);
+        });
+        start(cx);
+        wait(&none, cx);
+        said(cx)
+    };
+    let failed = "The debugger card-debug exited with code 1 before it was ready. \
+                  \u{201c}Debug: Debug card\u{201d} in the Output panel has what it printed. \
+                  If it is not installed: cargo install it";
+    let script = ["-c", "echo no toolchain >&2; exit 1"];
+    let said_then = ends_with(Some("sh"), &script, cx);
+    assert_eq!(said_then.as_deref(), Some(failed));
+    assert_eq!(ends_with(None, &["--crash"], cx).as_deref(), Some(died));
 
     // Closing the window ends what is being debugged from it.
     declare(&[], cx);

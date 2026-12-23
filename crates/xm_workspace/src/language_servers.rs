@@ -37,7 +37,9 @@ use xm_project::{FileChange, ProjectRoot};
 
 use crate::asked_project::AskedProject;
 use crate::document_sync::{OpenDocument, RoutedFile};
-use crate::missing_program::{ended_not_installed, how_to_get, not_installed};
+use crate::missing_program::{
+    NeverReady, how_to_get, how_to_get_if_missing, never_ready, not_installed,
+};
 use crate::untold_files::UntoldFile;
 use crate::{Notification, NotificationLevel, OutputChannels, Workspace, notify};
 
@@ -451,11 +453,14 @@ impl Workspace {
             }
             Err(error) => {
                 running.state = LanguageServerState::Failed;
-                let (why, missing) = match error.not_found {
-                    true => (not_installed(&error.program, None), true),
-                    false => (error.reason, false),
+                let (why, install) = match error.not_found {
+                    true => (
+                        not_installed(&error.program, None),
+                        how_to_get(running.declared.install.as_deref()),
+                    ),
+                    false => (error.reason, String::new()),
                 };
-                report(&running, &format!("was not started: {why}"), missing, cx);
+                report(&running, &format!("was not started: {why}"), &install, cx);
             }
         }
         running
@@ -551,14 +556,25 @@ impl Workspace {
                 return;
             }
             ServerEvent::Exited(exit) => {
+                let declared = &running.declared;
                 // One that was ready is there, whatever it ends with.
-                let missing = match running.state {
-                    LanguageServerState::Starting => ended_not_installed(
-                        exit.code,
-                        &running.declared.program,
-                        machine.as_ref().map(|it| it.as_ref()),
+                let ended = match running.state {
+                    LanguageServerState::Starting => {
+                        let machine = machine.as_ref().map(|it| it.as_ref());
+                        never_ready(&exit, &declared.program, machine)
+                    }
+                    _ => NeverReady::Installed,
+                };
+                let install = declared.install.as_deref();
+                let (why, install) = match ended {
+                    NeverReady::NotInstalled(why) => {
+                        (format!("was not started: {why}"), how_to_get(install))
+                    }
+                    NeverReady::Unknown => (
+                        format!("{exit} before it was ready"),
+                        how_to_get_if_missing(install),
                     ),
-                    _ => None,
+                    NeverReady::Installed => (exit.to_string(), String::new()),
                 };
                 running.server = None;
                 running.state = LanguageServerState::Failed;
@@ -566,18 +582,13 @@ impl Workspace {
                 running.problems.clear();
                 running.project = AskedProject::default();
                 running._events = None;
-                let is_missing = missing.is_some();
-                let why = match missing {
-                    Some(missing) => format!("was not started: {missing}"),
-                    None => exit.to_string(),
-                };
                 match lost {
                     true => {
                         let line = format!("\n[The language server {why}.]\n");
                         let channels = cx.default_global::<OutputChannels>();
                         channels.append(&running.channel, &line);
                     }
-                    false => report(running, &why, is_missing, cx),
+                    false => report(running, &why, &install, cx),
                 }
                 self.underline_diagnostics(cx);
             }
@@ -607,11 +618,9 @@ impl Running {
 }
 
 /// Tells the user, under the name of who declared it, what went wrong with a server: in a
-/// notification, and at the end of the server's output. With how to get its program, if
-/// that is what is `missing`.
-fn report(running: &Running, problem: &str, missing: bool, cx: &mut Context<Workspace>) {
-    let install = running.declared.install.as_deref().filter(|_| missing);
-    let install = how_to_get(install);
+/// notification, and at the end of the server's output. `install` is added to
+/// it as it is: how to get its program, if that may be what is wrong.
+fn report(running: &Running, problem: &str, install: &str, cx: &mut Context<Workspace>) {
     let (owner, id) = (&running.declared.owner, &running.declared.id);
     let place = match running.root.is_empty() {
         true => String::new(),

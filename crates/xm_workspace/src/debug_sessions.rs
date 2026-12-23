@@ -55,7 +55,9 @@ use crate::debug_builds::DebugBuild;
 use crate::debug_control::DebugControl;
 use crate::debug_stop::{DebugStop, StopAnswer};
 use crate::debug_variables::VariablesAnswer;
-use crate::missing_program::{ended_not_installed, how_to_get, not_installed};
+use crate::missing_program::{
+    NeverReady, how_to_get, how_to_get_if_missing, never_ready, not_installed,
+};
 use crate::output::OutputChannels;
 use crate::{
     CommandPalette, Notification, NotificationLevel, PaletteEvent, RunConfiguration,
@@ -913,16 +915,16 @@ impl Workspace {
                         false => String::new(),
                     };
                     let declared = &session.started_on.1.0;
-                    let missing = match session.state {
-                        DebugSessionState::Starting => ended_not_installed(
-                            exit.code,
-                            &declared.program,
-                            self.machine.as_ref().map(|it| it.as_ref()),
-                        ),
-                        _ => None,
+                    // One that answered the greeting is there, whatever it ends with.
+                    let ended = match session.adapter.capabilities() {
+                        None => {
+                            let machine = self.machine.as_ref().map(|it| it.as_ref());
+                            never_ready(&exit, &declared.program, machine)
+                        }
+                        Some(_) => NeverReady::Installed,
                     };
-                    let text = match missing {
-                        Some(missing) => {
+                    let text = match ended {
+                        NeverReady::NotInstalled(missing) => {
                             // What it printed is of use only when nobody says how to get it.
                             let more = match &declared.install {
                                 Some(install) => how_to_get(Some(install)),
@@ -930,7 +932,15 @@ impl Workspace {
                             };
                             format!("The debugger {debugger} was not started: {missing}.{more}")
                         }
-                        None => format!("The debugger {debugger} {exit}.{more}"),
+                        NeverReady::Unknown => {
+                            let install = how_to_get_if_missing(declared.install.as_deref());
+                            format!(
+                                "The debugger {debugger} {exit} before it was ready.{more}{install}"
+                            )
+                        }
+                        NeverReady::Installed => {
+                            format!("The debugger {debugger} {exit}.{more}")
+                        }
                     };
                     let level = NotificationLevel::Error;
                     notify(Notification::new(level, session.owner_name, text), cx);
