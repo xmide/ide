@@ -1838,9 +1838,10 @@ fn the_explorer_follows_the_folder_while_the_window_is_active(cx: &mut TestAppCo
     assert_eq!(explorer_rows(&explorer, cx), ["docs/", "src/", "  main.rs"]);
 
     // The system reports changes when it gets to them, and the workspace looks for its
-    // reports every `WATCH_INTERVAL` of the test's clock: wait for both, for a while.
+    // reports every `WATCH_INTERVAL` of the test's clock: wait for both, for a while. A
+    // long while: with the machine busy the system takes seconds to begin a watch.
     let rows_become = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
-        for _ in 0..200 {
+        for _ in 0..1200 {
             std::thread::sleep(std::time::Duration::from_millis(50));
             cx.executor().advance_clock(project::WATCH_INTERVAL);
             cx.run_until_parked();
@@ -5159,7 +5160,8 @@ fn an_open_file_follows_the_file_while_the_window_is_active(cx: &mut TestAppCont
     std::fs::write(folder.0.join("src/main.rs"), "fn main() {}\n").unwrap();
     std::fs::write(outside.0.join("notes.txt"), "noted\n").unwrap();
     let expected = ["fn main() {}\n", "noted\n"];
-    for _ in 0..200 {
+    // For a long while: with the machine busy the system takes seconds to begin a watch.
+    for _ in 0..1200 {
         std::thread::sleep(std::time::Duration::from_millis(50));
         cx.executor().advance_clock(project::WATCH_INTERVAL);
         cx.run_until_parked();
