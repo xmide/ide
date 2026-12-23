@@ -480,7 +480,13 @@ impl Workspace {
         let Some((file, line)) = place else {
             return false;
         };
-        self.show_line(&file, line as usize, window, cx)
+        if self.show_line(&file, line as usize, window, cx) {
+            return true;
+        }
+        // Its file is being read, as one of another machine is the first time: it is
+        // shown, and the cursor goes there when it is read.
+        let tab = self.area.pane.read(cx).active_view();
+        tab.is_some_and(|tab| self.wanted_in_editor.contains_key(&tab.entity_id()))
     }
 }
 

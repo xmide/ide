@@ -14737,6 +14737,83 @@ fn the_tests_of_the_project_roots_are_asked_of_their_providers(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_click_on_a_group_of_tests_whose_file_is_being_read_leaves_it_open(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("tests-slow-group", &["cards.toml"]);
+    let home = folder.0.canonicalize().unwrap();
+    let cards = home.join("cards.toml");
+    std::fs::write(&cards, "deck\nace\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let marks = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", marks).unwrap();
+        let tests = cx.default_global::<Tests>();
+        let ask = |_, _: &mut App| {};
+        tests.register("acme", vec!["cards".into()], ask).unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.select_panel(&TestsPanel::ID.into(), cx);
+    });
+    let start = std::time::Instant::now();
+    while workspace.read_with(cx, |workspace, _| workspace.test_roots().count()) == 0 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_project_roots(cx);
+            workspace.sync_test_roots(cx);
+        });
+        cx.run_until_parked();
+    }
+    // A group that is written somewhere, on line 2, with a test in it.
+    let item = |id: &str, parent: Option<&str>, line| TestItem {
+        id: id.into(),
+        parent: parent.map(Into::into),
+        label: id.into(),
+        file: Some(cards.clone()),
+        line: Some(line),
+    };
+    let items = vec![item("deck", None, 1), item("ace", Some("deck"), 0)];
+    cx.update(|_, cx| {
+        let tests = cx.global_mut::<Tests>().explorer_mut();
+        assert!(tests.set_items("acme", &home, items));
+    });
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(TestsPanel::ID).unwrap().clone();
+        view.downcast::<TestsPanel>().unwrap()
+    });
+    let open = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let rows = panel.read_with(cx, |panel, cx| panel.rows(cx));
+        let rows = rows.into_iter().map(|row| (row.label, row.open));
+        rows.skip(1).collect::<Vec<_>>()
+    };
+    let shown = [("deck".to_string(), Some(true)), ("ace".to_string(), None)];
+    assert_eq!(open(cx), shown);
+
+    // Its file takes time: the click shows the tab, which says so, and the group stays
+    // as it was; the cursor is on its line once the file is read.
+    use_slow_files(&workspace, &[], cx);
+    let bounds = cx.debug_bounds("test-row-1").expect("the panel shows it");
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    let (tabs, message) = tabs_and_message(&workspace, cx);
+    assert_eq!(tabs.last().map(String::as_str), Some("cards.toml"));
+    assert_eq!(message.as_deref(), Some("Opening…"));
+    assert_eq!(open(cx), shown);
+    pass_time(300, cx);
+    assert_eq!(tabs_and_message(&workspace, cx).1, None);
+    let line = workspace.update(cx, |workspace, cx| {
+        let editor = workspace.area.pane.read(cx).active_view().cloned().unwrap();
+        let editor = editor.downcast::<Editor>().unwrap();
+        let editor = editor.read(cx);
+        let cursor = editor.buffer().offset_to_point(editor.selection().head());
+        cursor.unwrap().line
+    });
+    assert_eq!(line, 1);
+    assert_eq!(open(cx), shown);
+}
+
+#[gpui::test]
 fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestAppContext) {
     use std::{cell::RefCell, rc::Rc};
     let folder = TestFolder::new("tests-panel", &["cards.toml"]);
