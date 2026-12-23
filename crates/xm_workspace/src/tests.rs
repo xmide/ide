@@ -13356,7 +13356,18 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
             (name, cursor.unwrap().line)
         })
     };
+    // Whether the variables of the chosen frame are listed. They stand over the call stack
+    // and come a moment after the frame is chosen: until then its rows move, and a click on
+    // one that moves between the press and the release is none.
+    let in_place = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let variables = &workspace.debug_stop().unwrap().variables;
+            let mut children = variables.children.values();
+            children.any(|children| !children.is_empty())
+        })
+    };
     let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        wait(&in_place, cx);
         let bounds = cx.debug_bounds(selector).expect("the view shows it");
         cx.simulate_click(bounds.center(), gpui::Modifiers::default());
     };
