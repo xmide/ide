@@ -11,6 +11,7 @@
 //!   showing it.
 //! - `decorations`: colours and lines features give to stretches of the text, which follow it.
 //! - `auto_close`: brackets and quotes, which are typed, deleted and put around text in pairs.
+//! - `box_select`: selecting a rectangle of the text, as one selection per line.
 //! - `brackets`: the bracket at the cursor and the one it goes with.
 //! - `comment`: making lines, or what is selected, a comment and back.
 //! - `completion`: asking what could be written at the cursor, and the list to choose from.
@@ -27,6 +28,7 @@
 
 mod actions;
 mod auto_close;
+mod box_select;
 mod brackets;
 mod comment;
 mod completion;

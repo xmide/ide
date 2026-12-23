@@ -37,7 +37,13 @@ impl Selections {
     /// A cursor at each of `offsets`, the one at index `primary` being the primary (the
     /// last one if there is no such index). `None` if there are no offsets.
     pub fn cursors(offsets: impl IntoIterator<Item = usize>, primary: usize) -> Option<Self> {
-        let all: Vec<_> = offsets.into_iter().map(Selection::cursor).collect();
+        Self::from_all(offsets.into_iter().map(Selection::cursor), primary)
+    }
+
+    /// All of these at once, the one at index `primary` being the primary (the last one if
+    /// there is no such index). `None` if there are none.
+    pub fn from_all(all: impl IntoIterator<Item = Selection>, primary: usize) -> Option<Self> {
+        let all: Vec<_> = all.into_iter().collect();
         let primary = primary.min(all.len().checked_sub(1)?);
         Some(Self { all, primary }.tidied())
     }
@@ -200,6 +206,12 @@ mod tests {
         let cursors = Selections::cursors([5, 1, 3], 0).unwrap();
         assert_eq!(ranges(&cursors), [(1, 1), (3, 3), (5, 5)]);
         assert_eq!(cursors.primary(), Selection::cursor(5));
+
+        assert_eq!(Selections::from_all([], 0), None);
+        let all = [Selection::new(6, 4), Selection::new(0, 2)];
+        let all = Selections::from_all(all, 0).unwrap();
+        assert_eq!(ranges(&all), [(0, 2), (6, 4)]);
+        assert_eq!(all.primary_index(), 1);
     }
 
     #[test]

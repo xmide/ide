@@ -48,6 +48,10 @@ actions!(
         Outdent,
         AddCursorAbove,
         AddCursorBelow,
+        SelectBoxLeft,
+        SelectBoxRight,
+        SelectBoxUp,
+        SelectBoxDown,
         SelectNextOccurrence,
         SelectAllOccurrences,
         RemoveSecondaryCursors,
@@ -153,6 +157,22 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.add_cursor_below",
         "Add Cursor Below",
         AddCursorBelow,
+    )?;
+    registry.register(
+        "editor.select_box_left",
+        "Column Select Left",
+        SelectBoxLeft,
+    )?;
+    registry.register(
+        "editor.select_box_right",
+        "Column Select Right",
+        SelectBoxRight,
+    )?;
+    registry.register("editor.select_box_up", "Column Select Up", SelectBoxUp)?;
+    registry.register(
+        "editor.select_box_down",
+        "Column Select Down",
+        SelectBoxDown,
     )?;
     registry.register(
         "editor.remove_secondary_cursors",
@@ -272,6 +292,10 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("shift-tab", "editor.outdent"),
         ("cmd-alt-up", "editor.add_cursor_above"),
         ("cmd-alt-down", "editor.add_cursor_below"),
+        ("cmd-alt-shift-left", "editor.select_box_left"),
+        ("cmd-alt-shift-right", "editor.select_box_right"),
+        ("cmd-alt-shift-up", "editor.select_box_up"),
+        ("cmd-alt-shift-down", "editor.select_box_down"),
         ("cmd-d", "editor.select_next_occurrence"),
         ("cmd-shift-l", "editor.select_all_occurrences"),
         ("escape", "editor.remove_secondary_cursors"),
@@ -328,6 +352,10 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
         SelectDown,
         AddCursorAbove,
         AddCursorBelow,
+        SelectBoxLeft,
+        SelectBoxRight,
+        SelectBoxUp,
+        SelectBoxDown,
         SelectNextOccurrence,
         SelectAllOccurrences,
         Newline,
@@ -359,6 +387,12 @@ pub(crate) fn handle_actions(
     /// One handler: when action `A` arrives, call `act` with `movement`.
     fn on<A: Action>(element: Div, act: Act, movement: Movement, cx: &mut Context<Editor>) -> Div {
         element.on_action(cx.listener(move |editor, _: &A, _window, cx| act(editor, movement, cx)))
+    }
+    /// The same for the rectangle, which has to know how wide the text is drawn.
+    fn on_box<A: Action>(element: Div, movement: Movement, cx: &mut Context<Editor>) -> Div {
+        element.on_action(
+            cx.listener(move |editor, _: &A, window, cx| editor.extend_box(movement, window, cx)),
+        )
     }
     let go: Act = Editor::move_cursor;
     let element = on::<MoveLeft>(element, go, Movement::Left, cx);
@@ -420,6 +454,10 @@ pub(crate) fn handle_actions(
     let element = on::<MoveDown>(element, go_or_choose, Movement::Down, cx);
     let element = on::<SelectUp>(element, select, Movement::Up, cx);
     let element = on::<SelectDown>(element, select, Movement::Down, cx);
+    let element = on_box::<SelectBoxLeft>(element, Movement::Left, cx);
+    let element = on_box::<SelectBoxRight>(element, Movement::Right, cx);
+    let element = on_box::<SelectBoxUp>(element, Movement::Up, cx);
+    let element = on_box::<SelectBoxDown>(element, Movement::Down, cx);
     element
         .on_action(
             cx.listener(|editor, _: &AddCursorAbove, _window, cx| editor.add_cursors(true, cx)),

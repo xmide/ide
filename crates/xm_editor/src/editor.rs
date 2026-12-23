@@ -164,6 +164,8 @@ pub struct Editor {
     /// What is selected, if it is words selected one after another from a cursor. See
     /// `occurrences.rs`.
     pub(crate) selected_words: Option<Selections>,
+    /// The rectangle last selected. See `box_select.rs`.
+    pub(crate) selected_box: Option<crate::box_select::SelectedBox>,
     /// What makes this editor the one receiving the keyboard. The cursor is only drawn
     /// while it has the focus.
     pub(crate) focus_handle: FocusHandle,
@@ -200,6 +202,8 @@ pub struct Editor {
     /// The left button went down on the text and has not been released: moving the mouse
     /// selects.
     dragging: bool,
+    /// What it selects is a rectangle.
+    dragging_box: bool,
     /// Width of the widest line drawn so far. Finding the widest line of a large file would
     /// mean measuring all of it, so horizontal scrolling goes as far as the widest line
     /// seen, like VS Code.
@@ -268,6 +272,7 @@ impl Editor {
             auto_closed: Default::default(),
             brackets: Default::default(),
             selected_words: None,
+            selected_box: None,
             char_width: px(0.0),
             focus_handle,
             cursor_hidden: false,
@@ -283,6 +288,7 @@ impl Editor {
             gutter_width: px(0.0),
             gutter_hover: None,
             dragging: false,
+            dragging_box: false,
             widest_line_seen: px(0.0),
         }
     }
@@ -648,10 +654,28 @@ impl Editor {
         window: &Window,
         cx: &App,
     ) -> usize {
+        let (line, x) = self.place_at(position);
+        self.offset_on_line(line, x, nearest, window, cx)
+    }
+
+    /// The line at a point of the window, the nearest if there is none, and how far across
+    /// the text the point is, which can be past the end of the line.
+    pub(crate) fn place_at(&self, position: gpui::Point<Pixels>) -> (usize, f32) {
         let x = f32::from(position.x - self.text_origin.x) + self.scroll.x;
         let y = f32::from(position.y - self.text_origin.y) + self.scroll.y;
         let line = (y / f32::from(self.options.line_height)).max(0.0) as usize;
-        let line = line.min(self.buffer.line_count() - 1);
+        (line.min(self.buffer.line_count() - 1), x)
+    }
+
+    /// The position in the text `x` across the row of `line`. See [`Self::offset_at`].
+    pub(crate) fn offset_on_line(
+        &self,
+        line: usize,
+        x: f32,
+        nearest: bool,
+        window: &Window,
+        cx: &App,
+    ) -> usize {
         let line_text = self.buffer.line_text(line).unwrap_or_default();
         let line_start = self.buffer.point_to_offset(Point::new(line, 0));
         let line_start = line_start.unwrap_or(0);
@@ -684,7 +708,8 @@ impl Editor {
     /// A press of the left button on the text: one click places the cursor (with shift, it
     /// extends the selection up to there), two select a word, three a line. With alt, in a
     /// code editor, one click adds a cursor and leaves the others; with cmd (ctrl where
-    /// that is the custom) it asks for the definition of what is there.
+    /// that is the custom) it asks for the definition of what is there. With shift and alt,
+    /// it selects the rectangle from the cursor to there (see `box_select.rs`).
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -692,6 +717,14 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if event.click_count == 1 && self.click_drawn_text(event.position, window, cx) {
+            return;
+        }
+        let modifiers = event.modifiers;
+        let rectangle = modifiers.shift && modifiers.alt && !modifiers.secondary();
+        self.dragging_box = event.click_count == 1 && rectangle && !self.single_line;
+        if self.dragging_box {
+            self.dragging = true;
+            self.select_box_to(event.position, window, cx);
             return;
         }
         let selection = match event.click_count {
@@ -743,6 +776,10 @@ impl Editor {
         if event.pressed_button != Some(MouseButton::Left) {
             // The button was released where we could not see it, outside the window.
             self.dragging = false;
+            return;
+        }
+        if self.dragging_box {
+            self.select_box_to(event.position, window, cx);
             return;
         }
         let head = self.offset_at(event.position, true, window, cx);
@@ -1733,7 +1770,7 @@ pub(crate) mod tests {
 
     /// The point of the window `cells` cells into line `line` of an editor that is not
     /// scrolled: `(1, 4.5)` is the middle of the fifth cell of the second line.
-    fn at(
+    pub(crate) fn at(
         line: usize,
         cells: f32,
         editor: &Entity<Editor>,
