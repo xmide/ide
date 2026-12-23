@@ -76,7 +76,11 @@ actions!(
         MovePageUp,
         MovePageDown,
         SelectPageUp,
-        SelectPageDown
+        SelectPageDown,
+        Fold,
+        Unfold,
+        FoldAll,
+        UnfoldAll
     ]
 );
 
@@ -255,7 +259,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.select_page_down",
         "Select Page Down",
         SelectPageDown,
-    )
+    )?;
+    registry.register("editor.fold", "Fold", Fold)?;
+    registry.register("editor.unfold", "Unfold", Unfold)?;
+    registry.register("editor.fold_all", "Fold All", FoldAll)?;
+    registry.register("editor.unfold_all", "Unfold All", UnfoldAll)
 }
 
 /// Adds the editor's default keys (the macOS ones) to a keymap. They only apply inside an
@@ -315,6 +323,10 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("cmd-alt-shift-up", "editor.select_box_up"),
         ("cmd-alt-shift-down", "editor.select_box_down"),
         ("alt-z", "editor.toggle_word_wrap"),
+        ("cmd-alt-[", "editor.fold"),
+        ("cmd-alt-]", "editor.unfold"),
+        ("cmd-k cmd-0", "editor.fold_all"),
+        ("cmd-k cmd-j", "editor.unfold_all"),
         ("pageup", "editor.move_page_up"),
         ("pagedown", "editor.move_page_down"),
         ("shift-pageup", "editor.select_page_up"),
@@ -521,6 +533,10 @@ pub(crate) fn handle_actions(
         .on_action(
             cx.listener(|editor, _: &ToggleWordWrap, _window, cx| editor.toggle_word_wrap(cx)),
         )
+        .on_action(cx.listener(|editor, _: &Fold, _, cx| editor.fold(cx)))
+        .on_action(cx.listener(|editor, _: &Unfold, _, cx| editor.unfold(cx)))
+        .on_action(cx.listener(|editor, _: &FoldAll, _, cx| editor.fold_all(cx)))
+        .on_action(cx.listener(|editor, _: &UnfoldAll, _, cx| editor.unfold_all(cx)))
         .on_action(cx.listener(|editor, _: &MovePageUp, _, cx| editor.move_page(false, false, cx)))
         .on_action(cx.listener(|editor, _: &MovePageDown, _, cx| editor.move_page(true, false, cx)))
         .on_action(cx.listener(|editor, _: &SelectPageUp, _, cx| editor.move_page(false, true, cx)))

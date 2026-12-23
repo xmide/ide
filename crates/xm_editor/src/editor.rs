@@ -215,6 +215,9 @@ pub struct Editor {
     pub(crate) rows: WrapMap,
     /// What `rows` was made for: the version of the text, the width and the tab size.
     pub(crate) rows_key: (u64, Option<usize>, usize),
+    /// What is folded, and the text those folds are of. See `folding.rs`.
+    pub(crate) folds: crate::fold::Folds,
+    pub(crate) folds_text: Buffer,
     /// See `row_moves.rs`.
     pub(crate) row_goals: crate::row_moves::RowGoals,
     /// How many cells wide the rows are while lines are wrapped; `None` while they are not.
@@ -262,7 +265,7 @@ impl Editor {
         document.update(cx, |document, _| {
             document.set_default_indentation(options.indentation, options.indentation_is_set)
         });
-        let rows = WrapMap::unwrapped(buffer.line_count());
+        let rows = WrapMap::unwrapped(buffer.line_count(), &[]);
         let rows_key = (document_version, None, options.tab_size);
         Self {
             document,
@@ -316,6 +319,8 @@ impl Editor {
             rows,
             rows_key,
             row_goals: Default::default(),
+            folds: Default::default(),
+            folds_text: Buffer::new(),
             wrap_width: None,
             wrap_override: None,
             #[cfg(test)]
@@ -599,6 +604,7 @@ impl Editor {
             DocumentEvent::DecorationsChanged => cx.notify(),
             DocumentEvent::Changed(change) => {
                 let document = document.read(cx);
+                self.follow_folds(change.as_deref(), document.buffer());
                 if document.version() == self.document_version {
                     // This editor made the change, and has its text already.
                     return;
@@ -632,7 +638,8 @@ impl Editor {
         if let Some(by_rows) = self.by_rows(movement) {
             return self.move_rows(by_rows, false, cx);
         }
-        self.set_selection(self.selections.moved(movement, &self.buffer), cx);
+        let moved = self.selections.moved(movement, &self.buffer);
+        self.set_selection(self.over_folds(moved, movement), cx);
     }
 
     /// Changes the selection the way the user does: the cursor is shown and kept on screen.
@@ -693,6 +700,16 @@ impl Editor {
         self.hide_hover(cx);
         self.hide_completions(cx);
         cx.notify();
+    }
+
+    /// The rows of the text as it is now, wrapped at `wrap_width` cells if at any, with
+    /// none for the lines that are folded away.
+    pub(crate) fn make_rows(&self, wrap_width: Option<usize>) -> WrapMap {
+        let hidden = self.folds.hidden();
+        match wrap_width {
+            Some(width) => WrapMap::new(&self.buffer, width, self.options.tab_size, &hidden),
+            None => WrapMap::unwrapped(self.buffer.line_count(), &hidden),
+        }
     }
 
     /// The byte columns at which the line with this text goes on in a new row: none while
@@ -940,7 +957,8 @@ impl Editor {
         if let Some(by_rows) = self.by_rows(movement) {
             return self.move_rows(by_rows, true, cx);
         }
-        self.set_selection(self.selections.extended(movement, &self.buffer), cx);
+        let moved = self.selections.extended(movement, &self.buffer);
+        self.set_selection(self.over_folds(moved, movement), cx);
     }
 
     /// Selects the whole text, with the cursor at the end. The view does not scroll there.
@@ -1234,12 +1252,11 @@ impl Render for Editor {
                 .saturating_sub(1)
                 .max(1)
         });
+        // A cursor is never in a line that is folded away: what hides one is unfolded.
+        self.reveal_cursors();
         let rows_key = (self.document_version, wrap_width, tab_size);
         if rows_key != self.rows_key {
-            let rows = match wrap_width {
-                Some(width) => WrapMap::new(&self.buffer, width, tab_size),
-                None => WrapMap::unwrapped(line_count),
-            };
+            let rows = self.make_rows(wrap_width);
             // Wrapped another way, the line at the top stays there.
             if wrap_width != self.rows_key.1 {
                 let (top, _) = self.rows.line_at((self.scroll.y / line_height) as usize);
@@ -1395,7 +1412,9 @@ impl Render for Editor {
             .iter()
             .zip(visible_lines.clone())
             .map(|(drawn, line)| {
-                if plain && !decorated && !inlaid {
+                // Nothing of a line that is folded away is drawn.
+                let hidden = self.rows.rows_of(line) == 0;
+                if hidden || (plain && !decorated && !inlaid) {
                     return (drawn.clone(), Vec::new(), Vec::new());
                 }
                 let text = self.buffer.line_text(line).unwrap_or_default();
@@ -1548,7 +1567,20 @@ impl Render for Editor {
                         .text_color(color.unwrap_or(colors.text_muted))
                         .child(after.text.clone())
                 });
-                after.collect()
+                // A folded line says that there is more, before anything else.
+                let folded = self.folds.fold_at(line).map(|_| {
+                    div()
+                        .debug_selector(|| format!("fold-mark-{line}"))
+                        .flex_none()
+                        .ml(char_width)
+                        .px_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(colors.border)
+                        .text_color(colors.text_muted)
+                        .child("⋯")
+                });
+                folded.into_iter().chain(after).collect()
             })
             .collect();
         #[cfg(test)]

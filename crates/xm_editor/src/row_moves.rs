@@ -15,7 +15,7 @@ use gpui::Context;
 use xm_text::{Buffer, Movement, Point, Selection, Selections};
 
 use crate::Editor;
-use crate::wrap::{WrapMap, cells_between, column_at_cells, columns_of_row, row_of_column};
+use crate::wrap::{cells_between, column_at_cells, columns_of_row, row_of_column};
 
 /// A movement that goes by rows.
 #[derive(Clone, Copy)]
@@ -54,12 +54,13 @@ impl LineRows {
 impl Editor {
     /// How `movement` goes by rows, if it does: only while lines are wrapped.
     pub(crate) fn by_rows(&self, movement: Movement) -> Option<RowMove> {
-        self.wrap_width?;
+        // Folded, a line is not always above the next: rows are.
+        let wrapped = self.wrap_width.is_some();
         match movement {
-            Movement::Up => Some(RowMove::Rows(-1)),
-            Movement::Down => Some(RowMove::Rows(1)),
-            Movement::LineStart => Some(RowMove::Start),
-            Movement::LineEnd => Some(RowMove::End),
+            Movement::Up if wrapped || !self.folds.is_empty() => Some(RowMove::Rows(-1)),
+            Movement::Down if wrapped || !self.folds.is_empty() => Some(RowMove::Rows(1)),
+            Movement::LineStart if wrapped => Some(RowMove::Start),
+            Movement::LineEnd if wrapped => Some(RowMove::End),
             _ => None,
         }
     }
@@ -112,17 +113,14 @@ impl Editor {
         if self.rows_key.0 == self.document_version {
             return;
         }
-        self.rows = match self.wrap_width {
-            Some(width) => WrapMap::new(&self.buffer, width, self.options.tab_size),
-            None => WrapMap::unwrapped(self.buffer.line_count()),
-        };
+        self.rows = self.make_rows(self.wrap_width);
         self.rows_key.0 = self.document_version;
     }
 
-    fn line_of(&self, offset: usize) -> usize {
-        self.buffer
-            .offset_to_point(offset)
-            .map_or(0, |point| point.line)
+    /// The line the position `offset` is in, or the nearest the text has.
+    pub(crate) fn line_of(&self, offset: usize) -> usize {
+        let point = self.buffer.offset_to_point(self.buffer.clip_offset(offset));
+        point.map_or(0, |point| point.line)
     }
 
     fn line_rows(&self, line: usize) -> LineRows {

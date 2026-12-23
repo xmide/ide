@@ -54,7 +54,7 @@ impl Editor {
         let shown = self
             .line_view
             .as_ref()
-            .filter(|shown| rows.contains(&shown.line))?;
+            .filter(|shown| rows.contains(&shown.line) && self.rows.rows_of(shown.line) > 0)?;
         // Under the last row of its line.
         let under = self.rows.first_row(shown.line) + self.rows.rows_of(shown.line);
         let top = self.options.line_height * under as f32 - px(self.scroll.y);

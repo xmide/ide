@@ -402,7 +402,7 @@ impl Editor {
         let (left, right) = (px(self.scroll.x), px(self.scroll.x) + self.text_area.width);
         // Wrapped, a line is all in view across, and what is in view is told by its rows.
         let wrapped = self.wrap_width.is_some();
-        for line in rows {
+        for line in rows.filter(|line| self.rows.rows_of(*line) > 0) {
             let Ok(start) = self.buffer.point_to_offset(Point::new(line, 0)) else {
                 continue;
             };

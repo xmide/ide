@@ -145,7 +145,7 @@ impl Editor {
         let boxes = [("bracket", at), ("other-bracket", other)].into_iter();
         let boxes = boxes.filter_map(|(id, offset)| {
             let place = self.buffer.offset_to_point(offset).ok()?;
-            if !rows.contains(&place.line) {
+            if !rows.contains(&place.line) || self.rows.rows_of(place.line) == 0 {
                 return None;
             }
             let line = self.buffer.line_text(place.line).ok()?;
