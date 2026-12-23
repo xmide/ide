@@ -79,6 +79,8 @@ pub enum EditorEvent {
     /// The user wants to know where the name at this offset of the text, where the cursor
     /// is, is used.
     ReferencesRequested(usize),
+    /// The same, to have them all listed where they stay.
+    AllReferencesRequested(usize),
     /// The user wants to rename the name at this offset of the text, where the cursor is.
     RenameRequested(usize),
     /// The user wants to know what can be done about this range of the text: the
@@ -943,6 +945,11 @@ impl Editor {
     /// Asks where the name at the cursor is used.
     pub(crate) fn ask_references(&mut self, cx: &mut Context<Self>) {
         cx.emit(EditorEvent::ReferencesRequested(self.selection().head()));
+    }
+
+    /// Asks for the list of all the places the name at the cursor is used.
+    pub(crate) fn ask_all_references(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::AllReferencesRequested(self.selection().head()));
     }
 
     /// Asks to rename the name at the cursor.

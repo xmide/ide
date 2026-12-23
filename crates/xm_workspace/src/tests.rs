@@ -11861,6 +11861,102 @@ fn go_to_references_lists_where_a_symbol_is_used_and_goes_there(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn find_all_references_lists_them_by_file_in_a_panel(cx: &mut TestAppContext) {
+    let (_folder, workspace, editor, cx) = open_cards("lsp-references-panel", &[], cx);
+    let id = SharedString::from(ReferencesPanel::ID);
+    cx.update(|_, cx| {
+        let panels = cx.default_global::<BottomPanelRegistry>();
+        let icon = xm_icons::Icon::Search;
+        panels
+            .register(id.clone(), "References", icon, ReferencesPanel::build())
+            .unwrap();
+        panels.set_focus(&id, ReferencesPanel::focus());
+    });
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let (_, view) = workspace.bottom_panel_views.get(&id)?;
+            let panel = view.clone().downcast::<ReferencesPanel>().ok()?;
+            Some(panel.read(cx).row_texts(cx))
+        })
+    };
+    // The file of the active tab and where the cursor is in it.
+    let cursor = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.area.pane.read(cx).active_view().cloned().unwrap();
+            let id = view.entity_id();
+            let editor = view.downcast::<Editor>().unwrap().read(cx);
+            let of_view = |file: &&file_tab::OpenFile| file.views.contains(&id);
+            let path = &workspace.open_files.iter().find(of_view).unwrap().path;
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, editor.selection().head())
+        })
+    };
+    let is_shown = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.bottom_dock.is_visible() && workspace.active_bottom_panel() == Some(&id)
+        })
+    };
+
+    // The dock shows the panel with what was found: each file with its lines, and in
+    // each the symbol, as the server says where it is.
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| {
+        if workspace.bottom_dock.is_visible() {
+            workspace.toggle_bottom_dock(cx);
+        }
+    });
+    assert!(!is_shown(cx));
+    cx.simulate_keystrokes("cmd-up shift-alt-f12");
+    wait_until(&workspace, "the references", cx, &|cx| {
+        rows(cx).is_some_and(|rows| !rows.is_empty())
+    });
+    assert!(is_shown(cx));
+    let found = [
+        "3 references to one in 2 files",
+        "a.card 2",
+        "- 1 one [one]",
+        "- 2 two [two]",
+        "b.card 1",
+        "- 1 one more [one]",
+    ];
+    assert_eq!(rows(cx).unwrap(), found);
+
+    // It has the keyboard: Down walks the rows, Left goes from a line to its file and
+    // then closes it, and Right opens it again.
+    cx.simulate_keystrokes("down down left left");
+    let closed = [found[0], "> a.card 2", "b.card 1", "- 1 one more [one]"];
+    assert_eq!(rows(cx).unwrap(), closed);
+    cx.simulate_keystrokes("right down down down down");
+    assert_eq!(rows(cx).unwrap()[5], "> - 1 one more [one]");
+    // Enter goes there, and the keyboard with it.
+    cx.simulate_keystrokes("enter");
+    wait_until(&workspace, "the other file", cx, &|cx| {
+        cursor(cx).0 == "b.card"
+    });
+    assert_eq!(cursor(cx), ("b.card".to_string(), 0));
+    cx.simulate_input("!");
+    assert_eq!(cursor(cx), ("b.card".to_string(), 1));
+    // A click shows the place and leaves the keyboard in the list.
+    let row = cx
+        .debug_bounds("reference-row-2")
+        .expect("the row is drawn");
+    cx.simulate_click(row.center(), Modifiers::default());
+    assert_eq!(cursor(cx), ("a.card".to_string(), 4));
+    assert!(cx.update(|window, cx| !editor.focus_handle(cx).is_focused(window)));
+    assert_eq!(rows(cx).unwrap()[3], "> - 2 two [two]");
+
+    // What is found next takes its place; none found leaves the list as it is.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_active_tab(window, cx)
+    });
+    cx.simulate_keystrokes("cmd-up down down shift-alt-f12");
+    wait_until(&workspace, "none", cx, &|cx| told(cx).len() == 1);
+    assert_eq!(told(cx), ["No references found."]);
+    assert_eq!(rows(cx).unwrap().len(), 6);
+}
+
+#[gpui::test]
 fn go_to_references_says_when_the_server_does_not_find_them(cx: &mut TestAppContext) {
     let (_folder, workspace, _, cx) = open_cards("lsp-no-references", &["--no-references"], cx);
     cx.simulate_keystrokes("cmd-up shift-f12");

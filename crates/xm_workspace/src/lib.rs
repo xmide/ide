@@ -115,6 +115,7 @@ mod rail;
 mod rail_order;
 mod real_paths;
 mod recent_folders;
+mod references_panel;
 mod remote;
 mod remote_changes;
 mod remote_container;
@@ -233,6 +234,7 @@ pub use recent_folders::{
     OpenRecent, RecentFolder, RecentFolders, recent_folder_label, recent_label,
     remote_folder_argument,
 };
+pub use references_panel::ReferencesPanel;
 pub use remote_container::register_container_settings;
 pub use remote_ftp::{FtpCertificates, FtpRoots};
 pub use remote_open::{NewWindows, RemoteSsh};
@@ -698,6 +700,8 @@ pub struct Workspace {
     edit_travels: bool,
     /// How many were started so far: the last one's number.
     language_servers_started: u64,
+    /// What Find All References last found. See `references_panel.rs`.
+    found_references: Option<references_panel::FoundReferences>,
     /// The quick fixes of the line of the cursor. See `lsp_quick_fixes.rs`.
     quick_fixes: lsp_quick_fixes::QuickFixes,
     /// The window this workspace was made in, for what a language server asks to have done
@@ -951,6 +955,7 @@ impl Workspace {
             made_edits: Vec::new(),
             edit_travels: false,
             language_servers_started: 0,
+            found_references: None,
             quick_fixes: lsp_quick_fixes::QuickFixes::default(),
             main_window: window.window_handle(),
             debug_sessions: Vec::new(),
@@ -1137,7 +1142,10 @@ impl Workspace {
                     this.request_definition(editor, *place, window, cx)
                 }
                 EditorEvent::ReferencesRequested(place) => {
-                    this.request_references(editor, *place, window, cx)
+                    this.request_references(editor, *place, false, window, cx)
+                }
+                EditorEvent::AllReferencesRequested(place) => {
+                    this.request_references(editor, *place, true, window, cx)
                 }
                 EditorEvent::RenameRequested(place) => {
                     this.request_rename(editor, *place, window, cx)

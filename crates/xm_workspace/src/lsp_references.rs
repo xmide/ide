@@ -1,11 +1,12 @@
-//! Go to References: where the symbol at the cursor is used, as the language servers of
-//! its file say.
+//! Go to References and Find All References: where the symbol at the cursor is used, as
+//! the language servers of its file say.
 //!
 //! Every server that has the file open and finds references is asked. The places they
 //! answer are put in the order of their files, each with the text of its line: that of
 //! the document the server was told of, for a file that is open, and else what the files
-//! of the window say is in it (decision-54). The user chooses one from a list and is taken
-//! there.
+//! of the window say is in it (decision-54). For Go to References the user chooses one
+//! from a list and is taken there; Find All References lists them by file in the
+//! References panel of the bottom dock (`references_panel.rs`), where they stay.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -15,8 +16,10 @@ use serde_json::json;
 use xm_editor::Editor;
 use xm_lsp::lsp_types;
 use xm_lsp::{PositionEncoding, provides_references, reference_places};
+use xm_text::Selection;
 
 use crate::lsp_definition::Definition;
+use crate::references_panel::{FoundReferences, ReferencesPanel};
 use crate::seen::{Seen, ToSee};
 use crate::{CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, notify};
 
@@ -77,22 +80,41 @@ impl Reference {
     }
 }
 
+/// Where the references are to be listed.
+#[derive(Clone)]
+pub(crate) enum ListIn {
+    /// A list to choose one from.
+    Picker,
+    /// The References panel, as those of the symbol written so.
+    Panel(String),
+}
+
 fn tell(level: NotificationLevel, text: impl Into<SharedString>, cx: &mut gpui::App) {
-    notify(Notification::new(level, "Go to References", text), cx);
+    notify(Notification::new(level, "References", text), cx);
 }
 
 impl Workspace {
     /// Asks every language server that has the file of `editor` open, and finds
     /// references, where the symbol at `place` (an offset of the text) is used, its
-    /// declaration included. When all have answered the user chooses one from a list, or
-    /// is told there is none; and so is told if no server of the file finds references.
+    /// declaration included. When all have answered they are listed, in a list to choose
+    /// from or, if `all`, in the References panel; or the user is told there is none, and
+    /// so is told if no server of the file finds references.
     pub(crate) fn request_references(
         &mut self,
         editor: &Entity<Editor>,
         place: usize,
+        all: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let list_in = match all {
+            true => {
+                let buffer = editor.read(cx).buffer();
+                let word = Selection::word_at(place, buffer).range();
+                ListIn::Panel(buffer.text_in_range(word))
+            }
+            false => ListIn::Picker,
+        };
         // The servers must have the text the place is in.
         self.sync_documents(cx);
         let view = editor.entity_id();
@@ -150,7 +172,7 @@ impl Workspace {
                 if places.is_empty() {
                     return tell(NotificationLevel::Info, "No references found.", cx);
                 }
-                this.read_references(places, window, cx);
+                this.read_references(places, list_in, window, cx);
             });
         })
         .detach();
@@ -165,7 +187,13 @@ impl Workspace {
     }
 
     /// Gives each of `places` the text of its line, and lists them.
-    fn read_references(&mut self, places: Vec<Place>, window: &mut Window, cx: &mut Context<Self>) {
+    fn read_references(
+        &mut self,
+        places: Vec<Place>,
+        list_in: ListIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let closed = places.iter().map(|place| place.path.clone());
         let closed = closed.filter(|path| self.text_told(path).is_none());
         let to_see = ToSee {
@@ -180,9 +208,36 @@ impl Workspace {
                 Reference::in_text(place, text.unwrap_or_default())
             };
             let references = places.iter().map(reference).collect();
-            this.list_references(references, window, cx);
+            match list_in {
+                ListIn::Picker => this.list_references(references, window, cx),
+                ListIn::Panel(name) => this.show_references(name, references, window, cx),
+            }
         });
         listed.detach();
+    }
+
+    /// Lists `references`, those of the symbol written `name`, in the References panel, in
+    /// place of what it listed, and shows the panel.
+    fn show_references(
+        &mut self,
+        name: String,
+        references: Vec<Reference>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let serial = self.found_references.as_ref().map_or(0, |it| it.serial) + 1;
+        self.found_references = Some(FoundReferences {
+            serial,
+            name,
+            references,
+        });
+        self.show_bottom_panel(&ReferencesPanel::ID.into(), window, cx);
+        cx.notify();
+    }
+
+    /// What Find All References last found, which the References panel lists.
+    pub(crate) fn found_references(&self) -> Option<&FoundReferences> {
+        self.found_references.as_ref()
     }
 
     /// Lets the user choose one of `references`, which is then gone to.

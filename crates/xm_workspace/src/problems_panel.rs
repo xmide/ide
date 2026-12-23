@@ -542,7 +542,7 @@ impl ProblemsPanel {
 }
 
 /// The name of a file, and the folder it is in from the open one.
-fn file_words(path: &Path, folder: Option<&Path>) -> (SharedString, SharedString) {
+pub(crate) fn file_words(path: &Path, folder: Option<&Path>) -> (SharedString, SharedString) {
     let words = |path: &Path| SharedString::from(path.to_string_lossy().into_owned());
     let name = path.file_name().map(Path::new).unwrap_or(path);
     let above = path.parent().unwrap_or(path);

@@ -17,8 +17,9 @@ use xm_icons::{Icon, IconAssets};
 use xm_settings::SettingsRegistry;
 use xm_workspace::{
     BottomPanelRegistry, DebugPanel, Explorer, OpenRecent, OpenSettings, OpenSettingsFile,
-    OutputPanel, ProblemsPanel, RecentFolder, SearchPanel, SettingsScope, SidePanelRegistry,
-    StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel, ThemeChoices, Workspace,
+    OutputPanel, ProblemsPanel, RecentFolder, ReferencesPanel, SearchPanel, SettingsScope,
+    SidePanelRegistry, StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel, ThemeChoices,
+    Workspace,
 };
 
 actions!(
@@ -255,8 +256,17 @@ fn init_contributions(cx: &mut App) {
                 TerminalPanel::build(),
             )
         })
+        .and_then(|()| {
+            bottom.register(
+                ReferencesPanel::ID,
+                "References",
+                Icon::Search,
+                ReferencesPanel::build(),
+            )
+        })
         .expect("built-in panel ids are unique");
     bottom.set_focus(ProblemsPanel::ID, ProblemsPanel::focus());
+    bottom.set_focus(ReferencesPanel::ID, ReferencesPanel::focus());
     bottom.set_focus(TerminalPanel::ID, TerminalPanel::focus());
 
     let mut status_bar = StatusBarRegistry::default();

@@ -59,6 +59,7 @@ actions!(
         ShowCompletions,
         GoToDefinition,
         GoToReferences,
+        FindAllReferences,
         RenameSymbol,
         CodeActions,
         ClosePopup,
@@ -206,6 +207,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Go to References",
         GoToReferences,
     )?;
+    registry.register(
+        "editor.find_all_references",
+        "Find All References",
+        FindAllReferences,
+    )?;
     registry.register("editor.rename_symbol", "Rename Symbol", RenameSymbol)?;
     registry.register("editor.code_actions", "Code Actions...", CodeActions)?;
     registry.register(
@@ -346,6 +352,7 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("ctrl-space", "editor.show_completions"),
         ("f12", "editor.go_to_definition"),
         ("shift-f12", "editor.go_to_references"),
+        ("shift-alt-f12", "editor.find_all_references"),
         ("f2", "editor.rename_symbol"),
         ("shift-f6", "editor.rename_symbol"),
         ("cmd-.", "editor.code_actions"),
@@ -417,6 +424,7 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
         ShowCompletions,
         GoToDefinition,
         GoToReferences,
+        FindAllReferences,
         RenameSymbol,
         CodeActions
     )
@@ -492,6 +500,9 @@ pub(crate) fn handle_actions(
         )
         .on_action(cx.listener(|editor, _: &GoToDefinition, _window, cx| editor.ask_definition(cx)))
         .on_action(cx.listener(|editor, _: &GoToReferences, _window, cx| editor.ask_references(cx)))
+        .on_action(
+            cx.listener(|editor, _: &FindAllReferences, _window, cx| editor.ask_all_references(cx)),
+        )
         .on_action(cx.listener(|editor, _: &RenameSymbol, _window, cx| editor.ask_rename(cx)))
         .on_action(cx.listener(|editor, _: &CodeActions, _window, cx| editor.ask_code_actions(cx)))
         .when(popup, |element| {
