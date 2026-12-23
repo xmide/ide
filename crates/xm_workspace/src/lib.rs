@@ -328,6 +328,9 @@ actions!(
         SaveAs,
         SaveAll,
         FormatDocument,
+        SourceAction,
+        OrganizeImports,
+        FixAll,
         ToggleBreakpoint,
         StartDebugging,
         StartDebuggingWith,
@@ -497,6 +500,13 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Format Document",
         FormatDocument,
     )?;
+    registry.register("workspace.source_action", "Source Action...", SourceAction)?;
+    registry.register(
+        "workspace.organize_imports",
+        "Organize Imports",
+        OrganizeImports,
+    )?;
+    registry.register("workspace.fix_all", "Fix All", FixAll)?;
     registry.register(
         "workspace.toggle_breakpoint",
         "Toggle Breakpoint",

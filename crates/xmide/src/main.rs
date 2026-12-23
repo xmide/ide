@@ -67,6 +67,7 @@ fn default_keymap() -> Keymap {
         .bind("cmd-shift-s", "workspace.save_as")
         .bind("cmd-alt-s", "workspace.save_all")
         .bind("shift-alt-f", "workspace.format_document")
+        .bind("shift-alt-o", "workspace.organize_imports")
         .bind("f9", "workspace.toggle_breakpoint")
         .bind("cmd-f8", "workspace.toggle_breakpoint")
         .bind("f5", "workspace.start_debugging")

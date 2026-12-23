@@ -71,6 +71,7 @@ fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vi
             .bind("cmd-,", "workspace.open_settings")
             .bind("cmd-s", "workspace.save")
             .bind("shift-alt-f", "workspace.format_document")
+            .bind("shift-alt-o", "workspace.organize_imports")
             .bind("f9", "workspace.toggle_breakpoint")
             .bind("ctrl-f5", "workspace.run_last")
             .bind("ctrl-shift-f5", "workspace.stop_run")
@@ -11731,6 +11732,57 @@ fn a_line_whose_diagnostic_has_a_quick_fix_shows_it_and_lists_them(cx: &mut Test
     cx.simulate_input("x");
     assert_eq!(mark(cx), None);
     wait_mark(Some(0), cx);
+}
+
+#[gpui::test]
+fn source_actions_are_commands_for_the_whole_file(cx: &mut TestAppContext) {
+    let args = ["--actions", "--diagnose"];
+    let (folder, workspace, editor, cx) = open_cards("lsp-source-actions", &args, cx);
+    let list = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+    let text =
+        |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |editor, _| editor.buffer().text());
+    let wait_text = |text_then: &str, cx: &mut gpui::VisualTestContext| {
+        wait_until(&workspace, text_then, cx, &|cx| text(cx) == text_then);
+    };
+    // The commands are in the palette.
+    let titles: Vec<String> = cx.update(|_, cx| {
+        let commands = crate::command_palette::commands(&[], cx).into_iter();
+        commands.map(|command| command.title.to_string()).collect()
+    });
+    for title in ["Source Action...", "Organize Imports", "Fix All"] {
+        assert!(titles.iter().any(|it| it == title), "{title} is a command");
+    }
+
+    // Wherever the cursor is, they are about the file: the one asked for by its name is
+    // done at once, also when the server calls it by a name under that one.
+    cx.simulate_keystrokes("cmd-down shift-alt-o");
+    wait_text("org\ntwo\n\n", cx);
+    cx.simulate_keystrokes("cmd-z");
+    cx.dispatch_action(FixAll);
+    wait_text("all\ntwo\n\n", cx);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!((text(cx).as_str(), list(cx)), ("one\ntwo\n\n", None));
+    // All of them are listed, without what the server gives that is none.
+    cx.dispatch_action(SourceAction);
+    wait_until(&workspace, "the list", cx, &|cx| list(cx).is_some());
+    assert_eq!(list(cx).unwrap(), ["Organize", "Mend all"]);
+    cx.simulate_keystrokes("down enter");
+    wait_text("all\ntwo\n\n", cx);
+    assert_eq!(told(cx), [""; 0]);
+
+    // A file that is no server's.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("app/cards.toml"), window, cx)
+    });
+    cx.simulate_keystrokes("shift-alt-o");
+    let none = "No such source action is available for this file.";
+    assert_eq!(told(cx), [none]);
 }
 
 #[gpui::test]

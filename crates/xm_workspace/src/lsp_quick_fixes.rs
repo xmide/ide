@@ -19,7 +19,7 @@ use xm_theme::Color;
 
 use crate::Workspace;
 use crate::asked_diagnostics::TYPING_PAUSE;
-use crate::lsp_code_actions::{Offered, all_offered};
+use crate::lsp_code_actions::{NONE, Offered, all_offered};
 
 /// The gutter lane of the quick fixes: the last, next to the line numbers.
 pub const QUICK_FIX_MARKERS: MarkerOwner = MarkerOwner {
@@ -175,7 +175,7 @@ impl Workspace {
         let markers = document.read(cx).gutter_markers(QUICK_FIX_MARKERS);
         let is_marked = markers.iter().any(|marker| marker.line == line);
         if is_marked && marked.entity_id() == document.entity_id() {
-            self.show_code_actions(offered.clone(), window, cx);
+            self.show_code_actions(offered.clone(), NONE, window, cx);
         }
     }
 

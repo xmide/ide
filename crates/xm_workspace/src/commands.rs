@@ -88,6 +88,13 @@ impl Workspace {
         let reopen: Act = |it, w, cx| it.show_reopen_with(w, cx);
         let root = on::<ReopenWith>(root, file.is_some(), reopen, cx);
         let root = on::<FormatDocument>(root, text, |it, _, cx| it.format_active_document(cx), cx);
+        let source: Act =
+            |it, w, cx| it.request_source_actions(crate::lsp_code_actions::SOURCE, w, cx);
+        let root = on::<SourceAction>(root, text, source, cx);
+        let organize: Act = |it, w, cx| it.request_source_actions("source.organizeImports", w, cx);
+        let root = on::<OrganizeImports>(root, text, organize, cx);
+        let fix_all: Act = |it, w, cx| it.request_source_actions("source.fixAll", w, cx);
+        let root = on::<FixAll>(root, text, fix_all, cx);
         let close: Act = |it, _, cx| {
             it.area
                 .pane

@@ -28,7 +28,11 @@ use xm_lsp::{
 use crate::{CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, notify};
 
 /// What the user is told when there is nothing to choose from.
-const NONE: &str = "No code actions available here.";
+pub(crate) const NONE: &str = "No code actions available here.";
+const NO_SOURCE: &str = "No such source action is available for this file.";
+
+/// The kind of the actions that are about a whole file, such as organising its imports.
+pub(crate) const SOURCE: &str = "source";
 
 /// An action a server offered.
 #[derive(Clone)]
@@ -154,9 +158,44 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let answers = self.ask_code_actions(editor, range, None, true, cx);
+        self.choose_code_action(editor, range, None, window, cx);
+    }
+
+    /// Source Action, Organize Imports and Fix All: the actions of kind `kind` for the
+    /// whole file of the active tab, which is what source actions are about. All of them
+    /// (`source`) are listed for the user to choose one; of a kind under that, the only
+    /// one there is is done at once, and several are listed. Nothing happens in a tab that
+    /// is not a text editor.
+    pub fn request_source_actions(
+        &mut self,
+        kind: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.active_editor(cx) else {
+            return;
+        };
+        let all = 0..editor.read(cx).buffer().len();
+        self.choose_code_action(&editor, all, Some(kind), window, cx);
+    }
+
+    /// Asks for the actions of `range` of the text of `editor`, of the kind `only` if
+    /// one is given, and has the user choose one of them when all have answered.
+    fn choose_code_action(
+        &mut self,
+        editor: &Entity<Editor>,
+        range: Range<usize>,
+        only: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let none = match only {
+            Some(_) => NO_SOURCE,
+            None => NONE,
+        };
+        let answers = self.ask_code_actions(editor, range, only, true, cx);
         if answers.is_empty() {
-            return tell(NotificationLevel::Info, NONE, cx);
+            return tell(NotificationLevel::Info, none, cx);
         }
         let asked = editor.read(cx).document().read(cx).version();
         let editor = editor.clone();
@@ -165,23 +204,30 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 // The user went on to something else: not the time to show a list.
                 let now = editor.read(cx).document().read(cx).version();
-                if now == asked && editor.focus_handle(cx).is_focused(window) {
-                    this.show_code_actions(offered, window, cx);
+                if now != asked || !editor.focus_handle(cx).is_focused(window) {
+                    return;
+                }
+                // What was asked for by its name needs no choosing.
+                let named = only.is_some_and(|kind| kind != SOURCE);
+                match &offered[..] {
+                    [one] if named => this.apply_code_action(one, window, cx),
+                    _ => this.show_code_actions(offered, none, window, cx),
                 }
             });
         })
         .detach();
     }
 
-    /// Lets the user choose one of `offered`, or says that there is none.
+    /// Lets the user choose one of `offered`, or says that there is none, with `none`.
     pub(crate) fn show_code_actions(
         &mut self,
         mut offered: Vec<Offered>,
+        none: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if offered.is_empty() {
-            return tell(NotificationLevel::Info, NONE, cx);
+            return tell(NotificationLevel::Info, none, cx);
         }
         // Each server's stay in its order.
         offered.sort_by_key(|it| !it.action.preferred);

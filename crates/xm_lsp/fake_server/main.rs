@@ -70,7 +70,8 @@
 //!   the `b.card` beside it `ONE`; then, for each diagnostic it is given, `Mend <about>`,
 //!   preferred, which writes `mended` over it, `<about>` being what the diagnostic was
 //!   published with for the server alone (`data`). On the second line it refuses; on any
-//!   other, nothing. It runs `fake.write` by asking the client to make the change
+//!   other, nothing. Asked only for source actions, it offers `Shout`, which is none, and
+//!   two that make the first three characters `org` (`Organize`) and `all` (`Mend all`). It runs `fake.write` by asking the client to make the change
 //!   (`workspace/applyEdit`), for a version the document never had if the text is `stale`,
 //!   and fails (`not written: <why>`) if the client says it was not made.
 //! - `--file-operations`: it wants to know of `.card` files and of folders that are renamed.
@@ -569,8 +570,21 @@ fn main() {
                     json!({"title": "Foreign", "command": foreign}),
                     json!({"title": "Shout", "kind": "refactor.rewrite", "edit": {"changes": both}}),
                 ];
+                let only = params["context"]["only"][0].as_str().unwrap_or_default();
+                if only.starts_with("source") {
+                    let source = |title: &str, kind: &str, text: &str| {
+                        let changes = json!({here: write(&name, text)});
+                        json!({"title": title, "kind": kind, "edit": {"changes": changes}})
+                    };
+                    let organize = source("Organize", "source.organizeImports", "org");
+                    let all = source("Mend all", "source.fixAll.fake", "all");
+                    actions = vec![actions.pop().unwrap_or_default(), organize, all];
+                }
                 let none = Vec::new();
-                let given = params["context"]["diagnostics"].as_array().unwrap_or(&none);
+                let given = match only.starts_with("source") {
+                    true => &none,
+                    false => params["context"]["diagnostics"].as_array().unwrap_or(&none),
+                };
                 actions.extend(given.iter().map(|diagnostic| {
                     let title = format!("Mend {}", diagnostic["data"]["about"].as_str().unwrap_or("?"));
                     let changes = json!({here: write(&diagnostic["range"], "mended")});

@@ -118,6 +118,8 @@ fn edit() -> Menu {
         MenuItem::action("Rename Symbol", RenameSymbol),
         MenuItem::action("Code Actions...", CodeActions),
         MenuItem::action("Format Document", FormatDocument),
+        MenuItem::action("Organize Imports", OrganizeImports),
+        MenuItem::action("Source Action...", SourceAction),
     ];
     menu("Edit", items)
 }
