@@ -248,7 +248,7 @@ fn add_to_run_file(template: &RunTemplate, editor: &Entity<Editor>, cx: &mut Con
                 let buffer = editor.buffer();
                 let line = line.min(buffer.line_count() - 1);
                 if let Ok(offset) = buffer.point_to_offset(xm_text::Point::new(line, 0)) {
-                    editor.set_selections(xm_text::Selection::cursor(offset).into(), cx);
+                    editor.jump_to(xm_text::Selection::cursor(offset), cx);
                 }
             });
         });

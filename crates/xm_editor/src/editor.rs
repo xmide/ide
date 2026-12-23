@@ -19,7 +19,7 @@ use crate::display::{
 use crate::document::{Document, DocumentEvent};
 use crate::markers::GutterPlace;
 use crate::measure::LineMeasure;
-use crate::scroll::{Scroll, ScrollLimits, revealing, visible_rows};
+use crate::scroll::{Scroll, ScrollLimits, centring, revealing, visible_rows};
 use crate::settings::{EditorOptions, observe_settings};
 
 /// Empty space kept to the right of the longest line, in characters, so its end is not glued
@@ -84,6 +84,17 @@ pub enum EditorEvent {
     GutterMenuRequested(GutterPlace),
     /// The pointer is now on this lane and line of the marker column, or left the column.
     GutterHovered(Option<GutterPlace>),
+}
+
+/// How far the next render scrolls to show the line of the cursor.
+#[derive(Clone, Copy)]
+enum Reveal {
+    /// Just enough, for a cursor that moves from where it was.
+    Nearest,
+    /// Until it is in the middle, if it is not in view. See [`Editor::jump_to`].
+    Middle,
+    /// The same, although it is in view: it was put there with a guess of the height.
+    MiddleAgain,
 }
 
 /// A view showing the text of a document, with line numbers and a cursor.
@@ -161,9 +172,9 @@ pub struct Editor {
     /// Listening for the focus arriving and leaving; kept because dropping a subscription
     /// stops it.
     _focus_subscriptions: [Subscription; 2],
-    /// Set when the cursor moved: the next render scrolls just enough to show it. Done
-    /// there because that is where the size of a character and of the view are known.
-    reveal_cursor: bool,
+    /// Set when the cursor moved: the next render scrolls to show it. Done there because
+    /// that is where the size of a character and of the view are known.
+    reveal_cursor: Option<Reveal>,
     /// Set by [`Editor::scroll_to_end`]: the next render puts the last line at the bottom.
     reveal_end: bool,
     /// Width of one character, measured by the last render.
@@ -258,7 +269,7 @@ impl Editor {
             cursor_hidden: false,
             blink_task: None,
             _focus_subscriptions: [on_focus, on_blur],
-            reveal_cursor: false,
+            reveal_cursor: None,
             reveal_end: false,
             scroll: Scroll::default(),
             scroll_limits: ScrollLimits::default(),
@@ -347,7 +358,7 @@ impl Editor {
     /// a short text gets. The cursor stays where it is.
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
         self.reveal_end = true;
-        self.reveal_cursor = false;
+        self.reveal_cursor = None;
         cx.notify();
     }
 
@@ -375,6 +386,14 @@ impl Editor {
     pub fn set_selections(&mut self, selections: Selections, cx: &mut Context<Self>) {
         let selections = self.clipped(&selections);
         self.set_selection(selections, cx);
+    }
+
+    /// Selects these as [`Self::set_selections`] does, for a jump to another place of the
+    /// text: if the line of the primary cursor is out of view it is shown in the middle, with
+    /// what is around it, and not at the nearest edge.
+    pub fn jump_to(&mut self, selections: impl Into<Selections>, cx: &mut Context<Self>) {
+        self.set_selections(selections.into(), cx);
+        self.reveal_cursor = Some(Reveal::Middle);
     }
 
     /// `selections` with every end at a place of this editor's text where a cursor can be.
@@ -413,7 +432,7 @@ impl Editor {
         self.selections = self.clipped(&position.selections);
         // Rendering keeps the scroll within what the text and the window allow.
         self.scroll = position.scroll;
-        self.reveal_cursor = false;
+        self.reveal_cursor = None;
         self.marked = None;
         cx.notify();
     }
@@ -586,7 +605,7 @@ impl Editor {
     pub(crate) fn show_cursor(&mut self, cx: &mut Context<Self>) {
         // Moving away ends a composition; what was composed so far stays as typed.
         self.marked = None;
-        self.reveal_cursor = true;
+        self.reveal_cursor = Some(Reveal::Nearest);
         self.hide_hover(cx);
         self.completions_after_cursor(cx);
         self.restart_blink(cx);
@@ -1038,22 +1057,31 @@ impl Render for Editor {
         };
         // The view follows the primary one.
         let (cursor_line, cursor_x) = cursor_at(self.selection(), window, cx);
-        let reveal_cursor = std::mem::take(&mut self.reveal_cursor);
-        // Not measured yet: the window's height is a guess, which may be taller than the
-        // editor. Reveal again on the render after the measure, with the real height.
-        if reveal_cursor && self.text_area.height <= px(0.0) {
-            self.reveal_cursor = true;
-        }
-        if reveal_cursor {
-            // Below the find bar, if the text above leaves room to.
+        let reveal = self.reveal_cursor.take();
+        if let Some(reveal) = reveal {
+            let height = f32::from(viewport_height);
             let top = cursor_line as f32 * line_height;
+            // Below the find bar, if the text above leaves room to.
             let covered = f32::from(self.find_bar_height()).min(top);
-            self.scroll.y = revealing(
-                self.scroll.y,
-                top - covered,
-                line_height + covered,
-                f32::from(viewport_height),
-            );
+            let shown = |scroll| revealing(scroll, top - covered, line_height + covered, height);
+            let nearest = shown(self.scroll.y);
+            let jumps = match reveal {
+                Reveal::Nearest => false,
+                Reveal::Middle => nearest != self.scroll.y,
+                Reveal::MiddleAgain => true,
+            };
+            self.scroll.y = match jumps {
+                true => shown(centring(top, line_height, height)),
+                false => nearest,
+            };
+            // Not measured yet: the window's height is a guess, which may be taller than the
+            // editor. Reveal again on the render after the measure, with the real height.
+            if self.text_area.height <= px(0.0) {
+                self.reveal_cursor = Some(match jumps {
+                    true => Reveal::MiddleAgain,
+                    false => reveal,
+                });
+            }
         }
 
         // As for the cursor: only once the real height is known.
@@ -1272,7 +1300,7 @@ impl Render for Editor {
         let widest_visible = widths.fold(px(0.0), |widest, width| widest.max(width));
         self.widest_line_seen = self.widest_line_seen.max(widest_visible);
         let content_width = self.widest_line_seen + char_width * RIGHT_MARGIN_COLUMNS as f32;
-        if reveal_cursor {
+        if reveal.is_some() {
             // One character of room, so the cursor is not glued to the edge.
             self.scroll.x = revealing(
                 self.scroll.x,
@@ -1356,7 +1384,7 @@ impl Render for Editor {
                     editor.text_origin = bounds.origin;
                     // A reveal waits for this measure: render again to do it, once this
                     // frame is drawn (a notify while drawing is not heard).
-                    if first_measure && (editor.reveal_cursor || editor.reveal_end) {
+                    if first_measure && (editor.reveal_cursor.is_some() || editor.reveal_end) {
                         let id = cx.entity_id();
                         cx.defer(move |cx| cx.notify(id));
                     }
@@ -1661,7 +1689,7 @@ pub(crate) mod tests {
                 let mut editor = Editor::new(Buffer::from("x\n".repeat(100).as_str()), window, cx);
                 // Where Go to File or a Search result puts the cursor, before any render.
                 let offset = line * 2;
-                editor.set_selections(Selection::new(offset, offset).into(), cx);
+                editor.jump_to(Selection::cursor(offset), cx);
                 editor
             }))
         });
@@ -1672,8 +1700,10 @@ pub(crate) mod tests {
             scroll_of(&editor, cx),
         );
         assert!(area.height < px(201.0), "the box is {area:?}");
-        let top = line as f32 * f32::from(LINE_HEIGHT);
-        assert!(top >= y && top + f32::from(LINE_HEIGHT) <= y + f32::from(area.height));
+        let (top, height) = (line as f32 * f32::from(LINE_HEIGHT), f32::from(LINE_HEIGHT));
+        // In the middle of the box, not of the window.
+        let middle = y + f32::from(area.height) / 2.0;
+        assert!((top + height / 2.0 - middle).abs() < 1.0);
     }
 
     /// Scrolls like a trackpad would: `dy` pixels down, `dx` pixels right.
@@ -2421,6 +2451,35 @@ pub(crate) mod tests {
         scroll_by(0.0, 3000.0, cx);
         cx.simulate_keystrokes("right");
         assert_eq!(scroll_of(&editor, cx), (0.0, 0.0));
+    }
+
+    #[gpui::test]
+    fn a_jump_shows_its_line_in_the_middle_if_it_was_out_of_view(cx: &mut TestAppContext) {
+        let line_height = f32::from(LINE_HEIGHT);
+        let (editor, cx) = open_editor(&"x\n".repeat(500), cx);
+        click_in_the_editor(cx);
+        let jump = |line: usize, cx: &mut VisualTestContext| {
+            editor.update(cx, |it, cx| it.jump_to(Selection::cursor(line * 2), cx));
+            cx.run_until_parked();
+            scroll_of(&editor, cx).1
+        };
+        let height = f32::from(editor.read_with(cx, |editor, _| editor.text_area).height);
+        let middle = |line: usize| (line as f32 + 0.5) * line_height - height / 2.0;
+        // Down, up, and to the end, which leaves room below.
+        for line in [300, 100, 499] {
+            assert!((jump(line, cx) - middle(line)).abs() < 1.0, "{line}");
+        }
+        // Not when it is in view already, nor above the start.
+        let scroll = jump(300, cx);
+        assert_eq!(jump(303, cx), scroll);
+        assert_eq!(jump(1, cx), 0.0);
+        // The keys go on row by row from there: past the edge, only as far as needed.
+        let scroll = jump(300, cx);
+        cx.simulate_keystrokes("down");
+        assert_eq!(scroll_of(&editor, cx).1, scroll);
+        cx.simulate_keystrokes(&"down ".repeat(60));
+        let after = scroll_of(&editor, cx).1;
+        assert!((after - (362.0 * line_height - height)).abs() < 1.0);
     }
 
     #[gpui::test]

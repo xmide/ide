@@ -178,7 +178,7 @@ impl Workspace {
                 let buffer = editor.buffer();
                 let line = line.min(buffer.line_count() - 1);
                 let offset = buffer.point_to_offset(Point::new(line, 0)).unwrap_or(0);
-                editor.set_selections(Selection::cursor(offset).into(), cx);
+                editor.jump_to(Selection::cursor(offset), cx);
             });
         });
     }

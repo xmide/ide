@@ -276,7 +276,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if let Some(found) = found {
-            self.set_selections(Selection::new(found.start, found.end).into(), cx);
+            self.jump_to(Selection::new(found.start, found.end), cx);
         }
         // The keyboard may be in the bar: then no cursor blinks here.
         if !self.focus_handle.is_focused(window) {
@@ -805,10 +805,29 @@ mod tests {
         cx.simulate_input("line 50.");
         // Back up to it, with the bar open.
         cx.simulate_keystrokes("escape cmd-down cmd-f shift-enter");
-        cx.run_until_parked();
-        editor.read_with(cx, |editor, _| {
-            let top = editor.options.line_height * 50.0 - px(editor.scroll.y);
-            assert_eq!(top, editor.find_bar_height());
+        // How far the line is below the bar.
+        let below = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                let top = editor.options.line_height * 50.0 - px(editor.scroll.y);
+                top - editor.find_bar_height()
+            })
+        };
+        assert!(below(cx) > px(0.0));
+        // Behind the bar it is out of view, for a jump and for a cursor that moves.
+        let line = editor.read_with(cx, |editor, _| editor.selection());
+        let behind = |editor: &mut Editor| {
+            editor.scroll.y = f32::from(editor.options.line_height) * 50.0;
+        };
+        editor.update(cx, |editor, cx| {
+            behind(editor);
+            editor.jump_to(line, cx);
         });
+        assert!(below(cx) > px(0.0));
+        editor.update(cx, |editor, cx| {
+            behind(editor);
+            editor.set_selections(line.into(), cx);
+        });
+        assert_eq!(below(cx), px(0.0));
     }
 }

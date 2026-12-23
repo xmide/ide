@@ -153,7 +153,7 @@ impl Workspace {
             editor.update(cx, |editor, cx| {
                 let text = editor.buffer().text();
                 let offset = encoding.offset(&text, position);
-                editor.set_selections(Selection::cursor(offset).into(), cx);
+                editor.jump_to(Selection::cursor(offset), cx);
             });
         });
     }

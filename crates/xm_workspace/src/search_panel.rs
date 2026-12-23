@@ -1171,7 +1171,7 @@ impl Workspace {
                     buffer.point_to_offset(point).unwrap_or(0)
                 };
                 let selection = Selection::new(offset(columns.start), offset(columns.end));
-                editor.set_selections(selection.into(), cx);
+                editor.jump_to(selection, cx);
             });
         });
     }

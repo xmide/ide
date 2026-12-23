@@ -65,7 +65,7 @@ impl Workspace {
             {
                 editor.update(cx, |editor, cx| {
                     let offset = offset_of(place, editor.buffer());
-                    editor.set_selections(Selection::cursor(offset).into(), cx);
+                    editor.jump_to(Selection::cursor(offset), cx);
                 });
             }
         };

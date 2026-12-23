@@ -96,6 +96,12 @@ pub(crate) fn revealing(scroll: f32, start: f32, len: f32, viewport: f32) -> f32
     }
 }
 
+/// The scroll position, along one axis, that has the stretch `start..start + len` in the
+/// middle of a viewport, or as near as the start of the content lets it.
+pub(crate) fn centring(start: f32, len: f32, viewport: f32) -> f32 {
+    (start - (viewport - len) / 2.0).max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,6 +204,13 @@ mod tests {
         assert_eq!(revealing(100.0, 400.0, 20.0, 100.0), 320.0);
         // Too big to fit: its start wins.
         assert_eq!(revealing(0.0, 300.0, 500.0, 100.0), 300.0);
+    }
+
+    #[test]
+    fn centring_leaves_as_much_on_each_side() {
+        assert_eq!(centring(400.0, 20.0, 100.0), 360.0);
+        // Near the start there is nothing above to show.
+        assert_eq!(centring(20.0, 20.0, 100.0), 0.0);
     }
 
     #[test]

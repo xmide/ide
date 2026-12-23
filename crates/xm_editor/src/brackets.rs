@@ -111,7 +111,7 @@ impl Editor {
         };
         let selections = self.selections.map(other);
         if selections != self.selections {
-            self.set_selections(selections, cx);
+            self.jump_to(selections, cx);
         }
     }
 

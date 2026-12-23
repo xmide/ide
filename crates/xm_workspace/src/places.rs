@@ -150,7 +150,7 @@ impl Workspace {
                 let offset = buffer
                     .point_to_offset(Point::new(line, place.column))
                     .or_else(|_| buffer.point_to_offset(Point::new(line, 0)));
-                editor.set_selections(Selection::cursor(offset.unwrap_or(0)).into(), cx);
+                editor.jump_to(Selection::cursor(offset.unwrap_or(0)), cx);
             });
             this.places.going = going;
         });
