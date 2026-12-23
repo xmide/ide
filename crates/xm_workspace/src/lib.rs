@@ -646,6 +646,10 @@ pub struct Workspace {
     remote_reach: Option<std::sync::Arc<remote_reach::KeptReach>>,
     /// Whether the files of the folder are being listed there. See `remote_index.rs`.
     remote_listing: bool,
+    /// The list of the files of a folder that was listed folder by folder is not whole.
+    file_list_cut: bool,
+    /// How many files such a list has at most.
+    most_walked_files: usize,
     /// What waits to connect again by itself, and how many times it has tried.
     remote_retry: Option<gpui::Task<()>>,
     remote_tries: u32,
@@ -951,6 +955,8 @@ impl Workspace {
             remote_work: None,
             remote_reach: None,
             remote_listing: false,
+            file_list_cut: false,
+            most_walked_files: remote_index::WALK_MOST_FILES,
             remote_retry: None,
             remote_tries: 0,
             writes: HashMap::new(),
@@ -1337,9 +1343,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &DisconnectRemote, _, cx| {
                 this.disconnect_remote(cx);
             }))
-            .on_action(
-                cx.listener(|this, _: &RefreshExplorer, _window, cx| this.refresh_project(cx)),
-            )
+            .on_action(cx.listener(|this, _: &RefreshExplorer, _window, cx| {
+                this.refresh_project(cx);
+                this.walk_remote_files(true, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &RenameEntry, window, cx| this.start_rename(window, cx)),
             )

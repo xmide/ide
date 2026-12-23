@@ -116,6 +116,8 @@ impl Workspace {
             let finder = FileFinder::new(files, recent, include_ignored, window, cx);
             finder.with_hidden(hidden.unwrap_or_default())
         });
+        let note = self.file_list_note();
+        finder.update(cx, |finder, cx| finder.set_note(note, cx));
         let subscription = cx.subscribe_in(&finder, window, Self::on_finder_event);
         self.file_finder = Some((finder, subscription));
         cx.notify();

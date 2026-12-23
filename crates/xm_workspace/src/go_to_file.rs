@@ -133,6 +133,8 @@ pub struct FileFinder {
     include_ignored: bool,
     /// Of `files`, those listed only because it is, and what hid them.
     hidden: Arc<HashMap<String, HiddenBy>>,
+    /// Something to say of the list: that it is being made, or is not whole.
+    note: Option<SharedString>,
     /// Where the user types what to look for.
     query_editor: Entity<Editor>,
     /// The best matches of the query, best first.
@@ -176,6 +178,7 @@ impl FileFinder {
             recent,
             include_ignored,
             hidden: Arc::default(),
+            note: None,
             query_editor,
             matches: Vec::new(),
             selected: 0,
@@ -190,6 +193,17 @@ impl FileFinder {
     pub fn with_hidden(mut self, hidden: Arc<HashMap<String, HiddenBy>>) -> Self {
         self.hidden = hidden;
         self
+    }
+
+    /// Says `note` under the field, or nothing.
+    pub(crate) fn set_note(&mut self, note: Option<SharedString>, cx: &mut Context<Self>) {
+        self.note = note;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn note(&self) -> Option<&str> {
+        self.note.as_ref().map(AsRef::as_ref)
     }
 
     /// The version of the index the list of files came from.
@@ -396,6 +410,15 @@ impl Render for FileFinder {
             .p(xm_theme::POPUP_PADDING)
             .child(input)
             .child(self.render_include_ignored(cx))
+            .children(self.note.clone().map(|note| {
+                div()
+                    .debug_selector(|| "go-to-file-note".into())
+                    .px(px(10.0))
+                    .py_1()
+                    .text_xs()
+                    .text_color(colors.text_muted)
+                    .child(note)
+            }))
             .children(self.empty_message().map(|message| {
                 div()
                     .px(px(10.0))

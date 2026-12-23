@@ -21394,6 +21394,92 @@ fn a_window_works_on_a_folder_of_another_machine(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn go_to_file_lists_a_folder_of_a_server_that_runs_nothing_by_walking_it(cx: &mut TestAppContext) {
+    let deep = "css/a/b/c/d/last.css";
+    let names = ["index.html", "css/main.css", deep, ".git/config"];
+    let folder = TestFolder::new("ftp-walk", &names);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let files: std::sync::Arc<dyn xm_project::Files> = std::sync::Arc::new(SlowFiles {
+        executor: cx.executor(),
+        writes: std::sync::Mutex::default(),
+        elsewhere: true,
+    });
+    // A window on a server reached by FTP, whose files take time.
+    let server = xm_ftp::Server {
+        host: "build".into(),
+        port: 21,
+        user: "ana".into(),
+        security: xm_ftp::Security::Ftps,
+    };
+    let access = crate::remote::FtpAccess {
+        server,
+        password: "".into(),
+        accepted: None,
+    };
+    let opened = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.remote_connection = Some(crate::remote::Remote::Ftp(access));
+        workspace.open_remote_folder(files, "ana@build", &root, window, cx)
+    });
+    pass_time(300, cx);
+    assert!(at_once(opened).is_ok());
+    let note = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (finder, _) = workspace.file_finder.as_ref()?;
+            finder.read(cx).note().map(str::to_owned)
+        })
+    };
+
+    // While the folders are listed, one by one, Go to File is there and says so, and
+    // what is typed is taken.
+    cx.dispatch_action(GoToFile);
+    let listing = "Listing the files of the server, folder by folder...";
+    assert_eq!(note(cx).as_deref(), Some(listing));
+    cx.simulate_input("last");
+    assert_eq!(finder_rows(&workspace, cx), Some(Vec::new()));
+    assert!(told(cx).is_empty());
+    // Listed: the file is found, however deep, and nothing is said any more. What is
+    // in `.git` is not listed.
+    pass_time(1500, cx);
+    assert_eq!(finder_rows(&workspace, cx), Some(vec![deep.to_owned()]));
+    assert_eq!(note(cx), None);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("config");
+    pass_time(300, cx);
+    assert_eq!(finder_rows(&workspace, cx), Some(Vec::new()));
+    cx.simulate_keystrokes("escape");
+
+    // A file made there since is not in the list, which is not made again by itself;
+    // Refresh Explorer makes it again. With more files than are listed at most, the
+    // list stops there and Go to File says that it is not whole.
+    std::fs::write(root.join("new.html"), "").unwrap();
+    pass_time(1500, cx);
+    cx.dispatch_action(GoToFile);
+    cx.simulate_input("new");
+    pass_time(300, cx);
+    assert_eq!(finder_rows(&workspace, cx), Some(Vec::new()));
+    cx.simulate_keystrokes("escape");
+    cx.dispatch_action(crate::RefreshExplorer);
+    pass_time(1500, cx);
+    cx.dispatch_action(GoToFile);
+    cx.simulate_input("new");
+    pass_time(300, cx);
+    assert_eq!(
+        finder_rows(&workspace, cx),
+        Some(vec!["new.html".to_owned()])
+    );
+    assert_eq!(note(cx), None);
+    cx.simulate_keystrokes("escape");
+    workspace.update(cx, |workspace, _| workspace.most_walked_files = 2);
+    cx.dispatch_action(crate::RefreshExplorer);
+    pass_time(1500, cx);
+    cx.dispatch_action(GoToFile);
+    let cut = note(cx).expect("the list is said not to be whole");
+    assert!(cut.starts_with("Not every file is listed: "), "{cut}");
+    assert!(cx.debug_bounds("go-to-file-note").is_some());
+}
+
+#[gpui::test]
 fn what_would_run_on_this_machine_says_so_in_a_window_on_another(cx: &mut TestAppContext) {
     let folder = TestFolder::new("remote-guards", &["src/main.rs", "notes.txt"]);
     let root = std::fs::canonicalize(&folder.0).unwrap();
