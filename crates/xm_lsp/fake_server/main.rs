@@ -19,7 +19,7 @@
 //! - `--between-files`: it says that what is wrong in a file depends on others.
 //! - `--diagnose-beside`: when a document is opened, publishes for the `quiet.card` beside
 //!   it an error with all that a diagnostic can have, and a warning far past its end. When
-//!   `quiet.card` itself is opened, nothing.
+//!   `quiet.card` itself is opened, nothing, also with `--diagnose`: those two stay.
 //! - `--diagnose-project`: publishes an error for the `cards.toml` beside a document, which
 //!   is in none of its languages: when a document is opened, on the second and third
 //!   characters of its second line; when one is changed, on those of its first line, but if
@@ -255,7 +255,10 @@ fn main() {
             log.write_all(line.as_bytes())
                 .expect("the log can be written");
         }
-        if let (true, Some(method)) = (told("--diagnose"), method) {
+        let uri = message["params"]["textDocument"]["uri"].as_str();
+        let is_quiet = uri.is_some_and(|uri| uri.ends_with("/quiet.card"));
+        let stays_quiet = told("--diagnose-beside") && is_quiet;
+        if let (true, Some(method)) = (told("--diagnose") && !stays_quiet, method) {
             diagnose(method, &message["params"]);
         }
         if let (true, Some(method)) = (told("--ask-diagnostics"), method) {
