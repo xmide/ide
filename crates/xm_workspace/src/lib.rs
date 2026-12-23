@@ -87,6 +87,7 @@ mod lsp_folding;
 mod lsp_formatting;
 mod lsp_hover;
 mod lsp_quick_fixes;
+mod lsp_references;
 mod lsp_rename;
 mod lsp_symbols;
 mod missing_program;
@@ -1134,6 +1135,9 @@ impl Workspace {
                 }
                 EditorEvent::DefinitionRequested(place) => {
                     this.request_definition(editor, *place, window, cx)
+                }
+                EditorEvent::ReferencesRequested(place) => {
+                    this.request_references(editor, *place, window, cx)
                 }
                 EditorEvent::RenameRequested(place) => {
                     this.request_rename(editor, *place, window, cx)

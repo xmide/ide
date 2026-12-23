@@ -11786,6 +11786,91 @@ fn source_actions_are_commands_for_the_whole_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn go_to_references_lists_where_a_symbol_is_used_and_goes_there(cx: &mut TestAppContext) {
+    let (folder, workspace, editor, cx) = open_cards("lsp-references", &[], cx);
+    let list = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+    // The file of the active tab and where the cursor is in it.
+    let cursor = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.area.pane.read(cx).active_view().cloned().unwrap();
+            let id = view.entity_id();
+            let editor = view.downcast::<Editor>().unwrap().read(cx);
+            let of_view = |file: &&file_tab::OpenFile| file.views.contains(&id);
+            let path = &workspace.open_files.iter().find(of_view).unwrap().path;
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, editor.selection().head())
+        })
+    };
+
+    // The places are in the order of their files, each with the text of its line: that
+    // of the editor for the file that is open, which was not saved so, and of the disk
+    // for the other.
+    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_input("x");
+    let document = editor.read_with(cx, |editor, _| editor.document().clone());
+    document.update(cx, |document, cx| document.replace(&[(4..4, "  ")], cx));
+    cx.simulate_keystrokes("cmd-up shift-f12");
+    wait_until(&workspace, "the list", cx, &|cx| list(cx).is_some());
+    let separator = std::path::MAIN_SEPARATOR;
+    let offered = [
+        format!("app{separator}a.card:1:1  one"),
+        format!("app{separator}a.card:2:1  two"),
+        format!("app{separator}b.card:1:1  one more"),
+    ];
+    assert_eq!(list(cx).unwrap(), offered);
+    // Escape leaves the cursor where it was; the chosen one is gone to, in its file.
+    cx.simulate_keystrokes("escape");
+    assert_eq!((list(cx), cursor(cx)), (None, ("a.card".to_string(), 0)));
+    cx.simulate_keystrokes("shift-f12");
+    wait_until(&workspace, "the list again", cx, &|cx| list(cx).is_some());
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(cursor(cx), ("a.card".to_string(), 4));
+    cx.simulate_keystrokes("cmd-up shift-f12");
+    wait_until(&workspace, "the list once more", cx, &|cx| {
+        list(cx).is_some()
+    });
+    cx.simulate_keystrokes("down down enter");
+    wait_until(&workspace, "the other file", cx, &|cx| {
+        cursor(cx).0 == "b.card"
+    });
+    assert_eq!(cursor(cx), ("b.card".to_string(), 0));
+    assert_eq!(told(cx), [""; 0]);
+
+    // A server that refuses, or finds none: the user is told there are none.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("app/a.card"), window, cx)
+    });
+    cx.simulate_keystrokes("cmd-up down shift-f12");
+    wait_until(&workspace, "the refusal", cx, &|cx| told(cx).len() == 1);
+    cx.simulate_keystrokes("down shift-f12");
+    wait_until(&workspace, "none", cx, &|cx| told(cx).len() == 2);
+    // A file that is no server's.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("app/cards.toml"), window, cx)
+    });
+    cx.simulate_keystrokes("shift-f12");
+    let none = "No references found.";
+    let no_server = "No language server is ready for this file.";
+    assert_eq!(told(cx), [none, none, no_server]);
+}
+
+#[gpui::test]
+fn go_to_references_says_when_the_server_does_not_find_them(cx: &mut TestAppContext) {
+    let (_folder, workspace, _, cx) = open_cards("lsp-no-references", &["--no-references"], cx);
+    cx.simulate_keystrokes("cmd-up shift-f12");
+    let refused = "The language server of Cards does not find references.";
+    assert_eq!(told(cx), [refused]);
+    let listed = workspace.read_with(cx, |workspace, _| workspace.command_palette.is_some());
+    assert!(!listed);
+}
+
+#[gpui::test]
 fn hover_on_a_diagnostic_says_it_above_what_the_server_answers(cx: &mut TestAppContext) {
     let folder = TestFolder::new("diagnostic-hover", &["app/cards.toml", "app/a.card"]);
     let file = folder.0.join("app/a.card");

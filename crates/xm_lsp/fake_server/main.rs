@@ -41,6 +41,12 @@
 //! in `b.card` beside a document called `a.card`; on the second, a place in the document
 //! and one in `b.card`; on any other, none.
 //!
+//! It answers `textDocument/references` by the line it is asked on: on the first, the first
+//! three characters of the `b.card` beside a document called `a.card`, those of the second
+//! line of the document, and those of its first line, in that order, the last only if the
+//! declaration is asked for; on the second, it refuses; on any other, none.
+//! - `--no-references`: it does not say it answers that.
+//!
 //! It answers `textDocument/formatting`, a little late, with two changes, the second
 //! first: `// ` before the first line, or `//2 ` if asked to indent with two spaces, and
 //! the first two characters of the second line taken away. Running in a folder called
@@ -395,6 +401,7 @@ fn main() {
                     "capabilities": {
                         "completionProvider": {"triggerCharacters": ["."]},
                         "definitionProvider": true,
+                        "referencesProvider": !told("--no-references"),
                         "documentFormattingProvider": true,
                         "hoverProvider": true,
                         "renameProvider": rename,
@@ -503,6 +510,26 @@ fn main() {
                     _ => Value::Null,
                 };
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/references") => {
+                let params = &message["params"];
+                let here = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                let other = here.replace("a.card", "b.card");
+                let at = |uri: &str, line: u32| {
+                    let range = json!({"start": {"line": line, "character": 0}, "end": {"line": line, "character": 3}});
+                    json!({"uri": uri, "range": range})
+                };
+                let mut places = vec![at(&other, 0), at(here, 1)];
+                if params["context"]["includeDeclaration"] == true {
+                    places.push(at(here, 0));
+                }
+                send(match params["position"]["line"].as_u64() {
+                    Some(0) => json!({"jsonrpc": "2.0", "id": id, "result": places}),
+                    Some(1) => {
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": 9, "message": "no references today"}})
+                    }
+                    _ => json!({"jsonrpc": "2.0", "id": id, "result": null}),
+                });
             }
             Some("workspace/symbol") => {
                 let folder = env::current_dir().unwrap();

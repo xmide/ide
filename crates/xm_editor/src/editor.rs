@@ -76,6 +76,9 @@ pub enum EditorEvent {
     /// asked with the cursor there, or it was clicked with cmd (ctrl where that is the
     /// custom).
     DefinitionRequested(usize),
+    /// The user wants to know where the name at this offset of the text, where the cursor
+    /// is, is used.
+    ReferencesRequested(usize),
     /// The user wants to rename the name at this offset of the text, where the cursor is.
     RenameRequested(usize),
     /// The user wants to know what can be done about this range of the text: the
@@ -935,6 +938,11 @@ impl Editor {
     /// Asks where the name at the cursor is defined.
     pub(crate) fn ask_definition(&mut self, cx: &mut Context<Self>) {
         cx.emit(EditorEvent::DefinitionRequested(self.selection().head()));
+    }
+
+    /// Asks where the name at the cursor is used.
+    pub(crate) fn ask_references(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::ReferencesRequested(self.selection().head()));
     }
 
     /// Asks to rename the name at the cursor.
