@@ -86,6 +86,7 @@ mod lsp_formatting;
 mod lsp_hover;
 mod lsp_rename;
 mod lsp_symbols;
+mod missing_program;
 mod notifications;
 mod output;
 mod owner_icons;

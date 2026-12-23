@@ -121,6 +121,7 @@ impl Programs for ContainerPrograms {
         let cannot = |reason: String| StartError {
             program: program.to_owned(),
             reason,
+            not_found: false,
         };
         let Some(folder) = folder.to_str() else {
             return Err(cannot("the path of its folder is not text".into()));

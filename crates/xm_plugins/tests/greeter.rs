@@ -1523,7 +1523,8 @@ fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut Tes
         log.display()
     );
     let manifest = manifest + &settings;
-    let broken = server("broken", &root.join("no-such-server"));
+    let missing = root.join("no-such-server");
+    let broken = server("broken", &missing) + "install = \"cargo install it\"\n";
     fs::write(hello.join(MANIFEST_FILE), manifest.clone() + &broken).unwrap();
     let manifest = manifest
         .replace("id = \"xmide.hello\"", "id = \"xmide.other\"")
@@ -1646,8 +1647,11 @@ fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut Tes
     // The server that cannot be started was reported once for each root, and is not tried
     // again.
     let problem = |root: &str| {
-        let reason = "was not started: No such file or directory (os error 2)";
-        format!("Error Hello: The language server broken in {root} {reason}.")
+        let missing = missing.display();
+        format!(
+            "Error Hello: The language server broken in {root} was not started: {missing} is not \
+             installed: there is no such file. To get it: cargo install it"
+        )
     };
     assert_eq!(reported(cx), [problem("one"), problem("two")]);
 

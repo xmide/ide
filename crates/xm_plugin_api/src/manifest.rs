@@ -81,6 +81,8 @@
 //! program = "rust-analyzer"    # a name looked up in PATH, an absolute path, or a path
 //!                              # with folders, inside the plugin's folder
 //! args = ["--stdio"]           # optional
+//! install = "rustup component add rust-analyzer"  # optional: how to get the program, a
+//!                              # line shown to the user when it is not there (decision-81)
 //!
 //! [contributes.language-servers.settings]  # optional: the settings the server is given, of
 //!                              # any shape without dates (decision-70). With it, also
@@ -95,6 +97,8 @@
 //!                              # (decision-34), named as a language server's program;
 //!                              # needs the capability "process"
 //! args = []                    # optional, only with a program
+//! install = "install LLVM, or Xcode on macOS"  # optional, only with a program: as a
+//!                              # language server's
 //!
 //! [contributes.debuggers.launch]  # optional, only with a program: the names its adapter
 //!                              # gives, in the arguments of a launch, to what a program is
@@ -273,6 +277,9 @@ pub const ICONS: &[&str] = &[
 /// How many buttons a view can have in the header of its panel.
 pub const MAX_VIEW_BUTTONS: usize = 4;
 
+/// The most characters of a line that says how to get a program.
+const MAX_INSTALL: usize = 200;
+
 /// A button in the header over a view of the side dock (decision-47).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewButton {
@@ -450,6 +457,9 @@ pub struct LanguageServerContribution {
     /// folders, which is inside the plugin's folder.
     pub program: String,
     pub args: Vec<String>,
+    /// How to get the program (decision-81): one line, shown to the user when it is not
+    /// there. The IDE never runs it.
+    pub install: Option<String>,
     /// The settings it is given (decision-70), by section. `None` for a server that is given
     /// none and is not told that it can ask. There are no dates and only finite numbers in
     /// them: nothing that JSON cannot say.
@@ -494,6 +504,8 @@ pub struct DebugAdapterContribution {
     /// ([`LanguageServerContribution::program`]).
     pub program: String,
     pub args: Vec<String>,
+    /// How to get the program, as [`LanguageServerContribution::install`].
+    pub install: Option<String>,
     /// What the debugger can be started on for the file being edited. Without any, it is
     /// started only for the run configurations that name it (decision-51).
     pub configurations: Vec<DebugConfiguration>,
@@ -1133,6 +1145,7 @@ struct RawLanguageServer {
     program: String,
     #[serde(default)]
     args: Vec<String>,
+    install: Option<String>,
     settings: Option<toml::Table>,
 }
 
@@ -1143,6 +1156,7 @@ struct RawDebugger {
     languages: Vec<String>,
     program: Option<String>,
     args: Option<Vec<String>>,
+    install: Option<String>,
     launch: Option<RawLaunch>,
     #[serde(default)]
     configurations: Vec<RawDebugConfiguration>,
@@ -1198,6 +1212,22 @@ fn check_title(field: String, title: &str) -> Result<(), ManifestError> {
         true => Err(invalid(field, "must not be empty")),
         false => Ok(()),
     }
+}
+
+/// `install`, how to get a program, must be a line that fits in a notification.
+fn check_install(field: String, install: Option<&str>) -> Result<(), ManifestError> {
+    let Some(install) = install else {
+        return Ok(());
+    };
+    check_title(field.clone(), install)?;
+    if install.chars().any(char::is_control) {
+        return Err(invalid(field, "must be one line"));
+    }
+    if install.chars().count() > MAX_INSTALL {
+        let message = format!("must be at most {MAX_INSTALL} characters");
+        return Err(invalid(field, message));
+    }
+    Ok(())
 }
 
 /// `id` must be a name, and not one already used by an entry of the same list.
@@ -1787,6 +1817,7 @@ impl Manifest {
             let list = "contributes.projects";
             check_references(&field("projects"), &server.projects, list, declared)?;
             check_program(field("program"), &server.program)?;
+            check_install(field("install"), server.install.as_deref())?;
             for (key, value) in server.settings.iter().flatten() {
                 check_server_settings(&field(&format!("settings.{key}")), value)?;
             }
@@ -1796,6 +1827,7 @@ impl Manifest {
                 projects: server.projects,
                 program: server.program,
                 args: server.args,
+                install: server.install,
                 settings: server.settings,
             });
         }
@@ -1815,6 +1847,7 @@ impl Manifest {
                         return Err(invalid("capabilities", message));
                     }
                     check_program(field("program"), &program)?;
+                    check_install(field("install"), debugger.install.as_deref())?;
                     let mut names = HashSet::new();
                     let mut configurations = Vec::new();
                     for (at, configuration) in debugger.configurations.into_iter().enumerate() {
@@ -1850,6 +1883,7 @@ impl Manifest {
                     Some(DebugAdapterContribution {
                         program,
                         args: debugger.args.unwrap_or_default(),
+                        install: debugger.install,
                         configurations,
                         launch,
                     })
@@ -1859,6 +1893,9 @@ impl Manifest {
                     let message = "only a debugger with a program has them";
                     if debugger.args.is_some() {
                         return Err(invalid(field("args"), message));
+                    }
+                    if debugger.install.is_some() {
+                        return Err(invalid(field("install"), message));
                     }
                     if !debugger.configurations.is_empty() {
                         return Err(invalid(field("configurations"), message));
@@ -2144,6 +2181,7 @@ languages = ["cmake", "rust"]
 projects = ["dotnet", "cargo"]
 program = "bin/build-ls"
 args = ["--stdio", "--quiet"]
+install = "cargo install build-ls"
 
 [contributes.language-servers.settings]
 build.jobs = 4
@@ -2154,6 +2192,7 @@ id = "lldb"
 languages = ["rust", "cmake"]
 program = "bin/lldb-dap"
 args = ["--quiet"]
+install = "brew install llvm"
 
 [contributes.debuggers.launch]
 program = "program"
@@ -3031,13 +3070,33 @@ entry = "tiny.wasm"
                 changed("stopOnEntry = true", "stopOnEntry = 1979-05-27"),
                 "contributes.debuggers[0].configurations[0].arguments.stopOnEntry",
             ),
+            // How to get a program is one line, and not a long one.
+            (
+                changed("cargo install build-ls", " "),
+                "contributes.language-servers[1].install",
+            ),
+            (
+                changed("cargo install build-ls", "cargo\\ninstall"),
+                "contributes.language-servers[1].install",
+            ),
+            (
+                changed("brew install llvm", &"x".repeat(201)),
+                "contributes.debuggers[0].install",
+            ),
             // Only a debugger with an adapter can be started.
+            (
+                changed("id = \"scripts\"", "id = \"scripts\"\ninstall = \"it\""),
+                "contributes.debuggers[1].install",
+            ),
             (
                 changed("id = \"scripts\"", "id = \"scripts\"\nargs = []"),
                 "contributes.debuggers[1].args",
             ),
             (
-                changed("program = \"bin/lldb-dap\"\nargs = [\"--quiet\"]", ""),
+                changed(
+                    "program = \"bin/lldb-dap\"\nargs = [\"--quiet\"]\ninstall = \"brew install llvm\"",
+                    "",
+                ),
                 "contributes.debuggers[0].configurations",
             ),
             // What a launch is told: names, each once, the arguments with the program.
@@ -3179,6 +3238,8 @@ entry = "tiny.wasm"
         assert_eq!(build.languages, ["cmake", "rust"]);
         assert_eq!(build.projects, ["dotnet", "cargo"]);
         assert_eq!(build.args, ["--stdio", "--quiet"]);
+        assert_eq!(build.install.as_deref(), Some("cargo install build-ls"));
+        assert_eq!(analyzer.install, None);
         // Its settings are as written; without any it is not the same as with an empty table.
         assert_eq!(analyzer.settings, None);
         let settings = build.settings.as_ref().unwrap();
@@ -3225,6 +3286,7 @@ entry = "tiny.wasm"
         assert_eq!(manifest.debuggers[1].adapter, None);
         let adapter = manifest.debuggers[0].adapter.as_ref().unwrap();
         assert_eq!(adapter.args, ["--quiet"]);
+        assert_eq!(adapter.install.as_deref(), Some("brew install llvm"));
         let own = Path::new("/plugins/hello/bin/lldb-dap");
         assert_eq!(adapter.program_path(Path::new("/plugins/hello")), own);
         // What its adapter calls what a program is started with; nothing unless said.

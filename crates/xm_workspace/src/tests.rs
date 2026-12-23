@@ -7600,6 +7600,7 @@ fn declare_card_server_with(args: &[String], settings: Option<serde_json::Value>
         languages: vec!["card".into()],
         projects: vec!["deck".into()],
         program: fake_language_server().to_string_lossy().into_owned(),
+        install: None,
         args: args.to_vec(),
         settings,
     };
@@ -12453,6 +12454,7 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: args.iter().map(ToString::to_string).collect(),
             configurations: vec![DeclaredDebugConfiguration {
                 name: "Debug card".into(),
@@ -12534,6 +12536,7 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
         id: "compiled-debug".into(),
         languages: vec!["compiled".into()],
         program: fake_debug_adapter().to_string_lossy().into_owned(),
+        install: None,
         args: Vec::new(),
         configurations: Vec::new(),
         launch: DebugLaunchFields::default(),
@@ -12611,17 +12614,30 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
     cx.update(|_, cx| {
         let registry = cx.default_global::<DebuggerRegistry>();
         let mut missing = registry.debuggers()[0].clone();
-        missing.program = "/nowhere/xm-missing-adapter".into();
+        missing.program = "xm-missing-adapter".into();
+        missing.install = Some("cargo install it".into());
         registry.unregister_owner("cards");
         registry.register(missing);
     });
     start(cx);
     assert!(sessions(cx).is_empty());
-    let missing = said(cx).unwrap();
-    assert!(
-        missing.starts_with("The debugger card-debug was not started: "),
-        "{missing}"
-    );
+    let missing = "The debugger card-debug was not started: xm-missing-adapter is not installed, \
+                   or is not in the PATH. To get it: cargo install it";
+    assert_eq!(said(cx).as_deref(), Some(missing));
+    // Nor one that a script looks for and does not find.
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<DebuggerRegistry>();
+        let mut script = registry.debuggers()[0].clone();
+        script.program = "sh".into();
+        script.args = vec!["-c".into(), "exit 127".into()];
+        registry.unregister_owner("cards");
+        registry.register(script);
+    });
+    start(cx);
+    wait(&none, cx);
+    let missing = "The debugger card-debug was not started: a program it needs is not installed, \
+                   or is not in the PATH. To get it: cargo install it";
+    assert_eq!(said(cx).as_deref(), Some(missing));
 
     // Closing the window ends what is being debugged from it.
     declare(&[], cx);
@@ -12661,6 +12677,7 @@ fn a_debug_session_is_sent_the_breakpoints_and_what_it_answers_is_shown(cx: &mut
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: vec![format!("--record={}", record.display())],
             configurations: vec![DeclaredDebugConfiguration {
                 name: "Debug card".into(),
@@ -12847,6 +12864,7 @@ fn a_debug_session_is_sent_the_breakpoints_of_the_files_inside_its_folder_only(
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: vec![format!("--record={}", record.display())],
             configurations: vec![DeclaredDebugConfiguration {
                 name: "Debug card".into(),
@@ -12984,6 +13002,7 @@ fn a_debug_session_follows_what_its_adapter_says_of_a_breakpoint_later(cx: &mut 
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: Vec::new(),
             configurations: vec![DeclaredDebugConfiguration {
                 name: "Debug card".into(),
@@ -13082,6 +13101,7 @@ fn a_breakpoint_is_shown_on_the_line_a_debug_session_took_it_on(cx: &mut TestApp
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: Vec::new(),
             configurations: vec![DeclaredDebugConfiguration {
                 name: "Debug card".into(),
@@ -13210,6 +13230,7 @@ fn breakpoint_options_the_adapter_cannot_honour_are_shown_and_not_sent(cx: &mut 
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             // An adapter that says it can do nothing with a breakpoint but stop at it.
             args: vec!["--plain".into(), format!("--record={}", record.display())],
             configurations: vec![DeclaredDebugConfiguration {
@@ -13344,6 +13365,7 @@ fn start_debugging_asks_once_what_to_debug_a_project_with(cx: &mut TestAppContex
             id: id.into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: Vec::new(),
             configurations: configurations.iter().copied().map(configuration).collect(),
             launch: DebugLaunchFields::default(),
@@ -13464,6 +13486,7 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             // The program stops on the third line of the other file as it starts.
             args: vec![format!("--stop={}:3", b.display())],
             configurations: vec![DeclaredDebugConfiguration {
@@ -13615,6 +13638,7 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             // The program stops on the third line of the other file as it starts.
             args: vec![format!("--stop={}:3", b.display())],
             configurations: vec![DeclaredDebugConfiguration {
@@ -13771,6 +13795,7 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             // The program stops on the first line as it starts.
             args: vec![format!("--stop={}:1", a.display())],
             configurations: vec![DeclaredDebugConfiguration {
@@ -13954,6 +13979,7 @@ fn what_is_chosen_beside_the_tabs_is_run_stopped_and_debugged(cx: &mut TestAppCo
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: Vec::new(),
             configurations: Vec::new(),
             launch: DebugLaunchFields::default(),
@@ -14143,6 +14169,7 @@ fn the_variables_of_the_chosen_frame_are_listed_and_asked_for_when_opened(cx: &m
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: vec![format!("--stop={}:3", a.display())],
             configurations: vec![DeclaredDebugConfiguration {
                 name: "Debug card".into(),
@@ -14291,6 +14318,7 @@ fn declare_game_debuggers(card: &std::path::Path, dice: &std::path::Path, cx: &m
             id: format!("{language}-debug").into(),
             languages: vec![language.into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: vec![format!("--stop={}:{line}", file.display())],
             configurations: vec![DeclaredDebugConfiguration {
                 name: format!("Debug {language}").into(),
@@ -14591,6 +14619,7 @@ fn what_a_debug_session_prints_is_kept_in_an_output_channel(cx: &mut TestAppCont
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: vec!["--chatty".into()],
             configurations: vec![DeclaredDebugConfiguration {
                 name: "Debug card".into(),
@@ -16357,6 +16386,7 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: vec![record],
             configurations: vec![DeclaredDebugConfiguration {
                 name: "Debug card".into(),
@@ -16530,6 +16560,7 @@ fn what_is_debugged_is_built_first_and_not_debugged_if_that_fails(cx: &mut TestA
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: Vec::new(),
             configurations: Vec::new(),
             launch: DebugLaunchFields::default(),
@@ -16686,6 +16717,7 @@ fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut Tes
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             args: Vec::new(),
             configurations: vec![DeclaredDebugConfiguration {
                 name: "Debug card".into(),
@@ -17180,6 +17212,7 @@ fn a_run_configuration_is_added_to_the_users_file_from_a_template(cx: &mut TestA
         id: id.into(),
         languages: vec!["card".into()],
         program: "adapter".into(),
+        install: None,
         args: Vec::new(),
         configurations: match named {
             true => vec![DeclaredDebugConfiguration {
@@ -22835,11 +22868,19 @@ fn a_language_server_runs_in_a_container_and_one_without_the_commands_is_refused
             languages: vec!["card".into()],
             projects: vec!["deck".into()],
             program: "sh".into(),
+            install: None,
             args: vec!["/srv/ls.sh".into()],
             settings: None,
         };
-        cx.default_global::<LanguageServerRegistry>()
-            .register(server);
+        let missing = DeclaredLanguageServer {
+            id: "missing-ls".into(),
+            program: "no-such-card-server".into(),
+            install: Some("cargo install it".into()),
+            ..server.clone()
+        };
+        let registry = cx.default_global::<LanguageServerRegistry>();
+        registry.register(server);
+        registry.register(missing);
     });
     let opening = workspace.update_in(cx, |workspace, window, cx| {
         workspace.keep_remote(remote, window, cx);
@@ -22867,6 +22908,12 @@ fn a_language_server_runs_in_a_container_and_one_without_the_commands_is_refused
     };
     wait_until(&workspace, "what the server says", cx, &|cx| {
         !found(cx).is_empty()
+    });
+    // The one whose program is not in the container.
+    let expected = "no-such-card-server is not installed on box, or is not in the PATH of a \
+                    command there. To get it: cargo install it";
+    wait_until(&workspace, "the server that is not there", cx, &|cx| {
+        told(cx).iter().any(|text| text.contains(expected))
     });
     let machine = container.run(&["hostname"]);
     assert_eq!(found(cx), [(0..3, format!("seen on {}", machine.trim()))]);
@@ -23259,6 +23306,7 @@ fn a_language_server_of_a_folder_of_another_machine_runs_there(cx: &mut TestAppC
             languages: vec!["card".into()],
             projects: vec!["deck".into()],
             program: "no-such-card-server".into(),
+            install: Some("cargo install it".into()),
             args: Vec::new(),
             settings: None,
         };
@@ -23300,11 +23348,11 @@ fn a_language_server_of_a_folder_of_another_machine_runs_there(cx: &mut TestAppC
     assert!(program.ends_with("ssh"), "{program}");
 
     // The one that is not there is said not to be installed on that machine.
-    let missing = |cx: &mut gpui::VisualTestContext| {
-        told(cx)
-            .iter()
-            .any(|text| text.contains("is not installed on test"))
-    };
+    let expected = "The language server missing-ls in app was not started: no-such-card-server is \
+                    not installed on test, or is not in the PATH of a command there. To get it: \
+                    cargo install it";
+    let missing =
+        |cx: &mut gpui::VisualTestContext| told(cx).iter().any(|text| text.contains(expected));
     wait_until(&workspace, "the server that is not there", cx, &missing);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.leave_folder(window, cx)
@@ -24062,6 +24110,7 @@ fn a_folder_of_another_machine_is_debugged_there(cx: &mut TestAppContext) {
             id: "card-debug".into(),
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
             // The program stops on the third line of a file outside the folder.
             args: vec![
                 format!("--record={}", record.display()),

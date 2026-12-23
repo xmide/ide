@@ -103,6 +103,7 @@ impl Programs for NoPrograms {
         Err(xm_process::StartError {
             program: program.to_owned(),
             reason: "nothing can be run on a server reached by FTP".into(),
+            not_found: false,
         })
     }
 }

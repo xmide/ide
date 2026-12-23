@@ -774,11 +774,17 @@ languages = ["rust"]         # ids of `contributes.languages` of this plugin
 projects = ["cargo"]         # ids of `contributes.projects` of this plugin
 program = "rust-analyzer"
 args = []                    # optional
+install = "rustup component add rust-analyzer"   # optional: how to get the program
 ```
 
 `program` is a name looked up in the user's `PATH`, an absolute path, or a path with folders
 (`bin/server`), which is inside the plugin's folder. The server speaks the protocol on its
 standard input and output.
+
+When the program is not there, on this machine or on the one the folder is on, the user is told
+which one is missing, and then `install` as it is written: "To get it: rustup component add
+rust-analyzer". It is one line of at most 200 characters, a command or a few words, and should
+be right on every platform. The IDE only shows it: it never runs it.
 
 One server is started for each project root of the kinds named, the first time a file of one
 of its languages is opened there, in the folder of the root. A file is told only to the
@@ -837,7 +843,12 @@ id = "lldb"                  # unique in the plugin
 languages = ["rust"]         # ids of `contributes.languages` of this plugin
 program = "lldb-dap"         # optional: the adapter, named as a language server's program
 args = []                    # optional, only with a program
+install = "install LLVM, or Xcode on macOS"   # optional, only with a program: as a
+                             # language server's
 ```
+
+An adapter that a script looks for (`program = "sh"`) is known to be missing when the script ends
+with the code 127, as a shell does for a command it does not find; a server too.
 
 Without a `program`, the debugger only makes the gutter of those files take breakpoints.
 

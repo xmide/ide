@@ -1722,6 +1722,7 @@ fn register_language_servers(manifest: &Manifest, folder: &Path, cx: &mut App) {
             projects: contributed.projects.clone(),
             program: program.to_string_lossy().into_owned(),
             args: contributed.args.clone(),
+            install: contributed.install.clone(),
             // A checked manifest has nothing in them that JSON cannot say.
             settings: contributed
                 .settings
@@ -1772,6 +1773,7 @@ fn register_debuggers(manifest: &Manifest, folder: &Path, cx: &mut App) {
             languages: contributed.languages.clone(),
             program: adapter.program_path(folder).to_string_lossy().into_owned(),
             args: adapter.args.clone(),
+            install: adapter.install.clone(),
             configurations: adapter.configurations.iter().map(configuration).collect(),
             launch: DebugLaunchFields {
                 program: adapter.launch.program.clone(),

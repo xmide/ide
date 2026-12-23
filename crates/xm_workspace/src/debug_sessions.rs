@@ -55,6 +55,7 @@ use crate::debug_builds::DebugBuild;
 use crate::debug_control::DebugControl;
 use crate::debug_stop::{DebugStop, StopAnswer};
 use crate::debug_variables::VariablesAnswer;
+use crate::missing_program::{ended_not_installed, how_to_get, not_installed};
 use crate::output::OutputChannels;
 use crate::{
     CommandPalette, Notification, NotificationLevel, PaletteEvent, RunConfiguration,
@@ -89,6 +90,8 @@ pub struct DeclaredDebugger {
     /// The adapter: a path, or a name looked up in `PATH`.
     pub program: String,
     pub args: Vec<String>,
+    /// How to get the adapter, a line for the user when it is not there.
+    pub install: Option<String>,
     /// What Start Debugging starts it on; without any, only run configurations do.
     pub configurations: Vec<DeclaredDebugConfiguration>,
     /// Which fields of a launch take what a run configuration has.
@@ -648,7 +651,14 @@ impl Workspace {
         });
         let adapter = adapter.map_err(|error| {
             let id = &debugger.id;
-            format!("The debugger {id} was not started: {}.", error.reason)
+            let (why, install) = match error.not_found {
+                true => (
+                    not_installed(&error.program, None),
+                    how_to_get(debugger.install.as_deref()),
+                ),
+                false => (error.reason, String::new()),
+            };
+            format!("The debugger {id} was not started: {why}.{install}")
         })?;
 
         self.debug_sessions_started += 1;
@@ -902,7 +912,26 @@ impl Workspace {
                         ),
                         false => String::new(),
                     };
-                    let text = format!("The debugger {debugger} {exit}.{more}");
+                    let declared = &session.started_on.1.0;
+                    let missing = match session.state {
+                        DebugSessionState::Starting => ended_not_installed(
+                            exit.code,
+                            &declared.program,
+                            self.machine.as_ref().map(|it| it.as_ref()),
+                        ),
+                        _ => None,
+                    };
+                    let text = match missing {
+                        Some(missing) => {
+                            // What it printed is of use only when nobody says how to get it.
+                            let more = match &declared.install {
+                                Some(install) => how_to_get(Some(install)),
+                                None => more,
+                            };
+                            format!("The debugger {debugger} was not started: {missing}.{more}")
+                        }
+                        None => format!("The debugger {debugger} {exit}.{more}"),
+                    };
                     let level = NotificationLevel::Error;
                     notify(Notification::new(level, session.owner_name, text), cx);
                 }

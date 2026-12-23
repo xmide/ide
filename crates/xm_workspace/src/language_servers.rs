@@ -37,6 +37,7 @@ use xm_project::{FileChange, ProjectRoot};
 
 use crate::asked_project::AskedProject;
 use crate::document_sync::{OpenDocument, RoutedFile};
+use crate::missing_program::{ended_not_installed, how_to_get, not_installed};
 use crate::untold_files::UntoldFile;
 use crate::{Notification, NotificationLevel, OutputChannels, Workspace, notify};
 
@@ -56,6 +57,8 @@ pub struct DeclaredLanguageServer {
     /// A path, or a name looked up in `PATH`.
     pub program: String,
     pub args: Vec<String>,
+    /// How to get the program, a line for the user when it is not there.
+    pub install: Option<String>,
     /// The settings it is given, an object of sections. `None` if it is given none, and then
     /// it is not told that it can ask for them.
     pub settings: Option<Value>,
@@ -448,7 +451,11 @@ impl Workspace {
             }
             Err(error) => {
                 running.state = LanguageServerState::Failed;
-                report(&running, &format!("was not started: {}", error.reason), cx);
+                let (why, missing) = match error.not_found {
+                    true => (not_installed(&error.program, None), true),
+                    false => (error.reason, false),
+                };
+                report(&running, &format!("was not started: {why}"), missing, cx);
             }
         }
         running
@@ -544,19 +551,25 @@ impl Workspace {
                 return;
             }
             ServerEvent::Exited(exit) => {
+                // One that was ready is there, whatever it ends with.
+                let missing = match running.state {
+                    LanguageServerState::Starting => ended_not_installed(
+                        exit.code,
+                        &running.declared.program,
+                        machine.as_ref().map(|it| it.as_ref()),
+                    ),
+                    _ => None,
+                };
                 running.server = None;
                 running.state = LanguageServerState::Failed;
                 running.documents.clear();
                 running.problems.clear();
                 running.project = AskedProject::default();
                 running._events = None;
-                // What the shell there answers when it does not find the program.
-                let why = match (exit.code, machine) {
-                    (Some(127), Some(machine)) => format!(
-                        "is not installed on {machine}, or is not in the PATH of a command \
-                         there ({exit})"
-                    ),
-                    _ => exit.to_string(),
+                let is_missing = missing.is_some();
+                let why = match missing {
+                    Some(missing) => format!("was not started: {missing}"),
+                    None => exit.to_string(),
                 };
                 match lost {
                     true => {
@@ -564,7 +577,7 @@ impl Workspace {
                         let channels = cx.default_global::<OutputChannels>();
                         channels.append(&running.channel, &line);
                     }
-                    false => report(running, &why, cx),
+                    false => report(running, &why, is_missing, cx),
                 }
                 self.underline_diagnostics(cx);
             }
@@ -594,18 +607,21 @@ impl Running {
 }
 
 /// Tells the user, under the name of who declared it, what went wrong with a server: in a
-/// notification, and at the end of the server's output.
-fn report(running: &Running, problem: &str, cx: &mut Context<Workspace>) {
+/// notification, and at the end of the server's output. With how to get its program, if
+/// that is what is `missing`.
+fn report(running: &Running, problem: &str, missing: bool, cx: &mut Context<Workspace>) {
+    let install = running.declared.install.as_deref().filter(|_| missing);
+    let install = how_to_get(install);
     let (owner, id) = (&running.declared.owner, &running.declared.id);
     let place = match running.root.is_empty() {
         true => String::new(),
         false => format!(" in {}", running.root),
     };
     eprintln!("xmide: [{owner}] language server {id}{place} {problem}");
-    let line = format!("\n[The language server {problem}.]\n");
+    let line = format!("\n[The language server {problem}.{install}]\n");
     cx.default_global::<OutputChannels>()
         .append(&running.channel, &line);
-    let text = format!("The language server {id}{place} {problem}.");
+    let text = format!("The language server {id}{place} {problem}.{install}");
     let source = running.declared.owner_name.clone();
     notify(
         Notification::new(NotificationLevel::Error, source, text),
@@ -640,6 +656,7 @@ mod tests {
             projects: projects.iter().map(ToString::to_string).collect(),
             program: "ls".into(),
             args: Vec::new(),
+            install: None,
             settings: None,
         };
         let rust = server("rust", &["cargo"]);

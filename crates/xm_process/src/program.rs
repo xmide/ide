@@ -6,7 +6,7 @@
 //! ([`Program::wait_for_exit`]), and one that does not end is ended by force, with the
 //! processes it started ([`Program::kill`]).
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +56,9 @@ impl fmt::Display for Exit {
 pub struct StartError {
     pub program: String,
     pub reason: String,
+    /// Whether that is because the program is not there. Known only of one of this machine:
+    /// one of another ends at once instead, with what a shell answers (127).
+    pub not_found: bool,
 }
 
 impl fmt::Display for StartError {
@@ -175,6 +178,11 @@ impl Program {
         let mut child = command.spawn().map_err(|error| StartError {
             program: program.to_string(),
             reason: error.to_string(),
+            // The system says the same of a folder that is not there; and what is missing
+            // of a command that stands for the program is not the program.
+            not_found: error.kind() == ErrorKind::NotFound
+                && before_kill.is_none()
+                && command.get_current_dir().is_none_or(Path::is_dir),
         })?;
         // All three were asked for just above.
         let pipes = Pipes {
@@ -339,6 +347,19 @@ mod tests {
         // Bytes that are no text at all are not waited on.
         assert_eq!(whole_characters(b"a\xffb"), 3);
         assert_eq!(whole_characters(b""), 0);
+    }
+
+    #[test]
+    fn a_program_that_is_not_there_is_told_from_a_folder_that_is_not() {
+        let start = |program: &str, folder: &str| {
+            let started = Program::start(program, &[], &[], Path::new(folder));
+            started.err().expect("not started").not_found
+        };
+        assert!(start("xm-no-such-program", "/"));
+        assert!(start("/nowhere/xm-no-such-program", "/"));
+        assert!(!start("xm-no-such-program", "/nowhere"));
+        // It is there, and cannot be run.
+        assert!(!start("/", "/"));
     }
 
     #[test]
