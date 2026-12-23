@@ -96,10 +96,14 @@ impl Workspace {
         then: impl FnOnce(&mut Self, ReplaceReport, &mut Context<Self>) + 'static,
     ) {
         let mut report = ReplaceReport::default();
-        // There is nothing found to replace in a folder of another machine yet.
-        let Some(project) = self.project.as_ref().filter(|_| self.machine.is_none()) else {
+        let Some(project) = self.project.as_ref() else {
             return then(self, report, cx);
         };
+        // On another machine that is not connected nothing is written: said, not tried.
+        if let Some(why) = self.not_connected() {
+            report.failed.push(why);
+            return then(self, report, cx);
+        }
         let root = project.entry(project.root()).path().to_path_buf();
         self.forget_closed_tabs(cx);
         let (mut documents, mut closed) = (Vec::new(), Vec::new());

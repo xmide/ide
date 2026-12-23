@@ -6,8 +6,12 @@
 //! ([`TextSearch::start_in`](xm_project::TextSearch::start_in)): the results are its own.
 //!
 //! With `rg` there, any query: it walks the folder and reads patterns as the IDE does.
-//! Without it, `grep -F` in the files git lists (or `find`), which is sure only for text
-//! as it is typed with Match Case on; anything else is said to be not available.
+//! It passes over links, which the IDE does not when they are to files: those are found
+//! apart and given to it by name. Only files and links to files are read, by either:
+//! a link to a device or a pipe would never end. Without `rg`, `grep` in the files git lists (or
+//! `find`), which is sure only for text as it is typed: as it is with Match Case on,
+//! and with it off as a pattern of its own letters in both cases, if they are all ASCII
+//! ([`either_case`]). Anything else is said to be not available.
 //!
 //! It runs as a program of that machine, in the folder: what is searched for is an
 //! argument of its own, never part of a command, and stopping it ends it there.
@@ -28,21 +32,60 @@ use crate::remote_index::MOST_BYTES;
 /// How the script ends where the query needs `rg` and there is none.
 const NEEDS_RG: i32 = 3;
 
-/// What `sh` runs there, in the folder: `$1` is whether grep will do, `$2` what is
-/// searched for, and the rest the options of rg. It says first which of the two answers.
-const SCRIPT: &str = r#"can=$1 text=$2
-shift 2
+/// What `sh` runs there, in the folder: `$1` is how grep can do it (`grep` as text,
+/// `egrep` as a pattern, anything else not at all), `$2` what is searched for, `$3`
+/// what grep is given for it, `$4` the options of rg that are of the query, and the rest
+/// all its options. It says first which of the two answers.
+const SCRIPT: &str = r#"can=$1 text=$2 pattern=$3 flags=$4
+shift 4
+list() {
+  git ls-files -z --cached --others --exclude-standard 2>/dev/null ||
+    find . -name .git -prune -o '(' -type f -o -type l ')' -print0
+}
 if command -v rg >/dev/null 2>&1; then
   printf 'rg\0'
-  exec rg "$@" -e "$text" -- .
+  rg "$@" -e "$text" -- .
+  code=$?
+  list | XM_TEXT=$text XM_FLAGS=$flags xargs -0 sh -c '
+    for it; do
+      [ -L "$it" ] && [ -f "$it" ] &&
+        rg --no-config -l -0 -a --regex-size-limit 16M $XM_FLAGS -e "$XM_TEXT" -- "$it"
+    done
+    exit 0' sh
+  exit $code
 fi
-[ "$can" = grep ] || exit 3
+case $can in
+  grep) how=-F ;;
+  egrep) how=-E ;;
+  *) exit 3 ;;
+esac
 printf 'grep\n'
-{ git ls-files -z --cached --others --exclude-standard 2>/dev/null ||
-  find . -name .git -prune -o -type f -print0; } |
-  LC_ALL=C xargs -0 grep -l -F -e "$text" --
+list | xargs -0 sh -c 'for it; do [ -f "$it" ] && printf "%s\0" "$it"; done; exit 0' sh |
+  LC_ALL=C xargs -0 grep -l $how -e "$pattern" --
 exit 0
 "#;
+
+/// A pattern for `grep -E` that finds `text` whatever the case of its letters, as the
+/// IDE does when Match Case is off: each letter in both cases, and with the two that
+/// are letters of ASCII in another case only (the Kelvin sign, the long s). `None` if
+/// `text` is not all ASCII: how grep would take the others depends on the machine.
+fn either_case(text: &str) -> Option<String> {
+    if !text.is_ascii() {
+        return None;
+    }
+    let mut pattern = String::new();
+    for letter in text.chars() {
+        let (lower, upper) = (letter.to_ascii_lowercase(), letter.to_ascii_uppercase());
+        match lower {
+            'k' => pattern.push_str("(k|K|\u{212a})"),
+            's' => pattern.push_str("(s|S|\u{17f})"),
+            _ if lower != upper => pattern.extend(['[', lower, upper, ']']),
+            _ if r"\.[]()*+?{}|^$".contains(letter) => pattern.extend(['\\', letter]),
+            _ => pattern.push(letter),
+        }
+    }
+    Some(pattern)
+}
 
 /// The options of rg that make it look where the IDE looks on this machine: every file
 /// that is not ignored, hidden ones too, whatever is in them, and patterns as large.
@@ -69,17 +112,21 @@ pub(crate) fn candidates_there(
 ) -> Candidates {
     let text = query.text.clone();
     let lines = text.contains(['\n', '\r']);
-    let grep = !query.regex && query.match_case;
+    let (can, pattern) = match (query.regex, query.match_case) {
+        (false, true) => ("grep", text.clone()),
+        (false, false) => match either_case(&text) {
+            Some(pattern) => ("egrep", pattern),
+            None => ("rg", String::new()),
+        },
+        (true, _) => ("rg", String::new()),
+    };
+    let ignore_case = (!query.match_case).then_some("-i");
+    let as_typed = (!query.regex).then_some("-F");
+    let flags: Vec<_> = ignore_case.into_iter().chain(as_typed).collect();
     let mut args = vec!["-c".to_owned(), SCRIPT.to_owned(), "sh".to_owned()];
-    args.push(if grep { "grep" } else { "rg" }.to_owned());
-    args.push(text);
+    args.extend([can.to_owned(), text, pattern, flags.join(" ")]);
     args.extend(RG.map(str::to_owned));
-    if !query.match_case {
-        args.push("-i".to_owned());
-    }
-    if !query.regex {
-        args.push("-F".to_owned());
-    }
+    args.extend(flags.into_iter().map(str::to_owned));
     let literal = !query.regex;
     Box::new(move |cancelled| {
         // Nothing matches across lines, and both programs would read it otherwise.
@@ -123,8 +170,8 @@ pub(crate) fn candidates_there(
         let exit = program.wait_for_exit();
         if exit.code == Some(NEEDS_RG) {
             return Err(format!(
-                "Without rg (ripgrep) on {machine}, only text as it is typed, with Match Case \
-                 on, can be searched for there."
+                "Without rg (ripgrep) on {machine}, only text as it is typed can be searched \
+                 for there, and with Match Case off only if all of it is plain ASCII."
             ));
         }
         let names = if let Some(names) = answered.strip_prefix(b"rg\0") {
@@ -189,15 +236,54 @@ mod tests {
 
     use super::*;
 
+    /// The programs of this machine as one without rg has them: `PATH` is a folder with
+    /// links to the few the script needs.
+    struct WithoutRg(PathBuf);
+
+    impl WithoutRg {
+        fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("xmide-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            for program in ["sh", "grep", "find", "xargs", "git"] {
+                let places = ["/bin", "/usr/bin"].map(|place| PathBuf::from(place).join(program));
+                if let Some(place) = places.iter().find(|place| place.is_file()) {
+                    std::os::unix::fs::symlink(place, folder.join(program)).unwrap();
+                }
+            }
+            Self(folder)
+        }
+    }
+
+    impl Programs for WithoutRg {
+        fn start(
+            &self,
+            program: &str,
+            args: &[String],
+            _: &[(String, String)],
+            folder: &std::path::Path,
+        ) -> Result<(xm_process::Program, xm_process::Pipes), xm_process::StartError> {
+            let path = ("PATH".to_owned(), self.0.display().to_string());
+            LocalPrograms.start(program, args, &[path], folder)
+        }
+    }
+
     /// What a search finds with the candidates of the script, run on this machine, and
     /// what a walk of the same folder finds.
     fn both(
         root: &std::path::Path,
         query: &SearchQuery,
     ) -> (Result<Vec<FileMatches>, String>, Vec<FileMatches>) {
+        both_with(Arc::new(LocalPrograms), root, query)
+    }
+
+    fn both_with(
+        programs: Arc<dyn Programs>,
+        root: &std::path::Path,
+        query: &SearchQuery,
+    ) -> (Result<Vec<FileMatches>, String>, Vec<FileMatches>) {
         let scope = SearchScope::default();
         let walked = TextSearch::start(root, query, &scope, HashMap::new()).unwrap();
-        let programs = Arc::new(LocalPrograms);
         let candidates = candidates_there(programs, root.to_path_buf(), query, "there".into());
         let files = Arc::new(LocalFiles);
         let mut search =
@@ -215,6 +301,9 @@ mod tests {
             ("src/-n", "foo -e\n"),
             ("src/b c.txt", "nothing\n$(touch made) `touch made`\n"),
             (".hidden/d.rs", "FOO\n"),
+            ("src/units.txt", "300 \u{212a} and a long \u{17f}\n"),
+            ("linked/e.rs", "foo in a folder that is linked to\n"),
+            ("target/f.rs", "foo that is ignored and linked to\n"),
             ("target/out.rs", "foo\n"),
             (".gitignore", "target/\n"),
         ];
@@ -223,6 +312,15 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
+        // Links: one to a file is searched, by its own name; one to a folder is not gone
+        // into; one that is ignored, or leads nowhere, is not searched.
+        let link = |to: &str, name: &str| {
+            std::os::unix::fs::symlink(root.join(to), root.join(name)).unwrap();
+        };
+        link("a.rs", "src/link.rs");
+        link("linked", "src/folder");
+        link("target/f.rs", "target/link.rs");
+        link("none", "src/broken.rs");
         let has = |program: &str| {
             let found = std::process::Command::new(program)
                 .arg("--version")
@@ -262,12 +360,40 @@ mod tests {
         }
         assert!(!root.join("made").exists());
         let (found, walked) = both(&root, &query("foo", false, true));
-        assert_eq!(walked.len(), 2);
-        assert_eq!(found.unwrap()[1].path, "src/-n");
+        let paths: Vec<_> = walked.iter().map(|it| it.path.as_str()).collect();
+        assert_eq!(paths, ["a.rs", "linked/e.rs", "src/-n", "src/link.rs"]);
+        assert_eq!(found, Ok(walked));
+
+        // The same where there is no rg, and there also ignoring case: each letter in
+        // both cases, with the two that have a third. Not what is not ASCII, nor patterns.
+        let without = Arc::new(WithoutRg::new("there-path"));
+        let asked = [
+            ("foo", true),
+            ("FOO", false),
+            ("K", false),
+            ("LONG S", false),
+        ];
+        let asked = asked
+            .iter()
+            .chain(&[("f.o", false), ("(touch", false), ("none", false)]);
+        for (text, match_case) in asked {
+            let (found, walked) =
+                both_with(without.clone(), &root, &query(text, false, *match_case));
+            assert_eq!(found, Ok(walked), "{text}");
+        }
+        let (_, units) = both(&root, &query("k", false, false));
+        assert!(units.iter().any(|it| it.path == "src/units.txt"));
+        for query in [query("fo\u{f3}", false, false), query("f[o]+", true, true)] {
+            let (found, _) = both_with(without.clone(), &root, &query);
+            let why = found.unwrap_err();
+            assert!(why.starts_with("Without rg (ripgrep) on there"), "{why}");
+        }
+        let _ = std::fs::remove_dir_all(&without.0);
 
         // Anything else: the same with rg, and said to need it without.
         for query in [query("foo", false, false), query("f[o]+\\b", true, true)] {
             let (found, walked) = both(&root, &query);
+            assert!(!walked.is_empty());
             match has("rg") {
                 true => assert_eq!(found, Ok(walked), "{query:?}"),
                 false => assert!(
@@ -287,7 +413,7 @@ mod tests {
             "x".into(),
         );
         assert_eq!(
-            slow(&AtomicBool::new(true)).map(|it| it.len() <= 2),
+            slow(&AtomicBool::new(true)).map(|it| it.len() <= 4),
             Ok(true)
         );
         let _ = std::fs::remove_dir_all(&root);

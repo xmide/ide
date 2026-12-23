@@ -302,6 +302,9 @@ impl SearchPanel {
             let Ok(Some(search)) = started else {
                 return;
             };
+            // A new query, or none, drops this task while the search is waited on over
+            // there: this is what stops it then, and what runs for it on another machine.
+            let _stops = search.stops_when_dropped();
             // `TextSearch` waits for each file: on a background thread, one at a time.
             let search = Arc::new(Mutex::new(search));
             loop {
