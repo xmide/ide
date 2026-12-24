@@ -193,6 +193,8 @@ pub struct Editor {
     /// The closing brackets and quotes that came with their opening ones and can be typed
     /// over. See `auto_close.rs`.
     pub(crate) auto_closed: crate::auto_close::AutoClosed,
+    /// The snippet that is being filled in. See `filling.rs`.
+    pub(crate) filling: Option<crate::filling::Filling>,
     /// The brackets last shown. See `brackets.rs`.
     pub(crate) brackets: crate::brackets::BracketPair,
     /// What is selected, if it is words selected one after another from a cursor. See
@@ -335,6 +337,7 @@ impl Editor {
             selections: Selections::default(),
             marked: None,
             auto_closed: Default::default(),
+            filling: None,
             brackets: Default::default(),
             selected_words: None,
             selected_box: None,
@@ -503,6 +506,7 @@ impl Editor {
 
     /// Goes back to one cursor: of several selections, only the primary is left.
     pub(crate) fn remove_secondary_cursors(&mut self, cx: &mut Context<Self>) {
+        self.stop_filling(cx);
         self.set_selection(self.selection(), cx);
     }
 
@@ -679,6 +683,7 @@ impl Editor {
                     Selection::new(moved(selection.anchor()), moved(selection.head()))
                 };
                 self.selections = self.selections.map(moved);
+                self.filling = None;
                 self.marked = None;
                 self.hide_hover(cx);
                 self.hide_completions(cx);
@@ -709,6 +714,7 @@ impl Editor {
     ) {
         self.selections = selections.into();
         self.auto_closed.keep_around(&self.selections);
+        self.keep_filling();
         // What is typed after moving is another undo step.
         self.close_undo_group(cx);
         self.show_cursor(cx);
@@ -1137,6 +1143,7 @@ impl Editor {
         });
         self.auto_closed
             .follow(&fitted, version, self.document_version);
+        self.fill_with(&fitted, version);
         if let Some(after) = after {
             self.selections = after;
         }
@@ -1166,6 +1173,7 @@ impl Editor {
         if let Some(selections) = self.update_document(cx, step) {
             self.selections = self.clipped(&selections);
         }
+        self.filling = None;
         cx.emit(EditorEvent::Edited);
         self.show_cursor(cx);
     }
@@ -2040,7 +2048,8 @@ impl Render for Editor {
         // `track_focus` ties the element to the focus handle: a click on it gives the editor
         // the focus. The key context is what the editor's key bindings are scoped to.
         let single_line = self.single_line;
-        let several = self.selections.len() > 1;
+        // Escape also leaves a snippet that is being filled in.
+        let several = self.selections.len() > 1 || self.fills_snippet();
         let hover = self.render_hover(window, cx);
         let line_view = self.render_line_view(visible_lines.clone());
         let completions = self.render_completions(window, cx);

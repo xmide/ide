@@ -590,9 +590,14 @@ pub(crate) fn handle_actions(
             editor.complete_or(Editor::insert_newline, cx)
         }))
         .on_action(cx.listener(|editor, _: &InsertTab, _window, cx| {
-            editor.complete_or(Editor::insert_tab, cx)
+            let tab = |editor: &mut Editor, cx: &mut Context<Editor>| {
+                editor.go_to_stop_or(false, Editor::insert_tab, cx)
+            };
+            editor.complete_or(tab, cx)
         }))
-        .on_action(cx.listener(|editor, _: &Outdent, _window, cx| editor.outdent(cx)))
+        .on_action(cx.listener(|editor, _: &Outdent, _window, cx| {
+            editor.go_to_stop_or(true, Editor::outdent, cx)
+        }))
         .on_action(
             cx.listener(|editor, _: &ToggleLineComment, _window, cx| {
                 editor.toggle_line_comment(cx)

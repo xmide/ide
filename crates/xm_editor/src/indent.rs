@@ -183,7 +183,7 @@ impl Editor {
     }
 
     /// A level of indentation, as this text writes it.
-    fn level_text(&self, cx: &Context<Self>) -> String {
+    pub(crate) fn level_text(&self, cx: &Context<Self>) -> String {
         match self.document().read(cx).indentation() {
             Indentation::Tab => "\t".to_owned(),
             Indentation::Spaces(level) => " ".repeat(level),

@@ -36,6 +36,7 @@ mod decorations;
 mod display;
 mod document;
 mod editor;
+mod filling;
 mod find;
 mod focused;
 mod fold;
@@ -53,6 +54,7 @@ mod row_moves;
 mod scroll;
 pub mod settings;
 mod signature;
+mod snippet;
 mod wrap;
 
 pub use actions::*;
