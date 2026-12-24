@@ -137,6 +137,7 @@ mod remote_reach;
 mod remote_search;
 mod remote_state;
 mod replace;
+mod run_before;
 mod run_compounds;
 mod run_configurations;
 mod run_controls;
@@ -773,6 +774,8 @@ pub struct Workspace {
     run_controls: Entity<run_controls::RunControls>,
     /// The programs of run configurations started in this window: the last of each.
     runs: Vec<running::Run>,
+    /// The configurations that wait for what runs before them. See `run_before.rs`.
+    run_chains: Vec<run_before::RunChain>,
     /// What they wrote as problems.
     run_problems: run_problems::RunProblems,
     runs_started: u64,
@@ -1018,6 +1021,7 @@ impl Workspace {
             chosen_run: None,
             run_controls,
             runs: Vec::new(),
+            run_chains: Vec::new(),
             run_problems: run_problems::RunProblems::default(),
             runs_started: 0,
             test_marks: test_markers::TestMarks::default(),

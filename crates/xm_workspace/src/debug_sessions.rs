@@ -494,8 +494,23 @@ impl Workspace {
 
     /// Debugs the run configuration `id` that `owner` found in `root`, with what it says
     /// it is debugged with: a session of that debugger, in the root, once it is built if
-    /// it says how. Where it cannot be, the user is told why.
+    /// it says how. Where it cannot be, the user is told why. What it says runs before it
+    /// is run first (see `run_before.rs`).
     pub fn debug_run(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.start_before(owner, root, id, true, cx).is_none() {
+            self.debug_run_alone(owner, root, id, window, cx);
+        }
+    }
+
+    /// [`Self::debug_run`], without what runs before it.
+    pub(crate) fn debug_run_alone(
         &mut self,
         owner: &str,
         root: &Path,

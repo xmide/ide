@@ -18225,6 +18225,142 @@ fn a_command_lists_what_can_be_run_and_runs_the_chosen_one(cx: &mut TestAppConte
 
 #[cfg(unix)]
 #[gpui::test]
+fn a_run_of_the_user_waits_for_what_it_says_runs_before_it(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("run-before", &["a.txt", ".xmide/run.toml"]);
+    let home = folder.0.canonicalize().unwrap();
+    let run = |name: &str, script: &str, before: &str| {
+        format!(
+            "[[run]]\nname = \"{name}\"\nprogram = \"sh\"\nargs = [\"-c\", \"{script}\"]\n\
+             before = [{before}]\n"
+        )
+    };
+    let file = [
+        run("Fetch", "echo fetch >> log", ""),
+        run("Build", "echo build >> log", "\"Fetch\""),
+        run(
+            "Serve",
+            "echo serve >> log; sleep 600",
+            "\"Build\", \"Fetch\"",
+        ),
+        run("Bad", "exit 3", ""),
+        run("After bad", "echo never >> log", "\"Bad\", \"Fetch\""),
+        run("Slow", "sleep 600", ""),
+        run("After slow", "echo never >> log", "\"Slow\", \"Fetch\""),
+    ];
+    std::fs::write(home.join(".xmide/run.toml"), file.concat()).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    let runs = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let short = |run: &RunState| format!("{} {:?}", run.id, run.status);
+            workspace.runs().map(short).collect()
+        })
+    };
+    let wait = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while runs(cx) != expected {
+            let late = start.elapsed() > std::time::Duration::from_secs(20);
+            assert!(!late, "{:?}", runs(cx));
+            workspace.update(cx, |workspace, cx| workspace.sync_run_roots(cx));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let user = crate::USER_RUN_OWNER;
+    let start = |id: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.start_run(user, &home, id, cx))
+    };
+    let goes = |id: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.run_status(user, &home, id) == Some(&RunStatus::Running)
+        })
+    };
+    let log = || std::fs::read_to_string(home.join("log")).unwrap_or_default();
+    // Once the file was read.
+    let asked = std::time::Instant::now();
+    while !start("Serve", cx) {
+        assert!(asked.elapsed() < std::time::Duration::from_secs(20));
+        workspace.update(cx, |workspace, cx| workspace.sync_run_roots(cx));
+        cx.run_until_parked();
+    }
+
+    // What it names, and what those name, one after another, each once; then itself.
+    // It counts as running from the first, and is not started twice.
+    assert!(goes("Serve", cx) && !start("Serve", cx));
+    let ended = "Exited(Some(0))";
+    let all = [
+        format!("Fetch {ended}"),
+        format!("Build {ended}"),
+        "Serve Running".into(),
+    ];
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    wait(&all, cx);
+    let start_time = std::time::Instant::now();
+    while log() != "fetch\nbuild\nserve\n" {
+        assert!(
+            start_time.elapsed() < std::time::Duration::from_secs(20),
+            "{}",
+            log()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(workspace.update(cx, |workspace, _| workspace.stop_run(user, &home, "Serve")));
+    wait(&[all[0], all[1], "Serve Stopped"], cx);
+    assert!(!goes("Serve", cx));
+
+    // One that fails: what follows does not start, and the user is told which.
+    assert!(start("After bad", cx));
+    wait(
+        &[all[0], all[1], "Serve Stopped", "Bad Exited(Some(3))"],
+        cx,
+    );
+    let said = "After bad was not started: Bad, which runs before it, ended with the code 3.";
+    assert_eq!(told(cx), [said]);
+    assert!(!goes("After bad", cx));
+    assert_eq!(log(), "fetch\nbuild\nserve\n");
+
+    // Stopped while one before it runs: that one is stopped, and nothing else starts.
+    assert!(start("After slow", cx));
+    wait(
+        &[
+            all[0],
+            all[1],
+            "Serve Stopped",
+            "Bad Exited(Some(3))",
+            "Slow Running",
+        ],
+        cx,
+    );
+    assert!(goes("After slow", cx));
+    assert!(workspace.update(cx, |workspace, _| workspace.stop_run(
+        user,
+        &home,
+        "After slow"
+    )));
+    wait(
+        &[
+            all[0],
+            all[1],
+            "Serve Stopped",
+            "Bad Exited(Some(3))",
+            "Slow Stopped",
+        ],
+        cx,
+    );
+    assert!(!goes("After slow", cx));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    assert_eq!(runs(cx).len(), 5);
+    assert_eq!(
+        (told(cx).len(), log()),
+        (1, "fetch\nbuild\nserve\n".to_owned())
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn run_last_starts_again_what_was_started_last_and_stop_ends_what_runs(cx: &mut TestAppContext) {
     let folder = TestFolder::new("run-last", &["cards.toml"]);
     let home = folder.0.canonicalize().unwrap();
@@ -18394,7 +18530,7 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
     assert!(wrong(&debugged("debugger = \"d\"\nrequest = \"run\"")).contains("attach"));
     let compounds = "[[compound]]\nname = \"All\"\n\
                      runs = [\"Serve\", { name = \"Deal\", root = \"app\" }]\n";
-    let (runs, said) = parse_user_file(compounds, std::path::Path::new("/home")).unwrap();
+    let (runs, said, _) = parse_user_file(compounds, std::path::Path::new("/home")).unwrap();
     let member = |root: &str, name: &str| CompoundMember {
         root: root.into(),
         name: name.into(),
@@ -19235,7 +19371,7 @@ fn the_users_run_file_is_opened_and_written_with_an_example_if_missing(cx: &mut 
     let home = std::path::Path::new("/home");
     assert_eq!(
         parse_user_file(USER_RUN_EXAMPLE, home),
-        Ok((Vec::new(), Vec::new()))
+        Ok((Vec::new(), Vec::new(), Vec::new()))
     );
     let without_marks: Vec<_> = USER_RUN_EXAMPLE
         .lines()
@@ -19246,7 +19382,7 @@ fn the_users_run_file_is_opened_and_written_with_an_example_if_missing(cx: &mut 
                 .unwrap_or(line)
         })
         .collect();
-    let (runs, compounds) = parse_user_file(&without_marks.join("\n"), home).unwrap();
+    let (runs, compounds, _) = parse_user_file(&without_marks.join("\n"), home).unwrap();
     let [serve] = &runs[..] else {
         panic!("one configuration: {runs:?}");
     };
@@ -19444,7 +19580,7 @@ fn a_run_configuration_is_added_to_the_users_file_from_a_template(cx: &mut TestA
         assert!(parse_user_file(&entry, home).is_ok(), "{entry}");
         file += &format!("{entry}\n");
     }
-    let (runs, _) = parse_user_file(&file, home).unwrap();
+    let (runs, ..) = parse_user_file(&file, home).unwrap();
     let names: Vec<_> = runs.iter().map(|run| run.label.as_str()).collect();
     let expected = [
         "New Configuration",
@@ -19572,6 +19708,21 @@ fn what_is_wrong_in_the_users_run_file_is_marked_where_it_is(cx: &mut TestAppCon
         marked(&compound),
         Some((expected.0.into(), expected.1.into()))
     );
+
+    // What runs before is another [[run]] of the file, and comes to an end.
+    let before = |a: &str, b: &str| {
+        format!("{good}before = [{a}]\n\n[[run]]\nname = \"B\"\nprogram = \"b\"\nbefore = [{b}]\n")
+    };
+    assert_eq!(marked(&before("\"B\"", "")), None);
+    let missing = "run 2: 'before' names \"C\", which is not a [[run]] of this file";
+    let expected = Some(("[[run]]".to_owned(), missing.to_owned()));
+    assert_eq!(marked(&before("\"B\"", "\"C\"")), expected);
+    let circle = "run 1: 'before' goes round in a circle: A, B, A";
+    let expected = Some(("[[run]]".to_owned(), circle.to_owned()));
+    assert_eq!(marked(&before("\"B\"", "\"A\"")), expected);
+    let own = "run 2: 'before' goes round in a circle: B, B";
+    let (_, message) = marked(&before("", "\"B\"")).unwrap();
+    assert_eq!(message, own);
 
     // In the window: the file of the open folder is marked as it is opened.
     let folder = TestFolder::new("run-marks", &["a.txt"]);

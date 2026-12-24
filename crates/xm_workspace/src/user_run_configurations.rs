@@ -20,6 +20,13 @@
 //!
 //! In the texts of the arguments, at any depth, `${root}` is the open folder.
 //!
+//! A `[[run]]` can also say what runs before it (see `run_before.rs`): other `[[run]]` of
+//! the file, by their names, one after another, each when the one before ended well.
+//!
+//! ```toml
+//! before = ["Build", "Migrate"]
+//! ```
+//!
 //! What the configuration is run with need not be said again for the adapter, if its
 //! debugger says how its adapter calls it (decision-56): the folder and the environment are
 //! filled in where `arguments` leaves them out, and so are the program and its arguments
@@ -48,6 +55,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::run_before::{RunBefore, circle_before};
 use crate::run_compounds::member_root;
 use crate::{BuildStep, CompoundMember, DebugStart, RunCompound, RunConfiguration, RunDebug};
 
@@ -130,6 +138,8 @@ struct Entry {
     cwd: Option<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    #[serde(default)]
+    before: Vec<String>,
     debug: Option<DebugEntry>,
 }
 
@@ -184,8 +194,9 @@ fn argument(value: toml::Value, root: &str) -> Result<serde_json::Value, String>
     })
 }
 
-/// What a [`USER_RUN_FILE`] says: the configurations and the compounds.
-pub type UserRuns = (Vec<RunConfiguration>, Vec<RunCompound>);
+/// What a [`USER_RUN_FILE`] says: the configurations, the compounds, and what runs before
+/// each configuration that names something.
+pub type UserRuns = (Vec<RunConfiguration>, Vec<RunCompound>, Vec<RunBefore>);
 
 /// The configurations the text of a [`USER_RUN_FILE`] of `folder` describes, in its order.
 ///
@@ -193,7 +204,7 @@ pub type UserRuns = (Vec<RunConfiguration>, Vec<RunCompound>);
 /// What is wrong with it, for the user: it is not TOML, has something unknown, or a
 /// configuration without a name or a program, or debugged with something that cannot be.
 pub fn parse_user_runs(text: &str, folder: &Path) -> Result<Vec<RunConfiguration>, String> {
-    parse_user_file(text, folder).map(|(runs, _)| runs)
+    parse_user_file(text, folder).map(|(runs, ..)| runs)
 }
 
 /// What the text of a [`USER_RUN_FILE`] of `folder` describes: the configurations and
@@ -204,7 +215,13 @@ pub fn parse_user_runs(text: &str, folder: &Path) -> Result<Vec<RunConfiguration
 pub fn parse_user_file(text: &str, folder: &Path) -> Result<UserRuns, String> {
     let file: File = toml::from_str(text).map_err(|error| error.message().to_string())?;
     let mut all = Vec::new();
-    for (index, entry) in file.run.into_iter().enumerate() {
+    // What each names to run before it, with which entry it is.
+    let mut before: Vec<(usize, RunBefore)> = Vec::new();
+    for (index, mut entry) in file.run.into_iter().enumerate() {
+        let names = std::mem::take(&mut entry.before);
+        if !names.is_empty() {
+            before.push((index, (entry.name.clone(), names)));
+        }
         let empty = [("name", &entry.name), ("program", &entry.program)];
         if let Some((field, _)) = empty.iter().find(|(_, value)| value.trim().is_empty()) {
             return Err(format!("run {}: '{field}' must not be empty", index + 1));
@@ -251,6 +268,25 @@ pub fn parse_user_file(text: &str, folder: &Path) -> Result<UserRuns, String> {
             debug,
         });
     }
+    // What runs before is of the file, and comes to an end.
+    for (index, (_, names)) in &before {
+        let is_one = |name: &&String| all.iter().any(|it: &RunConfiguration| it.label == **name);
+        if let Some(name) = names.iter().find(|name| !is_one(name)) {
+            let text = "which is not a [[run]] of this file";
+            return Err(format!(
+                "run {}: 'before' names \"{name}\", {text}",
+                index + 1
+            ));
+        }
+    }
+    let before: Vec<RunBefore> = before.into_iter().map(|(_, it)| it).collect();
+    if let Some(circle) = circle_before(&before) {
+        let index = all.iter().position(|it| it.label == circle[0]);
+        let (index, circle) = (index.map_or(1, |index| index + 1), circle.join(", "));
+        return Err(format!(
+            "run {index}: 'before' goes round in a circle: {circle}"
+        ));
+    }
     let mut compounds: Vec<RunCompound> = Vec::new();
     for (index, entry) in file.compound.into_iter().enumerate() {
         let wrong = match () {
@@ -274,7 +310,7 @@ pub fn parse_user_file(text: &str, folder: &Path) -> Result<UserRuns, String> {
                 .collect(),
         });
     }
-    Ok((all, compounds))
+    Ok((all, compounds, before))
 }
 
 /// What is wrong in `text`, the text of a [`USER_RUN_FILE`] of `folder`, and where: the

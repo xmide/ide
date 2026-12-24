@@ -209,6 +209,8 @@ pub(crate) struct RunRoots {
     user_error: Option<String>,
     /// The compounds that file says (see `run_compounds.rs`).
     pub(crate) compounds: Vec<crate::RunCompound>,
+    /// What that file says runs before each of its configurations (see `run_before.rs`).
+    pub(crate) before: Vec<crate::run_before::RunBefore>,
     /// The text of that file in a folder of another machine, as last read: `None` if
     /// there is none. It is read again when what can be run may have changed.
     user_there: Option<String>,
@@ -396,12 +398,16 @@ impl Workspace {
         // A file that cannot be read as one leaves what was listed.
         let mut wrong = None;
         match user {
-            Some((folder, Ok((said, compounds)))) => {
+            Some((folder, Ok((said, compounds, before)))) => {
                 all.set(USER_RUN_OWNER, folder, said);
                 self.run_roots.compounds = compounds;
+                self.run_roots.before = before;
             }
             Some((_, Err(error))) => wrong = Some(error),
-            None => self.run_roots.compounds.clear(),
+            None => {
+                self.run_roots.compounds.clear();
+                self.run_roots.before.clear();
+            }
         }
         all.leave_roots(&self.run_roots.roots, &wanted);
         self.run_roots.roots = wanted;

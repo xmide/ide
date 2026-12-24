@@ -94,6 +94,21 @@ impl Workspace {
 
     /// How the last run of a configuration stands, if it was started.
     pub fn run_status(&self, owner: &str, root: &Path, id: &str) -> Option<&RunStatus> {
+        // One that waits for what runs before it is on its way.
+        static WAITING: RunStatus = RunStatus::Running;
+        if self.waits_to_run(owner, root, id) {
+            return Some(&WAITING);
+        }
+        self.run_status_alone(owner, root, id)
+    }
+
+    /// How the last run of the program of a configuration stands, whatever runs before it.
+    pub(crate) fn run_status_alone(
+        &self,
+        owner: &str,
+        root: &Path,
+        id: &str,
+    ) -> Option<&RunStatus> {
         let mut runs = self.runs.iter();
         let run = runs.find(|run| run.is(owner, root, id))?;
         Some(&run.state.status)
@@ -101,8 +116,24 @@ impl Workspace {
 
     /// Starts the configuration `id` that `owner` found in `root`: its program, in its
     /// folder, printing to its output channel, which is emptied first. Whether it was:
-    /// not if there is no such configuration, or it is already running.
+    /// not if there is no such configuration, or it is already running. What it says runs
+    /// before it is started first, and it follows (see `run_before.rs`).
     pub fn start_run(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.run_status_alone(owner, root, id) == Some(&RunStatus::Running) {
+            return false;
+        }
+        let waits = self.start_before(owner, root, id, false, cx);
+        waits.unwrap_or_else(|| self.start_run_alone(owner, root, id, cx))
+    }
+
+    /// [`Self::start_run`], without what runs before it.
+    pub(crate) fn start_run_alone(
         &mut self,
         owner: &str,
         root: &Path,
@@ -129,6 +160,9 @@ impl Workspace {
     /// Stops the run of a configuration, with the processes its program started. Its
     /// status follows when it has ended. Whether it was running.
     pub fn stop_run(&mut self, owner: &str, root: &Path, id: &str) -> bool {
+        if self.stop_before(owner, root, id) {
+            return true;
+        }
         let mut runs = self.runs.iter_mut();
         let Some(run) = runs.find(|run| run.is(owner, root, id)) else {
             return false;
@@ -159,6 +193,7 @@ impl Workspace {
 
     /// Takes the run of a configuration off the list. If it goes, its program is killed.
     pub(crate) fn forget_run(&mut self, owner: &str, root: &Path, id: &str) {
+        self.stop_before(owner, root, id);
         self.runs.retain(|run| !run.is(owner, root, id));
     }
 
@@ -333,6 +368,7 @@ impl Workspace {
         let Some(run) = runs.find(|run| run.serial == serial) else {
             return;
         };
+        let mut ended = None;
         let written = match event {
             RunEvent::Output(bytes) => {
                 // A character cut in two is shown once it is whole.
@@ -367,16 +403,22 @@ impl Workspace {
                 run.state.status = status;
                 run.say(&line, cx);
                 cx.notify();
+                ended = Some(run.state.clone());
                 written
             }
         };
         let (folder, root) = (run.folder.clone(), run.state.root.clone());
         self.problems_written(serial, &folder, &root, written, cx);
+        // What waited for it goes on.
+        if let Some(run) = ended {
+            self.run_before_ended(&run.owner, &run.root, &run.id, &run.status, cx);
+        }
     }
 
     /// Another folder is opened, or the window closes: what runs is stopped, and what the
     /// runs printed goes with them.
     pub(crate) fn stop_runs(&mut self, cx: &mut Context<Self>) {
+        self.run_chains.clear();
         let runs = std::mem::take(&mut self.runs);
         if runs.is_empty() {
             return;
