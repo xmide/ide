@@ -276,7 +276,7 @@ pub use test_explorer::{
     test_coverage, test_output,
 };
 pub use test_markers::TEST_MARKERS;
-pub use tests_panel::{TestRow, TestSaid, TestsPanel};
+pub use tests_panel::{CoverageRow, TestRow, TestSaid, TestsPanel};
 pub use theme_choices::{ChooseIconTheme, ChooseTheme, ThemeChoices, ThemeList};
 pub use themes::{init_themes, register_theme_settings};
 pub use this_machine::LocalWindows;
@@ -364,6 +364,8 @@ actions!(
         AttachToProcess,
         StopDebugging,
         RefreshTests,
+        RunTestsWithCoverage,
+        ClearTestCoverage,
         RunLast,
         PickRun,
         EditRunConfigurations,
@@ -560,6 +562,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     )?;
     registry.register("workspace.stop_debugging", "Stop Debugging", StopDebugging)?;
     registry.register("workspace.refresh_tests", "Tests: Refresh", RefreshTests)?;
+    registry.register(
+        "workspace.run_tests_with_coverage",
+        "Tests: Run All With Coverage",
+        RunTestsWithCoverage,
+    )?;
+    registry.register(
+        "workspace.clear_test_coverage",
+        "Tests: Clear Coverage",
+        ClearTestCoverage,
+    )?;
     registry.register("workspace.run_last", "Run: Run Last", RunLast)?;
     registry.register(
         "workspace.run_configuration",
@@ -1519,6 +1531,12 @@ impl Render for Workspace {
                 this.attach_to_process(window, cx)
             }))
             .on_action(cx.listener(|this, _: &RefreshTests, _, cx| this.refresh_tests(cx)))
+            .on_action(cx.listener(|this, _: &RunTestsWithCoverage, _, cx| {
+                this.run_tests_with_coverage(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ClearTestCoverage, _, cx| {
+                this.clear_test_coverage(cx);
+            }))
             .on_action(cx.listener(|this, part: &OpenMainMenu, window, cx| {
                 this.open_main_menu(&part.0, window, cx);
             }))

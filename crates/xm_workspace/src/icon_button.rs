@@ -38,6 +38,32 @@ pub(crate) fn row_button(id: String, title: String, drawing: Icon, cx: &App) -> 
         .hover(move |button| button.bg(colors.border))
 }
 
+/// As [`row_button`], with a sign in place of an icon, where the set has none for it.
+pub(crate) fn sign_row_button(
+    id: String,
+    title: String,
+    sign: &'static str,
+    cx: &App,
+) -> Stateful<Div> {
+    let colors = xm_theme::colors(cx);
+    let (selector, title) = (id.clone(), SharedString::from(title));
+    div()
+        .id(SharedString::from(id))
+        .debug_selector(|| selector)
+        .size(ROW_BUTTON)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.0))
+        .text_xs()
+        .text_color(colors.text_muted)
+        .cursor_pointer()
+        .hover(move |button| button.bg(colors.border))
+        .tooltip(move |_, cx| cx.new(|_| Tooltip(title.clone())).into())
+        .child(sign)
+}
+
 /// The place of a button a row does not have, so that those of the rows are one under the
 /// other.
 pub(crate) fn no_row_button() -> Div {

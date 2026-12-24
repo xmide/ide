@@ -25,10 +25,10 @@ use crate::detached_window::window_title_strip;
 use crate::icon_button::icon_button;
 use crate::window_frame::frame_background;
 use crate::{
-    AttachToProcess, CloseWindow, DeleteEntry, FindInFiles, HideBottomPanel, Minimise, NewFile,
-    NewFolder, NewTerminal, RefreshExplorer, RefreshTests, RenameEntry, ReplaceInFiles,
-    ShowBottomPanel, StartDebugging, StartDebuggingWith, ToggleCommandPalette, ToggleExcludedFiles,
-    Workspace, Zoom,
+    AttachToProcess, ClearTestCoverage, CloseWindow, DeleteEntry, FindInFiles, HideBottomPanel,
+    Minimise, NewFile, NewFolder, NewTerminal, RefreshExplorer, RefreshTests, RenameEntry,
+    ReplaceInFiles, RunTestsWithCoverage, ShowBottomPanel, StartDebugging, StartDebuggingWith,
+    ToggleCommandPalette, ToggleExcludedFiles, Workspace, Zoom,
 };
 
 /// What a dock's window draws. See the module.
@@ -174,6 +174,12 @@ impl Render for DockWindow {
                 let root =
                     on::<ReplaceInFiles>(root, &workspace, |it, w, cx| it.replace_in_files(w, cx));
                 let root = on::<RefreshTests>(root, &workspace, |it, _, cx| it.refresh_tests(cx));
+                let root = on::<RunTestsWithCoverage>(root, &workspace, |it, _, cx| {
+                    it.run_tests_with_coverage(cx);
+                });
+                let root = on::<ClearTestCoverage>(root, &workspace, |it, _, cx| {
+                    it.clear_test_coverage(cx);
+                });
                 on::<ToggleExcludedFiles>(root, &workspace, |it, _, cx| {
                     it.show_excluded_files = !it.show_excluded_files;
                     cx.notify();

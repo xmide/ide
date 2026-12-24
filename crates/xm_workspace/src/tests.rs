@@ -17284,6 +17284,133 @@ fn a_click_on_a_group_of_tests_whose_file_is_being_read_leaves_it_open(cx: &mut 
 }
 
 #[gpui::test]
+fn the_tests_panel_runs_with_coverage_and_lists_how_much_of_each_file_was_run(
+    cx: &mut TestAppContext,
+) {
+    use std::{cell::RefCell, rc::Rc};
+    let folder = TestFolder::new("tests-coverage", &["cards.toml", "src/deck.card", "a.card"]);
+    let home = folder.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let asked: Rc<RefCell<Vec<TestRequest>>> = Rc::default();
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let marks = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", marks).unwrap();
+        let asked = asked.clone();
+        let ask = move |request, _: &mut App| asked.borrow_mut().push(request);
+        let tests = cx.default_global::<Tests>();
+        tests.register("acme", vec!["cards".into()], ask).unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.select_panel(&TestsPanel::ID.into(), cx);
+    });
+    let start = std::time::Instant::now();
+    while workspace.read_with(cx, |workspace, _| workspace.test_roots().count()) == 0 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_project_roots(cx);
+            workspace.sync_test_roots(cx);
+        });
+        cx.run_until_parked();
+    }
+    asked.borrow_mut().clear();
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(TestsPanel::ID).unwrap().clone();
+        view.downcast::<TestsPanel>().unwrap()
+    });
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let rows = panel.read_with(cx, |panel, cx| panel.coverage_rows(cx));
+        let short = |row: crate::CoverageRow| (row.label, row.lines, row.percent);
+        rows.into_iter().map(short).collect::<Vec<_>>()
+    };
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(selector).expect("the panel shows it");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+
+    // A provider that does not measure it: no button on its root, and the command says so.
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("test-cover-0").is_none());
+    cx.dispatch_action(RunTestsWithCoverage);
+    let none = "No plugin measures the coverage of the tests of this folder.";
+    assert_eq!((told(cx), asked.borrow().len()), (vec![none.to_owned()], 0));
+    assert!(cx.debug_bounds("tests-coverage").is_none());
+
+    // One that does: the root is run with coverage from its row, and from the command
+    // unless a run of it is going.
+    cx.update(|_, cx| cx.global_mut::<Tests>().set_covers("acme"));
+    click("test-cover-0", cx);
+    let run = match &asked.borrow()[..] {
+        [TestRequest::Cover { run, root, tests }] if *root == home && tests.is_empty() => *run,
+        other => panic!("asked {other:?}"),
+    };
+    cx.dispatch_action(RunTestsWithCoverage);
+    cx.run_until_parked();
+    assert_eq!(asked.borrow().len(), 1);
+    let going = panel.read_with(cx, |panel, cx| panel.rows(cx)[0].run);
+    assert_eq!(going, Some(run));
+
+    // What the run measured is listed by file, from the folder, each with how much of it
+    // was run, and all of them together above.
+    let (deck, a) = (home.join("src/deck.card"), home.join("a.card"));
+    cx.update(|_, cx| {
+        assert!(crate::test_coverage(
+            "acme",
+            run,
+            &deck,
+            [(0, 2), (1, 0), (3, 0)],
+            cx
+        ));
+        assert!(crate::test_coverage("acme", run, &a, [(0, 1)], cx));
+        assert!(finish_test_run("acme", run, cx));
+    });
+    let files = [
+        ("a.card".to_string(), (1, 1), Some(100)),
+        ("src/deck.card".to_string(), (1, 3), Some(33)),
+    ];
+    assert_eq!(listed(cx), files);
+    assert!(cx.debug_bounds("tests-coverage-total").is_some());
+    assert!(cx.debug_bounds("coverage-row-1").is_some());
+
+    // A click on a file opens it; a click on the line above closes the list.
+    click("coverage-row-1", cx);
+    let (tabs, _) = tabs_and_message(&workspace, cx);
+    assert_eq!(tabs.last().map(String::as_str), Some("deck.card"));
+    let open = |cx: &mut gpui::VisualTestContext| panel.read_with(cx, |it, _| it.lists_coverage());
+    click("tests-coverage", cx);
+    assert!(!open(cx));
+    click("tests-coverage", cx);
+    assert!(open(cx));
+
+    // The command runs it again, which starts from nothing; and it is forgotten when asked.
+    cx.dispatch_action(RunTestsWithCoverage);
+    assert!(listed(cx).is_empty());
+    let again = match &asked.borrow()[..] {
+        [_, TestRequest::Cover { run, .. }] => *run,
+        other => panic!("asked {other:?}"),
+    };
+    cx.update(|_, cx| {
+        assert!(crate::test_coverage("acme", again, &a, [(0, 0)], cx));
+        assert!(finish_test_run("acme", again, cx));
+    });
+    assert_eq!(listed(cx), [("a.card".to_string(), (0, 1), Some(0))]);
+    click("tests-coverage-clear", cx);
+    assert!(listed(cx).is_empty());
+    cx.update(|_, cx| {
+        let run = crate::cover_tests("acme", &home, Vec::new(), cx).unwrap();
+        assert!(crate::test_coverage("acme", run, &a, [(0, 1)], cx));
+    });
+    assert_eq!(listed(cx).len(), 1);
+    cx.dispatch_action(ClearTestCoverage);
+    assert!(listed(cx).is_empty());
+}
+
+#[gpui::test]
 fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestAppContext) {
     use std::{cell::RefCell, rc::Rc};
     let folder = TestFolder::new("tests-panel", &["cards.toml"]);

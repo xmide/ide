@@ -7,6 +7,10 @@
 //! where it is written, and opens what it said if it failed; a click on that goes to where
 //! it failed. The buttons run a test with everything under it, a whole root, or every
 //! root, and stop the run of a root that is going.
+//!
+//! Where the provider of a root measures it (decision-86), the root is also run with
+//! coverage, and under the tests the panel lists the files such a run measured, each with
+//! how much of its lines the tests ran; a click opens the file, where the lines are marked.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -18,9 +22,10 @@ use gpui::{
 use xm_icons::Icon;
 use xm_tests::{RunId, TestRoot, TestState};
 
-use crate::icon_button::{no_row_button, row_button};
+use crate::icon_button::{no_row_button, row_button, sign_row_button};
 use crate::{
-    PanelButton, SidePanelRegistry, Tests, Workspace, cancel_test_run, debug_test, run_tests,
+    Notification, NotificationLevel, PanelButton, SidePanelRegistry, Tests, Workspace,
+    cancel_test_run, cover_tests, debug_test, notify, run_tests,
 };
 
 /// A root or one of its tests as the panel lists it.
@@ -47,6 +52,20 @@ pub struct TestRow {
     pub summary: Option<String>,
     /// Whether it can be debugged: a single test of a provider that debugs (decision-52).
     pub debuggable: bool,
+    /// For a root: whether it can be run with coverage (decision-86).
+    pub covers: bool,
+}
+
+/// A file a run with coverage measured, as the panel lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoverageRow {
+    pub file: PathBuf,
+    /// Its path from the open folder.
+    pub label: String,
+    /// How many of its lines were run, and how many can be.
+    pub lines: (usize, usize),
+    /// How much that is, of 100; `None` for a file with no line that can be run.
+    pub percent: Option<u8>,
 }
 
 /// What a test said when it failed or was skipped.
@@ -69,6 +88,8 @@ pub struct TestsPanel {
     closed: HashSet<RowKey>,
     /// The tests whose message the user opened.
     opened: HashSet<RowKey>,
+    /// Whether the user closed the list of files that were measured.
+    coverage_closed: bool,
     _changed: Vec<Subscription>,
 }
 
@@ -89,6 +110,7 @@ impl TestsPanel {
                     workspace,
                     closed: HashSet::new(),
                     opened: HashSet::new(),
+                    coverage_closed: false,
                     _changed: changed,
                 }
             })
@@ -146,6 +168,7 @@ impl TestsPanel {
                 run: latest.filter(|run| !run.is_finished()).map(|run| run.id),
                 summary,
                 debuggable: false,
+                covers: cx.try_global::<Tests>().is_some_and(|it| it.covers(owner)),
             });
             if open {
                 self.add_under(&mut rows, root, None, 1);
@@ -195,6 +218,7 @@ impl TestsPanel {
                 summary: None,
                 // If its provider debugs, which `rows` knows.
                 debuggable: !holds,
+                covers: false,
             });
             if holds && open == Some(true) {
                 self.add_under(rows, root, Some(&item.id), depth + 1);
@@ -254,6 +278,40 @@ impl TestsPanel {
             PanelButton::new("tests-run-all", "Run All Tests", Icon::Play, run_all),
             PanelButton::new("tests-refresh", "Refresh", Icon::RotateCw, refresh),
         ]
+    }
+
+    /// The files the last run with coverage of each root of the workspace measured, in
+    /// the order of the roots and of their paths.
+    pub fn coverage_rows(&self, cx: &App) -> Vec<CoverageRow> {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Vec::new();
+        };
+        let workspace = workspace.read(cx);
+        let Some(tests) = cx.try_global::<Tests>() else {
+            return Vec::new();
+        };
+        let project = workspace.project();
+        let folder = project.map(|project| project.entry(project.root()).path());
+        let mut rows = Vec::new();
+        for (owner, path) in workspace.test_roots() {
+            let root = tests.explorer().root(owner, path);
+            for (file, lines) in root.into_iter().flat_map(TestRoot::coverage) {
+                let inside = folder.and_then(|folder| file.strip_prefix(folder).ok());
+                rows.push(CoverageRow {
+                    file: file.to_path_buf(),
+                    label: inside.unwrap_or(file).to_string_lossy().into_owned(),
+                    lines: lines.counts(),
+                    percent: lines.percent(),
+                });
+            }
+        }
+        rows
+    }
+
+    /// Whether the files that were measured are listed, and not only how much of them all
+    /// was run: so until the user closes the list.
+    pub fn lists_coverage(&self) -> bool {
+        !self.coverage_closed
     }
 
     /// Runs every test of every root that has no run going.
@@ -354,8 +412,19 @@ impl TestsPanel {
                 })
             }
         };
-        let debug = match row.test.clone().filter(|_| row.debuggable) {
-            Some(test) => {
+        // A root that can be has, in that place, the button that runs it with coverage.
+        let cover = (row.covers && row.test.is_none() && row.run.is_none()).then(|| {
+            let (owner, root) = (row.owner.clone(), row.root.clone());
+            let id = format!("test-cover-{index}");
+            let title = format!("Run {label} With Coverage");
+            sign_row_button(id, title, "%", cx).on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cover_tests(&owner, &root, Vec::new(), cx);
+            })
+        });
+        let debug = match (cover, row.test.clone().filter(|_| row.debuggable)) {
+            (Some(cover), _) => cover.into_any_element(),
+            (None, Some(test)) => {
                 let (owner, root) = (row.owner.clone(), row.root.clone());
                 let (id, title) = (format!("test-debug-{index}"), format!("Debug {label}"));
                 let button = row_button(id, title, Icon::Bug, cx).on_click(move |_, _, cx| {
@@ -364,7 +433,7 @@ impl TestsPanel {
                 });
                 button.into_any_element()
             }
-            None => no_row_button().into_any_element(),
+            (None, None) => no_row_button().into_any_element(),
         };
         let chosen = row.clone();
         div()
@@ -408,6 +477,101 @@ impl TestsPanel {
             .child(act)
             .child(debug)
             .into_any_element()
+    }
+}
+
+impl TestsPanel {
+    /// The files that were measured: a line that says how much of them all was run, which
+    /// closes and opens the list and has a button to forget it, and under it each file with
+    /// how much of it was run. Nothing while nothing was measured.
+    fn render_coverage(&self, rows: &[CoverageRow], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let colors = xm_theme::colors(cx);
+        let (run, all) = rows.iter().fold((0, 0), |(run, all), row| {
+            (run + row.lines.0, all + row.lines.1)
+        });
+        let percent =
+            |percent: Option<u8>| percent.map_or("\u{2013}".into(), |it| format!("{it}%"));
+        let whole = (all > 0).then(|| u8::try_from(run * 100 / all).unwrap_or(100));
+        let mark = if self.coverage_closed {
+            "\u{25b8}"
+        } else {
+            "\u{25be}"
+        };
+        let clear = row_button(
+            "tests-coverage-clear".into(),
+            "Clear Coverage".into(),
+            Icon::X,
+            cx,
+        );
+        let clear = clear.on_click(|_, _, cx| {
+            cx.stop_propagation();
+            cx.default_global::<Tests>().explorer_mut().clear_coverage();
+        });
+        let header = div()
+            .id("tests-coverage")
+            .debug_selector(|| "tests-coverage".into())
+            .mt_2()
+            .pl_1()
+            .pr_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .border_t_1()
+            .border_color(colors.border)
+            .hover(|row| row.bg(colors.list_selection_background))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.coverage_closed = !this.coverage_closed;
+                cx.notify();
+            }))
+            .child(div().px_1().w_3().text_color(colors.text_muted).child(mark))
+            .child(div().flex_1().child("Coverage"))
+            .child(
+                div()
+                    .debug_selector(|| "tests-coverage-total".into())
+                    .text_color(colors.text_muted)
+                    .child(format!("{}, {run} of {all} lines", percent(whole))),
+            )
+            .child(clear);
+        let mut list = vec![header.into_any_element()];
+        if self.coverage_closed {
+            return list;
+        }
+        for (index, row) in rows.iter().enumerate() {
+            let file = row.file.clone();
+            // The worse it is covered, the more it stands out.
+            let color = match row.percent {
+                Some(100) => colors.test_passed,
+                Some(0) => colors.test_failed,
+                _ => colors.text_muted,
+            };
+            let line = div()
+                .id(SharedString::from(format!("coverage-row-{index}")))
+                .debug_selector(move || format!("coverage-row-{index}"))
+                .pl(px(20.0))
+                .pr_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .hover(|row| row.bg(colors.list_selection_background))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let _ = this.workspace.update(cx, |workspace, cx| {
+                        workspace.open_file(&file, window, cx);
+                    });
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(row.label.clone()),
+                )
+                .child(div().text_color(color).child(percent(row.percent)));
+            list.push(line.into_any_element());
+        }
+        list
     }
 }
 
@@ -490,6 +654,44 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// Tests: Run All With Coverage. Every root whose provider measures it and that has no
+    /// run going is run with coverage; with none that can be, the user is told.
+    pub fn run_tests_with_coverage(&mut self, cx: &mut Context<Self>) {
+        let roots: Vec<(String, PathBuf)> = self
+            .test_roots()
+            .map(|(owner, root)| (owner.to_owned(), root.to_owned()))
+            .collect();
+        let all = cx.default_global::<Tests>();
+        let going = |owner: &str, root: &Path| {
+            let mut runs = all.explorer().runs();
+            runs.any(|run| !run.is_finished() && run.owner() == owner && run.root() == root)
+        };
+        let (can, free): (Vec<_>, Vec<_>) = roots
+            .iter()
+            .filter(|(owner, _)| all.covers(owner))
+            .map(|(owner, root)| ((owner, root), !going(owner, root)))
+            .unzip();
+        if can.is_empty() {
+            let text = "No plugin measures the coverage of the tests of this folder.";
+            notify(
+                Notification::new(NotificationLevel::Info, "Tests", text),
+                cx,
+            );
+            return;
+        }
+        for ((owner, root), _) in can.into_iter().zip(free).filter(|(_, free)| *free) {
+            cover_tests(owner, root, Vec::new(), cx);
+        }
+    }
+
+    /// Tests: Clear Coverage. What is known of the lines the tests ran is forgotten.
+    pub fn clear_test_coverage(&mut self, cx: &mut Context<Self>) {
+        cx.default_global::<Tests>().explorer_mut().clear_coverage();
+        cx.notify();
+    }
+}
+
 impl Render for TestsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
@@ -505,6 +707,7 @@ impl Render for TestsPanel {
             let none = div().px_2().py_1().text_color(colors.text_muted);
             list.push(none.child("No tests in this folder.").into_any_element());
         }
+        list.extend(self.render_coverage(&self.coverage_rows(cx), cx));
         div()
             .id("tests-panel")
             .size_full()
