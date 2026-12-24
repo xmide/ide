@@ -17411,6 +17411,98 @@ fn the_tests_panel_runs_with_coverage_and_lists_how_much_of_each_file_was_run(
 }
 
 #[gpui::test]
+fn the_lines_the_tests_ran_and_did_not_run_are_marked_in_the_gutter(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("coverage-marks", &["cards.toml", "deck.card", "a.card"]);
+    let home = folder.0.canonicalize().unwrap();
+    let (deck, other) = (home.join("deck.card"), home.join("a.card"));
+    std::fs::write(&deck, "one\ntwo\nthree\nfour\n").unwrap();
+    std::fs::write(&other, "one\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let marks = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", marks).unwrap();
+        let tests = cx.default_global::<Tests>();
+        tests
+            .register("acme", vec!["cards".into()], |_, _| {})
+            .unwrap();
+        tests.set_covers("acme");
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(&other, window, cx);
+    });
+    let start = std::time::Instant::now();
+    while workspace.read_with(cx, |workspace, _| workspace.test_roots().count()) == 0 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_project_roots(cx);
+            workspace.sync_test_roots(cx);
+        });
+        cx.run_until_parked();
+    }
+    // The marks of a file: the line of each, whether it was run, and what it says.
+    let marked = |file: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |workspace, cx| workspace.document_of(file, cx));
+        let Some(document) = document else {
+            return Vec::new();
+        };
+        document.read_with(cx, |document, _| {
+            let marks = document.gutter_markers(crate::COVERAGE_MARKERS).iter();
+            let short = |mark: &xm_editor::GutterMarker| {
+                let run = mark.look.color == xm_theme::Color::TestPassed;
+                let says = mark.look.tooltip.clone().unwrap_or_default().to_string();
+                (mark.line, run, says)
+            };
+            marks.map(short).collect::<Vec<_>>()
+        })
+    };
+    let cover = |lines: &[(u32, u64)], cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let run = crate::cover_tests("acme", &home, Vec::new(), cx).expect("a run");
+            let lines = lines.iter().copied();
+            assert!(crate::test_coverage("acme", run, &deck, lines, cx));
+            assert!(finish_test_run("acme", run, cx));
+        });
+    };
+    assert!(marked(&other, cx).is_empty());
+
+    // Each line that can be run has its mark, as the run says it, also in a file that
+    // is opened after the run; a line past the end of the file has none, and neither
+    // has a file the run said nothing of.
+    cover(&[(0, 1), (1, 0), (3, 12), (9, 1)], cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&deck, window, cx)
+    });
+    wait_until(&workspace, "the file", cx, &|cx| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.document_of(&deck, cx).is_some()
+        })
+    });
+    let marks = [
+        (0, true, "Run once by the tests".to_string()),
+        (1, false, "Not run by the tests".to_string()),
+        (3, true, "Run 12 times by the tests".to_string()),
+    ];
+    assert_eq!(marked(&deck, cx), marks);
+    assert!(marked(&other, cx).is_empty());
+
+    // Edited, it is no longer the file that was measured: the marks go, and with them
+    // what the panel lists of it. The next run brings them back; Clear Coverage takes
+    // them away.
+    cx.simulate_input("x");
+    assert!(marked(&deck, cx).is_empty());
+    let known = cx.update(|_, cx| cx.global::<Tests>().explorer().coverage_of(&deck).is_some());
+    assert!(!known);
+    cover(&[(2, 0)], cx);
+    assert_eq!(marked(&deck, cx).len(), 1);
+    cx.dispatch_action(ClearTestCoverage);
+    assert!(marked(&deck, cx).is_empty());
+}
+
+#[gpui::test]
 fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestAppContext) {
     use std::{cell::RefCell, rc::Rc};
     let folder = TestFolder::new("tests-panel", &["cards.toml"]);

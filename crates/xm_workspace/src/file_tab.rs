@@ -445,6 +445,8 @@ impl Workspace {
             self.check_run_file(view, cx);
         }
         self.track_breakpoints(&path, cx);
+        // What the tests ran of it, if that was measured, is marked from the start.
+        self.sync_coverage_markers(cx);
         self.tell_languages(cx);
         // Its folder is watched from now on, wherever it is.
         self.watch_loaded_directories();

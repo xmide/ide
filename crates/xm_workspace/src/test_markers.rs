@@ -41,6 +41,8 @@ impl Workspace {
     /// what a failed one said. While the tests of a file are the same, on the same lines
     /// of the model, the markers stay on the lines the edits took them to.
     pub(crate) fn sync_test_markers(&mut self, cx: &mut Context<Self>) {
+        // What the tests ran, if it was measured, is the model's too.
+        self.sync_coverage_markers(cx);
         let mut found: HashMap<PathBuf, Vec<(MarkedTest, MarkerLook)>> = HashMap::new();
         let tests = cx.try_global::<Tests>().map(Tests::explorer);
         let roots = self.test_roots();

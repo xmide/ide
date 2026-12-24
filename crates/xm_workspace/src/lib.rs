@@ -43,6 +43,7 @@ mod command_palette;
 mod commands;
 mod context_menu;
 mod contributions;
+mod coverage_markers;
 mod custom_editors;
 mod debug_attach;
 mod debug_builds;
@@ -192,6 +193,7 @@ pub use contributions::{
     SecondarySidePanelRegistry, SidePanel, SidePanelRegistry, StatusAlignment, StatusBarRegistry,
     StatusItem,
 };
+pub use coverage_markers::COVERAGE_MARKERS;
 pub use custom_editors::{
     AnswerEditorRequest, BuildEditorView, CustomEditor, CustomEditorData, CustomEditorRegistry,
     CustomEditorView, EditorMoved, EditorRequest, register_editor_association_settings,
@@ -1205,6 +1207,7 @@ impl Workspace {
                 EditorEvent::Edited => {
                     this.highlight_view(editor.entity_id(), cx);
                     this.check_run_file(editor.entity_id(), cx);
+                    this.forget_coverage_of_edited(editor.entity_id(), cx);
                     this.sync_documents(cx);
                     this.sync_decorators(cx);
                     this.auto_save_after_edit(editor, window, cx);
