@@ -28,7 +28,7 @@ use crate::{
     AttachToProcess, ClearTestCoverage, CloseWindow, DeleteEntry, FindInFiles, HideBottomPanel,
     Minimise, NewFile, NewFolder, NewTerminal, RefreshExplorer, RefreshTests, RenameEntry,
     ReplaceInFiles, RunTestsWithCoverage, ShowBottomPanel, StartDebugging, StartDebuggingWith,
-    ToggleCommandPalette, ToggleExcludedFiles, Workspace, Zoom,
+    StopWatchingTests, ToggleCommandPalette, ToggleExcludedFiles, WatchAllTests, Workspace, Zoom,
 };
 
 /// What a dock's window draws. See the module.
@@ -179,6 +179,11 @@ impl Render for DockWindow {
                 });
                 let root = on::<ClearTestCoverage>(root, &workspace, |it, _, cx| {
                     it.clear_test_coverage(cx);
+                });
+                let root =
+                    on::<WatchAllTests>(root, &workspace, |it, _, cx| it.watch_all_tests(cx));
+                let root = on::<StopWatchingTests>(root, &workspace, |it, _, cx| {
+                    it.stop_watching_tests(cx);
                 });
                 on::<ToggleExcludedFiles>(root, &workspace, |it, _, cx| {
                     it.show_excluded_files = !it.show_excluded_files;

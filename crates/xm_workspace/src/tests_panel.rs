@@ -54,6 +54,9 @@ pub struct TestRow {
     pub debuggable: bool,
     /// For a root: whether it can be run with coverage (decision-86).
     pub covers: bool,
+    /// Whether it is run again when a file is saved (see `test_watch.rs`): `Some(true)`
+    /// if that was turned on for it, `Some(false)` if it is with what it is under.
+    pub watched: Option<bool>,
 }
 
 /// A file a run with coverage measured, as the panel lists it.
@@ -169,6 +172,7 @@ impl TestsPanel {
                 summary,
                 debuggable: false,
                 covers: cx.try_global::<Tests>().is_some_and(|it| it.covers(owner)),
+                watched: None,
             });
             if open {
                 self.add_under(&mut rows, root, None, 1);
@@ -180,6 +184,7 @@ impl TestsPanel {
         };
         for row in &mut rows {
             row.debuggable = row.debuggable && debugs(row);
+            row.watched = workspace.test_watched(&row.owner, &row.root, row.test.as_deref(), cx);
         }
         rows
     }
@@ -219,6 +224,7 @@ impl TestsPanel {
                 // If its provider debugs, which `rows` knows.
                 debuggable: !holds,
                 covers: false,
+                watched: None,
             });
             if holds && open == Some(true) {
                 self.add_under(rows, root, Some(&item.id), depth + 1);
@@ -412,6 +418,31 @@ impl TestsPanel {
                 })
             }
         };
+        // Whether it is run again when a file is saved, which a click turns on or off for
+        // it: full for one it was turned on for, and for one watched with what it is under.
+        let (sign, says) = match row.watched {
+            Some(true) => ("\u{25c9}", format!("Stop Watching {label}")),
+            Some(false) => (
+                "\u{25c9}",
+                format!("{label} is watched with what it is under"),
+            ),
+            None => (
+                "\u{25cc}",
+                format!("Watch {label}: run it when a file is saved"),
+            ),
+        };
+        let watched = row.clone();
+        let watch = sign_row_button(format!("test-watch-{index}"), says, sign, cx)
+            .when(row.watched == Some(true), |button| {
+                button.text_color(colors.accent)
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let (owner, root, test) = (&watched.owner, &watched.root, watched.test.as_deref());
+                let _ = this.workspace.update(cx, |workspace, cx| {
+                    workspace.toggle_test_watch(owner, root, test, cx);
+                });
+            }));
         // A root that can be has, in that place, the button that runs it with coverage.
         let cover = (row.covers && row.test.is_none() && row.run.is_none()).then(|| {
             let (owner, root) = (row.owner.clone(), row.root.clone());
@@ -474,6 +505,7 @@ impl TestsPanel {
                             .child(summary)
                     })),
             )
+            .child(watch)
             .child(act)
             .child(debug)
             .into_any_element()

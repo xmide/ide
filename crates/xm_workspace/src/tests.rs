@@ -27242,3 +27242,162 @@ fn a_file_that_could_not_be_saved_by_itself_is_told_once(cx: &mut TestAppContext
         std::fs::read_to_string(&file).unwrap() == "xyzone"
     });
 }
+
+#[gpui::test]
+fn watched_tests_are_run_again_when_a_file_is_saved(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let folder = TestFolder::new("tests-watch", &["cards.toml", "deck.card"]);
+    let home = folder.0.canonicalize().unwrap();
+    let deck = home.join("deck.card");
+    let (workspace, cx) = open_workspace(cx);
+    let asked: Rc<RefCell<Vec<TestRequest>>> = Rc::default();
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let marks = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", marks).unwrap();
+        let asked = asked.clone();
+        let ask = move |request, _: &mut App| asked.borrow_mut().push(request);
+        let tests = cx.default_global::<Tests>();
+        tests.register("acme", vec!["cards".into()], ask).unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.select_panel(&TestsPanel::ID.into(), cx);
+        workspace.open_file(&deck, window, cx);
+    });
+    let start = std::time::Instant::now();
+    while workspace.read_with(cx, |workspace, _| workspace.test_roots().count()) == 0 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_project_roots(cx);
+            workspace.sync_test_roots(cx);
+        });
+        cx.run_until_parked();
+    }
+    wait_until(&workspace, "the file", cx, &|cx| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.document_of(&deck, cx).is_some()
+        })
+    });
+    let item = |id: &str, parent: Option<&str>| TestItem {
+        id: id.into(),
+        parent: parent.map(str::to_owned),
+        label: id.into(),
+        file: None,
+        line: None,
+    };
+    cx.update(|_, cx| {
+        let tests = cx.global_mut::<Tests>().explorer_mut();
+        let items = vec![
+            item("suit", None),
+            item("suit::ace", Some("suit")),
+            item("king", None),
+        ];
+        assert!(tests.set_items("acme", &home, items));
+    });
+    let panel = workspace.read_with(cx, |workspace, _| {
+        let view = workspace.panel_view(TestsPanel::ID).unwrap().clone();
+        view.downcast::<TestsPanel>().unwrap()
+    });
+    // How each row is watched: the root, the group, its test, the other test.
+    let watched = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let rows = panel.read_with(cx, |panel, cx| panel.rows(cx));
+        rows.into_iter().map(|row| row.watched).collect::<Vec<_>>()
+    };
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(selector).expect("the panel shows it");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    // A letter is typed and the file saved; then what the provider was asked to run and
+    // to stop since, once the pause after the save is over.
+    let save = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_active_tab(window, cx);
+        });
+        cx.simulate_input("x");
+        let before = std::fs::read_to_string(&deck).unwrap();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.save_active_tab(window, cx);
+        });
+        wait_until(&workspace, "the file to be saved", cx, &|_| {
+            std::fs::read_to_string(&deck).unwrap() != before
+        });
+    };
+    let runs = |cx: &mut gpui::VisualTestContext| {
+        pass_time(400, cx);
+        let asked = std::mem::take(&mut *asked.borrow_mut());
+        let short = |request: TestRequest| match request {
+            TestRequest::Run { run, tests, .. } => Some((Some(run), tests)),
+            TestRequest::Cancel(run) => Some((None, vec![format!("stop {run:?}")])),
+            _ => None,
+        };
+        asked.into_iter().filter_map(short).collect::<Vec<_>>()
+    };
+    let ace = vec!["suit::ace".to_string()];
+
+    // Nothing is watched: a save runs nothing.
+    assert_eq!(watched(cx), [None; 4]);
+    save(cx);
+    assert_eq!(runs(cx), []);
+
+    // A test is watched from its row: a save runs it, and it alone.
+    click("test-watch-2", cx);
+    assert_eq!(watched(cx), [None, None, Some(true), None]);
+    save(cx);
+    let first = runs(cx);
+    let [(Some(first), tests)] = &first[..] else {
+        panic!("one run, not {first:?}");
+    };
+    assert_eq!(tests, &ace);
+
+    // Saved again while that run goes: it is stopped, and the test is run again. Two
+    // saves one after the other make one run.
+    save(cx);
+    save(cx);
+    let again = runs(cx);
+    let [(None, stopped), (Some(second), tests)] = &again[..] else {
+        panic!("a stop and a run, not {again:?}");
+    };
+    assert_eq!((stopped, tests), (&vec![format!("stop {first:?}")], &ace));
+    cx.update(|_, cx| {
+        assert!(finish_test_run("acme", *first, cx));
+        assert!(finish_test_run("acme", *second, cx));
+    });
+
+    // Its group is watched: the test is with it, and its own row no longer turns it off.
+    click("test-watch-1", cx);
+    assert_eq!(watched(cx), [None, Some(true), Some(false), None]);
+    click("test-watch-2", cx);
+    assert_eq!(watched(cx), [None, Some(true), Some(false), None]);
+    save(cx);
+    let of_group = runs(cx);
+    assert_eq!(of_group.len(), 1, "{of_group:?}");
+    assert_eq!(of_group[0].1, ["suit"]);
+
+    // All of them, by the command: the root is run whole, in place of the run going.
+    cx.dispatch_action(WatchAllTests);
+    assert_eq!(
+        watched(cx),
+        [Some(true), Some(false), Some(false), Some(false)]
+    );
+    save(cx);
+    let all = runs(cx);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!((all[0].0, &all[1].1), (None, &Vec::new()));
+
+    // Turned off: a save runs nothing more, and the run going is left alone.
+    cx.dispatch_action(StopWatchingTests);
+    assert_eq!(watched(cx), [None; 4]);
+    save(cx);
+    assert_eq!(runs(cx), []);
+    // Off from the row of the root, too, and a save right before runs nothing after.
+    click("test-watch-0", cx);
+    save(cx);
+    click("test-watch-0", cx);
+    assert_eq!(watched(cx), [None; 4]);
+    assert_eq!(runs(cx), []);
+}

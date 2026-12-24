@@ -422,6 +422,7 @@ impl Workspace {
     /// Another folder is opened, or the window closes: its roots leave the model, but for
     /// those another window has.
     pub(crate) fn forget_test_roots(&mut self, cx: &mut Context<Self>) {
+        self.stop_watching_tests(cx);
         let gone = std::mem::take(&mut self.test_roots);
         if gone.roots.is_empty() {
             return;

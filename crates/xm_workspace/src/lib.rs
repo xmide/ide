@@ -166,6 +166,7 @@ mod terminal_panel;
 mod terminal_settings;
 mod test_explorer;
 mod test_markers;
+mod test_watch;
 mod tests_panel;
 mod text_matches;
 mod theme_choices;
@@ -368,6 +369,8 @@ actions!(
         RefreshTests,
         RunTestsWithCoverage,
         ClearTestCoverage,
+        WatchAllTests,
+        StopWatchingTests,
         RunLast,
         PickRun,
         EditRunConfigurations,
@@ -573,6 +576,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.clear_test_coverage",
         "Tests: Clear Coverage",
         ClearTestCoverage,
+    )?;
+    registry.register(
+        "workspace.watch_all_tests",
+        "Tests: Watch All",
+        WatchAllTests,
+    )?;
+    registry.register(
+        "workspace.stop_watching_tests",
+        "Tests: Stop Watching",
+        StopWatchingTests,
     )?;
     registry.register("workspace.run_last", "Run: Run Last", RunLast)?;
     registry.register(
@@ -804,6 +817,8 @@ pub struct Workspace {
     runs_started: u64,
     /// Which test each test marker of the open files is for.
     test_marks: test_markers::TestMarks,
+    /// The tests that are run again when a file is saved. See `test_watch.rs`.
+    test_watch: test_watch::TestWatch,
     /// The output channels of the debug sessions that ended: removed when the next starts.
     ended_debug_channels: Vec<SharedString>,
     /// The file that has the mark of the line of the chosen frame of the call stack.
@@ -1048,6 +1063,7 @@ impl Workspace {
             run_problems: run_problems::RunProblems::default(),
             runs_started: 0,
             test_marks: test_markers::TestMarks::default(),
+            test_watch: test_watch::TestWatch::default(),
             // Start on the first registered panel.
             active_panel: cx
                 .try_global::<SidePanelRegistry>()
@@ -1539,6 +1555,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ClearTestCoverage, _, cx| {
                 this.clear_test_coverage(cx);
+            }))
+            .on_action(cx.listener(|this, _: &WatchAllTests, _, cx| this.watch_all_tests(cx)))
+            .on_action(cx.listener(|this, _: &StopWatchingTests, _, cx| {
+                this.stop_watching_tests(cx);
             }))
             .on_action(cx.listener(|this, part: &OpenMainMenu, window, cx| {
                 this.open_main_menu(&part.0, window, cx);
