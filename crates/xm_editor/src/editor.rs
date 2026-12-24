@@ -1550,6 +1550,11 @@ impl Render for Editor {
             (self.rows, self.rows_key, self.wrap_width) = (rows, rows_key, wrap_width);
         }
         let row_count = self.rows.row_count();
+        // How many lines would be fixed over the cursor the view is to follow.
+        let fixed_over = match self.reveal_cursor.is_some() {
+            true => self.fixed_over(self.line_of(self.selection().head())),
+            false => 0,
+        };
         let wrap = (&self.rows, wrap_width, tab_size);
         let insets = &self.insets;
 
@@ -1588,8 +1593,10 @@ impl Render for Editor {
         if let Some(reveal) = reveal {
             let height = f32::from(viewport_height);
             let top = cursor_row as f32 * line_height;
-            // Below the find bar, if the text above leaves room to.
-            let covered = f32::from(self.find_bar_height()).min(top);
+            // Below the find bar and the lines fixed at the top, if the text above leaves
+            // room to.
+            let covered = f32::from(self.find_bar_height()).max(fixed_over as f32 * line_height);
+            let covered = covered.min(top);
             let shown = |scroll| revealing(scroll, top - covered, line_height + covered, height);
             let nearest = shown(self.scroll.y);
             let jumps = match reveal {

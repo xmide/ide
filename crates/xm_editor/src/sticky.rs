@@ -81,11 +81,7 @@ impl Editor {
         if !self.sticks() || self.shown_rows.start == 0 && self.scroll.y <= 0.0 {
             return Vec::new();
         }
-        // The blocks are worked out again only for another text.
-        let key = (self.document_version, self.given_blocks.is_some());
-        if self.sticky_blocks.as_ref().is_none_or(|(of, _)| *of != key) {
-            self.sticky_blocks = Some((key, self.blocks()));
-        }
+        self.refresh_sticky_blocks();
         let blocks = self
             .sticky_blocks
             .as_ref()
@@ -95,6 +91,26 @@ impl Editor {
             &self.rows,
             self.shown_rows.start,
         )
+    }
+
+    /// The blocks are worked out again only for another text.
+    fn refresh_sticky_blocks(&mut self) {
+        let key = (self.document_version, self.given_blocks.is_some());
+        if self.sticky_blocks.as_ref().is_none_or(|(of, _)| *of != key) {
+            self.sticky_blocks = Some((key, self.blocks()));
+        }
+    }
+
+    /// How many lines are fixed over `line` when it is the first under them: those that
+    /// open the blocks it is in. A cursor on it is in sight only below them.
+    pub(crate) fn fixed_over(&mut self, line: usize) -> usize {
+        if !self.sticks() {
+            return 0;
+        }
+        self.refresh_sticky_blocks();
+        let blocks = self.sticky_blocks.iter().flat_map(|(_, blocks)| blocks);
+        let around = blocks.filter(|block| block.first < line && line <= block.last);
+        around.count().min(MAX_LINES)
     }
 
     /// The fixed lines, drawn over the top of the editor: each with its number, as wide
@@ -340,5 +356,46 @@ mod tests {
         assert!(fixed(cx).is_empty());
         cx.dispatch_action(crate::ToggleStickyScroll);
         assert_eq!(fixed(cx), [0, 1]);
+    }
+
+    #[gpui::test]
+    fn a_cursor_that_goes_up_is_not_left_behind_the_fixed_lines(cx: &mut TestAppContext) {
+        // A block of 60 lines with one of 20 inside it.
+        let mut text = String::from("outer {\n\tinner {\n");
+        text.push_str(&"\t\tdeep\n".repeat(20));
+        text.push_str("\t}\n");
+        text.push_str(&"\tflat\n".repeat(40));
+        text.push_str("}\n");
+        text.push_str(&"after\n".repeat(200));
+        let (editor, cx) = open_editor(&text, cx);
+        crate::editor::tests::click_in_the_editor(cx);
+        // From far below, up into the outer block and then into the inner one.
+        let line = |line: usize| {
+            text.lines()
+                .take(line)
+                .map(|line| line.len() + 1)
+                .sum::<usize>()
+        };
+        editor.update(cx, |editor, cx| {
+            editor.jump_to(xm_text::Selection::cursor(line(150)), cx)
+        });
+        cx.run_until_parked();
+        let mut most = 0;
+        for _ in 0..148 {
+            cx.simulate_keystrokes("up");
+            cx.run_until_parked();
+            let (cursor, top, fixed) = editor.read_with(cx, |editor, _| {
+                let cursor = editor.line_of(editor.selection().head());
+                let top = (editor.scroll.y / f32::from(LINE_HEIGHT)).ceil() as usize;
+                (cursor, top, editor.drawn_sticky.borrow().len())
+            });
+            assert!(
+                cursor >= top + fixed,
+                "line {cursor} with {fixed} fixed from {top}"
+            );
+            most = most.max(fixed);
+        }
+        // It went under both of them on its way.
+        assert_eq!(most, 2);
     }
 }
