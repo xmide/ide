@@ -147,6 +147,12 @@ impl Decorations {
         self.sets.is_empty() && texts && self.texts_above.is_empty()
     }
 
+    /// The texts after lines that are always shown, in no order.
+    pub(crate) fn all_after(&self) -> impl Iterator<Item = &LineText> {
+        let texts = self.line_texts.values().flatten();
+        texts.filter(|text| !text.at_cursor)
+    }
+
     /// The lines that have texts above them, in order.
     pub(crate) fn lines_above(&self) -> Vec<usize> {
         let lines = self.texts_above.values().flatten().map(|text| text.line);
@@ -1335,5 +1341,75 @@ mod tests {
         let (after, row_after) = top(cx);
         assert_eq!(after, line);
         assert!(row_after > row + 5, "{row} {row_after}");
+    }
+
+    #[gpui::test]
+    fn a_text_after_a_wrapped_line_has_a_row_of_its_own_if_it_does_not_fit(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::editor::tests::{at, click_in_the_editor};
+        let (editor, cx) = open_editor("one\ntwo\nthree\nfour", cx);
+        click_in_the_editor(cx);
+        let width = editor.read_with(cx, |editor, _| {
+            (f32::from(editor.text_area.width) / f32::from(editor.char_width)) as usize
+        });
+        let long: &'static str = Box::leak("m".repeat(width).into_boxed_str());
+        let text = |line: usize, text: &'static str, at_cursor: bool| LineText {
+            line,
+            text: text.into(),
+            color: None,
+            hover: Some("more about it".into()),
+            action: None,
+            at_cursor,
+        };
+        let problems = owner(0, "problems");
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        document.update(cx, |document, cx| {
+            // One that fits, one that does not, and one that does not but is shown only
+            // where the cursor is.
+            let texts = vec![
+                text(0, "fits", false),
+                text(1, long, false),
+                text(3, long, true),
+            ];
+            document.set_line_texts(problems.clone(), texts, cx);
+        });
+        let rows = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| editor.drawn_rows.borrow().clone())
+        };
+        // Not wrapped, a row is a line: what is after it is scrolled to.
+        assert_eq!(rows(cx), ["one", "two", "three", "four"]);
+        cx.simulate_keystrokes("alt-z");
+        let own = format!("> {long}");
+        assert_eq!(rows(cx), ["one", "two", own.as_str(), "three", "four"]);
+
+        // The keys go past that row, both ways, and a click in it is the end of its line.
+        let head = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.selection().head())
+        };
+        editor.update(cx, |editor, cx| editor.jump_to(Selection::cursor(5), cx));
+        cx.simulate_keystrokes("down");
+        assert_eq!(head(cx), 9);
+        cx.simulate_keystrokes("up");
+        assert_eq!(head(cx), 5);
+        let in_it = at(2, 30.0, &editor, cx);
+        cx.simulate_click(in_it, gpui::Modifiers::default());
+        assert_eq!(head(cx), 7);
+        // The text is under the pointer there, from the start of the row.
+        let said = editor.update_in(cx, |editor, window, cx| {
+            let under = editor.drawn_text_under(in_it, window, cx);
+            under.and_then(|under| under.hover)
+        });
+        assert_eq!(said, Some("more about it".into()));
+
+        // The cursor on the last line shows its text, which makes no row: it is cut.
+        cx.simulate_keystrokes("cmd-down");
+        assert_eq!(rows(cx), ["one", "two", own.as_str(), "three", "four"]);
+        // Gone with its text.
+        document.update(cx, |document, cx| {
+            document.set_line_texts(problems.clone(), Vec::new(), cx);
+        });
+        assert_eq!(rows(cx), ["one", "two", "three", "four"]);
     }
 }

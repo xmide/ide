@@ -147,8 +147,9 @@ impl Editor {
         let from = of.places(&self.buffer, row).start - of.start;
         let goal = goal.unwrap_or_else(|| cells_between(&of.text, from, head - of.start, tab_size));
         let mut row = (self.rows.first_row(line) + row) as isize + rows;
-        // A row before a line that is not of its text is passed over, the way it went.
-        while rows != 0 && row >= 0 && self.rows.is_above(row as usize) {
+        // A row before or after a line that is not of its text is passed over, the way it
+        // went.
+        while rows != 0 && row >= 0 && self.rows.is_extra(row as usize) {
             row += rows.signum();
         }
         if row < 0 {

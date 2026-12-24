@@ -62,7 +62,7 @@ enum Target {
 /// A text a feature drew after or inside a line, under the pointer.
 pub(crate) struct DrawnText {
     target: Target,
-    hover: Option<SharedString>,
+    pub(crate) hover: Option<SharedString>,
     action: Option<SharedString>,
 }
 
@@ -116,7 +116,7 @@ impl Editor {
             return None;
         }
         // A row that is not of the text has no word.
-        if self.rows.is_above(row as usize) {
+        if self.rows.is_extra(row as usize) {
             return None;
         }
         let offset = self.offset_at(position, false, window, cx);
@@ -133,7 +133,7 @@ impl Editor {
     }
 
     /// The text a feature drew after or inside a line that is under a point of the window.
-    fn drawn_text_under(
+    pub(crate) fn drawn_text_under(
         &self,
         position: gpui::Point<Pixels>,
         window: &Window,
@@ -189,13 +189,15 @@ impl Editor {
         };
         let columns = crate::wrap::columns_of_row(&breaks, text.len(), row);
         let last = row >= breaks.len();
-        let x = x + measure.x(columns.start);
+        let (across, x) = (x, x + measure.x(columns.start));
+        // The row after the line has only what is after it, from its start.
+        let below = self.rows.is_below(above);
         if !last && x >= measure.x(columns.end) {
             return None;
         }
         let inline = decorations.inline_owned_in(start, text.len()).into_iter();
         let mut inline = inline.zip(measure.inset_spans());
-        if let Some(((owner, inline), _)) = inline.find(|(_, span)| span.contains(&x)) {
+        if let Some(((owner, inline), _)) = inline.find(|(_, span)| !below && span.contains(&x)) {
             let (owner, place) = (owner.clone(), inline.offset);
             return Some(DrawnText {
                 target: Target::Drawn {
@@ -211,7 +213,11 @@ impl Editor {
         if !last {
             return None;
         }
-        let mut left = measure.width();
+        let (x, mut left) = match below {
+            true => (across, px(0.0)),
+            false if self.rows.has_below(line) => return None,
+            false => (x, measure.width()),
+        };
         for (owner, after) in self.texts_after(decorations, line) {
             left += self.char_width * crate::editor::LINE_TEXT_GAP as f32;
             let width =

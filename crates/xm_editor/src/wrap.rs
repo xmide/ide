@@ -172,6 +172,9 @@ pub(crate) struct WrapMap {
     /// The lines that have, before their own rows, a row that is not of the text: what
     /// features put above them is drawn there. In order; none of them is hidden.
     above: Vec<usize>,
+    /// The lines that have such a row after their own: what features put after them is
+    /// drawn there when it does not fit in their last. In order; none of them is hidden.
+    below: Vec<usize>,
 }
 
 impl WrapMap {
@@ -188,25 +191,27 @@ impl WrapMap {
     ) -> Self {
         let lines = 0..buffer.line_count();
         let rows = lines.map(|line| rows_of_line(buffer, line, width, tab_size, &[]));
-        Self::of_rows(rows, hidden, above)
+        Self::of_rows(rows, hidden, above, &[])
     }
 
     /// The rows of a text that is not wrapped: one for each of its `lines` that is not in
     /// `hidden`, and one more before each of those in `above`.
     pub(crate) fn unwrapped(lines: usize, hidden: &[Range<usize>], above: &[usize]) -> Self {
-        Self::of_rows(std::iter::repeat_n(1, lines.max(1)), hidden, above)
+        Self::of_rows(std::iter::repeat_n(1, lines.max(1)), hidden, above, &[])
     }
 
-    /// The rows of a text whose lines are so many `rows` each, in order.
+    /// The rows of a text whose lines are so many `rows` each, in order. Those in `below`,
+    /// in order, have one more after their own, which is not of the text.
     pub(crate) fn of_rows(
         rows: impl Iterator<Item = usize>,
         hidden: &[Range<usize>],
         above: &[usize],
+        below: &[usize],
     ) -> Self {
         let mut starts = vec![0];
         let mut next = 0;
         let mut hidden = hidden.iter().peekable();
-        let mut with_above = Vec::new();
+        let (mut with_above, mut with_below) = (Vec::new(), Vec::new());
         for (line, rows) in rows.enumerate() {
             while hidden.next_if(|lines| lines.end <= line).is_some() {}
             if !hidden.peek().is_some_and(|lines| lines.contains(&line)) {
@@ -215,13 +220,37 @@ impl WrapMap {
                     next += 1;
                     with_above.push(line);
                 }
+                if below.binary_search(&line).is_ok() {
+                    next += 1;
+                    with_below.push(line);
+                }
             }
             starts.push(next);
         }
         Self {
             starts,
             above: with_above,
+            below: with_below,
         }
+    }
+
+    /// Whether `line` has a row after its own that is not of the text.
+    pub(crate) fn has_below(&self, line: usize) -> bool {
+        self.below.binary_search(&line).is_ok()
+    }
+
+    /// Whether `row` is the one after the rows of a line that is not of the text.
+    pub(crate) fn is_below(&self, row: usize) -> bool {
+        if row >= self.row_count() {
+            return false;
+        }
+        let line = self.starts.partition_point(|start| *start <= row) - 1;
+        self.has_below(line) && row + 1 == self.starts[line + 1]
+    }
+
+    /// Whether `row` is not of the text: [`Self::is_above`] or [`Self::is_below`].
+    pub(crate) fn is_extra(&self, row: usize) -> bool {
+        self.is_above(row) || self.is_below(row)
     }
 
     /// Whether `line` has a row before its own that is not of the text.
@@ -253,12 +282,14 @@ impl WrapMap {
     /// How many rows the text of `line` is.
     pub(crate) fn rows_of(&self, line: usize) -> usize {
         let line = line.min(self.starts.len() - 2);
-        self.starts[line + 1] - self.starts[line] - usize::from(self.has_above(line))
+        let extra = usize::from(self.has_above(line)) + usize::from(self.has_below(line));
+        self.starts[line + 1] - self.starts[line] - extra
     }
 
     /// The line `row` is of, and which of the line's rows it is, the first being 0. A row
     /// the text does not have is its last. The row before a line that is not of the text
-    /// ([`Self::is_above`]) counts as the line's first.
+    /// ([`Self::is_above`]) counts as the line's first; the one after ([`Self::is_below`])
+    /// is one more than the line has.
     pub(crate) fn line_at(&self, row: usize) -> (usize, usize) {
         let row = row.min(self.row_count() - 1);
         let line = self.starts.partition_point(|start| *start <= row) - 1;
@@ -411,6 +442,33 @@ mod tests {
         assert_eq!(columns_of_row(&breaks, line.len(), 1), 4..8);
         assert_eq!(columns_of_row(&breaks, line.len(), 9), 8..13);
         assert_eq!(columns_of_row(&[], 5, 0), 0..5);
+    }
+
+    #[test]
+    fn a_line_can_have_a_row_after_its_own_that_is_not_of_the_text() {
+        // Lines of 1, 2 and 1 rows; a row above the second, and one after the first, the
+        // second and a hidden one, which has none.
+        let rows = [1, 2, 1, 1].into_iter();
+        let hidden: Vec<Range<usize>> = std::iter::once(3..4).collect();
+        let map = WrapMap::of_rows(rows, &hidden, &[1], &[0, 1, 3]);
+        assert_eq!(map.row_count(), 7);
+        let extra: Vec<(bool, bool)> = (0..8)
+            .map(|row| (map.is_above(row), map.is_below(row)))
+            .collect();
+        let (no, above, below) = ((false, false), (true, false), (false, true));
+        assert_eq!(extra, [no, below, above, no, no, below, no, no]);
+        assert!((0..7).all(|row| map.is_extra(row) == [1, 2, 5].contains(&row)));
+        // The rows of the text are counted without them, and begin after the one above.
+        let of: Vec<usize> = (0..4).map(|line| map.rows_of(line)).collect();
+        assert_eq!(of, [1, 2, 1, 0]);
+        let first: Vec<usize> = (0..4).map(|line| map.first_row(line)).collect();
+        assert_eq!(first, [0, 3, 6, 7]);
+        assert!(map.has_below(1) && !map.has_below(2) && !map.has_below(3));
+        // The row after a line is of that line, one more than it has.
+        assert_eq!(
+            (map.line_at(1), map.line_at(5), map.line_at(6)),
+            ((0, 1), (1, 2), (2, 0))
+        );
     }
 
     #[test]

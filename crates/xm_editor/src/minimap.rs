@@ -202,7 +202,7 @@ impl Editor {
             let mut last: Option<(usize, String, usize, Vec<usize>)> = None;
             for row in shown {
                 let (line, of_line) = self.rows.line_at(row);
-                if self.rows.is_above(row) {
+                if self.rows.is_extra(row) {
                     rows.push(Vec::new());
                     continue;
                 }

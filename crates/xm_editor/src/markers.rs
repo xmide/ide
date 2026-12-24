@@ -206,7 +206,7 @@ impl Editor {
             return None;
         }
         // Any row of a line is the line; the one before it that is not of its text is not.
-        if self.rows.is_above(row as usize) {
+        if self.rows.is_extra(row as usize) {
             return None;
         }
         let (line, _) = self.rows.line_at(row as usize);

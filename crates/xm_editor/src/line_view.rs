@@ -55,8 +55,9 @@ impl Editor {
             .line_view
             .as_ref()
             .filter(|shown| rows.contains(&shown.line) && self.rows.rows_of(shown.line) > 0)?;
-        // Under the last row of its line.
-        let under = self.rows.first_row(shown.line) + self.rows.rows_of(shown.line);
+        // Under the last row of its line, and the one after it for what is after the line.
+        let own = self.rows.rows_of(shown.line) + usize::from(self.rows.has_below(shown.line));
+        let under = self.rows.first_row(shown.line) + own;
         let top = self.options.line_height * under as f32 - px(self.scroll.y);
         // A line cut off by the bottom of the editor has nothing under it to draw on.
         if top >= self.text_area.height {

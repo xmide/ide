@@ -23,7 +23,7 @@ use crate::measure::LineMeasure;
 use crate::scroll::{Scroll, ScrollLimits, centring, revealing, visible_rows};
 use crate::settings::{EditorOptions, observe_settings};
 use crate::wrap::{
-    WrapMap, cells_of, columns_of_row, line_breaks_with, row_of_column, rows_of_line,
+    WrapMap, cells_between, cells_of, columns_of_row, line_breaks_with, row_of_column, rows_of_line,
 };
 
 /// Empty space kept to the right of the longest line, in characters, so its end is not glued
@@ -257,6 +257,9 @@ pub struct Editor {
     /// how many times they changed.
     pub(crate) insets: Insets,
     pub(crate) insets_version: u64,
+    /// The cells the texts that are always shown after a line take, with their gaps, for
+    /// each line that has some: wrapped, they have a row of their own if they do not fit.
+    after_cells: BTreeMap<usize, usize>,
     /// The lines whose insets changed since the rows were made, and whether any did:
     /// then the line at the top keeps its place.
     insets_changed: (BTreeSet<usize>, bool),
@@ -404,6 +407,7 @@ impl Editor {
             rows,
             rows_key,
             insets: Insets::new(),
+            after_cells: BTreeMap::new(),
             insets_version: 0,
             insets_changed: Default::default(),
             line_rows: Default::default(),
@@ -732,6 +736,19 @@ impl Editor {
             }
         }
         insets.values_mut().for_each(|of_line| of_line.sort());
+        let mut after = BTreeMap::new();
+        for text in document
+            .decorations
+            .all_after()
+            .filter(|_| !self.single_line)
+        {
+            *after.entry(text.line).or_default() += LINE_TEXT_GAP + cells_of(&text.text);
+        }
+        if after != self.after_cells {
+            self.after_cells = after;
+            self.insets_changed.1 = true;
+            self.rows_key.0 = u64::MAX;
+        }
         if insets == self.insets {
             return;
         }
@@ -891,6 +908,20 @@ impl Editor {
             Some(width) => {
                 let key = Some((self.document_version, width, tab_size));
                 let insets = |line: usize| self.insets.get(&line).map_or(&[][..], |of| of);
+                // What is after a line has a row of its own if the line's last has no
+                // room for it.
+                let no_room = |line: usize, after: usize| {
+                    let text = self.buffer.line_text(line).unwrap_or_default();
+                    let breaks = line_breaks_with(&text, width, tab_size, insets(line));
+                    let start = breaks.last().copied().unwrap_or(0);
+                    let inside = insets(line).iter().filter(|(column, _)| *column >= start);
+                    let inside: usize = inside.map(|(_, cells)| cells).sum();
+                    cells_between(&text, start, text.len(), tab_size) + inside + after > width
+                };
+                let below = self.after_cells.iter();
+                let below =
+                    below.filter(|(line, after)| **line < lines && no_room(**line, **after));
+                let below: Vec<usize> = below.map(|(line, _)| *line).collect();
                 let rows = |line| rows_of_line(&self.buffer, line, width, tab_size, insets(line));
                 let (kept, line_rows) = &mut self.line_rows;
                 let again: Vec<usize> = match *kept == key && line_rows.len() == lines {
@@ -908,7 +939,7 @@ impl Editor {
                     .into_iter()
                     .for_each(|line| line_rows[line] = rows(line));
                 *kept = key;
-                WrapMap::of_rows(line_rows.iter().copied(), &hidden, above)
+                WrapMap::of_rows(line_rows.iter().copied(), &hidden, above, &below)
             }
             None => WrapMap::unwrapped(lines, &hidden, above),
         };
@@ -1022,7 +1053,7 @@ impl Editor {
         let offset = self.offset_on_line(line, x, nearest, window, cx);
         // A place of this row: the end of a row that is not the line's last is where the
         // next begins, so the last place of such a row is before its last character.
-        let end = match of_line == breaks.len() {
+        let end = match of_line >= breaks.len() {
             true => columns.end,
             false => text.floor_char_boundary(columns.end.saturating_sub(1)),
         };
@@ -1625,6 +1656,18 @@ impl Render for Editor {
                         first: false,
                         last: false,
                         above: true,
+                        below: false,
+                    });
+                }
+                // Nor does the one after it.
+                if self.rows.is_below(row) {
+                    return Some(DrawnRow {
+                        line,
+                        columns: text.len()..text.len(),
+                        first: false,
+                        last: false,
+                        above: false,
+                        below: true,
                     });
                 }
                 Some(DrawnRow {
@@ -1633,6 +1676,7 @@ impl Render for Editor {
                     first: of_line == 0,
                     last: of_line >= breaks.len(),
                     above: false,
+                    below: false,
                 })
             })
             .collect();
@@ -1804,6 +1848,16 @@ impl Render for Editor {
                     let above = document.decorations.above(row.line);
                     let above: Vec<&str> = above.map(|(_, text)| text.text.as_ref()).collect();
                     let drawn = format!("^ {}", above.join(" | "));
+                    self.drawn_rows.borrow_mut().push(drawn);
+                }
+                return StyledText::new(String::new());
+            }
+            if row.below {
+                #[cfg(test)]
+                {
+                    let after = self.texts_after(&document.decorations, row.line);
+                    let after: Vec<&str> = after.map(|(_, text)| text.text.as_ref()).collect();
+                    let drawn = format!("> {}", after.join(" "));
                     self.drawn_rows.borrow_mut().push(drawn);
                 }
                 return StyledText::new(String::new());
@@ -2180,12 +2234,14 @@ impl Render for Editor {
                     .children(selection_rows)
                     .children(brackets)
                     .children(placeholder)
-                    // What features put after a line is after its last row.
+                    // What features put after a line is after its last row, or in the
+                    // one after it that is there when it does not fit.
                     .children(rows.map(|((text, drawn), above)| {
                         if drawn.above {
                             return row().flex().children(above);
                         }
-                        let after = match drawn.last {
+                        let own_row = self.rows.has_below(drawn.line);
+                        let after = match drawn.below || (drawn.last && !own_row) {
                             true => std::mem::take(&mut line_texts[drawn.line - first_line]),
                             false => Vec::new(),
                         };
@@ -2256,6 +2312,7 @@ struct DrawnRow {
     first: bool,
     last: bool,
     above: bool,
+    below: bool,
 }
 
 /// What is between two texts above a line.
