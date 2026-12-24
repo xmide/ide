@@ -84,6 +84,11 @@
 //!   the first line are a function (only one, from the third time). Asked to hover on the seventh line, it asks the
 //!   client to ask for the tokens again. With `--semantic-busy` it gives up the first
 //!   time it is asked, as one whose state changed.
+//!   With `--semantic-modifiers` its kinds are `variable`, `lifetime` and `function`, and it
+//!   tells what else a token is: `declaration`, `readonly` and `deprecated`. Its tokens
+//!   are then always the same: the first character of the first line is a variable that
+//!   is `readonly`, the two after it a variable; the first two of the second line a
+//!   function that is declared and deprecated, and the third a deprecated lifetime.
 //! - `--inlay`: it answers `textDocument/inlayHint` with `: Card` after the third character
 //!   of the first line, and `to:`, in two parts and with space after it, at the start of
 //!   the second, of which it says how many times it was asked (`asked 2`). Asked to
@@ -514,8 +519,16 @@ fn main() {
                 if told("--semantic") {
                     result["capabilities"]["semanticTokensProvider"] = json!({
                         "legend": {
-                            "tokenTypes": ["type", "lifetime", "function"],
-                            "tokenModifiers": [],
+                            "tokenTypes": if told("--semantic-modifiers") {
+                                ["variable", "lifetime", "function"]
+                            } else {
+                                ["type", "lifetime", "function"]
+                            },
+                            "tokenModifiers": if told("--semantic-modifiers") {
+                                &["declaration", "readonly", "deprecated"][..]
+                            } else {
+                                &[]
+                            },
                         },
                         "full": true,
                     });
@@ -787,7 +800,9 @@ fn main() {
                     continue;
                 }
                 let mut data = vec![0, 0, 3, 0, 0];
-                if tokens > 1 {
+                if told("--semantic-modifiers") {
+                    data = vec![0, 0, 1, 0, 2, 0, 1, 2, 0, 0, 1, 0, 2, 2, 5, 0, 2, 1, 1, 4];
+                } else if tokens > 1 {
                     data.extend([0, 4, if tokens > 2 { 1 } else { 2 }, 2, 0]);
                     data.extend([1, 0, 3, 1, 0]);
                 } else {

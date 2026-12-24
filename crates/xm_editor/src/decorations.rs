@@ -55,6 +55,8 @@ pub struct RangeStyle {
     pub background: Option<Color>,
     /// A straight line under the text.
     pub underline: Option<Color>,
+    /// A line through the text.
+    pub struck: bool,
 }
 
 impl RangeStyle {
@@ -64,6 +66,7 @@ impl RangeStyle {
             foreground: over.foreground.or(self.foreground),
             background: over.background.or(self.background),
             underline: over.underline.or(self.underline),
+            struck: over.struck || self.struck,
         }
     }
 }
@@ -585,12 +588,14 @@ mod tests {
             foreground: colour(0xff0000),
             background: colour(0x0000ff),
             underline: None,
+            struck: false,
         };
         let comment = Some(Color::Syntax(SyntaxKind::Comment));
         let as_comment = RangeStyle {
             foreground: comment,
             background: None,
             underline: Some(Color::Warning),
+            struck: false,
         };
         document.update(cx, |document, cx| {
             let set = vec![
@@ -1194,5 +1199,47 @@ mod tests {
             document.set_texts_above(lenses.clone(), Vec::new(), cx);
         });
         assert_eq!(rows(cx), ["zero", "one", "  two", "three", "four"]);
+    }
+
+    #[gpui::test]
+    fn a_decoration_can_strike_its_text_through_under_what_others_give_it(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("one two three\n", cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        let struck = RangeStyle {
+            struck: true,
+            ..RangeStyle::default()
+        };
+        let marked = RangeStyle {
+            background: Some(Color::Accent),
+            ..RangeStyle::default()
+        };
+        document.update(cx, |document, cx| {
+            document.set_range_decorations(owner(0, "old"), vec![decoration(4..13, struck)], cx);
+            document.set_range_decorations(owner(1, "mark"), vec![decoration(0..7, marked)], cx);
+        });
+        cx.run_until_parked();
+        let through = editor.read_with(cx, |editor, _| {
+            let styles = editor.drawn_styles.borrow();
+            let runs = styles.get(&0).cloned().unwrap_or_default().into_iter();
+            let lined = |(range, style): (Range<usize>, gpui::HighlightStyle)| {
+                (
+                    range,
+                    style.strikethrough.is_some(),
+                    style.background_color.is_some(),
+                )
+            };
+            runs.map(lined)
+                .filter(|run| run.1 || run.2)
+                .collect::<Vec<_>>()
+        });
+        // Where another lays its own style over it, the line stays.
+        assert_eq!(
+            through,
+            [
+                (0..4, false, true),
+                (4..7, true, true),
+                (7..13, true, false)
+            ]
+        );
     }
 }

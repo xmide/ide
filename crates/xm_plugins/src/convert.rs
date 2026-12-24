@@ -274,6 +274,7 @@ pub(crate) fn decorations(set: decorations::DecorationSet) -> DocumentDecoration
             foreground: range.style.foreground.map(role),
             background: range.style.background.map(role),
             underline: range.style.underline.map(role),
+            struck: false,
         },
         hover: range.hover.map(Into::into),
     };

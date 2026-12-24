@@ -176,21 +176,24 @@ pub enum SemanticKind {
     Macro,
     /// A type that is a parameter of a generic one.
     TypeParameter,
+    /// A variable that cannot be given another value.
+    ReadonlyVariable,
 }
 
 impl SemanticKind {
-    pub const ALL: [SemanticKind; 4] = [
+    pub const ALL: [SemanticKind; 5] = [
         Self::Parameter,
         Self::Namespace,
         Self::Macro,
         Self::TypeParameter,
+        Self::ReadonlyVariable,
     ];
 
     /// What it is for the syntax: the colour it has in a theme that gives it none.
     #[must_use]
     pub fn syntax(self) -> SyntaxKind {
         match self {
-            Self::Parameter => SyntaxKind::Variable,
+            Self::Parameter | Self::ReadonlyVariable => SyntaxKind::Variable,
             Self::Namespace | Self::TypeParameter => SyntaxKind::Type,
             Self::Macro => SyntaxKind::Function,
         }
@@ -204,6 +207,7 @@ pub struct SemanticColors {
     pub namespace: Option<Hsla>,
     pub macro_: Option<Hsla>,
     pub type_parameter: Option<Hsla>,
+    pub readonly_variable: Option<Hsla>,
 }
 
 impl SemanticColors {
@@ -213,6 +217,7 @@ impl SemanticColors {
             SemanticKind::Namespace => self.namespace,
             SemanticKind::Macro => self.macro_,
             SemanticKind::TypeParameter => self.type_parameter,
+            SemanticKind::ReadonlyVariable => self.readonly_variable,
         }
     }
 }

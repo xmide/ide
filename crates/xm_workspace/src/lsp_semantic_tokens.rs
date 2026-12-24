@@ -4,7 +4,10 @@
 //! Each kind of token the protocol names takes a colour of the theme ([`token_colour`]):
 //! one of those of the syntax, or, for a parameter, a namespace, a macro and a type
 //! parameter, the one a theme may give to them alone. A word of a kind that is not of the
-//! protocol keeps the colour it had.
+//! protocol keeps the colour it had. Of what else a server tells a token is, two things
+//! are drawn: a name that is deprecated is struck through, whatever kind it is, and a
+//! variable that is `readonly` has the colour a theme gives to those that cannot change.
+//! What only some servers tell (`mutable`, of rust-analyzer) is not read.
 //! The server is asked when another editor becomes the active one, a moment after its
 //! text stops changing, and when the server says that its tokens are others now
 //! (`workspace/semanticTokens/refresh`); one that gives up because it is still reading
@@ -18,7 +21,10 @@ use gpui::{Context, Entity, EntityId, Task};
 use serde_json::json;
 use xm_editor::{DecorationOwner, Editor, RangeDecoration, RangeStyle};
 use xm_lsp::lsp_types::Position;
-use xm_lsp::{PositionEncoding, RequestError, semantic_token_types, semantic_tokens};
+use xm_lsp::{
+    PositionEncoding, RequestError, modifier_bit, semantic_token_modifiers, semantic_token_types,
+    semantic_tokens,
+};
 use xm_text::SyntaxKind;
 use xm_theme::{Color, SemanticKind};
 
@@ -65,8 +71,9 @@ pub(crate) fn token_colour(token_type: &str) -> Option<Color> {
     Some(Color::Syntax(of_syntax))
 }
 
-/// A word and the colour the server's answer gives it.
-type Token = (Range<usize>, Color);
+/// A word, the colour the server's answer gives it, if any, and whether it is struck
+/// through.
+type Token = (Range<usize>, Option<Color>, bool);
 
 /// What is known of the tokens of the active file.
 #[derive(Default)]
@@ -147,10 +154,11 @@ impl Workspace {
                 else {
                     return;
                 };
-                let decoration = |(range, colour): Token| RangeDecoration {
+                let decoration = |(range, foreground, struck): Token| RangeDecoration {
                     range,
                     style: RangeStyle {
-                        foreground: Some(colour),
+                        foreground,
+                        struck,
                         ..RangeStyle::default()
                     },
                     hover: None,
@@ -220,8 +228,11 @@ impl Workspace {
                 let types = semantic_token_types(capabilities)?;
                 Some((server, open, capabilities, types))
             })?;
-        // The colour of each of the server's kinds, by its number.
-        let kinds: Vec<Option<Color>> = types.iter().map(|it| token_colour(it)).collect();
+        // What the server calls each of its kinds, by its number, and the bits of what
+        // else a token is that are read.
+        let modifiers = semantic_token_modifiers(capabilities);
+        let deprecated = modifier_bit(&modifiers, "deprecated");
+        let readonly = modifier_bit(&modifiers, "readonly");
         let encoding = PositionEncoding::chosen(capabilities);
         let text = open.synced.text().to_owned();
         let params = json!({"textDocument": {"uri": open.synced.uri()}});
@@ -237,11 +248,19 @@ impl Workspace {
                 Err(_) => return,
             };
             let token = |token: xm_lsp::SemanticToken| {
-                let kind = (*kinds.get(token.kind as usize)?)?;
+                let kind = types.get(token.kind as usize)?;
+                let colour = match kind == "variable" && token.modifiers & readonly != 0 {
+                    true => Some(Color::Semantic(SemanticKind::ReadonlyVariable)),
+                    false => token_colour(kind),
+                };
+                let struck = token.modifiers & deprecated != 0;
+                if colour.is_none() && !struck {
+                    return None;
+                }
                 let end = Position::new(token.line, token.start + token.length);
                 let start = encoding.offset(&text, Position::new(token.line, token.start));
                 let end = encoding.offset(&text, end);
-                (start < end).then_some((start..end, kind))
+                (start < end).then_some((start..end, colour, struck))
             };
             let tokens = semantic_tokens(&answer)
                 .into_iter()
@@ -264,5 +283,19 @@ impl Workspace {
         let coloured = document.range_decorations(&owner()).iter();
         let colour = |it: &RangeDecoration| Some((it.range.clone(), it.style.foreground?));
         coloured.filter_map(colour).collect()
+    }
+
+    /// The words the server's tokens strike through in the document of `editor`, for
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn semantic_struck(
+        &self,
+        editor: &Entity<Editor>,
+        cx: &gpui::App,
+    ) -> Vec<Range<usize>> {
+        let document = editor.read(cx).document().read(cx);
+        let tokens = document.range_decorations(&owner()).iter();
+        let struck = tokens.filter(|it| it.style.struck);
+        struck.map(|it| it.range.clone()).collect()
     }
 }

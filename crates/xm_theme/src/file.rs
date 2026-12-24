@@ -113,16 +113,23 @@ impl SemanticColors {
         by_name!(
             SemanticColors,
             self,
-            [parameter, namespace, macro_, type_parameter]
+            [
+                parameter,
+                namespace,
+                macro_,
+                type_parameter,
+                readonly_variable
+            ]
         )
     }
 
     /// What each is for the syntax, by the names both have in a file.
-    const SYNTAX: [(&'static str, &'static str); 4] = [
+    const SYNTAX: [(&'static str, &'static str); 5] = [
         ("parameter", "variable"),
         ("namespace", "type"),
         ("macro", "function"),
         ("type_parameter", "type"),
+        ("readonly_variable", "variable"),
     ];
 }
 
@@ -252,8 +259,9 @@ impl Theme {
         }
         text.push_str(
             "\n# Code a language server tells more of. One taken out is as in the built-in\n\
-             # theme, or as what it is in [syntax] if that is given: a parameter as a variable,\n\
-             # a namespace and a type parameter as a type, a macro as a function.\n[semantic]\n",
+             # theme, or as what it is in [syntax] if that is given: a parameter and a variable\n\
+             # that cannot change as a variable, a namespace and a type parameter as a type, a\n\
+             # macro as a function.\n[semantic]\n",
         );
         let mut semantic = self.colors.semantic;
         for ((name, _), kind) in semantic.by_name().into_iter().zip(SemanticKind::ALL) {
@@ -452,6 +460,11 @@ mod tests {
         assert_eq!(colors.semantic.parameter, None);
         assert_eq!(
             colors.semantic_color(SemanticKind::Parameter),
+            rgb(0x111111).into()
+        );
+        assert_eq!(colors.semantic.readonly_variable, None);
+        assert_eq!(
+            colors.semantic_color(SemanticKind::ReadonlyVariable),
             rgb(0x111111).into()
         );
         assert_eq!(

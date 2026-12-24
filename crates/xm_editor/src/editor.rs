@@ -50,6 +50,12 @@ pub struct Underline {
 /// How much of its colour faded text loses.
 const FADED: f32 = 0.45;
 
+/// The line through text that is struck through: of the colour of the text.
+const THROUGH: StrikethroughStyle = StrikethroughStyle {
+    thickness: px(1.0),
+    color: None,
+};
+
 /// Where an editor is in its text: what is selected (or where the cursor is) and how far the
 /// text is scrolled. Taken from one editor with [`Editor::view_position`] and given to
 /// another with [`Editor::set_view_position`].
@@ -1572,6 +1578,7 @@ impl Render for Editor {
                             .or(kind.map(|kind| colors.syntax.color(kind))),
                         background_color: decoration.background.map(resolve),
                         underline: wavy.map(|color| (color, true)).or(straight).map(line),
+                        strikethrough: decoration.struck.then_some(THROUGH),
                         ..HighlightStyle::default()
                     };
                     (range, style)
@@ -1583,10 +1590,7 @@ impl Render for Editor {
                     ..HighlightStyle::default()
                 };
                 let through = HighlightStyle {
-                    strikethrough: Some(StrikethroughStyle {
-                        thickness: px(1.0),
-                        color: None,
-                    }),
+                    strikethrough: Some(THROUGH),
                     ..HighlightStyle::default()
                 };
                 for (ranges, over) in [(&faded, faint), (&struck, through)] {

@@ -10374,6 +10374,33 @@ fn a_server_without_a_hierarchy_is_said_to_the_user(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn what_else_a_semantic_token_is_strikes_it_through_or_gives_it_another_colour(
+    cx: &mut TestAppContext,
+) {
+    use xm_theme::{Color, SemanticKind};
+
+    let args = ["--semantic", "--semantic-modifiers"];
+    let (_folder, workspace, editor, cx) = open_cards("lsp-semantic-modifiers", &args, cx);
+    let colours = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| workspace.semantic_colours(&editor, cx))
+    };
+    // A variable that cannot change is told apart from one that can; a deprecated
+    // function is a function.
+    let variable = Color::Syntax(xm_text::SyntaxKind::Variable);
+    let function = Color::Syntax(xm_text::SyntaxKind::Function);
+    let expected = [
+        (0..1, Color::Semantic(SemanticKind::ReadonlyVariable)),
+        (1..3, variable),
+        (4..6, function),
+    ];
+    wait_until(&workspace, "the tokens", cx, &|cx| colours(cx) == expected);
+    // What is deprecated is struck through, also a word of a kind that has no colour.
+    let struck = workspace.read_with(cx, |workspace, cx| workspace.semantic_struck(&editor, cx));
+    assert_eq!(struck, [4..6, 6..7]);
+}
+
+#[gpui::test]
 fn code_lenses_are_drawn_above_their_lines_and_a_click_runs_them(cx: &mut TestAppContext) {
     let (_folder, workspace, editor, cx) = open_cards("lsp-lenses", &["--lenses"], cx);
     let shown = |cx: &mut gpui::VisualTestContext| {
