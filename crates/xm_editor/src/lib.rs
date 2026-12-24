@@ -60,6 +60,7 @@ pub use comment::CommentMarkers;
 pub use completion::Completion;
 pub use decorations::{
     DecorationClicked, DecorationOwner, InlineText, LineText, RangeDecoration, RangeStyle,
+    TextAbove,
 };
 pub use document::{Change, Document, DocumentEvent};
 pub use editor::{Editor, EditorEvent, Underline, ViewPosition};

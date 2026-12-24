@@ -146,7 +146,11 @@ impl Editor {
         let row = row_of_column(&of.breaks, head - of.start);
         let from = of.places(&self.buffer, row).start - of.start;
         let goal = goal.unwrap_or_else(|| cells_between(&of.text, from, head - of.start, tab_size));
-        let row = (self.rows.first_row(line) + row) as isize + rows;
+        let mut row = (self.rows.first_row(line) + row) as isize + rows;
+        // A row before a line that is not of its text is passed over, the way it went.
+        while rows != 0 && row >= 0 && self.rows.is_above(row as usize) {
+            row += rows.signum();
+        }
         if row < 0 {
             return (0, goal);
         }

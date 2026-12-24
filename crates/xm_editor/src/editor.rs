@@ -239,6 +239,9 @@ pub struct Editor {
     pub(crate) rows: WrapMap,
     /// What `rows` was made for: the version of the text, the width and the tab size.
     pub(crate) rows_key: (u64, Option<usize>, usize),
+    /// The lines features have put texts above, in order, as the document last said: each
+    /// has a row before its own. See [`crate::TextAbove`].
+    pub(crate) above_lines: Vec<usize>,
     /// What is folded, and the text those folds are of. See `folding.rs`.
     pub(crate) folds: crate::fold::Folds,
     pub(crate) folds_text: Buffer,
@@ -293,7 +296,8 @@ impl Editor {
         document.update(cx, |document, _| {
             document.set_default_indentation(options.indentation, options.indentation_is_set)
         });
-        let rows = WrapMap::unwrapped(buffer.line_count(), &[]);
+        let above_lines = document.read(cx).decorations.lines_above();
+        let rows = WrapMap::unwrapped(buffer.line_count(), &[], &above_lines);
         let rows_key = (document_version, None, options.tab_size);
         Self {
             document,
@@ -347,6 +351,7 @@ impl Editor {
             dragging_box: false,
             rows,
             rows_key,
+            above_lines,
             row_goals: Default::default(),
             folds: Default::default(),
             folds_text: Buffer::new(),
@@ -623,6 +628,16 @@ impl Editor {
             .update(cx, |document, _| document.close_undo_group());
     }
 
+    /// Takes from the document which lines have texts above them. If they are others the
+    /// rows are too, and are made again when next they are needed.
+    fn follow_lines_above(&mut self, cx: &App) {
+        let lines = self.document.read(cx).decorations.lines_above();
+        if lines != self.above_lines {
+            self.above_lines = lines;
+            self.rows_key.0 = u64::MAX;
+        }
+    }
+
     fn on_document_event(
         &mut self,
         document: Entity<Document>,
@@ -633,8 +648,12 @@ impl Editor {
             DocumentEvent::ModifiedChanged => cx.emit(EditorEvent::ModifiedChanged),
             DocumentEvent::MarkersChanged => {}
             DocumentEvent::LanguageChanged => self.update_options(cx),
-            DocumentEvent::DecorationsChanged => cx.notify(),
+            DocumentEvent::DecorationsChanged => {
+                self.follow_lines_above(cx);
+                cx.notify();
+            }
             DocumentEvent::Changed(change) => {
+                self.follow_lines_above(cx);
                 let document = document.read(cx);
                 self.follow_folds(change.as_deref(), document.buffer());
                 if document.version() == self.document_version {
@@ -740,9 +759,15 @@ impl Editor {
     /// none for the lines that are folded away.
     pub(crate) fn make_rows(&self, wrap_width: Option<usize>) -> WrapMap {
         let hidden = self.folds.hidden();
+        // A field of one line is that line and nothing else.
+        let above: &[usize] = match self.single_line {
+            true => &[],
+            false => &self.above_lines,
+        };
+        let tab_size = self.options.tab_size;
         match wrap_width {
-            Some(width) => WrapMap::new(&self.buffer, width, self.options.tab_size, &hidden),
-            None => WrapMap::unwrapped(self.buffer.line_count(), &hidden),
+            Some(width) => WrapMap::new(&self.buffer, width, tab_size, &hidden, above),
+            None => WrapMap::unwrapped(self.buffer.line_count(), &hidden, above),
         }
     }
 
@@ -1428,11 +1453,22 @@ impl Render for Editor {
                 let (line, of_line) = self.rows.line_at(row);
                 let at = line.checked_sub(first_line)?;
                 let (text, breaks) = (raw_lines.get(at)?, breaks.get(at)?);
+                // The row before a line that is not of its text shows none of it.
+                if self.rows.is_above(row) {
+                    return Some(DrawnRow {
+                        line,
+                        columns: 0..0,
+                        first: false,
+                        last: false,
+                        above: true,
+                    });
+                }
                 Some(DrawnRow {
                     line,
                     columns: columns_of_row(breaks, text.len(), of_line),
                     first: of_line == 0,
                     last: of_line >= breaks.len(),
+                    above: false,
                 })
             })
             .collect();
@@ -1600,6 +1636,16 @@ impl Render for Editor {
         #[cfg(test)]
         self.drawn_rows.borrow_mut().clear();
         let row_texts = drawn_rows.iter().map(|row| {
+            if row.above {
+                #[cfg(test)]
+                {
+                    let above = document.decorations.above(row.line);
+                    let above: Vec<&str> = above.map(|(_, text)| text.text.as_ref()).collect();
+                    let drawn = format!("^ {}", above.join(" | "));
+                    self.drawn_rows.borrow_mut().push(drawn);
+                }
+                return StyledText::new(String::new());
+            }
             let at = row.line - first_line;
             let (drawn, runs, insertions) = &styled_lines[at];
             let from = drawn_offset(&raw_lines[at], row.columns.start, tab_size);
@@ -1669,6 +1715,20 @@ impl Render for Editor {
             });
             *self.drawn_line_texts.borrow_mut() = drawn.collect();
         }
+
+        // The texts features put above lines, for the rows that are theirs.
+        let rows_above: Vec<Vec<gpui::Div>> = drawn_rows
+            .iter()
+            .map(|drawn| match drawn.above {
+                true => {
+                    let line = &raw_lines[drawn.line - first_line];
+                    let above = document.decorations.above(drawn.line);
+                    let indent = char_width * indent_cells(line, tab_size) as f32;
+                    texts_above(above.map(|(_, text)| text), indent, char_width, &colors)
+                }
+                false => Vec::new(),
+            })
+            .collect();
 
         // How wide each visible line is drawn. Counting cells is enough for a line of only
         // ASCII; any other is measured, because its characters can be of any width.
@@ -1933,6 +1993,7 @@ impl Render for Editor {
             .filter(|_| self.buffer.is_empty())
             .map(|hint| div().absolute().text_color(colors.text_muted).child(hint));
 
+        let rows = row_texts.into_iter().zip(&drawn_rows).zip(rows_above);
         // Each row is drawn by itself, cut where `wrap.rs` says. The rows are moved left by the horizontal scroll and
         // what falls outside the column is clipped by `overflow_hidden`.
         let text = div()
@@ -1958,7 +2019,10 @@ impl Render for Editor {
                     .children(brackets)
                     .children(placeholder)
                     // What features put after a line is after its last row.
-                    .children(row_texts.into_iter().zip(&drawn_rows).map(|(text, drawn)| {
+                    .children(rows.map(|((text, drawn), above)| {
+                        if drawn.above {
+                            return row().flex().children(above);
+                        }
                         let after = match drawn.last {
                             true => std::mem::take(&mut line_texts[drawn.line - first_line]),
                             false => Vec::new(),
@@ -2011,12 +2075,61 @@ impl Render for Editor {
 }
 
 /// One row of the text as it is drawn: the line it is of, the byte columns of the line it
-/// shows, and whether it is the first and the last row of the line.
+/// shows, and whether it is the first and the last row of the line. Or the row before a
+/// line, `above` it, which shows what features put there and nothing of the text.
 struct DrawnRow {
     line: usize,
     columns: Range<usize>,
     first: bool,
     last: bool,
+    above: bool,
+}
+
+/// What is between two texts above a line.
+pub(crate) const ABOVE_SEPARATOR: &str = " | ";
+
+/// How many cells the white space a line starts with takes: the texts above the line
+/// start there too.
+pub(crate) fn indent_cells(line: &str, tab_size: usize) -> usize {
+    let indent = line.len() - line.trim_start().len();
+    crate::display::display_column(line, indent, tab_size)
+}
+
+/// The texts above a line as they are drawn: after `indent`, one after another with
+/// [`ABOVE_SEPARATOR`] between them, muted. One that can be clicked says so.
+fn texts_above<'a>(
+    texts: impl Iterator<Item = &'a crate::TextAbove>,
+    indent: Pixels,
+    char_width: Pixels,
+    colors: &xm_theme::ThemeColors,
+) -> Vec<gpui::Div> {
+    let gap = char_width * ABOVE_SEPARATOR.chars().count() as f32;
+    let text = |(index, text): (usize, &crate::TextAbove)| {
+        let left = if index == 0 { indent } else { gap };
+        let (muted, plain) = (colors.text_muted, colors.text);
+        let shown = div().flex_none().text_color(muted).child(text.text.clone());
+        let shown = match text.action.is_some() {
+            true => shown
+                .cursor_pointer()
+                .hover(move |shown| shown.text_color(plain)),
+            false => shown,
+        };
+        // The separator is drawn in the gap, which is exactly its width.
+        let separator = (index > 0).then(|| {
+            div()
+                .absolute()
+                .left(-gap)
+                .text_color(muted)
+                .child(ABOVE_SEPARATOR)
+        });
+        div()
+            .flex_none()
+            .relative()
+            .ml(left)
+            .children(separator)
+            .child(shown)
+    };
+    texts.enumerate().map(text).collect()
 }
 
 /// The row of the text the position at byte `column` of `line` is drawn in, and how far

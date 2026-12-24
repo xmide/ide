@@ -102,16 +102,21 @@ pub(crate) struct WrapMap {
     /// The row each line begins at and, last, how many rows there are in all: one more
     /// entry than lines.
     starts: Vec<usize>,
+    /// The lines that have, before their own rows, a row that is not of the text: what
+    /// features put above them is drawn there. In order; none of them is hidden.
+    above: Vec<usize>,
 }
 
 impl WrapMap {
     /// The rows of `buffer` wrapped at `width` cells. The lines in `hidden`, stretches in
-    /// order that do not overlap, have no row.
+    /// order that do not overlap, have no row. Those in `above`, in order, have one more
+    /// before their own, which is not of the text.
     pub(crate) fn new(
         buffer: &Buffer,
         width: usize,
         tab_size: usize,
         hidden: &[Range<usize>],
+        above: &[usize],
     ) -> Self {
         // No character takes more cells than this for each of its bytes.
         let widest = tab_size.max(1);
@@ -124,27 +129,53 @@ impl WrapMap {
             let text = buffer.line_text(line).unwrap_or_default();
             line_breaks(&text, width, tab_size).len() + 1
         });
-        Self::of_rows(rows, hidden)
+        Self::of_rows(rows, hidden, above)
     }
 
     /// The rows of a text that is not wrapped: one for each of its `lines` that is not in
-    /// `hidden`.
-    pub(crate) fn unwrapped(lines: usize, hidden: &[Range<usize>]) -> Self {
-        Self::of_rows(std::iter::repeat_n(1, lines.max(1)), hidden)
+    /// `hidden`, and one more before each of those in `above`.
+    pub(crate) fn unwrapped(lines: usize, hidden: &[Range<usize>], above: &[usize]) -> Self {
+        Self::of_rows(std::iter::repeat_n(1, lines.max(1)), hidden, above)
     }
 
-    fn of_rows(rows: impl Iterator<Item = usize>, hidden: &[Range<usize>]) -> Self {
+    fn of_rows(
+        rows: impl Iterator<Item = usize>,
+        hidden: &[Range<usize>],
+        above: &[usize],
+    ) -> Self {
         let mut starts = vec![0];
         let mut next = 0;
         let mut hidden = hidden.iter().peekable();
+        let mut with_above = Vec::new();
         for (line, rows) in rows.enumerate() {
             while hidden.next_if(|lines| lines.end <= line).is_some() {}
             if !hidden.peek().is_some_and(|lines| lines.contains(&line)) {
                 next += rows;
+                if above.binary_search(&line).is_ok() {
+                    next += 1;
+                    with_above.push(line);
+                }
             }
             starts.push(next);
         }
-        Self { starts }
+        Self {
+            starts,
+            above: with_above,
+        }
+    }
+
+    /// Whether `line` has a row before its own that is not of the text.
+    fn has_above(&self, line: usize) -> bool {
+        self.above.binary_search(&line).is_ok()
+    }
+
+    /// Whether `row` is one that is not of the text: the one before the rows of a line.
+    pub(crate) fn is_above(&self, row: usize) -> bool {
+        if row >= self.row_count() {
+            return false;
+        }
+        let line = self.starts.partition_point(|start| *start <= row) - 1;
+        self.has_above(line) && row == self.starts[line]
     }
 
     /// How many rows the whole text is.
@@ -152,24 +183,30 @@ impl WrapMap {
         self.starts[self.starts.len() - 1]
     }
 
-    /// The row `line` begins at. A line the text does not have is its last. For a hidden
-    /// line it is the row of what comes after it.
+    /// The row `line` begins at: the first of its text. A line the text does not have is
+    /// its last. For a hidden line it is the row of what comes after it.
     pub(crate) fn first_row(&self, line: usize) -> usize {
-        self.starts[line.min(self.starts.len() - 2)]
+        let line = line.min(self.starts.len() - 2);
+        self.starts[line] + usize::from(self.has_above(line))
     }
 
-    /// How many rows `line` is.
+    /// How many rows the text of `line` is.
     pub(crate) fn rows_of(&self, line: usize) -> usize {
         let line = line.min(self.starts.len() - 2);
-        self.starts[line + 1] - self.starts[line]
+        self.starts[line + 1] - self.starts[line] - usize::from(self.has_above(line))
     }
 
     /// The line `row` is of, and which of the line's rows it is, the first being 0. A row
-    /// the text does not have is its last.
+    /// the text does not have is its last. The row before a line that is not of the text
+    /// ([`Self::is_above`]) counts as the line's first.
     pub(crate) fn line_at(&self, row: usize) -> (usize, usize) {
         let row = row.min(self.row_count() - 1);
         let line = self.starts.partition_point(|start| *start <= row) - 1;
-        (line, row - self.starts[line])
+        let of_line = row - self.starts[line];
+        (
+            line,
+            of_line.saturating_sub(usize::from(self.has_above(line))),
+        )
     }
 }
 
@@ -231,7 +268,7 @@ mod tests {
     fn hidden_lines_have_no_row() {
         // Six lines, the second of three rows; lines 1 and 2 hidden, and the last.
         let buffer = Buffer::from("a\none two three\nc\nd\ne\nf");
-        let map = WrapMap::new(&buffer, 7, 4, &[1..3, 5..6]);
+        let map = WrapMap::new(&buffer, 7, 4, &[1..3, 5..6], &[]);
         assert_eq!(map.row_count(), 3);
         let rows: Vec<usize> = (0..6).map(|line| map.rows_of(line)).collect();
         assert_eq!(rows, [1, 0, 0, 1, 1, 0]);
@@ -241,7 +278,7 @@ mod tests {
         // A row is never of a hidden line.
         let lines: Vec<(usize, usize)> = (0..4).map(|row| map.line_at(row)).collect();
         assert_eq!(lines, [(0, 0), (3, 0), (4, 0), (4, 0)]);
-        let plain = WrapMap::unwrapped(6, &[1..3, 5..6]);
+        let plain = WrapMap::unwrapped(6, &[1..3, 5..6], &[]);
         assert_eq!((plain.row_count(), plain.line_at(1)), (3, (3, 0)));
     }
 
@@ -278,7 +315,7 @@ mod tests {
     #[test]
     fn the_rows_of_a_text_are_counted_and_found() {
         let buffer = Buffer::from("short\none two three\n\n\tx");
-        let map = WrapMap::new(&buffer, 7, 4, &[]);
+        let map = WrapMap::new(&buffer, 7, 4, &[], &[]);
         // 1, 3, 1 and 1 rows.
         assert_eq!(map.row_count(), 6);
         let first: Vec<usize> = (0..5).map(|line| map.first_row(line)).collect();
@@ -291,11 +328,38 @@ mod tests {
         );
 
         // A tab makes a short line long.
-        assert_eq!(WrapMap::new(&buffer, 4, 4, &[]).rows_of(3), 2);
+        assert_eq!(WrapMap::new(&buffer, 4, 4, &[], &[]).rows_of(3), 2);
         // Not wrapped, a row is a line; no text is one empty line.
-        let plain = WrapMap::unwrapped(buffer.line_count(), &[]);
+        let plain = WrapMap::unwrapped(buffer.line_count(), &[], &[]);
         assert_eq!((plain.row_count(), plain.line_at(2)), (4, (2, 0)));
-        assert_eq!(WrapMap::unwrapped(0, &[]).row_count(), 1);
-        assert_eq!(WrapMap::new(&Buffer::from(""), 80, 4, &[]).row_count(), 1);
+        assert_eq!(WrapMap::unwrapped(0, &[], &[]).row_count(), 1);
+        assert_eq!(
+            WrapMap::new(&Buffer::from(""), 80, 4, &[], &[]).row_count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_line_can_have_a_row_before_its_own_that_is_not_of_the_text() {
+        // Four lines; the third is two rows wide, the second is hidden.
+        let buffer = Buffer::from("a\nb\none two three\nd");
+        let hidden = std::iter::once(1..2).collect::<Vec<_>>();
+        let map = WrapMap::new(&buffer, 8, 4, &hidden, &[0, 1, 2]);
+        // Rows: above a, a, above the third, its two rows, d. A hidden line has none.
+        assert_eq!(map.row_count(), 6);
+        let above: Vec<bool> = (0..7).map(|row| map.is_above(row)).collect();
+        assert_eq!(above, [true, false, true, false, false, false, false]);
+        // The rows of a line are those of its text.
+        assert_eq!((map.first_row(0), map.rows_of(0)), (1, 1));
+        assert_eq!((map.first_row(1), map.rows_of(1)), (2, 0));
+        assert_eq!((map.first_row(2), map.rows_of(2)), (3, 2));
+        assert_eq!((map.first_row(3), map.rows_of(3)), (5, 1));
+        // And the row before a line counts as its first.
+        let lines: Vec<_> = (0..6).map(|row| map.line_at(row)).collect();
+        assert_eq!(lines, [(0, 0), (0, 0), (2, 0), (2, 0), (2, 1), (3, 0)]);
+
+        let plain = WrapMap::unwrapped(3, &[], &[2, 9]);
+        assert_eq!(plain.row_count(), 4);
+        assert_eq!((plain.first_row(2), plain.is_above(2)), (3, true));
     }
 }

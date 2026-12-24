@@ -205,7 +205,10 @@ impl Editor {
         if x < px(0.0) || row < 0.0 || row as usize >= self.rows.row_count() {
             return None;
         }
-        // Any row of a line is the line.
+        // Any row of a line is the line; the one before it that is not of its text is not.
+        if self.rows.is_above(row as usize) {
+            return None;
+        }
         let (line, _) = self.rows.line_at(row as usize);
         if line >= self.buffer.line_count() {
             return None;

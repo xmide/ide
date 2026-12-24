@@ -115,6 +115,10 @@ impl Editor {
         if x < px(0.0) || row < 0.0 || row as usize >= self.rows.row_count() {
             return None;
         }
+        // A row that is not of the text has no word.
+        if self.rows.is_above(row as usize) {
+            return None;
+        }
         let offset = self.offset_at(position, false, window, cx);
         let under = self
             .buffer
@@ -152,6 +156,30 @@ impl Editor {
         let text = self.buffer.line_text(line).ok()?;
         let start = self.buffer.point_to_offset(xm_text::Point::new(line, 0));
         let start = start.ok()?;
+        // In the row before the line: the texts above it, as `render` lays them out.
+        let above = (y / f32::from(self.options.line_height)).floor() as usize;
+        if self.rows.is_above(above) {
+            let tab_size = self.options.tab_size;
+            let gap = crate::editor::ABOVE_SEPARATOR.chars().count();
+            let mut left = self.char_width * crate::editor::indent_cells(&text, tab_size) as f32;
+            for (owner, above) in decorations.above(line) {
+                let width =
+                    LineMeasure::new(&above.text, self.char_width, &self.options, window).width();
+                if (left..left + width).contains(&x) {
+                    return Some(DrawnText {
+                        target: Target::Drawn {
+                            owner: owner.clone(),
+                            inline: true,
+                            place: start,
+                        },
+                        hover: None,
+                        action: above.action.clone(),
+                    });
+                }
+                left += width + self.char_width * gap as f32;
+            }
+            return None;
+        }
         let measure = self.measure_line(line, &text, self.char_width, window, cx);
         // Across the line, as the measure is, not across the row the point is in; past the
         // end of a row that is not the line's last there is nothing.

@@ -15,6 +15,11 @@
 //! type of a variable after its name: what comes after it on the line is drawn further
 //! right, and it stays in front of the character it was put before.
 //!
+//! And an owner can put texts above a line ([`Document::set_texts_above`]), such as how
+//! many times a function is used: they are drawn in a row of their own before the line's,
+//! which is no row of the text. The cursor passes over it, and the line numbers, the
+//! selections and the gutter leave it empty.
+//!
 //! A decoration can say something about itself, its `hover`, shown in the hover popup
 //! while the pointer rests on it. A text can also have an `action`: a click on it then
 //! does not place the cursor but tells whoever listens to the editor, with the owner and
@@ -103,8 +108,18 @@ pub struct InlineText {
     pub action: Option<SharedString>,
 }
 
-/// What an editor tells whoever subscribed to it when a text with an action, after a line
-/// or inside one, is clicked: whose it is and the action it was given.
+/// A text drawn above a line (the first line is 0), in a row of its own, which is not part
+/// of the document's text. Those of one line are drawn one after another.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextAbove {
+    pub line: usize,
+    pub text: SharedString,
+    /// Makes the text something to click: see [`DecorationClicked`].
+    pub action: Option<SharedString>,
+}
+
+/// What an editor tells whoever subscribed to it when a text with an action, after a line,
+/// inside one or above one, is clicked: whose it is and the action it was given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecorationClicked {
     pub owner: DecorationOwner,
@@ -119,11 +134,38 @@ pub(crate) struct Decorations {
     line_texts: BTreeMap<DecorationOwner, Vec<LineText>>,
     /// The texts inside lines, each owner's sorted by where they are.
     inline_texts: BTreeMap<DecorationOwner, Vec<InlineText>>,
+    /// The texts above lines, each owner's sorted by line, those of a line as given.
+    texts_above: BTreeMap<DecorationOwner, Vec<TextAbove>>,
 }
 
 impl Decorations {
     pub(crate) fn is_empty(&self) -> bool {
-        self.sets.is_empty() && self.line_texts.is_empty() && self.inline_texts.is_empty()
+        let texts = self.line_texts.is_empty() && self.inline_texts.is_empty();
+        self.sets.is_empty() && texts && self.texts_above.is_empty()
+    }
+
+    /// The lines that have texts above them, in order.
+    pub(crate) fn lines_above(&self) -> Vec<usize> {
+        let lines = self.texts_above.values().flatten().map(|text| text.line);
+        let mut lines: Vec<usize> = lines.collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    }
+
+    /// The texts above `line`, in the owners' order and each owner's as given, each with
+    /// its owner.
+    pub(crate) fn above(
+        &self,
+        line: usize,
+    ) -> impl Iterator<Item = (&DecorationOwner, &TextAbove)> {
+        self.texts_above.iter().flat_map(move |(owner, texts)| {
+            let from = texts.partition_point(|text| text.line < line);
+            let of_line = texts[from..]
+                .iter()
+                .take_while(move |text| text.line == line);
+            of_line.map(move |text| (owner, text))
+        })
     }
 
     /// Whether some line has text put inside it.
@@ -206,6 +248,13 @@ impl Decorations {
             });
         }
         self.inline_texts.retain(|_, texts| !texts.is_empty());
+        // A text above a line goes with the start of its line too; those of lines that
+        // became one are all above it.
+        for texts in self.texts_above.values_mut() {
+            for text in texts.iter_mut() {
+                text.line = line_after(text.line, old, changes, new);
+            }
+        }
         for texts in self.line_texts.values_mut() {
             for text in texts.iter_mut() {
                 text.line = line_after(text.line, old, changes, new);
@@ -330,6 +379,37 @@ impl Document {
         match texts.is_empty() {
             true => drop(self.decorations.inline_texts.remove(&owner)),
             false => drop(self.decorations.inline_texts.insert(owner, texts)),
+        }
+        cx.emit(DocumentEvent::DecorationsChanged);
+    }
+
+    /// The texts `owner` has put above lines, sorted by line, on the lines they are above
+    /// now.
+    pub fn texts_above(&self, owner: &DecorationOwner) -> &[TextAbove] {
+        let texts = self.decorations.texts_above.get(owner);
+        texts.map_or(&[], Vec::as_slice)
+    }
+
+    /// Replaces the texts `owner` has put above lines; none takes them away. Those of one
+    /// line are drawn in the order given; one past the last line goes to the last.
+    pub fn set_texts_above(
+        &mut self,
+        owner: DecorationOwner,
+        mut texts: Vec<TextAbove>,
+        cx: &mut Context<Self>,
+    ) {
+        let last = self.buffer().line_count() - 1;
+        texts
+            .iter_mut()
+            .for_each(|text| text.line = text.line.min(last));
+        texts.retain(|text| !text.text.is_empty());
+        texts.sort_by_key(|text| text.line);
+        if self.texts_above(&owner) == texts {
+            return;
+        }
+        match texts.is_empty() {
+            true => drop(self.decorations.texts_above.remove(&owner)),
+            false => drop(self.decorations.texts_above.insert(owner, texts)),
         }
         cx.emit(DocumentEvent::DecorationsChanged);
     }
@@ -976,5 +1056,143 @@ mod tests {
             *clicked.borrow(),
             [told(&hints, "pin"), told(&blame, "run:1")]
         );
+    }
+
+    #[gpui::test]
+    fn texts_above_a_line_have_a_row_that_is_not_of_the_text(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        use crate::settings::LINE_HEIGHT;
+        use gpui::{Modifiers, point};
+
+        let (editor, cx) = open_editor("one\n  two\nthree\nfour", cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        let (lenses, other) = (owner(0, "lenses"), owner(1, "other"));
+        let above = |line, text: &'static str, action: Option<&'static str>| TextAbove {
+            line,
+            text: text.into(),
+            action: action.map(Into::into),
+        };
+        document.update(cx, |document, cx| {
+            let texts = vec![
+                above(1, "2 uses", Some("uses")),
+                above(1, "Run", Some("run")),
+                above(3, "last", None),
+                above(9, "", None),
+            ];
+            document.set_texts_above(lenses.clone(), texts, cx);
+            document.set_texts_above(other.clone(), vec![above(1, "more", None)], cx);
+        });
+        cx.run_until_parked();
+        let rows = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| editor.drawn_rows.borrow().clone())
+        };
+        // Each line that has some has a row before its own, with all of them: every
+        // owner's, in their order. An empty one is none.
+        let drawn = [
+            "one",
+            "^ 2 uses | Run | more",
+            "  two",
+            "three",
+            "^ last",
+            "four",
+        ];
+        assert_eq!(rows(cx), drawn);
+        let lines = |cx: &mut VisualTestContext| {
+            document.read_with(cx, |document, _| {
+                let texts = document.texts_above(&lenses);
+                texts.iter().map(|text| text.line).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(lines(cx), [1, 1, 3]);
+
+        // The cursor goes from a line to the next as if the row were not there, both ways,
+        // and a selection made over it is of the text alone.
+        let head = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.selection().head())
+        };
+        cx.update(|window, cx| editor.focus_handle(cx).focus(window));
+        cx.simulate_keystrokes("cmd-up right down");
+        assert_eq!(head(cx), 5);
+        cx.simulate_keystrokes("down down");
+        assert_eq!(head(cx), 17);
+        cx.simulate_keystrokes("up up up");
+        assert_eq!(head(cx), 1);
+        cx.simulate_keystrokes("shift-down shift-down");
+        let selected = editor.read_with(cx, |editor, _| {
+            editor.buffer().text_in_range(editor.selection().range())
+        });
+        assert_eq!(selected, "ne\n  two\nt");
+
+        // A click on a text with an action is told, with its owner, and moves no cursor.
+        // One on a text without, or beside them, is a click on the line under it.
+        let clicked = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let clicked = clicked.clone();
+            cx.subscribe(&editor, move |_, event: &DecorationClicked, _| {
+                clicked.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+        let click = |row: usize, cells: f32, cx: &mut VisualTestContext| {
+            let position = editor.read_with(cx, |editor, _| {
+                let down = LINE_HEIGHT * (row as f32 + 0.5);
+                editor.text_origin + point(editor.char_width * cells, down)
+            });
+            cx.simulate_click(position, Modifiers::default());
+        };
+        cx.simulate_keystrokes("cmd-up");
+        // The row starts where the line does: after two cells. `2 uses | Run | more`.
+        click(1, 3.5, cx);
+        click(1, 12.5, cx);
+        assert_eq!(head(cx), 0);
+        let told = |action: &'static str| DecorationClicked {
+            owner: lenses.clone(),
+            action: action.into(),
+        };
+        assert_eq!(*clicked.borrow(), [told("uses"), told("run")]);
+        // On the separator, on a text without an action (both past the end of the line
+        // under them), and before them all.
+        click(1, 9.5, cx);
+        assert_eq!(head(cx), 9);
+        cx.simulate_keystrokes("cmd-up");
+        click(1, 18.5, cx);
+        assert_eq!(head(cx), 9);
+        click(1, 0.2, cx);
+        assert_eq!(head(cx), 4);
+        assert_eq!(clicked.borrow().len(), 2);
+        // The rows under it are where they are drawn: a click on `three`.
+        click(3, 1.2, cx);
+        assert_eq!(head(cx), 11);
+
+        // They follow their lines through edits: a line typed over them moves them down,
+        // and joining two lines puts the texts of both above the one they became.
+        cx.simulate_keystrokes("cmd-up");
+        cx.simulate_input("zero\n");
+        let moved = [
+            "zero",
+            "one",
+            "^ 2 uses | Run | more",
+            "  two",
+            "three",
+            "^ last",
+            "four",
+        ];
+        assert_eq!(rows(cx), moved);
+        assert_eq!(lines(cx), [2, 2, 4]);
+        // Others take their place; with none the rows are those of the text again.
+        document.update(cx, |document, cx| {
+            document.set_texts_above(other.clone(), Vec::new(), cx);
+            document.set_texts_above(lenses.clone(), vec![above(0, "first", None)], cx);
+        });
+        assert_eq!(
+            rows(cx),
+            ["^ first", "zero", "one", "  two", "three", "four"]
+        );
+        document.update(cx, |document, cx| {
+            document.set_texts_above(lenses.clone(), Vec::new(), cx);
+        });
+        assert_eq!(rows(cx), ["zero", "one", "  two", "three", "four"]);
     }
 }
