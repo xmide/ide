@@ -194,8 +194,11 @@ impl Editor {
                 .absolute()
                 .top_0()
                 .left_0()
-                // Not over the scroll bar.
-                .right(crate::scrollbar::BAR_WIDTH)
+                // Not over the minimap and the scroll bar.
+                .right(match self.shows_minimap() {
+                    true => crate::scrollbar::BAR_WIDTH + crate::minimap::MAP_WIDTH,
+                    false => crate::scrollbar::BAR_WIDTH,
+                })
                 .h(height)
                 .overflow_hidden()
                 .child(

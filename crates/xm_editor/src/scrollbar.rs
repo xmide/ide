@@ -350,10 +350,12 @@ mod tests {
         let (thumb, marks) = drawn(&editor, cx);
         let (top, height) = thumb.expect("there is more text than fits");
         assert_eq!((top, marks.len()), (0.0, 0));
-        // It has its own width at the right: the text ends where it begins.
+        // It has its own width at the right: the text, and the minimap after it, end
+        // where it begins.
         let text_area = editor.read_with(cx, |editor, _| (editor.text_origin, editor.text_area));
         assert_eq!(track.size.width, BAR_WIDTH);
-        assert_eq!(text_area.0.x + text_area.1.width, track.origin.x);
+        let map = crate::minimap::MAP_WIDTH;
+        assert_eq!(text_area.0.x + text_area.1.width + map, track.origin.x);
 
         // Dragging the thumb scrolls: to the end of the bar is to the end of the text.
         let x = track.origin.x + BAR_WIDTH / 2.0;

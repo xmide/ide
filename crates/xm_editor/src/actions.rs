@@ -82,6 +82,7 @@ actions!(
         GoToBracket,
         ToggleWordWrap,
         ToggleStickyScroll,
+        ToggleMinimap,
         MovePageUp,
         MovePageDown,
         SelectPageUp,
@@ -296,6 +297,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.toggle_word_wrap",
         "Toggle Word Wrap",
         ToggleWordWrap,
+    )?;
+    registry.register(
+        "editor.toggle_minimap",
+        "View: Toggle Minimap",
+        ToggleMinimap,
     )?;
     registry.register(
         "editor.toggle_sticky_scroll",
@@ -626,6 +632,7 @@ pub(crate) fn handle_actions(
         .on_action(
             cx.listener(|editor, _: &ToggleWordWrap, _window, cx| editor.toggle_word_wrap(cx)),
         )
+        .on_action(cx.listener(|editor, _: &ToggleMinimap, _window, cx| editor.toggle_minimap(cx)))
         .on_action(cx.listener(|editor, _: &ToggleStickyScroll, _window, cx| {
             editor.toggle_sticky_scroll(cx)
         }))

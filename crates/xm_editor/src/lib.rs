@@ -47,6 +47,7 @@ mod input;
 mod line_view;
 mod markers;
 mod measure;
+mod minimap;
 mod occurrences;
 mod platform;
 mod popup;

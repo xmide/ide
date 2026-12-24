@@ -265,6 +265,14 @@ pub struct Editor {
     pub(crate) wrap_width: Option<usize>,
     /// What Toggle Word Wrap chose for this editor, in place of what the settings say.
     wrap_override: Option<bool>,
+    /// The minimap: what Toggle Minimap chose, where it is, how its band is held, and
+    /// its blocks as last worked out. See `minimap.rs`.
+    pub(crate) minimap_override: Option<bool>,
+    pub(crate) map_bounds: gpui::Bounds<Pixels>,
+    pub(crate) map_held: Option<f32>,
+    pub(crate) map_blocks: crate::minimap::MapBlocks,
+    /// How many times the colours of the text were given.
+    pub(crate) highlights_version: u64,
     /// Where the scroll bar is, how its thumb is held, and whether it shows plainly.
     /// See `scrollbar.rs`.
     pub(crate) bar_track: gpui::Bounds<Pixels>,
@@ -384,6 +392,11 @@ impl Editor {
             gutter_pointed: false,
             wrap_width: None,
             wrap_override: None,
+            minimap_override: None,
+            map_bounds: Default::default(),
+            map_held: None,
+            map_blocks: Default::default(),
+            highlights_version: 0,
             bar_track: Default::default(),
             bar_held: None,
             bar_shown: None,
@@ -587,6 +600,7 @@ impl Editor {
     pub fn set_highlights(&mut self, mut spans: Vec<HighlightSpan>, cx: &mut Context<Self>) {
         spans.sort_by_key(|span| span.range.start);
         self.highlights = spans;
+        self.highlights_version += 1;
         self.brackets.forget();
         cx.notify();
     }
@@ -2087,6 +2101,7 @@ impl Render for Editor {
             false => self.render_sticky(shift_up, wrap_width, cx),
         };
         let scrollbar = (!single_line).then(|| self.render_scrollbar(cx));
+        let minimap = self.shows_minimap().then(|| self.render_minimap(cx));
         let root = handle_actions(div(), !single_line, several, popup, cx);
         let root = match single_line {
             true => root,
@@ -2114,6 +2129,7 @@ impl Render for Editor {
             .line_height(row_height)
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(text)
+            .children(minimap)
             .children(scrollbar)
             .children(sticky)
             .children(marker_tooltip)
