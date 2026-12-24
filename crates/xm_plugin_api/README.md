@@ -832,6 +832,47 @@ empty, and in a project the plugin was asked about with `discover_tests` or
 `discover_run_configurations`, until `handle_project_closed`. So a good place to call it is in
 one of these two, and again in `handle_settings_changed` for the projects it was asked about.
 
+Some servers have commands that are for their client to run, and only offer what leads to them
+(a "Run" above a test, how many times a function is used) to a client that says it runs them.
+The manifest lists those the plugin runs, and what the server is told the client can do under
+`experimental`, written as the server's documentation says:
+
+```toml
+commands = ["rust-analyzer.runSingle", "rust-analyzer.showReferences"]   # in its entry
+
+[contributes.language-servers.experimental]
+commands = { commands = ["rust-analyzer.runSingle", "rust-analyzer.showReferences"] }
+```
+
+When the user chooses a code lens or a code action of that server that names one of them, the
+plugin is given it, with the folder the server runs in and what the server passed with it, a
+JSON array as text. It answers with what the IDE does next, in the IDE's own terms:
+
+```rust
+fn run_server_command(
+    _server: String,
+    _root: String,
+    command: String,
+    arguments: String,
+) -> Result<CommandOutcome, String> {
+    match command.as_str() {
+        // The id of one of the tests the plugin gave with `tests::set_items`.
+        "rust-analyzer.runSingle" => Ok(CommandOutcome::RunTests(vec![test_of(&arguments)?])),
+        "rust-analyzer.showReferences" => Ok(CommandOutcome::ShowLocations(Locations {
+            title: "References".into(),
+            // The third argument, as the server wrote it.
+            places: places_of(&arguments)?,
+        })),
+        _ => Err(format!("unknown command: {command}")),
+    }
+}
+```
+
+The outcomes are `Done`, `RunTests` and `DebugTest` with ids of the plugin's tests, `Run` and
+`Debug` with the id of one of its run configurations, and `ShowLocations`. An error is shown to
+the user. A command the manifest does not list is the server's, and the IDE asks the server to
+run it.
+
 Otherwise the plugin's code is not called for any of this.
 
 ## Debuggers

@@ -983,6 +983,8 @@ impl Plugins {
                     xm_workspace::notify(notification, cx);
                 }
             }
+            // Nothing gives a plugin such a command yet.
+            PluginEvent::ServerCommandFinished { .. } => {}
             PluginEvent::ViewEventFailed {
                 plugin_id,
                 view_id,

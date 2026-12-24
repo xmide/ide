@@ -33,6 +33,7 @@ pub mod bindings {
 
 use decorations::DocumentId;
 use editor::{InstanceId, Request};
+use language_servers::CommandOutcome;
 use process::{OutputStream, ProcessId};
 use scm::RepositoryId;
 use tests::RunId;
@@ -62,6 +63,21 @@ pub trait Plugin {
     /// By default no command is known.
     fn run_command(id: String) -> Result<(), String> {
         Err(format!("unknown command: {id}"))
+    }
+
+    /// Runs a command of one of the plugin's language servers that the manifest says the
+    /// plugin runs, for a code lens or a code action the user chose: the answer is what
+    /// the IDE does next. An error is a message for the user.
+    ///
+    /// By default no command is known.
+    fn run_server_command(
+        server: String,
+        root: String,
+        command: String,
+        arguments: String,
+    ) -> Result<CommandOutcome, String> {
+        let _ = (root, arguments);
+        Err(format!("unknown command of {server}: {command}"))
     }
 
     /// The tree of a view of the manifest, each time the IDE starts showing it.
@@ -182,6 +198,15 @@ impl<P: Plugin> bindings::Guest for P {
 
     fn run_command(id: String) -> Result<(), String> {
         <P as Plugin>::run_command(id)
+    }
+
+    fn run_server_command(
+        server: String,
+        root: String,
+        command: String,
+        arguments: String,
+    ) -> Result<CommandOutcome, String> {
+        <P as Plugin>::run_server_command(server, root, command, arguments)
     }
 
     fn render_view(view_id: String) -> Tree {
@@ -365,10 +390,12 @@ pub mod scm {
     };
 }
 
-/// The settings of the plugin's language servers in one project: the `language-servers`
-/// interface.
+/// The settings of the plugin's language servers in one project, and what the IDE does for
+/// a command of one that the plugin runs: the `language-servers` interface.
 pub mod language_servers {
-    pub use super::bindings::xmide::plugin::language_servers::set_settings;
+    pub use super::bindings::xmide::plugin::language_servers::{
+        CommandOutcome, Locations, set_settings,
+    };
 }
 
 /// The files of the projects the IDE asked the plugin about, to list and read: the `files`

@@ -10,7 +10,46 @@
 /// manifest's `contributes.tests` or `contributes.run` has to name its kind. Being asked is a
 /// good moment to give the settings: the server may not have started yet, and does not wait
 /// for them.
+///
+/// An entry may also list `commands`: the commands of the server that the plugin runs
+/// (decision-84), as a server has that are for its client to run: running a test, showing
+/// where something is used. A code lens or a code action of the server that names one is
+/// given to the plugin with `run-server-command` of the `plugin` world, and the plugin
+/// answers with what the IDE does next (`command-outcome`). How the server learns that its
+/// client runs them is its own matter: what the entry has under `experimental` is told to
+/// it as what the client can do, under that name.
 interface language-servers {
+    /// Places in files to list for the user, as a language server wrote them.
+    record locations {
+        /// What they are the places of, for the user to read: a name, or a few words.
+        title: string,
+        /// A JSON array as text of what the protocol calls `Location`, as the server gave
+        /// them in the arguments of the command: the IDE reads them as it reads those of
+        /// that server. One that is not such a thing is left out.
+        places: string,
+    }
+
+    /// What the IDE does for a command of a language server that the plugin was given to
+    /// run, in the root it was given in. Where it cannot, the user is told why.
+    variant command-outcome {
+        /// Nothing: the plugin did what there was to do, or there was nothing.
+        done,
+        /// It runs tests of the root, as when the user asks in the test explorer: ids of
+        /// items the plugin gave with `set-items` of the `tests` interface, each standing
+        /// for everything under it.
+        run-tests(list<string>),
+        /// It has one test of the root debugged, as the test explorer does: the plugin is
+        /// asked with `debug-test`.
+        debug-test(string),
+        /// It starts the run configuration with this id, of those the plugin gave for the
+        /// root with `set-configurations` of the `run` interface.
+        run(string),
+        /// It debugs that run configuration, with what it says it is debugged with.
+        debug(string),
+        /// It lists the places where the user finds references.
+        show-locations(locations),
+    }
+
     /// Gives the server `server`, an id of the manifest's, its settings in the project at
     /// `root`: a JSON object as text, named and nested as in the manifest. Where both have an
     /// object under a name it is made of both; anything else here is in place of the

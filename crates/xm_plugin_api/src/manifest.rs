@@ -89,6 +89,15 @@
 //!                              # empty, the server is told it can ask for them
 //! rust-analyzer.check.command = "clippy"
 //!
+//! # Also of a language server (decision-84):
+//! commands = ["rust-analyzer.runSingle"]  # optional: the commands of the server that the
+//!                              # plugin runs. A lens or a code action that names one is
+//!                              # given to it (`run-server-command`), not to the server
+//! [contributes.language-servers.experimental]  # optional: what the server is told this
+//!                              # client can do under `experimental`, of any shape without
+//!                              # dates: how it learns of those commands is its own matter
+//! commands = { commands = ["rust-analyzer.runSingle"] }
+//!
 //! [[contributes.debuggers]]    # optional, any number: debuggers (decision-30)
 //! id = "lldb"                  # unique in this plugin
 //! languages = ["rust"]         # the languages, declared above, in whose files
@@ -286,6 +295,9 @@ pub const MAX_VIEW_BUTTONS: usize = 4;
 /// The most characters of a line that says how to get a program.
 const MAX_INSTALL: usize = 200;
 
+/// How many commands of a language server a plugin can say it runs.
+const MAX_SERVER_COMMANDS: usize = 64;
+
 /// A button in the header over a view of the side dock (decision-47).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewButton {
@@ -470,6 +482,12 @@ pub struct LanguageServerContribution {
     /// none and is not told that it can ask. There are no dates and only finite numbers in
     /// them: nothing that JSON cannot say.
     pub settings: Option<toml::Table>,
+    /// The commands of the server that the plugin runs (decision-84), each once: one that a
+    /// code lens or a code action names is given to the plugin and not to the server.
+    pub commands: Vec<String>,
+    /// What the server is told the client can do, under `experimental` (decision-84), as
+    /// written. As JSON-able as the settings.
+    pub experimental: Option<toml::Table>,
 }
 
 impl LanguageServerContribution {
@@ -1176,6 +1194,9 @@ struct RawLanguageServer {
     args: Vec<String>,
     install: Option<String>,
     settings: Option<toml::Table>,
+    #[serde(default)]
+    commands: Vec<String>,
+    experimental: Option<toml::Table>,
 }
 
 #[derive(Deserialize)]
@@ -1584,6 +1605,30 @@ fn check_arguments(field: &str, value: &toml::Value) -> Result<(), ManifestError
     }
 }
 
+/// The commands of a language server that its plugin runs: names as servers write them,
+/// each once, and not more than a plugin would have code for.
+fn check_server_commands(field: &str, commands: &[String]) -> Result<(), ManifestError> {
+    if commands.len() > MAX_SERVER_COMMANDS {
+        let message = format!("must be at most {MAX_SERVER_COMMANDS} commands");
+        return Err(invalid(field, message));
+    }
+    let mut seen = HashSet::new();
+    for (index, command) in commands.iter().enumerate() {
+        let field = format!("{field}[{index}]");
+        if command.is_empty()
+            || command
+                .chars()
+                .any(|it| it.is_whitespace() || it.is_control())
+        {
+            return Err(invalid(field, "must be a name without spaces"));
+        }
+        if !seen.insert(command.as_str()) {
+            return Err(invalid(field, format!("'{command}' is used twice")));
+        }
+    }
+    Ok(())
+}
+
 /// The settings of a language server, or a part of them at `field`: nothing that JSON, which
 /// they are sent in, has no word for.
 fn check_server_settings(field: &str, value: &toml::Value) -> Result<(), ManifestError> {
@@ -1858,6 +1903,10 @@ impl Manifest {
             for (key, value) in server.settings.iter().flatten() {
                 check_server_settings(&field(&format!("settings.{key}")), value)?;
             }
+            check_server_commands(&field("commands"), &server.commands)?;
+            for (key, value) in server.experimental.iter().flatten() {
+                check_server_settings(&field(&format!("experimental.{key}")), value)?;
+            }
             language_servers.push(LanguageServerContribution {
                 id: server.id,
                 languages: server.languages,
@@ -1866,6 +1915,8 @@ impl Manifest {
                 args: server.args,
                 install: server.install,
                 settings: server.settings,
+                commands: server.commands,
+                experimental: server.experimental,
             });
         }
 
@@ -2235,10 +2286,14 @@ projects = ["dotnet", "cargo"]
 program = "bin/build-ls"
 args = ["--stdio", "--quiet"]
 install = "cargo install build-ls"
+commands = ["build.runTarget", "build.showUses"]
 
 [contributes.language-servers.settings]
 build.jobs = 4
 build.targets = ["all", { name = "docs", weight = 0.5 }]
+
+[contributes.language-servers.experimental]
+commands = { commands = ["build.runTarget"] }
 
 [[contributes.debuggers]]
 id = "lldb"
@@ -3145,6 +3200,27 @@ entry = "tiny.wasm"
                 changed("stopOnEntry = true", "stopOnEntry = 1979-05-27"),
                 "contributes.debuggers[0].configurations[0].arguments.stopOnEntry",
             ),
+            // The commands of a server are names, each once, and what it is told is as
+            // its settings: nothing JSON cannot say.
+            (
+                changed("\"build.showUses\"]", "\"build.runTarget\"]"),
+                "contributes.language-servers[1].commands[1]",
+            ),
+            (
+                changed("\"build.showUses\"]", "\"show uses\"]"),
+                "contributes.language-servers[1].commands[1]",
+            ),
+            (
+                changed("\"build.showUses\"]", "\"\"]"),
+                "contributes.language-servers[1].commands[1]",
+            ),
+            (
+                changed(
+                    "commands = { commands = [\"build.runTarget\"] }",
+                    "since = 1979-05-27",
+                ),
+                "contributes.language-servers[1].experimental.since",
+            ),
             // How to get a program is one line, and not a long one.
             (
                 changed("cargo install build-ls", " "),
@@ -3329,6 +3405,12 @@ entry = "tiny.wasm"
         );
         let empty = &Manifest::parse(&text).unwrap().language_servers[0].settings;
         assert_eq!(*empty, Some(toml::Table::new()));
+        // The commands the plugin runs, and what the server is told it can count on.
+        assert_eq!(build.commands, ["build.runTarget", "build.showUses"]);
+        let experimental = build.experimental.as_ref().unwrap();
+        let told = experimental["commands"]["commands"][0].as_str();
+        assert_eq!(told, Some("build.runTarget"));
+        assert!(analyzer.commands.is_empty() && analyzer.experimental.is_none());
 
         // A name is for PATH, a path with folders is the plugin's own, and a path from the
         // root is itself.

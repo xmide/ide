@@ -56,6 +56,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "activate",
             "handle-settings-changed",
             "run-command",
+            "run-server-command",
             "render-view",
             "handle-event",
             "open-editor",

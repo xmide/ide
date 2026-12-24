@@ -136,6 +136,13 @@ pub mod run {
 }
 use run::{RunConfiguration, RunDebug};
 
+/// What the IDE does for a command of a language server that its plugin ran (decision-84):
+/// the types of the `language-servers` interface.
+pub mod language_servers {
+    pub use super::bindings::xmide::plugin::language_servers::{CommandOutcome, Locations};
+}
+use language_servers::CommandOutcome;
+
 /// The repositories a provider of source control looks after (decision-82): the types of the
 /// `scm` interface.
 pub mod scm {
@@ -1278,6 +1285,28 @@ impl Plugin {
                 plugin_id: self.manifest.id.clone(),
                 message,
             })
+    }
+
+    /// Gives the plugin a command of its language server `server`, running in the folder
+    /// `root`, to run (decision-84): `arguments` is a JSON array as text. The answer is
+    /// what the IDE does next.
+    ///
+    /// # Errors
+    /// As [`Self::run_command`].
+    pub fn run_server_command(
+        &mut self,
+        server: &str,
+        root: &str,
+        command: &str,
+        arguments: &str,
+    ) -> Result<CommandOutcome, PluginError> {
+        self.call(|exports, store| {
+            exports.call_run_server_command(store, server, root, command, arguments)
+        })?
+        .map_err(|message| PluginError::Command {
+            plugin_id: self.manifest.id.clone(),
+            message,
+        })
     }
 
     /// Asks the plugin for the whole tree of one of its views, as it starts being shown;

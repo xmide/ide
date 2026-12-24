@@ -98,6 +98,7 @@ world plugin {
         use decorations.{document-id};
     use tests.{run-id};
     use scm.{repository-id};
+    use language-servers.{command-outcome};
 
     import host;
     import process;
@@ -123,6 +124,15 @@ world plugin {
     /// `id` is the command id as written in the manifest, without the plugin id prefix.
     /// An error is a message for the user.
     export run-command: func(id: string) -> result<_, string>;
+
+    /// Runs a command of one of the plugin's language servers, which a code lens or a code
+    /// action the user chose names: one of those the manifest lists in `commands` of the
+    /// server `server` (decision-84). `root` is the folder the server runs in, as an
+    /// absolute path: for a project the plugin also finds tests or run configurations in,
+    /// the same as it was asked about there. `arguments` is what the server gave with the
+    /// command, a JSON array as text, `[]` if it gave none. The answer is what the IDE
+    /// does next; an error is a message for the user.
+    export run-server-command: func(server: string, root: string, command: string, arguments: string) -> result<command-outcome, string>;
 
     /// Returns the tree of one of the views the plugin's manifest declares in
     /// `contributes.views`, each time the IDE starts showing it. `view-id` is the view id as

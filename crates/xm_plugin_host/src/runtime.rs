@@ -364,6 +364,14 @@ pub enum PluginEvent {
     /// A plugin could not take what one of its processes printed, or its exit: it crashed on
     /// it or overran. Reported once: nothing more is delivered to a plugin that failed.
     ProcessEventFailed { plugin_id: String, error: String },
+    /// A command of a language server given with [`PluginRuntime::run_server_command`]
+    /// ended: what the IDE does next, or a message for the user. `token` is the one it was
+    /// given with.
+    ServerCommandFinished {
+        plugin_id: String,
+        token: u64,
+        result: Result<crate::language_servers::CommandOutcome, String>,
+    },
     /// A command asked for with [`PluginRuntime::run_command`] ended; an error is a message
     /// for the user.
     CommandFinished {
@@ -700,6 +708,12 @@ enum Request {
     Unload {
         plugin_id: String,
     },
+    RunServerCommand {
+        plugin_id: String,
+        token: u64,
+        /// The server, the folder it runs in, the command and its arguments.
+        given: [String; 4],
+    },
     RunCommand {
         plugin_id: String,
         command_id: String,
@@ -991,6 +1005,26 @@ impl PluginRuntime {
     pub fn unload(&self, plugin_id: &str) {
         let _ = self.requests.send(Request::Unload {
             plugin_id: plugin_id.into(),
+        });
+    }
+
+    /// Gives the plugin a command of its language server `server`, which runs in the folder
+    /// `root`, to run (decision-84), with its arguments as a JSON array. The answer arrives
+    /// later as [`PluginEvent::ServerCommandFinished`], with `token`.
+    pub fn run_server_command(
+        &self,
+        plugin_id: &str,
+        token: u64,
+        server: &str,
+        root: &str,
+        command: &str,
+        arguments: &str,
+    ) {
+        let given = [server, root, command, arguments].map(str::to_owned);
+        let _ = self.requests.send(Request::RunServerCommand {
+            plugin_id: plugin_id.into(),
+            token,
+            given,
         });
     }
 
@@ -1781,6 +1815,20 @@ impl Plugins {
             }
             // Taken by the thread's loop.
             Request::Stop => {}
+            Request::RunServerCommand {
+                plugin_id,
+                token,
+                given: [server, root, command, arguments],
+            } => {
+                let result = self.call(&plugin_id, |plugin| {
+                    plugin.run_server_command(&server, &root, &command, &arguments)
+                });
+                (self.emit)(PluginEvent::ServerCommandFinished {
+                    plugin_id,
+                    token,
+                    result,
+                });
+            }
             Request::RunCommand {
                 plugin_id,
                 command_id,

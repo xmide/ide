@@ -20,7 +20,8 @@ use xm_plugin_api::guest::{
         TextAlign,
     },
     editor::{self, InstanceId, Request, TextEdit},
-    files, language_servers,
+    files,
+    language_servers::{self, CommandOutcome, Locations},
     process::{self, OutputStream, ProcessId, SpawnOptions},
     run::{self, BuildStep, DebugRequest, RunConfiguration, RunDebug},
     scm::{
@@ -377,6 +378,28 @@ struct Hello;
 impl Plugin for Hello {
     fn activate() {
         guest::log(LogLevel::Info, "hello plugin activated");
+    }
+
+    // The commands of its language server: each answers with one of the things the IDE
+    // can do next, made of what it was given.
+    fn run_server_command(
+        server: String,
+        root: String,
+        command: String,
+        arguments: String,
+    ) -> Result<CommandOutcome, String> {
+        match command.as_str() {
+            "cards.run" => Ok(CommandOutcome::RunTests(vec![server, root, arguments])),
+            "cards.debug" => Ok(CommandOutcome::DebugTest(arguments)),
+            "cards.start" => Ok(CommandOutcome::Run(arguments)),
+            "cards.debug-start" => Ok(CommandOutcome::Debug(arguments)),
+            "cards.uses" => Ok(CommandOutcome::ShowLocations(Locations {
+                title: "uses".into(),
+                places: arguments,
+            })),
+            "cards.nothing" => Ok(CommandOutcome::Done),
+            _ => Err(format!("{server} has no command {command}")),
+        }
     }
 
     fn run_command(id: String) -> Result<(), String> {

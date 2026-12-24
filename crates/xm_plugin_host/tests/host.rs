@@ -331,6 +331,12 @@ fn a_plugin_that_implements_nothing_answers_everything() {
         matches!(&unknown, PluginError::Command { message, .. } if message == "unknown command: do"),
         "{unknown:?}"
     );
+    let unknown = plugin.run_server_command("ls", "/p", "ls.run", "[]");
+    let unknown = unknown.unwrap_err();
+    assert!(
+        matches!(&unknown, PluginError::Command { message, .. } if message == "unknown command of ls: ls.run"),
+        "{unknown:?}"
+    );
     assert!(is_empty(&plugin.render_view("view").unwrap()));
     assert!(is_empty(&plugin.open_editor("editor", 1, file).unwrap()));
     for request in [EditorRequest::Save, EditorRequest::Reload] {

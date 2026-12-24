@@ -55,6 +55,7 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
             "activate",
             "handle-settings-changed",
             "run-command",
+            "run-server-command",
             "render-view",
             "handle-event",
             "open-editor",

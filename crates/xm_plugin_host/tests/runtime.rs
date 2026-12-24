@@ -15,6 +15,7 @@ use std::{
 
 use common::{WASM, fixture_folder};
 use xm_plugin_api::MANIFEST_FILE;
+use xm_plugin_host::language_servers::CommandOutcome;
 use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, PluginEvent, PluginRuntime, discover, drawing,
     scm::{FileState, RepositoryKind},
@@ -113,6 +114,34 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         next(&events),
         PluginEvent::CommandFinished { result: Err(message), .. }
             if message.contains("unknown command")
+    ));
+
+    // A command of its language server: what the IDE is to do next comes back with the
+    // token it was given with, and so does what the plugin says is wrong.
+    let give = |token, command| {
+        runtime.run_server_command("xmide.hello", token, "cards-ls", "/cards", command, "[7]");
+        match next(&events) {
+            PluginEvent::ServerCommandFinished {
+                plugin_id,
+                token: of,
+                result,
+            } if plugin_id == "xmide.hello" && of == token => result,
+            other => panic!("{other:?}"),
+        }
+    };
+    let given = ["cards-ls", "/cards", "[7]"].map(str::to_owned).to_vec();
+    assert!(matches!(give(1, "cards.run"), Ok(CommandOutcome::RunTests(tests)) if tests == given));
+    assert!(matches!(give(2, "cards.debug"), Ok(CommandOutcome::DebugTest(test)) if test == "[7]"));
+    assert!(matches!(give(3, "cards.start"), Ok(CommandOutcome::Run(id)) if id == "[7]"));
+    assert!(matches!(give(4, "cards.debug-start"), Ok(CommandOutcome::Debug(id)) if id == "[7]"));
+    assert!(matches!(
+        give(5, "cards.uses"),
+        Ok(CommandOutcome::ShowLocations(places)) if places.title == "uses" && places.places == "[7]"
+    ));
+    assert!(matches!(give(6, "cards.nothing"), Ok(CommandOutcome::Done)));
+    assert!(matches!(
+        give(7, "cards.other"),
+        Err(message) if message.contains("cards-ls has no command cards.other")
     ));
 
     // A view: the tree comes back as an event, and so do the patches an event causes.
