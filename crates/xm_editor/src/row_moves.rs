@@ -130,7 +130,7 @@ impl Editor {
                 .buffer
                 .point_to_offset(Point::new(line, 0))
                 .unwrap_or(0),
-            breaks: self.breaks_of(&text),
+            breaks: self.breaks_of(line, &text),
             text,
         }
     }

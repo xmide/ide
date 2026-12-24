@@ -19,7 +19,7 @@ use xm_text::{Point, Selection};
 use crate::display::{display_lines, drawn_offset, line_runs};
 use crate::editor::Editor;
 use crate::fold::Block;
-use crate::wrap::{WrapMap, line_breaks};
+use crate::wrap::{WrapMap, line_breaks_with};
 
 /// How many lines are fixed at most.
 pub(crate) const MAX_LINES: usize = 5;
@@ -126,7 +126,8 @@ impl Editor {
             let drawn = display_lines(&self.buffer, line..line + 1, tab_size);
             let mut drawn = drawn.into_iter().next().unwrap_or_default();
             // Of a wrapped line, its first row.
-            let breaks = wrap_width.map(|width| line_breaks(&raw, width, tab_size));
+            let insets = self.insets_of(line);
+            let breaks = wrap_width.map(|width| line_breaks_with(&raw, width, tab_size, insets));
             if let Some(first) = breaks.and_then(|breaks| breaks.first().copied()) {
                 drawn.truncate(drawn_offset(&raw, first, tab_size));
             }

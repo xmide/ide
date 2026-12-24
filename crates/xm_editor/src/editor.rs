@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use gpui::{
@@ -21,7 +22,9 @@ use crate::markers::GutterPlace;
 use crate::measure::LineMeasure;
 use crate::scroll::{Scroll, ScrollLimits, centring, revealing, visible_rows};
 use crate::settings::{EditorOptions, observe_settings};
-use crate::wrap::{WrapMap, columns_of_row, line_breaks, row_of_column};
+use crate::wrap::{
+    WrapMap, cells_of, columns_of_row, line_breaks_with, row_of_column, rows_of_line,
+};
 
 /// Empty space kept to the right of the longest line, in characters, so its end is not glued
 /// to the edge when scrolled all the way right.
@@ -249,6 +252,20 @@ pub struct Editor {
     pub(crate) rows: WrapMap,
     /// What `rows` was made for: the version of the text, the width and the tab size.
     pub(crate) rows_key: (u64, Option<usize>, usize),
+    /// The texts features put inside lines, as the rows count them: for each line that
+    /// has some, the byte column each is before and the cells it takes, by column. And
+    /// how many times they changed.
+    pub(crate) insets: Insets,
+    pub(crate) insets_version: u64,
+    /// The lines whose insets changed since the rows were made, and whether any did:
+    /// then the line at the top keeps its place.
+    insets_changed: (BTreeSet<usize>, bool),
+    /// How many rows the text of each line is, wrapped: for this version of the text,
+    /// width and tab size.
+    line_rows: (Option<(u64, usize, usize)>, Vec<usize>),
+    /// How many lines had their rows worked out, for the tests.
+    #[cfg(test)]
+    pub(crate) lines_wrapped: usize,
     /// The lines features have put texts above, in order, as the document last said: each
     /// has a row before its own. See [`crate::TextAbove`].
     pub(crate) above_lines: Vec<usize>,
@@ -332,7 +349,7 @@ impl Editor {
         let above_lines = document.read(cx).decorations.lines_above();
         let rows = WrapMap::unwrapped(buffer.line_count(), &[], &above_lines);
         let rows_key = (document_version, None, options.tab_size);
-        Self {
+        let mut editor = Self {
             document,
             document_version,
             options,
@@ -386,6 +403,12 @@ impl Editor {
             dragging_box: false,
             rows,
             rows_key,
+            insets: Insets::new(),
+            insets_version: 0,
+            insets_changed: Default::default(),
+            line_rows: Default::default(),
+            #[cfg(test)]
+            lines_wrapped: 0,
             above_lines,
             row_goals: Default::default(),
             folds: Default::default(),
@@ -413,7 +436,9 @@ impl Editor {
             #[cfg(test)]
             drawn_rows: Default::default(),
             widest_line_seen: px(0.0),
-        }
+        };
+        editor.follow_insets(cx);
+        editor
     }
 
     /// An empty editor used as a text field: a search box, the query of the command palette.
@@ -672,6 +697,7 @@ impl Editor {
         let document = self.document.read(cx);
         self.buffer = document.buffer().clone();
         self.document_version = document.version();
+        self.follow_insets(cx);
         result
     }
 
@@ -691,6 +717,40 @@ impl Editor {
         }
     }
 
+    /// Takes from the document the texts put inside its lines, as the rows count them.
+    /// If they are others, the rows of their lines are too, and are made again when next
+    /// they are needed.
+    pub(crate) fn follow_insets(&mut self, cx: &App) {
+        let document = self.document.read(cx);
+        let mut insets = Insets::new();
+        // A field of one line is not wrapped.
+        let inline = document.decorations.all_inline();
+        for text in inline.filter(|_| !self.single_line) {
+            if let Ok(place) = document.buffer().offset_to_point(text.offset) {
+                let of_line: &mut Vec<_> = insets.entry(place.line).or_default();
+                of_line.push((place.column, cells_of(&text.text)));
+            }
+        }
+        insets.values_mut().for_each(|of_line| of_line.sort());
+        if insets == self.insets {
+            return;
+        }
+        let lines = insets.keys().chain(self.insets.keys()).copied();
+        let changed: Vec<usize> = lines
+            .filter(|line| insets.get(line) != self.insets.get(line))
+            .collect();
+        self.insets_changed.0.extend(changed);
+        self.insets_changed.1 = true;
+        self.insets = insets;
+        self.insets_version += 1;
+        self.rows_key.0 = u64::MAX;
+    }
+
+    /// The texts put inside `line`, as the rows count them.
+    pub(crate) fn insets_of(&self, line: usize) -> &[(usize, usize)] {
+        self.insets.get(&line).map_or(&[], |insets| insets)
+    }
+
     fn on_document_event(
         &mut self,
         document: Entity<Document>,
@@ -703,6 +763,7 @@ impl Editor {
             DocumentEvent::LanguageChanged => self.update_options(cx),
             DocumentEvent::DecorationsChanged => {
                 self.follow_lines_above(cx);
+                self.follow_insets(cx);
                 cx.notify();
             }
             DocumentEvent::Changed(change) => {
@@ -812,7 +873,11 @@ impl Editor {
 
     /// The rows of the text as it is now, wrapped at `wrap_width` cells if at any, with
     /// none for the lines that are folded away.
-    pub(crate) fn make_rows(&self, wrap_width: Option<usize>) -> WrapMap {
+    ///
+    /// The rows of each line are kept: when only the texts put inside lines changed, those
+    /// of their lines alone are worked out again, and the line at the top of the editor
+    /// stays where it is, whatever happened to the rows above it.
+    pub(crate) fn make_rows(&mut self, wrap_width: Option<usize>) -> WrapMap {
         let hidden = self.folds.hidden();
         // A field of one line is that line and nothing else.
         let above: &[usize] = match self.single_line {
@@ -820,17 +885,48 @@ impl Editor {
             false => &self.above_lines,
         };
         let tab_size = self.options.tab_size;
-        match wrap_width {
-            Some(width) => WrapMap::new(&self.buffer, width, tab_size, &hidden, above),
-            None => WrapMap::unwrapped(self.buffer.line_count(), &hidden, above),
+        let (changed, any_changed) = std::mem::take(&mut self.insets_changed);
+        let lines = self.buffer.line_count();
+        let rows = match wrap_width {
+            Some(width) => {
+                let key = Some((self.document_version, width, tab_size));
+                let insets = |line: usize| self.insets.get(&line).map_or(&[][..], |of| of);
+                let rows = |line| rows_of_line(&self.buffer, line, width, tab_size, insets(line));
+                let (kept, line_rows) = &mut self.line_rows;
+                let again: Vec<usize> = match *kept == key && line_rows.len() == lines {
+                    true => changed.into_iter().filter(|line| *line < lines).collect(),
+                    false => {
+                        *line_rows = vec![1; lines];
+                        (0..lines).collect()
+                    }
+                };
+                #[cfg(test)]
+                {
+                    self.lines_wrapped += again.len();
+                }
+                again
+                    .into_iter()
+                    .for_each(|line| line_rows[line] = rows(line));
+                *kept = key;
+                WrapMap::of_rows(line_rows.iter().copied(), &hidden, above)
+            }
+            None => WrapMap::unwrapped(lines, &hidden, above),
+        };
+        if any_changed && wrap_width.is_some() && wrap_width == self.wrap_width {
+            let line_height = f32::from(self.options.line_height);
+            let (top, _) = self.rows.line_at((self.scroll.y / line_height) as usize);
+            let moved = rows.first_row(top) as f32 - self.rows.first_row(top) as f32;
+            self.scroll.y = (self.scroll.y + moved * line_height).max(0.0);
         }
+        rows
     }
 
-    /// The byte columns at which the line with this text goes on in a new row: none while
-    /// lines are not wrapped.
-    pub(crate) fn breaks_of(&self, text: &str) -> Vec<usize> {
+    /// The byte columns at which `line`, which has this text, goes on in a new row: none
+    /// while lines are not wrapped.
+    pub(crate) fn breaks_of(&self, line: usize, text: &str) -> Vec<usize> {
+        let insets = self.insets_of(line);
         match self.wrap_width {
-            Some(width) => line_breaks(text, width, self.options.tab_size),
+            Some(width) => line_breaks_with(text, width, self.options.tab_size, insets),
             None => Vec::new(),
         }
     }
@@ -845,7 +941,7 @@ impl Editor {
         measure: &LineMeasure,
     ) -> (usize, Pixels) {
         let wrap = (&self.rows, self.wrap_width, self.options.tab_size);
-        row_place(wrap, line, column, text, measure)
+        row_place(wrap, self.insets_of(line), line, column, text, measure)
     }
 
     /// The stretches of rows that the byte columns `columns` of `line` are drawn over, in
@@ -860,7 +956,7 @@ impl Editor {
     ) -> Vec<(usize, Pixels, Pixels)> {
         let first = self.rows.first_row(line);
         let breaks = match self.rows.rows_of(line) > 1 {
-            true => self.breaks_of(text),
+            true => self.breaks_of(line, text),
             false => Vec::new(),
         };
         let from = row_of_column(&breaks, columns.start);
@@ -919,7 +1015,7 @@ impl Editor {
             return self.offset_on_line(line, x, nearest, window, cx);
         }
         let text = self.buffer.line_text(line).unwrap_or_default();
-        let breaks = self.breaks_of(&text);
+        let breaks = self.breaks_of(line, &text);
         let columns = columns_of_row(&breaks, text.len(), of_line);
         let measure = self.measure_line(line, &text, self.char_width, window, cx);
         let x = x + f32::from(measure.x(columns.start));
@@ -1424,6 +1520,7 @@ impl Render for Editor {
         }
         let row_count = self.rows.row_count();
         let wrap = (&self.rows, wrap_width, tab_size);
+        let insets = &self.insets;
 
         // Before the first paint the text area has not been measured; the window is at least
         // as tall, so using its height only builds a few rows too many, once.
@@ -1444,7 +1541,15 @@ impl Render for Editor {
             let measure = measure_line(
                 buffer, document, line, &line_text, char_width, &options, window,
             );
-            row_place(wrap, cursor.line, cursor.column, &line_text, &measure)
+            let insets = insets.get(&cursor.line).map_or(&[][..], |of_line| of_line);
+            row_place(
+                wrap,
+                insets,
+                cursor.line,
+                cursor.column,
+                &line_text,
+                &measure,
+            )
         };
         // The view follows the primary one.
         let (cursor_row, cursor_x) = cursor_at(self.selection(), window, cx);
@@ -1500,8 +1605,9 @@ impl Render for Editor {
         let raw_lines: Vec<String> = visible_lines.clone().map(line_text).collect();
         let breaks: Vec<Vec<usize>> = raw_lines
             .iter()
-            .map(|text| match wrap_width {
-                Some(width) => line_breaks(text, width, tab_size),
+            .zip(visible_lines.clone())
+            .map(|(text, line)| match wrap_width {
+                Some(width) => line_breaks_with(text, width, tab_size, self.insets_of(line)),
                 None => Vec::new(),
             })
             .collect();
@@ -2200,10 +2306,12 @@ fn texts_above<'a>(
 }
 
 /// The row of the text the position at byte `column` of `line` is drawn in, and how far
-/// across that row: `text` is the line's and `measure` its measure. With the rows of the
-/// text, the width they are wrapped at if they are, and the tab size.
+/// across that row: `text` is the line's, `measure` its measure and `insets` the texts put
+/// inside it. With the rows of the text, the width they are wrapped at if they are, and
+/// the tab size.
 fn row_place(
     (rows, wrap_width, tab_size): (&WrapMap, Option<usize>, usize),
+    insets: &[(usize, usize)],
     line: usize,
     column: usize,
     text: &str,
@@ -2213,7 +2321,7 @@ fn row_place(
     let Some(width) = wrap_width.filter(|_| rows.rows_of(line) > 1) else {
         return (first, measure.x(column));
     };
-    let breaks = line_breaks(text, width, tab_size);
+    let breaks = line_breaks_with(text, width, tab_size, insets);
     let row = row_of_column(&breaks, column);
     let start = columns_of_row(&breaks, text.len(), row).start;
     (first + row, measure.x(column) - measure.x(start))
@@ -2244,6 +2352,9 @@ fn measure_line<'a>(
     });
     measure.with_insets(insets.collect())
 }
+
+/// The texts put inside lines, as the rows count them: see [`Editor::insets`].
+pub(crate) type Insets = BTreeMap<usize, Vec<(usize, usize)>>;
 
 impl EventEmitter<EditorEvent> for Editor {}
 impl EventEmitter<crate::decorations::DecorationClicked> for Editor {}

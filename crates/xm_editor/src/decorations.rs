@@ -171,6 +171,11 @@ impl Decorations {
         })
     }
 
+    /// Every text put inside a line, in no order.
+    pub(crate) fn all_inline(&self) -> impl Iterator<Item = &InlineText> {
+        self.inline_texts.values().flatten()
+    }
+
     /// Whether some line has text put inside it.
     pub(crate) fn has_inline(&self) -> bool {
         !self.inline_texts.is_empty()
@@ -1241,5 +1246,94 @@ mod tests {
                 (7..13, true, false)
             ]
         );
+    }
+
+    #[gpui::test]
+    fn wrapped_lines_break_counting_the_texts_put_inside_them(cx: &mut TestAppContext) {
+        use crate::editor::tests::{at, click_in_the_editor};
+        let long = "word ".repeat(200);
+        let text = format!("{long}\nshort\n{}", "more\n".repeat(300));
+        let (editor, cx) = open_editor(&text, cx);
+        click_in_the_editor(cx);
+        cx.simulate_keystrokes("alt-z");
+        cx.run_until_parked();
+        let hints = owner(0, "hints");
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        let width = editor.read_with(cx, |editor, _| editor.wrap_width.unwrap());
+        let state = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                let rows = editor.drawn_rows.borrow().clone();
+                (rows, editor.rows.rows_of(0), editor.lines_wrapped)
+            })
+        };
+        let (rows, of_long, wrapped) = state(cx);
+        assert!(rows[0].len() <= width && rows[0].len() > width - 5);
+
+        // A text put in the first row, as long as a third of it: no row is wider than
+        // the editor, the text is whole in one of them, and only that line was looked at.
+        let hint: &'static str = Box::leak("h".repeat(width / 3).into_boxed_str());
+        document.update(cx, |document, cx| {
+            document.set_inline_texts(hints.clone(), vec![inline(10, hint)], cx);
+        });
+        let (rows, with_one, again) = state(cx);
+        assert_eq!(again, wrapped + 1);
+        assert!(rows.iter().all(|row| row.len() <= width), "{rows:?}");
+        assert!(rows[0].starts_with(&format!("word word {hint}word ")));
+        assert!(with_one >= of_long);
+        // In a short line it makes a row more.
+        let end = long.len() + 1 + 5;
+        document.update(cx, |document, cx| {
+            let texts = vec![
+                inline(10, hint),
+                inline(end, hint),
+                inline(end, hint),
+                inline(end, hint),
+            ];
+            document.set_inline_texts(hints.clone(), texts, cx);
+        });
+        let (rows, _, again) = state(cx);
+        assert_eq!(again, wrapped + 2);
+        let short = with_one;
+        // Those at one place stay together.
+        assert_eq!(rows[short], "short");
+        assert_eq!(rows[short + 1], format!("{hint}{hint}{hint}"));
+        assert_eq!(rows[short + 2], "more");
+
+        // A click at the start of the second row of the long line is where the line
+        // breaks with the text in it, which is before where it did without.
+        let breaks = editor.read_with(cx, |editor, _| editor.breaks_of(0, &long));
+        assert!(breaks[0] < width - 5 && breaks[0] % 5 == 0, "{breaks:?}");
+        let second_row = at(1, 0.2, &editor, cx);
+        cx.simulate_click(second_row, gpui::Modifiers::default());
+        let head = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.selection().head())
+        };
+        assert_eq!(head(cx), breaks[0]);
+        // And the keys go by those rows: down is the start of the third.
+        cx.simulate_keystrokes("down");
+        assert_eq!(head(cx), breaks[1]);
+
+        // Texts that come while another part of the file is in sight do not move it:
+        // the line at the top stays there, though there are more rows above it.
+        let top = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                let row = (editor.scroll.y / f32::from(editor.options.line_height)) as usize;
+                (editor.rows.line_at(row).0, row)
+            })
+        };
+        editor.update(cx, |editor, cx| {
+            editor.jump_to(Selection::cursor(text.len() - 5 * 150), cx)
+        });
+        let (line, row) = top(cx);
+        assert!(line > 100);
+        document.update(cx, |document, cx| {
+            let texts = (1..40).map(|at| inline(at * 5, hint)).collect();
+            document.set_inline_texts(hints.clone(), texts, cx);
+        });
+        let (after, row_after) = top(cx);
+        assert_eq!(after, line);
+        assert!(row_after > row + 5, "{row} {row_after}");
     }
 }

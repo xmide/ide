@@ -184,7 +184,7 @@ impl Editor {
         // Across the line, as the measure is, not across the row the point is in; past the
         // end of a row that is not the line's last there is nothing.
         let breaks = match self.rows.rows_of(line) > 1 {
-            true => self.breaks_of(&text),
+            true => self.breaks_of(line, &text),
             false => Vec::new(),
         };
         let columns = crate::wrap::columns_of_row(&breaks, text.len(), row);

@@ -22,28 +22,95 @@ use xm_text::Buffer;
 ///
 /// `line` is the line's text without its ending. Tab stops are counted from the start of
 /// the line, as it is drawn (see `display::expand_tabs`), not from the start of the row.
+#[cfg(test)]
 pub(crate) fn line_breaks(line: &str, width: usize, tab_size: usize) -> Vec<usize> {
+    line_breaks_with(line, width, tab_size, &[])
+}
+
+/// [`line_breaks`] for a line drawn with `insets` in it: texts that are not of the line,
+/// each drawn before the character at its byte column, or after the line's last, and so
+/// many cells wide; sorted by column. They are counted, and never broken, nor are those at
+/// one place parted: what does not fit begins a row, as a word does, and is cut there if
+/// it is wider than a row.
+pub(crate) fn line_breaks_with(
+    line: &str,
+    width: usize,
+    tab_size: usize,
+    insets: &[(usize, usize)],
+) -> Vec<usize> {
     let mut breaks = Vec::new();
-    // Where the row being filled began, and the cells it has.
-    let (mut row_start, mut row_cells) = (0, 0);
-    // The byte column after the last white space of the row, and the cells up to there.
-    let mut after_space: Option<(usize, usize)> = None;
+    let mut row = Row::default();
+    let mut insets = insets.iter().peekable();
     for ((at, cells), character) in char_cells(line, tab_size).zip(line.chars()) {
-        // Twice for a character that does not fit after the word it is carried with.
-        while row_cells + cells > width && at > row_start {
-            let (to, carried) = match after_space.take() {
-                Some((to, before)) => (to, row_cells - before),
+        // Those at one place are drawn together, in the row of the character after them.
+        let mut inset = 0;
+        while let Some((_, cells)) = insets.next_if(|(column, _)| *column <= at) {
+            inset += cells;
+        }
+        if inset > 0 {
+            row.take(inset, at, width, &mut breaks);
+        }
+        row.take(cells, at, width, &mut breaks);
+        if character.is_whitespace() {
+            row.after_space = Some((at + character.len_utf8(), row.cells));
+        }
+    }
+    let after: usize = insets.map(|(_, cells)| cells).sum();
+    if after > 0 {
+        row.take(after, line.len(), width, &mut breaks);
+    }
+    breaks
+}
+
+/// The row being filled.
+#[derive(Default)]
+struct Row {
+    /// The byte column it began at, and the cells it has.
+    start: usize,
+    cells: usize,
+    /// The byte column after its last white space, and the cells up to there.
+    after_space: Option<(usize, usize)>,
+}
+
+impl Row {
+    /// Something `cells` wide at byte column `at` goes in the row, or begins another.
+    fn take(&mut self, cells: usize, at: usize, width: usize, breaks: &mut Vec<usize>) {
+        // Twice for what does not fit after the word it is carried with.
+        while self.cells + cells > width && at > self.start {
+            let (to, carried) = match self.after_space.take() {
+                Some((to, before)) => (to, self.cells - before),
                 None => (at, 0),
             };
             breaks.push(to);
-            (row_start, row_cells) = (to, carried);
+            (self.start, self.cells) = (to, carried);
         }
-        row_cells += cells;
-        if character.is_whitespace() {
-            after_space = Some((at + character.len_utf8(), row_cells));
-        }
+        self.cells += cells;
     }
-    breaks
+}
+
+/// How many cells a text put inside a line takes.
+pub(crate) fn cells_of(text: &str) -> usize {
+    text.chars().map(|c| c.width().unwrap_or(1)).sum()
+}
+
+/// How many rows `line` of `buffer` is, wrapped at `width` cells with `insets` in it
+/// ([`line_breaks_with`]).
+pub(crate) fn rows_of_line(
+    buffer: &Buffer,
+    line: usize,
+    width: usize,
+    tab_size: usize,
+    insets: &[(usize, usize)],
+) -> usize {
+    // Nearly all lines are short: those are not even read. No character takes more
+    // cells than a tab for each of its bytes.
+    let len = buffer.line_len(line).unwrap_or(0);
+    let inset: usize = insets.iter().map(|(_, cells)| cells).sum();
+    if len * tab_size.max(1) + inset <= width {
+        return 1;
+    }
+    let text = buffer.line_text(line).unwrap_or_default();
+    line_breaks_with(&text, width, tab_size, insets).len() + 1
 }
 
 /// How many cells the characters of `line` from byte column `from` to `to` take, with
@@ -111,6 +178,7 @@ impl WrapMap {
     /// The rows of `buffer` wrapped at `width` cells. The lines in `hidden`, stretches in
     /// order that do not overlap, have no row. Those in `above`, in order, have one more
     /// before their own, which is not of the text.
+    #[cfg(test)]
     pub(crate) fn new(
         buffer: &Buffer,
         width: usize,
@@ -118,17 +186,8 @@ impl WrapMap {
         hidden: &[Range<usize>],
         above: &[usize],
     ) -> Self {
-        // No character takes more cells than this for each of its bytes.
-        let widest = tab_size.max(1);
-        let rows = (0..buffer.line_count()).map(|line| {
-            // Nearly all lines are short: those are not even read.
-            let len = buffer.line_len(line).unwrap_or(0);
-            if len * widest <= width {
-                return 1;
-            }
-            let text = buffer.line_text(line).unwrap_or_default();
-            line_breaks(&text, width, tab_size).len() + 1
-        });
+        let lines = 0..buffer.line_count();
+        let rows = lines.map(|line| rows_of_line(buffer, line, width, tab_size, &[]));
         Self::of_rows(rows, hidden, above)
     }
 
@@ -138,7 +197,8 @@ impl WrapMap {
         Self::of_rows(std::iter::repeat_n(1, lines.max(1)), hidden, above)
     }
 
-    fn of_rows(
+    /// The rows of a text whose lines are so many `rows` each, in order.
+    pub(crate) fn of_rows(
         rows: impl Iterator<Item = usize>,
         hidden: &[Range<usize>],
         above: &[usize],
@@ -220,6 +280,47 @@ mod tests {
         (0..=breaks.len())
             .map(|row| &line[columns_of_row(&breaks, line.len(), row)])
             .collect()
+    }
+
+    /// The rows `line` is drawn in with `insets` in it.
+    fn rows_with<'a>(line: &'a str, width: usize, insets: &[(usize, usize)]) -> Vec<&'a str> {
+        let breaks = line_breaks_with(line, width, 4, insets);
+        (0..=breaks.len())
+            .map(|row| &line[columns_of_row(&breaks, line.len(), row)])
+            .collect()
+    }
+
+    #[test]
+    fn texts_put_inside_a_line_are_counted_and_never_broken() {
+        // Twelve cells that fit, until eight more are put before the ` =`: they go to the
+        // next row with the word they are after, as one longer word would.
+        assert_eq!(rows("let x = one;", 12), ["let x = one;"]);
+        let rows = rows_with("let x = one;", 12, &[(5, 8)]);
+        assert_eq!(rows, ["let ", "x = ", "one;"]);
+        // With no white space to break at, the row ends where the text is put.
+        assert_eq!(rows_with("abcdefgh", 6, &[(4, 4)]), ["abcd", "ef", "gh"]);
+        // Two at one place are as one.
+        let together = rows_with("abcdefgh", 6, &[(4, 1), (4, 3)]);
+        assert_eq!(together, ["abcd", "ef", "gh"]);
+        assert_eq!(
+            rows_with("abcdefgh", 6, &[(4, 1), (5, 1)]),
+            ["abcde", "fgh"]
+        );
+        // After the last character it has a row of its own if there is no room.
+        assert_eq!(rows_with("abcd", 6, &[(4, 2)]), ["abcd"]);
+        assert_eq!(rows_with("abcd", 4, &[(4, 2)]), ["abcd", ""]);
+        // Wider than a row, it begins one and is cut there: nothing can be done.
+        assert_eq!(rows_with("ab cd", 4, &[(3, 10)]), ["ab ", "c", "d"]);
+        assert_eq!(rows_with("abcd", 4, &[(0, 10)]), ["a", "bcd"]);
+
+        // A short line is not read to know it is one row, unless what is put in it
+        // makes it long.
+        let buffer = Buffer::from("let x = one;\nab");
+        assert_eq!(rows_of_line(&buffer, 0, 16, 4, &[(5, 8)]), 2);
+        assert_eq!(rows_of_line(&buffer, 0, 80, 4, &[(5, 8)]), 1);
+        assert_eq!(rows_of_line(&buffer, 1, 12, 4, &[(1, 3), (2, 2)]), 1);
+        assert_eq!(rows_of_line(&buffer, 1, 12, 4, &[(1, 30)]), 2);
+        assert_eq!(cells_of(": 数"), 4);
     }
 
     #[test]

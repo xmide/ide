@@ -22,7 +22,7 @@ use xm_text::{HighlightSpan, Point, SyntaxKind};
 
 use crate::editor::Editor;
 use crate::scrollbar::EDITOR_GROUP;
-use crate::wrap::{columns_of_row, line_breaks};
+use crate::wrap::columns_of_row;
 
 /// How wide the map is: a character of the text is a pixel of it.
 pub(crate) const MAP_WIDTH: Pixels = px(80.0);
@@ -146,6 +146,7 @@ pub(crate) struct MapKey {
     document: u64,
     highlights: u64,
     rows: (u64, Option<usize>, usize),
+    insets: u64,
     shown: Range<usize>,
 }
 
@@ -191,6 +192,7 @@ impl Editor {
             document: self.document_version,
             highlights: self.highlights_version,
             rows: self.rows_key,
+            insets: self.insets_version,
             shown: shown.clone(),
         };
         if self.map_blocks.key.as_ref() != Some(&key) {
@@ -210,10 +212,7 @@ impl Editor {
                         .buffer
                         .point_to_offset(Point::new(line, 0))
                         .unwrap_or(0);
-                    let breaks = match self.wrap_width {
-                        Some(width) => line_breaks(&text, width, tab_size),
-                        None => Vec::new(),
-                    };
+                    let breaks = self.breaks_of(line, &text);
                     last = Some((line, text, start, breaks));
                 }
                 let Some((_, text, start, breaks)) = &last else {
