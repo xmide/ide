@@ -446,7 +446,7 @@ impl Editor {
         drawn
     }
 
-    /// The bar, over the top right corner of the editor.
+    /// The bar, over the top right corner of the text.
     pub(crate) fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let bar = self.find.as_ref().filter(|bar| bar.open)?;
         let colors = xm_theme::colors(cx);
@@ -563,13 +563,19 @@ impl Editor {
         // In the font of the interface, not in the one of the code around it.
         let bar = keep_from_host(xm_theme::popup(cx))
             .occlude()
+            .debug_selector(|| "find-bar".into())
             .w(BAR_WIDTH)
             .max_w_full()
             .p(BAR_PADDING)
             .font_family(TextStyle::default().font_family)
             .text_sm()
             .child(content);
-        let place = div().absolute().top_0().right(px(14.0)).left_0();
+        // Beside what is at the right of the text, not over it.
+        let beside = match self.shows_minimap() {
+            true => crate::scrollbar::BAR_WIDTH + crate::minimap::MAP_WIDTH,
+            false => crate::scrollbar::BAR_WIDTH,
+        };
+        let place = div().absolute().top_0().right(px(14.0) + beside).left_0();
         Some(place.flex().justify_end().child(bar))
     }
 
@@ -849,5 +855,23 @@ mod tests {
             editor.set_selections(line.into(), cx);
         });
         assert_eq!(below(cx), px(0.0));
+    }
+
+    #[gpui::test]
+    fn the_bar_is_beside_the_minimap_and_the_scroll_bar(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(&"one two\n".repeat(300), cx);
+        click_in_the_editor(cx);
+        cx.simulate_keystrokes("cmd-f");
+        cx.run_until_parked();
+        let right = |what: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(what).unwrap();
+        // It ends before the minimap begins.
+        let (bar, map) = (right("find-bar", cx), right("minimap", cx));
+        assert!(bar.right() <= map.left(), "{bar:?} {map:?}");
+        // Without the minimap, before the scroll bar.
+        editor.update(cx, |editor, cx| editor.toggle_minimap(cx));
+        cx.run_until_parked();
+        let (moved, scrollbar) = (right("find-bar", cx), right("scrollbar", cx));
+        assert!(moved.right() <= scrollbar.left(), "{moved:?} {scrollbar:?}");
+        assert_eq!(moved.right() - bar.right(), crate::minimap::MAP_WIDTH);
     }
 }
