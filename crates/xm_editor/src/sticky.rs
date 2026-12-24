@@ -194,7 +194,8 @@ impl Editor {
                 .absolute()
                 .top_0()
                 .left_0()
-                .w_full()
+                // Not over the scroll bar.
+                .right(crate::scrollbar::BAR_WIDTH)
                 .h(height)
                 .overflow_hidden()
                 .child(

@@ -52,6 +52,7 @@ mod platform;
 mod popup;
 mod row_moves;
 mod scroll;
+mod scrollbar;
 pub mod settings;
 mod signature;
 mod snippet;

@@ -385,6 +385,12 @@ impl Editor {
         })
     }
 
+    /// The matches Find shows, while its bar is open.
+    pub(crate) fn shown_matches(&self) -> &[Range<usize>] {
+        let bar = self.find.as_ref().filter(|bar| bar.open);
+        bar.map_or(&[], |bar| &bar.matches)
+    }
+
     /// The matches behind the visible lines `rows`, placed as the selection is.
     pub(crate) fn render_matches(
         &self,

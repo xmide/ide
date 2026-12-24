@@ -224,7 +224,7 @@ pub struct Editor {
     pub(crate) char_width: Pixels,
     pub(crate) scroll: Scroll,
     /// Limits computed by the last render, used when the next wheel event arrives.
-    scroll_limits: ScrollLimits,
+    pub(crate) scroll_limits: ScrollLimits,
     /// The lines the last render drew. See [`Editor::visible_lines`].
     visible_lines: Range<usize>,
     /// The rows of the text the last render drew.
@@ -265,6 +265,13 @@ pub struct Editor {
     pub(crate) wrap_width: Option<usize>,
     /// What Toggle Word Wrap chose for this editor, in place of what the settings say.
     wrap_override: Option<bool>,
+    /// Where the scroll bar is, how its thumb is held, and whether it shows plainly.
+    /// See `scrollbar.rs`.
+    pub(crate) bar_track: gpui::Bounds<Pixels>,
+    pub(crate) bar_held: Option<f32>,
+    pub(crate) bar_shown: Option<gpui::Task<()>>,
+    #[cfg(test)]
+    pub(crate) drawn_bar: std::cell::RefCell<crate::scrollbar::DrawnBar>,
     /// What Toggle Sticky Scroll chose for this editor. See `sticky.rs`.
     pub(crate) sticky_override: Option<bool>,
     /// The blocks the fixed lines are taken from, and the text they are of.
@@ -377,6 +384,11 @@ impl Editor {
             gutter_pointed: false,
             wrap_width: None,
             wrap_override: None,
+            bar_track: Default::default(),
+            bar_held: None,
+            bar_shown: None,
+            #[cfg(test)]
+            drawn_bar: Default::default(),
             sticky_override: None,
             sticky_blocks: None,
             #[cfg(test)]
@@ -1344,6 +1356,7 @@ impl Editor {
                 .scrolled_by(-f32::from(delta.x), -f32::from(delta.y), self.scroll_limits);
         if scrolled != self.scroll {
             self.scroll = scrolled;
+            self.show_bar(cx);
             cx.notify();
         }
     }
@@ -2073,6 +2086,7 @@ impl Render for Editor {
             true => None,
             false => self.render_sticky(shift_up, wrap_width, cx),
         };
+        let scrollbar = (!single_line).then(|| self.render_scrollbar(cx));
         let root = handle_actions(div(), !single_line, several, popup, cx);
         let root = match single_line {
             true => root,
@@ -2083,6 +2097,7 @@ impl Render for Editor {
             .children(signature)
             .children(completions)
             .track_focus(&self.focus_handle)
+            .group(crate::scrollbar::EDITOR_GROUP)
             .key_context(KEY_CONTEXT)
             .w_full()
             .flex()
@@ -2099,6 +2114,7 @@ impl Render for Editor {
             .line_height(row_height)
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(text)
+            .children(scrollbar)
             .children(sticky)
             .children(marker_tooltip)
             .children(find_bar)
