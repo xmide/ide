@@ -35,6 +35,14 @@ pub enum TestRequest {
         root: PathBuf,
         tests: Vec<String>,
     },
+    /// As `Run`, for a run with coverage (decision-86): the provider also says which lines
+    /// the tests ran, which is put into the model ([`TestExplorer::cover`]). Only asked
+    /// of a provider that said it can ([`Tests::set_covers`]).
+    Cover {
+        run: RunId,
+        root: PathBuf,
+        tests: Vec<String>,
+    },
     /// To have one test of a root debugged, as `run` (decision-52): the provider says what
     /// to debug, which is taken with [`Tests::take_debugged`], and ends the run.
     Debug {
@@ -54,6 +62,8 @@ struct TestProvider {
     kinds: Vec<String>,
     /// Whether it can be asked to have a test debugged.
     debugs: bool,
+    /// Whether it can be asked for a run with coverage.
+    covers: bool,
     ask: Ask,
 }
 
@@ -94,6 +104,7 @@ impl Tests {
             owner: owner.into(),
             kinds,
             debugs: false,
+            covers: false,
             ask: Rc::new(ask),
         });
         self.version += 1;
@@ -120,6 +131,21 @@ impl Tests {
             provider.debugs = true;
             self.version += 1;
         }
+    }
+
+    /// The provider `owner` can be asked for runs with coverage.
+    pub fn set_covers(&mut self, owner: &str) {
+        let mut providers = self.providers.iter_mut();
+        if let Some(provider) = providers.find(|it| &*it.owner == owner) {
+            provider.covers = true;
+            self.version += 1;
+        }
+    }
+
+    /// Whether the tests of `owner` can be run with coverage.
+    pub fn covers(&self, owner: &str) -> bool {
+        let mut providers = self.providers.iter();
+        providers.any(|it| &*it.owner == owner && it.covers)
     }
 
     /// Whether the tests of `owner` can be debugged.
@@ -173,6 +199,36 @@ pub fn run_tests(owner: &str, root: &Path, tests: Vec<String>, cx: &mut App) -> 
     Some(run)
 }
 
+/// As [`run_tests`], with coverage (decision-86): the provider also says which lines the
+/// tests ran, and what was known of the lines of the root's files is forgotten first.
+/// `None` too if the provider does not run tests with coverage.
+pub fn cover_tests(owner: &str, root: &Path, tests: Vec<String>, cx: &mut App) -> Option<RunId> {
+    let all = cx.default_global::<Tests>();
+    if !all.covers(owner) {
+        return None;
+    }
+    let ask = all.ask_of(owner)?;
+    let run = all.explorer.start_coverage_run(owner, root, &tests)?;
+    open_test_channel(owner, root, run, cx);
+    let root = root.to_path_buf();
+    ask(TestRequest::Cover { run, root, tests }, cx);
+    Some(run)
+}
+
+/// The provider `owner` says which lines of `file` the tests of its run `run` ran, each
+/// with how often. Whether it was taken: only for a run with coverage of its own that is
+/// going, and a file of its root.
+pub fn test_coverage(
+    owner: &str,
+    run: RunId,
+    file: &Path,
+    lines: impl IntoIterator<Item = (u32, u64)>,
+    cx: &mut App,
+) -> bool {
+    let tests = &mut cx.default_global::<Tests>().explorer;
+    tests.cover(owner, run, file, xm_tests::FileCoverage::new(lines))
+}
+
 /// Asks the provider `owner` to have the test `test` of its root `root` debugged
 /// (decision-52), as a run of that test alone, with its output where that of the root's
 /// runs is. `None` if the provider does not debug tests, or there is no such single test:
@@ -199,6 +255,14 @@ fn start_run(owner: &str, root: &Path, tests: &[String], cx: &mut App) -> Option
     let all = cx.default_global::<Tests>();
     let ask = all.ask_of(owner)?;
     let run = all.explorer.start_run(owner, root, tests)?;
+    open_test_channel(owner, root, run, cx);
+    Some((run, ask))
+}
+
+/// Opens the output channel of the root for its run `run`, emptied unless another run of
+/// the root is going.
+fn open_test_channel(owner: &str, root: &Path, run: RunId, cx: &mut App) {
+    let all = cx.default_global::<Tests>();
     let of_root = |it: &TestRun| it.owner() == owner && it.root() == root;
     let other = |it: &TestRun| !it.is_finished() && it.id != run && of_root(it);
     let alone = !all.explorer.runs().any(other);
@@ -212,7 +276,6 @@ fn start_run(owner: &str, root: &Path, tests: &[String], cx: &mut App) -> Option
     if alone {
         channels.clear(&channel);
     }
-    Some((run, ask))
 }
 
 /// Asks the provider of the run `run` to stop it, if it is going. Its end comes from the

@@ -133,7 +133,15 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     let functions: Vec<&str> = tests.functions.keys().map(String::as_str).collect();
     assert_eq!(
         functions,
-        ["set-items", "report", "output", "debug", "finish"]
+        [
+            "set-items",
+            "report",
+            "output",
+            "debug",
+            "with-coverage",
+            "coverage",
+            "finish"
+        ]
     );
     let types: Vec<&str> = tests.types.keys().map(String::as_str).collect();
     // The first is the `run` interface's, used here.
@@ -144,7 +152,9 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "run-id",
             "test-item",
             "test-state",
-            "test-result"
+            "test-result",
+            "line-coverage",
+            "file-coverage"
         ]
     );
     assert!(

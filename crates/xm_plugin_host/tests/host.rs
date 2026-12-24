@@ -132,6 +132,19 @@ impl HostHandler for Recorder {
         self.0.lock().unwrap().push(line);
     }
 
+    fn test_coverage(
+        &mut self,
+        plugin_id: &str,
+        run: u64,
+        files: Vec<xm_plugin_host::tests::FileCoverage>,
+    ) {
+        for file in files {
+            let lines: Vec<_> = file.lines.iter().map(|it| (it.line, it.hits)).collect();
+            let line = format!("{plugin_id} run {run} covered {}: {lines:?}", file.file);
+            self.0.lock().unwrap().push(line);
+        }
+    }
+
     fn test_output(&mut self, plugin_id: &str, run: u64, text: &str) {
         let line = format!("{plugin_id} run {run} printed {text:?}");
         self.0.lock().unwrap().push(line);
@@ -1021,6 +1034,27 @@ fn a_plugin_is_asked_for_the_tests_of_a_project_and_to_run_and_cancel_them() {
     plugin.debug_test(11, root, "deck::king").unwrap();
     assert_eq!(since(before).len(), 2);
     let refused = plugin.debug_test(12, Path::new("/elsewhere"), "deck::ace");
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "plugin xmide.hello finds no tests in /elsewhere"
+    );
+
+    // A run with coverage is a run that the plugin is told is one, when it asks: it
+    // says which lines were run, as often as it likes, until it finishes the run. A run
+    // without it is told so, as the runs above were.
+    let before = recorder.calls().len();
+    plugin
+        .cover_tests(13, root, &["deck::ace".to_string()])
+        .unwrap();
+    let covered = [
+        "xmide.hello run 13 covered /cards/deck.card: [(0, 9)]",
+        "xmide.hello run 13 covered /cards/deck.card: [(0, 2), (2, 0)]",
+        "xmide.hello run 13 covered /elsewhere/other.card: [(0, 1)]",
+        "xmide.hello run 13 printed \"dealing\\n\"",
+    ];
+    assert_eq!(since(before)[..4], covered);
+    assert_eq!(since(before).len(), 7);
+    let refused = plugin.cover_tests(14, Path::new("/elsewhere"), &[]);
     assert_eq!(
         refused.unwrap_err().to_string(),
         "plugin xmide.hello finds no tests in /elsewhere"

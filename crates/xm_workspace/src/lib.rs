@@ -272,7 +272,8 @@ pub use settings_tab::Scope as SettingsScope;
 pub use terminal_panel::TerminalPanel;
 pub use terminal_settings::register_terminal_settings;
 pub use test_explorer::{
-    TestRequest, Tests, cancel_test_run, debug_test, finish_test_run, run_tests, test_output,
+    TestRequest, Tests, cancel_test_run, cover_tests, debug_test, finish_test_run, run_tests,
+    test_coverage, test_output,
 };
 pub use test_markers::TEST_MARKERS;
 pub use tests_panel::{TestRow, TestSaid, TestsPanel};
@@ -285,7 +286,8 @@ pub use user_run_configurations::{
 };
 pub use window_place::saved_window_place;
 pub use xm_tests::{
-    RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState, TestSummary,
+    FileCoverage, RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState,
+    TestSummary,
 };
 
 use std::collections::{HashMap, HashSet};

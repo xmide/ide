@@ -123,9 +123,11 @@ pub mod drawing {
 /// The tests a plugin finds in a project, and what running them says (decision-35): the
 /// types of the `tests` interface.
 pub mod tests {
-    pub use super::bindings::xmide::plugin::tests::{RunId, TestItem, TestResult, TestState};
+    pub use super::bindings::xmide::plugin::tests::{
+        FileCoverage, LineCoverage, RunId, TestItem, TestResult, TestState,
+    };
 }
-use tests::{RunId, TestItem, TestResult};
+use tests::{FileCoverage, RunId, TestItem, TestResult};
 
 /// What can be run in a project, as a plugin finds it (decision-36): the type of the `run`
 /// interface.
@@ -270,6 +272,10 @@ pub trait HostHandler: Send + 'static {
     /// The plugin says what to debug for a run started with [`Plugin::debug_test`]: once
     /// for a run, before it finishes it.
     fn debug_test(&mut self, _plugin_id: &str, _run: RunId, _how: RunDebug) {}
+
+    /// The plugin says which lines the tests of a run started with
+    /// [`Plugin::cover_tests`] ran, before it finishes it.
+    fn test_coverage(&mut self, _plugin_id: &str, _run: RunId, _files: Vec<FileCoverage>) {}
 
     /// The plugin ends such a run: nothing more is taken for it.
     fn finish_test_run(&mut self, _plugin_id: &str, _run: RunId) {}
@@ -556,6 +562,8 @@ struct State {
     test_runs: HashSet<RunId>,
     /// Those of them that are to say what to debug, and have not.
     debug_runs: HashSet<RunId>,
+    /// Those of them that are with coverage.
+    coverage_runs: HashSet<RunId>,
     /// The values of its settings, as the IDE last gave them, or their defaults until then.
     settings: PluginSettings,
     files_time: FilesTime,
@@ -884,8 +892,19 @@ impl bindings::xmide::plugin::tests::Host for State {
         }
     }
 
+    fn with_coverage(&mut self, run: RunId) -> bool {
+        self.test_runs.contains(&run) && self.coverage_runs.contains(&run)
+    }
+
+    fn coverage(&mut self, run: RunId, files: Vec<FileCoverage>) {
+        if self.test_runs.contains(&run) && self.coverage_runs.contains(&run) {
+            self.handler.test_coverage(&self.plugin_id, run, files);
+        }
+    }
+
     fn finish(&mut self, run: RunId) {
         self.debug_runs.remove(&run);
+        self.coverage_runs.remove(&run);
         if self.test_runs.remove(&run) {
             self.handler.finish_test_run(&self.plugin_id, run);
         }
@@ -1155,6 +1174,7 @@ impl PluginHost {
             projects: HashSet::new(),
             test_runs: HashSet::new(),
             debug_runs: HashSet::new(),
+            coverage_runs: HashSet::new(),
             settings: {
                 let defaults = manifest.settings.iter();
                 let defaults = defaults.map(|it| (it.key.clone(), it.default.clone()));
@@ -1511,6 +1531,31 @@ impl Plugin {
         let result = self.call(|exports, store| exports.call_run_tests(store, run, &root, tests));
         if result.is_err() {
             self.store.data_mut().test_runs.remove(&run);
+        }
+        result
+    }
+
+    /// Asks the plugin to run tests with coverage, as the run `run`: as
+    /// [`Plugin::run_tests`], and the plugin, which is told that the run is one with
+    /// coverage when it asks, says which lines were run, which reaches the handler too.
+    ///
+    /// # Errors
+    /// As [`Plugin::run_tests`], and [`PluginError::NoTests`] too for a plugin whose
+    /// manifest does not say that its tests are run with coverage.
+    pub fn cover_tests(
+        &mut self,
+        run: RunId,
+        root: &Path,
+        tests: &[String],
+    ) -> Result<(), PluginError> {
+        let covers = self.manifest.tests.as_ref();
+        if !covers.is_some_and(|tests| tests.coverage) {
+            return Err(self.no_tests(&root.to_string_lossy()));
+        }
+        self.store.data_mut().coverage_runs.insert(run);
+        let result = self.run_tests(run, root, tests);
+        if result.is_err() {
+            self.store.data_mut().coverage_runs.remove(&run);
         }
         result
     }

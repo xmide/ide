@@ -8,7 +8,7 @@
 //! A run ([`TestExplorer::start_run`]) forgets the results of the tests it covers, takes
 //! what the plugin reports of them, and ends with [`TestExplorer::finish`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -111,9 +111,19 @@ pub struct TestRoot {
     children: HashMap<Option<String>, Vec<usize>>,
     /// What was last reported of each test.
     results: HashMap<String, TestResult>,
+    /// Which lines of its files the last run with coverage ran, by file.
+    coverage: BTreeMap<PathBuf, FileCoverage>,
 }
 
 impl TestRoot {
+    /// The files the last run with coverage said something of, in the order of their
+    /// paths, and the lines of each.
+    pub fn coverage(&self) -> impl Iterator<Item = (&Path, &FileCoverage)> {
+        self.coverage
+            .iter()
+            .map(|(file, lines)| (file.as_path(), lines))
+    }
+
     /// The id of the plugin that finds its tests.
     #[must_use]
     pub fn owner(&self) -> &str {
@@ -242,6 +252,48 @@ impl TestRoot {
     }
 }
 
+/// The lines of a file that can be run, and how often the tests ran each.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileCoverage {
+    /// By line, the first being 0: how often it was run.
+    lines: BTreeMap<u32, u64>,
+}
+
+impl FileCoverage {
+    /// From lines and how often each was run; a line said twice counts as its last.
+    pub fn new(lines: impl IntoIterator<Item = (u32, u64)>) -> Self {
+        Self {
+            lines: lines.into_iter().collect(),
+        }
+    }
+
+    /// How often `line` was run; `None` for a line that cannot be run.
+    #[must_use]
+    pub fn hits(&self, line: u32) -> Option<u64> {
+        self.lines.get(&line).copied()
+    }
+
+    /// The lines that can be run, in order, and how often each was.
+    pub fn lines(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
+        self.lines.iter().map(|(line, hits)| (*line, *hits))
+    }
+
+    /// How many lines were run, and how many can be.
+    #[must_use]
+    pub fn counts(&self) -> (usize, usize) {
+        let run = self.lines.values().filter(|hits| **hits > 0).count();
+        (run, self.lines.len())
+    }
+
+    /// How much of it was run, of 100, rounded down, so that only a file with every line
+    /// run says 100. `None` for a file with no line that can be run.
+    #[must_use]
+    pub fn percent(&self) -> Option<u8> {
+        let (run, all) = self.counts();
+        (all > 0).then(|| u8::try_from(run * 100 / all).unwrap_or(100))
+    }
+}
+
 /// One run of tests of a root.
 #[derive(Debug)]
 pub struct TestRun {
@@ -255,6 +307,8 @@ pub struct TestRun {
     covered: HashSet<String>,
     /// Whether it was started on every test: also those found since.
     all: bool,
+    /// Whether it measures which lines the tests run.
+    coverage: bool,
 }
 
 impl TestRun {
@@ -278,6 +332,12 @@ impl TestRun {
     #[must_use]
     pub fn is_finished(&self) -> bool {
         self.finished
+    }
+
+    /// Whether it measures which lines the tests run.
+    #[must_use]
+    pub fn with_coverage(&self) -> bool {
+        self.coverage
     }
 
     /// Whether `test` is one of those it was started on, or under one.
@@ -308,6 +368,7 @@ impl TestExplorer {
                 by_id: HashMap::new(),
                 children: HashMap::new(),
                 results: HashMap::new(),
+                coverage: BTreeMap::new(),
             });
         }
     }
@@ -354,9 +415,33 @@ impl TestExplorer {
     /// every test with none: what was known of how they went is forgotten. An earlier run
     /// of the root that finished is forgotten too. `None` for a root that is not there.
     pub fn start_run(&mut self, owner: &str, root: &Path, tests: &[String]) -> Option<RunId> {
+        self.start(owner, root, tests, false)
+    }
+
+    /// As [`Self::start_run`], for a run that measures which lines the tests run: what
+    /// was known of the lines of the root's files is forgotten.
+    pub fn start_coverage_run(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        tests: &[String],
+    ) -> Option<RunId> {
+        self.start(owner, root, tests, true)
+    }
+
+    fn start(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        tests: &[String],
+        coverage: bool,
+    ) -> Option<RunId> {
         let found = self.root_mut(owner, root)?;
         let covered = found.covered(tests);
         found.results.retain(|id, _| !covered.contains(id));
+        if coverage {
+            found.coverage.clear();
+        }
         let of_root = |run: &TestRun| run.owner == owner && run.root == root;
         self.runs.retain(|run| !(run.finished && of_root(run)));
         self.runs_started += 1;
@@ -369,8 +454,52 @@ impl TestExplorer {
             finished: false,
             covered,
             all: tests.is_empty(),
+            coverage,
         });
         Some(id)
+    }
+
+    /// The plugin `owner` says which lines of `file` the tests of the run `id` ran: it
+    /// replaces what was known of the file. Whether it was taken: only for a run with
+    /// coverage of its own that is going, and a file in the root of the run.
+    pub fn cover(&mut self, owner: &str, id: RunId, file: &Path, lines: FileCoverage) -> bool {
+        let Some(run) = self.going(owner, id).filter(|run| run.coverage) else {
+            return false;
+        };
+        let root = run.root.clone();
+        if !file.starts_with(&root) {
+            return false;
+        }
+        let Some(root) = self.root_mut(owner, &root) else {
+            return false;
+        };
+        root.coverage.insert(file.to_path_buf(), lines);
+        true
+    }
+
+    /// Which lines of `file` the tests ran, by the last run with coverage of a root that
+    /// said so.
+    #[must_use]
+    pub fn coverage_of(&self, file: &Path) -> Option<&FileCoverage> {
+        self.roots.iter().find_map(|root| root.coverage.get(file))
+    }
+
+    /// What is known of the lines of `file` is forgotten: it is no longer the file that
+    /// was measured. Whether something was known.
+    pub fn forget_coverage_of(&mut self, file: &Path) -> bool {
+        let mut any = false;
+        for root in &mut self.roots {
+            any |= root.coverage.remove(file).is_some();
+        }
+        any
+    }
+
+    /// What is known of the lines the tests ran is forgotten, in every root. Whether
+    /// something was known.
+    pub fn clear_coverage(&mut self) -> bool {
+        let any = self.roots.iter().any(|root| !root.coverage.is_empty());
+        self.roots.iter_mut().for_each(|root| root.coverage.clear());
+        any
     }
 
     /// The runs going on and, for each root, the last one that finished.
@@ -678,5 +807,60 @@ mod tests {
         explorer.remove_owner("rust");
         assert_eq!(explorer.runs().count(), 0);
         assert!(explorer.root("rust", p).is_none());
+    }
+
+    #[test]
+    fn a_run_with_coverage_says_which_lines_of_the_roots_files_were_run() {
+        let mut explorer = explorer(vec![item("a", None)]);
+        let root = Path::new("/p");
+        let (lib, main) = (Path::new("/p/src/lib.rs"), Path::new("/p/src/main.rs"));
+        let lines = |all: &[(u32, u64)]| FileCoverage::new(all.iter().copied());
+
+        // Only a run with coverage, of its own plugin, that is going, takes it; and only
+        // for a file of its root.
+        let plain = explorer.start_run("rust", root, &[]).unwrap();
+        assert!(!explorer.run(plain).unwrap().with_coverage());
+        assert!(!explorer.cover("rust", plain, lib, lines(&[(0, 1)])));
+        let run = explorer.start_coverage_run("rust", root, &[]).unwrap();
+        assert!(explorer.run(run).unwrap().with_coverage());
+        assert!(!explorer.cover("go", run, lib, lines(&[(0, 1)])));
+        assert!(!explorer.cover("rust", run, Path::new("/q/a.rs"), lines(&[(0, 1)])));
+        assert!(explorer.cover("rust", run, lib, lines(&[(0, 1)])));
+        // What is said of a file replaces what was said of it; a line twice is its last.
+        assert!(explorer.cover("rust", run, lib, lines(&[(0, 3), (1, 0), (4, 2), (4, 0)])));
+        assert!(explorer.cover("rust", run, main, lines(&[])));
+        let covered = explorer.coverage_of(lib).unwrap();
+        assert_eq!(
+            covered.lines().collect::<Vec<_>>(),
+            [(0, 3), (1, 0), (4, 0)]
+        );
+        assert_eq!(
+            (covered.hits(0), covered.hits(1), covered.hits(2)),
+            (Some(3), Some(0), None)
+        );
+        // How much of it was run: rounded down, and nothing of a file with no lines.
+        assert_eq!((covered.counts(), covered.percent()), ((1, 3), Some(33)));
+        assert_eq!(explorer.coverage_of(main).unwrap().percent(), None);
+        assert_eq!(lines(&[(0, 1), (1, 1)]).percent(), Some(100));
+        let listed = |explorer: &TestExplorer| -> Vec<PathBuf> {
+            let root = explorer.root("rust", root).unwrap();
+            root.coverage()
+                .map(|(file, _)| file.to_path_buf())
+                .collect()
+        };
+        assert_eq!(listed(&explorer), [lib, main]);
+
+        // It stays after the run, and through a run without coverage; the next run with
+        // coverage starts from nothing. Nothing is taken once the run is finished.
+        assert!(explorer.finish("rust", run));
+        assert!(!explorer.cover("rust", run, lib, lines(&[(0, 1)])));
+        explorer.start_run("rust", root, &[]).unwrap();
+        assert_eq!(listed(&explorer).len(), 2);
+        // An edited file is no longer the one that was measured.
+        assert!(explorer.forget_coverage_of(main) && !explorer.forget_coverage_of(main));
+        assert_eq!(listed(&explorer), [lib]);
+        explorer.start_coverage_run("rust", root, &[]).unwrap();
+        assert_eq!(explorer.coverage_of(lib), None);
+        assert!(!explorer.clear_coverage());
     }
 }

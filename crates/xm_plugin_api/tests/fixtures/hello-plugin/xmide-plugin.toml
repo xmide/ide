@@ -171,6 +171,7 @@ languages = ["greeting"]
 [contributes.tests]
 projects = ["cards"]
 debug = true
+coverage = true
 
 # And what can be run in it.
 [contributes.run]

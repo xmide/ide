@@ -19,7 +19,7 @@ use crate::{
     platform,
     run::{RunConfiguration, RunDebug},
     scm::{ChangeGroup, Repository, RepositoryId},
-    tests::{RunId, TestItem, TestResult},
+    tests::{FileCoverage, RunId, TestItem, TestResult},
     view,
 };
 
@@ -201,6 +201,13 @@ pub enum PluginEvent {
         plugin_id: String,
         run: RunId,
         text: String,
+    },
+    /// A plugin said which lines the tests of a run started with
+    /// [`PluginRuntime::cover_tests`] ran.
+    TestCoverage {
+        plugin_id: String,
+        run: RunId,
+        files: Vec<FileCoverage>,
     },
     /// A plugin said what to debug for a run started with [`PluginRuntime::debug_test`].
     TestDebug {
@@ -528,6 +535,14 @@ impl HostHandler for Forward {
         });
     }
 
+    fn test_coverage(&mut self, plugin_id: &str, run: RunId, files: Vec<FileCoverage>) {
+        (self.emit)(PluginEvent::TestCoverage {
+            plugin_id: plugin_id.into(),
+            run,
+            files,
+        });
+    }
+
     fn debug_test(&mut self, plugin_id: &str, run: RunId, how: RunDebug) {
         let plugin_id = plugin_id.into();
         (self.emit)(PluginEvent::TestDebug {
@@ -674,6 +689,11 @@ enum TestsCall {
         project: String,
     },
     Run {
+        run: RunId,
+        root: PathBuf,
+        tests: Vec<String>,
+    },
+    Cover {
         run: RunId,
         root: PathBuf,
         tests: Vec<String>,
@@ -1225,6 +1245,13 @@ impl PluginRuntime {
         self.tests(plugin_id, TestsCall::Run { run, root, tests });
     }
 
+    /// Asks the plugin to run tests with coverage, as the run `run`: as
+    /// [`PluginRuntime::run_tests`], and the lines that were run arrive as
+    /// [`PluginEvent::TestCoverage`], before its end.
+    pub fn cover_tests(&self, plugin_id: &str, run: RunId, root: PathBuf, tests: Vec<String>) {
+        self.tests(plugin_id, TestsCall::Cover { run, root, tests });
+    }
+
     /// Asks the plugin to have one test of a root debugged, as the run `run`: as
     /// [`PluginRuntime::run_tests`], and what to debug arrives, once at most, as
     /// [`PluginEvent::TestDebug`].
@@ -1602,6 +1629,7 @@ impl Plugins {
                 let result = self.call(&plugin_id, |plugin| match &call {
                     TestsCall::Discover { root, project } => plugin.discover_tests(root, project),
                     TestsCall::Run { run, root, tests } => plugin.run_tests(*run, root, tests),
+                    TestsCall::Cover { run, root, tests } => plugin.cover_tests(*run, root, tests),
                     TestsCall::Debug { run, root, test } => plugin.debug_test(*run, root, test),
                     TestsCall::Cancel(run) => plugin.cancel_test_run(*run),
                 });
@@ -1609,6 +1637,7 @@ impl Plugins {
                     let run = match call {
                         TestsCall::Discover { .. } => None,
                         TestsCall::Run { run, .. }
+                        | TestsCall::Cover { run, .. }
                         | TestsCall::Debug { run, .. }
                         | TestsCall::Cancel(run) => Some(run),
                     };

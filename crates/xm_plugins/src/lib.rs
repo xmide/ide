@@ -1175,6 +1175,18 @@ impl Plugins {
             } => {
                 xm_workspace::test_output(&plugin_id, RunId(run), &text, cx);
             }
+            // Which lines the tests of a run with coverage ran (decision-86).
+            PluginEvent::TestCoverage {
+                plugin_id,
+                run,
+                files,
+            } => {
+                for file in files {
+                    let lines = file.lines.iter().map(|it| (it.line, it.hits));
+                    let path = Path::new(&file.file);
+                    xm_workspace::test_coverage(&plugin_id, RunId(run), path, lines, cx);
+                }
+            }
             PluginEvent::TestDebug {
                 plugin_id,
                 run,
@@ -1625,6 +1637,9 @@ fn register_tests(manifest: &Manifest, cx: &mut App) {
             TestRequest::Run { run, root, tests } => {
                 runtime.run_tests(&plugin_id, run.0, root, tests);
             }
+            TestRequest::Cover { run, root, tests } => {
+                runtime.cover_tests(&plugin_id, run.0, root, tests);
+            }
             TestRequest::Debug { run, root, test } => {
                 runtime.debug_test(&plugin_id, run.0, root, test);
             }
@@ -1634,8 +1649,13 @@ fn register_tests(manifest: &Manifest, cx: &mut App) {
     let registry = cx.default_global::<Tests>();
     if let Err(error) = registry.register(&manifest.id, tests.projects.clone(), ask) {
         eprintln!("xmide: [{}] not asked for tests: {error}", manifest.id);
-    } else if tests.debug {
-        registry.set_debugs(&manifest.id);
+    } else {
+        if tests.debug {
+            registry.set_debugs(&manifest.id);
+        }
+        if tests.coverage {
+            registry.set_covers(&manifest.id);
+        }
     }
 }
 
@@ -3348,6 +3368,27 @@ mod tests {
                     .unwrap()
                     .is_finished()
             )
+        });
+
+        // What it says of the lines its tests ran is kept for a run with coverage.
+        let run = cx.update(|cx| {
+            let tests = cx.global_mut::<Tests>().explorer_mut();
+            tests.start_coverage_run("acme.hello", cards, &[]).unwrap()
+        });
+        let line = |line, hits| host::LineCoverage { line, hits };
+        let covered = PluginEvent::TestCoverage {
+            plugin_id: plugin_id(),
+            run: run.0,
+            files: vec![host::FileCoverage {
+                file: "/cards/deck.card".into(),
+                lines: vec![line(0, 2), line(2, 0)],
+            }],
+        };
+        apply(covered, cx);
+        cx.update(|cx| {
+            let tests = cx.global::<Tests>().explorer();
+            let deck = tests.coverage_of(Path::new("/cards/deck.card")).unwrap();
+            assert_eq!(deck.lines().collect::<Vec<_>>(), [(0, 2), (2, 0)]);
         });
 
         // Unloaded, it provides nothing, and its tests are gone.

@@ -17113,6 +17113,42 @@ fn the_tests_of_the_project_roots_are_asked_of_their_providers(cx: &mut TestAppC
     assert_eq!(*asked.borrow(), run_asked);
     asked.borrow_mut().clear();
 
+    // A run with coverage is asked only of a provider that says it can: a run in which
+    // the lines the tests ran are taken, for the files of its root.
+    let run = cx.update(|_, cx| {
+        assert_eq!(crate::cover_tests("acme", &boxed, Vec::new(), cx), None);
+        cx.global_mut::<Tests>().set_covers("acme");
+        assert_eq!(crate::cover_tests("other", &boxed, Vec::new(), cx), None);
+        let run = crate::cover_tests("acme", &boxed, vec!["deck".into()], cx).expect("a run");
+        let file = boxed.join("deck.card");
+        assert!(!crate::test_coverage("other", run, &file, [(0, 1)], cx));
+        assert!(!crate::test_coverage(
+            "acme",
+            run,
+            &home.join("a.card"),
+            [(0, 1)],
+            cx
+        ));
+        assert!(crate::test_coverage(
+            "acme",
+            run,
+            &file,
+            [(0, 2), (1, 0)],
+            cx
+        ));
+        let tests = cx.global_mut::<Tests>().explorer_mut();
+        assert_eq!(tests.coverage_of(&file).unwrap().percent(), Some(50));
+        assert!(tests.finish("acme", run));
+        run
+    });
+    let cover_asked = TestRequest::Cover {
+        run,
+        root: boxed.clone(),
+        tests: vec!["deck".into()],
+    };
+    assert_eq!(*asked.borrow(), [cover_asked]);
+    asked.borrow_mut().clear();
+
     // A single test is debugged by a provider that says it can: a run of that test, in
     // which what the provider says to debug is taken once, and only from it.
     let run = cx.update(|_, cx| {

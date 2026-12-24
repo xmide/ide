@@ -369,7 +369,8 @@ pub mod decorations {
 /// interface.
 pub mod tests {
     pub use super::bindings::xmide::plugin::tests::{
-        RunId, TestItem, TestResult, TestState, debug, finish, output, report, set_items,
+        FileCoverage, LineCoverage, RunId, TestItem, TestResult, TestState, coverage, debug,
+        finish, output, report, set_items, with_coverage,
     };
 }
 

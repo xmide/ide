@@ -929,7 +929,28 @@ impl Plugin for Hello {
 
     /// The ace passes and the king fails. A run of `deck::slow` does not end until it is
     /// cancelled.
-    fn run_tests(run: tests::RunId, _root: String, ids: Vec<String>) {
+    fn run_tests(run: tests::RunId, root: String, ids: Vec<String>) {
+        // A run with coverage: the first line of the deck was run twice and its third
+        // never, said in two goes of which the last counts; a file outside the project is
+        // not taken.
+        if tests::with_coverage(run) {
+            let lines = |all: &[(u32, u64)]| {
+                let line = |&(line, hits)| tests::LineCoverage { line, hits };
+                all.iter().map(line).collect::<Vec<_>>()
+            };
+            let file = |file: String, all: &[(u32, u64)]| tests::FileCoverage {
+                file,
+                lines: lines(all),
+            };
+            tests::coverage(run, &[file(format!("{root}/deck.card"), &[(0, 9)])]);
+            tests::coverage(
+                run,
+                &[
+                    file(format!("{root}/deck.card"), &[(0, 2), (2, 0)]),
+                    file("/elsewhere/other.card".into(), &[(0, 1)]),
+                ],
+            );
+        }
         if ids.iter().any(|id| id == "deck::slow") {
             tests::output(run, "shuffling\n");
             return;

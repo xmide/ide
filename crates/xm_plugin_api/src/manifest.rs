@@ -148,6 +148,8 @@
 //!                              # some projects (decision-35)
 //! projects = ["cargo"]         # the project kinds, declared above, in whose roots it does
 //! debug = true                 # optional: a test can also be debugged (decision-52)
+//! coverage = true              # optional: a run can measure which lines the tests run
+//!                              # (decision-86)
 //!
 //! [contributes.run]            # optional, once: the plugin finds what can be run in some
 //!                              # projects (decision-36)
@@ -735,6 +737,9 @@ pub struct TestsContribution {
     /// Whether a single test can be debugged (decision-52): the plugin answers
     /// `debug-test` with what to debug.
     pub debug: bool,
+    /// Whether a run can be one with coverage (decision-86): the plugin asks
+    /// `with-coverage` within `run-tests` and says the lines that were run.
+    pub coverage: bool,
 }
 
 /// The plugin finds run configurations (decision-36): in the roots of some kinds of
@@ -1369,6 +1374,8 @@ struct RawTests {
     projects: Vec<String>,
     #[serde(default)]
     debug: bool,
+    #[serde(default)]
+    coverage: bool,
 }
 
 #[derive(Deserialize)]
@@ -2137,6 +2144,7 @@ impl Manifest {
                 Some(TestsContribution {
                     projects: raw.projects,
                     debug: raw.debug,
+                    coverage: raw.coverage,
                 })
             }
             None => None,
@@ -3728,6 +3736,11 @@ name = "Debug"
         assert!(!tests.debug);
         let debugged = FULL.replace(TESTS, &format!("{TESTS}\ndebug = true"));
         assert!(Manifest::parse(&debugged).unwrap().tests.unwrap().debug);
+        // Nor run with coverage.
+        assert!(!tests.coverage);
+        let covered = FULL.replace(TESTS, &format!("{TESTS}\ncoverage = true"));
+        let covered = Manifest::parse(&covered).unwrap().tests.unwrap();
+        assert!(covered.coverage && !covered.debug);
 
         // The table is there once, and names nothing but its projects.
         let twice = format!("{FULL}\n[contributes.tests]\nprojects = [\"cargo\"]\n");

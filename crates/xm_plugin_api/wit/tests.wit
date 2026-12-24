@@ -14,6 +14,11 @@
 /// Where the manifest says so (`debug = true`), a test can also be debugged (decision-52):
 /// the IDE asks with `debug-test`, a run of that one test, and the plugin says within it
 /// what to debug, with `debug`.
+///
+/// Where the manifest says so (`coverage = true`), a run can be one with coverage
+/// (decision-86): the user wants to see which lines the tests run. It is a run as any
+/// other, started with `run-tests`; the plugin asks with `with-coverage` whether it is one,
+/// runs the tests so that the tool measures it, and says what was run with `coverage`.
 interface tests {
     use run.{run-debug};
 
@@ -85,6 +90,33 @@ interface tests {
     /// not part of the run, which the plugin still has to `finish`: it goes on until the
     /// user or the program ends it.
     debug: func(run: run-id, how: run-debug);
+
+    /// How often a line of a file was run.
+    record line-coverage {
+        /// The first line is 0.
+        line: u32,
+        /// 0 for a line that could have been run and was not.
+        hits: u64,
+    }
+
+    /// The lines of a file that can be run, and how often each was.
+    record file-coverage {
+        /// An absolute path.
+        file: string,
+        /// A line that is not among them is one that cannot be run: a comment, a blank.
+        /// A line said twice counts as its last.
+        lines: list<line-coverage>,
+    }
+
+    /// Whether the run is one with coverage. Always false for a plugin whose manifest
+    /// does not say `coverage = true`, and for a run that is finished or unknown.
+    with-coverage: func(run: run-id) -> bool;
+
+    /// Says which lines the tests of a run with coverage ran. May be called several times
+    /// before the run is finished: what is said of a file replaces what the run said of it
+    /// before. Taken for files in the root of the run; ignored for a run that is not one
+    /// with coverage, or is finished or unknown.
+    coverage: func(run: run-id, files: list<file-coverage>);
 
     /// Ends a run: the plugin has no more to say about it. Tests of the run that were not
     /// reported, or only as running, count as not run. Every run must be finished, also

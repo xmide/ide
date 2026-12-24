@@ -1114,6 +1114,7 @@ The IDE owns the Tests panel; the plugin knows the tool (`guest::tests`, from
 [contributes.tests]
 projects = ["cargo"]         # ids of `contributes.projects` of this plugin
 debug = true                 # optional: a single test can also be debugged
+coverage = true              # optional: a run can measure which lines the tests run
 ```
 
 The IDE asks what the tests of each root are with `discover_tests(root, project)`, and the
@@ -1150,6 +1151,29 @@ With `debug = true`, the IDE calls `debug_test(run, root, test)` for a single te
 plugin does what it takes to know what to debug (builds the test, passing on what that
 prints), says it once with `tests::debug(run, &how)`, where `how` is a `run::RunDebug` as a
 run configuration has, and finishes the run. The debug session goes on by itself.
+
+With `coverage = true`, a run can be one with coverage (decision-86): the user wants to see
+which lines the tests run. It is started with `run_tests` as any other, and the plugin asks
+whether it is one, runs the tests so that its tool measures it, and says what was run:
+
+```rust,ignore
+if tests::with_coverage(run) {
+    // ... run the tests under the coverage tool, read what it wrote ...
+    tests::coverage(run, &[tests::FileCoverage {
+        file: format!("{root}/src/deck.rs"),          // an absolute path, in the root
+        lines: vec![
+            tests::LineCoverage { line: 0, hits: 3 }, // the first line is 0
+            tests::LineCoverage { line: 4, hits: 0 }, // could have been run, and was not
+        ],
+    }]);
+}
+```
+
+A line that is not listed cannot be run (a comment, a blank). `coverage` may be called
+several times before the run is finished: what is said of a file replaces what the run said
+of it before. The tests are still reported as in any run. The IDE marks the lines in the
+editor and says how much of each file was run; it keeps that until the next run with
+coverage of the root, or until the file is edited.
 
 ## Decorations
 
