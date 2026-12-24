@@ -346,6 +346,7 @@ actions!(
         SaveAll,
         FormatDocument,
         SourceAction,
+        Refactor,
         OrganizeImports,
         FixAll,
         ToggleBreakpoint,
@@ -519,6 +520,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         FormatDocument,
     )?;
     registry.register("workspace.source_action", "Source Action...", SourceAction)?;
+    registry.register("workspace.refactor", "Refactor...", Refactor)?;
     registry.register(
         "workspace.organize_imports",
         "Organize Imports",

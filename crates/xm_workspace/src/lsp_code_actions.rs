@@ -25,14 +25,20 @@ use xm_lsp::{
     workspace_edit,
 };
 
+use crate::edit_preview::Shown;
 use crate::{CommandPalette, Notification, NotificationLevel, PaletteEvent, Workspace, notify};
 
 /// What the user is told when there is nothing to choose from.
 pub(crate) const NONE: &str = "No code actions available here.";
 const NO_SOURCE: &str = "No such source action is available for this file.";
+const NO_REFACTORING: &str = "No refactorings available here.";
 
 /// The kind of the actions that are about a whole file, such as organising its imports.
 pub(crate) const SOURCE: &str = "source";
+
+/// The kind of the actions that change how code is written and not what it does:
+/// extracting a function, inlining a variable, moving something.
+pub(crate) const REFACTOR: &str = "refactor";
 
 /// An action a server offered.
 #[derive(Clone)]
@@ -179,6 +185,17 @@ impl Workspace {
         self.choose_code_action(&editor, all, Some(kind), window, cx);
     }
 
+    /// Refactor: the refactorings a language server offers for the selection of the active
+    /// tab, or for where its cursor is, are listed for the user to choose one. Nothing
+    /// happens in a tab that is not a text editor.
+    pub fn request_refactorings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor(cx) else {
+            return;
+        };
+        let selected = editor.read(cx).selection().range();
+        self.choose_code_action(&editor, selected, Some(REFACTOR), window, cx);
+    }
+
     /// Asks for the actions of `range` of the text of `editor`, of the kind `only` if
     /// one is given, and has the user choose one of them when all have answered.
     fn choose_code_action(
@@ -190,6 +207,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let none = match only {
+            Some(REFACTOR) => NO_REFACTORING,
             Some(_) => NO_SOURCE,
             None => NONE,
         };
@@ -208,7 +226,7 @@ impl Workspace {
                     return;
                 }
                 // What was asked for by its name needs no choosing.
-                let named = only.is_some_and(|kind| kind != SOURCE);
+                let named = only.is_some_and(|kind| kind != SOURCE && kind != REFACTOR);
                 match &offered[..] {
                     [one] if named => this.apply_code_action(one, window, cx),
                     _ => this.show_code_actions(offered, none, window, cx),
@@ -238,7 +256,10 @@ impl Workspace {
         let items: Vec<(SharedString, SharedString)> =
             offered.iter().enumerate().map(item).collect();
         self.file_finder = None;
-        let placeholder = "Code action to apply";
+        let placeholder = match none {
+            NO_REFACTORING => "Refactoring to apply",
+            _ => "Code action to apply",
+        };
         let picker = cx.new(|cx| CommandPalette::pick(items, placeholder, window, cx));
         let subscription = cx.subscribe_in(
             &picker,
@@ -272,6 +293,9 @@ impl Workspace {
     /// them, and then its command is run by the server. Nothing is done for texts that are
     /// no longer those it was offered for, and no command is run if the changes were not
     /// made.
+    ///
+    /// A refactoring that changes several files is shown first, for the user to make it or
+    /// not (`edit_preview.rs`); its command, if it has one, is then not run.
     fn apply_code_action(&mut self, chosen: &Offered, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_for_these_texts(chosen, cx) {
             return tell(NotificationLevel::Warning, CHANGED, cx);
@@ -311,6 +335,22 @@ impl Workspace {
                 let made = this.update_in(cx, |this, window, cx| {
                     if !this.is_for_these_texts(&chosen, cx) {
                         tell(NotificationLevel::Warning, CHANGED, cx);
+                        return None;
+                    }
+                    let refactoring = is_of_kind(action.kind.as_deref(), REFACTOR);
+                    if refactoring && edit.operations.len() > 1 {
+                        let (title, edits) = (action.title.clone(), vec![(server, edit.clone())]);
+                        let shown =
+                            move |this: &mut Self,
+                                  shown: Shown,
+                                  _: &mut Window,
+                                  cx: &mut Context<Self>| {
+                                if let Err((why, _)) = shown {
+                                    this.tell_not_made(server, &why, cx);
+                                }
+                            };
+                        this.preview_edits(edits, title, None, window, cx, shown)
+                            .detach();
                         return None;
                     }
                     // If it cannot be made, this tells the user.

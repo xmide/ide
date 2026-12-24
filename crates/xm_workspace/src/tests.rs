@@ -71,6 +71,7 @@ fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::Vi
             .bind("cmd-,", "workspace.open_settings")
             .bind("cmd-s", "workspace.save")
             .bind("shift-alt-f", "workspace.format_document")
+            .bind("ctrl-shift-r", "workspace.refactor")
             .bind("shift-alt-o", "workspace.organize_imports")
             .bind("f9", "workspace.toggle_breakpoint")
             .bind("ctrl-f5", "workspace.run_last")
@@ -12467,6 +12468,70 @@ fn rename_symbol_says_when_the_server_does_not_rename(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn refactor_lists_the_refactorings_and_shows_first_one_of_several_files(cx: &mut TestAppContext) {
+    let (folder, workspace, editor, cx) = open_cards("lsp-refactor", &["--actions"], cx);
+    let list = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+    let preview = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.preview_rows(cx))
+    };
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let other = std::fs::read_to_string(folder.0.join("app/b.card")).unwrap();
+        let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+        (text, other)
+    };
+    let texts = |a: &str, b: &str| (a.to_string(), b.to_string());
+    let before = texts("one\ntwo\n\n", "one more\n");
+
+    // Of all that can be done there, only the refactorings, for what is selected.
+    cx.simulate_keystrokes("cmd-up shift-right ctrl-shift-r");
+    wait_until(&workspace, "the list", cx, &|cx| list(cx).is_some());
+    assert_eq!(list(cx).unwrap(), ["Later", "Shout"]);
+    // One for this file alone is made at once, as one step.
+    cx.simulate_keystrokes("enter");
+    let later = texts("then LAT\ntwo\n\n", "one more\n");
+    wait_until(&workspace, "the refactoring", cx, &|cx| state(cx) == later);
+    assert_eq!(preview(cx), None);
+    cx.simulate_keystrokes("cmd-z cmd-z");
+    assert_eq!(state(cx), before);
+
+    // One that changes another file too is shown first: Escape makes nothing of it.
+    let shout = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("cmd-up ctrl-shift-r");
+        wait_until(&workspace, "the list", cx, &|cx| list(cx).is_some());
+        cx.simulate_keystrokes("down enter");
+        wait_until(&workspace, "the preview", cx, &|cx| preview(cx).is_some());
+    };
+    shout(cx);
+    let rows = preview(cx).unwrap();
+    assert_eq!(rows.len(), 4, "{rows:#?}");
+    assert!(rows[1].ends_with("1: oneONE") && rows[3].ends_with("1: oneONE more"));
+    assert_eq!(state(cx), before);
+    cx.simulate_keystrokes("escape");
+    assert_eq!((preview(cx), state(cx)), (None, before.clone()));
+    // And Enter makes it, as one step.
+    shout(cx);
+    cx.simulate_keystrokes("enter");
+    let shouted = texts("ONE\ntwo\n\n", "ONE more\n");
+    wait_until(&workspace, "both files", cx, &|cx| state(cx) == shouted);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(cx), before);
+    assert_eq!(told(cx), [""; 0]);
+
+    // Where the server offers nothing the user is told so.
+    cx.simulate_keystrokes("cmd-up down down ctrl-shift-r");
+    wait_until(&workspace, "being told", cx, &|cx| {
+        told(cx) == ["No refactorings available here."]
+    });
+    assert_eq!(list(cx), None);
+}
+
+#[gpui::test]
 fn code_actions_are_listed_and_the_chosen_one_is_made_as_one_step(cx: &mut TestAppContext) {
     let args = ["--actions", "--diagnose"];
     let (folder, workspace, editor, cx) = open_cards("lsp-code-actions", &args, cx);
@@ -12527,9 +12592,15 @@ fn code_actions_are_listed_and_the_chosen_one_is_made_as_one_step(cx: &mut TestA
     wait_until(&workspace, "the fix", cx, &|cx| state(cx) == mended);
     cx.simulate_keystrokes("cmd-z");
     assert_eq!(state(cx), before);
-    // One that changes two files is one step too.
+    // One that changes two files is one step too. It is a refactoring, so the user sees
+    // what it would change first, wherever it was chosen.
     offered("cmd-up", cx);
     cx.simulate_input("shout");
+    cx.simulate_keystrokes("enter");
+    wait_until(&workspace, "the preview", cx, &|cx| {
+        workspace.read_with(cx, |workspace, cx| workspace.preview_rows(cx).is_some())
+    });
+    assert_eq!(state(cx), before);
     cx.simulate_keystrokes("enter");
     let shouted = texts("ONE\ntwo\n\n", "ONE more\n");
     wait_until(&workspace, "both files", cx, &|cx| state(cx) == shouted);

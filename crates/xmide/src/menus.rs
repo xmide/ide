@@ -117,6 +117,7 @@ fn edit() -> Menu {
         MenuItem::separator(),
         MenuItem::action("Rename Symbol", RenameSymbol),
         MenuItem::action("Code Actions...", CodeActions),
+        MenuItem::action("Refactor...", Refactor),
         MenuItem::action("Format Document", FormatDocument),
         MenuItem::action("Organize Imports", OrganizeImports),
         MenuItem::action("Source Action...", SourceAction),

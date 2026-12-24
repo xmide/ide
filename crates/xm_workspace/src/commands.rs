@@ -91,6 +91,7 @@ impl Workspace {
         let source: Act =
             |it, w, cx| it.request_source_actions(crate::lsp_code_actions::SOURCE, w, cx);
         let root = on::<SourceAction>(root, text, source, cx);
+        let root = on::<Refactor>(root, text, |it, w, cx| it.request_refactorings(w, cx), cx);
         let organize: Act = |it, w, cx| it.request_source_actions("source.organizeImports", w, cx);
         let root = on::<OrganizeImports>(root, text, organize, cx);
         let fix_all: Act = |it, w, cx| it.request_source_actions("source.fixAll", w, cx);
