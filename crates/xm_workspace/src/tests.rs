@@ -18134,6 +18134,97 @@ fn the_debug_panel_lists_what_can_be_run_by_root_and_runs_it(cx: &mut TestAppCon
 
 #[cfg(unix)]
 #[gpui::test]
+fn a_command_lists_what_can_be_run_and_runs_the_chosen_one(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("run-pick", &["cards.toml", ".xmide/run.toml"]);
+    let home = folder.0.canonicalize().unwrap();
+    let file = "[[run]]\nname = \"Mine\"\nprogram = \"sh\"\nargs = [\"-c\", \"exit 0\"]\n\
+                [[compound]]\nname = \"Both\"\nruns = [\"Mine\", \"SERVE\"]\n";
+    std::fs::write(home.join(".xmide/run.toml"), file).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let picker = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+    // With nothing to run there is nothing to list.
+    cx.dispatch_action(PickRun);
+    assert_eq!(picker(cx), None);
+
+    cx.update(|_, cx| {
+        let all = cx.default_global::<RunConfigurations>();
+        all.register("acme", vec!["deck".into()], |_, _| {})
+            .unwrap();
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        kinds
+            .register("acme", "deck", |name| name == "cards.toml")
+            .unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    expect_project_roots(&workspace, &[("", "acme/deck")], cx);
+    // The provider's root and the user's own.
+    let start = std::time::Instant::now();
+    while workspace.read_with(cx, |workspace, _| workspace.run_roots().count() != 2) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        workspace.update(cx, |workspace, cx| workspace.sync_run_roots(cx));
+        cx.run_until_parked();
+    }
+    let serve = RunConfiguration {
+        id: "serve".into(),
+        label: "SERVE".into(),
+        program: "sh".into(),
+        args: vec!["-c".into(), "sleep 600".into()],
+        cwd: None,
+        env: Vec::new(),
+        debug: None,
+    };
+    cx.update(|_, cx| {
+        let all = cx.default_global::<RunConfigurations>();
+        assert!(all.set("acme", &home, vec![serve]));
+    });
+    let runs = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let short = |run: &RunState| format!("{} {:?}", run.id, run.status);
+            workspace.runs().map(short).collect()
+        })
+    };
+    let wait = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while runs(cx) != expected {
+            let late = start.elapsed() > std::time::Duration::from_secs(20);
+            assert!(!late, "{:?}", runs(cx));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+
+    // The compounds, then what the plugins found and the user's own, as beside the tabs.
+    cx.dispatch_action(PickRun);
+    let listed = ["Both", "SERVE", "Mine"].map(str::to_owned);
+    assert_eq!(picker(cx).as_deref(), Some(&listed[..]));
+    // Leaving the list runs nothing; the chosen one is run.
+    cx.simulate_keystrokes("escape");
+    assert_eq!((picker(cx), runs(cx)), (None, Vec::new()));
+    cx.dispatch_action(PickRun);
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(picker(cx), None);
+    assert_eq!(runs(cx), ["serve Running"]);
+    // What is typed narrows the list; a compound is run, all of it that does not go.
+    cx.dispatch_action(PickRun);
+    cx.simulate_input("bo");
+    assert_eq!(picker(cx), Some(vec!["Both".to_owned()]));
+    cx.simulate_keystrokes("enter");
+    wait(&["serve Running", "Mine Exited(Some(0))"], cx);
+    cx.dispatch_action(StopRun);
+    wait(&["serve Stopped", "Mine Exited(Some(0))"], cx);
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn run_last_starts_again_what_was_started_last_and_stop_ends_what_runs(cx: &mut TestAppContext) {
     let folder = TestFolder::new("run-last", &["cards.toml"]);
     let home = folder.0.canonicalize().unwrap();

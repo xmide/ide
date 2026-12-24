@@ -22,7 +22,9 @@ use crate::debug_sessions::DebugSessionState;
 use crate::icon_button::icon_button;
 use crate::tabs::EDITOR_TABS_HEIGHT;
 use crate::window_frame::SURFACE_BORDER;
-use crate::{ContextMenuItem, RunConfigurations, RunStatus, Workspace};
+use crate::{
+    CommandPalette, ContextMenuItem, PaletteEvent, RunConfigurations, RunStatus, Workspace,
+};
 
 const BUTTON: Pixels = px(30.0);
 const GAP: Pixels = px(2.0);
@@ -189,6 +191,41 @@ impl Workspace {
                 )
             }
         }
+    }
+
+    /// Run: Run Configuration: what can be run is listed, for the user to choose one, which
+    /// is run without debugging: a compound, all of it.
+    pub(crate) fn pick_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let choices = self.run_choices(cx);
+        if choices.is_empty() {
+            return;
+        }
+        let item = |(index, (_, name)): (usize, &(RunChoice, String))| {
+            (index.to_string().into(), SharedString::from(name.clone()))
+        };
+        let items: Vec<(SharedString, SharedString)> =
+            choices.iter().enumerate().map(item).collect();
+        self.file_finder = None;
+        let picker =
+            cx.new(|cx| CommandPalette::pick(items, "Run which configuration", window, cx));
+        let subscription = cx.subscribe_in(
+            &picker,
+            window,
+            move |this, _, event: &PaletteEvent, window, cx| {
+                this.close_command_palette(window, cx);
+                let chosen = match event {
+                    PaletteEvent::Confirmed(id) => {
+                        id.parse().ok().and_then(|it: usize| choices.get(it))
+                    }
+                    PaletteEvent::Dismissed => None,
+                };
+                if let Some((choice, _)) = chosen {
+                    this.start_choice(choice, false, window, cx);
+                }
+            },
+        );
+        self.command_palette = Some((picker, subscription));
+        cx.notify();
     }
 
     fn start_choice(

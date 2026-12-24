@@ -229,6 +229,7 @@ fn run() -> Menu {
         MenuItem::action("Edit Log Message...", EditBreakpointLogMessage),
     ];
     let items = vec![
+        MenuItem::action("Run Configuration...", PickRun),
         MenuItem::action("Run Last", RunLast),
         MenuItem::action("Stop", StopRun),
         MenuItem::separator(),

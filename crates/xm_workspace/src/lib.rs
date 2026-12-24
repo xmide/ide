@@ -360,6 +360,7 @@ actions!(
         StopDebugging,
         RefreshTests,
         RunLast,
+        PickRun,
         EditRunConfigurations,
         AddRunConfiguration,
         StopRun,
@@ -550,6 +551,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     registry.register("workspace.stop_debugging", "Stop Debugging", StopDebugging)?;
     registry.register("workspace.refresh_tests", "Tests: Refresh", RefreshTests)?;
     registry.register("workspace.run_last", "Run: Run Last", RunLast)?;
+    registry.register(
+        "workspace.run_configuration",
+        "Run: Run Configuration\u{2026}",
+        PickRun,
+    )?;
     registry.register(
         "workspace.edit_run_configurations",
         "Run: Edit Run Configurations",

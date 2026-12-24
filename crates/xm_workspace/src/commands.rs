@@ -168,6 +168,12 @@ impl Workspace {
             },
             cx,
         );
+        let root = on::<PickRun>(
+            root,
+            !self.run_choices(cx).is_empty(),
+            |it, window, cx| it.pick_run(window, cx),
+            cx,
+        );
         let running = self.is_anything_running();
         let root = on::<StopRun>(
             root,
