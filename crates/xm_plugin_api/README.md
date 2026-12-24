@@ -930,6 +930,21 @@ env-format = "list"          # optional: "map" (the default), an object, or "lis
                              # texts written NAME=value
 ```
 
+An adapter can also be attached to a program that already runs. A debugger that says how its
+adapter is told which one is offered by **Debug: Attach to Process...**, where the user
+chooses a process among those that run (decision-85):
+
+```toml
+[contributes.debuggers.attach]   # optional, only with a program
+process = "pid"              # what the adapter calls the id of the process, in an attach
+process-format = "number"    # optional: "number" (the default) or "text"
+[contributes.debuggers.attach.arguments]   # optional: what else it is told with the attach
+stopOnEntry = false
+```
+
+In the texts of these `arguments`, at any depth, `${root}` is the folder that is open; they
+cannot hold the field of the process. Stopping such a session leaves the program running.
+
 The folder and the environment of the configuration are filled in wherever its debug part
 does not give them. The program and its arguments are filled in only if the debug part
 names no program: one that does is debugging another program than the one that is run, as

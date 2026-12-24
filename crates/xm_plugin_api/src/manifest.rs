@@ -121,6 +121,15 @@
 //! env-format = "map"           # optional, only with env: "map" (the default), an object,
 //!                              # or "list", texts written NAME=value
 //!
+//! [contributes.debuggers.attach]  # optional, only with a program: how its adapter is told
+//!                              # the process to attach to, for one the user chooses
+//!                              # among those that run (decision-85)
+//! process = "pid"              # the name it gives, in the arguments of an attach, to
+//!                              # the id of the process
+//! process-format = "number"    # optional: "number" (the default) or "text"
+//! [contributes.debuggers.attach.arguments]  # optional: what else it is told with the
+//!                              # attach; in texts, ${root} is the folder that is open
+//!
 //! [[contributes.debuggers.configurations]]  # optional, only with a program: something
 //!                              # the debugger above can be started on, for the file being
 //!                              # edited; without any, only run configurations start it
@@ -535,6 +544,43 @@ pub struct DebugAdapterContribution {
     pub configurations: Vec<DebugConfiguration>,
     /// Which fields of a launch take what a run configuration has (decision-56).
     pub launch: LaunchFields,
+    /// How it is told the process to attach to, if it can be (decision-85).
+    pub attach: Option<AttachFields>,
+}
+
+/// How a debug adapter is told, in the arguments of an attach, which process to attach to:
+/// one the user chose among those that run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttachFields {
+    /// The name the adapter gives to the id of the process.
+    pub process: String,
+    /// Whether the id is written as a text, and not as a number.
+    pub process_as_text: bool,
+    /// What else the adapter is told. Its texts can name the [`ATTACH_VARIABLES`]; it holds
+    /// no dates and not the field of the process.
+    pub arguments: toml::Table,
+}
+
+/// The variables the texts of [`AttachFields::arguments`] can name: the folder that is open.
+pub const ATTACH_VARIABLES: [&str; 1] = ["root"];
+
+impl AttachFields {
+    /// The arguments of an attach to the process `id`, with each variable of their texts
+    /// replaced by what `value_of` gives for its name, one of [`ATTACH_VARIABLES`].
+    #[must_use]
+    pub fn arguments_with(&self, id: u32, value_of: impl Fn(&str) -> String) -> toml::Table {
+        let mut arguments = toml::Value::Table(self.arguments.clone());
+        fill_in(&mut arguments, &value_of);
+        let toml::Value::Table(mut arguments) = arguments else {
+            unreachable!("a table stays a table");
+        };
+        let id = match self.process_as_text {
+            true => toml::Value::String(id.to_string()),
+            false => toml::Value::Integer(id.into()),
+        };
+        arguments.insert(self.process.clone(), id);
+        arguments
+    }
 }
 
 /// The names a debug adapter gives, in the arguments of a launch, to what every program
@@ -1208,8 +1254,19 @@ struct RawDebugger {
     args: Option<Vec<String>>,
     install: Option<String>,
     launch: Option<RawLaunch>,
+    attach: Option<RawAttach>,
     #[serde(default)]
     configurations: Vec<RawDebugConfiguration>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAttach {
+    process: String,
+    #[serde(rename = "process-format")]
+    process_format: Option<String>,
+    #[serde(default)]
+    arguments: toml::Table,
 }
 
 #[derive(Deserialize)]
@@ -1558,6 +1615,39 @@ fn check_launch(
     })
 }
 
+/// Checks how a debugger says its adapter is told the process to attach to.
+fn check_attach(
+    field: &dyn Fn(&str) -> String,
+    raw: RawAttach,
+) -> Result<AttachFields, ManifestError> {
+    if raw.process.trim().is_empty() {
+        let message = "the name of a field cannot be empty";
+        return Err(invalid(field("process"), message));
+    }
+    let process_as_text = match raw.process_format.as_deref() {
+        None | Some("number") => false,
+        Some("text") => true,
+        Some(other) => {
+            let message = format!("'{other}' is not number or text");
+            return Err(invalid(field("process-format"), message));
+        }
+    };
+    if raw.arguments.contains_key(&raw.process) {
+        let message = format!("'{}' is the process, which the user chooses", raw.process);
+        return Err(invalid(field("arguments"), message));
+    }
+    let arguments = toml::Value::Table(raw.arguments);
+    check_arguments(&field("arguments"), &arguments, &ATTACH_VARIABLES)?;
+    let toml::Value::Table(arguments) = arguments else {
+        unreachable!("made a table just above");
+    };
+    Ok(AttachFields {
+        process: raw.process,
+        process_as_text,
+        arguments,
+    })
+}
+
 fn check_program(field: String, program: &str) -> Result<(), ManifestError> {
     if program.trim().is_empty() {
         return Err(invalid(field, "must not be empty"));
@@ -1573,16 +1663,20 @@ fn check_program(field: String, program: &str) -> Result<(), ManifestError> {
 
 /// The arguments of a debug configuration, or a part of them at `field`: every text names
 /// only variables there are, and nothing is a date, which an adapter has no word for.
-fn check_arguments(field: &str, value: &toml::Value) -> Result<(), ManifestError> {
+fn check_arguments(
+    field: &str,
+    value: &toml::Value,
+    variables: &[&str],
+) -> Result<(), ManifestError> {
     match value {
         toml::Value::String(text) => {
             for piece in pieces(text) {
                 match piece {
                     Ok(Piece::Text(_)) => {}
-                    Ok(Piece::Variable(name)) if CONFIGURATION_VARIABLES.contains(&name) => {}
+                    Ok(Piece::Variable(name)) if variables.contains(&name) => {}
                     Ok(Piece::Variable(name)) => {
-                        let known = CONFIGURATION_VARIABLES.map(|name| format!("${{{name}}}"));
-                        let known = known.join(" or ");
+                        let known = variables.iter().map(|name| format!("${{{name}}}"));
+                        let known = known.collect::<Vec<_>>().join(" or ");
                         let message = format!("'${{{name}}}' is not a variable: {known}");
                         return Err(invalid(field, message));
                     }
@@ -1593,12 +1687,15 @@ fn check_arguments(field: &str, value: &toml::Value) -> Result<(), ManifestError
         }
         toml::Value::Array(values) => {
             let mut values = values.iter().enumerate();
-            values
-                .try_for_each(|(index, value)| check_arguments(&format!("{field}[{index}]"), value))
+            values.try_for_each(|(index, value)| {
+                check_arguments(&format!("{field}[{index}]"), value, variables)
+            })
         }
         toml::Value::Table(table) => {
             let mut values = table.iter();
-            values.try_for_each(|(key, value)| check_arguments(&format!("{field}.{key}"), value))
+            values.try_for_each(|(key, value)| {
+                check_arguments(&format!("{field}.{key}"), value, variables)
+            })
         }
         toml::Value::Datetime(_) => Err(invalid(field, "a date cannot be an argument")),
         _ => Ok(()),
@@ -1954,7 +2051,8 @@ impl Manifest {
                             }
                         };
                         let arguments = toml::Value::Table(configuration.arguments);
-                        check_arguments(&field("arguments"), &arguments)?;
+                        let variables = &CONFIGURATION_VARIABLES;
+                        check_arguments(&field("arguments"), &arguments, variables)?;
                         let toml::Value::Table(arguments) = arguments else {
                             unreachable!("made a table just above");
                         };
@@ -1968,12 +2066,17 @@ impl Manifest {
                         Some(raw) => check_launch(&|key| field(&format!("launch.{key}")), raw)?,
                         None => LaunchFields::default(),
                     };
+                    let attach = debugger
+                        .attach
+                        .map(|raw| check_attach(&|key| field(&format!("attach.{key}")), raw))
+                        .transpose()?;
                     Some(DebugAdapterContribution {
                         program,
                         args: debugger.args.unwrap_or_default(),
                         install: debugger.install,
                         configurations,
                         launch,
+                        attach,
                     })
                 }
                 None => {
@@ -1990,6 +2093,9 @@ impl Manifest {
                     }
                     if debugger.launch.is_some() {
                         return Err(invalid(field("launch"), message));
+                    }
+                    if debugger.attach.is_some() {
+                        return Err(invalid(field("attach"), message));
                     }
                     None
                 }
@@ -2308,6 +2414,12 @@ args = "args"
 cwd = "cwd"
 env = "env"
 env-format = "list"
+
+[contributes.debuggers.attach]
+process = "pid"
+process-format = "text"
+[contributes.debuggers.attach.arguments]
+sourceMap = [["/build", "${root}"]]
 
 [[contributes.debuggers.configurations]]
 name = "Debug file"
@@ -3274,6 +3386,30 @@ entry = "tiny.wasm"
                 changed("env = \"env\"\nenv-format", "env-format"),
                 "contributes.debuggers[0].launch.env-format",
             ),
+            // How it is told the process to attach to.
+            (
+                changed("process = \"pid\"", "process = \"\""),
+                "contributes.debuggers[0].attach.process",
+            ),
+            (
+                changed("process-format = \"text\"", "process-format = \"hex\""),
+                "contributes.debuggers[0].attach.process-format",
+            ),
+            (
+                changed("[[\"/build\", \"${root}\"]]", "[[\"/build\", \"${file}\"]]"),
+                "contributes.debuggers[0].attach.arguments.sourceMap[0][1]",
+            ),
+            (
+                changed("sourceMap = [[", "pid = 3\nsourceMap = [["),
+                "contributes.debuggers[0].attach.arguments",
+            ),
+            (
+                changed(
+                    "id = \"scripts\"\nlanguages = [\"cmake\"]\n",
+                    "id = \"scripts\"\nlanguages = [\"cmake\"]\n[contributes.debuggers.attach]\nprocess = \"pid\"\n",
+                ),
+                "contributes.debuggers[1].attach",
+            ),
             (
                 changed(
                     "id = \"scripts\"\nlanguages = [\"cmake\"]\n",
@@ -3461,6 +3597,20 @@ entry = "tiny.wasm"
         let bare = Manifest::parse(&bare).unwrap();
         let launch = &bare.debuggers[0].adapter.as_ref().unwrap().launch;
         assert_eq!((launch.args.as_ref(), launch.env_as_list), (None, false));
+        // How it is told the process to attach to; a number unless said.
+        let told = adapter.attach.as_ref().unwrap();
+        let arguments = told.arguments_with(41, |name| format!("<{name}>"));
+        let expected = "pid = \"41\"\nsourceMap = [[\"/build\", \"<root>\"]]\n";
+        assert_eq!(toml::to_string(&arguments).unwrap(), expected);
+        let plain = FULL.replace("process-format = \"text\"", "");
+        let plain = Manifest::parse(&plain).unwrap();
+        let told = plain.debuggers[0].adapter.as_ref().unwrap().attach.clone();
+        let arguments = told.unwrap().arguments_with(41, |_| String::new());
+        assert_eq!(arguments["pid"], toml::Value::Integer(41));
+        assert_eq!(
+            bare.debuggers[0].adapter.as_ref().unwrap().attach,
+            adapter.attach
+        );
         let [file, attach] = &adapter.configurations[..] else {
             panic!("not two configurations");
         };

@@ -54,8 +54,8 @@ use xm_plugin_host::{
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     BottomPanelRegistry, BreakpointLanguages, ClientCommands, CommandAnswer, CustomEditorData,
-    CustomEditorRegistry, CustomEditorView, DebugArguments, DebugLaunchFields, DebugStart,
-    DebuggerRegistry, DeclaredDebugConfiguration, DeclaredDebugger, DeclaredGrammar,
+    CustomEditorRegistry, CustomEditorView, DebugArguments, DebugAttach, DebugLaunchFields,
+    DebugStart, DebuggerRegistry, DeclaredDebugConfiguration, DeclaredDebugger, DeclaredGrammar,
     DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest, GivenCommand,
     GrammarRegistry, LanguageIcons, LanguageIdRegistry, LanguageServerRegistry, Notification,
     NotificationCenter, NotificationLevel, OpenProjects, OutputChannels, OwnerIcon, OwnerIcons,
@@ -1838,6 +1838,12 @@ fn register_debuggers(manifest: &Manifest, folder: &Path, cx: &mut App) {
                 env: adapter.launch.env.clone(),
                 env_as_list: adapter.launch.env_as_list,
             },
+            attach: adapter.attach.clone().map(|told| -> DebugAttach {
+                std::rc::Rc::new(move |process, value_of| {
+                    let arguments = told.arguments_with(process, |variable| value_of(variable));
+                    serde_json::to_value(arguments).unwrap_or_default()
+                })
+            }),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     }
@@ -2126,6 +2132,11 @@ mod tests {
             program = "bin/card-dap"
             args = ["--stdio"]
 
+            [contributes.debuggers.attach]
+            process = "processId"
+            [contributes.debuggers.attach.arguments]
+            cwd = "${root}"
+
             [[contributes.debuggers.configurations]]
             name = "Attach"
             request = "attach"
@@ -2158,6 +2169,13 @@ mod tests {
             let arguments = (attach.arguments)(&|variable| format!("<{variable}>"));
             let expected = serde_json::json!({"program": "<file>", "cwd": "<root>", "port": 4711});
             assert_eq!(arguments, expected);
+            // What its adapter is told to attach to a process the user chose.
+            let told = debugger.attach.as_ref().expect("it says how");
+            let arguments = told(41, &|variable| format!("<{variable}>"));
+            assert_eq!(
+                arguments,
+                serde_json::json!({"processId": 41, "cwd": "<root>"})
+            );
 
             unregister_contributions(&manifest, cx);
             assert!(cx.global::<DebuggerRegistry>().debuggers().is_empty());

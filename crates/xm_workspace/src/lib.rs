@@ -200,8 +200,8 @@ pub use debug_panel::{
     BreakpointRow, CallStackRow, CompoundRow, DebugPanel, RunRow, SessionRow, VariableRow,
 };
 pub use debug_sessions::{
-    DebugArguments, DebugLaunchFields, DebugSessionState, DebugStart, DebuggerRegistry,
-    DeclaredDebugConfiguration, DeclaredDebugger, RunningDebugSession,
+    DebugArguments, DebugAttach, DebugLaunchFields, DebugSessionState, DebugStart,
+    DebuggerRegistry, DeclaredDebugConfiguration, DeclaredDebugger, RunningDebugSession,
 };
 pub use debug_stop::{
     CHOSEN_FRAME_MARKERS, DebugFrame, DebugStop, DebugThread, STOPPED_LINE_MARKERS,

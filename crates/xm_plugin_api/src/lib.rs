@@ -14,11 +14,11 @@ mod manifest;
 #[cfg(feature = "guest")]
 pub use guest::bindings::export_plugin;
 pub use manifest::{
-    API_VERSION, CONFIGURATION_VARIABLES, Capability, CommandContribution,
-    DebugAdapterContribution, DebugConfiguration, DebugRequest, DebuggerContribution,
-    EditorContribution, EditorPriority, ExcludesContribution, GrammarContribution, ICONS,
-    LanguageContribution, LanguageServerContribution, LaunchFields, MANIFEST_FILE,
-    MAX_VIEW_BUTTONS, Manifest, ManifestError, PROBLEM_PARTS, ProblemSeverity,
+    API_VERSION, ATTACH_VARIABLES, AttachFields, CONFIGURATION_VARIABLES, Capability,
+    CommandContribution, DebugAdapterContribution, DebugConfiguration, DebugRequest,
+    DebuggerContribution, EditorContribution, EditorPriority, ExcludesContribution,
+    GrammarContribution, ICONS, LanguageContribution, LanguageServerContribution, LaunchFields,
+    MANIFEST_FILE, MAX_VIEW_BUTTONS, Manifest, ManifestError, PROBLEM_PARTS, ProblemSeverity,
     ProblemsContribution, ProjectContribution, SettingContribution, SettingKind, SettingValue,
     ViewButton, ViewContribution, ViewLocation,
 };

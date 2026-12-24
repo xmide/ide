@@ -98,7 +98,15 @@ pub struct DeclaredDebugger {
     pub configurations: Vec<DeclaredDebugConfiguration>,
     /// Which fields of a launch take what a run configuration has.
     pub launch: DebugLaunchFields,
+    /// What its adapter is told with an attach to the process with the id given, in the
+    /// open folder given as `root`: without it, it is not attached to a process the user
+    /// chooses among those that run (decision-85).
+    pub attach: Option<DebugAttach>,
 }
+
+/// What an adapter is told with an attach to the process with that id; its texts are
+/// filled as those of [`DebugArguments`].
+pub type DebugAttach = Rc<dyn Fn(u32, &dyn Fn(&str) -> String) -> Value>;
 
 /// The names an adapter gives, in the arguments of a launch, to what every program is
 /// started with (decision-56). A run configuration that is debugged has those filled from

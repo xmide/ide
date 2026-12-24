@@ -14536,6 +14536,7 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
                 arguments,
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.update(|_, cx| {
             let registry = cx.default_global::<DebuggerRegistry>();
@@ -14614,6 +14615,7 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
         args: Vec::new(),
         configurations: Vec::new(),
         launch: DebugLaunchFields::default(),
+        attach: None,
     };
     cx.update(|_, cx| {
         let languages = cx.default_global::<LanguageIdRegistry>();
@@ -14784,6 +14786,7 @@ fn a_debug_session_is_sent_the_breakpoints_and_what_it_answers_is_shown(cx: &mut
                 arguments: std::rc::Rc::new(|_| Value::Null),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -14971,6 +14974,7 @@ fn a_debug_session_is_sent_the_breakpoints_of_the_files_inside_its_folder_only(
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15109,6 +15113,7 @@ fn a_debug_session_follows_what_its_adapter_says_of_a_breakpoint_later(cx: &mut 
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15208,6 +15213,7 @@ fn a_breakpoint_is_shown_on_the_line_a_debug_session_took_it_on(cx: &mut TestApp
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15338,6 +15344,7 @@ fn breakpoint_options_the_adapter_cannot_honour_are_shown_and_not_sent(cx: &mut 
                 arguments: std::rc::Rc::new(|_| Value::Null),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15468,6 +15475,7 @@ fn start_debugging_asks_once_what_to_debug_a_project_with(cx: &mut TestAppContex
             args: Vec::new(),
             configurations: configurations.iter().copied().map(configuration).collect(),
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         let registry = cx.default_global::<DebuggerRegistry>();
         registry.register(debugger("card-debug", &["Run", "Attach"]));
@@ -15594,6 +15602,7 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15746,6 +15755,7 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15903,6 +15913,7 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -16082,6 +16093,7 @@ fn what_is_chosen_beside_the_tabs_is_run_stopped_and_debugged(cx: &mut TestAppCo
             args: Vec::new(),
             configurations: Vec::new(),
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -16276,6 +16288,7 @@ fn the_variables_of_the_chosen_frame_are_listed_and_asked_for_when_opened(cx: &m
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -16425,6 +16438,7 @@ fn declare_game_debuggers(card: &std::path::Path, dice: &std::path::Path, cx: &m
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     }
@@ -16726,6 +16740,7 @@ fn what_a_debug_session_prints_is_kept_in_an_output_channel(cx: &mut TestAppCont
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -18727,6 +18742,7 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
                 env: Some("environment".into()),
                 env_as_list: true,
             },
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -18890,6 +18906,7 @@ fn what_is_debugged_is_built_first_and_not_debugged_if_that_fails(cx: &mut TestA
             args: Vec::new(),
             configurations: Vec::new(),
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -19051,6 +19068,7 @@ fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut Tes
                 arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -19556,6 +19574,7 @@ fn a_run_configuration_is_added_to_the_users_file_from_a_template(cx: &mut TestA
             program: takes_program.then(|| "program".into()),
             ..DebugLaunchFields::default()
         },
+        attach: None,
     };
     let debuggers = [
         declared("card-debug", true, false),
@@ -26469,6 +26488,7 @@ fn a_folder_of_another_machine_is_debugged_there(cx: &mut TestAppContext) {
                 ),
             }],
             launch: DebugLaunchFields::default(),
+            attach: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
