@@ -178,6 +178,26 @@ impl Workspace {
         .detach();
     }
 
+    /// Lists `places`, which a server that counts as `encoding` does gave as the places of
+    /// `title`, in the References panel.
+    pub(crate) fn show_places(
+        &mut self,
+        title: String,
+        places: Vec<(PathBuf, lsp_types::Range)>,
+        encoding: PositionEncoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let place = |(path, range)| Place {
+            path,
+            range,
+            encoding,
+        };
+        let mut places: Vec<Place> = places.into_iter().map(place).collect();
+        places.sort_by(|a, b| (&a.path, a.range.start).cmp(&(&b.path, b.range.start)));
+        self.read_references(places, ListIn::Panel(title), window, cx);
+    }
+
     /// The text a language server was told the file it calls `path` has, if it was told.
     fn text_told(&self, path: &Path) -> Option<&str> {
         let servers = self.language_servers.iter();

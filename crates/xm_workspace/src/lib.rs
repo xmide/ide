@@ -115,6 +115,7 @@ mod panes;
 mod placeholder_panel;
 mod places;
 mod platform;
+mod plugin_commands;
 mod problem_marks;
 mod problem_patterns;
 mod problem_steps;
@@ -239,6 +240,9 @@ pub use pane::{DetachedTab, DraggedTab, Pane, PaneEvent};
 pub use pane_group::{Area, Axis, Direction, Divider, PaneGroup};
 pub use panel_header::{PanelButton, PanelButtonAction};
 pub use placeholder_panel::PlaceholderPanel;
+pub use plugin_commands::{
+    ClientCommands, CommandAnswer, CommandOutcome, CommandRunner, GivenCommand,
+};
 pub use problem_marks::register_problem_settings;
 pub use problem_patterns::{ProblemPattern, ProblemPatterns};
 pub use problems_panel::ProblemsPanel;

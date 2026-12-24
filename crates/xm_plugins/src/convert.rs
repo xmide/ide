@@ -6,6 +6,7 @@ use gpui::MouseButton;
 use xm_editor::{
     GutterMarker, InlineText, LineText, MarkerIcon, MarkerLook, RangeDecoration, RangeStyle,
 };
+use xm_plugin_host::language_servers::CommandOutcome;
 use xm_plugin_host::view as wit;
 use xm_plugin_host::{decorations, drawing, run, tests};
 use xm_text::SyntaxKind;
@@ -262,6 +263,22 @@ fn command(command: drawing::Command) -> ui::Command {
             color: role(it.color),
             bold: it.bold,
             monospace: it.monospace,
+        },
+    }
+}
+
+/// What a plugin answered for a command of its language server, as the workspace does it.
+pub(crate) fn command_outcome(outcome: CommandOutcome) -> xm_workspace::CommandOutcome {
+    use xm_workspace::CommandOutcome as Done;
+    match outcome {
+        CommandOutcome::Done => Done::Done,
+        CommandOutcome::RunTests(tests) => Done::RunTests(tests),
+        CommandOutcome::DebugTest(test) => Done::DebugTest(test),
+        CommandOutcome::Run(id) => Done::Run(id),
+        CommandOutcome::Debug(id) => Done::Debug(id),
+        CommandOutcome::ShowLocations(places) => Done::ShowLocations {
+            title: places.title,
+            places: places.places,
         },
     }
 }

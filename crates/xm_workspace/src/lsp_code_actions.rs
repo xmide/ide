@@ -376,6 +376,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let warning = NotificationLevel::Warning;
+        // One that its plugin runs is the plugin's.
+        if self.give_command_to_owner(server, command, cx) {
+            return;
+        }
         let running = self.language_servers.iter().find(|it| it.serial == server);
         let Some(running) = running.and_then(|it| it.server.as_ref()) else {
             return tell(warning, refusal(RequestError::Closed), cx);

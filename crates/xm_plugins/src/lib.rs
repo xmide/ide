@@ -53,15 +53,15 @@ use xm_plugin_host::{
 };
 use xm_ui_tree::TreeError;
 use xm_workspace::{
-    BottomPanelRegistry, BreakpointLanguages, CustomEditorData, CustomEditorRegistry,
-    CustomEditorView, DebugArguments, DebugLaunchFields, DebugStart, DebuggerRegistry,
-    DeclaredDebugConfiguration, DeclaredDebugger, DeclaredGrammar, DeclaredLanguageServer,
-    DecoratorRegistry, DocumentNews, EditorRequest, GrammarRegistry, LanguageIcons,
-    LanguageIdRegistry, LanguageServerRegistry, Notification, NotificationCenter,
-    NotificationLevel, OpenProjects, OutputChannels, OwnerIcon, OwnerIcons, PanelButton, PanelIcon,
-    PanelProjects, Progress, ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId,
-    SavedView, SecondarySidePanelRegistry, SidePanelRegistry, TestRequest, Tests, ViewTabRestorers,
-    Workspace,
+    BottomPanelRegistry, BreakpointLanguages, ClientCommands, CommandAnswer, CustomEditorData,
+    CustomEditorRegistry, CustomEditorView, DebugArguments, DebugLaunchFields, DebugStart,
+    DebuggerRegistry, DeclaredDebugConfiguration, DeclaredDebugger, DeclaredGrammar,
+    DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest, GivenCommand,
+    GrammarRegistry, LanguageIcons, LanguageIdRegistry, LanguageServerRegistry, Notification,
+    NotificationCenter, NotificationLevel, OpenProjects, OutputChannels, OwnerIcon, OwnerIcons,
+    PanelButton, PanelIcon, PanelProjects, Progress, ProjectKindRegistry, RunConfigurations,
+    RunDiscovery, RunId, SavedView, SecondarySidePanelRegistry, SidePanelRegistry, TestRequest,
+    Tests, ViewTabRestorers, Workspace,
 };
 
 mod convert;
@@ -140,6 +140,9 @@ pub struct Plugins {
     early_badges: Vec<(String, String, u32)>,
     /// The processes of plugins that have an output channel, in the order they started.
     processes: Vec<PluginProcess>,
+    /// The commands of language servers given to plugins that have not answered yet, each
+    /// with the number of the request and where the answer goes.
+    commands_given: Vec<(u64, CommandAnswer)>,
 }
 
 /// How many processes that ended a plugin keeps the output channels of: the last ones. A
@@ -983,8 +986,14 @@ impl Plugins {
                     xm_workspace::notify(notification, cx);
                 }
             }
-            // Nothing gives a plugin such a command yet.
-            PluginEvent::ServerCommandFinished { .. } => {}
+            // To the window the command came from.
+            PluginEvent::ServerCommandFinished { token, result, .. } => {
+                let asked = self.commands_given.iter().position(|(of, _)| *of == token);
+                if let Some(asked) = asked {
+                    let (_, answer) = self.commands_given.swap_remove(asked);
+                    answer(result.map(convert::command_outcome), cx);
+                }
+            }
             PluginEvent::ViewEventFailed {
                 plugin_id,
                 view_id,
@@ -1743,6 +1752,41 @@ fn register_language_servers(manifest: &Manifest, folder: &Path, cx: &mut App) {
         };
         cx.default_global::<LanguageServerRegistry>()
             .register(server);
+        if contributed.commands.is_empty() && contributed.experimental.is_none() {
+            continue;
+        }
+        // What the plugin runs of it (decision-84): given to it on its thread.
+        let plugin_id = manifest.id.clone();
+        let run = move |given: GivenCommand, answer: CommandAnswer, cx: &mut App| {
+            cx.update_global::<Plugins, _>(|plugins, _| {
+                let Some(runtime) = &plugins.runtime else {
+                    return;
+                };
+                plugins.requests_sent += 1;
+                let (token, root) = (plugins.requests_sent, given.root.to_string_lossy());
+                let (server, command) = (&given.server, &given.command);
+                runtime.run_server_command(
+                    &plugin_id,
+                    token,
+                    server,
+                    &root,
+                    command,
+                    &given.arguments,
+                );
+                plugins.commands_given.push((token, answer));
+            });
+        };
+        let client = ClientCommands {
+            commands: contributed.commands.clone(),
+            // A checked manifest has nothing in it that JSON cannot say.
+            experimental: contributed
+                .experimental
+                .as_ref()
+                .map(|it| serde_json::to_value(it).unwrap_or_default()),
+            run: Rc::new(run),
+        };
+        cx.default_global::<LanguageServerRegistry>()
+            .set_client_commands(&manifest.id, &contributed.id, client);
     }
 }
 

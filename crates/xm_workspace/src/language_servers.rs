@@ -104,6 +104,8 @@ impl DeclaredLanguageServer {
 pub struct LanguageServerRegistry {
     servers: Vec<DeclaredLanguageServer>,
     given: Vec<GivenSettings>,
+    /// What owners run of their servers: the owner, the id of the server, and what.
+    client: Vec<(Arc<str>, Arc<str>, crate::ClientCommands)>,
 }
 
 impl Global for LanguageServerRegistry {}
@@ -117,6 +119,31 @@ impl LanguageServerRegistry {
     pub fn unregister_owner(&mut self, owner: &str) {
         self.servers.retain(|server| &*server.owner != owner);
         self.given.retain(|given| &*given.owner != owner);
+        self.client.retain(|(of, ..)| &**of != owner);
+    }
+
+    /// `owner` runs commands of its server `server` itself (decision-84), in place of what
+    /// it said before. The server is told what it is to be told when it is next started.
+    pub fn set_client_commands(
+        &mut self,
+        owner: &str,
+        server: &str,
+        client: crate::ClientCommands,
+    ) {
+        self.client
+            .retain(|(of, id, _)| !(&**of == owner && &**id == server));
+        self.client.push((owner.into(), server.into(), client));
+    }
+
+    /// What `owner` runs of its server `server`, if anything.
+    pub(crate) fn client_commands(
+        &self,
+        owner: &str,
+        server: &str,
+    ) -> Option<&crate::ClientCommands> {
+        let mut all = self.client.iter();
+        let found = all.find(|(of, id, _)| &**of == owner && &**id == server);
+        found.map(|(.., client)| client)
     }
 
     /// `owner` gives its server `server` settings in the project at the folder `root`, laid
@@ -183,7 +210,7 @@ pub(crate) struct Running {
     pub(crate) declared: DeclaredLanguageServer,
     pub(crate) root: String,
     /// The same as a whole path.
-    folder: PathBuf,
+    pub(crate) folder: PathBuf,
     /// The settings it was last told.
     settings: Option<Value>,
     /// The id of its output channel.
@@ -401,6 +428,10 @@ impl Workspace {
         cx.default_global::<OutputChannels>()
             .open(channel.clone(), title);
         let mut capabilities = client_capabilities();
+        // What its owner says the client can do beyond the protocol (decision-84).
+        let registry = cx.try_global::<LanguageServerRegistry>();
+        let client = registry.and_then(|it| it.client_commands(&declared.owner, &declared.id));
+        capabilities.experimental = client.and_then(|client| client.experimental.clone());
         if declared.settings.is_some() {
             let workspace = capabilities.workspace.get_or_insert_default();
             workspace.configuration = Some(true);

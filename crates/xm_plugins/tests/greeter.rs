@@ -1518,7 +1518,8 @@ fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut Tes
     // The one that can be started asks for its settings, and writes down the answers.
     let log = root.join("log");
     let settings = format!(
-        "args = [\"--ask-settings\", '--log={}']\n\
+        "args = [\"--ask-settings\", \"--lenses\", '--log={}']\n\
+         commands = [\"editor.foreign\"]\nexperimental = {{ told = true }}\n\
          settings.cards = {{ size = 3, suits = [\"cups\"] }}\n",
         log.display()
     );
@@ -1617,6 +1618,39 @@ fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut Tes
         });
     };
     answered("Hello", cx);
+    // The server was told what the manifest has under `experimental`, and a lens of its
+    // that names a command the manifest lists is given to the plugin: the fixture knows
+    // no such command, and what it says is told.
+    let lenses = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.pane().read(cx).active_view().unwrap().clone();
+            view.downcast::<Editor>().unwrap()
+        });
+        let owner = xm_editor::DecorationOwner {
+            order: 0,
+            name: "code-lenses".into(),
+        };
+        let texts = editor.read_with(cx, |editor, cx| {
+            let above = editor.document().read(cx).texts_above(&owner).to_vec();
+            let said = |it: xm_editor::TextAbove| (it.text.to_string(), it.action);
+            above.into_iter().map(said).collect::<Vec<_>>()
+        });
+        (editor, owner, texts)
+    };
+    wait_for("the lenses", cx, |cx| lenses(cx).2.len() == 4);
+    let (editor, owner, texts) = lenses(cx);
+    assert_eq!(texts[3].0, r#"told {"told":true}"#);
+    let action = texts[2].1.clone().expect("the lens can be clicked");
+    editor.update(cx, |_, cx| {
+        cx.emit(xm_editor::DecorationClicked { owner, action })
+    });
+    let refused = "Error Hello: xmide.hello: cards-ls has no command editor.foreign";
+    wait_for("what the plugin says", cx, |cx| {
+        look(cx);
+        notifications(cx).iter().any(|line| line.contains(refused))
+    });
     // The plugin gives others, as its own setting changed: the same process is told.
     let (_, before) = look(cx);
     cx.update(|_, cx| {

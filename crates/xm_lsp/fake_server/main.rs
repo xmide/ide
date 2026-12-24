@@ -76,7 +76,9 @@
 //!   which runs `fake.write` to write `lens `; above the second, one that says nothing
 //!   until it is resolved, when it is `Later` and writes `late `; and there too `Foreign`,
 //!   whose command is not one of the server's. Asked to hover on the eighth line, it asks
-//!   the client to ask for the lenses again. `fake.write` is run as with `--actions`.
+//!   the client to ask for the lenses again. `fake.write` is run as with `--actions`. A
+//!   client that said what it can do under `experimental` gets a fourth lens above the
+//!   second line that says it back: `told {...}`.
 //! - `--semantic`: it tells semantic tokens, of the kinds `type`, `lifetime` (which is not
 //!   of the protocol) and `function`. Asked for those of a document, it says that the
 //!   first three characters of the first line are a type, the first three of the second
@@ -353,6 +355,8 @@ fn main() {
 
     let mut stdin = BufReader::new(io::stdin().lock());
     let mut root = Value::Null;
+    // What the client said it can do beyond the protocol.
+    let mut experimental = Value::Null;
     let mut offered = Value::Null;
     // How many times the symbols of a document were asked for.
     let mut outlines = 0;
@@ -460,6 +464,7 @@ fn main() {
             Some("initialize") => {
                 root = message["params"]["rootUri"].clone();
                 offered = message["params"]["capabilities"]["workspace"]["configuration"].clone();
+                experimental = message["params"]["capabilities"]["experimental"].clone();
                 let folder = env::current_dir().unwrap();
                 let rename = match (told("--no-rename"), told("--no-prepare")) {
                     (true, _) => json!(false),
@@ -779,11 +784,16 @@ fn main() {
                 let range = |line: u32| json!({"start": {"line": line, "character": 0}, "end": {"line": line, "character": 3}});
                 let write = json!({"title": format!("asked {lenses}"), "command": "fake.write", "arguments": [here, "lens "]});
                 let foreign = json!({"title": "Foreign", "command": "editor.foreign"});
-                let result = json!([
+                let mut result = json!([
                     {"range": range(0), "command": write},
                     {"range": range(1), "data": here},
                     {"range": range(1), "command": foreign},
                 ]);
+                if !experimental.is_null() {
+                    let told = json!({"title": format!("told {experimental}"), "command": ""});
+                    let lens = json!({"range": range(1), "command": told});
+                    result.as_array_mut().unwrap().push(lens);
+                }
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
             Some("codeLens/resolve") => {

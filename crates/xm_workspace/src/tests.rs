@@ -10551,6 +10551,123 @@ fn code_lenses_are_drawn_above_their_lines_and_a_click_runs_them(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_command_its_owner_runs_is_given_to_it_and_what_it_answers_is_done(cx: &mut TestAppContext) {
+    use crate::{ClientCommands, CommandAnswer, CommandOutcome, GivenCommand};
+    use serde_json::json;
+    use std::{cell::RefCell, rc::Rc};
+
+    // The owner of the server runs `editor.foreign`, and says so before it is started.
+    type Given = Rc<RefCell<Vec<(GivenCommand, CommandAnswer)>>>;
+    let given = Given::default();
+    cx.update(|cx| {
+        let given = given.clone();
+        let run = move |command: GivenCommand, answer: CommandAnswer, _: &mut App| {
+            given.borrow_mut().push((command, answer));
+        };
+        let client = ClientCommands {
+            commands: vec!["editor.foreign".into()],
+            experimental: Some(json!({"commands": ["editor.foreign"]})),
+            run: Rc::new(run),
+        };
+        let registry = cx.default_global::<LanguageServerRegistry>();
+        registry.set_client_commands("cards", "card-ls", client);
+    });
+    let (folder, workspace, editor, cx) = open_cards("lsp-owner-commands", &["--lenses"], cx);
+    let root = std::fs::canonicalize(&folder.0).unwrap().join("app");
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| workspace.code_lenses_shown(&editor, cx))
+    };
+    // The server was told what its owner says the client can do.
+    let told_server = r#"told {"commands":["editor.foreign"]}"#;
+    wait_until(&workspace, "the lenses", cx, &|cx| {
+        shown(cx).iter().any(|(_, text, _)| text == told_server)
+    });
+    let click = |title: &str, cx: &mut gpui::VisualTestContext| {
+        let lens = shown(cx).into_iter().find(|(_, text, _)| text == title);
+        let action = lens
+            .and_then(|(.., action)| action)
+            .expect("it can be clicked");
+        workspace.update(cx, |workspace, cx| workspace.code_lens_clicked(&action, cx));
+        cx.run_until_parked();
+    };
+    // The lens that names it: the owner is given it, with where the server runs and what
+    // the server passed; nothing is told, as when the server is asked for what it has not.
+    let answer = |outcome: Result<CommandOutcome, String>, cx: &mut gpui::VisualTestContext| {
+        click("Foreign", cx);
+        let (command, answer) = given.borrow_mut().pop().expect("the owner is given it");
+        let expected = GivenCommand {
+            server: "card-ls".into(),
+            root: root.clone(),
+            command: "editor.foreign".into(),
+            arguments: "[]".into(),
+        };
+        assert_eq!(command, expected);
+        cx.update(|_, cx| answer(outcome, cx));
+        cx.run_until_parked();
+    };
+    answer(Ok(CommandOutcome::Done), cx);
+    assert_eq!(told(cx), [""; 0]);
+    // A command that is not the owner's is the server's still.
+    click("Later", cx);
+    wait_until(&workspace, "what it writes", cx, &|cx| {
+        editor.read_with(cx, |editor, _| editor.buffer().text()) == "late one\ntwo\n\n"
+    });
+    assert!(given.borrow().is_empty());
+
+    // Places are listed where references are, read as the server counts.
+    let uri = |name: &str| xm_lsp::file_uri(&root.join(name)).unwrap();
+    let place = |name: &str, line: u32| {
+        let range =
+            json!({"start": {"line": line, "character": 0}, "end": {"line": line, "character": 3}});
+        json!({"uri": uri(name), "range": range})
+    };
+    let places = json!([place("b.card", 0), place("a.card", 1), "no place"]).to_string();
+    let outcome = CommandOutcome::ShowLocations {
+        title: "uses of two".into(),
+        places,
+    };
+    answer(Ok(outcome), cx);
+    wait_until(&workspace, "the places", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| {
+            let found = workspace.found_references();
+            found.is_some_and(|found| found.name == "uses of two")
+        })
+    });
+    let listed = workspace.read_with(cx, |workspace, _| {
+        let found = &workspace.found_references().unwrap().references;
+        let line = |it: &crate::lsp_references::Reference| {
+            let name = it.path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, it.text.clone())
+        };
+        found.iter().map(line).collect::<Vec<_>>()
+    });
+    let line = |name: &str, text: &str| (name.to_owned(), text.to_owned());
+    assert_eq!(listed, [line("a.card", "two"), line("b.card", "one more")]);
+
+    // What cannot be done is told, under the name of the owner; and so is its error.
+    let refused = |outcome, cx: &mut gpui::VisualTestContext| {
+        answer(outcome, cx);
+        told(cx).pop().unwrap_or_default()
+    };
+    let none = CommandOutcome::ShowLocations {
+        title: "none".into(),
+        places: "[]".into(),
+    };
+    assert_eq!(refused(Ok(none), cx), "There is no place to show.");
+    let tests = CommandOutcome::RunTests(vec!["a".into()]);
+    let unknown = "The tests of this project are not known yet.";
+    assert_eq!(refused(Ok(tests), cx), unknown);
+    let debugged = CommandOutcome::DebugTest("a".into());
+    assert_eq!(refused(Ok(debugged), cx), "This test cannot be debugged.");
+    let run = "It is running already, or is no longer something to run.";
+    assert_eq!(refused(Ok(CommandOutcome::Run("a".into())), cx), run);
+    let debug = refused(Ok(CommandOutcome::Debug("a".into())), cx);
+    assert_eq!(debug, "It can no longer be run.");
+    assert_eq!(refused(Err("No such card.".into()), cx), "No such card.");
+}
+
+#[gpui::test]
 fn code_lenses_are_not_drawn_when_the_setting_says_so(cx: &mut TestAppContext) {
     let settings = TestFolder::new("lsp-lenses-off-settings", &["settings.toml"]);
     let file = settings.0.join("settings.toml");
