@@ -110,6 +110,8 @@ pub struct ThemeColors {
 
     /// Code in the editor, by what it is.
     pub syntax: SyntaxColors,
+    /// Code in the editor, by what only a language server tells it is.
+    pub semantic: SemanticColors,
 }
 
 /// The sizes that more than one part of the window needs.
@@ -159,6 +161,69 @@ impl SyntaxColors {
             SyntaxKind::Punctuation => self.punctuation,
             SyntaxKind::Attribute => self.attribute,
         }
+    }
+}
+
+/// What a language server tells a word of code is, that its syntax alone does not: each
+/// may have a colour of its own in a theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SemanticKind {
+    /// A variable that is a parameter of the function it is in.
+    Parameter,
+    /// A module, a package, a namespace.
+    Namespace,
+    /// Something that is written like a function, and expanded where it is used.
+    Macro,
+    /// A type that is a parameter of a generic one.
+    TypeParameter,
+}
+
+impl SemanticKind {
+    pub const ALL: [SemanticKind; 4] = [
+        Self::Parameter,
+        Self::Namespace,
+        Self::Macro,
+        Self::TypeParameter,
+    ];
+
+    /// What it is for the syntax: the colour it has in a theme that gives it none.
+    #[must_use]
+    pub fn syntax(self) -> SyntaxKind {
+        match self {
+            Self::Parameter => SyntaxKind::Variable,
+            Self::Namespace | Self::TypeParameter => SyntaxKind::Type,
+            Self::Macro => SyntaxKind::Function,
+        }
+    }
+}
+
+/// One colour per [`SemanticKind`], for a theme that gives it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SemanticColors {
+    pub parameter: Option<Hsla>,
+    pub namespace: Option<Hsla>,
+    pub macro_: Option<Hsla>,
+    pub type_parameter: Option<Hsla>,
+}
+
+impl SemanticColors {
+    pub fn color(&self, kind: SemanticKind) -> Option<Hsla> {
+        match kind {
+            SemanticKind::Parameter => self.parameter,
+            SemanticKind::Namespace => self.namespace,
+            SemanticKind::Macro => self.macro_,
+            SemanticKind::TypeParameter => self.type_parameter,
+        }
+    }
+}
+
+impl ThemeColors {
+    /// The colour of code that is of `kind`: the one the theme gives it, or the one of what
+    /// it is for the syntax.
+    #[must_use]
+    pub fn semantic_color(&self, kind: SemanticKind) -> Hsla {
+        let given = self.semantic.color(kind);
+        given.unwrap_or_else(|| self.syntax.color(kind.syntax()))
     }
 }
 
@@ -300,6 +365,13 @@ mod tests {
             }
             for kind in SyntaxKind::ALL {
                 pairs.push(("syntax", colors.syntax.color(kind), editor));
+            }
+            for kind in SemanticKind::ALL {
+                let given = colors.semantic.color(kind);
+                let given = given.unwrap_or_else(|| panic!("{} gives {kind:?}", theme.name));
+                // A colour of its own, or it would not be worth giving.
+                assert_ne!(given, colors.syntax.color(kind.syntax()), "{kind:?}");
+                pairs.push(("semantic", given, editor));
             }
             let poor = |(what, text, back): &(&str, Hsla, Hsla)| {
                 let contrast = contrast(*text, *back);

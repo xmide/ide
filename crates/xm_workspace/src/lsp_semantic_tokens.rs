@@ -1,8 +1,10 @@
 //! Semantic highlighting: what a language server knows each word of the file of the
 //! active editor to be, laid over the colours its syntax gives it.
 //!
-//! Each kind of token the protocol names takes one of the syntax colours of the theme
-//! ([`syntax_kind`]); a word of a kind that is not one of those keeps the colour it had.
+//! Each kind of token the protocol names takes a colour of the theme ([`token_colour`]):
+//! one of those of the syntax, or, for a parameter, a namespace, a macro and a type
+//! parameter, the one a theme may give to them alone. A word of a kind that is not of the
+//! protocol keeps the colour it had.
 //! The server is asked when another editor becomes the active one, a moment after its
 //! text stops changing, and when the server says that its tokens are others now
 //! (`workspace/semanticTokens/refresh`); one that gives up because it is still reading
@@ -18,7 +20,7 @@ use xm_editor::{DecorationOwner, Editor, RangeDecoration, RangeStyle};
 use xm_lsp::lsp_types::Position;
 use xm_lsp::{PositionEncoding, RequestError, semantic_token_types, semantic_tokens};
 use xm_text::SyntaxKind;
-use xm_theme::Color;
+use xm_theme::{Color, SemanticKind};
 
 use crate::Workspace;
 use crate::asked_diagnostics::TYPING_PAUSE;
@@ -38,29 +40,33 @@ const GAVE_UP: [i64; 2] = [-32801, -32802];
 /// How many times a server that gave up is asked again.
 const TRIES: usize = 5;
 
-/// The syntax colour of a kind of token of the protocol, by its name. `None` for one that
-/// is not of the protocol, or that says nothing a colour could: it changes nothing.
-pub(crate) fn syntax_kind(token_type: &str) -> Option<SyntaxKind> {
-    Some(match token_type {
+/// The colour of a kind of token of the protocol, by its name: one a theme may give to
+/// what only a server tells apart, or else one of those of the syntax. `None` for a kind
+/// that is not of the protocol: it changes nothing.
+pub(crate) fn token_colour(token_type: &str) -> Option<Color> {
+    let of_syntax = match token_type {
+        "parameter" => return Some(Color::Semantic(SemanticKind::Parameter)),
+        "namespace" => return Some(Color::Semantic(SemanticKind::Namespace)),
+        "macro" => return Some(Color::Semantic(SemanticKind::Macro)),
+        "typeParameter" => return Some(Color::Semantic(SemanticKind::TypeParameter)),
         "comment" => SyntaxKind::Comment,
         "keyword" | "modifier" => SyntaxKind::Keyword,
         "string" | "regexp" => SyntaxKind::String,
         "number" => SyntaxKind::Number,
         "enumMember" => SyntaxKind::Constant,
-        "namespace" | "type" | "class" | "enum" | "interface" | "struct" | "typeParameter" => {
-            SyntaxKind::Type
-        }
-        "function" | "method" | "macro" => SyntaxKind::Function,
-        "variable" | "parameter" => SyntaxKind::Variable,
+        "type" | "class" | "enum" | "interface" | "struct" => SyntaxKind::Type,
+        "function" | "method" => SyntaxKind::Function,
+        "variable" => SyntaxKind::Variable,
         "property" | "event" => SyntaxKind::Property,
         "operator" => SyntaxKind::Operator,
         "decorator" => SyntaxKind::Attribute,
         _ => return None,
-    })
+    };
+    Some(Color::Syntax(of_syntax))
 }
 
 /// A word and the colour the server's answer gives it.
-type Token = (Range<usize>, SyntaxKind);
+type Token = (Range<usize>, Color);
 
 /// What is known of the tokens of the active file.
 #[derive(Default)]
@@ -141,10 +147,10 @@ impl Workspace {
                 else {
                     return;
                 };
-                let decoration = |(range, kind): Token| RangeDecoration {
+                let decoration = |(range, colour): Token| RangeDecoration {
                     range,
                     style: RangeStyle {
-                        foreground: Some(Color::Syntax(kind)),
+                        foreground: Some(colour),
                         ..RangeStyle::default()
                     },
                     hover: None,
@@ -215,7 +221,7 @@ impl Workspace {
                 Some((server, open, capabilities, types))
             })?;
         // The colour of each of the server's kinds, by its number.
-        let kinds: Vec<Option<SyntaxKind>> = types.iter().map(|it| syntax_kind(it)).collect();
+        let kinds: Vec<Option<Color>> = types.iter().map(|it| token_colour(it)).collect();
         let encoding = PositionEncoding::chosen(capabilities);
         let text = open.synced.text().to_owned();
         let params = json!({"textDocument": {"uri": open.synced.uri()}});
@@ -253,13 +259,10 @@ impl Workspace {
         &self,
         editor: &Entity<Editor>,
         cx: &gpui::App,
-    ) -> Vec<(Range<usize>, SyntaxKind)> {
+    ) -> Vec<(Range<usize>, Color)> {
         let document = editor.read(cx).document().read(cx);
-        let kind = |it: &RangeDecoration| match it.style.foreground {
-            Some(Color::Syntax(kind)) => Some((it.range.clone(), kind)),
-            _ => None,
-        };
         let coloured = document.range_decorations(&owner()).iter();
-        coloured.filter_map(kind).collect()
+        let colour = |it: &RangeDecoration| Some((it.range.clone(), it.style.foreground?));
+        coloured.filter_map(colour).collect()
     }
 }

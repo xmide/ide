@@ -12,11 +12,19 @@
 //!
 //! [syntax]
 //! keyword = "#81a1c1"
+//!
+//! # What only a language server tells apart.
+//! [semantic]
+//! parameter = "#c3cdf5"
 //! ```
+//!
+//! A colour of `[semantic]` it does not give is the one of the built-in theme too, unless
+//! it gives the colour of what that is for the syntax (`variable`, for a parameter): then
+//! it is that one, so that a theme written before there were such colours stays whole.
 
 use gpui::{Hsla, Rgba, SharedString};
 
-use crate::{Appearance, SyntaxColors, Theme, ThemeColors};
+use crate::{Appearance, SemanticColors, SemanticKind, SyntaxColors, Theme, ThemeColors};
 
 /// The colours of a struct by the names of its fields. One that is missing here does not
 /// compile.
@@ -71,7 +79,8 @@ impl ThemeColors {
                 test_failed,
             ],
             terminal_ansi,
-            syntax
+            syntax,
+            semantic
         )
     }
 }
@@ -97,6 +106,24 @@ impl SyntaxColors {
             ]
         )
     }
+}
+
+impl SemanticColors {
+    fn by_name(&mut self) -> Vec<(&'static str, &mut Option<Hsla>)> {
+        by_name!(
+            SemanticColors,
+            self,
+            [parameter, namespace, macro_, type_parameter]
+        )
+    }
+
+    /// What each is for the syntax, by the names both have in a file.
+    const SYNTAX: [(&'static str, &'static str); 4] = [
+        ("parameter", "variable"),
+        ("namespace", "type"),
+        ("macro", "function"),
+        ("type_parameter", "type"),
+    ];
 }
 
 /// The tokens of `[colors]` in the file [`Theme::to_toml`] writes, in groups, each with what it
@@ -223,6 +250,16 @@ impl Theme {
         for (name, color) in syntax.by_name() {
             text.push_str(&format!("{name} = \"{}\"\n", hex(*color)));
         }
+        text.push_str(
+            "\n# Code a language server tells more of. One taken out is as in the built-in\n\
+             # theme, or as what it is in [syntax] if that is given: a parameter as a variable,\n\
+             # a namespace and a type parameter as a type, a macro as a function.\n[semantic]\n",
+        );
+        let mut semantic = self.colors.semantic;
+        for ((name, _), kind) in semantic.by_name().into_iter().zip(SemanticKind::ALL) {
+            let color = hex(self.colors.semantic_color(kind));
+            text.push_str(&format!("{name} = \"{color}\"\n"));
+        }
         text
     }
 
@@ -267,9 +304,40 @@ impl Theme {
                 ("syntax", toml::Value::Table(group)) => {
                     take(key, group, theme.colors.syntax.by_name(), &mut problems);
                 }
+                ("semantic", toml::Value::Table(_)) => {}
                 _ => problems.push(format!("'{key}' is ignored: a theme has no such thing")),
             }
         }
+        // After the syntax, wherever each is in the file: a colour that is not given
+        // follows the one of the syntax, if that is.
+        let group = |name: &str| file.get(name).and_then(toml::Value::as_table);
+        let (given, syntax) = (group("semantic"), group("syntax"));
+        let mut semantic = theme.colors.semantic;
+        let mut names = Vec::new();
+        for (name, place) in semantic.by_name() {
+            names.push(name);
+            let of_syntax = SemanticColors::SYNTAX.iter().find(|(it, _)| *it == name);
+            let follows = of_syntax.is_some_and(|(_, of)| {
+                syntax.is_some_and(|syntax| syntax.get(*of).and_then(color).is_some())
+            });
+            match given.and_then(|given| given.get(name)) {
+                Some(value) => match color(value) {
+                    Some(color) => *place = Some(color),
+                    None => problems.push(format!(
+                        "'semantic.{name}' is ignored: expected a colour as \"#rrggbb\" or \
+                         \"#rrggbbaa\", found {value}"
+                    )),
+                },
+                None if follows => *place = None,
+                None => {}
+            }
+        }
+        let others = given.into_iter().flat_map(toml::Table::keys);
+        for key in others.filter(|key| !names.contains(&key.as_str())) {
+            let reason = "a theme has no such colour";
+            problems.push(format!("'semantic.{key}' is ignored: {reason}"));
+        }
+        theme.colors.semantic = semantic;
         Ok((theme, problems))
     }
 }
@@ -332,6 +400,9 @@ mod tests {
         expected.colors.input_background = rgba(0x0000003d).into();
         expected.colors.terminal_ansi = std::array::from_fn(|it| rgb(it as u32).into());
         expected.colors.syntax.type_ = rgb(0x123456).into();
+        // What is a type for the syntax is as its types.
+        expected.colors.semantic.namespace = None;
+        expected.colors.semantic.type_parameter = None;
         assert_eq!(theme, expected);
     }
 
@@ -353,9 +424,57 @@ mod tests {
             for ((name, color), (_, back)) in named {
                 assert_eq!(hex(*color), hex(*back), "{name}");
             }
+            for kind in SemanticKind::ALL {
+                let (given, back) = (colors.semantic.color(kind), read.semantic.color(kind));
+                assert_eq!(given.map(hex), back.map(hex), "{kind:?}");
+            }
+            assert!(text.contains("\n[semantic]\nparameter = \"#"));
             theme.colors.accent = rgba(0x11223380).into();
             assert!(theme.to_toml().contains("accent = \"#11223380\"\n"));
         }
+    }
+
+    #[test]
+    fn a_semantic_colour_that_is_not_given_follows_the_syntax_colour_that_is() {
+        let read = |text: &str| Theme::from_toml("", text).unwrap();
+        let dark = Theme::dark().colors;
+        // Nothing of either: as the built-in theme.
+        let (theme, problems) = read("appearance = 'dark'\n[colors]\naccent = '#88c0d0'\n");
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(theme.colors.semantic, dark.semantic);
+
+        // A theme with its own variables and types, written before there were such
+        // colours: its parameters are as its variables, its namespaces as its types.
+        let text = "appearance = 'dark'\n[syntax]\nvariable = '#111111'\ntype = '#222222'\n";
+        let (theme, problems) = read(text);
+        assert_eq!(problems, Vec::<String>::new());
+        let colors = theme.colors;
+        assert_eq!(colors.semantic.parameter, None);
+        assert_eq!(
+            colors.semantic_color(SemanticKind::Parameter),
+            rgb(0x111111).into()
+        );
+        assert_eq!(
+            colors.semantic_color(SemanticKind::Namespace),
+            rgb(0x222222).into()
+        );
+        assert_eq!(
+            colors.semantic_color(SemanticKind::TypeParameter),
+            rgb(0x222222).into()
+        );
+        // Its functions are as built in, and so its macros.
+        assert_eq!(colors.semantic.macro_, dark.semantic.macro_);
+
+        // One that gives them has them, and is told what it gives that is none.
+        let text = "appearance = 'dark'\n[semantic]\nparameter = '#333333'\nmacro = 'gold'\n\
+                    label = '#444444'\n[syntax]\nvariable = '#111111'\n";
+        let (theme, mut problems) = read(text);
+        assert_eq!(theme.colors.semantic.parameter, Some(rgb(0x333333).into()));
+        assert_eq!(theme.colors.semantic.macro_, dark.semantic.macro_);
+        problems.sort();
+        assert_eq!(problems.len(), 2, "{problems:#?}");
+        assert!(problems[0].starts_with("'semantic.label' is ignored: a theme has no such"));
+        assert!(problems[1].starts_with("'semantic.macro' is ignored: expected a colour"));
     }
 
     #[test]

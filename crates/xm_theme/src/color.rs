@@ -1,7 +1,7 @@
 use gpui::Hsla;
 use xm_text::SyntaxKind;
 
-use crate::ThemeColors;
+use crate::{SemanticKind, ThemeColors};
 
 /// A colour to draw something with later: one the theme has, by its role, or a fixed one.
 /// What keeps this, and [resolves](Color::resolve) it each time it is drawn, follows the
@@ -24,6 +24,9 @@ pub enum Color {
     TestPassed,
     TestFailed,
     Syntax(SyntaxKind),
+    /// As the theme colours what only a language server tells apart; where it gives no
+    /// such colour, as what that is for the syntax.
+    Semantic(SemanticKind),
     /// As `0xRRGGBBAA`.
     Rgba(u32),
 }
@@ -47,6 +50,7 @@ impl Color {
             Self::TestPassed => colors.test_passed,
             Self::TestFailed => colors.test_failed,
             Self::Syntax(kind) => colors.syntax.color(kind),
+            Self::Semantic(kind) => colors.semantic_color(kind),
             Self::Rgba(rgba) => gpui::rgba(rgba).into(),
         }
     }

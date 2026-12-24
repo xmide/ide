@@ -2,7 +2,7 @@
 
 use gpui::{Hsla, px, rgb, rgba};
 
-use crate::{Appearance, SyntaxColors, Theme, ThemeColors, ThemeSizes};
+use crate::{Appearance, SemanticColors, SyntaxColors, Theme, ThemeColors, ThemeSizes};
 
 /// A colour written the usual way: `0xRRGGBB`.
 fn hex(color: u32) -> Hsla {
@@ -84,6 +84,12 @@ impl Theme {
                     punctuation: hex(0xecebee),
                     attribute: hex(0xd0a8f2),
                 },
+                semantic: SemanticColors {
+                    parameter: Some(hex(0xc3cdf5)),
+                    namespace: Some(hex(0x9db7c2)),
+                    macro_: Some(hex(0xe6ae5c)),
+                    type_parameter: Some(hex(0xa3dcc8)),
+                },
             },
             sizes: SIZES,
         }
@@ -147,6 +153,12 @@ impl Theme {
                     operator: hex(0x1f1d22),
                     punctuation: hex(0x1f1d22),
                     attribute: hex(0x6b3fa8),
+                },
+                semantic: SemanticColors {
+                    parameter: Some(hex(0x3b4a85)),
+                    namespace: Some(hex(0x44626b)),
+                    macro_: Some(hex(0x8f5a2a)),
+                    type_parameter: Some(hex(0x1c6e55)),
                 },
             },
             sizes: SIZES,

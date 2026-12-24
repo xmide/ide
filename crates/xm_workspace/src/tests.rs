@@ -10057,14 +10057,15 @@ fn breadcrumbs_are_not_there_when_the_setting_says_so(cx: &mut TestAppContext) {
 fn semantic_tokens_colour_the_text_over_its_syntax_and_follow_what_is_typed(
     cx: &mut TestAppContext,
 ) {
-    use xm_text::SyntaxKind::{Function, Type};
+    let type_ = xm_theme::Color::Syntax(xm_text::SyntaxKind::Type);
+    let function = xm_theme::Color::Syntax(xm_text::SyntaxKind::Function);
     let (_folder, workspace, editor, cx) = open_cards("lsp-semantic", &["--semantic"], cx);
     let coloured = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, cx| workspace.semantic_colours(&editor, cx))
     };
     let waits = |what: &str,
-                 wanted: &[(std::ops::Range<usize>, xm_text::SyntaxKind)],
+                 wanted: &[(std::ops::Range<usize>, xm_theme::Color)],
                  cx: &mut gpui::VisualTestContext| {
         wait_until(&workspace, what, cx, &|cx| {
             cx.executor()
@@ -10074,22 +10075,22 @@ fn semantic_tokens_colour_the_text_over_its_syntax_and_follow_what_is_typed(
     };
     // "one" is a type; what the server calls a lifetime, on the second line, is not a
     // kind of the protocol and keeps the colour it had.
-    waits("the tokens", &[(0..3, Type)], cx);
+    waits("the tokens", &[(0..3, type_)], cx);
     // They move with what is typed, and a moment later the server is asked again: it
     // then tells a function too, where it says, which is no longer where the type went.
     cx.simulate_keystrokes("cmd-up");
     cx.simulate_input("xxxxxx");
-    assert_eq!(coloured(cx), [(6..9, Type)]);
+    assert_eq!(coloured(cx), [(6..9, type_)]);
     waits(
         "the tokens of the new text",
-        &[(0..3, Type), (4..6, Function)],
+        &[(0..3, type_), (4..6, function)],
         cx,
     );
     // Nobody is asked while nothing changes, until the server says its tokens are others.
     cx.simulate_keystrokes("right left");
     cx.executor()
         .advance_clock(crate::asked_diagnostics::TYPING_PAUSE * 4);
-    assert_eq!(coloured(cx), [(0..3, Type), (4..6, Function)]);
+    assert_eq!(coloured(cx), [(0..3, type_), (4..6, function)]);
     workspace.update(cx, |workspace, _| {
         let mut servers = workspace.language_servers.iter();
         let server = servers.find_map(|it| it.server.as_ref()).unwrap();
@@ -10098,7 +10099,7 @@ fn semantic_tokens_colour_the_text_over_its_syntax_and_follow_what_is_typed(
     });
     waits(
         "the tokens asked for again",
-        &[(0..3, Type), (4..5, Function)],
+        &[(0..3, type_), (4..5, function)],
         cx,
     );
 }
@@ -10115,7 +10116,7 @@ fn a_server_that_gives_up_its_semantic_tokens_is_asked_again(cx: &mut TestAppCon
         let coloured =
             workspace.read_with(cx, |workspace, cx| workspace.semantic_colours(&editor, cx));
         // The function it tells from the second time is past the end of this short line.
-        coloured == [(0..3, xm_text::SyntaxKind::Type)]
+        coloured == [(0..3, xm_theme::Color::Syntax(xm_text::SyntaxKind::Type))]
     });
 }
 
@@ -10135,20 +10136,34 @@ fn semantic_tokens_do_not_colour_the_text_when_the_setting_says_so(cx: &mut Test
 }
 
 #[test]
-fn the_kinds_of_token_of_the_protocol_take_the_syntax_colours_of_the_theme() {
-    use crate::lsp_semantic_tokens::syntax_kind;
+fn the_kinds_of_token_of_the_protocol_take_colours_of_the_theme() {
+    use crate::lsp_semantic_tokens::token_colour;
     use xm_text::SyntaxKind;
+    use xm_theme::{Color, SemanticKind};
     // Every kind the client says it knows has a colour, but none that it does not.
     for kind in xm_lsp::TOKEN_TYPES {
-        assert!(syntax_kind(kind).is_some(), "{kind}");
+        assert!(token_colour(kind).is_some(), "{kind}");
     }
-    assert_eq!(syntax_kind("struct"), Some(SyntaxKind::Type));
-    assert_eq!(syntax_kind("method"), Some(SyntaxKind::Function));
-    assert_eq!(syntax_kind("parameter"), Some(SyntaxKind::Variable));
-    assert_eq!(syntax_kind("enumMember"), Some(SyntaxKind::Constant));
-    assert_eq!(syntax_kind("decorator"), Some(SyntaxKind::Attribute));
-    assert_eq!(syntax_kind("lifetime"), None);
-    assert_eq!(syntax_kind(""), None);
+    let of_syntax = |kind| Some(Color::Syntax(kind));
+    assert_eq!(token_colour("struct"), of_syntax(SyntaxKind::Type));
+    assert_eq!(token_colour("method"), of_syntax(SyntaxKind::Function));
+    assert_eq!(token_colour("enumMember"), of_syntax(SyntaxKind::Constant));
+    assert_eq!(token_colour("decorator"), of_syntax(SyntaxKind::Attribute));
+    assert_eq!(token_colour("lifetime"), None);
+    assert_eq!(token_colour(""), None);
+    // What only a server tells apart has a colour a theme may give; in one that gives
+    // none it is the colour of what that is for the syntax.
+    let mut colors = xm_theme::Theme::dark().colors;
+    let names = ["parameter", "namespace", "macro", "typeParameter"];
+    for (name, kind) in names.into_iter().zip(SemanticKind::ALL) {
+        let colour = token_colour(name).unwrap();
+        assert_eq!(colour, Color::Semantic(kind));
+        let own = colour.resolve(&colors);
+        assert_ne!(own, colors.syntax.color(kind.syntax()), "{name}");
+        colors.semantic = xm_theme::SemanticColors::default();
+        assert_eq!(colour.resolve(&colors), colors.syntax.color(kind.syntax()));
+        colors = xm_theme::Theme::dark().colors;
+    }
 }
 
 #[gpui::test]
