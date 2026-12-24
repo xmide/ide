@@ -44,6 +44,7 @@ mod commands;
 mod context_menu;
 mod contributions;
 mod custom_editors;
+mod debug_attach;
 mod debug_builds;
 mod debug_control;
 mod debug_panel;
@@ -358,6 +359,7 @@ actions!(
         ToggleBreakpoint,
         StartDebugging,
         StartDebuggingWith,
+        AttachToProcess,
         StopDebugging,
         RefreshTests,
         RunLast,
@@ -548,6 +550,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.start_debugging_with",
         "Start Debugging With...",
         StartDebuggingWith,
+    )?;
+    registry.register(
+        "workspace.attach_to_process",
+        "Debug: Attach to Process\u{2026}",
+        AttachToProcess,
     )?;
     registry.register("workspace.stop_debugging", "Stop Debugging", StopDebugging)?;
     registry.register("workspace.refresh_tests", "Tests: Refresh", RefreshTests)?;
@@ -1505,6 +1512,9 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &StartDebuggingWith, window, cx| {
                 this.start_debugging_with(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AttachToProcess, window, cx| {
+                this.attach_to_process(window, cx)
             }))
             .on_action(cx.listener(|this, _: &RefreshTests, _, cx| this.refresh_tests(cx)))
             .on_action(cx.listener(|this, part: &OpenMainMenu, window, cx| {

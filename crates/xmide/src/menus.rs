@@ -235,6 +235,7 @@ fn run() -> Menu {
         MenuItem::separator(),
         MenuItem::action("Start Debugging", StartDebugging),
         MenuItem::action("Start Debugging With...", StartDebuggingWith),
+        MenuItem::action("Attach to Process...", AttachToProcess),
         MenuItem::action("Stop Debugging", StopDebugging),
         MenuItem::separator(),
         MenuItem::action("Edit Run Configurations", EditRunConfigurations),

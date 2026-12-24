@@ -12,6 +12,10 @@ pub(crate) const WINDOW_BUTTONS_WIDTH: Pixels = px(0.0);
 /// has no menu bar of its own and draws no buttons on a window whose title bar is ours.
 pub(crate) const OWN_TITLE_CONTROLS: bool = !cfg!(target_os = "macos");
 
+/// Whether the processes that run on this machine are listed by `ps`, through a shell (see
+/// `debug_attach.rs`).
+pub(crate) const LISTS_PROCESSES: bool = cfg!(unix);
+
 /// Moves the window with the pointer until the mouse button is released. To be called while
 /// a press of the button is being handled, whose release may then not be reported.
 ///

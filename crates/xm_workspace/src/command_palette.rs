@@ -36,7 +36,8 @@ pub enum PaletteEvent {
 pub(crate) struct Command {
     pub(crate) id: SharedString,
     pub(crate) title: SharedString,
-    /// Keys bound to the action, already formatted for display.
+    /// Keys bound to the action, already formatted for display; of an item that is not
+    /// an action, what else is shown of it.
     pub(crate) keystrokes: Option<SharedString>,
 }
 
@@ -100,6 +101,22 @@ impl CommandPalette {
             id,
             title,
             keystrokes: None,
+        });
+        Self::with_rows(rows.collect(), placeholder, "Nothing matches", window, cx)
+    }
+
+    /// As [`Self::pick`], with a third text for each item: shown beside what the user
+    /// reads, and not looked in for what is typed.
+    pub fn pick_with_details(
+        items: impl IntoIterator<Item = (SharedString, SharedString, SharedString)>,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let rows = items.into_iter().map(|(id, title, detail)| Command {
+            id,
+            title,
+            keystrokes: Some(detail).filter(|detail| !detail.is_empty()),
         });
         Self::with_rows(rows.collect(), placeholder, "Nothing matches", window, cx)
     }

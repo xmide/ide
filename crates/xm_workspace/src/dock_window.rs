@@ -25,9 +25,10 @@ use crate::detached_window::window_title_strip;
 use crate::icon_button::icon_button;
 use crate::window_frame::frame_background;
 use crate::{
-    CloseWindow, DeleteEntry, FindInFiles, HideBottomPanel, Minimise, NewFile, NewFolder,
-    NewTerminal, RefreshExplorer, RefreshTests, RenameEntry, ReplaceInFiles, ShowBottomPanel,
-    StartDebugging, StartDebuggingWith, ToggleCommandPalette, ToggleExcludedFiles, Workspace, Zoom,
+    AttachToProcess, CloseWindow, DeleteEntry, FindInFiles, HideBottomPanel, Minimise, NewFile,
+    NewFolder, NewTerminal, RefreshExplorer, RefreshTests, RenameEntry, ReplaceInFiles,
+    ShowBottomPanel, StartDebugging, StartDebuggingWith, ToggleCommandPalette, ToggleExcludedFiles,
+    Workspace, Zoom,
 };
 
 /// What a dock's window draws. See the module.
@@ -129,6 +130,7 @@ impl Render for DockWindow {
         let root = on::<StartDebugging>(root, &workspace, |it, w, cx| it.start_debugging(w, cx));
         let root =
             on::<StartDebuggingWith>(root, &workspace, |it, w, cx| it.start_debugging_with(w, cx));
+        let root = on::<AttachToProcess>(root, &workspace, |it, w, cx| it.attach_to_process(w, cx));
         let root = root
             .track_focus(&self.focus_handle)
             .on_action(move |_: &ToggleCommandPalette, window, cx| {

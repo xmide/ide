@@ -26439,6 +26439,161 @@ fn find_in_files_searches_a_folder_of_another_machine_and_stops_there_when_it_is
     assert_eq!(waiting.join().unwrap(), None);
 }
 
+#[cfg(unix)]
+#[gpui::test]
+fn a_debugger_is_attached_to_a_running_program_chosen_from_a_list(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+
+    let folder = TestFolder::new("attach", &["a.txt"]);
+    let home = folder.0.canonicalize().unwrap();
+    // A program with a name of its own, that runs until it is ended: a copy of the fake
+    // adapter, which waits to be talked to.
+    let name = format!("xm-nap-{}", std::process::id());
+    let program = home.join(&name);
+    std::fs::copy(fake_debug_adapter(), &program).unwrap();
+    // Ended with the test, however it ends.
+    struct Napping(std::process::Child);
+    impl Drop for Napping {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let napping = std::process::Command::new(&program)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn();
+    let mut napping = Napping(napping.unwrap());
+    let pid = napping.0.id();
+    let started = home.join("started");
+
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    let declare = |id: &'static str, attaches: bool, cx: &mut gpui::VisualTestContext| {
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: id.into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
+            args: vec![format!("--record-start={}", started.display())],
+            configurations: Vec::new(),
+            launch: DebugLaunchFields::default(),
+            attach: attaches.then(|| -> crate::DebugAttach {
+                std::rc::Rc::new(move |process, value_of| {
+                    json!({ "pid": process, "with": id, "cwd": value_of("root") })
+                })
+            }),
+        };
+        cx.update(|_, cx| cx.default_global::<DebuggerRegistry>().register(debugger));
+    };
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+    let sessions = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        workspace.read_with(cx, |workspace, _| {
+            let all = workspace.debug_sessions();
+            let short = |it: &crate::RunningDebugSession| {
+                format!("{}: {} {:?}", it.debugger, it.configuration, it.state)
+            };
+            all.iter().map(short).collect()
+        })
+    };
+    let pick = |typed: &str, cx: &mut gpui::VisualTestContext| {
+        cx.dispatch_action(AttachToProcess);
+        wait_until(&workspace, "the list of processes", cx, &|cx| {
+            rows(cx).is_some()
+        });
+        cx.simulate_input(typed);
+        cx.run_until_parked();
+    };
+
+    // No debugger says how it is attached: there is nothing to choose.
+    declare("only-launch", false, cx);
+    cx.dispatch_action(AttachToProcess);
+    cx.run_until_parked();
+    assert_eq!(rows(cx), None);
+    assert_eq!(
+        told(cx),
+        ["No installed debugger can be attached to a running program."]
+    );
+
+    // The programs that run, each with its name, its process and how it was started; the
+    // IDE itself is not one of them. What is typed of a name narrows the list.
+    declare("card-debug", true, cx);
+    pick("", cx);
+    let all = rows(cx).unwrap();
+    let own = format!("  {}", std::process::id());
+    assert!(
+        all.len() > 3 && !all.iter().any(|row| row.ends_with(&own)),
+        "{all:?}"
+    );
+    cx.simulate_keystrokes("escape");
+    pick(&name, cx);
+    assert_eq!(rows(cx), Some(vec![format!("{name}  {pid}")]));
+
+    // The only debugger that can is attached: its adapter is told the process, with an
+    // attach, in the folder.
+    cx.simulate_keystrokes("enter");
+    let session = format!("card-debug: {name} ({pid}) Running");
+    wait_until(&workspace, "the session", cx, &|cx| {
+        sessions(cx) == [session.clone()]
+    });
+    let root = home.to_string_lossy().into_owned();
+    let given: Value = serde_json::from_str(&std::fs::read_to_string(&started).unwrap()).unwrap();
+    assert_eq!(
+        given,
+        json!({ "pid": pid, "with": "card-debug", "cwd": root })
+    );
+    let said = cx.update(|_, cx| {
+        let channels = cx.default_global::<OutputChannels>();
+        let mut all = channels.iter();
+        let id = all.find(|(_, title)| title.contains(&name));
+        let id = id
+            .map(|(id, _)| id.clone())
+            .expect("the session has a channel");
+        channels.text(&id).unwrap()
+    });
+    assert!(said.contains("attach"), "{said}");
+
+    // Twice is refused; with two that can, the user chooses which.
+    pick(&name, cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let twice = format!("{name} ({pid}) is being debugged already: stop it first.");
+    assert_eq!(told(cx).last(), Some(&twice));
+    declare("other-debug", true, cx);
+    pick(&name, cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let offered = ["Cards: card-debug", "Cards: other-debug"].map(str::to_owned);
+    assert_eq!(rows(cx).as_deref(), Some(&offered[..]));
+    cx.simulate_keystrokes("down enter");
+    let other = format!("other-debug: {name} ({pid}) Running");
+    wait_until(&workspace, "both sessions", cx, &|cx| {
+        sessions(cx) == [session.clone(), other.clone()]
+    });
+    let given: Value = serde_json::from_str(&std::fs::read_to_string(&started).unwrap()).unwrap();
+    assert_eq!(given["with"], "other-debug");
+
+    // Stopping lets go of the program, which goes on running.
+    for _ in 0..2 {
+        workspace.update(cx, |workspace, _| workspace.stop_debugging());
+        let left = sessions(cx).len() - 1;
+        wait_until(&workspace, "the session to end", cx, &|cx| {
+            sessions(cx).len() == left
+        });
+    }
+    assert_eq!(napping.0.try_wait().unwrap(), None);
+}
+
 #[gpui::test]
 fn a_folder_of_another_machine_is_debugged_there(cx: &mut TestAppContext) {
     use serde_json::{Value, json};
