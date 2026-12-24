@@ -86,50 +86,18 @@ impl Filling {
 impl Editor {
     /// Writes the snippet `source` (see `snippet.rs` for what it can have) at every
     /// cursor, in place of what is selected, as one undo step, and selects its first stop.
-    /// `file_name` is that of the file, for the snippets that write it.
-    pub fn insert_snippet(
-        &mut self,
-        source: &str,
-        file_name: Option<&str>,
-        cx: &mut Context<Self>,
-    ) {
+    /// The snippets that write the name of the file have it from [`Self::set_file_name`].
+    pub fn insert_snippet(&mut self, source: &str, cx: &mut Context<Self>) {
         if self.read_only {
             return;
         }
-        self.filling = None;
-        let level = self.level_text(cx);
-        let snippets: Vec<_> = self
-            .selections
+        let ranges: Vec<_> = self.selections.iter().map(|it| it.range()).collect();
+        let snippets = ranges
             .iter()
-            .map(|selection| {
-                let range = selection.range();
-                let point = self.buffer.offset_to_point(range.start).unwrap_or_default();
-                let line = self.buffer.line_text(point.line).unwrap_or_default();
-                let before = &line[..point.column.min(line.len())];
-                let indent = &before[..before.len() - before.trim_start_matches([' ', '\t']).len()];
-                let variable = |name: &str| match name {
-                    "TM_SELECTED_TEXT" if !range.is_empty() => {
-                        Some(self.buffer.text_in_range(range.clone()))
-                    }
-                    "TM_CURRENT_LINE" => Some(line.clone()),
-                    "TM_FILENAME" => file_name.map(str::to_owned),
-                    "TM_FILENAME_BASE" => file_name.map(|name| match name.rsplit_once('.') {
-                        Some((base, _)) if !base.is_empty() => base.to_owned(),
-                        _ => name.to_owned(),
-                    }),
-                    _ => None,
-                };
-                // A text field has one line, and nothing to go through.
-                match self.single_line {
-                    true => snippet::parse(source, &variable),
-                    false => snippet::parse(&snippet::indented(source, indent, &level), &variable),
-                }
-            })
-            .collect();
-        let ranges = self.selections.iter().map(|selection| selection.range());
-        let edits: Vec<_> = ranges
-            .zip(snippets.iter().map(|it| it.text.as_str()))
-            .collect();
+            .map(|range| self.snippet_at(source, range.clone(), cx));
+        let snippets: Vec<_> = snippets.collect();
+        let texts = snippets.iter().map(|it| it.text.as_str());
+        let edits: Vec<_> = ranges.into_iter().zip(texts).collect();
         // Where each begins in the new text: after what the ones before it changed.
         let mut starts = Vec::with_capacity(edits.len());
         let mut grown = 0isize;
@@ -139,19 +107,64 @@ impl Editor {
         }
         self.close_undo_group(cx);
         self.replace_each(edits, cx);
+        self.fill(snippets.into_iter().zip(starts).collect(), cx);
         self.close_undo_group(cx);
-        if self.single_line {
+    }
+
+    /// The name of the file the text is of, without its folders, for the snippets that
+    /// write it. The editor does not know it otherwise.
+    pub fn set_file_name(&mut self, name: Option<String>) {
+        self.file_name = name;
+    }
+
+    /// The snippet `source` as it is written in place of `range` of the text: indented
+    /// as the line it begins in, with the variables as they are there.
+    pub(crate) fn snippet_at(
+        &self,
+        source: &str,
+        range: Range<usize>,
+        cx: &Context<Self>,
+    ) -> snippet::Snippet {
+        let point = self.buffer.offset_to_point(range.start).unwrap_or_default();
+        let line = self.buffer.line_text(point.line).unwrap_or_default();
+        let before = &line[..point.column.min(line.len())];
+        let indent = &before[..before.len() - before.trim_start_matches([' ', '\t']).len()];
+        let file_name = self.file_name.as_deref();
+        let variable = |name: &str| match name {
+            "TM_SELECTED_TEXT" if !range.is_empty() => {
+                Some(self.buffer.text_in_range(range.clone()))
+            }
+            "TM_CURRENT_LINE" => Some(line.clone()),
+            "TM_FILENAME" => file_name.map(str::to_owned),
+            "TM_FILENAME_BASE" => file_name.map(|name| match name.rsplit_once('.') {
+                Some((base, _)) if !base.is_empty() => base.to_owned(),
+                _ => name.to_owned(),
+            }),
+            _ => None,
+        };
+        // A text field has one line.
+        match self.single_line {
+            true => snippet::parse(source, &variable),
+            false => {
+                let level = self.level_text(cx);
+                snippet::parse(&snippet::indented(source, indent, &level), &variable)
+            }
+        }
+    }
+
+    /// These snippets were just written, each beginning at its offset of the text, in
+    /// the order of the text: their first stop is selected, to be filled in.
+    pub(crate) fn fill(&mut self, written: Vec<(snippet::Snippet, usize)>, cx: &mut Context<Self>) {
+        // A text field has nothing to go through.
+        if self.single_line || written.is_empty() {
             return;
         }
         // The stops of all of them: the last of each is where it ends, the others go by
         // their order.
-        let most = snippets
-            .iter()
-            .map(|it| it.stops.len() - 1)
-            .max()
-            .unwrap_or(0);
+        let numbered = |it: &(snippet::Snippet, usize)| it.0.stops.len() - 1;
+        let most = written.iter().map(numbered).max().unwrap_or(0);
         let mut stops = vec![Vec::new(); most + 1];
-        for (snippet, start) in snippets.iter().zip(&starts) {
+        for (snippet, start) in &written {
             let last = snippet.stops.len() - 1;
             for (index, places) in snippet.stops.iter().enumerate() {
                 let stop = if index == last { most } else { index };
@@ -262,7 +275,8 @@ mod tests {
         editor.update(cx, |editor, cx| {
             let cursors = Selections::cursors(offsets.iter().copied(), 0).unwrap();
             editor.set_selection(cursors, cx);
-            editor.insert_snippet(source, Some("deck.card"), cx);
+            editor.set_file_name(Some("deck.card".into()));
+            editor.insert_snippet(source, cx);
         });
     }
 
@@ -355,13 +369,15 @@ mod tests {
             editor.set_selection(Selection::new(4, 7), cx);
             let source = "${TM_SELECTED_TEXT:none}/$TM_CURRENT_LINE/$TM_FILENAME/\
                           ${TM_FILENAME_BASE}/${NOTHING:${1:other}}/$NOTHING";
-            editor.insert_snippet(source, Some("deck.card"), cx);
+            editor.set_file_name(Some("deck.card".into()));
+            editor.insert_snippet(source, cx);
         });
         let written = "abc def/abc def/deck.card/deck/[other>/";
         assert_eq!(state(&editor, cx), written);
         editor.update(cx, |editor, cx| {
             editor.select_all(cx);
-            editor.insert_snippet("${TM_SELECTED_TEXT:none}|$TM_FILENAME|", None, cx);
+            editor.set_file_name(None);
+            editor.insert_snippet("${TM_SELECTED_TEXT:none}|$TM_FILENAME|", cx);
         });
         assert_eq!(
             state(&editor, cx),
@@ -400,7 +416,7 @@ mod tests {
         // Something written outside the stop ends it too.
         editor.update(cx, |editor, cx| {
             editor.select_all(cx);
-            editor.insert_snippet(source, None, cx);
+            editor.insert_snippet(source, cx);
             assert!(editor.fills_snippet());
             editor.replace_each(vec![(0..1, "b")], cx);
             assert!(!editor.fills_snippet());

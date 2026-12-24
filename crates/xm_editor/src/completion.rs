@@ -45,6 +45,9 @@ pub struct Completion {
     pub edit: (Range<usize>, String),
     /// Other replacements that come with it, somewhere else in the text: an import.
     pub additional: Vec<(Range<usize>, String)>,
+    /// Whether what it writes is a snippet (`snippet.rs`): it is written with its
+    /// placeholders, and Tab goes through its stops.
+    pub is_snippet: bool,
 }
 
 /// An open question: what could be written here?
@@ -249,7 +252,15 @@ impl Editor {
         };
         let main = now(item.edit.0.start, false)..now(item.edit.0.end, true);
         let now = |range: &Range<usize>| now(range.start, false)..now(range.end, false);
-        let mut edits = vec![(main.clone(), item.edit.1.as_str())];
+        // A snippet is written as it is there: with its placeholders, indented as the line.
+        let snippet = item
+            .is_snippet
+            .then(|| self.snippet_at(&item.edit.1, main.clone(), cx));
+        let written = match &snippet {
+            Some(snippet) => snippet.text.as_str(),
+            None => item.edit.1.as_str(),
+        };
+        let mut edits = vec![(main.clone(), written)];
         let others = item.additional.iter();
         edits.extend(others.map(|(range, text)| (now(range), text.as_str())));
         edits.sort_by_key(|(range, _)| range.start);
@@ -259,10 +270,13 @@ impl Editor {
         let (added, removed) = before.fold((0, 0), |(added, removed), (range, text)| {
             (added + text.len(), removed + range.len())
         });
-        let cursor = main.start + added - removed + item.edit.1.len();
+        let start = main.start + added - removed;
+        let cursor = start + written.len();
         self.close_undo_group(cx);
         self.replace_each(edits, cx);
         self.selections = Selection::cursor(self.buffer.clip_offset(cursor)).into();
+        // Its first stop is selected, to be filled in.
+        self.fill(snippet.into_iter().map(|it| (it, start)).collect(), cx);
         self.close_undo_group(cx);
     }
 
@@ -342,6 +356,7 @@ mod tests {
 
     fn item(label: &str, range: Range<usize>) -> Completion {
         Completion {
+            is_snippet: false,
             label: label.to_owned(),
             detail: None,
             filter: label.to_owned(),
@@ -495,6 +510,49 @@ mod tests {
             "{list:?}"
         );
         assert!(list.size.height < rows(MAX_ROWS) && list.size.height > rows(1));
+    }
+
+    #[gpui::test]
+    fn a_snippet_item_is_written_with_its_stops(cx: &mut TestAppContext) {
+        use crate::indent::tests::state;
+        let (editor, _, cx) = open("use a;\n\tx.\n", 10, cx);
+        let answer = |place: usize, items: Vec<Completion>, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| editor.show_completions(place, items, cx))
+        };
+        // Over the word being completed, after the edit that comes with it, and its
+        // lines indented as the one it is in.
+        cx.simulate_keystrokes("ctrl-space");
+        let mut each = item("each", 10..10);
+        each.edit.1 = "each(|${1:it}| {\n\t$0\n})".to_owned();
+        each.is_snippet = true;
+        each.additional = vec![(7..7, "use each;\n".to_owned())];
+        // Plain text that looks like a snippet is written as it is.
+        let mut plain = item("eaten", 10..10);
+        plain.edit.1 = "eat(${1:it})".to_owned();
+        assert!(answer(10, vec![each.clone(), plain], cx));
+        cx.simulate_input("e");
+        cx.simulate_input("a");
+        cx.simulate_keystrokes("enter");
+        let written = "use a;\nuse each;\n\tx.each(|[it>| {\n\t\t\n\t})\n";
+        assert_eq!(state(&editor, cx), written);
+        assert!(editor.read_with(cx, |editor, _| editor.fills_snippet()));
+        cx.simulate_input("card");
+        cx.simulate_keystrokes("tab");
+        let filled = "use a;\nuse each;\n\tx.each(|card| {\n\t\t|\n\t})\n";
+        assert_eq!(state(&editor, cx), filled);
+        // One step back for what was typed in it, one for the item with all it wrote.
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(state(&editor, cx), written);
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(state(&editor, cx), "use a;\n\tx.ea|\n");
+
+        cx.simulate_keystrokes("ctrl-space");
+        let mut plain = item("eaten", 10..12);
+        plain.edit.1 = "eat(${1:it})".to_owned();
+        assert!(answer(12, vec![plain], cx));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(&editor, cx), "use a;\n\tx.eat(${1:it})|\n");
+        assert!(!editor.read_with(cx, |editor, _| editor.fills_snippet()));
     }
 
     #[gpui::test]

@@ -195,6 +195,8 @@ pub struct Editor {
     pub(crate) auto_closed: crate::auto_close::AutoClosed,
     /// The snippet that is being filled in. See `filling.rs`.
     pub(crate) filling: Option<crate::filling::Filling>,
+    /// The name of the file, for the snippets that write it.
+    pub(crate) file_name: Option<String>,
     /// The brackets last shown. See `brackets.rs`.
     pub(crate) brackets: crate::brackets::BracketPair,
     /// What is selected, if it is words selected one after another from a cursor. See
@@ -338,6 +340,7 @@ impl Editor {
             marked: None,
             auto_closed: Default::default(),
             filling: None,
+            file_name: None,
             brackets: Default::default(),
             selected_words: None,
             selected_box: None,

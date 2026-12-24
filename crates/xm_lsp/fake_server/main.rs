@@ -617,6 +617,16 @@ fn main() {
                             "newText": "# dot\n",
                         }],
                     }));
+                    // A snippet, which also comes with an edit before it.
+                    items.push(json!({
+                        "label": "snip", "sortText": "9", "filterText": ".snip",
+                        "textEdit": {"range": {"start": dot, "end": position}, "newText": "(${1:a}, ${2:b})$0"},
+                        "insertTextFormat": 2,
+                        "additionalTextEdits": [{
+                            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+                            "newText": "# snip\n",
+                        }],
+                    }));
                 }
                 let result = json!({"isIncomplete": false, "items": items});
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));

@@ -9517,13 +9517,33 @@ fn completions_come_from_the_language_server_and_are_written(cx: &mut TestAppCon
     // item for that replaces the character, and comes with an edit somewhere else.
     cx.simulate_input(".");
     wait("the items", cx, &|cx| !shown(cx).is_empty());
-    assert_eq!(shown(cx), ["dot", "zero()", "zebra (at 0:12)"]);
+    assert_eq!(shown(cx), ["dot", "zero()", "zebra (at 0:12)", "snip"]);
     cx.simulate_input("d");
     assert_eq!(shown(cx), ["dot"]);
     cx.simulate_keystrokes("tab");
     assert_eq!(text(cx), "# dot\nwörld zebra->dot\nslow \n");
     cx.simulate_keystrokes("cmd-z");
     assert_eq!(text(cx), "wörld zebra.d\nslow \n");
+
+    // An item the server says is a snippet is written with its placeholders, the first
+    // selected, and Tab goes through its stops.
+    cx.simulate_keystrokes("backspace backspace");
+    cx.simulate_input(".");
+    wait("the items", cx, &|cx| shown(cx).len() == 4);
+    cx.simulate_input("s");
+    assert_eq!(shown(cx), ["snip"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(cx), "# snip\nwörld zebra(a, b)\nslow \n");
+    let selected =
+        |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |editor, _| editor.selected_text());
+    assert_eq!(selected(cx).as_deref(), Some("a"));
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(selected(cx).as_deref(), Some("b"));
+    cx.simulate_input("two");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input(";");
+    assert_eq!(text(cx), "# snip\nwörld zebra(one, two);\nslow \n");
 
     workspace.update(cx, |workspace, cx| workspace.stop_language_servers(cx));
 }

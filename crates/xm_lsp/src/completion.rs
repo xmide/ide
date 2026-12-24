@@ -2,7 +2,9 @@
 
 use std::ops::Range;
 
-use lsp_types::{CompletionItem, CompletionResponse, CompletionTextEdit, ServerCapabilities};
+use lsp_types::{
+    CompletionItem, CompletionResponse, CompletionTextEdit, InsertTextFormat, ServerCapabilities,
+};
 use serde_json::Value;
 
 use crate::PositionEncoding;
@@ -36,6 +38,9 @@ pub struct Completed {
     pub filter: String,
     /// What choosing it writes, and in place of what.
     pub edit: (Range<usize>, String),
+    /// Whether what it writes is a snippet, with places to fill in (`$1`, `${2:name}`),
+    /// which the client said it takes; else it is written as it is.
+    pub is_snippet: bool,
     /// Other replacements that come with it, elsewhere in the text: an import.
     pub additional: Vec<(Range<usize>, String)>,
 }
@@ -86,6 +91,7 @@ pub fn completion_items(
         };
         let additional = item.additional_text_edits.unwrap_or_default();
         Completed {
+            is_snippet: item.insert_text_format == Some(InsertTextFormat::SNIPPET),
             filter: item.filter_text.unwrap_or_else(|| item.label.clone()),
             label: item.label,
             detail: item.detail,
@@ -132,6 +138,9 @@ mod tests {
             {"label": "Wolf", "sortText": "0", "textEdit": {"range": at(1, 8, 10), "newText": "a::Wolf"},
              "additionalTextEdits": [{"range": at(0, 0, 6), "newText": "use a::Wolf;"}]},
             {"label": "woe", "textEdit": {"insert": at(1, 8, 10), "replace": at(1, 8, 12), "newText": "woe"}},
+            {"label": "wrap(…)", "sortText": "3", "insertText": "wrap(${1:it})$0", "insertTextFormat": 2},
+            {"label": "w$", "sortText": "4", "textEdit": {"range": at(1, 8, 10), "newText": "w$1"}, "insertTextFormat": 1},
+            {"label": "wx", "sortText": "5", "textEdit": {"range": at(1, 8, 10), "newText": "wx($0)"}, "insertTextFormat": 2},
         ]);
         let item = |label: &str, detail: Option<&str>, filter: &str, edit: (Range<usize>, &str)| {
             Completed {
@@ -139,8 +148,13 @@ mod tests {
                 detail: detail.map(str::to_owned),
                 filter: filter.to_owned(),
                 edit: (edit.0, edit.1.to_owned()),
+                is_snippet: false,
                 additional: Vec::new(),
             }
+        };
+        let snippet = |item: Completed| Completed {
+            is_snippet: true,
+            ..item
         };
         // The word is 15..18 in bytes: `ö` is two bytes and one UTF-16 unit.
         let mut wolf = item("Wolf", None, "Wolf", (15..18, "a::Wolf"));
@@ -149,6 +163,17 @@ mod tests {
             wolf,
             item("wörk()", None, "wörk", (15..18, "wörk")),
             item("world", Some("noun"), "world", (15..18, "world")),
+            // Snippets say so, from either place the text can be in; plain text with a
+            // `$` is plain text.
+            snippet(item(
+                "wrap(…)",
+                None,
+                "wrap(…)",
+                (15..18, "wrap(${1:it})$0"),
+            )),
+            item("w$", None, "w$", (15..18, "w$1")),
+            snippet(item("wx", None, "wx", (15..18, "wx($0)"))),
+            // Without a place in the order it has that of its label.
             item("woe", None, "woe", (15..18, "woe")),
         ];
         let utf16 = PositionEncoding::Utf16;

@@ -12,16 +12,17 @@ use std::path::Path;
 use lsp_types::{
     ClientCapabilities, CodeActionCapabilityResolveSupport, CodeActionClientCapabilities,
     CodeActionKindLiteralSupport, CodeActionLiteralSupport, CodeLensWorkspaceClientCapabilities,
-    DiagnosticClientCapabilities, DiagnosticTag, DiagnosticWorkspaceClientCapabilities,
-    DidChangeWatchedFilesClientCapabilities, DocumentSymbolClientCapabilities,
-    DynamicRegistrationClientCapabilities, FailureHandlingKind, FoldingRangeClientCapabilities,
-    GeneralClientCapabilities, HoverClientCapabilities, InlayHintClientCapabilities,
-    InlayHintWorkspaceClientCapabilities, MarkupKind, ParameterInformationSettings,
-    PrepareSupportDefaultBehavior, PublishDiagnosticsClientCapabilities, RenameClientCapabilities,
-    ResourceOperationKind, SemanticTokensWorkspaceClientCapabilities, ServerCapabilities,
-    SignatureHelpClientCapabilities, SignatureInformationSettings, TagSupport,
-    TextDocumentClientCapabilities, TextDocumentSyncCapability, TextDocumentSyncClientCapabilities,
-    TextDocumentSyncKind, Uri, WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
+    CompletionClientCapabilities, CompletionItemCapability, DiagnosticClientCapabilities,
+    DiagnosticTag, DiagnosticWorkspaceClientCapabilities, DidChangeWatchedFilesClientCapabilities,
+    DocumentSymbolClientCapabilities, DynamicRegistrationClientCapabilities, FailureHandlingKind,
+    FoldingRangeClientCapabilities, GeneralClientCapabilities, HoverClientCapabilities,
+    InlayHintClientCapabilities, InlayHintWorkspaceClientCapabilities, MarkupKind,
+    ParameterInformationSettings, PrepareSupportDefaultBehavior,
+    PublishDiagnosticsClientCapabilities, RenameClientCapabilities, ResourceOperationKind,
+    SemanticTokensWorkspaceClientCapabilities, ServerCapabilities, SignatureHelpClientCapabilities,
+    SignatureInformationSettings, TagSupport, TextDocumentClientCapabilities,
+    TextDocumentSyncCapability, TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri,
+    WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
     WorkspaceFileOperationsClientCapabilities, WorkspaceSymbolClientCapabilities,
 };
 use serde_json::{Value, json};
@@ -42,6 +43,14 @@ pub fn client_capabilities() -> ClientCapabilities {
                 ..TextDocumentSyncClientCapabilities::default()
             }),
             // The first is the one preferred.
+            // Items may be snippets, with places to go through (see `completion.rs`).
+            completion: Some(CompletionClientCapabilities {
+                completion_item: Some(CompletionItemCapability {
+                    snippet_support: Some(true),
+                    ..CompletionItemCapability::default()
+                }),
+                ..CompletionClientCapabilities::default()
+            }),
             hover: Some(HoverClientCapabilities {
                 content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
                 ..HoverClientCapabilities::default()

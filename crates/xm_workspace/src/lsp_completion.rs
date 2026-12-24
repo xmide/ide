@@ -25,6 +25,12 @@ impl Workspace {
         let Some(file) = self.open_files.iter().find(of_view) else {
             return;
         };
+        // For the snippets that write the name of the file: it may have changed since.
+        let name = file
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        editor.update(cx, |editor, _| editor.set_file_name(name));
         for running in &self.language_servers {
             let open = running.documents.iter().find(|open| open.path == file.path);
             let (Some(server), Some(open)) = (&running.server, open) else {
@@ -67,6 +73,7 @@ impl Workspace {
                     filter: item.filter,
                     edit: item.edit,
                     additional: item.additional,
+                    is_snippet: item.is_snippet,
                 };
                 let items: Vec<Completion> = items.into_iter().map(item).collect();
                 let _ = editor.update(cx, |editor, cx| editor.show_completions(place, items, cx));
