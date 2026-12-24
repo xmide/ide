@@ -35,7 +35,7 @@ impl Editor {
 
     /// The blocks of the text that can be folded: those it was given, or else those its
     /// indentation tells.
-    fn blocks(&self) -> Vec<Block> {
+    pub(crate) fn blocks(&self) -> Vec<Block> {
         // Given for a text that has changed since, some may be of lines it has no more.
         let lines = self.buffer.line_count();
         match &self.given_blocks {

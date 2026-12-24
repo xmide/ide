@@ -265,6 +265,12 @@ pub struct Editor {
     pub(crate) wrap_width: Option<usize>,
     /// What Toggle Word Wrap chose for this editor, in place of what the settings say.
     wrap_override: Option<bool>,
+    /// What Toggle Sticky Scroll chose for this editor. See `sticky.rs`.
+    pub(crate) sticky_override: Option<bool>,
+    /// The blocks the fixed lines are taken from, and the text they are of.
+    pub(crate) sticky_blocks: Option<((u64, bool), Vec<crate::fold::Block>)>,
+    #[cfg(test)]
+    pub(crate) drawn_sticky: std::cell::RefCell<Vec<crate::sticky::Fixed>>,
     /// The text of each row last drawn, for tests to look at.
     #[cfg(test)]
     pub(crate) drawn_rows: std::cell::RefCell<Vec<String>>,
@@ -371,6 +377,10 @@ impl Editor {
             gutter_pointed: false,
             wrap_width: None,
             wrap_override: None,
+            sticky_override: None,
+            sticky_blocks: None,
+            #[cfg(test)]
+            drawn_sticky: Default::default(),
             #[cfg(test)]
             drawn_rows: Default::default(),
             widest_line_seen: px(0.0),
@@ -2059,6 +2069,10 @@ impl Render for Editor {
         let signature = self.render_signature(window, cx);
         let popup = self.has_hover() || self.has_completions() || self.has_signature();
         let find_bar = self.render_find_bar(cx);
+        let sticky = match single_line {
+            true => None,
+            false => self.render_sticky(shift_up, wrap_width, cx),
+        };
         let root = handle_actions(div(), !single_line, several, popup, cx);
         let root = match single_line {
             true => root,
@@ -2085,6 +2099,7 @@ impl Render for Editor {
             .line_height(row_height)
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(text)
+            .children(sticky)
             .children(marker_tooltip)
             .children(find_bar)
     }

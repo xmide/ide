@@ -55,6 +55,7 @@ mod scroll;
 pub mod settings;
 mod signature;
 mod snippet;
+mod sticky;
 mod wrap;
 
 pub use actions::*;

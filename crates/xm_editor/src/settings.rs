@@ -43,6 +43,7 @@ const TAB_SIZE_KEY: &str = "editor.tab_size";
 const INSERT_SPACES_KEY: &str = "editor.insert_spaces";
 const AUTO_CLOSE_KEY: &str = "editor.auto_close";
 const WORD_WRAP_KEY: &str = "editor.word_wrap";
+const STICKY_SCROLL_KEY: &str = "editor.sticky_scroll";
 const OCCURRENCES_HIGHLIGHT_KEY: &str = "editor.occurrences_highlight";
 const INLAY_HINTS_KEY: &str = "editor.inlay_hints";
 const SEMANTIC_HIGHLIGHTING_KEY: &str = "editor.semantic_highlighting";
@@ -109,6 +110,13 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
              scrolled to. Toggle Word Wrap changes it for one editor.",
         ),
         (
+            STICKY_SCROLL_KEY,
+            Kind::Bool,
+            Set::Bool(true),
+            "Whether the lines that open the blocks around the text in sight stay at the top \
+             of the editor while it is scrolled. Toggle Sticky Scroll changes it for one editor.",
+        ),
+        (
             OCCURRENCES_HIGHLIGHT_KEY,
             Kind::Bool,
             Set::Bool(true),
@@ -167,6 +175,7 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
                 INSERT_SPACES_KEY,
                 AUTO_CLOSE_KEY,
                 WORD_WRAP_KEY,
+                STICKY_SCROLL_KEY,
                 OCCURRENCES_HIGHLIGHT_KEY,
                 INLAY_HINTS_KEY,
                 SEMANTIC_HIGHLIGHTING_KEY,
@@ -194,6 +203,8 @@ pub struct EditorOptions {
     pub auto_close: bool,
     /// Whether long lines go on in the rows below. See `wrap.rs`.
     pub word_wrap: bool,
+    /// Whether the lines that open the blocks around the text in sight stay at the top.
+    pub sticky_scroll: bool,
     /// Whether the uses of the symbol at the cursor are marked. The editor only carries
     /// it: whoever knows the uses reads it.
     pub occurrences_highlight: bool,
@@ -222,6 +233,7 @@ impl Default for EditorOptions {
             indentation_is_set: false,
             auto_close: true,
             word_wrap: false,
+            sticky_scroll: true,
             occurrences_highlight: true,
             inlay_hints: true,
             semantic_highlighting: true,
@@ -263,6 +275,7 @@ impl EditorOptions {
             indentation_is_set: values.of_language(INSERT_SPACES_KEY).is_some(),
             auto_close: values.get(AUTO_CLOSE_KEY, true),
             word_wrap: values.get(WORD_WRAP_KEY, false),
+            sticky_scroll: values.get(STICKY_SCROLL_KEY, true),
             occurrences_highlight: values.get(OCCURRENCES_HIGHLIGHT_KEY, true),
             inlay_hints: values.get(INLAY_HINTS_KEY, true),
             semantic_highlighting: values.get(SEMANTIC_HIGHLIGHTING_KEY, true),

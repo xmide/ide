@@ -81,6 +81,7 @@ actions!(
         ToggleBlockComment,
         GoToBracket,
         ToggleWordWrap,
+        ToggleStickyScroll,
         MovePageUp,
         MovePageDown,
         SelectPageUp,
@@ -295,6 +296,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.toggle_word_wrap",
         "Toggle Word Wrap",
         ToggleWordWrap,
+    )?;
+    registry.register(
+        "editor.toggle_sticky_scroll",
+        "View: Toggle Sticky Scroll",
+        ToggleStickyScroll,
     )?;
     registry.register("editor.move_page_up", "Cursor Page Up", MovePageUp)?;
     registry.register("editor.move_page_down", "Cursor Page Down", MovePageDown)?;
@@ -620,6 +626,9 @@ pub(crate) fn handle_actions(
         .on_action(
             cx.listener(|editor, _: &ToggleWordWrap, _window, cx| editor.toggle_word_wrap(cx)),
         )
+        .on_action(cx.listener(|editor, _: &ToggleStickyScroll, _window, cx| {
+            editor.toggle_sticky_scroll(cx)
+        }))
         .on_action(cx.listener(|editor, _: &Fold, _, cx| editor.fold(cx)))
         .on_action(cx.listener(|editor, _: &Unfold, _, cx| editor.unfold(cx)))
         .on_action(cx.listener(|editor, _: &FoldAll, _, cx| editor.fold_all(cx)))
