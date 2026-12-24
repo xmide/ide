@@ -11,17 +11,17 @@ use std::path::Path;
 
 use lsp_types::{
     ClientCapabilities, CodeActionCapabilityResolveSupport, CodeActionClientCapabilities,
-    CodeActionKindLiteralSupport, CodeActionLiteralSupport, DiagnosticClientCapabilities,
-    DiagnosticTag, DiagnosticWorkspaceClientCapabilities, DidChangeWatchedFilesClientCapabilities,
-    DocumentSymbolClientCapabilities, DynamicRegistrationClientCapabilities, FailureHandlingKind,
-    FoldingRangeClientCapabilities, GeneralClientCapabilities, HoverClientCapabilities,
-    InlayHintClientCapabilities, InlayHintWorkspaceClientCapabilities, MarkupKind,
-    ParameterInformationSettings, PrepareSupportDefaultBehavior,
-    PublishDiagnosticsClientCapabilities, RenameClientCapabilities, ResourceOperationKind,
-    SemanticTokensWorkspaceClientCapabilities, ServerCapabilities, SignatureHelpClientCapabilities,
-    SignatureInformationSettings, TagSupport, TextDocumentClientCapabilities,
-    TextDocumentSyncCapability, TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri,
-    WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
+    CodeActionKindLiteralSupport, CodeActionLiteralSupport, CodeLensWorkspaceClientCapabilities,
+    DiagnosticClientCapabilities, DiagnosticTag, DiagnosticWorkspaceClientCapabilities,
+    DidChangeWatchedFilesClientCapabilities, DocumentSymbolClientCapabilities,
+    DynamicRegistrationClientCapabilities, FailureHandlingKind, FoldingRangeClientCapabilities,
+    GeneralClientCapabilities, HoverClientCapabilities, InlayHintClientCapabilities,
+    InlayHintWorkspaceClientCapabilities, MarkupKind, ParameterInformationSettings,
+    PrepareSupportDefaultBehavior, PublishDiagnosticsClientCapabilities, RenameClientCapabilities,
+    ResourceOperationKind, SemanticTokensWorkspaceClientCapabilities, ServerCapabilities,
+    SignatureHelpClientCapabilities, SignatureInformationSettings, TagSupport,
+    TextDocumentClientCapabilities, TextDocumentSyncCapability, TextDocumentSyncClientCapabilities,
+    TextDocumentSyncKind, Uri, WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
     WorkspaceFileOperationsClientCapabilities, WorkspaceSymbolClientCapabilities,
 };
 use serde_json::{Value, json};
@@ -52,6 +52,7 @@ pub fn client_capabilities() -> ClientCapabilities {
             }),
             inlay_hint: Some(InlayHintClientCapabilities::default()),
             call_hierarchy: Some(Default::default()),
+            code_lens: Some(Default::default()),
             type_hierarchy: Some(Default::default()),
             semantic_tokens: Some(crate::semantic::client_semantic_tokens()),
             signature_help: Some(SignatureHelpClientCapabilities {
@@ -128,6 +129,9 @@ pub fn client_capabilities() -> ClientCapabilities {
                 refresh_support: Some(true),
             }),
             semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities {
+                refresh_support: Some(true),
+            }),
+            code_lens: Some(CodeLensWorkspaceClientCapabilities {
                 refresh_support: Some(true),
             }),
             did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {

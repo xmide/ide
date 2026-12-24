@@ -16,6 +16,7 @@
 
 mod call_hierarchy;
 mod code_action;
+mod code_lens;
 mod completion;
 mod configuration;
 mod connection;
@@ -46,6 +47,9 @@ pub use call_hierarchy::{
 pub use code_action::{
     CodeAction, ServerCommand, code_actions, provides_code_actions, resolved_code_action,
     resolves_code_actions, runs_command,
+};
+pub use code_lens::{
+    CodeLens, code_lenses, provides_code_lenses, resolved_code_lens, resolves_code_lenses,
 };
 pub use completion::{Completed, completion_items, completion_triggers, provides_completion};
 pub use configuration::{configuration_answer, settings_over};

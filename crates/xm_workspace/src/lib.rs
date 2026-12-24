@@ -84,6 +84,7 @@ mod languages;
 mod line_messages;
 mod lsp_call_hierarchy;
 mod lsp_code_actions;
+mod lsp_code_lenses;
 mod lsp_completion;
 mod lsp_definition;
 mod lsp_folding;
@@ -729,6 +730,8 @@ pub struct Workspace {
     inlay_hints: lsp_inlay_hints::InlayHints,
     /// The semantic tokens of the active file. See `lsp_semantic_tokens.rs`.
     semantic_tokens: lsp_semantic_tokens::SemanticTokens,
+    /// The code lenses of the active file. See `lsp_code_lenses.rs`.
+    code_lenses: lsp_code_lenses::CodeLenses,
     /// The uses of the symbol at the cursor. See `lsp_highlights.rs`.
     symbol_uses: lsp_highlights::SymbolUses,
     /// The window this workspace was made in, for what a language server asks to have done
@@ -988,6 +991,7 @@ impl Workspace {
             outline: lsp_outline::Outline::default(),
             inlay_hints: lsp_inlay_hints::InlayHints::default(),
             semantic_tokens: lsp_semantic_tokens::SemanticTokens::default(),
+            code_lenses: lsp_code_lenses::CodeLenses::default(),
             symbol_uses: lsp_highlights::SymbolUses::default(),
             main_window: window.window_handle(),
             debug_sessions: Vec::new(),
@@ -1143,6 +1147,7 @@ impl Workspace {
             this.look_for_outline(cx);
             this.look_for_inlay_hints(cx);
             this.look_for_semantic_tokens(cx);
+            this.look_for_code_lenses(cx);
         })
         .detach();
         // The pane draws the tab but cannot ask its view anything, so the editor's state

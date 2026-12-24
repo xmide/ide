@@ -442,6 +442,10 @@ impl Workspace {
         clicked: &DecorationClicked,
         cx: &mut Context<Self>,
     ) {
+        // A lens of a language server, which is no decorator's.
+        if clicked.owner == crate::lsp_code_lenses::owner() {
+            return self.code_lens_clicked(&clicked.action, cx);
+        }
         let document = editor.read(cx).document();
         // A decorator's sets are named `<owner>:<set>`.
         let of = |open: &&DecoratedFile| {

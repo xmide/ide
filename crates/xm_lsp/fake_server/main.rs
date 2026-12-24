@@ -71,6 +71,12 @@
 //!   `one` where it is asked, or nothing on the third line; the types made from `x` are
 //!   `subtype of x`, and `x` is made from `supertype of x`; a name that has three `of` has
 //!   neither.
+//! - `--lenses`: it gives code lenses, and what they say later. Those of a document are
+//!   three: above the first line, `asked N`, with how many times lenses were asked for,
+//!   which runs `fake.write` to write `lens `; above the second, one that says nothing
+//!   until it is resolved, when it is `Later` and writes `late `; and there too `Foreign`,
+//!   whose command is not one of the server's. Asked to hover on the eighth line, it asks
+//!   the client to ask for the lenses again. `fake.write` is run as with `--actions`.
 //! - `--semantic`: it tells semantic tokens, of the kinds `type`, `lifetime` (which is not
 //!   of the protocol) and `function`. Asked for those of a document, it says that the
 //!   first three characters of the first line are a type, the first three of the second
@@ -347,6 +353,8 @@ fn main() {
     let mut outlines = 0;
     // How many times the inlay hints of a document were asked for.
     let mut inlays = 0;
+    // How many times the code lenses of a document were asked for.
+    let mut lenses = 0;
     // How many times the calls of a function were asked for.
     let mut calls = 0;
     // How many times the semantic tokens of a document were asked for.
@@ -392,6 +400,10 @@ fn main() {
             waiting.told(method, &message["params"]);
         }
         let line = message["params"]["position"]["line"].as_u64();
+        if told("--lenses") && method == Some("textDocument/hover") && line == Some(7) {
+            let refresh = "workspace/codeLens/refresh";
+            send(json!({"jsonrpc": "2.0", "id": "lenses", "method": refresh}));
+        }
         if told("--semantic") && method == Some("textDocument/hover") && line == Some(6) {
             let refresh = "workspace/semanticTokens/refresh";
             send(json!({"jsonrpc": "2.0", "id": "tokens", "method": refresh}));
@@ -474,6 +486,11 @@ fn main() {
                     },
                     "serverInfo": {"name": "fake", "version": folder.to_string_lossy()},
                 });
+                if told("--lenses") {
+                    result["capabilities"]["codeLensProvider"] = json!({"resolveProvider": true});
+                    result["capabilities"]["executeCommandProvider"] =
+                        json!({"commands": ["fake.write"]});
+                }
                 if told("--actions") {
                     result["capabilities"]["codeActionProvider"] = json!({"resolveProvider": true});
                     result["capabilities"]["executeCommandProvider"] =
@@ -742,6 +759,25 @@ fn main() {
                     json!([call])
                 };
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/codeLens") => {
+                lenses += 1;
+                let here = &message["params"]["textDocument"]["uri"];
+                let range = |line: u32| json!({"start": {"line": line, "character": 0}, "end": {"line": line, "character": 3}});
+                let write = json!({"title": format!("asked {lenses}"), "command": "fake.write", "arguments": [here, "lens "]});
+                let foreign = json!({"title": "Foreign", "command": "editor.foreign"});
+                let result = json!([
+                    {"range": range(0), "command": write},
+                    {"range": range(1), "data": here},
+                    {"range": range(1), "command": foreign},
+                ]);
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("codeLens/resolve") => {
+                let mut lens = message["params"].clone();
+                let here = lens["data"].clone();
+                lens["command"] = json!({"title": "Later", "command": "fake.write", "arguments": [here, "late "]});
+                send(json!({"jsonrpc": "2.0", "id": id, "result": lens}));
             }
             Some("textDocument/semanticTokens/full") => {
                 tokens += 1;

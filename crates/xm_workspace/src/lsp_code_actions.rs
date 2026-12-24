@@ -369,7 +369,12 @@ impl Workspace {
 
     /// Has the language server started as `server` run a command of its own. The user is
     /// told if it is not one of its commands, or if it fails.
-    fn run_server_command(&mut self, server: u64, command: &ServerCommand, cx: &mut Context<Self>) {
+    pub(crate) fn run_server_command(
+        &mut self,
+        server: u64,
+        command: &ServerCommand,
+        cx: &mut Context<Self>,
+    ) {
         let warning = NotificationLevel::Warning;
         let running = self.language_servers.iter().find(|it| it.serial == server);
         let Some(running) = running.and_then(|it| it.server.as_ref()) else {

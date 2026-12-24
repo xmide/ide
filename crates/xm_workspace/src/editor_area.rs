@@ -88,6 +88,7 @@ impl EditorArea {
             this.look_for_outline(cx);
             this.look_for_inlay_hints(cx);
             this.look_for_semantic_tokens(cx);
+            this.look_for_code_lenses(cx);
         })
         .detach();
         pane

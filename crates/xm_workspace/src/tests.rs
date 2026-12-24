@@ -10374,6 +10374,110 @@ fn a_server_without_a_hierarchy_is_said_to_the_user(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn code_lenses_are_drawn_above_their_lines_and_a_click_runs_them(cx: &mut TestAppContext) {
+    let (_folder, workspace, editor, cx) = open_cards("lsp-lenses", &["--lenses"], cx);
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| workspace.code_lenses_shown(&editor, cx))
+    };
+    // The line each is above and what it says.
+    let said = |cx: &mut gpui::VisualTestContext| {
+        let said = shown(cx).into_iter().map(|(line, text, _)| (line, text));
+        said.collect::<Vec<_>>()
+    };
+    let lens = |line: usize, text: &str| (line, text.to_owned());
+    let waits = |what: &str, wanted: &[(usize, String)], cx: &mut gpui::VisualTestContext| {
+        wait_until(&workspace, what, cx, &|cx| {
+            cx.executor()
+                .advance_clock(crate::asked_diagnostics::TYPING_PAUSE);
+            said(cx) == wanted
+        });
+    };
+    let text =
+        |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |editor, _| editor.buffer().text());
+    // A click on the lens that says `title`, as the editor tells it.
+    let click = |title: &str, cx: &mut gpui::VisualTestContext| {
+        let lens = shown(cx).into_iter().find(|(_, text, _)| text == title);
+        let action = lens
+            .and_then(|(.., action)| action)
+            .expect("it can be clicked");
+        editor.update(cx, |_, cx| {
+            cx.emit(xm_editor::DecorationClicked {
+                owner: crate::lsp_code_lenses::owner(),
+                action: action.into(),
+            })
+        });
+    };
+
+    // Those of the file, the one that said nothing at first with what it says later.
+    let first = [lens(0, "asked 1"), lens(1, "Later"), lens(1, "Foreign")];
+    waits("the lenses", &first, cx);
+    // They move with what is typed (one at the very start of the text stays there, as a
+    // marker of the gutter does), and a moment later the server is asked again.
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("zero\n");
+    assert_eq!(
+        said(cx),
+        [lens(0, "asked 1"), lens(2, "Later"), lens(2, "Foreign")]
+    );
+    let second = [lens(0, "asked 2"), lens(1, "Later"), lens(1, "Foreign")];
+    waits("the lenses of the new text", &second, cx);
+    // Nobody is asked while nothing changes, until the server says its lenses are others.
+    cx.simulate_keystrokes("right left");
+    cx.executor()
+        .advance_clock(crate::asked_diagnostics::TYPING_PAUSE * 4);
+    assert_eq!(said(cx), second);
+    workspace.update(cx, |workspace, _| {
+        let mut servers = workspace.language_servers.iter();
+        let server = servers.find_map(|it| it.server.as_ref()).unwrap();
+        let params = serde_json::json!({"position": {"line": 7, "character": 0}});
+        server.request("textDocument/hover", params, |_| {});
+    });
+    let third = [lens(0, "asked 3"), lens(1, "Later"), lens(1, "Foreign")];
+    waits("the lenses asked for again", &third, cx);
+
+    // A click has the server run the command of the lens: here it writes in the file.
+    click("Later", cx);
+    wait_until(&workspace, "what it writes", cx, &|cx| {
+        text(cx) == "late zero\none\ntwo\n\n"
+    });
+    // One whose command is not the server's runs nothing, and the user is told.
+    click("Foreign", cx);
+    wait_until(&workspace, "being told", cx, &|cx| {
+        told(cx) == ["The language server does not run the command editor.foreign."]
+    });
+    // A lens of an answer before the last, still drawn somewhere, runs nothing.
+    let old = shown(cx)[0].2.clone().unwrap();
+    waits(
+        "other lenses",
+        &[lens(0, "asked 4"), lens(1, "Later"), lens(1, "Foreign")],
+        cx,
+    );
+    let before = text(cx);
+    workspace.update(cx, |workspace, cx| workspace.code_lens_clicked(&old, cx));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(crate::asked_diagnostics::TYPING_PAUSE * 4);
+    cx.run_until_parked();
+    assert_eq!(text(cx), before);
+}
+
+#[gpui::test]
+fn code_lenses_are_not_drawn_when_the_setting_says_so(cx: &mut TestAppContext) {
+    let settings = TestFolder::new("lsp-lenses-off-settings", &["settings.toml"]);
+    let file = settings.0.join("settings.toml");
+    std::fs::write(&file, "editor.code_lens = false\n").unwrap();
+    let mut registry = xm_settings::SettingsRegistry::default();
+    xm_editor::register_settings(&mut registry).unwrap();
+    cx.update(|cx| init_settings(registry, Some(file), cx));
+    let (_folder, workspace, editor, cx) = open_cards("lsp-lenses-off", &["--lenses"], cx);
+    // Whatever the server was asked is answered when the next thing it is asked is.
+    uses_after_a_rest(&workspace, &editor, cx);
+    let shown = workspace.read_with(cx, |workspace, cx| workspace.code_lenses_shown(&editor, cx));
+    assert_eq!(shown, []);
+}
+
+#[gpui::test]
 fn semantic_tokens_colour_the_text_over_its_syntax_and_follow_what_is_typed(
     cx: &mut TestAppContext,
 ) {

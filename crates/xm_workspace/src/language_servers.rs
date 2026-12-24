@@ -531,9 +531,10 @@ impl Workspace {
                 let refresh = method == "workspace/diagnostic/refresh";
                 let new_hints = method == "workspace/inlayHint/refresh";
                 let new_tokens = method == "workspace/semanticTokens/refresh";
+                let new_lenses = method == "workspace/codeLens/refresh";
                 let answer = if method == "workspace/configuration" {
                     Ok(configuration_answer(running.settings.as_ref(), &params))
-                } else if refresh || new_hints || new_tokens {
+                } else if refresh || new_hints || new_tokens || new_lenses {
                     Ok(Value::Null)
                 } else {
                     let answer = running.watchers.answer(&method, &params);
@@ -547,6 +548,9 @@ impl Workspace {
                 }
                 if new_tokens {
                     self.look_again_for_semantic_tokens(false, cx);
+                }
+                if new_lenses {
+                    self.look_again_for_code_lenses(false, cx);
                 }
                 if refresh {
                     self.refresh_asked_diagnostics(serial, cx);

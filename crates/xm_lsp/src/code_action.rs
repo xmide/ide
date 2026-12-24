@@ -55,7 +55,7 @@ pub struct ServerCommand {
 }
 
 impl ServerCommand {
-    fn read(command: &Value, arguments: &Value) -> Option<Self> {
+    pub(crate) fn read(command: &Value, arguments: &Value) -> Option<Self> {
         Some(Self {
             name: command.as_str()?.to_owned(),
             arguments: arguments.as_array().cloned().unwrap_or_default(),

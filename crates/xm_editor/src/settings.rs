@@ -46,6 +46,7 @@ const WORD_WRAP_KEY: &str = "editor.word_wrap";
 const OCCURRENCES_HIGHLIGHT_KEY: &str = "editor.occurrences_highlight";
 const INLAY_HINTS_KEY: &str = "editor.inlay_hints";
 const SEMANTIC_HIGHLIGHTING_KEY: &str = "editor.semantic_highlighting";
+const CODE_LENS_KEY: &str = "editor.code_lens";
 /// Read by what saves the file: the editor only says that there is such a setting.
 pub const FORMAT_ON_SAVE_KEY: &str = "editor.format_on_save";
 const CURSOR_BLINK_KEY: &str = "editor.cursor_blink";
@@ -129,6 +130,13 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
              type or a function, colours it over the colours of the syntax.",
         ),
         (
+            CODE_LENS_KEY,
+            Kind::Bool,
+            Set::Bool(true),
+            "Whether what a language server says above lines is shown there, such as how \
+             many times a function is used: a click on it runs what it offers.",
+        ),
+        (
             FORMAT_ON_SAVE_KEY,
             Kind::Bool,
             Set::Bool(false),
@@ -162,6 +170,7 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
                 OCCURRENCES_HIGHLIGHT_KEY,
                 INLAY_HINTS_KEY,
                 SEMANTIC_HIGHLIGHTING_KEY,
+                CODE_LENS_KEY,
                 FORMAT_ON_SAVE_KEY,
             ]
             .contains(&key),
@@ -194,6 +203,9 @@ pub struct EditorOptions {
     /// Whether the semantic tokens of language servers colour the text. The editor only
     /// carries it too.
     pub semantic_highlighting: bool,
+    /// Whether the code lenses of language servers are shown above lines. The editor only
+    /// carries it too.
+    pub code_lens: bool,
     /// Whether the cursor blinks, and how long each half of it takes.
     pub cursor_blink: bool,
     pub cursor_blink_interval: Duration,
@@ -213,6 +225,7 @@ impl Default for EditorOptions {
             occurrences_highlight: true,
             inlay_hints: true,
             semantic_highlighting: true,
+            code_lens: true,
             cursor_blink: true,
             cursor_blink_interval: CURSOR_BLINK_INTERVAL,
         }
@@ -253,6 +266,7 @@ impl EditorOptions {
             occurrences_highlight: values.get(OCCURRENCES_HIGHLIGHT_KEY, true),
             inlay_hints: values.get(INLAY_HINTS_KEY, true),
             semantic_highlighting: values.get(SEMANTIC_HIGHLIGHTING_KEY, true),
+            code_lens: values.get(CODE_LENS_KEY, true),
             cursor_blink: values.get(CURSOR_BLINK_KEY, true),
             cursor_blink_interval: Duration::from_millis(interval),
         }
