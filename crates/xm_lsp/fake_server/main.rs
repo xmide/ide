@@ -62,6 +62,11 @@
 //!   in it, a method that is the first three characters of the second line; and `last`, a
 //!   variable that is the start of the third line, given first.
 //!
+//! - `--calls`: it gives the call hierarchy. Asked what is at a place, it answers a function
+//!   named `one` there, or nothing on the third line. The calls made to a function named
+//!   `x` are those of `caller of x`, written at the start of the second line of its file,
+//!   and those `x` makes are to `callee of x`, written there too; a name that has three
+//!   `of` has no calls. Each says how many times calls were asked for (`asked 2`).
 //! - `--semantic`: it tells semantic tokens, of the kinds `type`, `lifetime` (which is not
 //!   of the protocol) and `function`. Asked for those of a document, it says that the
 //!   first three characters of the first line are a type, the first three of the second
@@ -338,6 +343,8 @@ fn main() {
     let mut outlines = 0;
     // How many times the inlay hints of a document were asked for.
     let mut inlays = 0;
+    // How many times the calls of a function were asked for.
+    let mut calls = 0;
     // How many times the semantic tokens of a document were asked for.
     let mut tokens = 0;
     let mut shut_down = false;
@@ -476,6 +483,9 @@ fn main() {
                 }
                 if told("--outline") {
                     result["capabilities"]["documentSymbolProvider"] = json!(true);
+                }
+                if told("--calls") {
+                    result["capabilities"]["callHierarchyProvider"] = json!(true);
                 }
                 if told("--semantic") {
                     result["capabilities"]["semanticTokensProvider"] = json!({
@@ -665,6 +675,45 @@ fn main() {
                         "children": [two],
                     },
                 ]);
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/prepareCallHierarchy") => {
+                let params = &message["params"];
+                let line = params["position"]["line"].as_u64().unwrap_or_default();
+                let range = json!({"start": {"line": line, "character": 0}, "end": {"line": line, "character": 3}});
+                let item = json!({
+                    "name": "one", "kind": 12, "uri": params["textDocument"]["uri"],
+                    "range": range, "selectionRange": range, "data": {"line": line},
+                });
+                let result = if line == 2 {
+                    json!(null)
+                } else {
+                    json!([item])
+                };
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some(method @ ("callHierarchy/incomingCalls" | "callHierarchy/outgoingCalls")) => {
+                calls += 1;
+                let of = &message["params"]["item"];
+                let name = of["name"].as_str().unwrap_or_default();
+                let incoming = method.ends_with("incomingCalls");
+                let (word, other) = if incoming {
+                    ("caller", "from")
+                } else {
+                    ("callee", "to")
+                };
+                let range = json!({"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 3}});
+                let item = json!({
+                    "name": format!("{word} of {name}"), "kind": 12, "uri": of["uri"],
+                    "detail": format!("asked {calls}"),
+                    "range": range, "selectionRange": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}},
+                });
+                let call = json!({other: item, "fromRanges": [range]});
+                let result = if name.matches(" of ").count() >= 3 {
+                    json!([])
+                } else {
+                    json!([call])
+                };
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
             Some("textDocument/semanticTokens/full") => {

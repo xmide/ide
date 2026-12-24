@@ -10053,6 +10053,134 @@ fn breadcrumbs_are_not_there_when_the_setting_says_so(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("breadcrumbs").is_none());
 }
 
+/// The tree of the call hierarchy, a node a line: its name after two spaces for each node
+/// over it, and what is known of its calls.
+fn call_tree(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    use crate::lsp_call_hierarchy::Calls;
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        let Some(hierarchy) = workspace.call_hierarchy() else {
+            return Vec::new();
+        };
+        let line = |node: usize| {
+            let node = &hierarchy.nodes[node];
+            let calls = match &node.calls {
+                Calls::Unasked => "?".to_owned(),
+                Calls::Asking => "...".to_owned(),
+                Calls::Known(calls) => calls.len().to_string(),
+            };
+            format!("{}{} {calls}", "  ".repeat(node.depth), node.item.name)
+        };
+        hierarchy.rows(&|_| false).into_iter().map(line).collect()
+    })
+}
+
+#[gpui::test]
+fn the_call_hierarchy_is_a_tree_that_asks_for_the_calls_of_what_is_opened(cx: &mut TestAppContext) {
+    let (_folder, workspace, editor, cx) = open_cards("lsp-calls", &["--calls"], cx);
+    let waits = |what: &str, wanted: &[&str], cx: &mut gpui::VisualTestContext| {
+        wait_until(&workspace, what, cx, &|cx| {
+            call_tree(&workspace, cx) == wanted
+        });
+    };
+    // What is at the cursor, and at once what calls it: nothing more is asked for.
+    cx.simulate_keystrokes("shift-alt-h");
+    waits("the calls made to it", &["one 1", "  caller of one ?"], cx);
+    // The calls of a node are asked for when it is opened, once.
+    let asks = |node: usize, cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.ask_calls(node, cx));
+    };
+    asks(1, cx);
+    asks(1, cx);
+    let two = [
+        "one 1",
+        "  caller of one 1",
+        "    caller of caller of one ?",
+    ];
+    waits("the calls made to its caller", &two, cx);
+    asks(2, cx);
+    wait_until(&workspace, "one more", cx, &|cx| {
+        call_tree(&workspace, cx).len() == 4
+    });
+    asks(3, cx);
+    let all = [
+        "one 1",
+        "  caller of one 1",
+        "    caller of caller of one 1",
+        "      caller of caller of caller of one 0",
+    ];
+    waits("the calls of all of them", &all, cx);
+    let asked = workspace.read_with(cx, |workspace, _| {
+        let nodes = &workspace.call_hierarchy().unwrap().nodes;
+        nodes
+            .iter()
+            .map(|node| node.item.detail.clone())
+            .collect::<Vec<_>>()
+    });
+    let asked: Vec<_> = asked.iter().map(|it| it.as_deref()).collect();
+    assert_eq!(
+        asked,
+        [None, Some("asked 1"), Some("asked 2"), Some("asked 3")]
+    );
+    // Closed, a node hides what is under it.
+    let rows = workspace.read_with(cx, |workspace, _| {
+        workspace.call_hierarchy().unwrap().rows(&|node| node == 1)
+    });
+    assert_eq!(rows, [0, 1]);
+
+    // Going to a call shows where it is written: the second line of the caller's file.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.go_to_call(1, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.selection().head()),
+        4
+    );
+    // And to a root, where its name is.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.go_to_call(0, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.selection().head()),
+        0
+    );
+
+    // The other way: what it calls, from the root again. The next tree is that way too.
+    workspace.update(cx, |workspace, cx| workspace.set_call_direction(false, cx));
+    waits("the calls it makes", &["one 1", "  callee of one ?"], cx);
+    workspace.update(cx, |workspace, cx| workspace.set_call_direction(false, cx));
+    cx.simulate_keystrokes("down shift-alt-h");
+    wait_until(&workspace, "another tree", cx, &|cx| {
+        let hierarchy = workspace.read_with(cx, |workspace, _| {
+            let hierarchy = workspace.call_hierarchy().unwrap();
+            (hierarchy.serial, hierarchy.incoming)
+        });
+        hierarchy == (3, false)
+    });
+    waits("again", &["one 1", "  callee of one ?"], cx);
+
+    // On a line with no function the user is told, and the tree stays.
+    cx.simulate_keystrokes("down shift-alt-h");
+    wait_until(&workspace, "being told", cx, &|cx| {
+        told(cx).contains(&"Nothing here to show the calls of.".to_owned())
+    });
+    assert_eq!(call_tree(&workspace, cx), ["one 1", "  callee of one ?"]);
+}
+
+#[gpui::test]
+fn a_server_without_a_call_hierarchy_is_said_to_the_user(cx: &mut TestAppContext) {
+    let (_folder, workspace, _editor, cx) = open_cards("lsp-no-calls", &[], cx);
+    cx.simulate_keystrokes("shift-alt-h");
+    wait_until(&workspace, "being told", cx, &|cx| {
+        let told = told(cx);
+        told.iter()
+            .any(|it| it.ends_with("does not give the call hierarchy."))
+    });
+    assert_eq!(call_tree(&workspace, cx), Vec::<String>::new());
+}
+
 #[gpui::test]
 fn semantic_tokens_colour_the_text_over_its_syntax_and_follow_what_is_typed(
     cx: &mut TestAppContext,

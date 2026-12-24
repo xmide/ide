@@ -90,6 +90,9 @@ pub enum EditorEvent {
     ReferencesRequested(usize),
     /// The same, to have them all listed where they stay.
     AllReferencesRequested(usize),
+    /// The user wants to know what calls the function named at this offset of the text,
+    /// where the cursor is, and what it calls.
+    CallHierarchyRequested(usize),
     /// The user wants to rename the name at this offset of the text, where the cursor is.
     RenameRequested(usize),
     /// The user wants to know what can be done about this range of the text: the
@@ -973,6 +976,11 @@ impl Editor {
     /// Asks where the name at the cursor is used.
     pub(crate) fn ask_references(&mut self, cx: &mut Context<Self>) {
         cx.emit(EditorEvent::ReferencesRequested(self.selection().head()));
+    }
+
+    /// Asks what calls the function named at the cursor, and what it calls.
+    pub(crate) fn ask_call_hierarchy(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::CallHierarchyRequested(self.selection().head()));
     }
 
     /// Asks for the list of all the places the name at the cursor is used.

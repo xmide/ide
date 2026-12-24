@@ -81,6 +81,7 @@ mod language_servers;
 mod language_servers_popup;
 mod languages;
 mod line_messages;
+mod lsp_call_hierarchy;
 mod lsp_code_actions;
 mod lsp_completion;
 mod lsp_definition;
@@ -714,6 +715,8 @@ pub struct Workspace {
     language_servers_started: u64,
     /// What Find All References last found. See `references_panel.rs`.
     found_references: Option<references_panel::FoundReferences>,
+    /// What Show Call Hierarchy last found. See `lsp_call_hierarchy.rs`.
+    call_hierarchy: Option<lsp_call_hierarchy::CallHierarchy>,
     /// The quick fixes of the line of the cursor. See `lsp_quick_fixes.rs`.
     quick_fixes: lsp_quick_fixes::QuickFixes,
     /// The symbols of the active file. See `lsp_outline.rs`.
@@ -976,6 +979,7 @@ impl Workspace {
             edit_travels: false,
             language_servers_started: 0,
             found_references: None,
+            call_hierarchy: None,
             quick_fixes: lsp_quick_fixes::QuickFixes::default(),
             outline: lsp_outline::Outline::default(),
             inlay_hints: lsp_inlay_hints::InlayHints::default(),
@@ -1191,6 +1195,9 @@ impl Workspace {
                 }
                 EditorEvent::AllReferencesRequested(place) => {
                     this.request_references(editor, *place, true, window, cx)
+                }
+                EditorEvent::CallHierarchyRequested(place) => {
+                    this.request_call_hierarchy(editor, *place, window, cx)
                 }
                 EditorEvent::RenameRequested(place) => {
                     this.request_rename(editor, *place, window, cx)
