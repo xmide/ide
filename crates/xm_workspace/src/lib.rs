@@ -93,6 +93,7 @@ mod lsp_outline;
 mod lsp_quick_fixes;
 mod lsp_references;
 mod lsp_rename;
+mod lsp_semantic_tokens;
 mod lsp_signature;
 mod lsp_symbols;
 mod missing_program;
@@ -719,6 +720,8 @@ pub struct Workspace {
     outline: lsp_outline::Outline,
     /// The inlay hints of the active file. See `lsp_inlay_hints.rs`.
     inlay_hints: lsp_inlay_hints::InlayHints,
+    /// The semantic tokens of the active file. See `lsp_semantic_tokens.rs`.
+    semantic_tokens: lsp_semantic_tokens::SemanticTokens,
     /// The uses of the symbol at the cursor. See `lsp_highlights.rs`.
     symbol_uses: lsp_highlights::SymbolUses,
     /// The window this workspace was made in, for what a language server asks to have done
@@ -976,6 +979,7 @@ impl Workspace {
             quick_fixes: lsp_quick_fixes::QuickFixes::default(),
             outline: lsp_outline::Outline::default(),
             inlay_hints: lsp_inlay_hints::InlayHints::default(),
+            semantic_tokens: lsp_semantic_tokens::SemanticTokens::default(),
             symbol_uses: lsp_highlights::SymbolUses::default(),
             main_window: window.window_handle(),
             debug_sessions: Vec::new(),
@@ -1130,6 +1134,7 @@ impl Workspace {
             this.look_for_symbol_uses(&editor, cx);
             this.look_for_outline(cx);
             this.look_for_inlay_hints(cx);
+            this.look_for_semantic_tokens(cx);
         })
         .detach();
         // The pane draws the tab but cannot ask its view anything, so the editor's state

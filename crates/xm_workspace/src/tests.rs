@@ -10054,6 +10054,104 @@ fn breadcrumbs_are_not_there_when_the_setting_says_so(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn semantic_tokens_colour_the_text_over_its_syntax_and_follow_what_is_typed(
+    cx: &mut TestAppContext,
+) {
+    use xm_text::SyntaxKind::{Function, Type};
+    let (_folder, workspace, editor, cx) = open_cards("lsp-semantic", &["--semantic"], cx);
+    let coloured = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| workspace.semantic_colours(&editor, cx))
+    };
+    let waits = |what: &str,
+                 wanted: &[(std::ops::Range<usize>, xm_text::SyntaxKind)],
+                 cx: &mut gpui::VisualTestContext| {
+        wait_until(&workspace, what, cx, &|cx| {
+            cx.executor()
+                .advance_clock(crate::asked_diagnostics::TYPING_PAUSE);
+            coloured(cx) == wanted
+        });
+    };
+    // "one" is a type; what the server calls a lifetime, on the second line, is not a
+    // kind of the protocol and keeps the colour it had.
+    waits("the tokens", &[(0..3, Type)], cx);
+    // They move with what is typed, and a moment later the server is asked again: it
+    // then tells a function too, where it says, which is no longer where the type went.
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("xxxxxx");
+    assert_eq!(coloured(cx), [(6..9, Type)]);
+    waits(
+        "the tokens of the new text",
+        &[(0..3, Type), (4..6, Function)],
+        cx,
+    );
+    // Nobody is asked while nothing changes, until the server says its tokens are others.
+    cx.simulate_keystrokes("right left");
+    cx.executor()
+        .advance_clock(crate::asked_diagnostics::TYPING_PAUSE * 4);
+    assert_eq!(coloured(cx), [(0..3, Type), (4..6, Function)]);
+    workspace.update(cx, |workspace, _| {
+        let mut servers = workspace.language_servers.iter();
+        let server = servers.find_map(|it| it.server.as_ref()).unwrap();
+        let params = serde_json::json!({"position": {"line": 6, "character": 0}});
+        server.request("textDocument/hover", params, |_| {});
+    });
+    waits(
+        "the tokens asked for again",
+        &[(0..3, Type), (4..5, Function)],
+        cx,
+    );
+}
+
+#[gpui::test]
+fn a_server_that_gives_up_its_semantic_tokens_is_asked_again(cx: &mut TestAppContext) {
+    let args = ["--semantic", "--semantic-busy"];
+    let (_folder, workspace, editor, cx) = open_cards("lsp-semantic-busy", &args, cx);
+    // Nothing changes, and the colours come all the same: of the second time it was asked.
+    wait_until(&workspace, "the tokens", cx, &|cx| {
+        cx.executor()
+            .advance_clock(crate::asked_diagnostics::TYPING_PAUSE);
+        cx.run_until_parked();
+        let coloured =
+            workspace.read_with(cx, |workspace, cx| workspace.semantic_colours(&editor, cx));
+        // The function it tells from the second time is past the end of this short line.
+        coloured == [(0..3, xm_text::SyntaxKind::Type)]
+    });
+}
+
+#[gpui::test]
+fn semantic_tokens_do_not_colour_the_text_when_the_setting_says_so(cx: &mut TestAppContext) {
+    let settings = TestFolder::new("lsp-semantic-off-settings", &["settings.toml"]);
+    let file = settings.0.join("settings.toml");
+    std::fs::write(&file, "editor.semantic_highlighting = false\n").unwrap();
+    let mut registry = xm_settings::SettingsRegistry::default();
+    xm_editor::register_settings(&mut registry).unwrap();
+    cx.update(|cx| init_settings(registry, Some(file), cx));
+    let (_folder, workspace, editor, cx) = open_cards("lsp-semantic-off", &["--semantic"], cx);
+    // Whatever the server was asked is answered when the next thing it is asked is.
+    uses_after_a_rest(&workspace, &editor, cx);
+    let coloured = workspace.read_with(cx, |workspace, cx| workspace.semantic_colours(&editor, cx));
+    assert_eq!(coloured, []);
+}
+
+#[test]
+fn the_kinds_of_token_of_the_protocol_take_the_syntax_colours_of_the_theme() {
+    use crate::lsp_semantic_tokens::syntax_kind;
+    use xm_text::SyntaxKind;
+    // Every kind the client says it knows has a colour, but none that it does not.
+    for kind in xm_lsp::TOKEN_TYPES {
+        assert!(syntax_kind(kind).is_some(), "{kind}");
+    }
+    assert_eq!(syntax_kind("struct"), Some(SyntaxKind::Type));
+    assert_eq!(syntax_kind("method"), Some(SyntaxKind::Function));
+    assert_eq!(syntax_kind("parameter"), Some(SyntaxKind::Variable));
+    assert_eq!(syntax_kind("enumMember"), Some(SyntaxKind::Constant));
+    assert_eq!(syntax_kind("decorator"), Some(SyntaxKind::Attribute));
+    assert_eq!(syntax_kind("lifetime"), None);
+    assert_eq!(syntax_kind(""), None);
+}
+
+#[gpui::test]
 fn inlay_hints_are_drawn_in_the_lines_and_follow_what_is_typed(cx: &mut TestAppContext) {
     let (folder, workspace, editor, cx) = open_cards("lsp-inlay", &["--inlay"], cx);
     let shown = |cx: &mut gpui::VisualTestContext| {

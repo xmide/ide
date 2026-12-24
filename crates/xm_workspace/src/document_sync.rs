@@ -234,6 +234,7 @@ impl Workspace {
         self.give_signature_triggers(cx);
         self.look_again_for_outline(cx);
         self.look_again_for_inlay_hints(true, cx);
+        self.look_again_for_semantic_tokens(true, cx);
     }
 
     /// The file at `path` was written: the servers that have it open are told, after any

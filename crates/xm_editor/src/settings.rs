@@ -45,6 +45,7 @@ const AUTO_CLOSE_KEY: &str = "editor.auto_close";
 const WORD_WRAP_KEY: &str = "editor.word_wrap";
 const OCCURRENCES_HIGHLIGHT_KEY: &str = "editor.occurrences_highlight";
 const INLAY_HINTS_KEY: &str = "editor.inlay_hints";
+const SEMANTIC_HIGHLIGHTING_KEY: &str = "editor.semantic_highlighting";
 /// Read by what saves the file: the editor only says that there is such a setting.
 pub const FORMAT_ON_SAVE_KEY: &str = "editor.format_on_save";
 const CURSOR_BLINK_KEY: &str = "editor.cursor_blink";
@@ -121,6 +122,13 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
              the types of variables and the names of the parameters of calls.",
         ),
         (
+            SEMANTIC_HIGHLIGHTING_KEY,
+            Kind::Bool,
+            Set::Bool(true),
+            "Whether what a language server knows of each word, such as that a name is a \
+             type or a function, colours it over the colours of the syntax.",
+        ),
+        (
             FORMAT_ON_SAVE_KEY,
             Kind::Bool,
             Set::Bool(false),
@@ -153,6 +161,7 @@ pub fn register_settings(registry: &mut SettingsRegistry) -> Result<(), Register
                 WORD_WRAP_KEY,
                 OCCURRENCES_HIGHLIGHT_KEY,
                 INLAY_HINTS_KEY,
+                SEMANTIC_HIGHLIGHTING_KEY,
                 FORMAT_ON_SAVE_KEY,
             ]
             .contains(&key),
@@ -182,6 +191,9 @@ pub struct EditorOptions {
     /// Whether the hints of language servers are shown inside the lines. The editor only
     /// carries it too.
     pub inlay_hints: bool,
+    /// Whether the semantic tokens of language servers colour the text. The editor only
+    /// carries it too.
+    pub semantic_highlighting: bool,
     /// Whether the cursor blinks, and how long each half of it takes.
     pub cursor_blink: bool,
     pub cursor_blink_interval: Duration,
@@ -200,6 +212,7 @@ impl Default for EditorOptions {
             word_wrap: false,
             occurrences_highlight: true,
             inlay_hints: true,
+            semantic_highlighting: true,
             cursor_blink: true,
             cursor_blink_interval: CURSOR_BLINK_INTERVAL,
         }
@@ -239,6 +252,7 @@ impl EditorOptions {
             word_wrap: values.get(WORD_WRAP_KEY, false),
             occurrences_highlight: values.get(OCCURRENCES_HIGHLIGHT_KEY, true),
             inlay_hints: values.get(INLAY_HINTS_KEY, true),
+            semantic_highlighting: values.get(SEMANTIC_HIGHLIGHTING_KEY, true),
             cursor_blink: values.get(CURSOR_BLINK_KEY, true),
             cursor_blink_interval: Duration::from_millis(interval),
         }

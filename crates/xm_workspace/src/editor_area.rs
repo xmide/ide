@@ -87,6 +87,7 @@ impl EditorArea {
             this.note_place(cx);
             this.look_for_outline(cx);
             this.look_for_inlay_hints(cx);
+            this.look_for_semantic_tokens(cx);
         })
         .detach();
         pane

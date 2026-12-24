@@ -62,6 +62,13 @@
 //!   in it, a method that is the first three characters of the second line; and `last`, a
 //!   variable that is the start of the third line, given first.
 //!
+//! - `--semantic`: it tells semantic tokens, of the kinds `type`, `lifetime` (which is not
+//!   of the protocol) and `function`. Asked for those of a document, it says that the
+//!   first three characters of the first line are a type, the first three of the second
+//!   a lifetime, and, from the second time it is asked, that the two after the fourth of
+//!   the first line are a function (only one, from the third time). Asked to hover on the seventh line, it asks the
+//!   client to ask for the tokens again. With `--semantic-busy` it gives up the first
+//!   time it is asked, as one whose state changed.
 //! - `--inlay`: it answers `textDocument/inlayHint` with `: Card` after the third character
 //!   of the first line, and `to:`, in two parts and with space after it, at the start of
 //!   the second, of which it says how many times it was asked (`asked 2`). Asked to
@@ -331,6 +338,8 @@ fn main() {
     let mut outlines = 0;
     // How many times the inlay hints of a document were asked for.
     let mut inlays = 0;
+    // How many times the semantic tokens of a document were asked for.
+    let mut tokens = 0;
     let mut shut_down = false;
     let mut waiting = Waiting::default();
     // How many times it was asked what can be folded.
@@ -372,6 +381,10 @@ fn main() {
             waiting.told(method, &message["params"]);
         }
         let line = message["params"]["position"]["line"].as_u64();
+        if told("--semantic") && method == Some("textDocument/hover") && line == Some(6) {
+            let refresh = "workspace/semanticTokens/refresh";
+            send(json!({"jsonrpc": "2.0", "id": "tokens", "method": refresh}));
+        }
         if told("--inlay") && method == Some("textDocument/hover") && line == Some(5) {
             let refresh = "workspace/inlayHint/refresh";
             send(json!({"jsonrpc": "2.0", "id": "hints", "method": refresh}));
@@ -463,6 +476,15 @@ fn main() {
                 }
                 if told("--outline") {
                     result["capabilities"]["documentSymbolProvider"] = json!(true);
+                }
+                if told("--semantic") {
+                    result["capabilities"]["semanticTokensProvider"] = json!({
+                        "legend": {
+                            "tokenTypes": ["type", "lifetime", "function"],
+                            "tokenModifiers": [],
+                        },
+                        "full": true,
+                    });
                 }
                 if told("--inlay") {
                     result["capabilities"]["inlayHintProvider"] = json!(true);
@@ -643,6 +665,23 @@ fn main() {
                         "children": [two],
                     },
                 ]);
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/semanticTokens/full") => {
+                tokens += 1;
+                if told("--semantic-busy") && tokens == 1 {
+                    let error = json!({"code": -32801, "message": "content modified"});
+                    send(json!({"jsonrpc": "2.0", "id": id, "error": error}));
+                    continue;
+                }
+                let mut data = vec![0, 0, 3, 0, 0];
+                if tokens > 1 {
+                    data.extend([0, 4, if tokens > 2 { 1 } else { 2 }, 2, 0]);
+                    data.extend([1, 0, 3, 1, 0]);
+                } else {
+                    data.extend([1, 0, 3, 1, 0]);
+                }
+                let result = json!({"data": data});
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
             Some("textDocument/inlayHint") => {

@@ -530,9 +530,10 @@ impl Workspace {
                 }
                 let refresh = method == "workspace/diagnostic/refresh";
                 let new_hints = method == "workspace/inlayHint/refresh";
+                let new_tokens = method == "workspace/semanticTokens/refresh";
                 let answer = if method == "workspace/configuration" {
                     Ok(configuration_answer(running.settings.as_ref(), &params))
-                } else if refresh || new_hints {
+                } else if refresh || new_hints || new_tokens {
                     Ok(Value::Null)
                 } else {
                     let answer = running.watchers.answer(&method, &params);
@@ -543,6 +544,9 @@ impl Workspace {
                 }
                 if new_hints {
                     self.look_again_for_inlay_hints(false, cx);
+                }
+                if new_tokens {
+                    self.look_again_for_semantic_tokens(false, cx);
                 }
                 if refresh {
                     self.refresh_asked_diagnostics(serial, cx);

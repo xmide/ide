@@ -18,9 +18,10 @@ use lsp_types::{
     InlayHintClientCapabilities, InlayHintWorkspaceClientCapabilities, MarkupKind,
     ParameterInformationSettings, PrepareSupportDefaultBehavior,
     PublishDiagnosticsClientCapabilities, RenameClientCapabilities, ResourceOperationKind,
-    ServerCapabilities, SignatureHelpClientCapabilities, SignatureInformationSettings, TagSupport,
-    TextDocumentClientCapabilities, TextDocumentSyncCapability, TextDocumentSyncClientCapabilities,
-    TextDocumentSyncKind, Uri, WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
+    SemanticTokensWorkspaceClientCapabilities, ServerCapabilities, SignatureHelpClientCapabilities,
+    SignatureInformationSettings, TagSupport, TextDocumentClientCapabilities,
+    TextDocumentSyncCapability, TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri,
+    WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
     WorkspaceFileOperationsClientCapabilities, WorkspaceSymbolClientCapabilities,
 };
 use serde_json::{Value, json};
@@ -50,6 +51,7 @@ pub fn client_capabilities() -> ClientCapabilities {
                 ..DocumentSymbolClientCapabilities::default()
             }),
             inlay_hint: Some(InlayHintClientCapabilities::default()),
+            semantic_tokens: Some(crate::semantic::client_semantic_tokens()),
             signature_help: Some(SignatureHelpClientCapabilities {
                 signature_information: Some(SignatureInformationSettings {
                     documentation_format: Some(vec![MarkupKind::PlainText]),
@@ -121,6 +123,9 @@ pub fn client_capabilities() -> ClientCapabilities {
                 refresh_support: Some(true),
             }),
             inlay_hint: Some(InlayHintWorkspaceClientCapabilities {
+                refresh_support: Some(true),
+            }),
+            semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities {
                 refresh_support: Some(true),
             }),
             did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {

@@ -31,6 +31,7 @@ mod outline;
 mod position;
 mod references;
 mod rename;
+mod semantic;
 mod server;
 mod signature;
 mod symbols;
@@ -62,6 +63,7 @@ pub use outline::{DocumentSymbolFound, document_symbols, provides_document_symbo
 pub use position::PositionEncoding;
 pub use references::{provides_references, reference_places};
 pub use rename::{RenameTarget, prepares_rename, provides_rename, rename_target};
+pub use semantic::{SemanticToken, TOKEN_TYPES, semantic_token_types, semantic_tokens};
 pub use server::{LanguageServer, ServerEvent, ServerSpec, file_uri};
 pub use signature::{Signature, provides_signature_help, signature_help, signature_triggers};
 pub use symbols::{FoundSymbol, provides_workspace_symbols, workspace_symbols};
