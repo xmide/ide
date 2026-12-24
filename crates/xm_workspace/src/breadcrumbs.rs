@@ -212,9 +212,53 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Of another machine nothing is known here of what a folder has: it is asked.
+        if let (Crumb::File { path, .. }, true) = (crumb, self.machine().is_some()) {
+            if let Some(folder) = path.parent() {
+                self.pick_in_folder(folder, window, cx);
+            }
+            return;
+        }
         let beside = self.beside_crumb(crumb);
         let symbols = matches!(crumb, Crumb::Symbol { .. });
         self.pick_crumb(beside, symbols, window, cx);
+    }
+
+    /// Lists what is right in `folder` for the user to choose from. On this machine the
+    /// index of the project's files tells it at once. A folder of another machine is
+    /// asked of its files, and listed when they answer: all it has, the folders first,
+    /// as nothing there says what is left out of the project.
+    fn pick_in_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.machine().is_none() {
+            let inside = self.in_folder(folder);
+            return self.pick_crumb(inside, false, window, cx);
+        }
+        let (list, folder) = (self.files().list(folder), folder.to_path_buf());
+        let listed = move |this: &mut Self,
+                           listed: std::io::Result<Vec<xm_project::Listed>>,
+                           window: &mut Window,
+                           cx: &mut Context<Self>| {
+            // A folder that does not answer lists nothing, as one that has nothing.
+            let mut listed = listed.unwrap_or_default();
+            listed.sort_by_key(|it| (!it.is_directory, it.name.to_lowercase()));
+            let crumb = |it: xm_project::Listed| {
+                let title = match it.is_directory {
+                    true => format!("{}/", it.name),
+                    false => it.name.clone(),
+                };
+                let path = folder.join(&it.name);
+                (
+                    Crumb::File {
+                        name: it.name,
+                        path,
+                    },
+                    title,
+                )
+            };
+            let inside = listed.into_iter().map(crumb).collect();
+            this.pick_crumb(inside, false, window, cx);
+        };
+        self.after_files(list, window, cx, listed).detach();
     }
 
     /// Lists `beside`, files and folders or `symbols`, for the user to choose one.
@@ -255,8 +299,7 @@ impl Workspace {
                         this.go_to_outline_symbol(*index, true, window, cx)
                     }
                     Some((Crumb::File { path, .. }, title)) if title.ends_with('/') => {
-                        let inside = this.in_folder(path);
-                        this.pick_crumb(inside, false, window, cx);
+                        this.pick_in_folder(&path.clone(), window, cx);
                     }
                     Some((Crumb::File { path, .. }, _)) => {
                         // By the path it is open with, if that is another spelling of it.

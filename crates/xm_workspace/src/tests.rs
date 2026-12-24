@@ -10042,6 +10042,67 @@ fn breadcrumbs_say_where_the_text_is_and_list_what_is_beside_each_part(cx: &mut 
 }
 
 #[gpui::test]
+fn breadcrumbs_list_the_folders_of_another_machine_when_its_files_answer(cx: &mut TestAppContext) {
+    let names = ["src/main.rs", "src/lib.rs", "src/deep/in.rs", "notes.txt"];
+    let folder = TestFolder::new("breadcrumbs-remote", &names);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let files: std::sync::Arc<dyn xm_project::Files> = std::sync::Arc::new(SlowFiles {
+        executor: cx.executor(),
+        writes: std::sync::Mutex::default(),
+        elsewhere: true,
+    });
+    let opened = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_remote_folder(files, "ana@build", &root, window, cx)
+    });
+    pass_time(300, cx);
+    assert!(at_once(opened).is_ok());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(root.join("src/main.rs"), window, cx);
+    });
+    pass_time(300, cx);
+    assert_eq!(crumbs(&workspace, cx), ["src", "main.rs"]);
+    // No list of the files of the project was asked for: nothing here knows them.
+    assert!(workspace.read_with(cx, |workspace, _| workspace.file_index.is_none()));
+    let picker = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::default());
+    };
+    let list = |names: &[&str]| Some(names.iter().map(ToString::to_string).collect::<Vec<_>>());
+
+    // A click on the file: those of its folder, once the other machine has answered.
+    click("crumb-1", cx);
+    assert_eq!(picker(cx), None);
+    pass_time(300, cx);
+    assert_eq!(picker(cx), list(&["deep/", "lib.rs", "main.rs"]));
+    cx.simulate_keystrokes("down enter");
+    pass_time(300, cx);
+    assert_eq!(crumbs(&workspace, cx), ["src", "lib.rs"]);
+    // On a folder, what is beside it; a folder chosen is asked for in turn.
+    click("crumb-0", cx);
+    pass_time(300, cx);
+    assert_eq!(picker(cx), list(&["src/", "notes.txt"]));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(picker(cx), None);
+    pass_time(300, cx);
+    assert_eq!(picker(cx), list(&["deep/", "lib.rs", "main.rs"]));
+    cx.simulate_keystrokes("enter");
+    pass_time(300, cx);
+    assert_eq!(picker(cx), list(&["in.rs"]));
+    cx.simulate_keystrokes("enter");
+    pass_time(300, cx);
+    assert_eq!(crumbs(&workspace, cx), ["src", "deep", "in.rs"]);
+}
+
+#[gpui::test]
 fn breadcrumbs_are_not_there_when_the_setting_says_so(cx: &mut TestAppContext) {
     let settings = TestFolder::new("breadcrumbs-off-settings", &["settings.toml"]);
     let file = settings.0.join("settings.toml");
