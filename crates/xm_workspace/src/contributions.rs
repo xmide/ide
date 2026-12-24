@@ -205,8 +205,7 @@ impl SidePanelRegistry {
 }
 
 /// The panels of the secondary side dock, on the right of the editor area: a second registry
-/// of the same kind, used the same way. Nothing built in registers a panel there, and the
-/// dock is only drawn while it has one.
+/// of the same kind, used the same way. The dock is only drawn while it has a panel.
 #[derive(Default)]
 pub struct SecondarySidePanelRegistry(SidePanelRegistry);
 

@@ -97,7 +97,6 @@ fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
         "Edit > Copy",
         "Edit > Format Document",
         "Selection > Add Cursor Above",
-        "View > Toggle Secondary Side Bar",
         "Go > Go to Definition",
         "Go > Next Search Result",
         "Go > Next Tab",
@@ -116,6 +115,9 @@ fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
     }
     for name in [
         "View > Toggle Light/Dark Theme",
+        // The Outline is always there to show.
+        "View > Toggle Secondary Side Bar",
+        "View > Show Outline",
         "File > New File",
         "File > New Window",
         "File > Close Window",

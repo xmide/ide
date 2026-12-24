@@ -17,9 +17,9 @@ use xm_icons::{Icon, IconAssets};
 use xm_settings::SettingsRegistry;
 use xm_workspace::{
     BottomPanelRegistry, DebugPanel, Explorer, OpenRecent, OpenSettings, OpenSettingsFile,
-    OutputPanel, ProblemsPanel, RecentFolder, ReferencesPanel, SearchPanel, SettingsScope,
-    SidePanelRegistry, StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel, ThemeChoices,
-    Workspace,
+    OutlinePanel, OutputPanel, ProblemsPanel, RecentFolder, ReferencesPanel, SearchPanel,
+    SecondarySidePanelRegistry, SettingsScope, SidePanelRegistry, StatusAlignment,
+    StatusBarRegistry, TerminalPanel, TestsPanel, ThemeChoices, Workspace,
 };
 
 actions!(
@@ -268,6 +268,18 @@ fn init_contributions(cx: &mut App) {
     bottom.set_focus(ProblemsPanel::ID, ProblemsPanel::focus());
     bottom.set_focus(ReferencesPanel::ID, ReferencesPanel::focus());
     bottom.set_focus(TerminalPanel::ID, TerminalPanel::focus());
+
+    // Not set either: beside the code, with what plugins put there.
+    let secondary = cx.default_global::<SecondarySidePanelRegistry>();
+    secondary
+        .register(
+            OutlinePanel::ID,
+            "Outline",
+            Icon::Logs,
+            OutlinePanel::build(),
+        )
+        .expect("built-in panel ids are unique");
+    secondary.set_focus(OutlinePanel::ID, OutlinePanel::focus());
 
     let mut status_bar = StatusBarRegistry::default();
     let version = format!("xmide {}", env!("CARGO_PKG_VERSION"));

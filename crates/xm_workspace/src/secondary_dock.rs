@@ -1,7 +1,8 @@
 //! The secondary side dock: on the right of the editor area, for panels that sit beside the
 //! code rather than replace the Explorer (a chat, an outline). Its panels come from
-//! [`SecondarySidePanelRegistry`](crate::SecondarySidePanelRegistry). Nothing built in adds
-//! one, so the dock is not drawn until something does; then it shows the first panel.
+//! [`SecondarySidePanelRegistry`](crate::SecondarySidePanelRegistry): the Outline, and those
+//! of plugins. The dock is not drawn while it has none. With only the Outline it stays
+//! hidden when a folder opens, until it is asked for (`outline_panel.rs`).
 
 use gpui::{Context, Div, SharedString, Window, div, prelude::*, px};
 

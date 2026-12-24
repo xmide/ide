@@ -135,6 +135,8 @@ impl Workspace {
         let toggle: Act = |it, _, cx| it.toggle_secondary_side_dock(cx);
         let secondary = self.active_secondary_panel.is_some();
         let root = on::<ToggleSecondarySideDock>(root, secondary, toggle, cx);
+        let outline: Act = |it, _, cx| it.show_outline(cx);
+        let root = on::<ShowOutline>(root, true, outline, cx);
 
         // Breakpoints, which are on a line of a text.
         let edit: [Act; 3] = [

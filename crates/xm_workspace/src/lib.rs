@@ -100,6 +100,7 @@ mod owner_icons;
 mod palette_host;
 use editor_area::EditorArea;
 mod main_menu;
+mod outline_panel;
 mod pane;
 mod pane_drop;
 mod pane_group;
@@ -223,6 +224,7 @@ pub use notifications::{
     INFO_LIFETIME, Notification, NotificationCenter, NotificationLevel, Progress, notify,
     notify_with_actions,
 };
+pub use outline_panel::OutlinePanel;
 pub use output::{MAX_CHANNEL_SIZE, OutputChannels, OutputPanel};
 pub use owner_icons::{OwnerIcon, OwnerIcons};
 pub use pane::{DetachedTab, DraggedTab, Pane, PaneEvent};
@@ -292,6 +294,7 @@ actions!(
     [
         ToggleSideDock,
         ToggleSecondarySideDock,
+        ShowOutline,
         ToggleBottomDock,
         NewTerminal,
         ToggleCommandPalette,
@@ -380,6 +383,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Toggle Secondary Side Bar",
         ToggleSecondarySideDock,
     )?;
+    registry.register("workspace.show_outline", "Show Outline", ShowOutline)?;
     registry.register(
         "workspace.toggle_bottom_dock",
         "Toggle Panel",

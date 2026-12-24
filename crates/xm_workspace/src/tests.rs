@@ -9856,6 +9856,104 @@ fn the_symbols_of_the_active_file_are_kept_as_its_server_tells_them(cx: &mut Tes
 }
 
 #[gpui::test]
+fn the_outline_panel_lists_the_symbols_follows_the_cursor_and_goes_to_them(
+    cx: &mut TestAppContext,
+) {
+    let (_folder, workspace, editor, cx) = open_cards("outline-panel", &["--outline"], cx);
+    let id = SharedString::from(OutlinePanel::ID);
+    cx.update(|_, cx| {
+        let panels = cx.default_global::<SecondarySidePanelRegistry>();
+        let icon = xm_icons::Icon::Logs;
+        panels
+            .register(id.clone(), "Outline", icon, OutlinePanel::build())
+            .unwrap();
+        panels.set_focus(&id, OutlinePanel::focus());
+    });
+    let rows = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let (_, view) = workspace.secondary_panel_views.get(&id).unwrap();
+            let panel = view.clone().downcast::<OutlinePanel>().unwrap();
+            panel.read(cx).row_texts(cx)
+        })
+    };
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::default());
+    };
+    let filter = |text: &str, cx: &mut gpui::VisualTestContext| {
+        click("outline-filter", cx);
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_input(text);
+    };
+    let cursor =
+        |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |it, _| it.selection().head());
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.is_secondary_dock_shown())
+    };
+
+    // With nothing else in it, the dock of the panel is not shown until it is asked for.
+    cx.run_until_parked();
+    assert!(!shown(cx));
+    cx.dispatch_action(ShowOutline);
+    cx.run_until_parked();
+    assert!(shown(cx));
+    wait_until(&workspace, "the symbols", cx, &|cx| !rows(cx).is_empty());
+
+    // The tree, each symbol with its kind; the one the cursor is in is the selected one.
+    cx.simulate_keystrokes("cmd-up");
+    let tree = ["> Deck (class)", ".two (method)", "last (variable)"];
+    assert_eq!(rows(cx), tree);
+    cx.simulate_keystrokes("down");
+    assert_eq!(
+        rows(cx),
+        ["Deck (class)", "> .two (method)", "last (variable)"]
+    );
+
+    // A click shows a symbol in the editor, and the panel keeps the keyboard: Up, Down,
+    // Left and Right walk the tree, closing and opening what has symbols in it.
+    click("outline-row-2", cx);
+    assert_eq!(cursor(cx), 8);
+    assert_eq!(
+        rows(cx),
+        ["Deck (class)", ".two (method)", "> last (variable)"]
+    );
+    cx.simulate_keystrokes("up left");
+    assert_eq!(rows(cx), tree);
+    cx.simulate_keystrokes("left");
+    assert_eq!(rows(cx), ["> +Deck (class)", "last (variable)"]);
+    // The cursor in a symbol that is not listed selects the one it is in.
+    cx.simulate_keystrokes("down");
+    assert_eq!(rows(cx), ["+Deck (class)", "> last (variable)"]);
+    editor.update(cx, |editor, cx| {
+        editor.set_selections(xm_text::Selection::cursor(5).into(), cx)
+    });
+    assert_eq!(rows(cx), ["> +Deck (class)", "last (variable)"]);
+    cx.simulate_keystrokes("right");
+    assert_eq!(rows(cx), tree);
+    click("outline-mark-0", cx);
+    assert_eq!(rows(cx), ["> +Deck (class)", "last (variable)"]);
+    click("outline-mark-0", cx);
+    assert_eq!(rows(cx), tree);
+
+    // The field leaves the symbols whose name has what is typed, under those they are in.
+    filter("TW", cx);
+    assert_eq!(rows(cx), ["> Deck (class)", ".two (method)"]);
+    filter("nothing", cx);
+    assert_eq!(rows(cx), [""; 0]);
+    filter("", cx);
+    assert_eq!(rows(cx), tree);
+
+    // Enter goes to the symbol: what is typed next is written at its name.
+    click("outline-row-2", cx);
+    cx.simulate_keystrokes("up enter");
+    assert_eq!(cursor(cx), 5);
+    cx.simulate_input("!");
+    let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+    assert_eq!(text, "one\nt!wo\n\n");
+}
+
+#[gpui::test]
 fn the_folding_ranges_of_a_language_server_are_those_that_fold(cx: &mut TestAppContext) {
     use crate::asked_diagnostics::TYPING_PAUSE;
     let folder = TestFolder::new(

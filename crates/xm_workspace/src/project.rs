@@ -479,7 +479,7 @@ impl Workspace {
             self.load_project_directory(root, cx);
         }
         if std::mem::take(&mut self.docks_await_folder) {
-            self.docks().into_iter().for_each(Dock::show);
+            self.show_docks_of_folder(cx);
         }
         self.end_work_of_folder(cx);
         self.start_project_watch(window, cx);
@@ -568,7 +568,7 @@ impl Workspace {
                 this.wanted_folders.clear();
                 this.wanted_entries.clear();
                 if std::mem::take(&mut this.docks_await_folder) {
-                    this.docks().into_iter().for_each(Dock::show);
+                    this.show_docks_of_folder(cx);
                 }
                 this.end_work_of_folder(cx);
                 this.tell_reach(cx);

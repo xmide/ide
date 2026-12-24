@@ -8,11 +8,12 @@
 
 use std::ops::Range;
 
-use gpui::{App, Context, Entity, EntityId, Task};
+use gpui::{App, Context, Entity, EntityId, Task, Window};
 use serde_json::json;
 use xm_editor::Editor;
 use xm_lsp::lsp_types::SymbolKind;
 use xm_lsp::{PositionEncoding, document_symbols, provides_document_symbols};
+use xm_text::Selection;
 
 use crate::Workspace;
 use crate::asked_diagnostics::TYPING_PAUSE;
@@ -58,6 +59,30 @@ impl Workspace {
         let around = |it: &OutlineSymbol| it.range.start <= head && head <= it.range.end;
         // A symbol comes before those in it.
         self.outline.symbols.iter().rposition(around)
+    }
+
+    /// Puts the cursor of the active editor on the name of the symbol at `index` of
+    /// [`Workspace::outline`], and the keyboard in the editor if `focus`.
+    pub fn go_to_outline_symbol(
+        &mut self,
+        index: usize,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(place) = self.outline.symbols.get(index).map(|symbol| symbol.place) else {
+            return;
+        };
+        self.in_active_editor(cx, move |_, editor, cx| {
+            editor.update(cx, |editor, cx| {
+                // The text may be shorter than when the server was asked.
+                let place = editor.buffer().clip_offset(place);
+                editor.jump_to(Selection::cursor(place), cx);
+            });
+        });
+        if focus {
+            self.focus_active_tab(window, cx);
+        }
     }
 
     /// Brings the outline in step with the active editor: called whenever another tab may

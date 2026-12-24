@@ -169,6 +169,7 @@ fn view(themes: &ThemeChoices) -> Menu {
         MenuItem::action("Toggle Side Bar", ToggleSideDock),
         MenuItem::action("Toggle Secondary Side Bar", ToggleSecondarySideDock),
         MenuItem::action("Toggle Panel", ToggleBottomDock),
+        MenuItem::action("Show Outline", ShowOutline),
         MenuItem::action("Toggle Word Wrap", ToggleWordWrap),
         MenuItem::separator(),
         MenuItem::action("Split Right", SplitRight),
