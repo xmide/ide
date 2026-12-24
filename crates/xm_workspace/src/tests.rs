@@ -27421,3 +27421,147 @@ fn watched_tests_are_run_again_when_a_file_is_saved(cx: &mut TestAppContext) {
     assert_eq!(watched(cx), [None; 4]);
     assert_eq!(runs(cx), []);
 }
+
+#[gpui::test]
+fn the_users_snippets_are_offered_with_the_completions(cx: &mut TestAppContext) {
+    let files = [
+        "home/settings.toml",
+        "home/snippets/card.toml",
+        "app/.xmide/snippets/card.toml",
+        "app/a.card",
+        "app/notes.txt",
+    ];
+    let folder = TestFolder::new("user-snippets", &files);
+    let root = folder.0.canonicalize().unwrap();
+    let (app, home) = (root.join("app"), root.join("home"));
+    let (card, notes) = (app.join("a.card"), app.join("notes.txt"));
+    let of_project = app.join(".xmide/snippets/card.toml");
+    let users = "[[snippet]]\nprefix = 'todo'\nbody = 'mine'\n\n\
+                 [[snippet]]\nprefix = 'usr'\nbody = 'user($1)'\n";
+    std::fs::write(home.join("snippets/card.toml"), users).unwrap();
+    let projects = "[[snippet]]\nprefix = 'todo'\ndescription = 'A note'\n\
+                    body = 'TODO(${1:who}): $0'\n\n[[snippet]]\nprefix = 'bad'\n";
+    std::fs::write(&of_project, projects).unwrap();
+    cx.update(|cx| {
+        let registry = xm_settings::SettingsRegistry::default();
+        init_settings(registry, Some(home.join("settings.toml")), cx);
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        languages.register("cards", "text", |name| name.ends_with(".txt").then_some(4));
+    });
+    let (workspace, cx) = open_workspace(cx);
+    let open = |file: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(file, window, cx);
+        });
+        wait_until(&workspace, "the file", cx, &|cx| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.document_of(file, cx).is_some()
+            })
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_active_tab(window, cx);
+        });
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&app, window, cx).unwrap();
+    });
+    open(&card, cx);
+    let editor = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.active_editor(cx).unwrap())
+    };
+    // The labels the list shows, each with what is beside it.
+    let shown = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.run_until_parked();
+        editor(cx).read_with(cx, |editor, _| {
+            let items = editor.shown_completions().0;
+            let line = |item: &&xm_editor::Completion| {
+                format!(
+                    "{} ({})",
+                    item.label,
+                    item.detail.clone().unwrap_or_default()
+                )
+            };
+            items.iter().map(line).collect()
+        })
+    };
+    let text = |cx: &mut gpui::VisualTestContext| {
+        editor(cx).read_with(cx, |editor, _| editor.buffer().text())
+    };
+
+    // No language server has the file: the snippets of its language are offered all the
+    // same. The project's goes before the user's with its prefix; what is wrong in a
+    // file is told, and the rest of it works.
+    cx.simulate_input("t");
+    wait_until(&workspace, "the snippets", cx, &|cx| !shown(cx).is_empty());
+    assert_eq!(shown(cx), ["todo (Snippet: A note)"]);
+    let problem = format!("{}: snippet 2: it has no \"body\"", of_project.display());
+    assert_eq!(told(cx), [problem]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(cx), "TODO(who): ");
+    let selected = editor(cx).read_with(cx, |editor, _| editor.selected_text());
+    assert_eq!(selected.as_deref(), Some("who"));
+    cx.simulate_input("me");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("u");
+    assert_eq!(shown(cx), ["usr (Snippet)"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(cx), "TODO(me): user()");
+
+    // A file of snippets saved in the window is read again: the user's is no longer
+    // hidden by the project's.
+    open(&of_project, cx);
+    cx.simulate_keystrokes("cmd-a");
+    // Pasted: typed, its brackets and quotes would be closed by themselves.
+    editor(cx).update(cx, |editor, cx| {
+        editor.replace_selection("[[snippet]]\nprefix = 'tip'\nbody = 'tip'\n", cx);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_tab(window, cx);
+    });
+    wait_until(&workspace, "the file to be saved", cx, &|_| {
+        std::fs::read_to_string(&of_project)
+            .unwrap()
+            .contains("tip")
+    });
+    open(&card, cx);
+    cx.simulate_keystrokes("cmd-right");
+    cx.simulate_input(" t");
+    wait_until(&workspace, "the snippets", cx, &|cx| !shown(cx).is_empty());
+    assert_eq!(shown(cx), ["tip (Snippet)", "todo (Snippet)"]);
+    cx.simulate_keystrokes("escape");
+
+    // The command shows the user's file for the language of the file in front, as it
+    // is, or made with an example.
+    let front = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.active_editor(cx).map(|editor| editor.entity_id());
+            let has =
+                |file: &&crate::file_tab::OpenFile| view.is_some_and(|it| file.views.contains(&it));
+            workspace
+                .open_files
+                .iter()
+                .find(has)
+                .map(|file| file.path.clone())
+        })
+    };
+    cx.dispatch_action(OpenUserSnippets);
+    wait_until(&workspace, "the user's file", cx, &|cx| {
+        front(cx) == Some(home.join("snippets/card.toml"))
+    });
+    assert_eq!(
+        std::fs::read_to_string(home.join("snippets/card.toml")).unwrap(),
+        users
+    );
+    open(&notes, cx);
+    cx.dispatch_action(OpenUserSnippets);
+    let made = home.join("snippets/text.toml");
+    wait_until(&workspace, "the new file", cx, &|cx| {
+        front(cx) == Some(made.clone())
+    });
+    assert_eq!(
+        std::fs::read_to_string(&made).unwrap(),
+        crate::SNIPPETS_EXAMPLE
+    );
+}

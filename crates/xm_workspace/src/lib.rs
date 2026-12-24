@@ -176,6 +176,7 @@ mod this_machine;
 mod title_bar;
 mod untold_files;
 mod user_run_configurations;
+mod user_snippets;
 mod window_frame;
 mod window_place;
 mod workspace_edit;
@@ -287,6 +288,9 @@ pub use title_bar::title_bar_options;
 pub use user_run_configurations::{
     USER_RUN_FILE, USER_RUN_OWNER, parse_user_file, parse_user_runs,
 };
+pub use user_snippets::{
+    PROJECT_SNIPPETS, SNIPPETS_EXAMPLE, UserSnippet, parse_snippets, user_snippets_folder,
+};
 pub use window_place::saved_window_place;
 pub use xm_tests::{
     FileCoverage, RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState,
@@ -344,6 +348,7 @@ actions!(
         Zoom,
         OpenSettings,
         OpenSettingsFile,
+        OpenUserSnippets,
         OpenProjectSettingsFile,
         RefreshExplorer,
         ToggleExcludedFiles,
@@ -503,6 +508,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.open_settings_file",
         "Preferences: Open Settings File",
         OpenSettingsFile,
+    )?;
+    registry.register(
+        "workspace.open_user_snippets",
+        "Snippets: Open User Snippets",
+        OpenUserSnippets,
     )?;
     registry.register(
         "workspace.open_project_settings_file",
@@ -819,6 +829,8 @@ pub struct Workspace {
     test_marks: test_markers::TestMarks,
     /// The tests that are run again when a file is saved. See `test_watch.rs`.
     test_watch: test_watch::TestWatch,
+    /// The user's own snippets, by language. See `user_snippets.rs`.
+    user_snippets: user_snippets::UserSnippets,
     /// The output channels of the debug sessions that ended: removed when the next starts.
     ended_debug_channels: Vec<SharedString>,
     /// The file that has the mark of the line of the chosen frame of the call stack.
@@ -1064,6 +1076,7 @@ impl Workspace {
             runs_started: 0,
             test_marks: test_markers::TestMarks::default(),
             test_watch: test_watch::TestWatch::default(),
+            user_snippets: user_snippets::UserSnippets::default(),
             // Start on the first registered panel.
             active_panel: cx
                 .try_global::<SidePanelRegistry>()
@@ -1231,7 +1244,8 @@ impl Workspace {
                 EditorEvent::FocusLost => this.auto_save_on_focus_change(editor, window, cx),
                 EditorEvent::HoverRequested(place) => this.request_hover(editor, *place, cx),
                 EditorEvent::CompletionsRequested(place) => {
-                    this.request_completions(editor, *place, cx)
+                    this.request_completions(editor, *place, cx);
+                    this.request_snippets(editor, *place, cx);
                 }
                 EditorEvent::SignatureHelpRequested(place) => {
                     this.request_signature_help(editor, *place, cx)
@@ -1571,6 +1585,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenUserSnippets, window, cx| {
+                this.open_user_snippets(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSettingsFile, window, cx| {
                 this.open_settings_file(SettingsScope::User, window, cx);

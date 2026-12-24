@@ -365,6 +365,7 @@ impl Workspace {
                 self.auto_saved(document.entity_id());
                 self.sync_saved_document(path, cx);
                 self.tests_may_have_changed();
+                self.snippets_may_have_changed(path);
                 self.run_watched_tests_after_save(path, cx);
                 self.run_configurations_may_have_changed();
                 // The file on disk is ours again: not a change made by someone else.
