@@ -271,6 +271,8 @@ pub struct Editor {
     pub(crate) map_bounds: gpui::Bounds<Pixels>,
     pub(crate) map_held: Option<f32>,
     pub(crate) map_blocks: crate::minimap::MapBlocks,
+    #[cfg(test)]
+    pub(crate) drawn_map_marks: std::cell::RefCell<Vec<(usize, bool)>>,
     /// How many times the colours of the text were given.
     pub(crate) highlights_version: u64,
     /// Where the scroll bar is, how its thumb is held, and whether it shows plainly.
@@ -396,6 +398,8 @@ impl Editor {
             map_bounds: Default::default(),
             map_held: None,
             map_blocks: Default::default(),
+            #[cfg(test)]
+            drawn_map_marks: Default::default(),
             highlights_version: 0,
             bar_track: Default::default(),
             bar_held: None,

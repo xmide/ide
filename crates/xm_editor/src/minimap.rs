@@ -6,7 +6,8 @@
 //! of characters of one colour, in the colours of its syntax. A *band* lies over the rows
 //! the editor shows. A file with more rows than fit in the column is scrolled in the map
 //! in step with the editor, so the band is always in it; a click goes to that place, and
-//! dragging the band scrolls.
+//! dragging the band scrolls. The rows the scroll bar marks (problems, the matches of
+//! Find) have their colour across the map.
 //!
 //! Only the rows that fit are worked out, whatever the size of the file, and they are
 //! kept until the text, its colours, its rows or the part of it the map shows change.
@@ -29,6 +30,8 @@ pub(crate) const MAP_WIDTH: Pixels = px(80.0);
 const ROW: f32 = 2.0;
 /// How high the block of a row is: the rest is the gap to the next.
 const BLOCK: f32 = 1.5;
+/// How much of its colour a mark has behind the text of its row.
+const MARK_OPACITY: f32 = 0.45;
 
 /// Which rows of the text the map shows, and where its band is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -291,11 +294,35 @@ impl Editor {
                 blocks.iter().map(block)
             })
             .collect();
+        // What the scroll bar marks is marked here too, across the rows the map shows:
+        // behind their text, which is still seen.
+        let shown = view.shown();
+        let marks = self.bar_marks(cx).into_iter();
+        let marks: Vec<_> = marks.filter(|mark| shown.contains(&mark.row)).collect();
+        #[cfg(test)]
+        {
+            let drawn = marks.iter().map(|mark| (mark.row, mark.is_match));
+            *self.drawn_map_marks.borrow_mut() = drawn.collect();
+        }
+        let marks: Vec<(f32, Hsla)> = marks
+            .iter()
+            .map(|mark| {
+                let y = (mark.row - shown.start) as f32 * ROW - above;
+                (y, mark.color.opacity(MARK_OPACITY))
+            })
+            .collect();
         let editor = cx.entity();
         let held = self.map_held.is_some().then(|| cx.entity());
         let painted = canvas(
             move |bounds, _, cx| editor.update(cx, |editor, _| editor.map_bounds = bounds),
             move |bounds: Bounds<Pixels>, _, window, _| {
+                for (y, color) in &marks {
+                    let origin = bounds.origin + point(px(0.0), px(*y));
+                    let quad = Bounds::new(origin, size(bounds.size.width, px(ROW)));
+                    if quad.bottom() <= bounds.bottom() && quad.top() >= bounds.top() {
+                        window.paint_quad(fill(quad, *color));
+                    }
+                }
                 for (x, y, width, color) in &blocks {
                     let origin = bounds.origin + point(px(*x), px(*y));
                     let quad = Bounds::new(origin, size(px(*width), px(BLOCK)));
@@ -555,5 +582,49 @@ mod tests {
         }
         // The same but for what the machine was doing meanwhile.
         assert!(times[1] < times[0] * 3, "{times:?}");
+    }
+
+    #[gpui::test]
+    fn what_the_scroll_bar_marks_is_marked_on_the_map(cx: &mut TestAppContext) {
+        let text = "one two\n".repeat(2_000);
+        let (editor, cx) = open_editor(&text, cx);
+        let marks = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| editor.drawn_map_marks.borrow().clone())
+        };
+        assert!(marks(cx).is_empty());
+        // What is underlined, at its row; what is past the rows the map shows, not at all.
+        editor.update(cx, |editor, cx| {
+            let at = |line: usize| crate::Underline {
+                range: line * 8..line * 8 + 3,
+                color: gpui::red(),
+            };
+            editor.set_underlines(vec![at(3), at(120), at(1_900)], cx);
+        });
+        assert_eq!(marks(cx), [(3, false), (120, false)]);
+        // A fold takes the rows of its lines, and what is after it comes up.
+        editor.update(cx, |editor, cx| {
+            editor.set_fold_blocks(Some(std::iter::once(10..=100).collect()), cx);
+            editor.set_selections(xm_text::Selection::cursor(10 * 8).into(), cx);
+            editor.fold(cx);
+        });
+        assert_eq!(marks(cx), [(3, false), (30, false)]);
+        // An edit moves them with their lines once they are given again; gone with the
+        // problems.
+        editor.update(cx, |editor, cx| editor.set_underlines(Vec::new(), cx));
+        assert!(marks(cx).is_empty());
+        // The matches of Find, while its bar is open.
+        cx.simulate_click(point(px(200.0), px(200.0)), Modifiers::default());
+        editor.update(cx, |editor, cx| {
+            editor.unfold_all(cx);
+            editor.replace_each(vec![(8..11, "six"), (808..811, "six")], cx);
+        });
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("six");
+        // The editor went to the second, and the map with it: the first is above it now.
+        assert!(editor.read_with(cx, |editor, _| editor.map_view().shown().start > 1));
+        assert_eq!(marks(cx), [(101, true)]);
+        cx.simulate_keystrokes("escape");
+        assert!(marks(cx).is_empty());
     }
 }
