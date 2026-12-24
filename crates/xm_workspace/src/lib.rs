@@ -1199,7 +1199,12 @@ impl Workspace {
                     this.request_references(editor, *place, true, window, cx)
                 }
                 EditorEvent::CallHierarchyRequested(place) => {
-                    this.request_call_hierarchy(editor, *place, window, cx)
+                    let kind = lsp_call_hierarchy::HierarchyKind::Calls;
+                    this.request_hierarchy(editor, *place, kind, window, cx)
+                }
+                EditorEvent::TypeHierarchyRequested(place) => {
+                    let kind = lsp_call_hierarchy::HierarchyKind::Types;
+                    this.request_hierarchy(editor, *place, kind, window, cx)
                 }
                 EditorEvent::RenameRequested(place) => {
                     this.request_rename(editor, *place, window, cx)

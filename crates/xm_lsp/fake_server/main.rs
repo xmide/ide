@@ -67,6 +67,10 @@
 //!   `x` are those of `caller of x`, written at the start of the second line of its file,
 //!   and those `x` makes are to `callee of x`, written there too; a name that has three
 //!   `of` has no calls. Each says how many times calls were asked for (`asked 2`).
+//! - `--types`: it gives the type hierarchy, as `--calls` does that of calls: a type named
+//!   `one` where it is asked, or nothing on the third line; the types made from `x` are
+//!   `subtype of x`, and `x` is made from `supertype of x`; a name that has three `of` has
+//!   neither.
 //! - `--semantic`: it tells semantic tokens, of the kinds `type`, `lifetime` (which is not
 //!   of the protocol) and `function`. Asked for those of a document, it says that the
 //!   first three characters of the first line are a type, the first three of the second
@@ -484,6 +488,9 @@ fn main() {
                 if told("--outline") {
                     result["capabilities"]["documentSymbolProvider"] = json!(true);
                 }
+                if told("--types") {
+                    result["capabilities"]["typeHierarchyProvider"] = json!(true);
+                }
                 if told("--calls") {
                     result["capabilities"]["callHierarchyProvider"] = json!(true);
                 }
@@ -677,7 +684,27 @@ fn main() {
                 ]);
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
-            Some("textDocument/prepareCallHierarchy") => {
+            Some(method @ ("typeHierarchy/subtypes" | "typeHierarchy/supertypes")) => {
+                let of = &message["params"]["item"];
+                let name = of["name"].as_str().unwrap_or_default();
+                let word = if method.ends_with("subtypes") {
+                    "subtype"
+                } else {
+                    "supertype"
+                };
+                let range = json!({"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 3}});
+                let item = json!({
+                    "name": format!("{word} of {name}"), "kind": 5, "uri": of["uri"],
+                    "range": range, "selectionRange": range,
+                });
+                let result = if name.matches(" of ").count() >= 3 {
+                    json!([])
+                } else {
+                    json!([item])
+                };
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/prepareCallHierarchy" | "textDocument/prepareTypeHierarchy") => {
                 let params = &message["params"];
                 let line = params["position"]["line"].as_u64().unwrap_or_default();
                 let range = json!({"start": {"line": line, "character": 0}, "end": {"line": line, "character": 3}});

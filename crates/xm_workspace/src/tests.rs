@@ -10276,13 +10276,98 @@ fn the_call_hierarchy_panel_shows_the_tree_and_goes_to_calls(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn a_server_without_a_call_hierarchy_is_said_to_the_user(cx: &mut TestAppContext) {
-    let (_folder, workspace, _editor, cx) = open_cards("lsp-no-calls", &[], cx);
+fn the_type_hierarchy_is_shown_in_the_same_tree_as_the_calls(cx: &mut TestAppContext) {
+    let args = ["--calls", "--types"];
+    let (_folder, workspace, editor, cx) = open_cards("lsp-types-panel", &args, cx);
+    let id = SharedString::from(CallHierarchyPanel::ID);
+    cx.update(|_, cx| {
+        let panels = cx.default_global::<BottomPanelRegistry>();
+        let icon = xm_icons::Icon::GitBranch;
+        let build = CallHierarchyPanel::build();
+        panels
+            .register(id.clone(), "Hierarchy", icon, build)
+            .unwrap();
+        panels.set_focus(&id, CallHierarchyPanel::focus());
+    });
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let rows = workspace.read_with(cx, |workspace, cx| {
+            let (_, view) = workspace.bottom_panel_views.get(&id)?;
+            let panel = view.clone().downcast::<CallHierarchyPanel>().ok()?;
+            Some(panel.read(cx).row_texts(cx))
+        });
+        rows.unwrap_or_default()
+    };
+    let waits = |what: &str, wanted: &[&str], cx: &mut gpui::VisualTestContext| {
+        wait_until(&workspace, what, cx, &|cx| rows(cx) == wanted);
+    };
+    let show_types = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| editor.focus_handle(cx).focus(window));
+        cx.dispatch_action(xm_editor::ShowTypeHierarchy);
+    };
+
+    // The type at the cursor and those made from it; its nodes open as those of calls.
+    show_types(cx);
+    let subtypes = [
+        "Subtypes of one",
+        "- one | a.card:1",
+        "  + subtype of one | a.card:2",
+    ];
+    waits("the types made from it", &subtypes, cx);
+    cx.simulate_keystrokes("down down right");
+    let opened = [
+        subtypes[0],
+        subtypes[1],
+        "  > - subtype of one | a.card:2",
+        "    + subtype of subtype of one | a.card:2",
+    ];
+    waits("the types made from that one", &opened, cx);
+    // Enter goes to where the type is.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.selection().head()),
+        4
+    );
+
+    // The other way: the types it is made from.
+    let other = cx.debug_bounds("calls-Supertypes of").expect("it is drawn");
+    cx.simulate_click(other.center(), Modifiers::default());
+    let supertypes = [
+        "Supertypes of one",
+        "- one | a.card:1",
+        "  + supertype of one | a.card:2",
+    ];
+    waits("the types it is made from", &supertypes, cx);
+
+    // The calls take the place of the types, in their own first direction; and the
+    // types, asked for again, are as they were left.
+    cx.update(|window, cx| editor.focus_handle(cx).focus(window));
+    cx.simulate_keystrokes("cmd-up shift-alt-h");
+    wait_until(&workspace, "the calls", cx, &|cx| {
+        rows(cx).first().is_some_and(|it| it == "Calls to one") && rows(cx).len() == 3
+    });
+    show_types(cx);
+    wait_until(&workspace, "the types", cx, &|cx| {
+        rows(cx).first().is_some_and(|it| it == "Subtypes of one") && rows(cx).len() == 3
+    });
+}
+
+#[gpui::test]
+fn a_server_without_a_hierarchy_is_said_to_the_user(cx: &mut TestAppContext) {
+    let (_folder, workspace, editor, cx) = open_cards("lsp-no-calls", &[], cx);
     cx.simulate_keystrokes("shift-alt-h");
     wait_until(&workspace, "being told", cx, &|cx| {
         let told = told(cx);
         told.iter()
             .any(|it| it.ends_with("does not give the call hierarchy."))
+    });
+    cx.update(|window, cx| editor.focus_handle(cx).focus(window));
+    cx.dispatch_action(xm_editor::ShowTypeHierarchy);
+    wait_until(&workspace, "being told of types", cx, &|cx| {
+        let told = told(cx);
+        told.iter()
+            .any(|it| it.ends_with("does not give the type hierarchy."))
     });
     assert_eq!(call_tree(&workspace, cx), Vec::<String>::new());
 }

@@ -40,7 +40,9 @@ mod sync;
 mod watched_files;
 mod workspace_edit;
 
-pub use call_hierarchy::{CallItem, call_items, calls, provides_call_hierarchy};
+pub use call_hierarchy::{
+    HierarchyItem, calls, hierarchy_items, provides_call_hierarchy, provides_type_hierarchy,
+};
 pub use code_action::{
     CodeAction, ServerCommand, code_actions, provides_code_actions, resolved_code_action,
     resolves_code_actions, runs_command,

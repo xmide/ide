@@ -1,7 +1,8 @@
-//! The Call Hierarchy panel of the bottom dock: what calls a function, or what it calls,
-//! as a tree whose nodes are asked for their calls when they are opened.
+//! The Hierarchy panel of the bottom dock: what calls a function, or what it calls, as a
+//! tree whose nodes are asked for their calls when they are opened. Or, in the same way,
+//! the types made from a type, or those it is made from.
 //!
-//! What it shows is the tree Show Call Hierarchy last made
+//! What it shows is the tree Show Call Hierarchy or Show Type Hierarchy last made
 //! ([`Workspace::call_hierarchy`]), which stays until it is asked again. The panel itself
 //! only remembers the nodes the user closed and the row they are on, and forgets both
 //! when there is another tree to show. The words over the tree choose which calls it is
@@ -258,11 +259,12 @@ impl CallHierarchyPanel {
         range.filter_map(render).collect()
     }
 
-    /// Which calls the tree is of, and the name of the function it starts from.
-    fn summary(&self, cx: &App) -> Option<(bool, String)> {
+    /// The two ways the tree can be, which of them it is, and the name of what it starts
+    /// from.
+    fn summary(&self, cx: &App) -> Option<([&'static str; 2], bool, String)> {
         self.with_tree(cx, |tree| {
             let name = tree.nodes.first().map(|root| root.item.name.clone());
-            (tree.incoming, name.unwrap_or_default())
+            (tree.kind.ways(), tree.incoming, name.unwrap_or_default())
         })
     }
 
@@ -289,9 +291,8 @@ impl CallHierarchyPanel {
             let words: Vec<_> = words.into_iter().filter(|it| !it.is_empty()).collect();
             Some(format!("{indent}{selected}{mark}{}", words.join(" | ")))
         };
-        let summary = self.summary(cx).map(|(incoming, name)| match incoming {
-            true => format!("Calls to {name}"),
-            false => format!("Calls from {name}"),
+        let summary = self.summary(cx).map(|([to, from], incoming, name)| {
+            format!("{} {name}", if incoming { to } else { from })
         });
         let rows = self.rows(cx);
         let rows = rows.iter().enumerate().filter_map(text);
@@ -305,7 +306,7 @@ impl Render for CallHierarchyPanel {
         let colors = xm_theme::colors(cx);
         let rows = self.rows(cx);
         let summary = match self.summary(cx) {
-            Some((incoming, name)) => {
+            Some(([to, from], incoming, name)) => {
                 // The two ways the tree can be: the one it is in the colour of text.
                 let way = |title: &'static str, of_incoming: bool| {
                     let chosen = incoming == of_incoming;
@@ -332,11 +333,11 @@ impl Render for CallHierarchyPanel {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(way("Calls to", true))
-                    .child(way("Calls from", false))
+                    .child(way(to, true))
+                    .child(way(from, false))
                     .child(div().pl_1().text_color(colors.text).child(name))
             }
-            None => div().child("Show Call Hierarchy shows them here."),
+            None => div().child("Show Call Hierarchy and Show Type Hierarchy show them here."),
         };
         let list = uniform_list(
             "call-hierarchy",

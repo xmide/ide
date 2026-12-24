@@ -93,6 +93,9 @@ pub enum EditorEvent {
     /// The user wants to know what calls the function named at this offset of the text,
     /// where the cursor is, and what it calls.
     CallHierarchyRequested(usize),
+    /// The user wants to know the types the one named at this offset of the text, where
+    /// the cursor is, is made from, and those made from it.
+    TypeHierarchyRequested(usize),
     /// The user wants to rename the name at this offset of the text, where the cursor is.
     RenameRequested(usize),
     /// The user wants to know what can be done about this range of the text: the
@@ -981,6 +984,11 @@ impl Editor {
     /// Asks what calls the function named at the cursor, and what it calls.
     pub(crate) fn ask_call_hierarchy(&mut self, cx: &mut Context<Self>) {
         cx.emit(EditorEvent::CallHierarchyRequested(self.selection().head()));
+    }
+
+    /// Asks what types the one named at the cursor is made from, and which are made from it.
+    pub(crate) fn ask_type_hierarchy(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::TypeHierarchyRequested(self.selection().head()));
     }
 
     /// Asks for the list of all the places the name at the cursor is used.

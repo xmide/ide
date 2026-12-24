@@ -7,7 +7,10 @@
 //! node only when it is opened ([`Workspace::ask_calls`]), each with the item as the
 //! server gave it. The tree is of the calls made to each node, or of those each makes:
 //! changing that starts again from the roots. It stays until the next question, and is
-//! shown by the Call Hierarchy panel (`call_hierarchy_panel.rs`).
+//! shown by the Hierarchy panel (`call_hierarchy_panel.rs`).
+//!
+//! Show Type Hierarchy makes the same tree of types ([`HierarchyKind::Types`]): of those
+//! made from each node, or of those it is made from, asked in the same way.
 
 use std::path::PathBuf;
 
@@ -15,13 +18,69 @@ use gpui::{Context, Entity, SharedString, Window};
 use serde_json::json;
 use xm_editor::Editor;
 use xm_lsp::lsp_types::Position;
-use xm_lsp::{CallItem, PositionEncoding, call_items, calls, provides_call_hierarchy};
+use xm_lsp::{
+    HierarchyItem, PositionEncoding, calls, hierarchy_items, provides_call_hierarchy,
+    provides_type_hierarchy,
+};
 
 use crate::call_hierarchy_panel::CallHierarchyPanel;
 use crate::lsp_definition::Definition;
 use crate::{Notification, NotificationLevel, Workspace, notify};
 
-/// What is known of the calls of a node.
+/// What a tree is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HierarchyKind {
+    /// Functions, and the calls between them.
+    Calls,
+    /// Types, and which are made from which.
+    Types,
+}
+
+impl HierarchyKind {
+    /// What the feature is called.
+    fn title(self) -> &'static str {
+        match self {
+            Self::Calls => "Call Hierarchy",
+            Self::Types => "Type Hierarchy",
+        }
+    }
+
+    /// What a node is one of, for the user.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Calls => "call",
+            Self::Types => "type",
+        }
+    }
+
+    /// The two ways a tree can be, for the user, before the name of its root: the one
+    /// that is `incoming` first.
+    pub(crate) fn ways(self) -> [&'static str; 2] {
+        match self {
+            Self::Calls => ["Calls to", "Calls from"],
+            Self::Types => ["Subtypes of", "Supertypes of"],
+        }
+    }
+
+    /// What the server is asked for the roots, and for what is under a node.
+    fn prepare(self) -> &'static str {
+        match self {
+            Self::Calls => "textDocument/prepareCallHierarchy",
+            Self::Types => "textDocument/prepareTypeHierarchy",
+        }
+    }
+
+    fn method(self, incoming: bool) -> &'static str {
+        match (self, incoming) {
+            (Self::Calls, true) => "callHierarchy/incomingCalls",
+            (Self::Calls, false) => "callHierarchy/outgoingCalls",
+            (Self::Types, true) => "typeHierarchy/subtypes",
+            (Self::Types, false) => "typeHierarchy/supertypes",
+        }
+    }
+}
+
+/// What is known of the calls of a node, or of the types under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Calls {
     /// Nobody asked: the user has not opened it.
@@ -35,7 +94,7 @@ pub(crate) enum Calls {
 
 /// A function of the tree.
 pub(crate) struct CallNode {
-    pub(crate) item: CallItem,
+    pub(crate) item: HierarchyItem,
     /// How far from a root: 0 for one.
     pub(crate) depth: usize,
     /// Where choosing it goes: for a root, its name; for a call, where it is written,
@@ -48,7 +107,9 @@ pub(crate) struct CallNode {
 pub(crate) struct CallHierarchy {
     /// Which tree it is: another for each question, and each time the direction changes.
     pub(crate) serial: u64,
-    /// Whether the tree is of the calls made to each node, and not of those it makes.
+    pub(crate) kind: HierarchyKind,
+    /// Whether the tree is of the calls made to each node, and not of those it makes; or
+    /// of the types made from each node, and not of those it is made from.
     pub(crate) incoming: bool,
     /// The server that was asked, by the start of this workspace it was, and its units.
     server: u64,
@@ -78,8 +139,13 @@ impl CallHierarchy {
     }
 }
 
-fn tell(level: NotificationLevel, text: impl Into<SharedString>, cx: &mut gpui::App) {
-    notify(Notification::new(level, "Call Hierarchy", text), cx);
+fn tell(
+    kind: HierarchyKind,
+    level: NotificationLevel,
+    text: impl Into<SharedString>,
+    cx: &mut gpui::App,
+) {
+    notify(Notification::new(level, kind.title(), text), cx);
 }
 
 impl Workspace {
@@ -89,14 +155,16 @@ impl Workspace {
     }
 
     /// Asks the first language server that has the file of `editor` open, and gives the
-    /// call hierarchy, what the name at `place` (an offset of the text) is. What it
-    /// answers becomes the tree, in the direction the one before had, and the calls of
-    /// its first root are asked for; or the user is told that there is nothing to show
-    /// calls of there, and so is told if no server of the file gives the call hierarchy.
-    pub(crate) fn request_call_hierarchy(
+    /// hierarchy of `kind`, what the name at `place` (an offset of the text) is. What it
+    /// answers becomes the tree, in the direction the one of that kind before had, and
+    /// the calls of its first root are asked for; or the user is told that there is
+    /// nothing to show calls of there, and so is told if no server of the file gives that
+    /// hierarchy.
+    pub(crate) fn request_hierarchy(
         &mut self,
         editor: &Entity<Editor>,
         place: usize,
+        kind: HierarchyKind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -115,7 +183,13 @@ impl Workspace {
                 .find(|open| open.path == file.path)?;
             let server = running.server.as_ref()?;
             let capabilities = server.capabilities()?;
-            if !provides_call_hierarchy(capabilities) {
+            let provides = match kind {
+                HierarchyKind::Calls => provides_call_hierarchy(capabilities),
+                HierarchyKind::Types => server
+                    .raw_capabilities()
+                    .is_some_and(provides_type_hierarchy),
+            };
+            if !provides {
                 unable.get_or_insert(running.declared.owner_name.clone());
                 return None;
             }
@@ -124,11 +198,12 @@ impl Workspace {
         let Some((serial, server, open, capabilities)) = able else {
             let text = match unable {
                 Some(name) => {
-                    format!("The language server of {name} does not give the call hierarchy.")
+                    let word = kind.word();
+                    format!("The language server of {name} does not give the {word} hierarchy.")
                 }
                 None => "No language server is ready for this file.".into(),
             };
-            return tell(NotificationLevel::Warning, text, cx);
+            return tell(kind, NotificationLevel::Warning, text, cx);
         };
         let encoding = PositionEncoding::chosen(capabilities);
         let params = json!({
@@ -137,21 +212,23 @@ impl Workspace {
         });
         // The answer comes on a thread of the server's; a refusal is nothing found.
         let (sender, answer) = async_channel::bounded(1);
-        server.request("textDocument/prepareCallHierarchy", params, move |answer| {
-            let items = answer.map(|answer| call_items(&answer));
+        server.request(kind.prepare(), params, move |answer| {
+            let items = answer.map(|answer| hierarchy_items(&answer));
             let _ = sender.send_blocking(items.unwrap_or_default());
         });
         cx.spawn_in(window, async move |this, cx| {
             let items = answer.recv().await.unwrap_or_default();
             let _ = this.update_in(cx, |this, window, cx| {
                 if items.is_empty() {
-                    let text = "Nothing here to show the calls of.";
-                    return tell(NotificationLevel::Info, text, cx);
+                    let text = format!("Nothing here to show the {}s of.", kind.word());
+                    return tell(kind, NotificationLevel::Info, text, cx);
                 }
                 let before = this.call_hierarchy.as_ref();
-                let incoming = before.is_none_or(|before| before.incoming);
+                let same = before.filter(|before| before.kind == kind);
+                let incoming = same.is_none_or(|before| before.incoming);
                 let hierarchy = CallHierarchy {
                     serial: before.map_or(0, |before| before.serial) + 1,
+                    kind,
                     incoming,
                     server: serial,
                     encoding,
@@ -173,6 +250,7 @@ impl Workspace {
             return;
         };
         let (serial, incoming) = (hierarchy.serial, hierarchy.incoming);
+        let kind = hierarchy.kind;
         let asked = hierarchy.nodes.get_mut(node);
         let Some(asked) = asked.filter(|asked| asked.calls == Calls::Unasked) else {
             return;
@@ -185,13 +263,17 @@ impl Workspace {
             return cx.notify();
         };
         asked.calls = Calls::Asking;
-        let method = match incoming {
-            true => "callHierarchy/incomingCalls",
-            false => "callHierarchy/outgoingCalls",
-        };
+        let method = kind.method(incoming);
         let (sender, answer) = async_channel::bounded(1);
         server.request(method, json!({"item": asked.item.raw}), move |answer| {
-            let found = answer.map(|answer| calls(&answer, incoming));
+            let found = answer.map(|answer| match kind {
+                HierarchyKind::Calls => calls(&answer, incoming),
+                // A type is nowhere but where it is.
+                HierarchyKind::Types => {
+                    let types = hierarchy_items(&answer).into_iter();
+                    types.map(|item| (item, Vec::new())).collect()
+                }
+            });
             let _ = sender.send_blocking(found.unwrap_or_default());
         });
         cx.notify();
@@ -275,7 +357,7 @@ impl Workspace {
     }
 }
 
-fn root(item: CallItem) -> CallNode {
+fn root(item: HierarchyItem) -> CallNode {
     CallNode {
         site: (item.path.clone(), item.place),
         item,

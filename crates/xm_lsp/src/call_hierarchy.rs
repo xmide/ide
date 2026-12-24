@@ -1,4 +1,6 @@
-//! The call hierarchy: what calls a function, and what it calls, as a server says.
+//! The call hierarchy: what calls a function, and what it calls, as a server says. And the
+//! type hierarchy, which is asked in the same way: the types a type is made from, and
+//! those made from it.
 
 use std::path::PathBuf;
 
@@ -18,9 +20,19 @@ pub fn provides_call_hierarchy(capabilities: &ServerCapabilities) -> bool {
     )
 }
 
-/// Something that calls or is called: a function, a method.
+/// Whether a server answers `textDocument/prepareTypeHierarchy` and what follows it, by
+/// what it said it can do, as it said it ([`crate::LanguageServer::raw_capabilities`]).
+pub fn provides_type_hierarchy(capabilities: &Value) -> bool {
+    !matches!(
+        capabilities.get("typeHierarchyProvider"),
+        None | Some(Value::Null | Value::Bool(false))
+    )
+}
+
+/// Something that calls or is called (a function, a method), or a type among those it is
+/// made from: the protocol gives the same of both.
 #[derive(Clone, Debug, PartialEq)]
-pub struct CallItem {
+pub struct HierarchyItem {
     pub name: String,
     /// More about it, such as its signature, if the server says.
     pub detail: Option<String>,
@@ -32,7 +44,7 @@ pub struct CallItem {
     pub raw: Value,
 }
 
-impl CallItem {
+impl HierarchyItem {
     /// `None` for what is no item, or is not in a file of this machine.
     fn read(raw: &Value) -> Option<Self> {
         let item: CallHierarchyItem = serde_json::from_value(raw.clone()).ok()?;
@@ -47,22 +59,27 @@ impl CallItem {
     }
 }
 
-/// The items of an answer to `textDocument/prepareCallHierarchy`: what the name asked
-/// about is. Empty for no answer or something that is not one.
-pub fn call_items(result: &Value) -> Vec<CallItem> {
+/// The items of an answer to `textDocument/prepareCallHierarchy` or
+/// `textDocument/prepareTypeHierarchy`: what the name asked about is. And those of an
+/// answer to `typeHierarchy/supertypes` or `typeHierarchy/subtypes`: the types an item is
+/// made from, or those made from it. Empty for no answer or something that is not one.
+pub fn hierarchy_items(result: &Value) -> Vec<HierarchyItem> {
     let items = result.as_array().map_or(&[][..], Vec::as_slice);
-    items.iter().filter_map(CallItem::read).collect()
+    items.iter().filter_map(HierarchyItem::read).collect()
 }
 
 /// The calls of an answer to `callHierarchy/incomingCalls` (those made to the item asked
 /// about, if `incoming`) or to `callHierarchy/outgoingCalls` (those it makes): who calls or
 /// is called, and where the calls are written, which is in the file of the caller. Empty
 /// for no answer or something that is not one.
-pub fn calls(result: &Value, incoming: bool) -> Vec<(CallItem, Vec<Range>)> {
+pub fn calls(result: &Value, incoming: bool) -> Vec<(HierarchyItem, Vec<Range>)> {
     let other = if incoming { "from" } else { "to" };
     let call = |call: &Value| {
         let ranges = serde_json::from_value(call["fromRanges"].clone());
-        Some((CallItem::read(&call[other])?, ranges.unwrap_or_default()))
+        Some((
+            HierarchyItem::read(&call[other])?,
+            ranges.unwrap_or_default(),
+        ))
     };
     let calls = result.as_array().map_or(&[][..], Vec::as_slice);
     calls.iter().filter_map(call).collect()
@@ -90,7 +107,7 @@ mod tests {
             })
         };
         let deal = item("deal", "file:///work/a.rs", 4);
-        let found = call_items(&json!([
+        let found = hierarchy_items(&json!([
             deal,
             item("far", "https://example.com/a.rs", 1),
             7
@@ -103,7 +120,7 @@ mod tests {
         assert_eq!(found[0].place, Position::new(4, 3));
         // What it is asked about again with is all the server gave, its own data too.
         assert_eq!(found[0].raw, deal);
-        assert_eq!(call_items(&Value::Null), []);
+        assert_eq!(hierarchy_items(&Value::Null), []);
 
         let main = item("main", "file:///work/main.rs", 9);
         let answer = json!([
@@ -130,7 +147,20 @@ mod tests {
         assert!(provides(json!({"callHierarchyProvider": {}})));
         assert!(!provides(json!({"callHierarchyProvider": false})));
         assert!(!provides(json!({})));
+        assert!(provides_type_hierarchy(
+            &json!({"typeHierarchyProvider": true})
+        ));
+        assert!(provides_type_hierarchy(
+            &json!({"typeHierarchyProvider": {}})
+        ));
+        assert!(!provides_type_hierarchy(
+            &json!({"typeHierarchyProvider": false})
+        ));
+        assert!(!provides_type_hierarchy(
+            &json!({"callHierarchyProvider": true})
+        ));
         let client = serde_json::to_value(crate::client_capabilities()).unwrap();
         assert!(client["textDocument"]["callHierarchy"].is_object());
+        assert!(client["textDocument"]["typeHierarchy"].is_object());
     }
 }

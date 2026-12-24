@@ -268,7 +268,7 @@ fn init_contributions(cx: &mut App) {
         .and_then(|()| {
             bottom.register(
                 CallHierarchyPanel::ID,
-                "Call Hierarchy",
+                "Hierarchy",
                 Icon::GitBranch,
                 CallHierarchyPanel::build(),
             )

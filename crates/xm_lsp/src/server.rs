@@ -84,6 +84,9 @@ struct Inner {
     connection: OnceLock<Connection>,
     /// What the server answered to `initialize`.
     initialized: OnceLock<InitializeResult>,
+    /// What it said it can do, as it said it: with what the types of the protocol used
+    /// here do not know of.
+    raw_capabilities: OnceLock<Value>,
     emit: Mutex<Box<dyn FnMut(ServerEvent) + Send>>,
 }
 
@@ -116,6 +119,7 @@ impl LanguageServer {
             program,
             connection: OnceLock::new(),
             initialized: OnceLock::new(),
+            raw_capabilities: OnceLock::new(),
             emit: Mutex::new(Box::new(on_event)),
         });
         let (printed, stderr) = (inner.clone(), pipes.stderr);
@@ -143,6 +147,12 @@ impl LanguageServer {
     /// What the server can do, once it is ready.
     pub fn capabilities(&self) -> Option<&ServerCapabilities> {
         self.initialized().map(|result| &result.capabilities)
+    }
+
+    /// What the server can do as it said it, once it is ready: for what
+    /// [`Self::capabilities`] leaves out.
+    pub fn raw_capabilities(&self) -> Option<&Value> {
+        self.inner.raw_capabilities.get()
     }
 
     /// The whole answer to the greeting: the capabilities, and the server's name if it gave
@@ -215,8 +225,11 @@ impl Inner {
     /// The answer to `initialize` arrived, or will never.
     fn greeted(&self, answer: Result<Value, RequestError>) {
         let result = match answer {
-            Ok(result) => serde_json::from_value::<InitializeResult>(result)
-                .map_err(|error| format!("its answer to initialize cannot be read: {error}")),
+            Ok(result) => {
+                let _ = self.raw_capabilities.set(result["capabilities"].clone());
+                serde_json::from_value::<InitializeResult>(result)
+                    .map_err(|error| format!("its answer to initialize cannot be read: {error}"))
+            }
             Err(RequestError::Response(error)) => Err(format!("it refused initialize: {error}")),
             // It ended first: that is reported as its end.
             Err(RequestError::Closed) => return,

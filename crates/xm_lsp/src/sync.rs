@@ -52,6 +52,7 @@ pub fn client_capabilities() -> ClientCapabilities {
             }),
             inlay_hint: Some(InlayHintClientCapabilities::default()),
             call_hierarchy: Some(Default::default()),
+            type_hierarchy: Some(Default::default()),
             semantic_tokens: Some(crate::semantic::client_semantic_tokens()),
             signature_help: Some(SignatureHelpClientCapabilities {
                 signature_information: Some(SignatureInformationSettings {

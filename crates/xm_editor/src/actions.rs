@@ -64,6 +64,7 @@ actions!(
         GoToReferences,
         FindAllReferences,
         ShowCallHierarchy,
+        ShowTypeHierarchy,
         RenameSymbol,
         CodeActions,
         ClosePopup,
@@ -235,6 +236,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "editor.show_call_hierarchy",
         "Show Call Hierarchy",
         ShowCallHierarchy,
+    )?;
+    registry.register(
+        "editor.show_type_hierarchy",
+        "Show Type Hierarchy",
+        ShowTypeHierarchy,
     )?;
     registry.register("editor.rename_symbol", "Rename Symbol", RenameSymbol)?;
     registry.register("editor.code_actions", "Code Actions...", CodeActions)?;
@@ -455,6 +461,7 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
         GoToReferences,
         FindAllReferences,
         ShowCallHierarchy,
+        ShowTypeHierarchy,
         RenameSymbol,
         CodeActions
     )
@@ -548,6 +555,9 @@ pub(crate) fn handle_actions(
         )
         .on_action(
             cx.listener(|editor, _: &ShowCallHierarchy, _window, cx| editor.ask_call_hierarchy(cx)),
+        )
+        .on_action(
+            cx.listener(|editor, _: &ShowTypeHierarchy, _window, cx| editor.ask_type_hierarchy(cx)),
         )
         .on_action(cx.listener(|editor, _: &RenameSymbol, _window, cx| editor.ask_rename(cx)))
         .on_action(cx.listener(|editor, _: &CodeActions, _window, cx| editor.ask_code_actions(cx)))
