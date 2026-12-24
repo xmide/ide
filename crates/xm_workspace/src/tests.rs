@@ -10170,6 +10170,112 @@ fn the_call_hierarchy_is_a_tree_that_asks_for_the_calls_of_what_is_opened(cx: &m
 }
 
 #[gpui::test]
+fn the_call_hierarchy_panel_shows_the_tree_and_goes_to_calls(cx: &mut TestAppContext) {
+    let (_folder, workspace, editor, cx) = open_cards("lsp-calls-panel", &["--calls"], cx);
+    let id = SharedString::from(CallHierarchyPanel::ID);
+    cx.update(|_, cx| {
+        let panels = cx.default_global::<BottomPanelRegistry>();
+        let icon = xm_icons::Icon::GitBranch;
+        let build = CallHierarchyPanel::build();
+        panels
+            .register(id.clone(), "Call Hierarchy", icon, build)
+            .unwrap();
+        panels.set_focus(&id, CallHierarchyPanel::focus());
+    });
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let rows = workspace.read_with(cx, |workspace, cx| {
+            let (_, view) = workspace.bottom_panel_views.get(&id)?;
+            let panel = view.clone().downcast::<CallHierarchyPanel>().ok()?;
+            Some(panel.read(cx).row_texts(cx))
+        });
+        rows.unwrap_or_default()
+    };
+    let waits = |what: &str, wanted: &[&str], cx: &mut gpui::VisualTestContext| {
+        wait_until(&workspace, what, cx, &|cx| rows(cx) == wanted);
+    };
+    let cursor = |cx: &mut gpui::VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.selection().head())
+    };
+
+    // The dock shows the panel with the function at the cursor and what calls it.
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| {
+        if workspace.bottom_dock.is_visible() {
+            workspace.toggle_bottom_dock(cx);
+        }
+    });
+    cx.simulate_keystrokes("cmd-up shift-alt-h");
+    let first = [
+        "Calls to one",
+        "- one | a.card:1",
+        "  + caller of one | asked 1 | a.card:2",
+    ];
+    waits("the calls made to it", &first, cx);
+    let shown = workspace.read_with(cx, |workspace, _| {
+        workspace.bottom_dock.is_visible() && workspace.active_bottom_panel() == Some(&id)
+    });
+    assert!(shown);
+
+    // It has the keyboard: Down walks the rows, Right opens one, which asks for its
+    // calls, and Left closes it, then goes to the one it is under.
+    cx.simulate_keystrokes("down down right");
+    let opened = [
+        first[0],
+        first[1],
+        "  > - caller of one | asked 1 | a.card:2",
+        "    + caller of caller of one | asked 2 | a.card:2",
+    ];
+    waits("the calls made to its caller", &opened, cx);
+    cx.simulate_keystrokes("left");
+    let closed = [
+        first[0],
+        first[1],
+        "  > + caller of one | asked 1 | a.card:2",
+    ];
+    assert_eq!(rows(cx), closed);
+    cx.simulate_keystrokes("left");
+    assert_eq!(rows(cx)[1], "> - one | a.card:1");
+    // Opened again it is not asked again, and one that has no calls loses its mark.
+    cx.simulate_keystrokes("down right down right");
+    wait_until(&workspace, "one more", cx, &|cx| rows(cx).len() == 5);
+    cx.simulate_keystrokes("down right");
+    let last = "      > caller of caller of caller of one | asked 3 | a.card:2";
+    wait_until(&workspace, "no calls", cx, &|cx| rows(cx)[4] == last);
+    assert_eq!(
+        rows(cx)[3],
+        "    - caller of caller of one | asked 2 | a.card:2"
+    );
+
+    // Enter goes to where the call is written, and the keyboard with it.
+    cx.simulate_keystrokes("up up enter");
+    cx.run_until_parked();
+    assert_eq!(cursor(cx), 4);
+    cx.simulate_input("!");
+    assert_eq!(cursor(cx), 5);
+    // A click on a row shows its place and leaves the keyboard in the list.
+    let row = cx.debug_bounds("call-row-0").expect("the row is drawn");
+    cx.simulate_click(row.center(), Modifiers::default());
+    assert_eq!(cursor(cx), 0);
+    assert!(cx.update(|window, cx| !editor.focus_handle(cx).is_focused(window)));
+    // And one on the mark before a name closes it, going nowhere.
+    let mark = cx.debug_bounds("call-mark-1").expect("the mark is drawn");
+    cx.simulate_click(mark.center(), Modifiers::default());
+    assert_eq!(rows(cx).len(), 3);
+    assert_eq!(cursor(cx), 0);
+
+    // The words over the tree turn it to what the function calls, from its root again.
+    let from = cx.debug_bounds("calls-Calls from").expect("it is drawn");
+    cx.simulate_click(from.center(), Modifiers::default());
+    let outgoing = [
+        "Calls from one",
+        "- one | a.card:1",
+        "  + callee of one | asked 5 | a.card:2",
+    ];
+    waits("the calls it makes", &outgoing, cx);
+}
+
+#[gpui::test]
 fn a_server_without_a_call_hierarchy_is_said_to_the_user(cx: &mut TestAppContext) {
     let (_folder, workspace, _editor, cx) = open_cards("lsp-no-calls", &[], cx);
     cx.simulate_keystrokes("shift-alt-h");

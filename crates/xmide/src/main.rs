@@ -16,9 +16,9 @@ use xm_actions::{ActionRegistry, Keymap};
 use xm_icons::{Icon, IconAssets};
 use xm_settings::SettingsRegistry;
 use xm_workspace::{
-    BottomPanelRegistry, DebugPanel, Explorer, OpenRecent, OpenSettings, OpenSettingsFile,
-    OutlinePanel, OutputPanel, ProblemsPanel, RecentFolder, ReferencesPanel, SearchPanel,
-    SecondarySidePanelRegistry, SettingsScope, SidePanelRegistry, StatusAlignment,
+    BottomPanelRegistry, CallHierarchyPanel, DebugPanel, Explorer, OpenRecent, OpenSettings,
+    OpenSettingsFile, OutlinePanel, OutputPanel, ProblemsPanel, RecentFolder, ReferencesPanel,
+    SearchPanel, SecondarySidePanelRegistry, SettingsScope, SidePanelRegistry, StatusAlignment,
     StatusBarRegistry, TerminalPanel, TestsPanel, ThemeChoices, Workspace,
 };
 
@@ -265,9 +265,18 @@ fn init_contributions(cx: &mut App) {
                 ReferencesPanel::build(),
             )
         })
+        .and_then(|()| {
+            bottom.register(
+                CallHierarchyPanel::ID,
+                "Call Hierarchy",
+                Icon::GitBranch,
+                CallHierarchyPanel::build(),
+            )
+        })
         .expect("built-in panel ids are unique");
     bottom.set_focus(ProblemsPanel::ID, ProblemsPanel::focus());
     bottom.set_focus(ReferencesPanel::ID, ReferencesPanel::focus());
+    bottom.set_focus(CallHierarchyPanel::ID, CallHierarchyPanel::focus());
     bottom.set_focus(TerminalPanel::ID, TerminalPanel::focus());
 
     // Not set either: beside the code, with what plugins put there.

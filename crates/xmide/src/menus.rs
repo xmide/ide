@@ -200,6 +200,7 @@ fn go() -> Menu {
         MenuItem::action("Go to Definition", GoToDefinition),
         MenuItem::action("Go to Type Definition", GoToTypeDefinition),
         MenuItem::action("Go to Implementations", GoToImplementation),
+        MenuItem::action("Show Call Hierarchy", ShowCallHierarchy),
         MenuItem::action("Go to Bracket", GoToBracket),
         MenuItem::separator(),
         MenuItem::action("Next Search Result", NextSearchResult),

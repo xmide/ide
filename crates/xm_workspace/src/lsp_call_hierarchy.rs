@@ -9,9 +9,6 @@
 //! changing that starts again from the roots. It stays until the next question, and is
 //! shown by the Call Hierarchy panel (`call_hierarchy_panel.rs`).
 
-// What only the panel will use, which is the next piece (TASK-361.2).
-#![allow(dead_code)]
-
 use std::path::PathBuf;
 
 use gpui::{Context, Entity, SharedString, Window};
@@ -20,6 +17,7 @@ use xm_editor::Editor;
 use xm_lsp::lsp_types::Position;
 use xm_lsp::{CallItem, PositionEncoding, call_items, calls, provides_call_hierarchy};
 
+use crate::call_hierarchy_panel::CallHierarchyPanel;
 use crate::lsp_definition::Definition;
 use crate::{Notification, NotificationLevel, Workspace, notify};
 
@@ -271,8 +269,10 @@ impl Workspace {
         self.go_to_definition(&place, window, cx);
     }
 
-    /// Brings what shows the tree before the user. Nothing does yet.
-    fn show_call_hierarchy(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    /// Brings the panel that shows the tree before the user.
+    fn show_call_hierarchy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_bottom_panel(&CallHierarchyPanel::ID.into(), window, cx);
+    }
 }
 
 fn root(item: CallItem) -> CallNode {
