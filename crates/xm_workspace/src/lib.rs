@@ -34,6 +34,7 @@ mod asked_diagnostics;
 mod asked_project;
 mod auto_save;
 mod bottom_dock;
+mod breadcrumbs;
 mod breakpoint_edit;
 mod breakpoints;
 mod close;
@@ -171,6 +172,7 @@ mod workspace_edit;
 
 pub use auto_save::register_auto_save_settings;
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
+pub use breadcrumbs::register_breadcrumb_settings;
 pub use breakpoint_edit::BreakpointOption;
 pub use breakpoints::{BREAKPOINT_MARKERS, BreakpointLanguages, breakpoints_allowed};
 pub use close::quit;

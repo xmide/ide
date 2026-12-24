@@ -9953,6 +9953,106 @@ fn the_outline_panel_lists_the_symbols_follows_the_cursor_and_goes_to_them(
     assert_eq!(text, "one\nt!wo\n\n");
 }
 
+/// The names of the parts of the line under the tabs of the pane the user is in.
+fn crumbs(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        let line = workspace.area.pane.read(cx).under_tabs().cloned().unwrap();
+        let line = line.downcast::<crate::breadcrumbs::Breadcrumbs>().unwrap();
+        let crumbs = line.read(cx).crumbs(cx);
+        crumbs.iter().map(|it| it.name().to_owned()).collect()
+    })
+}
+
+#[gpui::test]
+fn breadcrumbs_say_where_the_text_is_and_list_what_is_beside_each_part(cx: &mut TestAppContext) {
+    let (_folder, workspace, editor, cx) = open_cards("breadcrumbs", &["--outline"], cx);
+    let picker = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref()?;
+            let rows = picker.read(cx).rows();
+            Some(rows.map(ToString::to_string).collect::<Vec<_>>())
+        })
+    };
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::default());
+    };
+
+    // The folders from that of the project, the file, and the symbols around the cursor
+    // once the server has told them, the outermost first.
+    cx.simulate_keystrokes("cmd-up down");
+    wait_until(&workspace, "the symbols", cx, &|cx| {
+        crumbs(&workspace, cx).len() == 4
+    });
+    assert_eq!(crumbs(&workspace, cx), ["app", "a.card", "Deck", "two"]);
+    cx.simulate_keystrokes("up");
+    assert_eq!(crumbs(&workspace, cx), ["app", "a.card", "Deck"]);
+    cx.simulate_keystrokes("cmd-down");
+    assert_eq!(crumbs(&workspace, cx), ["app", "a.card"]);
+
+    // A click on the file lists those of its folder, and the one chosen is opened.
+    wait_until(&workspace, "the files", cx, &|cx| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.active_editor(cx).unwrap().entity_id();
+            let file = &workspace.breadcrumbs(view, cx)[1];
+            workspace.beside_crumb(file).len() == 3
+        })
+    });
+    click("crumb-1", cx);
+    let files = ["a.card", "b.card", "cards.toml"].map(str::to_owned);
+    assert_eq!(picker(cx).as_deref(), Some(&files[..]));
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(picker(cx), None);
+    assert_eq!(crumbs(&workspace, cx), ["app", "b.card"]);
+    // On a folder, those beside it; choosing one lists what is in it.
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.area.pane.read(cx).tab_count())
+    };
+    let before = tabs(cx);
+    click("crumb-0", cx);
+    assert_eq!(picker(cx), Some(vec!["app/".to_owned()]));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(picker(cx).as_deref(), Some(&files[..]));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(picker(cx), None);
+    assert_eq!(crumbs(&workspace, cx)[..2], ["app", "a.card"]);
+    // It was open: it is the same tab.
+    let tabs = tabs(cx);
+    assert_eq!(tabs, before);
+
+    // On a symbol, the symbols of the one it is in: here those at the top of the file.
+    cx.simulate_keystrokes("cmd-up");
+    wait_until(&workspace, "the symbols", cx, &|cx| {
+        crumbs(&workspace, cx).len() == 3
+    });
+    click("crumb-2", cx);
+    assert_eq!(picker(cx), Some(vec!["Deck".to_owned(), "last".to_owned()]));
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.selection().head()),
+        8
+    );
+    assert_eq!(crumbs(&workspace, cx), ["app", "a.card", "last"]);
+    cx.simulate_input("!");
+    let text = editor.read_with(cx, |editor, _| editor.buffer().text());
+    assert_eq!(text, "one\ntwo\n!\n");
+}
+
+#[gpui::test]
+fn breadcrumbs_are_not_there_when_the_setting_says_so(cx: &mut TestAppContext) {
+    let settings = TestFolder::new("breadcrumbs-off-settings", &["settings.toml"]);
+    let file = settings.0.join("settings.toml");
+    std::fs::write(&file, "breadcrumbs.enabled = false\n").unwrap();
+    let mut registry = xm_settings::SettingsRegistry::default();
+    crate::register_breadcrumb_settings(&mut registry).unwrap();
+    cx.update(|cx| init_settings(registry, Some(file), cx));
+    let (_folder, workspace, _, cx) = open_cards("breadcrumbs-off", &[], cx);
+    assert_eq!(crumbs(&workspace, cx), [""; 0]);
+    assert!(cx.debug_bounds("breadcrumbs").is_none());
+}
+
 #[gpui::test]
 fn the_folding_ranges_of_a_language_server_are_those_that_fold(cx: &mut TestAppContext) {
     use crate::asked_diagnostics::TYPING_PAUSE;

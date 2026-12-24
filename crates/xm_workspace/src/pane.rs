@@ -94,6 +94,8 @@ pub enum PaneEvent {
 pub struct Pane {
     /// Drawn at the right of the tabs. A press on it does not make this the active pane.
     controls: Option<AnyView>,
+    /// What is drawn between the tabs and the view of the active one, if anything.
+    under_tabs: Option<AnyView>,
     /// Holds the keyboard focus while there is no tab to hold it.
     focus_handle: FocusHandle,
     /// Around the view of the active tab, to know whether the keyboard is in it.
@@ -129,6 +131,7 @@ impl Pane {
             tabs: Vec::new(),
             active: None,
             controls: None,
+            under_tabs: None,
             is_active: false,
             tab_drop: None,
             tab_scroll: ScrollHandle::new(),
@@ -413,6 +416,17 @@ impl Pane {
         self.controls = controls;
     }
 
+    /// What is drawn in a line of its own between the tabs and the view, if anything.
+    pub(crate) fn set_under_tabs(&mut self, view: Option<AnyView>) {
+        self.under_tabs = view;
+    }
+
+    /// What [`Self::set_under_tabs`] set.
+    #[cfg(test)]
+    pub(crate) fn under_tabs(&self) -> Option<&AnyView> {
+        self.under_tabs.as_ref()
+    }
+
     #[cfg(test)]
     pub(crate) fn has_controls(&self) -> bool {
         self.controls.is_some()
@@ -683,6 +697,7 @@ impl Render for Pane {
             .flex()
             .flex_col()
             .child(tab_bar)
+            .children(self.under_tabs.clone())
             .child(content)
     }
 }

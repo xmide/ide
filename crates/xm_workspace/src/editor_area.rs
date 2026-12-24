@@ -55,6 +55,10 @@ impl EditorArea {
     /// tab contains, whether a tab may close and where the focus goes.
     pub(crate) fn new_pane(window: &mut Window, cx: &mut Context<Workspace>) -> Entity<Pane> {
         let pane = cx.new(|cx| Pane::new(cx));
+        // Where the text of its active tab is, under the tabs.
+        let workspace = cx.entity();
+        let crumbs = cx.new(|cx| crate::breadcrumbs::Breadcrumbs::new(&workspace, &pane, cx));
+        pane.update(cx, |pane, _| pane.set_under_tabs(Some(crumbs.into())));
         cx.subscribe_in(
             &pane,
             window,
