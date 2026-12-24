@@ -10054,6 +10054,113 @@ fn breadcrumbs_are_not_there_when_the_setting_says_so(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn inlay_hints_are_drawn_in_the_lines_and_follow_what_is_typed(cx: &mut TestAppContext) {
+    let (folder, workspace, editor, cx) = open_cards("lsp-inlay", &["--inlay"], cx);
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| workspace.inlay_hints_shown(&editor, cx))
+    };
+    // What is said of the second hint: how many times the server was asked.
+    let said = |cx: &mut gpui::VisualTestContext| {
+        editor.read_with(cx, |editor, cx| {
+            let texts = editor
+                .document()
+                .read(cx)
+                .inline_texts(&xm_editor::DecorationOwner {
+                    order: 2,
+                    name: "inlay-hints".into(),
+                });
+            texts
+                .last()
+                .and_then(|it| it.hover.clone())
+                .map(|it| it.to_string())
+        })
+    };
+    let asked = |times: usize, cx: &mut gpui::VisualTestContext| {
+        let wanted = format!("asked {times}");
+        wait_until(&workspace, &wanted, cx, &|cx| {
+            cx.executor()
+                .advance_clock(crate::asked_diagnostics::TYPING_PAUSE);
+            said(cx).as_deref() == Some(&wanted)
+        });
+    };
+    let hint = |offset: usize, text: &str| (offset, text.to_owned());
+
+    // The type after a name, and the name of a parameter with the space the server wants.
+    asked(1, cx);
+    assert_eq!(shown(cx), [hint(3, ": Card"), hint(4, "to: ")]);
+    // They move with what is typed, and a moment later the server is asked again.
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("x");
+    assert_eq!(shown(cx), [hint(4, ": Card"), hint(5, "to: ")]);
+    asked(2, cx);
+    assert_eq!(shown(cx), [hint(3, ": Card"), hint(5, "to: ")]);
+    // Nobody is asked while nothing changes, until the server says its hints are others.
+    cx.simulate_keystrokes("right left");
+    cx.executor()
+        .advance_clock(crate::asked_diagnostics::TYPING_PAUSE * 4);
+    cx.run_until_parked();
+    assert_eq!(said(cx).as_deref(), Some("asked 2"));
+    workspace.update(cx, |workspace, _| {
+        let mut servers = workspace.language_servers.iter();
+        let server = servers.find_map(|it| it.server.as_ref()).unwrap();
+        let params = serde_json::json!({"position": {"line": 5, "character": 0}});
+        server.request("textDocument/hover", params, |_| {});
+    });
+    asked(3, cx);
+
+    // The hints of a file stay in it when another is the active one, which gets its own.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(folder.0.join("app/b.card"), window, cx)
+    });
+    wait_until(&workspace, "the other file", cx, &|cx| {
+        workspace.read_with(cx, |workspace, cx| {
+            let other = workspace.active_editor(cx).unwrap();
+            workspace.inlay_hints_shown(&other, cx).len() == 2
+        })
+    });
+    assert_eq!(shown(cx).len(), 2);
+}
+
+#[gpui::test]
+fn a_server_that_gives_up_its_inlay_hints_is_asked_again(cx: &mut TestAppContext) {
+    let args = ["--inlay", "--inlay-busy"];
+    let (_folder, workspace, editor, cx) = open_cards("lsp-inlay-busy", &args, cx);
+    // Nothing changes, and the hints come all the same: of the second time it was asked.
+    wait_until(&workspace, "the hints", cx, &|cx| {
+        cx.executor()
+            .advance_clock(crate::asked_diagnostics::TYPING_PAUSE);
+        workspace.read_with(cx, |workspace, cx| {
+            !workspace.inlay_hints_shown(&editor, cx).is_empty()
+        })
+    });
+    let said = editor.read_with(cx, |editor, cx| {
+        let owner = xm_editor::DecorationOwner {
+            order: 2,
+            name: "inlay-hints".into(),
+        };
+        let texts = editor.document().read(cx).inline_texts(&owner);
+        texts.last().and_then(|it| it.hover.clone())
+    });
+    assert_eq!(said.map(|it| it.to_string()).as_deref(), Some("asked 2"));
+}
+
+#[gpui::test]
+fn inlay_hints_are_not_drawn_when_the_setting_says_so(cx: &mut TestAppContext) {
+    let settings = TestFolder::new("lsp-inlay-off-settings", &["settings.toml"]);
+    let file = settings.0.join("settings.toml");
+    std::fs::write(&file, "editor.inlay_hints = false\n").unwrap();
+    let mut registry = xm_settings::SettingsRegistry::default();
+    xm_editor::register_settings(&mut registry).unwrap();
+    cx.update(|cx| init_settings(registry, Some(file), cx));
+    let (_folder, workspace, editor, cx) = open_cards("lsp-inlay-off", &["--inlay"], cx);
+    // Whatever the server was asked is answered when the next thing it is asked is.
+    uses_after_a_rest(&workspace, &editor, cx);
+    let shown = workspace.read_with(cx, |workspace, cx| workspace.inlay_hints_shown(&editor, cx));
+    assert_eq!(shown, []);
+}
+
+#[gpui::test]
 fn the_folding_ranges_of_a_language_server_are_those_that_fold(cx: &mut TestAppContext) {
     use crate::asked_diagnostics::TYPING_PAUSE;
     let folder = TestFolder::new(
@@ -24754,7 +24861,10 @@ fn the_session_of_a_folder_of_another_machine_comes_back_and_is_its_own(cx: &mut
     while open(&again, cx).len() < 2 && waited.elapsed().as_secs() < 10 {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    assert_eq!(open(&again, cx), ["one.txt", "two.txt"]);
+    // In the order they were read from the other machine, which is not always the same.
+    let mut back = open(&again, cx);
+    back.sort();
+    assert_eq!(back, ["one.txt", "two.txt"]);
     let marked = again.read_with(cx, |workspace, _| {
         workspace.breakpoints.in_file(&work.join("two.txt")).len()
     });

@@ -86,6 +86,7 @@ impl EditorArea {
             this.save_session(cx);
             this.note_place(cx);
             this.look_for_outline(cx);
+            this.look_for_inlay_hints(cx);
         })
         .detach();
         pane

@@ -88,6 +88,7 @@ mod lsp_folding;
 mod lsp_formatting;
 mod lsp_highlights;
 mod lsp_hover;
+mod lsp_inlay_hints;
 mod lsp_outline;
 mod lsp_quick_fixes;
 mod lsp_references;
@@ -716,6 +717,8 @@ pub struct Workspace {
     quick_fixes: lsp_quick_fixes::QuickFixes,
     /// The symbols of the active file. See `lsp_outline.rs`.
     outline: lsp_outline::Outline,
+    /// The inlay hints of the active file. See `lsp_inlay_hints.rs`.
+    inlay_hints: lsp_inlay_hints::InlayHints,
     /// The uses of the symbol at the cursor. See `lsp_highlights.rs`.
     symbol_uses: lsp_highlights::SymbolUses,
     /// The window this workspace was made in, for what a language server asks to have done
@@ -972,6 +975,7 @@ impl Workspace {
             found_references: None,
             quick_fixes: lsp_quick_fixes::QuickFixes::default(),
             outline: lsp_outline::Outline::default(),
+            inlay_hints: lsp_inlay_hints::InlayHints::default(),
             symbol_uses: lsp_highlights::SymbolUses::default(),
             main_window: window.window_handle(),
             debug_sessions: Vec::new(),
@@ -1125,6 +1129,7 @@ impl Workspace {
             this.look_for_quick_fixes(&editor, cx);
             this.look_for_symbol_uses(&editor, cx);
             this.look_for_outline(cx);
+            this.look_for_inlay_hints(cx);
         })
         .detach();
         // The pane draws the tab but cannot ask its view anything, so the editor's state

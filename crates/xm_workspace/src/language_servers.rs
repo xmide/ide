@@ -529,9 +529,10 @@ impl Workspace {
                     return self.server_asks_edit(serial, id, &params, cx);
                 }
                 let refresh = method == "workspace/diagnostic/refresh";
+                let new_hints = method == "workspace/inlayHint/refresh";
                 let answer = if method == "workspace/configuration" {
                     Ok(configuration_answer(running.settings.as_ref(), &params))
-                } else if refresh {
+                } else if refresh || new_hints {
                     Ok(Value::Null)
                 } else {
                     let answer = running.watchers.answer(&method, &params);
@@ -539,6 +540,9 @@ impl Workspace {
                 };
                 if let Some(server) = &running.server {
                     server.respond(&id, answer);
+                }
+                if new_hints {
+                    self.look_again_for_inlay_hints(false, cx);
                 }
                 if refresh {
                     self.refresh_asked_diagnostics(serial, cx);

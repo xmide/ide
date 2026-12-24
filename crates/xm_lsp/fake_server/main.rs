@@ -62,6 +62,12 @@
 //!   in it, a method that is the first three characters of the second line; and `last`, a
 //!   variable that is the start of the third line, given first.
 //!
+//! - `--inlay`: it answers `textDocument/inlayHint` with `: Card` after the third character
+//!   of the first line, and `to:`, in two parts and with space after it, at the start of
+//!   the second, of which it says how many times it was asked (`asked 2`). Asked to
+//!   hover on the sixth line, it asks the client to ask for the hints again. With
+//!   `--inlay-busy` it gives up the first time it is asked, as one whose state changed.
+//!
 //! It answers `textDocument/references` by the line it is asked on: on the first, the first
 //! three characters of the `b.card` beside a document called `a.card`, those of the second
 //! line of the document, and those of its first line, in that order, the last only if the
@@ -323,6 +329,8 @@ fn main() {
     let mut offered = Value::Null;
     // How many times the symbols of a document were asked for.
     let mut outlines = 0;
+    // How many times the inlay hints of a document were asked for.
+    let mut inlays = 0;
     let mut shut_down = false;
     let mut waiting = Waiting::default();
     // How many times it was asked what can be folded.
@@ -362,6 +370,11 @@ fn main() {
         }
         if let (true, Some(method)) = (told("--ask-diagnostics"), method) {
             waiting.told(method, &message["params"]);
+        }
+        let line = message["params"]["position"]["line"].as_u64();
+        if told("--inlay") && method == Some("textDocument/hover") && line == Some(5) {
+            let refresh = "workspace/inlayHint/refresh";
+            send(json!({"jsonrpc": "2.0", "id": "hints", "method": refresh}));
         }
         if told("--diagnose-beside") && method == Some("textDocument/didOpen") {
             diagnose_beside(&message["params"]["textDocument"]["uri"]);
@@ -450,6 +463,9 @@ fn main() {
                 }
                 if told("--outline") {
                     result["capabilities"]["documentSymbolProvider"] = json!(true);
+                }
+                if told("--inlay") {
+                    result["capabilities"]["inlayHintProvider"] = json!(true);
                 }
                 if told("--fold") {
                     result["capabilities"]["foldingRangeProvider"] = json!(true);
@@ -625,6 +641,23 @@ fn main() {
                         "name": "Deck", "kind": 5, "detail": format!("asked {outlines}"),
                         "range": range((0, 0), (1, 3)), "selectionRange": range((0, 0), (0, 3)),
                         "children": [two],
+                    },
+                ]);
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            Some("textDocument/inlayHint") => {
+                inlays += 1;
+                if told("--inlay-busy") && inlays == 1 {
+                    let error = json!({"code": -32801, "message": "content modified"});
+                    send(json!({"jsonrpc": "2.0", "id": id, "error": error}));
+                    continue;
+                }
+                let result = json!([
+                    {"position": {"line": 0, "character": 3}, "label": ": Card", "kind": 1},
+                    {
+                        "position": {"line": 1, "character": 0}, "kind": 2, "paddingRight": true,
+                        "label": [{"value": "to"}, {"value": ":"}],
+                        "tooltip": format!("asked {inlays}"),
                     },
                 ]);
                 send(json!({"jsonrpc": "2.0", "id": id, "result": result}));

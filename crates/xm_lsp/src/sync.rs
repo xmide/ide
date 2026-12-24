@@ -14,7 +14,8 @@ use lsp_types::{
     CodeActionKindLiteralSupport, CodeActionLiteralSupport, DiagnosticClientCapabilities,
     DiagnosticTag, DiagnosticWorkspaceClientCapabilities, DidChangeWatchedFilesClientCapabilities,
     DocumentSymbolClientCapabilities, DynamicRegistrationClientCapabilities, FailureHandlingKind,
-    FoldingRangeClientCapabilities, GeneralClientCapabilities, HoverClientCapabilities, MarkupKind,
+    FoldingRangeClientCapabilities, GeneralClientCapabilities, HoverClientCapabilities,
+    InlayHintClientCapabilities, InlayHintWorkspaceClientCapabilities, MarkupKind,
     ParameterInformationSettings, PrepareSupportDefaultBehavior,
     PublishDiagnosticsClientCapabilities, RenameClientCapabilities, ResourceOperationKind,
     ServerCapabilities, SignatureHelpClientCapabilities, SignatureInformationSettings, TagSupport,
@@ -48,6 +49,7 @@ pub fn client_capabilities() -> ClientCapabilities {
                 hierarchical_document_symbol_support: Some(true),
                 ..DocumentSymbolClientCapabilities::default()
             }),
+            inlay_hint: Some(InlayHintClientCapabilities::default()),
             signature_help: Some(SignatureHelpClientCapabilities {
                 signature_information: Some(SignatureInformationSettings {
                     documentation_format: Some(vec![MarkupKind::PlainText]),
@@ -116,6 +118,9 @@ pub fn client_capabilities() -> ClientCapabilities {
             // Asked for by `ask_project_symbols` of the workspace.
             symbol: Some(WorkspaceSymbolClientCapabilities::default()),
             diagnostic: Some(DiagnosticWorkspaceClientCapabilities {
+                refresh_support: Some(true),
+            }),
+            inlay_hint: Some(InlayHintWorkspaceClientCapabilities {
                 refresh_support: Some(true),
             }),
             did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
