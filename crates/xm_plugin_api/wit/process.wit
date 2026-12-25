@@ -49,8 +49,8 @@ interface process {
     /// not keep it nor tell it to the plugin. If the user closes the question the process gets no
     /// answer, and is to fail.
     ///
-    /// Only on the machine the IDE runs on: in a project of another machine the process is
-    /// started there and the variables are not set. On Windows it is an error, for now.
+    /// In a project of another machine the process asks from there in the same way. On Windows
+    /// it is an error, for now.
     spawn-asking: func(options: spawn-options, ask-with: list<string>) -> result<process-id, string>;
 
     /// Writes to the standard input of a process. Returns at once, also when the process is

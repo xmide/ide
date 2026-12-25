@@ -5,7 +5,7 @@
 //! (`SSH_ASKPASS`, `GIT_ASKPASS`), with the question as its argument, and read the answer from
 //! what that prints. That program is xmide itself (decision-54, decision-107): started so, it
 //! does nothing but carry the question to the xmide that started the process ([`answer`]),
-//! which asks the user ([`Listener`]).
+//! which asks the user ([`Listener`]). On another machine there is no xmide: `ask_there.rs`.
 //!
 //! What the user types goes from one to the other over a socket in a folder that only this user
 //! can reach, and to the process over a pipe. It is never an argument nor in the environment of
@@ -13,6 +13,14 @@
 
 use std::io;
 use std::path::Path;
+
+#[path = "ask_there.rs"]
+mod there;
+
+pub use there::{ListenerThere, start_asking_there};
+
+/// The longest question that is heard, in bytes.
+const LONGEST: u64 = 16 * 1024;
 
 /// The variable that tells an xmide that it was started to ask, and where.
 pub const SOCKET: &str = "XMIDE_ASKPASS_SOCKET";
@@ -88,7 +96,83 @@ pub fn private_folder(_path: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-pub use sockets::{Listener, Reply, Waiting};
+pub use sockets::Listener;
+
+/// The way back to who asked. Dropped, it is no answer.
+#[derive(Debug)]
+pub struct Reply(Option<Way>);
+
+#[derive(Debug)]
+enum Way {
+    Here(ways::Reply),
+    There(there::Reply),
+}
+
+/// Who asked, while it waits for the answer.
+#[derive(Debug)]
+pub struct Waiting(WaitingFor);
+
+#[derive(Debug)]
+enum WaitingFor {
+    Here(ways::Waiting),
+    There(there::Reply),
+}
+
+impl Reply {
+    /// To a question of this machine.
+    fn here(reply: ways::Reply) -> Self {
+        Self(Some(Way::Here(reply)))
+    }
+
+    fn there(reply: there::Reply) -> Self {
+        Self(Some(Way::There(reply)))
+    }
+
+    pub fn send(mut self, answer: Option<&str>) {
+        match self.0.take() {
+            Some(Way::Here(reply)) => reply.send(answer),
+            Some(Way::There(reply)) => reply.send(answer),
+            None => {}
+        }
+    }
+
+    /// To know when nobody waits for the answer any more.
+    ///
+    /// # Errors
+    /// If that cannot be known.
+    pub fn waiting(&self) -> io::Result<Waiting> {
+        let waiting = match &self.0 {
+            Some(Way::Here(reply)) => WaitingFor::Here(reply.waiting()?),
+            Some(Way::There(reply)) => WaitingFor::There(reply.clone()),
+            None => return Err(io::Error::other("it was answered")),
+        };
+        Ok(Waiting(waiting))
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        // One of this machine sees that it is gone.
+        if let Some(Way::There(reply)) = self.0.take() {
+            reply.send(None);
+        }
+    }
+}
+
+impl Waiting {
+    /// Whether it ended, or has its answer.
+    pub fn is_over(&self) -> bool {
+        match &self.0 {
+            WaitingFor::Here(waiting) => waiting.is_over(),
+            WaitingFor::There(reply) => reply.is_over(),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+use no_sockets as ways;
+#[cfg(unix)]
+use sockets as ways;
 
 /// A question on its way from the xmide that a process started to ask it to the one that
 /// started the process. The asker sends a hint and the text, up to a zero, and gets `+` and the answer,
@@ -101,8 +185,8 @@ mod sockets {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    /// The longest question that is heard, in bytes.
-    const LONGEST: u64 = 16 * 1024;
+    use super::LONGEST;
+
     /// How long one side waits for the other to send what it has ready.
     const PATIENCE: Duration = Duration::from_secs(5);
     /// What the question ends with.
@@ -124,7 +208,7 @@ mod sockets {
         }
 
         /// A question that is waiting, if there is one: its hint and its text.
-        pub fn question(&self) -> Option<(String, String, Reply)> {
+        pub fn question(&self) -> Option<(String, String, super::Reply)> {
             let (stream, _) = self.0.accept().ok()?;
             stream.set_nonblocking(false).ok()?;
             stream.set_read_timeout(Some(PATIENCE)).ok()?;
@@ -137,7 +221,8 @@ mod sockets {
             }
             let asked = String::from_utf8_lossy(&asked);
             let (hint, text) = asked.split_once('\n')?;
-            Some((hint.to_owned(), text.to_owned(), Reply(stream)))
+            let reply = super::Reply::here(Reply(stream));
+            Some((hint.to_owned(), text.to_owned(), reply))
         }
     }
 
@@ -194,11 +279,11 @@ mod sockets {
     }
 }
 
-#[cfg(not(unix))]
-use no_sockets::ask;
 /// Not done on this system yet: no question ever comes.
 #[cfg(not(unix))]
-pub use no_sockets::{Listener, Reply, Waiting};
+pub use no_sockets::Listener;
+#[cfg(not(unix))]
+use no_sockets::ask;
 
 #[cfg(not(unix))]
 mod no_sockets {
@@ -206,6 +291,7 @@ mod no_sockets {
     use std::path::Path;
 
     pub struct Listener;
+
     #[derive(Debug)]
     pub struct Reply;
 
@@ -228,7 +314,7 @@ mod no_sockets {
             Err(unsupported())
         }
 
-        pub fn question(&self) -> Option<(String, String, Reply)> {
+        pub fn question(&self) -> Option<(String, String, super::Reply)> {
             None
         }
     }

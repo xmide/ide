@@ -223,6 +223,57 @@ mod tests {
         }
     }
 
+    /// The other tools: what asks is a script, which has to run with those of any image.
+    #[test]
+    fn a_program_in_a_container_asks_and_is_answered() {
+        for image in [IMAGE, DEBIAN] {
+            let Some(container) = Running::start_on("asks", image) else {
+                continue;
+            };
+            let docker = crate::test_container::command();
+            let programs = ContainerPrograms::new(&docker, &container.0);
+            let programs: std::sync::Arc<dyn Programs> = std::sync::Arc::new(programs);
+            let script = "a=$(\"$ASK\" 'Name: ') && echo \"$a\"; \"$ASK\" 'No? ' || echo none; \
+                          dirname \"$ASK\"";
+            let args = ["-c".to_owned(), script.to_owned()];
+            let started = xm_process::ask::start_asking_there(
+                &programs,
+                ("sh", &args),
+                &[],
+                Path::new("/"),
+                &["ASK".to_owned()],
+            );
+            let (program, mut pipes, listener) = started.unwrap();
+            let waited = Instant::now();
+            let question = || loop {
+                if let Some((_, text, reply)) = listener.question() {
+                    return (text, reply);
+                }
+                assert!(
+                    waited.elapsed().as_secs() < 30,
+                    "nothing is asked on {image}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let (text, reply) = question();
+            assert_eq!(text, "Name: ");
+            let waiting = reply.waiting().unwrap();
+            assert!(!waiting.is_over());
+            reply.send(Some("ana"));
+            // It is not answered.
+            let (text, reply) = question();
+            assert_eq!(text, "No? ");
+            drop(reply);
+            let mut printed = String::new();
+            pipes.stdout.read_to_string(&mut printed).unwrap();
+            let folder = printed.strip_prefix("ana\nnone\n").expect(&printed);
+            program.read_stderr(pipes.stderr, |_| ());
+            assert_eq!(program.wait_for_exit().code, Some(0));
+            drop(listener);
+            assert_eq!(container.run(&["ls", folder.trim_end()]), "", "{image}");
+        }
+    }
+
     #[test]
     fn a_program_in_a_container_has_its_streams_its_folder_its_variables_and_its_end() {
         a_program_in_a_container_has_its_streams_its_folder_its_variables_and_its_end_on(IMAGE);

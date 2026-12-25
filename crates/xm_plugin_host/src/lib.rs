@@ -1451,7 +1451,14 @@ impl State {
             env: options.env,
         };
         let started = match programs {
-            Some(programs) => self.sidecars.start_through(&*programs, &spec),
+            Some(programs) if ask_with.is_empty() => self.sidecars.start_through(&*programs, &spec),
+            Some(programs) => {
+                let questions = self
+                    .handler
+                    .sidecar_questions(&self.plugin_id, &spec.program);
+                self.sidecars
+                    .start_asking_through(&programs, &spec, ask_with, questions)
+            }
             None if ask_with.is_empty() => self.sidecars.start(&spec),
             None => {
                 let asker = std::env::current_exe().map_err(|error| error.to_string())?;

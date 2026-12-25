@@ -16,9 +16,17 @@ use xm_process::{End, Pipes, Program, Programs, StartError, is_variable, token};
 
 use crate::Connection;
 
-/// `text` as one word of a POSIX shell, whatever is in it.
+/// `text` as one word of a POSIX shell, whatever is in it. Also of fish, where a backslash
+/// between quotes says something of the letter after it: so there is none between them.
 pub fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+    let mut word = String::from("'");
+    for letter in text.chars() {
+        match letter {
+            '\'' | '\\' => word.extend(["'\\", letter.encode_utf8(&mut [0; 4]), "'"]),
+            _ => word.push(letter),
+        }
+    }
+    word + "'"
 }
 
 /// The line ssh is given to have `script` read by a POSIX shell there.
@@ -170,6 +178,13 @@ mod tests {
 
     use super::*;
     use crate::test_server::Server;
+
+    #[test]
+    fn a_word_has_no_backslash_between_quotes() {
+        assert_eq!(quoted("a b"), "'a b'");
+        assert_eq!(quoted(r"it's \n"), r"'it'\''s '\\'n'");
+        assert_eq!(quoted(""), "''");
+    }
 
     /// Runs it to its end with `input`: what it printed, what it said, and how it ended.
     fn run(

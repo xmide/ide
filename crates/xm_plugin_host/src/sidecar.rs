@@ -234,6 +234,22 @@ impl Sidecars {
         let socket = socket.to_string_lossy().into_owned();
         spec.env.push((ask::SOCKET.to_owned(), socket));
         let id = self.start(&spec)?;
+        // The socket goes with it, and its folder.
+        let heard = move || {
+            let _ = &folder;
+            listener.question()
+        };
+        self.hear(id, heard, on_ask);
+        Ok(id)
+    }
+
+    /// Gives `on_ask` what `question` hears, while the sidecar `id` runs, and that it is over.
+    fn hear(
+        &self,
+        id: SidecarId,
+        question: impl Fn() -> Option<(String, String, Reply)> + Send + 'static,
+        on_ask: impl Fn(SidecarAsks) + Send + 'static,
+    ) {
         let running = self.running.clone();
         thread::spawn(move || {
             let mut asked: Vec<(u64, Waiting)> = Vec::new();
@@ -249,7 +265,7 @@ impl Sidecars {
                 if !is_running {
                     break;
                 }
-                let Some((hint, text, reply)) = listener.question() else {
+                let Some((hint, text, reply)) = question() else {
                     thread::sleep(EXIT_POLL);
                     continue;
                 };
@@ -266,9 +282,31 @@ impl Sidecars {
                     reply,
                 }));
             }
-            // The socket goes, and its folder.
-            drop((listener, folder));
         });
+    }
+
+    /// [`Self::start_through`], for a process that may ask the user something, as
+    /// [`Self::start_asking`]: what it asks with is there too.
+    ///
+    /// # Errors
+    /// [`SidecarError::Start`] if it cannot be started, or its questions not be heard.
+    pub fn start_asking_through(
+        &mut self,
+        programs: &Arc<dyn Programs>,
+        spec: &SidecarSpec,
+        ask_with: &[String],
+        on_ask: impl Fn(SidecarAsks) + Send + 'static,
+    ) -> Result<SidecarId, SidecarError> {
+        let folder = spec.cwd.as_deref().unwrap_or(Path::new("."));
+        let program = (&*spec.program, &*spec.args);
+        let started = ask::start_asking_there(programs, program, &spec.env, folder, ask_with);
+        let (program, pipes, listener) = started.map_err(|error| SidecarError::Start {
+            program: spec.program.clone(),
+            reason: error.reason,
+        })?;
+        let pipes = (Some(pipes.stdin), Some(pipes.stdout), Some(pipes.stderr));
+        let id = self.started(Process::There(program), pipes);
+        self.hear(id, move || listener.question(), on_ask);
         Ok(id)
     }
 

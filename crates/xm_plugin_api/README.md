@@ -624,7 +624,10 @@ what the user types: the question is taken for a secret unless it has a `(yes/no
 plugin: do not have the process print it. If the user closes the question, the process gets no
 answer and fails as it does then; say so with what it printed.
 
-In a project of another machine the process runs there, and nobody is asked, for now.
+In a project of another machine the process runs there and asks in the same way: with a script in a
+folder of its own in the home folder there, which the answer reaches through a named pipe. It is in
+no file, argument or variable there. Without a home folder that scripts can be run from, nobody is
+asked: the variables are not set.
 
 ## Files
 
