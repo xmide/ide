@@ -16,5 +16,9 @@ xm_process.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation.workspace = true
 
+# The limit of open files of a test.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+rustix.workspace = true
+
 [lints]
 workspace = true

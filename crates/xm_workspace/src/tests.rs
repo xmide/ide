@@ -32227,3 +32227,13 @@ fn a_question_is_asked_in_the_window_the_user_is_in_and_stays_there(cx: &mut Tes
     main.simulate_input("typed");
     assert_eq!(active_text(&workspace, &mut main), "typed");
 }
+
+#[gpui::test]
+fn that_not_all_folders_are_watched_is_said_once(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::project::tell_watch_limit(cx);
+        crate::project::tell_watch_limit(cx);
+        let center = crate::NotificationCenter::global(cx);
+        assert_eq!(center.read(cx).shown().count(), 1);
+    });
+}

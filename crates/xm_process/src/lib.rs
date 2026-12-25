@@ -3,7 +3,8 @@
 //!
 //! For everything the IDE runs: language servers, debug adapters, the sidecars of plugins and
 //! the user's own programs. How a process is ended depends on the operating system; nothing
-//! outside this crate does. It is started after [`own_group`], asked to end with
+//! outside this crate does. How many files this process may have open is asked for here too
+//! ([`raise_open_files`]). A process is started after [`own_group`], asked to end with
 //! [`interrupt_tree`] and ended with [`kill_tree`].
 //!
 //! Language servers and debug adapters are talked to in different protocols, but alike:
@@ -97,6 +98,43 @@ pub fn is_variable(name: &str) -> bool {
         .next()
         .is_some_and(|it| it.is_ascii_alphabetic() || it == '_');
     first && letters.all(|it| it.is_ascii_alphanumeric() || it == '_')
+}
+
+/// The open files [`raise_open_files`] asks for: what the manual of macOS says to ask for
+/// where the limit has no end (`OPEN_MAX`). The system would give more. It is enough to watch
+/// some 850 folders, and few enough to be passed on to other programs.
+#[cfg(target_os = "macos")]
+const OPEN_FILES: u64 = 10_240;
+
+/// Lets this process have [`OPEN_FILES`] files open, or as many as it may if those are fewer,
+/// and returns how many that is; `None` if there is no limit, or it is not known. To be
+/// called at the start: an app opened from the Dock may have 256, and how many folders can be
+/// watched on macOS is a part of it.
+///
+/// The programs started later have the same limit. One that uses `select`, which knows 1024
+/// files, and has more open than that would fail in another way than before; those that go
+/// through all they may have are quick with these. To give them back the lower limit would
+/// need code run in each between fork and exec.
+#[cfg(target_os = "macos")]
+pub fn raise_open_files() -> Option<u64> {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let has = getrlimit(Resource::Nofile);
+    let most = has.maximum.map_or(OPEN_FILES, |most| most.min(OPEN_FILES));
+    if has.current.is_some_and(|now| now < most) {
+        let wanted = Rlimit {
+            current: Some(most),
+            maximum: has.maximum,
+        };
+        // Refused, it goes on with what it has.
+        let _ = setrlimit(Resource::Nofile, wanted);
+    }
+    getrlimit(Resource::Nofile).current
+}
+
+/// Left as it is: on Linux it does not limit what can be watched.
+#[cfg(not(target_os = "macos"))]
+pub fn raise_open_files() -> Option<u64> {
+    None
 }
 
 /// Not done on this system yet: the processes it starts are not tied to it.

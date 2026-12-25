@@ -15,7 +15,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{ErrorKind, EventKind, PathOp, RecommendedWatcher, Watcher};
+
+/// Whether the system watches no more folders for this process, and nobody was told yet.
+static IS_FULL: AtomicBool = AtomicBool::new(false);
+
+/// Notes for [`take_watch_limit`] that a watch was refused, if it was one too many.
+pub(crate) fn note_limit(error: &notify::Error) {
+    if matches!(error.kind, ErrorKind::MaxFilesWatch) {
+        IS_FULL.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Whether a folder was refused, since this was last asked, because as many are watched as
+/// may be. What other programs change there is not heard of.
+pub fn take_watch_limit() -> bool {
+    IS_FULL.swap(false, Ordering::Relaxed)
+}
 
 /// Watches a set of directories for changes to what is in them.
 ///
@@ -87,29 +103,44 @@ fn watch_sets(
         while let Ok(later) = sets.try_recv() {
             wanted = later;
         }
-        for gone in directories.difference(&wanted) {
-            // It may have been deleted, which already ended the watch.
-            let _ = watcher.unwatch(gone);
-        }
-        let mut watched = HashSet::new();
-        let mut began = false;
-        for directory in wanted {
-            let is_watched = directories.contains(&directory) || {
-                let begins = watcher
-                    .watch(&directory, RecursiveMode::NonRecursive)
-                    .is_ok();
-                began |= begins;
-                begins
-            };
-            if is_watched {
-                watched.insert(directory);
-            }
-        }
-        directories = watched;
+        // It may have been deleted, which already ended the watch.
+        let gone = directories.difference(&wanted).map(PathOp::unwatch);
+        let new: Vec<PathBuf> = wanted.difference(&directories).cloned().collect();
+        let changes = gone.chain(new.iter().map(PathOp::watch_non_recursive));
+        let Some(refused) = update(&mut watcher, changes.collect()) else {
+            // All are asked for again the next time.
+            directories.clear();
+            continue;
+        };
+        let began = new.iter().any(|directory| !refused.contains(directory));
+        directories = wanted;
+        directories.retain(|directory| !refused.contains(directory));
         if began {
             // What changed in them until now went unseen.
             changed.store(true, Ordering::Relaxed);
         }
+    }
+}
+
+/// Begins and ends watches, all at once: one by one the system would begin anew with each,
+/// which takes seconds for hundreds. Returns what it refused; `None` if it failed as a whole,
+/// and may watch nothing any more.
+fn update(watcher: &mut RecommendedWatcher, mut changes: Vec<PathOp>) -> Option<HashSet<PathBuf>> {
+    let mut refused = HashSet::new();
+    loop {
+        let Err(error) = watcher.update_paths(changes) else {
+            return Some(refused);
+        };
+        // It stops at the first it refuses.
+        let is_full = matches!(error.source.kind, ErrorKind::MaxFilesWatch);
+        note_limit(&error.source);
+        refused.insert(error.origin?.as_path().to_owned());
+        if is_full {
+            let rest = error.remaining.iter();
+            refused.extend(rest.map(|it| it.as_path().to_owned()));
+            return Some(refused);
+        }
+        changes = error.remaining;
     }
 }
 

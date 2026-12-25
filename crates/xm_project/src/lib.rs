@@ -58,6 +58,6 @@ pub use session::{
     ChangesPlace, ChosenRun, DebugChoice, SESSIONS_DIR_VARIABLE, Session, SessionPanes, SessionTab,
     SessionWindow, SourceControlLayout, sessions_dir,
 };
-pub use watch::FolderWatcher;
+pub use watch::{FolderWatcher, take_watch_limit};
 pub use window_place::WindowPlace;
 pub use worktree::{Entry, EntryId, EntryKind, Listing, Worktree};

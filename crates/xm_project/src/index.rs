@@ -41,6 +41,7 @@ use notify::event::ModifyKind;
 
 use crate::excludes::Excludes;
 use crate::names::{FileNames, is_of_added};
+use crate::watch::note_limit;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 /// How long the folder must be quiet before it is listed again: a checkout or a build
@@ -701,8 +702,13 @@ impl State {
         });
         for folder in there {
             let is_new = !added.contains(folder);
-            if is_new && watcher.watch(folder, RecursiveMode::Recursive).is_ok() {
-                added.insert(folder.clone());
+            if is_new {
+                match watcher.watch(folder, RecursiveMode::Recursive) {
+                    Ok(()) => {
+                        added.insert(folder.clone());
+                    }
+                    Err(error) => note_limit(&error),
+                }
             }
         }
     }
@@ -811,7 +817,8 @@ impl State {
             }
         };
         let mut watcher = notify::recommended_watcher(on_event).ok()?;
-        watcher.watch(&root, RecursiveMode::Recursive).ok()?;
+        let watched = watcher.watch(&root, RecursiveMode::Recursive);
+        watched.inspect_err(note_limit).ok()?;
         Some(watcher)
     }
 }

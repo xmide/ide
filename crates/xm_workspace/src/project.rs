@@ -10,7 +10,7 @@ use gpui::{AppContext, Context, PathPromptOptions, Task, Window};
 use xm_project::{Breakpoints, EntryId, FileIndex, FolderWatcher, Session, Worktree, is_of_added};
 
 use crate::file_moves::Moved;
-use crate::{Dock, Explorer, Workspace};
+use crate::{Dock, Explorer, Notification, NotificationLevel, Workspace, notify};
 
 /// How often the workspace looks whether the project's folder changed. Changes that come
 /// together (a build writing a hundred files) are then one refresh, not a hundred.
@@ -33,6 +33,22 @@ const NO_FOLDER_TITLE: &str = "xmide";
 pub(crate) struct ProjectWatch {
     watcher: FolderWatcher,
     _task: Task<()>,
+}
+
+/// Says, once for as long as the IDE runs, that more folders are open than can be watched.
+pub(crate) fn tell_watch_limit(cx: &mut gpui::App) {
+    struct Told;
+    impl gpui::Global for Told {}
+    if cx.has_global::<Told>() {
+        return;
+    }
+    cx.set_global(Told);
+    let text = "More folders are open than the system watches for one app. Changes that other \
+                programs make in the rest may not be seen: the Explorer and the open files are \
+                read again when you come back to the window, but Source Control and Go to File \
+                may stay behind. Close the projects you do not need, then open this one again.";
+    let notification = Notification::new(NotificationLevel::Warning, "Files", text);
+    notify(notification, cx);
 }
 
 impl Workspace {
@@ -406,6 +422,9 @@ impl Workspace {
                     if workspace.project_watch.as_ref().is_some_and(changed) {
                         workspace.refresh_project(cx);
                         workspace.check_open_files(window, cx);
+                    }
+                    if xm_project::take_watch_limit() {
+                        tell_watch_limit(cx);
                     }
                     workspace.refresh_file_finder(cx);
                     workspace.refresh_project_roots(cx);

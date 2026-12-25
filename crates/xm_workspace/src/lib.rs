@@ -1110,6 +1110,8 @@ impl Workspace {
             if window.is_window_active() {
                 workspace.window_activated(window, cx);
                 workspace.refresh_project(cx);
+                // Those that were refused are asked for again.
+                workspace.watch_loaded_directories();
                 workspace.check_open_files(window, cx);
                 workspace.repositories_may_have_changed();
                 workspace.note_look_there(cx);

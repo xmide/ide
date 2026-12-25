@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::watch::note_limit;
+
 /// How often the places are looked at, for what the system does not tell.
 const LOOK_INTERVAL: Duration = Duration::from_secs(4);
 /// How long a folder that the system refused to watch is left before it is asked again.
@@ -143,6 +145,7 @@ fn watch_sets(mut watcher: RecommendedWatcher, sets: &Receiver<Places>, state: &
                     folders.insert(folder, seen);
                 }
                 Err(error) => {
+                    note_limit(&error);
                     if refused.insert(folder.clone(), Instant::now()).is_none() {
                         eprintln!("xmide: cannot watch {}: {error}", folder.display());
                     }

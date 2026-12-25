@@ -406,6 +406,8 @@ fn main() {
     if let Some(code) = xm_ssh::answer_ssh() {
         std::process::exit(code);
     }
+    // Folders are watched for changes, and from the Dock there may be too few files for it.
+    xm_process::raise_open_files();
     let application = Application::new().with_assets(IconAssets);
     application.on_reopen(reopen);
     application.run(|cx: &mut App| {
