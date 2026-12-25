@@ -232,6 +232,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
         [
             "canvas",
             "canvas-size",
+            "code",
             "event",
             "filter-request",
             "image",

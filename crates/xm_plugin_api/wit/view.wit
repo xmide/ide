@@ -71,6 +71,14 @@ interface view {
         width: option<u32>,
     }
 
+    /// Text to be read as in an editor. It is sent whole each time that the node is set.
+    record code {
+        text: string,
+        /// What gives it its colours: the id of a language, its name or the ending of its
+        /// files, as `rust`, `Rust` or `rs`. `none`, or a language nobody knows, has none.
+        language: option<string>,
+    }
+
     /// What a node is. Containers (`column`, `row`, `list`) lay out the node's children; the
     /// other kinds are leaves and must have none.
     variant node-kind {
@@ -96,6 +104,9 @@ interface view {
         /// alternative text. The user can select and copy the text. A click on a link to
         /// `http`, `https` or `mailto` opens it; on any other, it reports `link-clicked`.
         markdown(string),
+        /// Text in an editor of its own, that the user can search, select and copy, but not
+        /// change. It scrolls, and takes the room there is as a `table` does.
+        code(code),
         /// A drawing made of commands.
         canvas(canvas),
     }

@@ -807,6 +807,28 @@ fn a_plugin_opens_retitles_focuses_and_closes_a_view_tab(cx: &mut TestAppContext
         pane.update(cx, |pane, cx| pane.request_close_active_tab(cx));
     });
 
+    // A text to read, as long as they come, has the keys of an editor as it opens.
+    run("open-listing", cx);
+    wait_for("the listing", cx, shows(1, "Untitled-1, Listing"));
+    cx.run_until_parked();
+    let listing = cx.update(|window, cx| {
+        let pane = workspace.read(cx).pane().read(cx);
+        let view = pane.active_view().unwrap().clone();
+        let panel = view.downcast::<PluginViewPanel>().ok().unwrap();
+        let tree = panel.read(cx).tree_view().unwrap().read(cx);
+        let editor = tree.code_editor(3).unwrap().clone();
+        assert!(gpui::Focusable::focus_handle(&editor, cx).is_focused(window));
+        editor
+    });
+    listing.read_with(cx, |editor, _| {
+        assert!(editor.is_read_only());
+        assert_eq!(editor.buffer().line_count(), 100_001);
+    });
+    workspace.update(cx, |workspace, cx| {
+        let pane = workspace.pane().clone();
+        pane.update(cx, |pane, cx| pane.request_close_active_tab(cx));
+    });
+
     // The plugin's command opens a tab in the window, with the plugin's tree in it.
     run("open-card", cx);
     wait_for("the tab", cx, shows(1, "Untitled-1, Card"));

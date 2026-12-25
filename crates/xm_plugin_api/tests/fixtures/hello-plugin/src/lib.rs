@@ -30,8 +30,8 @@ use xm_plugin_api::guest::{
     tab,
     tests::{self, TestItem, TestResult, TestState},
     view::{
-        Event, Image, Node, NodeId, NodeKind, Patch, PointerAction, PointerEvent, RowPage, Table,
-        TableColumn, TableSort, TextInput, Tree,
+        Code, Event, Image, Node, NodeId, NodeKind, Patch, PointerAction, PointerEvent, RowPage,
+        Table, TableColumn, TableSort, TextInput, Tree,
     },
 };
 
@@ -85,7 +85,11 @@ fn report_changes(repository: RepositoryId, drawn: u32) {
     };
     let mut hand = vec![
         file("hearts/queen.greeting", FileState::Modified, None),
-        file("spades/ace.greeting", FileState::Renamed, Some("ace.greeting")),
+        file(
+            "spades/ace.greeting",
+            FileState::Renamed,
+            Some("ace.greeting"),
+        ),
     ];
     hand.extend((0..drawn).map(|at| file(&format!("drawn-{at}.greeting"), FileState::Added, None)));
     let groups = [
@@ -596,6 +600,34 @@ impl Plugin for Hello {
                     nodes: vec![leaf(1, text)],
                 };
                 tab::open("Notes", &tree);
+                Ok(())
+            }
+            // A long text, to be read as in an editor.
+            "open-listing" => {
+                let lines = (0..100_000).map(|n| match n % 5 {
+                    0 => format!("/// What the function {n} says, which is \"hello\".\n"),
+                    1 => format!("fn say_{n}(times: usize) -> String {{\n"),
+                    2 => format!("    let text = \"hello {n}\"; // {n} times\n"),
+                    3 => "    text.repeat(times)\n".into(),
+                    _ => "}\n".into(),
+                });
+                let code = Code {
+                    text: lines.collect(),
+                    language: Some("rust".into()),
+                };
+                let tree = Tree {
+                    root: 1,
+                    nodes: vec![
+                        Node {
+                            id: 1,
+                            kind: NodeKind::Column,
+                            children: vec![2, 3],
+                        },
+                        leaf(2, NodeKind::Text("A hundred thousand lines".into())),
+                        leaf(3, NodeKind::Code(code)),
+                    ],
+                };
+                tab::open("Listing", &tree);
                 Ok(())
             }
             "open-drawing" => {

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::thread;
 
 use gpui::{App, AppContext, Context, Global, SharedString};
-use xm_markdown::CodeHighlighter;
+use xm_markdown::{CodeHighlighter, Highlight};
 use xm_syntax::{Language, SyntaxTree};
 use xm_text::HighlightSpan;
 
@@ -180,9 +180,17 @@ fn declared_called<'a>(language: &str, cx: &'a App) -> Option<&'a Entry> {
 /// `rs`). `None` if it is not one the IDE can highlight, or not yet: its grammar is loaded if
 /// it was not used before, and the [`GrammarRegistry`] changes when it is there.
 pub fn highlight_code(language: &str, code: &str, cx: &mut App) -> Option<Vec<HighlightSpan>> {
+    highlighter_of(language, cx).map(|highlight| highlight(code))
+}
+
+/// The same, to be asked on another thread.
+fn highlighter_of(language: &str, cx: &mut App) -> Option<Highlight> {
     let grammar = declared_called(language, cx).map(|grammar| grammar.serial);
     match want_grammar(grammar, cx) {
-        Wanted::Known(language) => Some(xm_syntax::highlight(&language?, code)),
+        Wanted::Known(language) => {
+            let language = language?;
+            Some(Arc::new(move |code| xm_syntax::highlight(&language, code)))
+        }
         Wanted::Loading => None,
     }
 }
@@ -201,7 +209,7 @@ pub(crate) fn wanted_language(path: &Path, cx: &mut App) -> Option<Arc<Language>
 /// and again when the languages or the grammars that are known change.
 pub fn colour_code_blocks(cx: &mut App) {
     fn set(cx: &mut App) {
-        cx.set_global(CodeHighlighter(highlight_code));
+        cx.set_global(CodeHighlighter(highlighter_of));
     }
     set(cx);
     cx.observe_global::<GrammarRegistry>(set).detach();

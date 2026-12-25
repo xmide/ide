@@ -71,6 +71,7 @@ impl Workspace {
             // What was being chosen was for the window the user has left.
             self.command_palette = None;
             self.file_finder = None;
+            self.palette_over = None;
         }
         set_active(&left, false, cx);
         set_active(pane, true, cx);

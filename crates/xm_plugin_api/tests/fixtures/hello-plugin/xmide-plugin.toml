@@ -82,6 +82,11 @@ title = "Hello: Open Pictures"
 id = "open-notes"
 title = "Hello: Open Notes"
 
+# A text of a hundred thousand lines, in a tab.
+[[contributes.commands]]
+id = "open-listing"
+title = "Hello: Open a Long Listing"
+
 # A chart and a diagram on a canvas, in a tab.
 [[contributes.commands]]
 id = "open-drawing"

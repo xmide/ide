@@ -7,6 +7,7 @@
 //! [`TreeView`] draws a tree with GPUI and reports what the user does in it as [`Event`]s.
 
 mod canvas;
+mod code;
 mod image;
 mod markdown_view;
 mod table;
@@ -77,6 +78,15 @@ pub struct Image {
     pub width: Option<u32>,
 }
 
+/// Text of a language, which is only read (decision-91).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Code {
+    /// Shared, as a batch of patches copies the nodes.
+    pub text: Arc<str>,
+    /// What people call its language: its id, its name or the ending of its files.
+    pub language: Option<String>,
+}
+
 impl Default for Image {
     fn default() -> Self {
         Self {
@@ -105,6 +115,8 @@ pub enum NodeKind {
     Image(Image),
     /// Markdown text, drawn with its format (decision-42).
     Markdown(String),
+    /// Text that is only read, in an editor of its own (decision-91).
+    Code(Code),
     Canvas(Canvas),
 }
 

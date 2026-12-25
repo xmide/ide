@@ -13,6 +13,7 @@ use xm_theme::ThemeColors;
 #[cfg(test)]
 use crate::TableSort;
 use crate::canvas::CanvasState;
+use crate::code::CodeState;
 use crate::image::ImageState;
 use crate::markdown_view::MarkdownState;
 use crate::table::TableState;
@@ -43,6 +44,8 @@ pub struct TreeView {
     pub(crate) images: HashMap<NodeId, ImageState>,
     /// One per markdown node, by node id: its text as it was read, and its selection.
     pub(crate) markdowns: HashMap<NodeId, MarkdownState>,
+    /// One per code node, by node id: the editor its text is in.
+    pub(crate) codes: HashMap<NodeId, CodeState>,
     /// One per canvas node, by node id: what was built of its drawing.
     pub(crate) canvases: HashMap<NodeId, CanvasState>,
     /// The font around the view, as of this draw.
@@ -69,6 +72,7 @@ impl TreeView {
             tables: HashMap::new(),
             images: HashMap::new(),
             markdowns: HashMap::new(),
+            codes: HashMap::new(),
             canvases: HashMap::new(),
             font: window.text_style().font(),
             font_size: window.rem_size(),
@@ -76,12 +80,16 @@ impl TreeView {
             _settings: observe_settings(cx, |_, cx| cx.notify()),
         };
         cx.on_release(|view, cx| view.forget_images(cx)).detach();
-        cx.observe_global::<xm_markdown::CodeHighlighter>(Self::highlight_markdowns)
-            .detach();
+        cx.observe_global::<xm_markdown::CodeHighlighter>(|view, cx| {
+            view.highlight_markdowns(cx);
+            view.colour_codes(cx);
+        })
+        .detach();
         view.sync_inputs(window, cx);
         view.sync_tables(window, cx);
         view.sync_images(window, cx);
         view.sync_markdowns(cx);
+        view.sync_codes(window, cx);
         view.sync_canvases(cx);
         Ok(view)
     }
@@ -113,6 +121,7 @@ impl TreeView {
         self.sync_tables(window, cx);
         self.sync_images(window, cx);
         self.sync_markdowns(cx);
+        self.sync_codes(window, cx);
         self.sync_canvases(cx);
         cx.notify();
         Ok(())
@@ -193,8 +202,8 @@ impl TreeView {
                 .gap(px(8.0))
                 .min_w_0()
                 .min_h_0()
-                // A table, or a canvas without one, has no height of its own: the column takes the room there is,
-                // and the table what the column's other children leave.
+                // A table, a code, or a canvas without one, has no height of its own: the
+                // column takes the room there is, and it what the other children leave.
                 .when(in_row || self.has_filling(node), |this| this.flex_1())
                 .children(self.render_children(node, false, colors, cx))
                 .into_any_element(),
@@ -225,6 +234,7 @@ impl TreeView {
             NodeKind::Table(table) => self.render_table(id, table, colors, cx),
             NodeKind::Image(_) => self.render_image(id, colors),
             NodeKind::Canvas(canvas) => self.render_canvas(id, canvas, colors, cx),
+            NodeKind::Code(_) => self.render_code(id, in_row, colors),
             NodeKind::Markdown(_) => self.render_markdown(id, in_row, colors, cx),
             NodeKind::List => {
                 let hover = colors.list_selection_background;
@@ -262,7 +272,7 @@ impl TreeView {
     fn has_filling(&self, node: &Node) -> bool {
         let mut children = self.tree.children(node.id);
         children.any(|child| match &child.kind {
-            NodeKind::Table(_) => true,
+            NodeKind::Table(_) | NodeKind::Code(_) => true,
             NodeKind::Canvas(canvas) => canvas.height.is_none(),
             _ => false,
         })

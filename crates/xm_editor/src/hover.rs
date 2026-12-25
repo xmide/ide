@@ -849,9 +849,10 @@ mod tests {
         let watching = cx.update(|_, cx| cx.observe(&editor, move |_, _| seen.set(seen.get() + 1)));
         let know = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
-                cx.set_global(CodeHighlighter(|_, code, _| {
-                    let range = 0..code.len();
-                    Some(vec![HighlightSpan::new(range, SyntaxKind::Keyword)])
+                cx.set_global(CodeHighlighter(|_, _| {
+                    Some(Arc::new(|code| {
+                        vec![HighlightSpan::new(0..code.len(), SyntaxKind::Keyword)]
+                    }))
                 }));
             });
             cx.run_until_parked();

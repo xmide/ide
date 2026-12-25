@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, Context, Div, Entity, MouseButton, MouseDownEvent, Pixels, Window, div, prelude::*, px,
+    AnyView, App, Context, Div, Entity, MouseButton, MouseDownEvent, Pixels, Window, div,
+    prelude::*, px,
 };
 use xm_actions::ActionRegistry;
 use xm_text::{Point, Selection};
@@ -27,6 +28,7 @@ impl Workspace {
             self.close_command_palette(window, cx);
             return;
         }
+        self.keep_focus_inside_tab(window, cx);
         self.file_finder = None;
         self.search_everywhere = None;
         let mut left_out = self.commands_left_out(cx);
@@ -57,6 +59,18 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Keeps what has the keyboard inside the active tab, for when the popup that is about to
+    /// open goes. One popup in the place of another leaves what is kept.
+    pub(crate) fn keep_focus_inside_tab(&mut self, window: &Window, cx: &App) {
+        let pane = self.area.pane.read(cx);
+        let its = self.area.window == window.window_handle();
+        if its && pane.has_focus_inside(window, cx) {
+            let focused = pane.active_view().zip(window.focused(cx));
+            self.palette_over =
+                focused.map(|(view, focused)| (view.entity_id(), focused.downgrade()));
+        }
+    }
+
     /// Closes whichever popup is open.
     pub(crate) fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let palette = self.command_palette.take();
@@ -68,7 +82,16 @@ impl Workspace {
             Some((_, focused)) => focused
                 .into_iter()
                 .for_each(|focused| focused.focus(window)),
-            None => self.focus_active_tab(window, cx),
+            None => {
+                let active = self.area.pane.read(cx).active_view();
+                let active = active.map(|view| view.entity_id());
+                let over = self.palette_over.take();
+                let over = over.filter(|(view, _)| Some(*view) == active);
+                match over.and_then(|(_, focused)| focused.upgrade()) {
+                    Some(focused) => focused.focus(window),
+                    None => self.focus_active_tab(window, cx),
+                }
+            }
         }
         cx.notify();
     }
@@ -102,6 +125,7 @@ impl Workspace {
         }
         // And again each time, since nothing there tells of a new file.
         self.list_remote_files(cx);
+        self.keep_focus_inside_tab(window, cx);
         self.command_palette = None;
         self.search_everywhere = None;
         let files = self.file_index.as_ref();

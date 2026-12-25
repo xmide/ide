@@ -330,8 +330,8 @@ fn empty_tree() -> Tree {
 /// The types of a view's UI tree, its patches and its events: the `view` interface.
 pub mod view {
     pub use super::bindings::xmide::plugin::view::{
-        CanvasSize, Event, FilterRequest, Image, InputChange, LinkClick, Modifiers, Node, NodeId,
-        NodeKind, Patch, PointerAction, PointerButton, PointerEvent, RowPage, RowRange,
+        CanvasSize, Code, Event, FilterRequest, Image, InputChange, LinkClick, Modifiers, Node,
+        NodeId, NodeKind, Patch, PointerAction, PointerButton, PointerEvent, RowPage, RowRange,
         SortRequest, Table, TableColumn, TableSort, TextInput, Tree,
     };
 }

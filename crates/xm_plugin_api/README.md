@@ -177,6 +177,7 @@ shown.
 | `Table { columns, row_count, header, version }` | A table whose rows are fetched in pages (see below) | `Event::RowsNeeded { node, first, count }` |
 | `Image { data, width }` | A PNG, JPEG, GIF, WebP or SVG (see below) | |
 | `Canvas { width, height, commands }` | A drawing: lines, shapes and text (see below) | `Event::CanvasResized(size)`, `Event::CanvasPointer(event)` |
+| `Code { text, language }` | Text to read as in an editor, with Find (see below) | |
 | `Markdown(text)` | Markdown text with its format (see below) | `Event::LinkClicked { node, target }` |
 
 Node ids are chosen by the plugin. Keep the same id for the same thing: the IDE keeps focus,
@@ -290,6 +291,21 @@ Event::LinkClicked(link) => open_note(&link.target), // [see this](notes/today.m
 ```
 
 The node is as tall as its text and does not scroll: put it in a `List` if it can be long.
+
+### Text to read as in an editor
+
+A `Code` node shows its text in an editor that does not change it (decision-91): with the colours
+of its language, line numbers, Find, selection and copy. The language is named as people do (`rust`,
+`Rust` or `rs`), and has colours if the IDE or a plugin knows it.
+
+```rust
+NodeKind::Code(Code { text: listing, language: Some("rust".into()) })
+```
+
+It takes the room there is and scrolls by itself: put it in a `Column`, not in a `List`. A text of a
+hundred thousand lines scrolls as a short one, but all of it is sent each time that the node is set:
+set it when the text changes, and another node when something around it does. When its tab or its
+view gets the focus, the first `Code` in it has it.
 
 ### Tables with many rows
 

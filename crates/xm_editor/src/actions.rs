@@ -527,8 +527,19 @@ pub(crate) fn handle_actions(
     let element = on::<DeleteForward>(element, Editor::delete, Movement::Right, cx);
     let element = element
         .on_action(cx.listener(|editor, _: &SelectAll, _window, cx| editor.select_all(cx)))
-        .on_action(cx.listener(|editor, _: &Undo, _window, cx| editor.undo(cx)))
-        .on_action(cx.listener(|editor, _: &Redo, _window, cx| editor.redo(cx)))
+        // A text that is only read has nothing to undo, but what it is in may have.
+        .on_action(cx.listener(
+            |editor, _: &Undo, _window, cx| match editor.is_read_only() {
+                true => cx.propagate(),
+                false => editor.undo(cx),
+            },
+        ))
+        .on_action(cx.listener(
+            |editor, _: &Redo, _window, cx| match editor.is_read_only() {
+                true => cx.propagate(),
+                false => editor.redo(cx),
+            },
+        ))
         .on_action(cx.listener(|editor, _: &Cut, _window, cx| editor.cut(cx)))
         .on_action(cx.listener(|editor, _: &Copy, _window, cx| editor.copy(cx)))
         .on_action(cx.listener(|editor, _: &Paste, _window, cx| editor.paste(cx)));

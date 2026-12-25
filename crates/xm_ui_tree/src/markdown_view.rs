@@ -361,8 +361,10 @@ mod tests {
         };
         let before = texts(cx);
         cx.update(|_, cx| {
-            cx.set_global(CodeHighlighter(|_, _, _| {
-                Some(vec![HighlightSpan::new(0..2, SyntaxKind::Keyword)])
+            cx.set_global(CodeHighlighter(|_, _| {
+                Some(Arc::new(|_| {
+                    vec![HighlightSpan::new(0..2, SyntaxKind::Keyword)]
+                }))
             }));
         });
         cx.run_until_parked();

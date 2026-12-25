@@ -365,6 +365,7 @@ impl Workspace {
             self.close_command_palette(window, cx);
             return;
         }
+        self.keep_focus_inside_tab(window, cx);
         self.command_palette = None;
         self.file_finder = None;
         let files = self.file_index.as_ref();

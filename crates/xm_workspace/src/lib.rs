@@ -1008,6 +1008,9 @@ pub struct Workspace {
     /// With the command palette asked from a dock's window: that window, and what had the
     /// keyboard there, which gets it back. See `palette_host.rs`.
     palette_in_dock: Option<(gpui::AnyWindowHandle, Option<FocusHandle>)>,
+    /// What had the keyboard inside the active tab, and that tab, when a popup opened over
+    /// it: its find field, or a text of a plugin's view.
+    palette_over: Option<(EntityId, gpui::WeakFocusHandle)>,
     /// The menu of the project switcher, of the configurations to run or of the rail's More,
     /// while it is open,
     /// kept in the same way.
@@ -1197,6 +1200,7 @@ impl Workspace {
             dock_tab_scrolls: Default::default(),
             dock_windows: Vec::new(),
             palette_in_dock: None,
+            palette_over: None,
             header_menu: None,
             own_title_controls: platform::OWN_TITLE_CONTROLS,
             #[cfg(test)]

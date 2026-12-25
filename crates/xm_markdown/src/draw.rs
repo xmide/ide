@@ -22,12 +22,15 @@ const ITEM_INDENT: Pixels = px(22.0);
 /// Lists and quotes further in than this are drawn as deep as this.
 const MAX_LEVELS: usize = 12;
 
-/// Says what the pieces of a code are, given the name of its language and the code, or `None`
-/// if it does not know the language, or not yet: it may start finding out. A GPUI global, set
+/// Says what the pieces of a code are. On any thread: a long code takes a while.
+pub type Highlight = Arc<dyn Fn(&str) -> Vec<HighlightSpan> + Send + Sync>;
+
+/// Gives what says the pieces of a code in the language with this name, or `None` if it does
+/// not know the language, or not yet: it may start finding out. A GPUI global, set
 /// by whoever knows languages, and set again when the answers may be others: what shows a
 /// [`Markdown`] observes it, and then calls [`Markdown::highlight_again`]. Without it, blocks
 /// of code have one colour.
-pub struct CodeHighlighter(pub fn(&str, &str, &mut App) -> Option<Vec<HighlightSpan>>);
+pub struct CodeHighlighter(pub fn(&str, &mut App) -> Option<Highlight>);
 
 impl Global for CodeHighlighter {}
 
@@ -147,7 +150,8 @@ fn highlight(blocks: &mut [Block], cx: &mut App) {
     let highlighter = cx.try_global::<CodeHighlighter>().map(|it| it.0);
     for block in blocks {
         if let Some(language) = &block.language {
-            let spans = highlighter.and_then(|spans_of| spans_of(language, &block.text, cx));
+            let highlight = highlighter.and_then(|highlighter| highlighter(language, cx));
+            let spans = highlight.map(|highlight| highlight(&block.text));
             block.highlight(&spans.unwrap_or_default());
         }
     }
@@ -425,9 +429,13 @@ mod tests {
         assert_eq!(drawn("```\na\n```", None)[0].font.family, "Code");
         // Code in a language that is known, in the colours of the editor.
         cx.update(|cx| {
-            cx.set_global(CodeHighlighter(|language, code, _| {
-                let keyword = HighlightSpan::new(0..code.len() - 1, SyntaxKind::Keyword);
-                (language == "known").then(|| vec![keyword])
+            cx.set_global(CodeHighlighter(|language, _| {
+                let all_but_one = |code: &str| 0..code.len() - 1;
+                (language == "known").then(|| -> Highlight {
+                    Arc::new(move |code| {
+                        vec![HighlightSpan::new(all_but_one(code), SyntaxKind::Keyword)]
+                    })
+                })
             }));
         });
         let code = |language: &str| {
@@ -451,9 +459,10 @@ mod tests {
             let plain = text.clone();
             assert!(*plain.blocks == *read(source));
             assert!(!text.highlight_again(cx) && text == plain);
-            cx.set_global(CodeHighlighter(|language, _, _| {
-                let keyword = HighlightSpan::new(0..1, SyntaxKind::Keyword);
-                (language == "late").then(|| vec![keyword])
+            cx.set_global(CodeHighlighter(|language, _| {
+                (language == "late").then(|| -> Highlight {
+                    Arc::new(|_| vec![HighlightSpan::new(0..1, SyntaxKind::Keyword)])
+                })
             }));
             assert!(text.highlight_again(cx) && text != plain);
             assert_eq!(text.end(), plain.end());

@@ -55,6 +55,10 @@ fn node(node: wit::Node) -> ui::Node {
             navigable: canvas.navigable,
         }),
         wit::NodeKind::Markdown(text) => ui::NodeKind::Markdown(text),
+        wit::NodeKind::Code(code) => ui::NodeKind::Code(ui::Code {
+            text: code.text.into(),
+            language: code.language,
+        }),
     };
     ui::Node {
         id: node.id,

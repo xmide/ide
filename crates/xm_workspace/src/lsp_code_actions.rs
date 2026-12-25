@@ -222,7 +222,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 // The user went on to something else: not the time to show a list.
                 let now = editor.read(cx).document().read(cx).version();
-                if now != asked || !editor.focus_handle(cx).is_focused(window) {
+                if now != asked || !editor.focus_handle(cx).contains_focused(window, cx) {
                     return;
                 }
                 // What was asked for by its name needs no choosing.

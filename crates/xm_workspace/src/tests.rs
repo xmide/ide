@@ -6147,6 +6147,37 @@ fn replace_in_files_changes_open_buffers_and_files_on_disk(cx: &mut TestAppConte
     assert_eq!(editors_state(&workspace, cx)[0].0, "call 1_f\n");
 }
 
+/// What had the keyboard inside the tab has it again when the palette goes, and gets the
+/// command that was chosen.
+#[gpui::test]
+fn the_command_palette_gives_the_keyboard_back_inside_the_tab(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_input("one two");
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("tw");
+    cx.simulate_keystrokes("cmd-shift-p");
+    assert!(workspace.read_with(cx, |workspace, _| workspace.command_palette.is_some()));
+    // One popup takes the place of the other.
+    cx.dispatch_action(SearchEverywhere);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.search_everywhere.is_some()));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("o");
+    let editor = workspace.read_with(cx, |it, cx| it.active_editor(cx).unwrap());
+    let text = |cx: &gpui::VisualTestContext| editor.read_with(cx, |it, _| it.buffer().text());
+    assert_eq!(text(cx), "one two");
+    // The tab is another when it goes: that one has it.
+    cx.simulate_keystrokes("cmd-shift-p");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_untitled_tab(window, cx);
+        workspace.close_command_palette(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("three");
+    let other = workspace.read_with(cx, |it, cx| it.active_editor(cx).unwrap());
+    assert_eq!(other.read_with(cx, |it, _| it.buffer().text()), "three");
+    assert_eq!(text(cx), "one two");
+}
+
 #[gpui::test]
 fn a_search_stops_at_a_number_of_results_and_says_so(cx: &mut TestAppContext) {
     // 20,000 in the first two files, which are all there is at first.
