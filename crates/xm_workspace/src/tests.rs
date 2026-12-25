@@ -28085,3 +28085,110 @@ fn the_keys_of_the_user_follow_their_file(cx: &mut TestAppContext) {
     let made = std::fs::read_to_string(&file).unwrap();
     assert_eq!(made, crate::USER_KEYS_EXAMPLE);
 }
+
+#[gpui::test]
+fn the_key_bindings_tab_lists_and_finds_commands_by_their_keys(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("keys-tab", &["settings.toml"]);
+    let file = folder.0.join(crate::USER_KEYS_FILE);
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let mut registry = xm_actions::ActionRegistry::new();
+        register_actions(&mut registry).unwrap();
+        let keymap = Keymap::new()
+            .bind("cmd-b", "workspace.toggle_side_dock")
+            .bind("cmd-k cmd-s", "workspace.open_key_bindings")
+            .bind_in("Explorer", "cmd-backspace", "workspace.delete_entry");
+        keymap.install(&registry, cx).unwrap();
+        cx.set_global(registry);
+        cx.set_global(keymap);
+        init_user_keys(Some(file.clone()), cx);
+    });
+    cx.simulate_keystrokes("cmd-k cmd-s");
+    cx.run_until_parked();
+    let active = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.pane().read(cx);
+            pane.active_title().cloned().unwrap().to_string()
+        })
+    };
+    assert_eq!(active(cx), "Key Bindings");
+    let tab = workspace.read_with(cx, |it, _| it.keys_tab.clone());
+    let tab = tab.unwrap().upgrade().unwrap();
+    // What is found for a text: each row in one line.
+    let found = |query: &str, cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        tab.update(cx, |tab, cx| tab.search(query, cx));
+        cx.run_until_parked();
+        let rows = tab.read_with(cx, |tab, cx| tab.found(cx));
+        let rows = rows.into_iter().map(|row| {
+            let from = row.from.map(|it| format!("{it:?}")).unwrap_or_default();
+            let parts = [row.keys, row.place, Some(from.into()), row.problem];
+            let parts = parts.into_iter().flatten().filter(|it| !it.is_empty());
+            let title = [row.title];
+            title
+                .into_iter()
+                .chain(parts)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        });
+        rows.collect()
+    };
+
+    // Every command, also those with no keys; found by words of its name, or by keys, those
+    // that are the keys first.
+    let count = cx.update(|_, cx| cx.global::<xm_actions::ActionRegistry>().len());
+    let all = found("", cx);
+    assert_eq!(all.len(), count);
+    assert!(all.iter().any(|it| !it.contains('|')), "one with no keys");
+    let side = "Toggle Side Bar | cmd-b | Application";
+    assert_eq!(found("bar SIDE toggle_side", cx), [side]);
+    let delete = found("explorer cmd", cx);
+    assert_eq!(delete.len(), 1, "{delete:?}");
+    assert!(delete[0].ends_with("| cmd-backspace | Explorer | Application"));
+    assert_eq!(found("cmd-b", cx), [side.to_owned(), delete[0].clone()]);
+    assert_eq!(found("\u{2318}B", cx), found("cmd-b", cx));
+    let own = found("cmd-k cmd-s", cx);
+    assert_eq!(
+        own,
+        ["Preferences: Open Key Bindings | cmd-k cmd-s | Application"]
+    );
+    assert_eq!(found("nothing like it", cx), [""; 0]);
+
+    // The user's keys, as soon as their file has them: with what they are in conflict with,
+    // and those of commands that are not there.
+    let keys = "[[bind]]\nkeys = 'cmd-k'\ncommand = 'workspace.toggle_side_dock'\n\
+                [[bind]]\nkeys = 'cmd-k'\ncommand = 'acme.gone'\n";
+    std::fs::write(&file, keys).unwrap();
+    cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+    cx.run_until_parked();
+    let count = cx.debug_bounds("keys-conflicts").unwrap().center();
+    cx.simulate_click(count, Modifiers::none());
+    let conflicts = [
+        "Preferences: Open Key Bindings | cmd-k cmd-s | Application | \
+         in conflict: hidden by \u{2318}K of Toggle Side Bar",
+        "Toggle Side Bar | cmd-k | User | \
+         in conflict: hides \u{2318}K \u{2318}S of Preferences: Open Key Bindings",
+    ];
+    let query = tab.read_with(cx, |tab, cx| tab.found(cx).len());
+    assert_eq!(
+        (query, found("in conflict", cx)),
+        (2, conflicts.map(Into::into).to_vec())
+    );
+    let gone = "acme.gone | cmd-k | User | there is no such command";
+    assert_eq!(found("gone", cx), [gone]);
+    assert_eq!(found("", cx).last().unwrap(), gone);
+
+    // Opened again, the same tab is shown; its button opens the file.
+    cx.dispatch_action(OpenKeyBindings);
+    let button = cx.debug_bounds("keys-open-file").unwrap().center();
+    cx.simulate_click(button, Modifiers::none());
+    wait_until(&workspace, "the file of keys", cx, &|cx| {
+        active(cx) == crate::USER_KEYS_FILE
+    });
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, cx| it.pane().read(cx).tab_count())
+    };
+    let before = tabs(cx);
+    cx.dispatch_action(OpenKeyBindings);
+    cx.run_until_parked();
+    assert_eq!((active(cx).as_str(), tabs(cx)), ("Key Bindings", before));
+}

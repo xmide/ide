@@ -40,6 +40,14 @@ pub struct Binding {
     pub context: Option<SharedString>,
 }
 
+/// Who gave keys to an action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Giver {
+    Application,
+    Plugin,
+    User,
+}
+
 /// Bindings the user does not want: those on some keys, those of an action, or, with both,
 /// those of the action on the keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,8 +175,15 @@ impl Global for Keymap {}
 /// Keystrokes the way macOS shows them in menus: `cmd-shift-p` becomes `⌘⇧P`.
 pub fn display_keystrokes(keystrokes: &str) -> String {
     let display_keystroke = |keystroke: &str| -> String {
-        keystroke
+        // `ctrl--` is the minus with ctrl.
+        let (modifiers, minus) = match keystroke.strip_suffix("--") {
+            Some(modifiers) => (modifiers, Some("-")),
+            None if keystroke == "-" => ("", Some("-")),
+            None => (keystroke, None),
+        };
+        modifiers
             .split('-')
+            .chain(minus)
             .map(|part| match part {
                 "cmd" => "⌘".to_string(),
                 "shift" => "⇧".to_string(),
@@ -176,6 +191,12 @@ pub fn display_keystrokes(keystrokes: &str) -> String {
                 "ctrl" => "⌃".to_string(),
                 "enter" => "↩".to_string(),
                 "escape" => "⎋".to_string(),
+                "up" => "↑".to_string(),
+                "down" => "↓".to_string(),
+                "left" => "←".to_string(),
+                "right" => "→".to_string(),
+                "backspace" => "⌫".to_string(),
+                "tab" => "⇥".to_string(),
                 key => key.to_uppercase(),
             })
             .collect()
@@ -185,6 +206,34 @@ pub fn display_keystrokes(keystrokes: &str) -> String {
         .map(display_keystroke)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Keystrokes, or a part of them, written in one way, to look for them: in lower case, their
+/// modifiers in one order, and the signs of [`display_keystrokes`] as words.
+pub fn searched_keystrokes(text: &str) -> String {
+    const MODIFIERS: [(&str, &str); 4] =
+        [("⌃", "ctrl"), ("⌥", "alt"), ("⇧", "shift"), ("⌘", "cmd")];
+    let one = |press: &str| {
+        let mut rest = press.to_lowercase();
+        for (sign, name) in MODIFIERS {
+            rest = rest.replace(sign, &format!("{name}-"));
+        }
+        let mut held = [false; MODIFIERS.len()];
+        while let Some(index) = MODIFIERS.iter().position(|(_, name)| {
+            let left = rest.strip_prefix(name);
+            left.is_some_and(|left| left.is_empty() || left.starts_with('-'))
+        }) {
+            held[index] = true;
+            let left = &rest[MODIFIERS[index].1.len()..];
+            rest = left.strip_prefix('-').unwrap_or(left).to_owned();
+        }
+        let held = MODIFIERS.iter().zip(held).filter(|(_, held)| *held);
+        let parts = held.map(|((_, name), _)| *name);
+        let parts = parts.chain((!rest.is_empty()).then_some(rest.as_str()));
+        parts.collect::<Vec<_>>().join("-")
+    };
+    let presses = text.split_whitespace().map(one);
+    presses.collect::<Vec<_>>().join(" ")
 }
 
 impl Keymap {
@@ -224,9 +273,64 @@ impl Keymap {
         })
     }
 
-    /// The bindings that apply, the user's last.
-    pub fn applied(&self) -> &[Binding] {
-        &self.applied
+    /// The bindings that apply, the user's last, with who gave each.
+    pub fn applied(&self) -> impl Iterator<Item = (&Binding, Giver)> {
+        self.applied.iter().map(|binding| {
+            let giver = match binding {
+                it if self.user.bindings.contains(it) => Giver::User,
+                it if self.of_plugins.contains(it) => Giver::Plugin,
+                _ => Giver::Application,
+            };
+            (binding, giver)
+        })
+    }
+
+    /// The bindings to actions of `registry` that do nothing because of another one, each
+    /// with that one: it is to another action, was added later, and has the same keys, or
+    /// keys that start them, where the first works. One that only works in a part of that
+    /// place is no conflict on the same keys: it says what they do there. Nor are those of
+    /// the application among them, which has some, as Escape, for actions that cannot be used
+    /// at the same time.
+    ///
+    /// A place inside another that is not said in the binding, as a field of the find bar
+    /// for one of every editor, is not known here.
+    pub fn conflicts(&self, registry: &ActionRegistry) -> Vec<(&Binding, &Binding)> {
+        let applied = self.applied().filter_map(|(binding, giver)| {
+            registry.get(&binding.action_id)?;
+            let place = binding.predicate().ok()?;
+            Some((
+                binding,
+                giver,
+                parse_keystrokes(&binding.keystrokes)?,
+                place,
+            ))
+        });
+        let applied: Vec<_> = applied.collect();
+        // Whether what works at the first place works at the other too.
+        type Place = Option<Rc<KeyBindingContextPredicate>>;
+        let is_within = |inner: &Place, outer: &Place| match (inner, outer) {
+            (_, None) => true,
+            (None, Some(_)) => false,
+            (Some(inner), Some(outer)) => outer.is_superset(inner),
+        };
+        let mut conflicts = Vec::new();
+        for (index, (hidden, giver, keys, place)) in applied.iter().enumerate() {
+            let mut later = applied[index + 1..].iter();
+            let by = later.find(|(other, its_giver, its, its_place)| {
+                let both_own = [giver, its_giver]
+                    .iter()
+                    .all(|it| **it == Giver::Application);
+                hidden.action_id != other.action_id
+                    && keys.starts_with(its)
+                    && match keys.len() == its.len() {
+                        true => !both_own && is_within(place, its_place),
+                        // GPUI does not wait for more keys then, wherever it is.
+                        false => is_within(place, its_place) || is_within(its_place, place),
+                    }
+            });
+            conflicts.extend(by.map(|(by, ..)| (*hidden, *by)));
+        }
+        conflicts
     }
 
     /// What the user says of their keys.
@@ -663,6 +767,77 @@ mod tests {
         assert_eq!(runs("cmd-y", cx), [ADDED]);
     }
 
+    #[gpui::test]
+    fn bindings_say_who_gave_them_and_which_ones_hide_others(cx: &mut TestAppContext) {
+        let mut registry = ActionRegistry::new();
+        for id in ["a", "b", "c", "e"] {
+            registry.register(id, id, Kept).unwrap();
+        }
+        // Those of the application, on the same keys, are for one at a time.
+        let own = Keymap::new().bind("escape", "a").bind("escape", "b");
+        assert_eq!(own.conflicts(&registry), []);
+
+        let binding =
+            |keys: &'static str, action: &'static str, context: Option<&'static str>| Binding {
+                keystrokes: keys.into(),
+                action_id: action.into(),
+                context: context.map(Into::into),
+            };
+        let set = |bindings: Vec<Binding>| {
+            let user = UserKeys {
+                bindings,
+                ..UserKeys::default()
+            };
+            let mut keymap = Keymap::new().bind("cmd-k cmd-s", "e");
+            cx.update(|cx| {
+                keymap.set_user_keys(user, &registry, cx).unwrap();
+                let added = keymap.bind_unused("cmd-g", "e", Box::new(Added), cx);
+                assert_eq!(added, Ok(()));
+            });
+            keymap
+        };
+        let keymap = set(vec![binding("cmd-u", "a", None)]);
+        let givers = keymap.applied().map(|(_, giver)| giver);
+        let expected = [Giver::Application, Giver::Plugin, Giver::User];
+        assert_eq!(givers.collect::<Vec<_>>(), expected);
+
+        // Which of the user's bindings, and `e` of the application, hides which.
+        let hidden = |bindings: Vec<Binding>| -> Vec<String> {
+            let keymap = set(bindings);
+            let conflicts = keymap.conflicts(&registry).into_iter();
+            let conflicts =
+                conflicts.map(|(it, by)| format!("{} by {}", it.action_id, by.action_id));
+            conflicts.collect()
+        };
+        const EDITOR: Option<&str> = Some("Editor");
+        const FIND: Option<&str> = Some("FindBar > Editor");
+        // Keys that start others, added later: those never have their second press.
+        assert_eq!(hidden(vec![binding("cmd-k", "a", None)]), ["e by a"]);
+        assert_eq!(hidden(vec![binding("cmd-k", "a", EDITOR)]), ["e by a"]);
+        // Added before, GPUI waits for them.
+        let longer = vec![
+            binding("cmd-u", "a", None),
+            binding("cmd-u cmd-t", "b", None),
+        ];
+        assert_eq!(hidden(longer), [""; 0]);
+        // Of an action that is not there, they do nothing.
+        assert_eq!(hidden(vec![binding("cmd-k", "gone", None)]), [""; 0]);
+        // The same keys, written in another order too.
+        let same = |one, other| {
+            vec![
+                binding("cmd-shift-u", "a", one),
+                binding("shift-cmd-u", "b", other),
+            ]
+        };
+        assert_eq!(hidden(same(None, None)), ["a by b"]);
+        assert_eq!(hidden(same(EDITOR, EDITOR)), ["a by b"]);
+        assert_eq!(hidden(same(EDITOR, None)), ["a by b"]);
+        assert_eq!(hidden(same(FIND, EDITOR)), ["a by b"]);
+        assert_eq!(hidden(same(None, EDITOR)), [""; 0]);
+        assert_eq!(hidden(same(EDITOR, FIND)), [""; 0]);
+        assert_eq!(hidden(same(EDITOR, Some("Explorer"))), [""; 0]);
+    }
+
     #[test]
     fn only_keys_that_can_be_pressed_are_valid() {
         let right = "cmd-b ctrl-- f12 cmd-shift-f35 cmd-ñ space cmd-k cmd-+";
@@ -700,6 +875,19 @@ mod tests {
         assert_eq!(display_keystrokes("cmd-shift-p"), "⌘⇧P");
         assert_eq!(display_keystrokes("cmd-k cmd-s"), "⌘K ⌘S");
         assert_eq!(display_keystrokes("ctrl-alt-f5"), "⌃⌥F5");
+        assert_eq!(display_keystrokes("cmd-k cmd-right"), "⌘K ⌘→");
+        assert_eq!(display_keystrokes("ctrl-shift--"), "⌃⇧-");
+        assert_eq!(display_keystrokes("-"), "-");
+    }
+
+    #[test]
+    fn keys_are_the_same_written_in_any_order_or_as_they_are_shown() {
+        assert_eq!(searched_keystrokes("shift-alt-f"), "alt-shift-f");
+        assert_eq!(searched_keystrokes("⇧⌥F cmd-K"), "alt-shift-f cmd-k");
+        assert_eq!(searched_keystrokes("shift-alt"), "alt-shift");
+        assert_eq!(searched_keystrokes("shift-ctrl--"), "ctrl-shift--");
+        assert_eq!(searched_keystrokes("⌘"), "cmd");
+        assert_eq!(searched_keystrokes("side bar"), "side bar");
     }
 
     #[test]

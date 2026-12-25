@@ -61,6 +61,15 @@ fn every_item_of_the_menus_is_a_command_of_the_palette(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_keys_of_the_application_are_in_no_conflict(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        init_actions(cx);
+        let conflicts = cx.global::<Keymap>().conflicts(cx.global());
+        assert_eq!(conflicts, []);
+    });
+}
+
+#[gpui::test]
 fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("xmide-menus-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("project")).unwrap();

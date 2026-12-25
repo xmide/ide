@@ -64,6 +64,7 @@ fn default_keymap() -> Keymap {
         .bind("cmd-k f", "workspace.close_folder")
         .bind("cmd-m", "workspace.minimise")
         .bind("cmd-,", "workspace.open_settings")
+        .bind("cmd-k cmd-s", "workspace.open_key_bindings")
         .bind("cmd-s", "workspace.save")
         .bind("cmd-shift-s", "workspace.save_as")
         .bind("cmd-alt-s", "workspace.save_all")

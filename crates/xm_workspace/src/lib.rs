@@ -81,6 +81,7 @@ mod icon_button;
 mod icon_themes;
 mod indentation_popup;
 mod kept;
+mod keys_tab;
 mod language_server_status;
 mod language_servers;
 mod language_servers_popup;
@@ -354,6 +355,7 @@ actions!(
         OpenSettingsFile,
         OpenUserSnippets,
         OpenUserKeys,
+        OpenKeyBindings,
         OpenProjectSettingsFile,
         RefreshExplorer,
         ToggleExcludedFiles,
@@ -513,6 +515,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.open_settings_file",
         "Preferences: Open Settings File",
         OpenSettingsFile,
+    )?;
+    registry.register(
+        "workspace.open_key_bindings",
+        "Preferences: Open Key Bindings",
+        OpenKeyBindings,
     )?;
     registry.register(
         "workspace.open_user_keys",
@@ -856,6 +863,8 @@ pub struct Workspace {
     settings_project: Option<std::sync::Arc<std::path::Path>>,
     /// The Explorer shows, dimmed, what `files.exclude` leaves out.
     pub(crate) show_excluded_files: bool,
+    /// The Key Bindings tab, while it is open. See `keys_tab.rs`.
+    keys_tab: Option<gpui::WeakEntity<keys_tab::KeysTab>>,
     /// The Settings tab, while it is open. See `settings_tab.rs`.
     settings_tab: Option<gpui::WeakEntity<settings_tab::SettingsTab>>,
     /// The panes of this window, how they are arranged and the one in use. See
@@ -1121,6 +1130,7 @@ impl Workspace {
             project_watch: None,
             settings_project: None,
             show_excluded_files: false,
+            keys_tab: None,
             settings_tab: None,
             area,
             other_areas: Vec::new(),
@@ -1602,6 +1612,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenKeyBindings, window, cx| {
+                this.open_key_bindings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenUserKeys, window, cx| {
                 this.open_user_keys(window, cx);
