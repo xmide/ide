@@ -12,6 +12,7 @@
 //! that part, and scrolled as far as what is over it. The page does the scrolling, and follows
 //! an editor that scrolled by itself, to its cursor.
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -26,7 +27,7 @@ use xm_theme::OneLine;
 use crate::Workspace;
 use crate::custom_editors::CustomEditorView;
 use crate::diff_tab::{DiffContent, DiffSide, DiffTab, begins_in_one_column, is_narrow};
-use crate::icon_button::sign_row_button;
+use crate::icon_button::{row_button, sign_row_button};
 use crate::source_control_panel::state_mark;
 
 /// How high the name of a file is, and what is under its block.
@@ -52,6 +53,8 @@ pub struct PageFile {
     /// Where it is, and where it was if that is another place.
     pub path: String,
     pub old_path: Option<String>,
+    /// The file to be opened for it, if there is one.
+    pub on_disk: Option<PathBuf>,
     pub state: FileState,
     /// How many lines were removed and added, if that is known before it is read.
     pub counts: Option<[usize; 2]>,
@@ -61,6 +64,27 @@ pub struct PageFile {
 
 /// Reads the two versions of the file at a place of the list.
 pub type ReadChange = Rc<dyn Fn(usize, &mut App) -> Task<[DiffContent; 2]>>;
+
+/// Opens a file at a line.
+type OpenAt = Rc<dyn Fn(&Path, usize, &mut Window, &mut App)>;
+
+/// On the way to the first change of a file, or the last, past those without any.
+#[derive(Clone, Copy)]
+struct Going {
+    forward: bool,
+    /// The block it is at, and how many more to look at.
+    at: usize,
+    left: usize,
+    /// How far down in it what is seen begins, for the first one.
+    past: Option<f32>,
+}
+
+impl Going {
+    /// The block of lines to go to in a file.
+    fn block_in(&self, tab: &DiffTab, cx: &App) -> Option<usize> {
+        tab.end_in_page(self.forward, self.past.map(px), cx)
+    }
+}
 
 /// What there is of the texts of a block.
 enum Texts {
@@ -93,8 +117,14 @@ pub(crate) struct ChangesPage {
     titles: [SharedString; 2],
     blocks: Vec<Block>,
     read: ReadChange,
+    open: OpenAt,
+    /// The file that the user went to, without going into its texts.
+    chosen_file: Option<usize>,
+    going: Option<Going>,
     /// The block at the top, and how much of it is over that.
     at: (usize, f32),
+    /// The block that was gone to: it stays at the top while those in view get their size.
+    top: Option<usize>,
     /// Sent to its end, where it stays while the last blocks get their size.
     is_at_end: bool,
     /// What the user chose, one column or side by side: while there is room for two, and
@@ -179,6 +209,7 @@ impl ChangesPage {
         titles: [SharedString; 2],
         files: Vec<PageFile>,
         read: ReadChange,
+        open: OpenAt,
         cx: &mut Context<Self>,
     ) -> Self {
         let blocks = files.into_iter().map(|file| Block {
@@ -195,6 +226,10 @@ impl ChangesPage {
             titles,
             blocks: blocks.collect(),
             read,
+            open,
+            chosen_file: None,
+            going: None,
+            top: None,
             at: (0, 0.0),
             chosen: [None; 2],
             in_one_column: false,
@@ -224,9 +259,19 @@ impl ChangesPage {
         let at = (self.at.0, self.at.1 + down);
         let at = clamped(at, &self.heights(), self.view());
         if at != self.at {
+            self.leave();
             (self.at, self.is_at_end) = (at, false);
             cx.notify();
         }
+    }
+
+    /// The user goes elsewhere than where the keys were to go.
+    fn leave(&mut self) {
+        (self.chosen_file, self.going, self.top) = (None, None, None);
+    }
+
+    pub(crate) fn has_files(&self) -> bool {
+        !self.blocks.is_empty()
     }
 
     pub(crate) fn toggle_columns(&mut self, cx: &mut Context<Self>) {
@@ -245,9 +290,167 @@ impl ChangesPage {
         if self.at.0 == index && self.blocks[index].is_folded {
             self.at.1 = 0.0;
         }
-        self.is_at_end = false;
+        self.leave();
+        (self.chosen_file, self.is_at_end) = (Some(index), false);
         self.focus.focus(window);
         cx.notify();
+    }
+
+    /// The file that the user is in: whose text has the keyboard, or that was gone to.
+    fn current(&self, window: &Window, cx: &App) -> Option<usize> {
+        let has_keyboard = |block: &Block| match &block.texts {
+            Texts::Shown(tab) => tab.read(cx).has_keyboard(window, cx),
+            _ => false,
+        };
+        self.blocks
+            .iter()
+            .position(has_keyboard)
+            .or(self.chosen_file)
+    }
+
+    /// The cursor goes to the next change, or the one before, in this file or in another:
+    /// around and around. Files that are folded are passed by.
+    pub(crate) fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.blocks.len();
+        if count == 0 {
+            return;
+        }
+        let on = |at: usize| match forward {
+            true => (at + 1) % count,
+            false => (at + count - 1) % count,
+        };
+        let going = |at, past| Going {
+            forward,
+            at,
+            past,
+            left: count,
+        };
+        // Pressed again while a file is read.
+        if let Some(before) = self.going {
+            if before.forward != forward {
+                self.going = Some(going(on(before.at), None));
+                cx.notify();
+            }
+            return;
+        }
+        let current = self.current(window, cx);
+        let block = current.map(|index| &self.blocks[index].texts);
+        let its = match block {
+            Some(Texts::Shown(tab)) if tab.read(cx).has_keyboard(window, cx) => Some(tab.clone()),
+            _ => None,
+        };
+        if its
+            .as_ref()
+            .is_some_and(|tab| tab.update(cx, |tab, cx| tab.step_in_page(forward, window, cx)))
+        {
+            return;
+        }
+        let from = current.unwrap_or(self.at.0).min(count - 1);
+        self.going = Some(match forward {
+            // What is seen is somewhere in the file.
+            _ if current.is_none() && self.at.1 > HEADER => going(from, Some(self.at.1)),
+            // Into the file that was gone to, or on from the one it was in.
+            true if its.is_none() => going(from, None),
+            _ => going(on(from), None),
+        });
+        self.chosen_file = Some(from);
+        // It is gone to when it is read, unless the user went elsewhere meanwhile.
+        self.focus.focus(window);
+        cx.notify();
+    }
+
+    /// Finds the file with the change that is wanted as far as the texts are known, and puts
+    /// it at the top, where it is read if it was not.
+    fn go_on(&mut self, window: &Window, cx: &App) {
+        if !self.focus.is_focused(window) {
+            self.going = None;
+        }
+        let count = self.blocks.len();
+        while let Some(going) = self.going {
+            let block = &self.blocks[going.at];
+            let is_wanted = !block.is_folded
+                && match &block.texts {
+                    Texts::Shown(tab) => {
+                        !block.is_measured || going.block_in(tab.read(cx), cx).is_some()
+                    }
+                    Texts::Unread | Texts::Reading { .. } => true,
+                    Texts::Held(_) => false,
+                };
+            if is_wanted {
+                self.top = Some(going.at);
+                return;
+            }
+            let next = if going.forward { 1 } else { count - 1 };
+            self.going = (going.left > 1).then_some(Going {
+                at: (going.at + next) % count,
+                past: None,
+                left: going.left - 1,
+                ..going
+            });
+        }
+    }
+
+    /// Everything in view has its size: the cursor goes where it was to go.
+    fn arrive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.top = None;
+        let Some(going) = self.going else {
+            return;
+        };
+        let Texts::Shown(tab) = &self.blocks[going.at].texts else {
+            return;
+        };
+        let Some(block) = going.block_in(tab.read(cx), cx) else {
+            // It is known now that there is none: on to the next file.
+            return cx.notify();
+        };
+        tab.clone()
+            .update(cx, |tab, cx| tab.enter_in_page(block, window, cx));
+        (self.going, self.chosen_file) = (None, None);
+    }
+
+    /// The next file, or the one before, goes to the top.
+    pub(crate) fn step_file(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.blocks.len();
+        if count == 0 {
+            return;
+        }
+        let current = self.current(window, cx);
+        let from = current.unwrap_or(self.at.0).min(count - 1);
+        let index = match forward {
+            true => (from + 1) % count,
+            // First to the name of the one that is read.
+            false if self.at > (from, 0.0) => from,
+            false => (from + count - 1) % count,
+        };
+        self.leave();
+        self.is_at_end = false;
+        (self.chosen_file, self.top) = (Some(index), Some(index));
+        self.focus.focus(window);
+        cx.notify();
+    }
+
+    /// The file on disk of a block, and the line to open it at.
+    fn place_of(&self, index: usize, window: &Window, cx: &App) -> Option<(PathBuf, usize)> {
+        let block = self.blocks.get(index)?;
+        let line = match &block.texts {
+            Texts::Shown(tab) => tab.read(cx).new_line_in_page(window, cx),
+            _ => 0,
+        };
+        Some((block.file.on_disk.clone()?, line))
+    }
+
+    /// That of the file that the user is in, or of the one at the top.
+    pub(crate) fn place(&self, window: &Window, cx: &App) -> Option<(PathBuf, usize)> {
+        let index = self.current(window, cx).unwrap_or(self.at.0);
+        self.place_of(index, window, cx)
+    }
+
+    fn open_file(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((path, line)) = self.place_of(index, window, cx) {
+            let open = self.open.clone();
+            // Whoever does it looks at this tab.
+            window.defer(cx, move |window, cx| open(&path, line, window, cx));
+        }
     }
 
     fn fold_all(&mut self, cx: &mut Context<Self>) {
@@ -256,6 +459,7 @@ impl ChangesPage {
             // One that waits to be asked for still does.
             block.is_folded = folds || matches!(block.texts, Texts::Held(..));
         }
+        self.leave();
         (self.at.1, self.is_at_end) = (0.0, false);
         cx.notify();
     }
@@ -317,11 +521,14 @@ impl ChangesPage {
         self.in_one_column =
             one.unwrap_or_else(|| begins_in_one_column(self.bounds.size.width, cx));
         self.drawn += 1;
+        self.go_on(window, cx);
         let view = self.view();
         loop {
             let heights = self.heights();
             if self.is_at_end {
                 self.at = (heights.len(), 0.0);
+            } else if let Some(top) = self.top {
+                self.at = (top, 0.0);
             }
             self.at = clamped(self.at, &heights, view);
             let places = places(self.at, &heights, view);
@@ -337,7 +544,10 @@ impl ChangesPage {
             if !new.is_empty() {
                 continue;
             }
-            self.is_at_end &= !places.iter().all(|(index, _)| self.is_known(*index));
+            if places.iter().all(|(index, _)| self.is_known(*index)) {
+                self.is_at_end = false;
+                self.arrive(window, cx);
+            }
             let last = places.last().map_or(0, |it| it.0);
             let before = self.at.0.saturating_sub(AHEAD)..self.at.0;
             let after = last + 1..(last + 1 + AHEAD).min(self.blocks.len());
@@ -424,6 +634,7 @@ impl ChangesPage {
             "end" => self.is_at_end = true,
             _ => return,
         }
+        self.leave();
         cx.notify();
         cx.stop_propagation();
     }
@@ -473,6 +684,7 @@ impl ChangesPage {
         let over = part * (all - self.view());
         self.at = clamped((0, over), &self.heights(), self.view());
         self.is_at_end = part == 1.0;
+        self.leave();
         cx.notify();
     }
 
@@ -495,7 +707,12 @@ impl ChangesPage {
         Some(bar.child(thumb).into_any_element())
     }
 
-    fn render_name(&self, index: usize, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_name(
+        &self,
+        index: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let colors = xm_theme::colors(cx);
         let block = &self.blocks[index];
         let chevron = match block.is_folded {
@@ -524,6 +741,21 @@ impl ChangesPage {
                     .child(format!("{sign}{count}"))
             })
         });
+        let open = block.file.on_disk.as_ref().map(|_| {
+            let id = format!("changes-page-open-{index}");
+            let button = row_button(id, "Open File".into(), Icon::Files, cx);
+            let button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            button.on_click(cx.listener(move |this, _, window, cx| {
+                this.open_file(index, window, cx);
+                cx.stop_propagation();
+            }))
+        });
+        let background = match self.current(window, cx) == Some(index) {
+            true => colors
+                .elevated_background
+                .blend(colors.list_selection_background),
+            false => colors.elevated_background,
+        };
         div()
             .id(("changes-page-name", index))
             .debug_selector(|| format!("changes-page-name-{index}"))
@@ -534,7 +766,7 @@ impl ChangesPage {
             .gap_2()
             .border_y_1()
             .border_color(colors.surface_border)
-            .bg(colors.elevated_background)
+            .bg(background)
             .cursor_pointer()
             .child(icon(chevron, px(12.0), colors.text_muted))
             .child(div().flex_none().text_color(color).child(letter))
@@ -542,6 +774,7 @@ impl ChangesPage {
             .children(counts)
             .child(div().flex_1())
             .children(note.map(|note| div().flex_none().text_color(colors.text_muted).child(note)))
+            .children(open)
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(index, window, cx)))
     }
 
@@ -577,7 +810,7 @@ impl ChangesPage {
             };
             parts.push(part.into_any_element());
         }
-        let name = self.render_name(index, cx);
+        let name = self.render_name(index, window, cx);
         let name = name.absolute().left_0().right(BAR).top(px(name_top));
         parts.push(name.into_any_element());
         parts
@@ -725,8 +958,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::EntityId {
-        let page = cx.new(|cx| ChangesPage::new(titles, files, read, cx));
+        let this = cx.weak_entity();
+        let open: OpenAt = Rc::new(move |path, line, window, cx| {
+            let _ = this.update(cx, |this, cx| this.show_line(path, line, window, cx));
+        });
+        let page = cx.new(|cx| ChangesPage::new(titles, files, read, open, cx));
         self.open_view_tab(title, CustomEditorView::new(page, cx), window, cx)
+    }
+
+    /// Next Changed File and Previous Changed File.
+    pub(crate) fn step_changed_file(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(page) = self.active_changes_page(cx) {
+            page.update(cx, |page, cx| page.step_file(forward, window, cx));
+        }
+    }
+
+    /// Opens the file of the page that the cursor is in, at its line.
+    pub(crate) fn open_changed_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.active_changes_page(cx);
+        if let Some((path, line)) = page.and_then(|page| page.read(cx).place(window, cx)) {
+            self.show_line(&path, line, window, cx);
+        }
     }
 
     /// The page of the active tab, if it has one.
@@ -780,6 +1037,7 @@ mod tests {
         PageFile {
             path: format!("src/file_{index}.txt"),
             old_path: None,
+            on_disk: Some(format!("/w/{index}").into()),
             state: FileState::Modified,
             counts: None,
             is_generated: false,
@@ -803,7 +1061,8 @@ mod tests {
         });
         cx.update(xm_theme::init);
         let titles = ["Old", "New"].map(SharedString::from);
-        let (page, cx) = cx.add_window_view(|_, cx| ChangesPage::new(titles, files, read, cx));
+        let (page, cx) =
+            cx.add_window_view(|_, cx| ChangesPage::new(titles, files, read, opened(), cx));
         cx.simulate_resize(size(px(1000.0), px(632.0)));
         cx.run_until_parked();
         (page, asked, cx)
@@ -1034,6 +1293,184 @@ mod tests {
         assert!(is_shown(cx));
         assert_eq!(name(22, cx).unwrap() - before, px(60.0));
         assert_eq!(page.read_with(cx, |it, _| it.at.0), 20);
+    }
+
+    /// Which file was opened last, and at which line.
+    #[derive(Default)]
+    struct Opened(Option<(PathBuf, usize)>);
+
+    impl gpui::Global for Opened {}
+
+    fn opened() -> OpenAt {
+        Rc::new(|path, line, _, cx| cx.set_global(Opened(Some((path.to_owned(), line)))))
+    }
+
+    #[gpui::test]
+    fn the_keys_go_through_the_changes_and_the_files(cx: &mut TestAppContext) {
+        // Three files with a change at lines 3 and 23, one the same in both, and a large one.
+        let files = (0..6).map(file).collect();
+        let contents = |index| match index {
+            1 => ["same\n"; 2].map(|it| DiffContent::Text(it.into())),
+            4 => versions(index, 20_000),
+            5 => [DiffContent::Text("gone\naway".into()), DiffContent::Nothing],
+            _ => versions(index, 40),
+        };
+        let (page, asked, cx) = open(files, contents, cx);
+        // The block with the cursor, and its line.
+        let place = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            page.update_in(cx, |it, window, cx| {
+                let index = it.current(window, cx)?;
+                Some((index, it.place_of(index, window, cx)?.1))
+            })
+        };
+        let step = |forward: bool, cx: &mut VisualTestContext| {
+            page.update_in(cx, |it, window, cx| it.step(forward, window, cx));
+            place(cx)
+        };
+        let step_file = |forward: bool, cx: &mut VisualTestContext| {
+            page.update_in(cx, |it, window, cx| it.step_file(forward, window, cx));
+            place(cx)
+        };
+        assert_eq!(place(cx), None);
+        let places = [(0, 3), (0, 23), (2, 3), (2, 23), (3, 3), (3, 23)];
+        for place in places {
+            assert_eq!(step(true, cx), Some(place));
+            // Its line is in view.
+            let at = page.read_with(cx, |it, _| it.at);
+            assert!(at.0 <= place.0, "{at:?} {place:?}");
+        }
+        // The large one is passed by, and that which is gone is one change; then around.
+        assert_eq!(step(true, cx), Some((5, 0)));
+        assert_eq!(step(true, cx), Some((0, 3)));
+        assert_eq!(step(false, cx), Some((5, 0)));
+        assert_eq!(step(false, cx), Some((3, 23)));
+
+        // Files: first to the start of the one it is in.
+        assert_eq!(step(false, cx), Some((3, 3)));
+        assert_eq!(step(false, cx), Some((2, 23)));
+        page.update(cx, |it, cx| {
+            it.at = (2, 40.0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(step_file(false, cx).map(|it| it.0), Some(2));
+        assert_eq!(step_file(false, cx).map(|it| it.0), Some(1));
+        assert_eq!(step_file(true, cx).map(|it| it.0), Some(2));
+        // And into it from there.
+        assert_eq!(step(true, cx), Some((2, 3)));
+        // Of one that is folded nothing is gone to.
+        page.update_in(cx, |it, window, cx| it.toggle(3, window, cx));
+        assert_eq!(step(false, cx), Some((2, 23)));
+        assert_eq!(step(true, cx), Some((5, 0)));
+        assert!(asked.borrow().len() < 20);
+
+        // Its file is opened at the line of the cursor, and another at its first change.
+        page.update_in(cx, |it, window, cx| it.step_file(true, window, cx));
+        cx.run_until_parked();
+        assert_eq!(step(true, cx), Some((0, 3)));
+        assert_eq!(step(true, cx), Some((0, 23)));
+        for (name, line) in [("changes-page-open-0", 23), ("changes-page-open-2", 3)] {
+            page.update(cx, |it, cx| {
+                it.at = (if line == 3 { 2 } else { 0 }, 0.0);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let at = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+            let opened = cx.update(|_, cx| cx.global::<Opened>().0.clone());
+            let path = PathBuf::from(format!("/w/{}", &name["changes-page-open-".len()..]));
+            assert_eq!(opened, Some((path, line)));
+        }
+        // It was not folded by that.
+        assert!(!page.read_with(cx, |it, _| it.blocks[2].is_folded));
+    }
+
+    #[gpui::test]
+    fn what_is_gone_to_is_waited_for_and_stays_in_view(cx: &mut TestAppContext) {
+        // Much larger than they are thought to be before they are read.
+        let open_new = |cx: &mut TestAppContext| {
+            let files = (0..8).map(file).collect();
+            let titles = ["Old", "New"].map(SharedString::from);
+            let (send, wait) = async_channel::unbounded::<()>();
+            let read: ReadChange = Rc::new(move |index, cx| {
+                let wait = wait.clone();
+                cx.background_spawn(async move {
+                    let _ = wait.recv().await;
+                    versions(index, 400)
+                })
+            });
+            let (page, cx) =
+                cx.add_window_view(|_, cx| ChangesPage::new(titles, files, read, opened(), cx));
+            cx.simulate_resize(size(px(1000.0), px(632.0)));
+            cx.run_until_parked();
+            (page, send, cx.clone())
+        };
+        cx.update(xm_theme::init);
+        type Page = Entity<ChangesPage>;
+        let read = |send: &async_channel::Sender<()>, cx: &mut VisualTestContext| {
+            for _ in 0..20 {
+                send.try_send(()).unwrap();
+                cx.run_until_parked();
+            }
+        };
+        let step = |page: &Page, forward: bool, cx: &mut VisualTestContext| {
+            page.update_in(cx, |it, window, cx| it.step(forward, window, cx));
+            cx.run_until_parked();
+        };
+        let place = |page: &Page, cx: &mut VisualTestContext| {
+            page.update_in(cx, |it, window, cx| {
+                let index = it.current(window, cx)?;
+                Some((index, it.place_of(index, window, cx)?.1))
+            })
+        };
+
+        // The last change of the last file, while those before it get their size.
+        let (page, send, mut cx1) = open_new(cx);
+        step(&page, false, &mut cx1);
+        assert_eq!(place(&page, &mut cx1), Some((0, 0)));
+        // Again is not once more.
+        step(&page, false, &mut cx1);
+        read(&send, &mut cx1);
+        assert_eq!(place(&page, &mut cx1), Some((7, 383)));
+
+        // The file before the first one is the last, with its name at the top.
+        let (page, send, mut cx1) = open_new(cx);
+        page.update_in(&mut cx1, |it, window, cx| it.step_file(false, window, cx));
+        read(&send, &mut cx1);
+        assert_eq!(page.read_with(&cx1, |it, _| it.at), (7, 0.0));
+
+        // The other way is back to where it was.
+        let (page, send, mut cx1) = open_new(cx);
+        step(&page, false, &mut cx1);
+        step(&page, true, &mut cx1);
+        read(&send, &mut cx1);
+        assert_eq!(place(&page, &mut cx1), Some((0, 3)));
+        // From the middle of what is seen, not from the cursor that was left behind.
+        let [after, before] = [true, false].map(|forward| {
+            page.update_in(&mut cx1, |it, window, cx| {
+                it.focus.focus(window);
+                it.at = (0, HEADER + it.blocks[0].height / 2.0);
+                it.chosen_file = None;
+                cx.notify();
+            });
+            cx1.run_until_parked();
+            step(&page, forward, &mut cx1);
+            let (index, line) = place(&page, &mut cx1).unwrap();
+            assert_eq!(index, 0);
+            line
+        });
+        assert!((150..250).contains(&after), "{after}");
+        assert_eq!(after, before + 20);
+
+        // One who went elsewhere while it was read is left there.
+        let (page, send, mut cx1) = open_new(cx);
+        step(&page, false, &mut cx1);
+        cx1.update(|window, _| window.blur());
+        read(&send, &mut cx1);
+        assert!(cx1.update(|window, cx| window.focused(cx).is_none()));
+        assert!(page.read_with(&cx1, |it, _| it.going.is_none()));
     }
 
     /// Not a test of what is right: how long it takes. `cargo test --release -p xm_workspace

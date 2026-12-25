@@ -423,6 +423,11 @@ actions!(
         /// file that is not as in its last version.
         NextChange,
         PreviousChange,
+        /// The next file of a page with the changes of several.
+        NextChangedFile,
+        PreviousChangedFile,
+        /// Opens the file of that page where the cursor is, at its line.
+        OpenChangedFile,
         /// Shows under the line of the cursor what it was in the last version of the file.
         ShowLineChange,
         /// The next place of the active file where two versions are still to be put together.
@@ -668,6 +673,21 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.previous_change",
         "Previous Change",
         PreviousChange,
+    )?;
+    registry.register(
+        "workspace.next_changed_file",
+        "Next Changed File",
+        NextChangedFile,
+    )?;
+    registry.register(
+        "workspace.previous_changed_file",
+        "Previous Changed File",
+        PreviousChangedFile,
+    )?;
+    registry.register(
+        "workspace.open_changed_file",
+        "Open the Changed File Here",
+        OpenChangedFile,
     )?;
     registry.register(
         "workspace.show_line_change",

@@ -70,6 +70,8 @@ fn default_keymap() -> Keymap {
         .bind("cmd-k d", "workspace.compare_with_saved")
         .bind("alt-f5", "workspace.next_change")
         .bind("alt-shift-f5", "workspace.previous_change")
+        .bind("alt-f6", "workspace.next_changed_file")
+        .bind("alt-shift-f6", "workspace.previous_changed_file")
         .bind("cmd-m", "workspace.minimise")
         .bind("cmd-,", "workspace.open_settings")
         .bind("cmd-k cmd-s", "workspace.open_key_bindings")

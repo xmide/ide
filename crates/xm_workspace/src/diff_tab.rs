@@ -298,6 +298,12 @@ impl DiffTab {
         went.find(|went| *went != px(0.0)).unwrap_or_default()
     }
 
+    /// Whether one of its texts has the keyboard.
+    pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        let mut editors = self.editors.iter();
+        editors.any(|it| it.focus_handle(cx).contains_focused(window, cx))
+    }
+
     /// How many lines were removed and added, if they were compared.
     pub(crate) fn counts_in_page(&self) -> Option<[usize; 2]> {
         self.compared.map(|_| self.counts())
@@ -874,21 +880,91 @@ impl DiffTab {
     /// the first.
     pub(crate) fn step(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
         let side = self.side_in_use(window, cx);
-        let editor = self.editors[side].read(cx);
-        let head = editor.buffer().clip_offset(editor.selection().head());
-        let at = editor.buffer().offset_to_point(head).unwrap_or_default();
-        let last = editor.buffer().line_count() - 1;
-        let mut starts = self.blocks.iter().map(|block| block[side].start.min(last));
-        let found = match forward {
-            true => starts.position(|start| start > at.line),
-            false => starts.rposition(|start| start < at.line),
-        };
+        let found = self.next_block(side, forward, cx);
         let wrapped = match forward {
             true => 0,
             false => self.blocks.len().saturating_sub(1),
         };
         if self.has_changes() {
             self.go_to_on(side, found.unwrap_or(wrapped), cx);
+        }
+    }
+
+    /// The block after the cursor of a side, or before it.
+    fn next_block(&self, side: usize, forward: bool, cx: &App) -> Option<usize> {
+        let line = self.cursor_line(side, cx);
+        let last = self.editors[side].read(cx).buffer().line_count() - 1;
+        let mut starts = self.blocks.iter().map(|block| block[side].start.min(last));
+        match forward {
+            true => starts.position(|start| start > line),
+            false => starts.rposition(|start| start < line),
+        }
+    }
+
+    fn cursor_line(&self, side: usize, cx: &App) -> usize {
+        let editor = self.editors[side].read(cx);
+        let head = editor.buffer().clip_offset(editor.selection().head());
+        let point = editor.buffer().offset_to_point(head).unwrap_or_default();
+        point.line
+    }
+
+    /// As [`Self::step`] for a block of a page: returns whether there is one more that way.
+    pub(crate) fn step_in_page(
+        &mut self,
+        forward: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let side = self.side_in_use(window, cx);
+        let found = self.next_block(side, forward, cx);
+        if let Some(block) = found {
+            self.go_to_on(side, block, cx);
+        }
+        found.is_some()
+    }
+
+    /// The first block that differs, or the last. With `past`, how far down in the texts, the
+    /// first from there on, or the last before it.
+    pub(crate) fn end_in_page(
+        &self,
+        forward: bool,
+        past: Option<Pixels>,
+        cx: &App,
+    ) -> Option<usize> {
+        let side = usize::from(!self.sides[1].is_nothing());
+        let editor = self.editors[side].read(cx);
+        let line_height = editor.options().line_height;
+        let is_after = |block: &LineBlock| {
+            let top = line_height * editor.rows_of_block(&block[side]).start as f32;
+            past.is_none_or(|past| top >= past)
+        };
+        let mut blocks = self.blocks.iter();
+        match forward {
+            true => blocks.position(is_after),
+            false => blocks.rposition(|block| past.is_none() || !is_after(block)),
+        }
+    }
+
+    /// Goes to a block with the keyboard.
+    pub(crate) fn enter_in_page(
+        &mut self,
+        block: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_to(block, cx);
+        self.focus_handle(cx).focus(window);
+    }
+
+    /// The line of the new version that the cursor is at, or the one in the place of that of
+    /// the old. Without the keyboard, the first that differs.
+    pub(crate) fn new_line_in_page(&self, window: &Window, cx: &App) -> usize {
+        if !self.has_keyboard(window, cx) {
+            return self.blocks.first().map_or(0, |[_, new]| new.start);
+        }
+        match self.side_in_use(window, cx) {
+            0 => new_line_of(&self.blocks, self.cursor_line(0, cx)),
+            _ => self.cursor_line(1, cx),
         }
     }
 
@@ -1113,6 +1189,17 @@ impl Render for DiffTab {
             .child(measure.absolute().size_full())
             .child(header)
             .child(body)
+    }
+}
+
+/// The line of the new version that is in the place of `line` of the old.
+fn new_line_of(blocks: &[[Range<usize>; 2]], line: usize) -> usize {
+    match blocks.iter().rfind(|[old, _]| old.start <= line) {
+        None => line,
+        Some([old, new]) if line < old.end => {
+            new.start + (line - old.start).min(new.len().saturating_sub(1))
+        }
+        Some([old, new]) => new.end + (line - old.end),
     }
 }
 
@@ -1423,6 +1510,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(page) = self.active_changes_page(cx) {
+            return page.update(cx, |page, cx| page.step(forward, window, cx));
+        }
         match self.active_diff(cx) {
             Some(diff) => diff.update(cx, |diff, cx| diff.step(forward, window, cx)),
             None => self.step_changed_lines(forward, window, cx),

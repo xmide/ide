@@ -106,10 +106,18 @@ impl Workspace {
         });
         let show: Act = |it, w, cx| it.show_change_at_cursor(w, cx);
         let root = on::<ShowLineChange>(root, changed, show, cx);
+        let page = self.active_changes_page(cx);
+        let page = page.is_some_and(|page| page.read(cx).has_files());
         let differs = match differs {
             Some(diff) => diff.read(cx).has_changes(),
-            None => changed,
+            None => changed || page,
         };
+        let next: Act = |it, w, cx| it.step_changed_file(true, w, cx);
+        let previous: Act = |it, w, cx| it.step_changed_file(false, w, cx);
+        let open: Act = |it, w, cx| it.open_changed_file(w, cx);
+        let root = on::<NextChangedFile>(root, page, next, cx);
+        let root = on::<PreviousChangedFile>(root, page, previous, cx);
+        let root = on::<OpenChangedFile>(root, page, open, cx);
         let next: Act = |it, w, cx| it.step_change(true, w, cx);
         let previous: Act = |it, w, cx| it.step_change(false, w, cx);
         let root = on::<NextChange>(root, differs, next, cx);
