@@ -221,6 +221,7 @@ impl Workspace {
             ..ToSee::default()
         };
         let request = Seen::ask(&self.files(), to_see);
+        let its = window.window_handle();
         let listed = self.after_files(request, window, cx, move |this, seen, window, cx| {
             let reference = |place: &Place| {
                 let read = seen.text(&place.path).ok().map(|file| file.text.as_str());
@@ -229,6 +230,8 @@ impl Workspace {
             };
             let references = places.iter().map(reference).collect();
             match list_in {
+                // Not in another window, if this one was closed meanwhile.
+                ListIn::Picker if window.window_handle() != its => {}
                 ListIn::Picker => this.list_references(references, window, cx),
                 ListIn::Panel(name) => this.show_references(name, references, window, cx),
             }

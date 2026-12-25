@@ -331,7 +331,7 @@ impl Workspace {
     /// Creates the file or directory `name` in the directory `parent` and, for a file, opens
     /// it in a tab. Answers with the new entry, once the project has it, or with why it
     /// could not be made: something of that name may have appeared since it was checked.
-    /// `None` if the window was closed before.
+    /// `None` if the workspace is gone before.
     pub(crate) fn create_entry(
         &mut self,
         parent: EntryId,

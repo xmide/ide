@@ -3,14 +3,14 @@
 //! A request runs in the background. Files that are quick, as those of this machine are,
 //! get a moment to answer, and what follows is then done at once: a file of the local disk
 //! opens with no "Opening…" in between. Otherwise what follows is done when the answer
-//! comes, if the window is still there.
+//! comes, from the window that asked or, if it was closed meanwhile, from the one in use.
 
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, AppContext, Context, Task, Window};
+use gpui::{App, AppContext, AsyncApp, AsyncWindowContext, Context, Task, WeakEntity, Window};
 use xm_project::{FileFormat, FileStamp, FileTask, Files};
 
 use xm_text::Buffer;
@@ -20,6 +20,25 @@ use crate::local_history::write_and_keep;
 
 /// How long the UI thread waits for quick files before it goes on without the answer.
 const QUICK_WAIT: Duration = Duration::from_millis(4);
+
+/// Does `then` in the window that `cx` is of or, if it was closed, in the one in use: its tabs
+/// may have gone to another window before, and what the files did is done all the same.
+pub(crate) fn in_open_window<R>(
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut AsyncWindowContext,
+    then: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+) -> Option<R> {
+    if cx.update(|_, _| ()).is_ok() {
+        return workspace.update_in(cx, then).ok();
+    }
+    // What is asked through a closed window fails: without it, then.
+    let cx: &mut AsyncApp = cx;
+    let its = workspace.update(cx, |workspace, _| workspace.area.window);
+    let done = its.ok()?.update(cx, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| then(workspace, window, cx))
+    });
+    done.ok()?.ok()
+}
 
 impl Workspace {
     /// The files of the machine this window works on.
@@ -50,7 +69,7 @@ impl Workspace {
     }
 
     /// [`Self::ask_files`], and `then` with the answer: now if it came at once, later if
-    /// not, and never if the window was closed before.
+    /// not, and never if the workspace is gone before.
     pub(crate) fn after_files<T: Send + 'static, R: 'static>(
         &mut self,
         request: FileTask<T>,
@@ -62,10 +81,9 @@ impl Workspace {
             Ok(answer) => Task::ready(Some(then(self, answer, window, cx))),
             Err(rest) => cx.spawn_in(window, async move |workspace, cx| {
                 let answer = rest.await;
-                let then = |workspace: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                in_open_window(&workspace, cx, |workspace, window, cx| {
                     then(workspace, answer, window, cx)
-                };
-                workspace.update_in(cx, then).ok()
+                })
             }),
         }
     }

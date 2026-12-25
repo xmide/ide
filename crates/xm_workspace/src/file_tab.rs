@@ -13,6 +13,7 @@ use xm_project::{FileFormat, FileStamp, LineEnding, OpenError, TextFile};
 use xm_syntax::{Language, SyntaxTree};
 use xm_text::Buffer;
 
+use crate::files::in_open_window;
 use crate::grammars::embed_languages;
 use crate::{CustomEditorRegistry, Pane, Workspace, custom_editors::OpenWith};
 
@@ -274,22 +275,8 @@ impl Workspace {
                 self.add_text_file(file, cx);
                 cx.spawn_in(window, async move |workspace, cx| {
                     let (disk, read) = reading.await;
-                    let show =
-                        |workspace: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                            workspace.show_read_file(&message, with, disk, read, window, cx)
-                        };
-                    if cx.update(|_, _| ()).is_ok() {
-                        let _ = workspace.update_in(cx, show);
-                        return;
-                    }
-                    // The window is closed, but the tab may have gone to another before. What
-                    // is asked through a closed window fails: without it, then.
-                    let cx: &mut gpui::AsyncApp = cx;
-                    let its = workspace.update(cx, |workspace, _| workspace.area.window);
-                    let _ = its.and_then(|its| {
-                        its.update(cx, |_, window, cx| {
-                            workspace.update(cx, |workspace, cx| show(workspace, window, cx))
-                        })?
+                    in_open_window(&workspace, cx, |workspace, window, cx| {
+                        workspace.show_read_file(&message, with, disk, read, window, cx)
                     });
                 })
                 .detach();

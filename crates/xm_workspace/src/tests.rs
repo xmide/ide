@@ -27336,6 +27336,95 @@ fn a_file_is_shown_though_the_window_that_asked_for_it_is_closed(cx: &mut TestAp
     });
 }
 
+/// Saving, a rename of a symbol and reading a file again, each asked for in a window that is
+/// closed before the files answer, with its tab gone to the main one.
+#[gpui::test]
+fn what_the_files_did_is_followed_though_the_window_that_asked_is_closed(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let folder = TestFolder::new("answered-elsewhere", &["a.txt", "b.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (path, renamed) = (root.join("b.txt"), root.join("c.txt"));
+    std::fs::write(&path, "two\n").unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let main = cx.update(|window, _| window.window_handle());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap();
+        workspace.open_file(root.join("a.txt"), window, cx);
+        workspace.open_file(&path, window, cx);
+    });
+    use_slow_files(&workspace, &[], cx);
+    type Asks<'a> = &'a dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+    // Asks from a window that has only the tab of the file, and closes it at once.
+    let ask_and_close = |asks: Asks, cx: &mut gpui::VisualTestContext| {
+        cx.dispatch_action(MoveTabToNewWindow);
+        cx.run_until_parked();
+        let its = cx.update(|_, cx| cx.windows().into_iter().find(|it| *it != main).unwrap());
+        let mut other = gpui::VisualTestContext::from_window(its, cx);
+        workspace.update_in(&mut other, |workspace, window, cx| {
+            asks(workspace, window, cx)
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            let from = workspace.area.pane.clone();
+            let to = workspace.main_area().pane.clone();
+            let index = from.read(cx).active_index().unwrap();
+            let view = from.read(cx).view(index).unwrap().entity_id();
+            let tab = DraggedTab::new(from.entity_id(), view, "b.txt".into());
+            workspace.drop_tab(&tab, &to, None, None, window, cx);
+        });
+        // It goes with its only tab.
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| cx.windows()) == [main]);
+        pass_time(1000, cx);
+    };
+    let document = workspace.read_with(cx, |it, cx| it.document_of(&path, cx).unwrap());
+    let has = |cx: &mut gpui::VisualTestContext| {
+        document.read_with(cx, |it, _| (it.buffer().text(), it.is_modified()))
+    };
+
+    document.update(cx, |document, cx| document.replace(&[(0..0, "my ")], cx));
+    assert_eq!(has(cx), ("my two\n".into(), true));
+    ask_and_close(
+        &|workspace, window, cx| {
+            let format = xm_project::FileFormat::default();
+            workspace
+                .save_document(&document, &path, format, window, cx)
+                .detach();
+        },
+        cx,
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "my two\n");
+    assert_eq!(has(cx), ("my two\n".into(), false));
+
+    // Another program writes it, and it is read again.
+    std::fs::write(&path, "theirs, longer\n").unwrap();
+    ask_and_close(
+        &|workspace, window, cx| workspace.check_open_files(window, cx),
+        cx,
+    );
+    assert_eq!(has(cx), ("theirs, longer\n".into(), false));
+
+    let uri = |path: &std::path::Path| format!("file://{}", path.display());
+    let at = json!({"line": 0, "character": 0});
+    let edits = json!([{"range": {"start": at, "end": at}, "newText": "new "}]);
+    let edit = json!({"documentChanges": [
+        {"textDocument": {"uri": uri(&path), "version": null}, "edits": edits},
+        {"kind": "rename", "oldUri": uri(&path), "newUri": uri(&renamed)},
+    ]});
+    let edit = xm_lsp::workspace_edit(edit).unwrap();
+    ask_and_close(
+        &|workspace, window, cx| {
+            let server = crate::workspace_edit::NO_SERVER;
+            drop(workspace.apply_workspace_edit(server, &edit, window, cx));
+        },
+        cx,
+    );
+    assert!(renamed.exists() && !path.exists());
+    assert_eq!(has(cx).0, "new theirs, longer\n");
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.document_of(&renamed, cx).as_ref() == Some(&document));
+    });
+}
+
 #[gpui::test]
 fn a_file_being_read_can_be_split_and_the_tab_that_is_left_shows_it(cx: &mut TestAppContext) {
     let folder = TestFolder::new("split-reading", &["slow.txt"]);

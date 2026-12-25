@@ -251,6 +251,7 @@ impl Workspace {
             return self.pick_crumb(inside, false, window, cx);
         }
         let (list, folder) = (self.files().list(folder), folder.to_path_buf());
+        let its = window.window_handle();
         let listed = move |this: &mut Self,
                            listed: std::io::Result<Vec<xm_project::Listed>>,
                            window: &mut Window,
@@ -273,7 +274,10 @@ impl Workspace {
                 )
             };
             let inside = listed.into_iter().map(crumb).collect();
-            this.pick_crumb(inside, false, window, cx);
+            // Not in another window, if this one was closed meanwhile.
+            if window.window_handle() == its {
+                this.pick_crumb(inside, false, window, cx);
+            }
         };
         self.after_files(list, window, cx, listed).detach();
     }

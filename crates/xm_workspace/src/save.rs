@@ -7,6 +7,7 @@ use xm_editor::{Document, Editor};
 use xm_project::{FileFormat, FileStamp};
 
 use crate::file_tab::{OpenFile, tab_title};
+use crate::files::in_open_window;
 use crate::{EditorRequest, Workspace};
 
 impl Workspace {
@@ -220,10 +221,10 @@ impl Workspace {
             let Some(disk) = written.await else {
                 return false;
             };
-            let moved = workspace.update_in(cx, |workspace, window, cx| {
+            let moved = in_open_window(&workspace, cx, |workspace, window, cx| {
                 workspace.go_on_with_file(view, &document, path, (format, disk), others, window, cx)
             });
-            moved.is_ok()
+            moved.is_some()
         })
     }
 
@@ -321,7 +322,7 @@ impl Workspace {
     /// and, if that worked, takes what was written as the saved text, which clears the
     /// marker of every tab showing that text. If it did not, tells the user why and leaves
     /// the document modified. The answer is how the file looks once written; `None` if it
-    /// was not, or the window was closed meanwhile.
+    /// was not, or the workspace is gone.
     fn write_document(
         &mut self,
         document: &Entity<Document>,

@@ -509,7 +509,7 @@ impl Workspace {
 
     /// Plans `edits`, each asked for by the language server with that serial, as one edit,
     /// and gives the plan to `then`: at once with files that answer at once, when they have
-    /// answered with others, and never if the window is closed before. The files are asked
+    /// answered with others, and never if the workspace is gone before. The files are asked
     /// about every path the edits name, and about `more`, whose texts are read too.
     pub(crate) fn with_plan<R: 'static>(
         &mut self,
@@ -952,7 +952,7 @@ impl Workspace {
     /// not open are written, by the files of the window in the background, and all of that
     /// is taken back if some of it cannot be done; then the tabs follow their files and the
     /// open documents are changed. `then` hears what was made, or why nothing was: at once
-    /// with files that answer at once, and never if the window is closed before.
+    /// with files that answer at once, and never if the workspace is gone before.
     pub(crate) fn make_workspace_edit<R: 'static>(
         &mut self,
         plan: Plan,
