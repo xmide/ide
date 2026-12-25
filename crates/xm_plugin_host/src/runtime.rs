@@ -14,7 +14,8 @@ use xm_plugin_api::{MANIFEST_FILE, Manifest};
 use crate::{
     EditorInstanceId, EditorRequest, FolderElsewhere, FolderWindow, HostHandler, LogLevel,
     MessageLevel, NotificationId, OutputStream, Plugin, PluginError, PluginHost, PluginIcon,
-    PluginSettings, ProfileResult, ProgressChange, SidecarEvent, SidecarId, SidecarSpec, TextEdit,
+    PluginSettings, ProfileResult, ProgressChange, SidecarAsks, SidecarEvent, SidecarId,
+    SidecarQuestion, SidecarSpec, TextEdit,
     decorations::{DecorationSet, DocumentId},
     platform,
     profiling::{Measure, ProfileId},
@@ -428,6 +429,16 @@ pub enum PluginEvent {
         stream: OutputStream,
         bytes: Vec<u8>,
     },
+    /// A process of a plugin that runs `program` asks the user something. The answer goes to it
+    /// with the question's own reply, and not to the plugin.
+    ProcessAsks {
+        plugin_id: String,
+        program: String,
+        question: SidecarQuestion,
+    },
+    /// Nobody waits for the answer to that question any more. Also told of a plugin that is not
+    /// there by then.
+    ProcessAsked { question: u64 },
     /// A process of a plugin ended, after all it printed. `code` is its exit code, or `None`
     /// if it was killed.
     ProcessExited {
@@ -844,6 +855,26 @@ impl HostHandler for Forward {
                 plugin_id: plugin_id.clone(),
                 instance,
                 event,
+            });
+        })
+    }
+
+    fn sidecar_questions(
+        &mut self,
+        plugin_id: &str,
+        program: &str,
+    ) -> Box<dyn Fn(SidecarAsks) + Send> {
+        let (emit, plugin_id, program) =
+            (self.emit.clone(), plugin_id.to_owned(), program.to_owned());
+        // Not through the plugin's thread, which may be waiting for something.
+        Box::new(move |asks| {
+            emit(match asks {
+                SidecarAsks::Question(question) => PluginEvent::ProcessAsks {
+                    plugin_id: plugin_id.clone(),
+                    program: program.clone(),
+                    question,
+                },
+                SidecarAsks::Over(question) => PluginEvent::ProcessAsked { question },
             });
         })
     }

@@ -69,6 +69,10 @@ id = "run-background-echo"
 title = "Hello: Run echo in the background"
 
 [[contributes.commands]]
+id = "ask-password"
+title = "Hello: Run what asks for a password"
+
+[[contributes.commands]]
 id = "run-in-project"
 title = "Hello: Run echo in the project"
 

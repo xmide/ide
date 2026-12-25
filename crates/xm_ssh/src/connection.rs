@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
-use crate::askpass::{self, kind_of};
-use crate::platform::{LONGEST_SOCKET_PATH, Listener, private_folder};
+use xm_process::ask::{self, Listener, kind_of};
+
+use crate::platform::{LONGEST_SOCKET_PATH, private_folder};
 use crate::{Asker, Destination, Question};
 
 /// How often a connection being made is looked at: whether it is there, failed or was
@@ -164,7 +165,7 @@ impl Connection {
                 master.env("SSH_ASKPASS", &asker.program);
                 // Also when xmide was started from a terminal, which ssh would use.
                 master.env("SSH_ASKPASS_REQUIRE", "force");
-                master.env(askpass::SOCKET, &questions);
+                master.env(ask::SOCKET, &questions);
                 Some(Listener::at(&questions).map_err(ConnectError::Sockets)?)
             }
             None => None,

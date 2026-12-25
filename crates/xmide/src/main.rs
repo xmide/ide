@@ -409,8 +409,8 @@ fn set_menus(cx: &mut App) {
 }
 
 fn main() {
-    // Started by ssh to ask something for it: not the IDE this time (`xm_ssh::answer_ssh`).
-    if let Some(code) = xm_ssh::answer_ssh() {
+    // Started by ssh or git to ask something for it: not the IDE this time.
+    if let Some(code) = xm_process::ask::answer() {
         std::process::exit(code);
     }
     // Folders are watched for changes, and from the Dock there may be too few files for it.

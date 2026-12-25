@@ -333,6 +333,7 @@ pub use source_control_actions::{
     finish_repository_action, run_message_action,
 };
 pub use source_control_panel::SourceControlPanel;
+pub use ssh_question::{ProcessQuestion, ask_for_process, withdraw_process_question};
 pub use terminal_panel::TerminalPanel;
 pub use terminal_settings::register_terminal_settings;
 pub use test_explorer::{
@@ -1124,6 +1125,8 @@ pub struct Workspace {
     status_popup: Option<status_popup::StatusPopup>,
     /// What ssh asks while it connects, while it is shown. See `ssh_question.rs`.
     ssh_question: Option<ssh_question::SshQuestion>,
+    /// What processes of plugins ask, until what is shown is answered.
+    waiting_questions: std::collections::VecDeque<ssh_question::Asked>,
     /// The field a symbol's new name is being typed in. See `lsp_rename.rs`.
     rename_edit: Option<lsp_rename::RenameEdit>,
     /// Changes shown for the user to choose. See `edit_preview.rs`.
@@ -1421,6 +1424,7 @@ impl Workspace {
             breakpoint_menu: None,
             status_popup: None,
             ssh_question: None,
+            waiting_questions: std::collections::VecDeque::new(),
             breakpoint_edit: None,
             change_peek: None,
             rename_edit: None,
@@ -1948,7 +1952,7 @@ impl Render for Workspace {
             .children(self.render_bottom_dock_menu(cx).filter(|_| !out))
             .children(self.render_header_menu(cx))
             .children(self.render_status_popup(window, cx))
-            .children(self.render_ssh_question(cx))
+            .children(self.render_ssh_question(window, cx))
             .children(
                 self.breakpoint_menu
                     .as_ref()

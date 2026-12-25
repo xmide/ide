@@ -63,7 +63,7 @@ pub(crate) fn connect(
 ) -> async_channel::Receiver<Connected> {
     let (tell_connected, connected) = async_channel::bounded::<Connected>(1);
     std::thread::spawn(move || {
-        // ssh asks through this very program (`xm_ssh::answer_ssh`).
+        // ssh asks through this very program (`xm_process::ask::answer`).
         let asker = Asker {
             program: std::env::current_exe().unwrap_or_default(),
             answer: &mut answers,

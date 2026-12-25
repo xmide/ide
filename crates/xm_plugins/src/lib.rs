@@ -50,7 +50,7 @@ use xm_plugin_host::questions::{QuestionChange, QuestionId};
 use xm_plugin_host::{
     EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, IconImage,
     MessageLevel, NotificationId, OutputStream, PluginEvent, PluginRuntime, ProgressChange,
-    SidecarId, TextEdit, view,
+    SidecarId, SidecarQuestion, TextEdit, view,
 };
 use xm_scm::RepositoryId;
 use xm_ui_tree::TreeError;
@@ -753,6 +753,37 @@ impl Plugins {
         );
     }
 
+    /// A process of a plugin asks the user something: it is said which one, and the answer
+    /// goes to it.
+    fn process_asks(
+        &self,
+        plugin_id: &str,
+        program: &str,
+        question: SidecarQuestion,
+        cx: &mut App,
+    ) {
+        let name = Path::new(program).file_name();
+        let name = name.map_or(program.into(), |name| name.to_string_lossy());
+        let SidecarQuestion {
+            id,
+            text,
+            kind,
+            reply,
+        } = question;
+        let asked = xm_workspace::ProcessQuestion {
+            id,
+            title: format!("{}: {name} asks", self.display_name(plugin_id)).into(),
+            text: text.into(),
+            kind,
+        };
+        let answered = xm_workspace::ask_for_process(asked, cx);
+        cx.spawn(async move |_| {
+            let answer = answered.recv().await.ok().flatten();
+            reply.send(answer.as_deref());
+        })
+        .detach();
+    }
+
     /// A plugin started a process: it gets an output channel, named after both.
     fn process_started(
         &mut self,
@@ -1143,6 +1174,14 @@ impl Plugins {
                 stream,
                 bytes,
             } => self.process_output(&plugin_id, process, stream, &bytes, cx),
+            PluginEvent::ProcessAsks {
+                plugin_id,
+                program,
+                question,
+            } => self.process_asks(&plugin_id, &program, question, cx),
+            PluginEvent::ProcessAsked { question } => {
+                xm_workspace::withdraw_process_question(question, cx);
+            }
             PluginEvent::ProcessExited {
                 plugin_id,
                 process,

@@ -56,7 +56,10 @@ mod sidecar;
 
 pub use icon::{IconImage, PluginIcon};
 pub use runtime::{PLUGINS_DIR_VARIABLE, PluginEvent, PluginRuntime, discover, plugins_dir};
-pub use sidecar::{OutputStream, SidecarError, SidecarEvent, SidecarId, SidecarSpec, Sidecars};
+pub use sidecar::{
+    OutputStream, SidecarAsks, SidecarError, SidecarEvent, SidecarId, SidecarQuestion, SidecarSpec,
+    Sidecars,
+};
 
 // Generated code: not ours to lint.
 #[allow(clippy::all)]
@@ -476,6 +479,16 @@ pub trait HostHandler: Send + 'static {
     /// loaded; the result is called on background threads, so it should only hand the event
     /// over. By default the events are dropped.
     fn sidecar_events(&mut self, _plugin_id: &str) -> Box<dyn Fn(SidecarEvent) + Send + Sync> {
+        Box::new(|_| {})
+    }
+
+    /// Where what a sidecar that runs `program` asks the user is reported, on a background
+    /// thread. The plugin is told nothing of it. By default it gets no answer.
+    fn sidecar_questions(
+        &mut self,
+        _plugin_id: &str,
+        _program: &str,
+    ) -> Box<dyn Fn(SidecarAsks) + Send> {
         Box::new(|_| {})
     }
 }
@@ -1366,6 +1379,7 @@ impl State {
     fn start_sidecar(
         &mut self,
         options: bindings::xmide::plugin::process::SpawnOptions,
+        ask_with: &[String],
     ) -> Result<(SidecarId, SidecarSpec), String> {
         if !self.may_spawn {
             let capability = "the plugin's manifest does not declare the process capability";
@@ -1394,7 +1408,15 @@ impl State {
         };
         let started = match programs {
             Some(programs) => self.sidecars.start_through(&*programs, &spec),
-            None => self.sidecars.start(&spec),
+            None if ask_with.is_empty() => self.sidecars.start(&spec),
+            None => {
+                let asker = std::env::current_exe().map_err(|error| error.to_string())?;
+                let questions = self
+                    .handler
+                    .sidecar_questions(&self.plugin_id, &spec.program);
+                self.sidecars
+                    .start_asking(&spec, (&asker, ask_with), questions)
+            }
         };
         let process = started.map_err(|error| error.to_string())?;
         Ok((process, spec))
@@ -1406,7 +1428,7 @@ impl bindings::xmide::plugin::process::Host for State {
         &mut self,
         options: bindings::xmide::plugin::process::SpawnOptions,
     ) -> Result<u64, String> {
-        let (process, spec) = self.start_sidecar(options)?;
+        let (process, spec) = self.start_sidecar(options, &[])?;
         self.handler
             .process_started(&self.plugin_id, process, &spec);
         Ok(process)
@@ -1416,7 +1438,16 @@ impl bindings::xmide::plugin::process::Host for State {
         &mut self,
         options: bindings::xmide::plugin::process::SpawnOptions,
     ) -> Result<u64, String> {
-        self.start_sidecar(options).map(|(process, _)| process)
+        self.start_sidecar(options, &[]).map(|(process, _)| process)
+    }
+
+    fn spawn_asking(
+        &mut self,
+        options: bindings::xmide::plugin::process::SpawnOptions,
+        ask_with: Vec<String>,
+    ) -> Result<u64, String> {
+        self.start_sidecar(options, &ask_with)
+            .map(|(process, _)| process)
     }
 
     fn write_stdin(&mut self, process: u64, bytes: Vec<u8>) -> Result<(), String> {

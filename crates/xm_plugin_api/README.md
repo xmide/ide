@@ -567,6 +567,33 @@ that is of no use to them, such as a tool the plugin asks what is in the project
 `process::spawn_background`, which is the same without the channel. If it fails, it is up to
 the plugin to say so.
 
+### A process that asks for a password
+
+`git push` over HTTPS, or with an SSH key that has a passphrase, asks the user for it. Start such
+a process with `process::spawn_asking`, which is as `spawn_background`, and name the variables
+that tell it which program to ask with (decision-107):
+
+```rust,ignore
+let options = process::SpawnOptions {
+    program: "git".into(),
+    args: vec!["push".into()],
+    cwd: Some(root),
+    env: vec![
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),    // not on a terminal the IDE may have
+        ("SSH_ASKPASS_REQUIRE".into(), "force".into()), // ssh neither
+    ],
+};
+process::spawn_asking(&options, &["GIT_ASKPASS".into(), "SSH_ASKPASS".into()])?;
+```
+
+The IDE shows what the process asks, with the names of the plugin and of the program, and hides
+what the user types: the question is taken for a secret unless it has a `(yes/no`, or begins with
+`Username for '`, as that of git. The answer goes to the process. The IDE does not keep it, and does not give it to the
+plugin: do not have the process print it. If the user closes the question, the process gets no
+answer and fails as it does then; say so with what it printed.
+
+In a project of another machine the process runs there, and nobody is asked, for now.
+
 ## Files
 
 A plugin has no access to the disk, but it can read the files of the projects it works on with
@@ -1742,6 +1769,7 @@ away.
 | `files::read_file(root, path)` | Reads one of them |
 | `process::spawn(options)` | Starts a process; needs the `process` capability |
 | `process::spawn_background(options)` | The same, without a channel in the Output panel |
+| `process::spawn_asking(options, ask_with)` | The same, for one that asks the user for a password |
 | `process::write_stdin(id, bytes)` | Writes to its standard input |
 | `process::close_stdin(id)` | Closes its standard input |
 | `process::interrupt(id)` | Asks it to end, as Ctrl-C does |

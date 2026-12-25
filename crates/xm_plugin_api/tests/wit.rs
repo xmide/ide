@@ -103,6 +103,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
         [
             "spawn",
             "spawn-background",
+            "spawn-asking",
             "write-stdin",
             "close-stdin",
             "interrupt",

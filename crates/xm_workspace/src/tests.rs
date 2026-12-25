@@ -25297,6 +25297,77 @@ fn what_ssh_asks_is_shown_over_the_window_and_what_is_typed_is_hidden(cx: &mut T
 }
 
 #[gpui::test]
+fn what_processes_of_plugins_ask_waits_for_what_is_asked_and_can_be_withdrawn(
+    cx: &mut TestAppContext,
+) {
+    use xm_ssh::QuestionKind::{Secret, Text};
+    let (workspace, cx) = open_workspace(cx);
+    let ask = |text: &str, kind, id, cx: &mut gpui::VisualTestContext| {
+        let question = crate::ProcessQuestion {
+            id,
+            title: "Cards: sh asks".into(),
+            text: text.to_owned().into(),
+            kind,
+        };
+        let answered = cx.cx.update(|cx| crate::ask_for_process(question, cx));
+        cx.run_until_parked();
+        answered
+    };
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |it, _| it.ssh_question_shown().map(|it| it.0))
+    };
+    let withdraw = |id, cx: &mut gpui::VisualTestContext| {
+        cx.cx.update(|cx| crate::withdraw_process_question(id, cx));
+        cx.run_until_parked();
+    };
+    cx.simulate_input("text");
+    // One after another, and each gets its own answer.
+    let name = ask("Username", Text, 1, cx);
+    let word = ask("Password", Secret, 2, cx);
+    assert_eq!(shown(cx).as_deref(), Some("Username"));
+    cx.simulate_input("ana");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(name.try_recv(), Ok(Some("ana".to_owned())));
+    assert_eq!(shown(cx).as_deref(), Some("Password"));
+    // That of a connection goes first, and this comes back after it.
+    let connection = workspace.update_in(cx, |it, window, cx| {
+        it.ask_ssh(ssh_question("ssh", Secret), window, cx)
+    });
+    assert_eq!(shown(cx).as_deref(), Some("ssh"));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(connection.try_recv(), Ok(None));
+    assert_eq!(shown(cx).as_deref(), Some("Password"));
+    // What takes the keyboard meanwhile, as the debugger that stops, gets nothing of it.
+    cx.simulate_input("s3c");
+    workspace.update_in(cx, |it, window, cx| it.focus_active_tab(window, cx));
+    cx.simulate_input("ret");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(word.try_recv(), Ok(Some("s3cret".to_owned())));
+    assert_eq!(shown(cx), None);
+    cx.simulate_input("!");
+    assert_eq!(editors_state(&workspace, cx)[0].0, "text!");
+
+    // Those that nobody waits for go, with no answer.
+    let all = [1, 2, 3].map(|id| ask(&id.to_string(), Secret, id, cx));
+    withdraw(2, cx);
+    assert!(all[1].is_closed());
+    withdraw(1, cx);
+    assert_eq!(shown(cx).as_deref(), Some("3"));
+    withdraw(3, cx);
+    assert_eq!(shown(cx), None);
+    assert_eq!(all[2].try_recv(), Ok(None));
+    cx.simulate_input("?");
+    assert_eq!(editors_state(&workspace, cx)[0].0, "text!?");
+
+    // With its window closed there is no answer, and with none nobody to ask.
+    let open = [1, 2].map(|id| ask("more", Secret, id, cx));
+    cx.update(|window, _| window.remove_window());
+    cx.cx.run_until_parked();
+    assert!(open.iter().all(async_channel::Receiver::is_closed));
+}
+
+#[gpui::test]
 fn a_connection_made_on_another_thread_asks_in_its_window(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);
     let question = ssh_question("ana@build's password: ", xm_ssh::QuestionKind::Secret);

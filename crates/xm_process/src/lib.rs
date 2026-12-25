@@ -11,7 +11,10 @@
 //!
 //! - `program`: a program as a process with its input and output, started, watched and ended.
 //! - `frame`: one message on the wire, a `Content-Length` header and a body.
+//!
+//! And [`ask`]: what a process asks its user, as ssh does for a password.
 
+pub mod ask;
 mod frame;
 mod program;
 

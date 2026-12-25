@@ -15,6 +15,7 @@ use std::{
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
@@ -27,6 +28,7 @@ pub type SidecarId = u64;
 /// How much of a sidecar's output one [`SidecarEvent::Output`] carries at most.
 const CHUNK: usize = 8 * 1024;
 
+use xm_process::ask::{self, Listener, QuestionKind, Reply, Waiting};
 use xm_process::{Program, Programs};
 
 /// How often a sidecar that closed its output without ending is looked at again.
@@ -65,6 +67,30 @@ pub enum SidecarEvent {
     /// exit code, or `None` if it was killed.
     Exited { id: SidecarId, code: Option<i32> },
 }
+
+/// Something that a sidecar asks the user, or a process that it started.
+#[derive(Debug)]
+pub struct SidecarQuestion {
+    /// Never used again, by any sidecar of any [`Sidecars`].
+    pub id: u64,
+    /// In its words.
+    pub text: String,
+    pub kind: QuestionKind,
+    /// Where the answer goes, and nowhere else. Dropped, it is none.
+    pub reply: Reply,
+}
+
+/// What a sidecar has to do with the user.
+#[derive(Debug)]
+pub enum SidecarAsks {
+    Question(SidecarQuestion),
+    /// Nobody waits for the answer to the question with this id: it was given, or whoever asked
+    /// ended.
+    Over(u64),
+}
+
+/// The id of the next question.
+static NEXT_QUESTION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidecarError {
@@ -177,6 +203,73 @@ impl Sidecars {
         })?;
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         Ok(self.started(Process::Here(child), pipes))
+    }
+
+    /// [`Self::start`], for a process that may ask the user something: each of the variables
+    /// `ask_with` tells it that `asker` is the program to ask with, which is this one, xmide.
+    /// What it asks goes to `on_ask`, on a background thread, and that it is over.
+    ///
+    /// # Errors
+    /// [`SidecarError::Start`] if the program cannot be run, or its questions not be heard.
+    pub fn start_asking(
+        &mut self,
+        spec: &SidecarSpec,
+        (asker, ask_with): (&Path, &[String]),
+        on_ask: impl Fn(SidecarAsks) + Send + 'static,
+    ) -> Result<SidecarId, SidecarError> {
+        let cannot = |error: std::io::Error| SidecarError::Start {
+            program: spec.program.clone(),
+            reason: format!("its questions cannot be heard: {error}"),
+        };
+        let folder = tempfile::Builder::new().prefix("xmide-ask-").tempdir();
+        let folder = folder.map_err(cannot)?;
+        ask::private_folder(folder.path()).map_err(cannot)?;
+        let socket = folder.path().join("ask");
+        let listener = Listener::at(&socket).map_err(cannot)?;
+        let mut spec = spec.clone();
+        let asker = asker.to_string_lossy();
+        let names = ask_with.iter();
+        spec.env
+            .extend(names.map(|name| (name.clone(), asker.to_string())));
+        let socket = socket.to_string_lossy().into_owned();
+        spec.env.push((ask::SOCKET.to_owned(), socket));
+        let id = self.start(&spec)?;
+        let running = self.running.clone();
+        thread::spawn(move || {
+            let mut asked: Vec<(u64, Waiting)> = Vec::new();
+            loop {
+                let is_running = lock(&running).contains_key(&id);
+                asked.retain(|(id, waiting)| {
+                    let is_over = !is_running || waiting.is_over();
+                    if is_over {
+                        on_ask(SidecarAsks::Over(*id));
+                    }
+                    !is_over
+                });
+                if !is_running {
+                    break;
+                }
+                let Some((hint, text, reply)) = listener.question() else {
+                    thread::sleep(EXIT_POLL);
+                    continue;
+                };
+                // Not to be heard, it is not asked.
+                let Ok(waiting) = reply.waiting() else {
+                    continue;
+                };
+                let id = NEXT_QUESTION.fetch_add(1, Ordering::Relaxed);
+                asked.push((id, waiting));
+                on_ask(SidecarAsks::Question(SidecarQuestion {
+                    id,
+                    kind: ask::kind_of(&hint, &text),
+                    text,
+                    reply,
+                }));
+            }
+            // The socket goes, and its folder.
+            drop((listener, folder));
+        });
+        Ok(id)
     }
 
     /// [`Self::start`] on another machine, through `programs`: the folder of the spec is

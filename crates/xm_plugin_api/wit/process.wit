@@ -40,6 +40,19 @@ interface process {
     /// have to know of it.
     spawn-background: func(options: spawn-options) -> result<process-id, string>;
 
+    /// Starts a process as `spawn-background` does, that may ask the user for a password, a
+    /// passphrase or a name while it works, as git and ssh do (decision-107). Those ask with a
+    /// program of their own choice, which a variable of their environment names: `ask-with` are
+    /// the names of such variables, as `GIT_ASKPASS`, which the IDE sets for the process. What it
+    /// asks is shown to the user with the name of the plugin and of the program, and hidden while
+    /// they type unless it is plainly not a secret. The answer goes to the process: the IDE does
+    /// not keep it nor tell it to the plugin. If the user closes the question the process gets no
+    /// answer, and is to fail.
+    ///
+    /// Only on the machine the IDE runs on: in a project of another machine the process is
+    /// started there and the variables are not set. On Windows it is an error, for now.
+    spawn-asking: func(options: spawn-options, ask-with: list<string>) -> result<process-id, string>;
+
     /// Writes to the standard input of a process. Returns at once, also when the process is
     /// not reading: the IDE keeps the bytes and delivers them, in order, as it reads. An
     /// error if the process ended or its standard input is closed; when the process closed

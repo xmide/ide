@@ -9224,6 +9224,7 @@ dependencies = [
  "xm_editor",
  "xm_icons",
  "xm_markdown",
+ "xm_plugin_host",
  "xm_plugins",
  "xm_process",
  "xm_settings",

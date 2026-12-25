@@ -773,6 +773,15 @@ impl Plugin for Hello {
                 let options = options("echo", &["hello from the background"]);
                 process::spawn_background(&options).map(|_| ())
             }
+            // It asks for a name and a password, and says no more of them than how long they
+            // are.
+            "ask-password" => {
+                let script = r#"name=$("$CARDS_ASKPASS" "Username for 'the deck': ") || exit 3
+word=$("$CARDS_ASKPASS" "Password for '$name': ") || exit 4
+echo "${#name} and ${#word}""#;
+                let options = options("sh", &["-c", script]);
+                process::spawn_asking(&options, &["CARDS_ASKPASS".into()]).map(|_| ())
+            }
             // A process in the folder of the last project its tests were asked of.
             "run-in-project" => {
                 let mut options = options("echo", &["hello from the project"]);
