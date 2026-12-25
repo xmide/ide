@@ -171,9 +171,12 @@ impl FileIndex {
             dirty: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
         });
+        // Nothing is read before the folder is watched: what came in between would be missed.
+        let (starting, is_watched) = std::sync::mpsc::channel::<()>();
         let lister = {
             let state = state.clone();
             thread::spawn(move || {
+                let _ = is_watched.recv();
                 state.keep_listing();
                 *lock(&state.watch) = None;
             })
@@ -184,6 +187,7 @@ impl FileIndex {
             watcher,
             added: HashSet::new(),
         });
+        drop(starting);
         Self {
             state,
             lister: Some(lister),
@@ -450,24 +454,21 @@ impl State {
     fn told(&self, event: notify::Result<notify::Event>) -> bool {
         let mut directories = lock(&self.directories);
         let is_known = |path: &Path| is_listed(&directories.listed, path);
-        // While a list is made, what is in it is not known yet.
-        let can_be = |path: &Path| is_known(path) || directories.missed.is_some();
         let all = match &event {
-            // Notifications were lost: better to look. Not if it is where nothing is listed,
-            // as in the folder of a build, which can be too much for the system to tell.
+            // Notifications were lost: better to look.
             Err(_) => true,
+            // Only in some folders, when it says so. A build can be too much for the system to
+            // tell, and nothing is listed where it writes.
             Ok(event) if event.need_rescan() => {
                 let added = lock(&self.added);
-                let is_in =
-                    |folder: &PathBuf, path: &Path| path != folder && path.starts_with(folder);
-                let left_out = |path: &PathBuf| {
+                let is_inside = |path: &PathBuf| {
                     let mut folders = std::iter::once(&self.root).chain(&**added);
-                    !can_be(path) && folders.any(|folder| is_in(folder, path))
+                    let is_one = folders.clone().any(|folder| folder == path);
+                    !is_one && folders.any(|folder| path.starts_with(folder))
                 };
-                if !event.paths.is_empty() && event.paths.iter().all(left_out) {
-                    return false;
-                }
-                true
+                let says_rules = |path: &PathBuf| is_of_rules(path) && is_known(path);
+                let paths = &event.paths;
+                paths.is_empty() || !paths.iter().all(is_inside) || paths.iter().any(says_rules)
             }
             Ok(event) if !changes_a_file(&event.kind) => return false,
             // What they say may change the whole list, also written in place.
@@ -486,11 +487,18 @@ impl State {
         let Ok(event) = event else {
             return true;
         };
-        let comes_or_goes = changes_the_list(&event.kind);
+        let (is_lost, comes_or_goes) = (event.need_rescan(), changes_the_list(&event.kind));
         let (touched, others): (Vec<_>, Vec<_>) =
             event.paths.into_iter().partition(|path| is_known(path));
         if let Some(missed) = directories.missed.as_mut().filter(|_| comes_or_goes) {
-            missed.extend(others.iter().filter_map(|it| Some(it.parent()?.to_owned())));
+            let added = lock(&self.added);
+            missed.extend(others.into_iter().filter_map(|path| {
+                // The folder itself, if that is what is told of.
+                match is_lost || path == self.root || added.contains(&path) {
+                    true => Some(path),
+                    false => path.parent().map(Path::to_path_buf),
+                }
+            }));
         }
         drop(directories);
         if touched.is_empty() {
@@ -1445,6 +1453,60 @@ mod tests {
         let lost = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
         let lost = lost.add_path(state.root.join("target/debug/deps"));
         assert!(!state.told(Ok(lost)), "nothing is listed there");
+    }
+
+    #[test]
+    fn what_happens_to_a_whole_folder_while_it_is_first_listed_is_not_missed() {
+        use notify::event::{Flag, RemoveKind};
+        let folder = TestFolder::new("index-whole", &[("a.txt", ""), ("in/b.txt", "")]);
+        let other = TestFolder::new("index-whole-other", &[("c.txt", "")]);
+        let index = FileIndex::given(folder.0.canonicalize().unwrap());
+        let state = &index.state;
+        let added = other.0.canonicalize().unwrap();
+        *lock(&state.added) = Arc::new(vec![added.clone()]);
+        let stale_after = |event: notify::Event| {
+            *lock(&state.directories) = Directories {
+                missed: Some(HashSet::new()),
+                ..Directories::default()
+            };
+            let listing = state.list().unwrap();
+            assert!(!state.told(Ok(event)));
+            state.set_directories(listing.directories, listing.links);
+            assert!(!state.dirty.load(Ordering::Acquire));
+            std::mem::take(&mut *lock(&state.stale))
+        };
+        // An added folder that goes: its files are looked for again, and all with them.
+        let gone = notify::Event::new(EventKind::Remove(RemoveKind::Folder));
+        assert_eq!(stale_after(gone.add_path(added.clone())), [added].into());
+        // The first as well.
+        let gone = notify::Event::new(EventKind::Remove(RemoveKind::Folder));
+        let root = state.root.clone();
+        assert_eq!(stale_after(gone.add_path(root.clone())), [root].into());
+        // One where notifications were lost, and one that is not listed.
+        let lost = |path: &str| {
+            let lost = notify::Event::new(EventKind::Other).set_flag(Flag::Rescan);
+            lost.add_path(state.root.join(path))
+        };
+        assert_eq!(stale_after(lost("in")), [state.root.join("in")].into());
+        assert_eq!(stale_after(lost("target/debug")), HashSet::new());
+    }
+
+    #[test]
+    fn files_that_come_while_the_index_starts_are_listed() {
+        let folder = TestFolder::new("index-start", &[("a.txt", "")]);
+        thread::scope(|scope| {
+            let come = scope.spawn(|| {
+                for at in 0..300 {
+                    folder.write(&format!("b{at:03}.txt"), "");
+                }
+            });
+            let index = FileIndex::new(&folder.0, false);
+            come.join().unwrap();
+            let names: Vec<String> = (0..300).map(|at| format!("b{at:03}.txt")).collect();
+            let mut expected = vec!["a.txt"];
+            expected.extend(names.iter().map(String::as_str));
+            expect_files(&index, &expected);
+        });
     }
 
     /// On a disk for which `up.txt` and `UP.TXT` are the same file, the system tells of the
