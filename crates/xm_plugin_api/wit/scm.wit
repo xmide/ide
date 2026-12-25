@@ -148,6 +148,74 @@ interface scm {
         compare: option<comparison>,
     }
 
+    /// Files that are not the same in two versions, to look at together on a page of their own:
+    /// what a commit changed, or a branch since it parted from another.
+    record change-set {
+        /// The provider's own name for it: unique among the sets of the repository, and the
+        /// same each time that it is said.
+        id: string,
+        /// What the user reads in the tab of the page.
+        title: string,
+        /// What the user reads beside the titles of the two versions, as how many commits each
+        /// has that the other does not.
+        note: option<string>,
+        /// As for a group: a file is asked for in these with `read-file-version`, when it comes
+        /// near what is in view.
+        compare: comparison,
+        /// Once each, in the order to show them.
+        files: list<set-file>,
+        /// What the user can choose of the set, at the top of the page: at most four, with
+        /// short labels.
+        switches: list<set-switch>,
+    }
+
+    /// A file of a set.
+    record set-file {
+        file: changed-file,
+        /// How many of its lines changed, if that is known before it is read.
+        lines: option<line-counts>,
+        /// A tool wrote it, as a lock file: it is there, but shown only when the user asks.
+        is-generated: bool,
+    }
+
+    record line-counts {
+        removed: u32,
+        added: u32,
+    }
+
+    /// Something of a set that is one way or the other, such as whether what is not committed is
+    /// in it.
+    record set-switch {
+        /// Unique in the set.
+        id: string,
+        /// What the user reads.
+        label: string,
+        is-on: bool,
+    }
+
+    /// Shows a set on a page, in the window the user is in if the repository is open there. If
+    /// the set is on a page already, that one is gone to and shows this now, also if the repository
+    /// was closed and opened again meanwhile. Ignored for a repository that is not open.
+    ///
+    /// The page is there until the user closes it: `handle-change-set` of the `plugin` world
+    /// tells of that, once. Until then the plugin says with `update-changes` what is in it,
+    /// whenever that is something else.
+    show-changes: func(repository: repository-id, set: change-set);
+
+    /// Replaces what the page of a set shows, all of it, wherever the user is. What was there
+    /// already stays in its place, and its texts are read again as those of a group are.
+    /// Ignored for a set that is on no page.
+    update-changes: func(repository: repository-id, set: change-set);
+
+    /// What the user did with a set.
+    variant set-event {
+        /// Its page is closed: nobody needs to look after it any more.
+        closed,
+        /// One of its switches is the other way now. The plugin says what the set is then with
+        /// `update-changes`, and with that how the switches are.
+        switched(set-switch),
+    }
+
     /// One time the IDE asked for what a file is in a version. Chosen by the IDE and never
     /// used again.
     type version-request = u64;

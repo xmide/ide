@@ -39,7 +39,7 @@ use profiling::{ProfileId, ProfileRequest};
 use questions::{Answer, QuestionId};
 use scm::{
     ActionRun, ActionTarget, HistoryQuery, HistoryRequest, RepositoryChanges, RepositoryId,
-    VersionRequest,
+    SetEvent, VersionRequest,
 };
 use tests::RunId;
 use view::{Event, Node, NodeKind, Tree};
@@ -229,6 +229,11 @@ pub trait Plugin {
         scm::give_history(request, Err("the plugin does not read it"));
     }
 
+    /// The user did something with a set of changes that is shown with
+    /// [`show_changes`](scm::show_changes): closed its page, or turned one of its switches, for
+    /// which [`update_changes`](scm::update_changes) says what the set is now.
+    fn handle_change_set(repository: RepositoryId, set: String, event: SetEvent) {}
+
     /// A repository is not open any more: what is said of it from now on is dropped.
     fn close_repository(repository: RepositoryId) {}
 
@@ -401,6 +406,10 @@ impl<P: Plugin> bindings::Guest for P {
         <P as Plugin>::read_history(request, repository, query, after, count)
     }
 
+    fn handle_change_set(repository: RepositoryId, set: String, event: SetEvent) {
+        <P as Plugin>::handle_change_set(repository, set, event)
+    }
+
     fn close_repository(repository: RepositoryId) {
         <P as Plugin>::close_repository(repository)
     }
@@ -509,11 +518,12 @@ pub mod profiling {
 /// `scm` interface.
 pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
-        ActionRun, ActionTarget, ChangeGroup, ChangedFile, ChosenLines, Commit, CommitName,
-        Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery, HistoryRequest,
-        LineBlock, LineRange, NameKind, Repository, RepositoryChanges, RepositoryId,
-        RepositoryKind, VersionRequest, finish_action, give_file_version, give_history,
-        set_changes, set_message, set_repository,
+        ActionRun, ActionTarget, ChangeGroup, ChangeSet, ChangedFile, ChosenLines, Commit,
+        CommitName, Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery,
+        HistoryRequest, LineBlock, LineCounts, LineRange, NameKind, Repository, RepositoryChanges,
+        RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch, VersionRequest, finish_action,
+        give_file_version, give_history, set_changes, set_message, set_repository, show_changes,
+        update_changes,
     };
 }
 

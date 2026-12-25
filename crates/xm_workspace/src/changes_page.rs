@@ -22,7 +22,7 @@ use gpui::{
     Pixels, Render, ScrollWheelEvent, SharedString, Task, Window, canvas, div, prelude::*, px,
 };
 use xm_icons::{Icon, icon};
-use xm_scm::FileState;
+use xm_scm::{FileState, SetSwitch};
 use xm_theme::OneLine;
 
 use crate::Workspace;
@@ -30,6 +30,7 @@ use crate::change_tabs::{Versions, content};
 use crate::custom_editors::CustomEditorView;
 use crate::diff_tab::{DiffContent, DiffSide, DiffTab, begins_in_one_column, is_narrow};
 use crate::file_versions::Read;
+use crate::go_to_file::check_box;
 use crate::icon_button::{row_button, sign_row_button};
 use crate::line_actions::{ActOnLines, LineAction, WantActOnLines};
 use crate::source_control_panel::state_mark;
@@ -75,6 +76,9 @@ type Reads = [Option<Read>; 2];
 /// Does what the user wants to lines of a file, whose new version was this text when they
 /// were seen.
 pub(crate) type ActInPage = Rc<dyn Fn(&PageFile, String, ActOnLines, &mut Window, &mut App)>;
+
+/// The user turned something on or off.
+pub(crate) type TurnSwitch = Rc<dyn Fn(SetSwitch, &mut App)>;
 
 /// Opens a file at a line.
 type OpenAt = Rc<dyn Fn(&Path, usize, &mut Window, &mut App)>;
@@ -137,6 +141,10 @@ pub(crate) struct ChangesPage {
     open: OpenAt,
     /// What can be done to lines, and how.
     line_actions: Option<(Vec<LineAction>, ActInPage)>,
+    /// Said beside the names of the versions.
+    note: Option<SharedString>,
+    switches: Vec<SetSwitch>,
+    turned: Option<TurnSwitch>,
     /// The file that the user went to, without going into its texts.
     chosen_file: Option<usize>,
     going: Option<Going>,
@@ -269,7 +277,12 @@ impl Block {
         for (stale, (is_other, failed)) in sides {
             *stale |= is_other || failed;
         }
-        self.counts = file.counts.or(self.counts);
+        // Those of what is shown are counted.
+        let is_shown = matches!(self.texts, Texts::Shown(_));
+        self.counts = file.counts.or(self.counts.filter(|_| is_shown));
+        if self.file.is_generated && !file.is_generated && matches!(self.texts, Texts::Held(_)) {
+            (self.texts, self.is_folded) = (Texts::Unread, false);
+        }
         self.file = file;
     }
 }
@@ -288,6 +301,9 @@ impl ChangesPage {
             read,
             open,
             line_actions: None,
+            note: None,
+            switches: Vec::new(),
+            turned: None,
             chosen_file: None,
             going: None,
             top: None,
@@ -338,10 +354,10 @@ impl ChangesPage {
             });
         self.blocks = blocks.collect();
         self.titles = titles;
-        let find = |path: Option<String>| {
-            let path = path?;
-            self.blocks.iter().position(|it| it.file.path == path)
-        };
+        let places = self.blocks.iter().enumerate();
+        let places = places.map(|(at, it)| (it.file.path.as_str(), at));
+        let places: HashMap<&str, usize> = places.collect();
+        let find = |path: Option<String>| places.get(path?.as_str()).copied();
         let had_keyboard = had_keyboard.map(|it| find(Some(it)));
         let mut left = below.into_iter().enumerate();
         self.at = match left.find_map(|(nth, path)| Some((nth, find(Some(path))?))) {
@@ -441,6 +457,33 @@ impl ChangesPage {
         });
         let actions = actions.clone();
         tab.update(cx, |tab, cx| tab.offer_line_actions(actions, act, cx));
+    }
+
+    /// What is at the top besides the names of the versions: a note, and what the user can turn
+    /// on and off, which is told to `turned`.
+    pub(crate) fn set_about(
+        &mut self,
+        note: Option<SharedString>,
+        switches: Vec<SetSwitch>,
+        turned: TurnSwitch,
+        cx: &mut Context<Self>,
+    ) {
+        (self.note, self.switches, self.turned) = (note, switches, Some(turned));
+        cx.notify();
+    }
+
+    fn turn(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut switches = self.switches.iter_mut();
+        let Some(switch) = switches.find(|it| it.id == id) else {
+            return;
+        };
+        switch.is_on = !switch.is_on;
+        let switch = switch.clone();
+        if let Some(turned) = self.turned.clone() {
+            // Whoever is told may look at this page.
+            cx.defer(move |cx| turned(switch, cx));
+        }
+        cx.notify();
     }
 
     /// How high each block is.
@@ -1093,6 +1136,30 @@ impl ChangesPage {
             count => format!("{count} files"),
         };
         let [old, new] = &self.titles;
+        let note = self.note.as_ref();
+        let note = note.map_or_else(String::new, |note| format!("   {note}"));
+        let switches: Vec<_> = self
+            .switches
+            .iter()
+            .enumerate()
+            .map(|(at, switch)| {
+                let mark = if switch.is_on { "✓" } else { "" };
+                let id = switch.id.clone();
+                let turn = cx.listener(move |this, _, _, cx| this.turn(&id, cx));
+                div()
+                    .id(("changes-switch", at))
+                    .debug_selector(|| format!("changes-switch-{at}"))
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .hover(|it| it.text_color(colors.text))
+                    .child(check_box(mark, cx).flex_none())
+                    .child(div().min_w_0().one_line(switch.label.clone()))
+                    .on_click(turn)
+            })
+            .collect();
         let columns = sign_row_button("changes-one-column".into(), "In One Column".into(), "▤", cx);
         let columns = columns.when(self.in_one_column, |it| it.text_color(colors.accent));
         let fold = sign_row_button(
@@ -1109,9 +1176,14 @@ impl ChangesPage {
             .items_center()
             .gap_2()
             .text_color(colors.text_muted)
-            .child(files)
-            .child(format!("{old} ↔ {new}"))
-            .child(div().flex_1())
+            .child(div().flex_none().child(files))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .one_line(format!("{old} ↔ {new}{note}")),
+            )
+            .children(switches)
             .child(columns.on_click(cx.listener(|this, _, _, cx| this.toggle_columns(cx))))
             .child(fold.on_click(cx.listener(|this, _, _, cx| this.fold_all(cx))))
     }

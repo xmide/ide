@@ -18,7 +18,7 @@ use gpui::{App, AppContext, Context, EntityId, Global, Task};
 use xm_project::{Excludes, FolderElsewhere};
 use xm_scm::find::{find_from, find_inside};
 use xm_scm::{
-    Found, HistoryPage, HistoryQuery, Markers, Repositories, Repository, RepositoryId,
+    Found, HistoryPage, HistoryQuery, Markers, Repositories, Repository, RepositoryId, SetEvent,
     repository_of,
 };
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
@@ -100,6 +100,12 @@ pub enum SourceControlRequest {
         query: HistoryQuery,
         after: Option<String>,
         count: u32,
+    },
+    /// What the user did with one of its sets of changes, by the id of that.
+    ChangeSet {
+        repository: RepositoryId,
+        set: String,
+        event: SetEvent,
     },
     /// No window has it any more. What is still said of it is dropped.
     Close(RepositoryId),
@@ -737,6 +743,7 @@ mod tests {
                 } => format!("open {} {}", repository.0, there.is_some()),
                 SourceControlRequest::Changed { .. } => unreachable!("nothing changed"),
                 SourceControlRequest::Act { .. } => unreachable!("nothing was chosen"),
+                SourceControlRequest::ChangeSet { .. } => unreachable!("nothing is shown"),
                 SourceControlRequest::ReadVersion { .. }
                 | SourceControlRequest::ReadHistory { .. } => unreachable!("nothing was read"),
                 SourceControlRequest::Close(id) => format!("close {}", id.0),

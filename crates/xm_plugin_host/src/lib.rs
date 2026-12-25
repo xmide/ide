@@ -168,14 +168,14 @@ use language_servers::CommandOutcome;
 /// `scm` interface.
 pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
-        ActionRun, ActionTarget, ChangeGroup, ChangedFile, ChosenLines, Commit, CommitName,
-        Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery, HistoryRequest,
-        LineBlock, LineRange, NameKind, Repository, RepositoryChanges, RepositoryId,
-        RepositoryKind, VersionRequest,
+        ActionRun, ActionTarget, ChangeGroup, ChangeSet, ChangedFile, ChosenLines, Commit,
+        CommitName, Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery,
+        HistoryRequest, LineBlock, LineCounts, LineRange, NameKind, Repository, RepositoryChanges,
+        RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch, VersionRequest,
     };
 }
-use scm::{ActionRun, ActionTarget, ChangeGroup, HistoryPage, HistoryQuery, HistoryRequest};
-use scm::{Repository, RepositoryId, VersionRequest};
+use scm::{ActionRun, ActionTarget, ChangeGroup, ChangeSet, HistoryPage, HistoryQuery};
+use scm::{HistoryRequest, Repository, RepositoryId, VersionRequest};
 
 /// What a plugin asks the user (decision-96): the types of the `questions` interface.
 pub mod questions {
@@ -385,6 +385,17 @@ pub trait HostHandler: Send + 'static {
         _plugin_id: &str,
         _request: VersionRequest,
         _content: Result<Option<Vec<u8>>, String>,
+    ) {
+    }
+
+    /// The plugin says what is in a set of changes of `repository`, one the plugin was asked to
+    /// look after: to show it, or if it is shown. By default it is dropped.
+    fn set_change_set(
+        &mut self,
+        _plugin_id: &str,
+        _repository: RepositoryId,
+        _set: ChangeSet,
+        _shows: bool,
     ) {
     }
 
@@ -1154,6 +1165,20 @@ impl bindings::xmide::plugin::scm::Host for State {
         if self.repositories.contains_key(&repository) {
             self.handler
                 .set_repository_changes(&self.plugin_id, repository, groups);
+        }
+    }
+
+    fn show_changes(&mut self, repository: RepositoryId, set: ChangeSet) {
+        if self.repositories.contains_key(&repository) {
+            self.handler
+                .set_change_set(&self.plugin_id, repository, set, true);
+        }
+    }
+
+    fn update_changes(&mut self, repository: RepositoryId, set: ChangeSet) {
+        if self.repositories.contains_key(&repository) {
+            self.handler
+                .set_change_set(&self.plugin_id, repository, set, false);
         }
     }
 
@@ -2188,6 +2213,23 @@ impl Plugin {
             return Ok(());
         }
         self.call(|exports, store| exports.call_repository_changed(store, repository, changes))
+    }
+
+    /// Tells the plugin what the user did with the set of changes `set` of a repository.
+    /// Nothing for one that is not open.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn change_set_event(
+        &mut self,
+        repository: RepositoryId,
+        set: &str,
+        event: &scm::SetEvent,
+    ) -> Result<(), PluginError> {
+        if !self.store.data().repositories.contains_key(&repository) {
+            return Ok(());
+        }
+        self.call(|exports, store| exports.call_handle_change_set(store, repository, set, event))
     }
 
     /// Asks the plugin to do the action `action` of its manifest in a repository, to

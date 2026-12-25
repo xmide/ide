@@ -98,7 +98,7 @@ world plugin {
     use questions.{answer, question-id};
         use decorations.{document-id};
     use tests.{run-id};
-    use scm.{action-run, action-target, history-query, history-request, repository-changes, repository-id, version-request};
+    use scm.{action-run, action-target, history-query, history-request, repository-changes, repository-id, version-request, set-event};
     use language-servers.{command-outcome};
     use profiling.{profile-id, profile-request};
 
@@ -312,6 +312,11 @@ world plugin {
     /// history is another by now than when `after` was given, any page will do: once the plugin
     /// says so, all is asked for again.
     export read-history: func(request: history-request, repository: repository-id, query: history-query, after: option<string>, count: u32);
+
+    /// Tells the plugin what the user did with a set of changes that it shows with
+    /// `show-changes` of the `scm` interface: `set` is its id. Only called for a repository that
+    /// is open: with the repository its sets are forgotten, and their pages stay as they are.
+    export handle-change-set: func(repository: repository-id, set: string, event: set-event);
 
     /// Tells the plugin that a repository is not open any more: its marker is gone, or the
     /// last window that had its folder closed. Called once for a repository that was

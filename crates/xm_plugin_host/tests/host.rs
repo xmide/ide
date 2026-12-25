@@ -260,6 +260,22 @@ impl HostHandler for Recorder {
         self.0.lock().unwrap().push(line);
     }
 
+    fn set_change_set(&mut self, _: &str, repository: u64, set: scm::ChangeSet, shows: bool) {
+        let files = set.files.iter().map(|it| {
+            let generated = if it.is_generated { " generated" } else { "" };
+            format!("{}{generated}", it.file.path)
+        });
+        let files: Vec<_> = files.collect();
+        let switches = set.switches.iter().map(|it| (it.id.as_str(), it.is_on));
+        let line = format!(
+            "{} {} in {repository}: {files:?} {:?}",
+            if shows { "show" } else { "update" },
+            set.id,
+            switches.collect::<Vec<_>>()
+        );
+        self.0.lock().unwrap().push(line);
+    }
+
     fn set_repository_changes(&mut self, plugin_id: &str, repository: u64, all: Vec<ChangeGroup>) {
         let mut lines = vec![format!("{plugin_id} changes of {repository}:")];
         for group in all {
@@ -1535,6 +1551,39 @@ fn a_plugin_that_crashes_on_a_version_of_a_file_answers_all_of_them_once() {
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].starts_with("version 1: Err("), "{lines:?}");
     assert!(lines[1].starts_with("version 2: Err("), "{lines:?}");
+}
+
+#[test]
+fn a_set_of_changes_is_shown_and_followed_until_its_page_is_closed() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let red = Path::new("/decks/red");
+    plugin.open_repository(1, red, ".deck").unwrap();
+    let before = recorder.calls().len();
+    plugin.run_repository_action(1, 1, "compare", &[], None);
+    let shown = "show hands in 1: [\"hearts/queen.greeting\", \"score.greeting generated\", \
+                 \"spades/ace.greeting\"] [(\"joker\", false)]";
+    assert_eq!(recorder.calls()[before + 1], shown);
+    // The user turns its switch, and closes it.
+    let mut tell = |repository, event| {
+        let before = recorder.calls().len();
+        plugin
+            .change_set_event(repository, "hands", &event)
+            .unwrap();
+        recorder.calls().split_off(before)
+    };
+    let joker = scm::SetSwitch {
+        id: "joker".into(),
+        label: "With the Joker".into(),
+        is_on: true,
+    };
+    let updated = "update hands in 1: [\"hearts/queen.greeting\", \"score.greeting generated\", \
+                   \"spades/ace.greeting\", \"joker.greeting\"] [(\"joker\", true)]";
+    assert_eq!(tell(1, scm::SetEvent::Switched(joker)), [updated]);
+    let closed = "xmide.hello log LogLevel::Debug: hands of 1 was closed";
+    assert_eq!(tell(1, scm::SetEvent::Closed), [closed]);
+    // Nothing of a repository that is not open.
+    assert_eq!(tell(7, scm::SetEvent::Closed), [""; 0]);
 }
 
 #[test]

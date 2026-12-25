@@ -267,6 +267,7 @@ pub use file_tab::FileMessage;
 pub use file_versions::{FileContent, VersionRequest, give_file_version, read_file_version};
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
 pub use grammars::{DeclaredGrammar, GrammarRegistry, colour_code_blocks, highlight_code};
+pub use group_page::say_change_set;
 pub use history::{History, HistoryEvent, HistoryRequest, give_history};
 pub use icon_themes::init_icon_themes;
 pub use kept::finish_giving_up;
@@ -1061,7 +1062,8 @@ pub struct Workspace {
     pub(crate) show_excluded_files: bool,
     /// The Key Bindings tab, while it is open. See `keys_tab.rs`.
     keys_tab: Option<gpui::WeakEntity<keys_tab::KeysTab>>,
-    /// The pages with all the changes of a group. See `group_page.rs`.
+    /// The pages with all the changes of a group, or of a set that a provider shows. See
+    /// `group_page.rs`.
     group_pages: Vec<group_page::GroupPage>,
     /// The tabs with the versions of a file. See `history_tab.rs`.
     history_tabs: Vec<gpui::WeakEntity<history_tab::HistoryTab>>,

@@ -9,7 +9,7 @@ pub mod find;
 mod graph;
 mod history;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -115,6 +115,79 @@ pub struct ChangeGroup {
     pub files: Vec<ChangedFile>,
     /// What is compared for each of them: see [`Repository::path_in`].
     pub compare: Option<Comparison>,
+}
+
+/// Files that are not the same in two versions, which a provider has on a page of their own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeSet {
+    /// As a group that is in no list: `id` is unique among the sets, and there is something to
+    /// compare.
+    pub changes: ChangeGroup,
+    /// Said beside the names of the versions.
+    pub note: Option<String>,
+    /// What is known of its files before they are read, by their paths.
+    pub about: HashMap<String, AboutFile>,
+    pub switches: Vec<SetSwitch>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AboutFile {
+    /// How many lines were removed and added.
+    pub counts: Option<[usize; 2]>,
+    /// Written by a tool, and not shown until it is asked for.
+    pub is_generated: bool,
+}
+
+/// Something of a set that the user has one way or the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetSwitch {
+    pub id: String,
+    pub label: String,
+    pub is_on: bool,
+}
+
+/// What the user did with a set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetEvent {
+    /// Its page is not there any more.
+    Closed,
+    /// This one is like this now.
+    Switched(SetSwitch),
+}
+
+impl ChangeGroup {
+    /// Leaves out what a provider should not say: a file that is not inside the folder of the
+    /// repository, and a second time of one.
+    pub fn sanitize(&mut self) {
+        let mut paths = HashSet::new();
+        self.files.retain_mut(|it| {
+            let Some(path) = inside(&it.path) else {
+                return false;
+            };
+            it.path = path;
+            // Only these come from another.
+            let is_from = matches!(it.state, FileState::Renamed | FileState::Copied);
+            let original = it.original_path.take().filter(|_| is_from);
+            it.original_path = original.and_then(|it| inside(&it));
+            paths.insert(it.path.clone())
+        });
+    }
+}
+
+/// How many switches a set can have: there is no room for more.
+const MOST_SWITCHES: usize = 4;
+
+impl ChangeSet {
+    /// As [`ChangeGroup::sanitize`], and a second time of a switch.
+    pub fn sanitize(&mut self) {
+        self.changes.sanitize();
+        let about = std::mem::take(&mut self.about).into_iter();
+        let about = about.filter_map(|(path, about)| Some((inside(&path)?, about)));
+        self.about = about.collect();
+        let mut ids = HashSet::new();
+        self.switches.retain(|it| ids.insert(it.id.clone()));
+        self.switches.truncate(MOST_SWITCHES);
+    }
 }
 
 /// How many folders a provider can have watched for one repository.
@@ -225,23 +298,18 @@ impl Repositories {
         let mut ids = HashSet::new();
         let first = |group: &ChangeGroup| ids.insert(group.id.clone());
         repository.groups = groups.into_iter().filter(first).collect();
-        for group in &mut repository.groups {
-            let mut paths = HashSet::new();
-            group.files.retain_mut(|it| {
-                let Some(path) = inside(&it.path) else {
-                    return false;
-                };
-                it.path = path;
-                // Only these come from another.
-                let is_from = matches!(it.state, FileState::Renamed | FileState::Copied);
-                let original = it.original_path.take().filter(|_| is_from);
-                it.original_path = original.and_then(|it| inside(&it));
-                paths.insert(it.path.clone())
-            });
-        }
+        repository.groups.iter_mut().for_each(ChangeGroup::sanitize);
         repository.has_told_changes = true;
         repository.revision += 1;
         true
+    }
+
+    /// Something is said of it that is not kept here: see [`Repository::revision`].
+    pub fn revise(&mut self, id: RepositoryId) {
+        let mut all = self.all.iter_mut();
+        if let Some(repository) = all.find(|it| it.id == id) {
+            repository.revision += 1;
+        }
     }
 
     pub fn get(&self, id: RepositoryId) -> Option<&Repository> {

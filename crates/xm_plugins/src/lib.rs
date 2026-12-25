@@ -1239,6 +1239,15 @@ impl Plugins {
                 let groups = groups.into_iter().map(convert::change_group).collect();
                 all.set_changes(&plugin_id, RepositoryId(repository), groups);
             }
+            PluginEvent::ChangeSetSaid {
+                plugin_id,
+                repository,
+                set,
+                shows,
+            } => {
+                let (id, set) = (RepositoryId(repository), convert::change_set(set));
+                xm_workspace::say_change_set(&plugin_id, id, set, shows, cx);
+            }
             PluginEvent::RepositoryMessageSet {
                 plugin_id,
                 repository,
@@ -1988,6 +1997,14 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
             } => {
                 let (request, query) = (request.0, convert::history_query(query));
                 runtime.read_history(&plugin_id, request, repository.0, query, after, count);
+            }
+            SourceControlRequest::ChangeSet {
+                repository,
+                set,
+                event,
+            } => {
+                let event = convert::set_event(event);
+                runtime.change_set_event(&plugin_id, repository.0, set, event);
             }
             SourceControlRequest::Close(repository) => {
                 runtime.close_repository(&plugin_id, repository.0);

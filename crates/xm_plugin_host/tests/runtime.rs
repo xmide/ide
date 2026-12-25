@@ -20,7 +20,9 @@ use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, PluginEvent, PluginRuntime, discover, drawing,
     profiling::Measure,
     run::RunConfiguration,
-    scm::{FileState, HistoryQuery, NameKind, RepositoryChanges, RepositoryKind},
+    scm::{
+        FileState, HistoryQuery, NameKind, RepositoryChanges, RepositoryKind, SetEvent, SetSwitch,
+    },
     tests::TestState,
     view,
 };
@@ -522,6 +524,18 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
             content: Err(_),
             ..
         }
+    ));
+    // A set of its changes, and what the user does with it.
+    let joker = SetSwitch {
+        id: "joker".into(),
+        label: String::new(),
+        is_on: true,
+    };
+    runtime.change_set_event("xmide.hello", 1, "hands".into(), SetEvent::Switched(joker));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::ChangeSetSaid { plugin_id, repository: 1, set, shows: false }
+            if plugin_id == "xmide.hello" && set.files.len() == 4
     ));
     // And its history.
     let query = HistoryQuery {

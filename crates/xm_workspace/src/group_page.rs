@@ -1,24 +1,27 @@
 //! All the changes of a group of the Source Control view on one page (see `changes_page.rs`),
-//! which shows what the group has for as long as it is open.
+//! which shows what the group has for as long as it is open; and those of a set that a provider
+//! shows, as what a commit changed, which are what the provider says (decision-104).
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, AppContext, Context, SharedString, Task, WeakEntity, Window};
+use gpui::{App, AppContext, Context, Entity, SharedString, Task, WeakEntity, Window};
 use xm_project::OpenError;
-use xm_scm::{ChangeGroup, FileState, Repository, RepositoryId};
+use xm_scm::{ChangeGroup, ChangeSet, FileState, Repository, RepositoryId, SetEvent};
 
 use crate::Workspace;
 use crate::change_tabs::{ChangeOfFile, versions};
-use crate::changes_page::{ActInPage, ChangesPage, PageFile, ReadChange};
+use crate::changes_page::{ActInPage, ChangesPage, PageFile, ReadChange, TurnSwitch};
 use crate::file_versions::{FileContent, Read};
 use crate::files::in_open_window;
 use crate::line_actions::ActOnLines;
+use crate::repositories::{SourceControl, SourceControlRequest};
 
-/// Says which group. Not by the id of the repository, as for one file.
+/// Says which group, or which set. Not by the id of the repository, as for one file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GroupOf {
     owner: Arc<str>,
@@ -31,6 +34,97 @@ pub(crate) struct GroupPage {
     page: WeakEntity<ChangesPage>,
     /// The repository when its files were taken, and its revision.
     seen: (RepositoryId, u64),
+    /// What a provider shows, if it is not a group.
+    set: Option<SetShown>,
+}
+
+struct SetShown {
+    set: ChangeSet,
+    /// The repository when its provider said it. For another, though it is of the same folder,
+    /// it says nothing. `None`: the page is not the one of the set any more.
+    said_of: Rc<Cell<Option<RepositoryId>>>,
+}
+
+impl GroupPage {
+    fn is_of(&self, of: &GroupOf, is_set: bool) -> bool {
+        self.of == *of && self.set.is_some() == is_set
+    }
+}
+
+/// The provider `owner` says what is in a set of changes of its repository `repository`: the page
+/// that shows it has that now. If `shows` it is gone to, or else opened in the window the user is
+/// in, or another that has the repository.
+pub fn say_change_set(
+    owner: &str,
+    repository: RepositoryId,
+    mut set: ChangeSet,
+    shows: bool,
+    cx: &mut App,
+) {
+    let all = cx.try_global::<SourceControl>();
+    let its = all.and_then(|all| all.repositories().get(repository));
+    let Some(its) = its.filter(|it| &*it.owner == owner) else {
+        return;
+    };
+    set.sanitize();
+    let of = GroupOf::new(its, &set.changes);
+    let active = cx.active_window();
+    let windows = cx.windows().into_iter().filter_map(|window| {
+        // A window detached from one, or that of a dock, is not one itself.
+        let workspace = window.downcast::<Workspace>()?.entity(cx).ok()?;
+        let its = workspace.read(cx);
+        let used = its.area.window;
+        let docks = its.dock_windows.iter().map(|(_, window)| *window);
+        let mut all = its.areas().map(|area| area.window).chain(docks);
+        let is_in_use = active.is_some_and(|active| all.any(|it| it == active));
+        Some((workspace, used, is_in_use))
+    });
+    // The one the user is in comes first.
+    let mut windows: Vec<_> = windows.collect();
+    windows.sort_by_key(|(_, _, is_in_use)| !is_in_use);
+    let has_page = |workspace: &Entity<Workspace>, cx: &mut App| {
+        workspace.update(cx, |it, cx| it.page_of_set(&of, cx).is_some())
+    };
+    let with_page = windows.iter().find(|it| has_page(&it.0, cx)).cloned();
+    let has_repository = |workspace: &Entity<Workspace>, cx: &App| {
+        let mut its = workspace.read(cx).repositories(cx);
+        its.any(|it| it.id == repository)
+    };
+    let in_window = with_page.or_else(|| {
+        let mut windows = windows.into_iter().filter(|_| shows);
+        windows.find(|it| has_repository(&it.0, cx))
+    });
+    let Some((workspace, window, is_in_use)) = in_window else {
+        return;
+    };
+    // What its files are in a version may be something else now, as after `set-changes`.
+    let all = cx.global_mut::<SourceControl>().repositories_mut();
+    all.revise(repository);
+    let _ = window.update(cx, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.take_change_set(of, set, shows, window, cx);
+        });
+        if shows && !is_in_use {
+            window.activate_window();
+        }
+    });
+}
+
+/// Tells the provider what the user did with one of its sets. Nothing if the repository that it
+/// was of is not open any more.
+fn tell_of_set(repository: Option<RepositoryId>, set: String, event: SetEvent, cx: &mut App) {
+    let Some(repository) = repository else {
+        return;
+    };
+    let all = cx.try_global::<SourceControl>();
+    if let Some(ask) = all.and_then(|it| it.asker_of(repository)) {
+        let request = SourceControlRequest::ChangeSet {
+            repository,
+            set,
+            event,
+        };
+        ask(request, cx);
+    }
 }
 
 impl GroupOf {
@@ -47,21 +141,31 @@ impl GroupOf {
         all.find(|it| it.owner == self.owner && it.root == self.root)
     }
 
-    /// What there is to show of it now, if it is there and its files are compared.
-    fn shown(&self, repository: &Repository) -> Option<([SharedString; 2], Vec<PageFile>)> {
+    /// What there is to show of it now, if it is there and its files are compared; or of
+    /// `set`.
+    fn shown(
+        &self,
+        repository: &Repository,
+        set: Option<&ChangeSet>,
+    ) -> Option<([SharedString; 2], Vec<PageFile>)> {
         let mut groups = repository.groups.iter();
-        let group = groups.find(|it| it.id == self.group)?;
+        let group = match set {
+            Some(set) => &set.changes,
+            None => groups.find(|it| it.id == self.group)?,
+        };
         let compare = group.compare.as_ref()?;
         let new = compare.new.as_ref().map_or("Current", |new| &new.title);
         let files = group.files.iter().map(|file| {
             let is_there = file.state != FileState::Deleted;
+            let about = set.and_then(|set| set.about.get(&file.path));
+            let about = about.copied().unwrap_or_default();
             PageFile {
                 path: file.path.clone(),
                 old_path: file.original_path.clone(),
                 on_disk: is_there.then(|| repository.root.join(&file.path)),
                 state: file.state,
-                counts: None,
-                is_generated: false,
+                counts: about.counts,
+                is_generated: about.is_generated,
                 versions: versions(repository, group, file),
             }
         });
@@ -75,7 +179,8 @@ impl Workspace {
     pub(crate) fn show_group(&mut self, of: GroupOf, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_closed_pages(cx);
         let mut pages = self.group_pages.iter();
-        if let Some(open) = pages.find_map(|it| it.page.upgrade().filter(|_| it.of == of)) {
+        if let Some(open) = pages.find_map(|it| it.page.upgrade().filter(|_| it.is_of(&of, false)))
+        {
             open.update(cx, |page, cx| page.try_again(cx));
             return self.show_tab(open.entity_id(), window, cx);
         }
@@ -92,7 +197,7 @@ impl Workspace {
         {
             label = format!("{label} ({})", name.display());
         }
-        let Some((titles, files)) = of.shown(repository) else {
+        let Some((titles, files)) = of.shown(repository, None) else {
             return;
         };
         let read = Self::read_for_page(cx);
@@ -101,8 +206,91 @@ impl Workspace {
             of,
             page: page.downgrade(),
             seen,
+            set: None,
         });
         self.offer_in_page(self.group_pages.len() - 1, cx);
+    }
+
+    /// Which page has the set `of`, if one does. One whose repository is not open here any more
+    /// is not its page: what the user does with that is not told either.
+    fn page_of_set(&mut self, of: &GroupOf, cx: &App) -> Option<usize> {
+        self.forget_closed_pages(cx);
+        let mut pages = self.group_pages.iter();
+        let at = pages.position(|it| it.is_of(of, true))?;
+        if of.repository(self, cx).is_none() {
+            let its = self.group_pages[at].set.as_ref()?;
+            its.said_of.set(None);
+            return None;
+        }
+        Some(at)
+    }
+
+    /// `set` is what the set `of` has now: its page shows that, opened if there is none.
+    fn take_change_set(
+        &mut self,
+        of: GroupOf,
+        set: ChangeSet,
+        shows: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repository) = of.repository(self, cx) else {
+            return;
+        };
+        let seen = (repository.id, repository.revision);
+        let label = set.changes.label.clone();
+        if let Some(at) = self.page_of_set(&of, cx) {
+            let page = &mut self.group_pages[at];
+            let view = page.page.entity_id();
+            if let Some(its) = &mut page.set {
+                its.said_of.set(Some(seen.0));
+                its.set = set;
+            }
+            self.set_tab_title(view, label, cx);
+            self.show_again(at, window, cx);
+            self.say_about_set(at, cx);
+            if shows {
+                self.show_tab(view, window, cx);
+            }
+            return;
+        }
+        let shown = of.repository(self, cx);
+        let shown = shown.and_then(|it| of.shown(it, Some(&set)));
+        let Some((titles, files)) = shown else {
+            return;
+        };
+        let read = Self::read_for_page(cx);
+        let page = self.open_changes_page(label, titles, files, read, window, cx);
+        let said_of = Rc::new(Cell::new(Some(seen.0)));
+        let (name, its) = (of.group.clone(), said_of.clone());
+        // The page goes with its tab, or with its window.
+        let closed = move |_: &mut ChangesPage, cx: &mut App| {
+            tell_of_set(its.get(), name, SetEvent::Closed, cx);
+        };
+        App::observe_release(cx, &page, closed).detach();
+        self.group_pages.push(GroupPage {
+            of,
+            page: page.downgrade(),
+            seen,
+            set: Some(SetShown { set, said_of }),
+        });
+        self.say_about_set(self.group_pages.len() - 1, cx);
+    }
+
+    /// Says to a page what is at its top besides the names of the versions.
+    fn say_about_set(&self, at: usize, cx: &mut Context<Self>) {
+        let page = &self.group_pages[at];
+        let (Some(its), Some(open)) = (&page.set, page.page.upgrade()) else {
+            return;
+        };
+        let (name, said_of) = (page.of.group.clone(), its.said_of.clone());
+        let turned: TurnSwitch = Rc::new(move |switch, cx| {
+            tell_of_set(said_of.get(), name.clone(), SetEvent::Switched(switch), cx);
+        });
+        let (note, switches) = (its.set.note.clone(), its.set.switches.clone());
+        open.update(cx, |page, cx| {
+            page.set_about(note.map(Into::into), switches, turned, cx);
+        });
     }
 
     fn forget_closed_pages(&mut self, cx: &App) {
@@ -123,12 +311,27 @@ impl Workspace {
             let Some(repository) = page.of.repository(self, cx) else {
                 continue;
             };
-            let now = (repository.id, repository.revision);
-            // One that was just opened again: its provider has not said what is in it.
-            if page.seen == now || !repository.has_told_changes {
-                continue;
+            let is_said = match &page.set {
+                Some(set) => set.said_of.get() == Some(repository.id),
+                // One that was just opened again: its provider has not said what is in it.
+                None => repository.has_told_changes,
+            };
+            if is_said && page.seen != (repository.id, repository.revision) {
+                self.show_again(at, window, cx);
             }
-            let shown = page.of.shown(repository);
+        }
+    }
+
+    /// A page shows what there is now.
+    fn show_again(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let page = &self.group_pages[at];
+            let Some(repository) = page.of.repository(self, cx) else {
+                return;
+            };
+            let now = (repository.id, repository.revision);
+            let set = page.set.as_ref().map(|it| &it.set);
+            let shown = page.of.shown(repository, set);
             if let Some(open) = page.page.upgrade() {
                 let set = |window: &mut Window, cx: &mut App| {
                     open.update(cx, |page, cx| {
@@ -147,7 +350,9 @@ impl Workspace {
                 }
             }
             self.group_pages[at].seen = now;
-            self.offer_in_page(at, cx);
+            if self.group_pages[at].set.is_none() {
+                self.offer_in_page(at, cx);
+            }
         }
     }
 
@@ -288,7 +493,7 @@ fn on_disk(read: Result<xm_project::TextFile, OpenError>) -> Read {
 #[cfg(test)]
 mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use xm_scm::FileState;
+    use xm_scm::{AboutFile, ChangedFile, Comparison, FileState, FileVersion, SetSwitch};
 
     use super::*;
     use crate::change_tabs::tests::{Asked, answer_with, open, press, row, say};
@@ -514,5 +719,184 @@ mod tests {
             assert!(all.set_changes("acme", id, Vec::new()));
         });
         assert!(texts(&page, cx).is_empty());
+    }
+
+    fn set(id: &str, new: Option<&str>, files: &[&str]) -> ChangeSet {
+        let version = |id: &str| FileVersion {
+            id: id.into(),
+            title: id.into(),
+            stamp: Some("it stays".into()),
+        };
+        let file = |path: &&str| ChangedFile {
+            path: (*path).into(),
+            state: CHANGED,
+            original_path: None,
+        };
+        let lock = AboutFile {
+            counts: Some([1, 2]),
+            is_generated: true,
+        };
+        ChangeSet {
+            changes: ChangeGroup {
+                id: id.into(),
+                label: format!("The set {id}"),
+                files: files.iter().map(file).collect(),
+                compare: Some(Comparison {
+                    old: version("before"),
+                    new: new.map(version),
+                }),
+            },
+            note: Some("a note".into()),
+            about: [("lock".to_owned(), lock)].into(),
+            switches: vec![SetSwitch {
+                id: "all".into(),
+                label: "All".into(),
+                is_on: false,
+            }],
+        }
+    }
+
+    #[gpui::test]
+    fn a_set_of_a_provider_has_a_page_until_it_is_closed(cx: &mut TestAppContext) {
+        let (folder, workspace, asked, cx) = open("set-page", cx);
+        say(&[], &[("a", CHANGED)], cx);
+        let id = RepositoryId(1);
+        let tell = |set: ChangeSet, shows: bool, cx: &mut VisualTestContext| {
+            // Not from inside of a window, as from the thread of a plugin.
+            cx.cx
+                .update(|cx| say_change_set("acme", id, set, shows, cx));
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |it, cx| it.active_changes_page(cx))
+        };
+        // One that is not shown is not updated, nor is one of another provider.
+        tell(set("x", None, &["a"]), false, cx);
+        let its = set("x", None, &["a"]);
+        cx.cx
+            .update(|cx| say_change_set("other", id, its, true, cx));
+        cx.run_until_parked();
+        assert!(shown(cx).is_none() && asked.take().is_empty());
+
+        // A file outside of the folder is left out, and one that a tool wrote is not shown.
+        let files = ["a", "../b", "lock"];
+        tell(set("x", Some("after"), &files), true, cx);
+        let page = page(&workspace, cx);
+        answer_with(
+            Some(""),
+            &["after:a", "after:lock", "before:a", "before:lock"],
+            &asked,
+            cx,
+        );
+        let both = ["a: before:a | after:a", "lock:  | "];
+        assert_eq!(texts(&page, cx), both);
+        // Both versions stay what they were, whatever is said of the repository.
+        say(&[], &[], cx);
+        assert_eq!(texts(&page, cx), both);
+        assert!(asked.take().is_empty());
+
+        // It is another now: against the disk, whose text is read again.
+        tell(set("x", None, &["a", "b"]), false, cx);
+        answer_with(Some(""), &["before:b"], &asked, cx);
+        let both = ["a: before:a | a on disk", "b: before:b | b on disk"];
+        assert_eq!(texts(&page, cx), both);
+        std::fs::write(folder.0.join("w/a"), "a again\n").unwrap();
+        say(&[], &[], cx);
+        assert_eq!(texts(&page, cx)[0], "a: before:a | a again");
+
+        // Its provider is told of its switch.
+        press("changes-switch-0", 1, cx);
+        let told = asked.take();
+        assert_eq!(told.len(), 1);
+        assert!(told[0].starts_with("set x in 1 Switched("), "{told:?}");
+        assert!(told[0].contains("is_on: true"), "{told:?}");
+        // It stays so while the provider works on that, whatever else it says.
+        say(&[], &[("a", CHANGED)], cx);
+        press("changes-switch-0", 1, cx);
+        let told = asked.take();
+        assert!(told[0].contains("is_on: false"), "{told:?}");
+        // A version that has no stamp may hold something else each time.
+        let mut other = set("x", None, &["a"]);
+        other.changes.compare.as_mut().unwrap().old.stamp = None;
+        for more in ["", " 2"] {
+            tell(other.clone(), false, cx);
+            answer_with(Some(more), &["before:a"], &asked, cx);
+        }
+        assert_eq!(texts(&page, cx), ["a: before:a 2 | a again"]);
+
+        // Another set has a page of its own; and shown again it is the same one.
+        tell(set("y", None, &[]), true, cx);
+        assert_ne!(shown(cx), Some(page.clone()));
+        tell(set("x", None, &["b"]), true, cx);
+        assert_eq!(shown(cx), Some(page.clone()));
+        answer_with(Some(""), &["before:b"], &asked, cx);
+        assert_eq!(texts(&page, cx), ["b: before:b | b on disk"]);
+
+        // Closed, once: what is said of it then opens nothing.
+        drop(page);
+        cx.dispatch_action(crate::CloseActiveTab);
+        cx.run_until_parked();
+        assert_eq!(asked.take(), ["set x in 1 Closed"]);
+        tell(set("x", None, &["a"]), false, cx);
+        assert!(asked.take().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_set_is_on_one_page_of_all_the_windows(cx: &mut TestAppContext) {
+        let (folder, workspace, asked, cx) = open("set-windows", cx);
+        say(&[], &[], cx);
+        let tell = |shows: bool, cx: &mut VisualTestContext| {
+            let set = set("x", None, &["a"]);
+            cx.cx
+                .update(|cx| say_change_set("acme", RepositoryId(1), set, shows, cx));
+            cx.run_until_parked();
+        };
+        let pages = |of: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            let view = of.read_with(cx, |it, cx| it.active_changes_page(cx));
+            view.is_some()
+        };
+        let other = cx.cx.add_window(Workspace::new);
+        let theirs = other.root(&mut cx.cx).unwrap();
+        let open_there = |name: &str, cx: &mut VisualTestContext| {
+            let path = folder.0.join(name);
+            let opened = other.update(&mut cx.cx, |it, window, cx| {
+                it.open_folder(path, window, cx)
+            });
+            opened.unwrap().unwrap();
+        };
+        open_there("w", cx);
+        let has_it = |cx: &mut VisualTestContext| {
+            theirs.read_with(cx, |it, cx| it.repositories(cx).count()) == 1
+        };
+        wait_until(&theirs, "the repository there", cx, &|cx| has_it(cx));
+        // The user is in the other window, and then in the first: it is where it was.
+        let go = |to: gpui::AnyWindowHandle, cx: &mut VisualTestContext| {
+            let _ = to.update(&mut cx.cx, |_, window, _| window.activate_window());
+            cx.run_until_parked();
+        };
+        go(other.into(), cx);
+        tell(true, cx);
+        assert_eq!((pages(&workspace, cx), pages(&theirs, cx)), (false, true));
+        let first = workspace.read_with(cx, |it, _| it.area.window);
+        go(first, cx);
+        tell(true, cx);
+        assert_eq!((pages(&workspace, cx), pages(&theirs, cx)), (false, true));
+        assert!(cx.cx.update(|cx| cx.active_window()) == Some(other.into()));
+
+        // That one has another folder now: what is left there is not the page of the set.
+        std::fs::create_dir_all(folder.0.join("empty")).unwrap();
+        open_there("empty", cx);
+        cx.run_until_parked();
+        go(first, cx);
+        tell(true, cx);
+        assert!(pages(&workspace, cx));
+        asked.take();
+        let _ = other.update(&mut cx.cx, |_, window, _| window.remove_window());
+        drop(theirs);
+        cx.run_until_parked();
+        assert_eq!(asked.take(), [""; 0]);
+        cx.dispatch_action(crate::CloseActiveTab);
+        cx.run_until_parked();
+        assert_eq!(asked.take(), ["set x in 1 Closed"]);
     }
 }

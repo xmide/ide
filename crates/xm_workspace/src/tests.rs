@@ -26831,6 +26831,11 @@ pub(crate) fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::
                 version,
                 path,
             } => format!("read {} {version}:{path} in {}", request.0, repository.0),
+            crate::SourceControlRequest::ChangeSet {
+                repository,
+                set,
+                event,
+            } => format!("set {set} in {} {event:?}", repository.0),
             crate::SourceControlRequest::ReadHistory {
                 request,
                 repository,

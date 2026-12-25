@@ -2,6 +2,7 @@
 //! (`xm_plugin_host::view`) and the ones `xm_ui_tree` holds and draws. The two sets say the
 //! same thing; they are separate so `xm_ui_tree` does not need the runtime.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui::MouseButton;
@@ -15,8 +16,9 @@ use xm_plugin_host::language_servers::CommandOutcome;
 use xm_plugin_host::view as wit;
 use xm_plugin_host::{decorations, drawing, questions, run, scm, tests};
 use xm_scm::{
-    ChangeGroup, ChangedFile, Commit, CommitName, Comparison, FileState, FileVersion, Head,
-    HistoryPage, HistoryQuery, NameKind, RepositoryInfo, RepositoryKind,
+    AboutFile, ChangeGroup, ChangeSet, ChangedFile, Commit, CommitName, Comparison, FileState,
+    FileVersion, Head, HistoryPage, HistoryQuery, NameKind, RepositoryInfo, RepositoryKind,
+    SetEvent, SetSwitch,
 };
 use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
@@ -123,6 +125,52 @@ pub(crate) fn action_target(chosen: ActionTarget) -> scm::ActionTarget {
                     new: range(new),
                 })
                 .collect(),
+        }),
+    }
+}
+
+/// A set of changes: what is known of a file is kept by the path it is known by here.
+pub(crate) fn change_set(said: scm::ChangeSet) -> ChangeSet {
+    let mut about = HashMap::new();
+    let mut files = Vec::new();
+    for it in said.files {
+        let known = AboutFile {
+            counts: it.lines.map(|it| [it.removed as usize, it.added as usize]),
+            is_generated: it.is_generated,
+        };
+        about.entry(it.file.path.clone()).or_insert(known);
+        files.push(it.file);
+    }
+    let changes = change_group(scm::ChangeGroup {
+        id: said.id,
+        label: said.title,
+        files,
+        compare: Some(said.compare),
+    });
+    ChangeSet {
+        changes,
+        note: said.note,
+        about,
+        switches: said
+            .switches
+            .into_iter()
+            .map(|it| SetSwitch {
+                id: it.id,
+                label: it.label,
+                is_on: it.is_on,
+            })
+            .collect(),
+    }
+}
+
+/// What the user did with one.
+pub(crate) fn set_event(event: SetEvent) -> scm::SetEvent {
+    match event {
+        SetEvent::Closed => scm::SetEvent::Closed,
+        SetEvent::Switched(it) => scm::SetEvent::Switched(scm::SetSwitch {
+            id: it.id,
+            label: it.label,
+            is_on: it.is_on,
         }),
     }
 }
@@ -722,6 +770,51 @@ pub(crate) fn setting_value(value: &xm_settings::Value) -> xm_plugin_api::Settin
 #[cfg(test)]
 mod convert_tests {
     use super::*;
+
+    #[test]
+    fn a_set_of_changes_keeps_what_is_known_of_its_files() {
+        let file = |path: &str, lines: Option<u32>| scm::SetFile {
+            file: scm::ChangedFile {
+                path: path.into(),
+                state: scm::FileState::Modified,
+                original_path: None,
+            },
+            lines: lines.map(|added| scm::LineCounts { removed: 1, added }),
+            is_generated: lines.is_none(),
+        };
+        let version = |id: &str| scm::FileVersion {
+            id: id.into(),
+            title: id.into(),
+            stamp: None,
+        };
+        let said = scm::ChangeSet {
+            id: "one".into(),
+            title: "A commit".into(),
+            note: Some("a note".into()),
+            compare: scm::Comparison {
+                old: version("before"),
+                new: Some(version("after")),
+            },
+            files: vec![file("src/a", Some(2)), file("src/lock", None)],
+            switches: vec![scm::SetSwitch {
+                id: "all".into(),
+                label: "All".into(),
+                is_on: true,
+            }],
+        };
+        let set = change_set(said);
+        let group = &set.changes;
+        assert_eq!((&*group.id, &*group.label), ("one", "A commit"));
+        let compare = group.compare.as_ref().unwrap();
+        assert_eq!(compare.old.id, "before");
+        assert_eq!(compare.new.as_ref().unwrap().id, "after");
+        let paths: Vec<_> = group.files.iter().map(|it| it.path.as_str()).collect();
+        assert_eq!(paths, ["src/a", "src/lock"]);
+        assert_eq!(set.about["src/a"].counts, Some([1, 2]));
+        assert!(!set.about["src/a"].is_generated && set.about["src/lock"].is_generated);
+        assert_eq!(set.note.as_deref(), Some("a note"));
+        assert!(set.switches[0].is_on && set.switches[0].id == "all");
+    }
 
     #[test]
     fn the_versions_a_provider_names_reach_the_model() {

@@ -89,6 +89,7 @@ calls a method only for something the manifest declares or the plugin started:
 | `handle_settings_changed` | `contributes.settings` |
 | `handle_notification_closed` | notifications shown with `show_notification`, and progress the user cancels |
 | `run_repository_action` | what can be done in the repositories, if the manifest has `contributes.scm.actions` |
+| `handle_change_set` | sets of changes shown with `scm::show_changes` |
 | `handle_question_answered`, `handle_question_text` | questions to the user, asked with `questions::ask_choice` and `questions::ask_text` |
 | `handle_process_output`, `handle_process_exit` | processes the plugin started |
 
@@ -1278,6 +1279,42 @@ No commit may come after one of its parents, in one page or in two. As with a ve
 every request must be answered once, within a minute. When `history` is another text than before,
 the IDE asks for the first page again. It does not say when it no longer waits for an answer.
 
+A set of changes between any two versions, as what a commit changed, is shown on a page of its own,
+one file under another (decision-104):
+
+```rust,ignore
+scm::show_changes(repository, &scm::ChangeSet {
+    id: "commit-8f3a21c".into(),      // yours: shown again under the same id, it is the same page
+    title: "Read the header".into(),  // of the tab
+    note: Some("3 commits".into()),   // beside the names of the versions
+    compare: scm::Comparison { old, new: Some(new) }, // without `new`, with the file on disk
+    files: vec![scm::SetFile {
+        file,                         // a `ChangedFile`, as in a group
+        lines: Some(scm::LineCounts { removed: 1, added: 4 }), // if you know
+        is_generated: false,          // true for a lock file: it is there, folded
+    }],
+    switches: vec![scm::SetSwitch {   // what the user can choose, at the top of the page
+        id: "uncommitted".into(),
+        label: "Uncommitted changes".into(),
+        is_on: false,
+    }],
+});
+
+fn handle_change_set(repository: scm::RepositoryId, set: String, event: scm::SetEvent) {
+    match event {
+        // Say with `scm::update_changes` what the set is now, with its switches.
+        scm::SetEvent::Switched(switch) => compare_again(repository, set, switch),
+        // Nobody needs it any more.
+        scm::SetEvent::Closed => forget(repository, set),
+    }
+}
+```
+
+The versions of its files are asked for with `read_file_version`, only of those that come near what
+is in view. While the page is open, say with `update_changes` what is in the set when that is
+something else, as after `repository_changed`; it opens nothing if the page was closed. The files
+of a group are opened like this by the IDE, from a button of the group.
+
 What can be done is in the manifest (decision-97), and the IDE draws it: a button on the row
 under the pointer, and an item of its menu.
 
@@ -1636,6 +1673,8 @@ away.
 | `scm::set_repository(repository, info)` | Says what a repository the plugin looks after is |
 | `scm::set_changes(repository, groups)` | Says what changed in it, in groups |
 | `scm::set_message(repository, text, instead_of)` | Sets what is written in its message box, if that is `instead_of` |
+| `scm::show_changes(repository, set)` | Shows a set of changes on a page, or goes to the page that has it |
+| `scm::update_changes(repository, set)` | Says what a set that is on a page has now |
 | `scm::give_history(request, page)` | Gives the commits that `read_history` asked for |
 | `scm::finish_action(run, error)` | Says that an action the user chose has ended, or why it failed |
 | `language_servers::set_settings(server, root, settings)` | Gives one of the plugin's language servers its settings in a project |

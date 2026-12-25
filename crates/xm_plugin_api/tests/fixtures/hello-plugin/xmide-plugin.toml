@@ -245,6 +245,12 @@ title = "Shuffle"
 on = "repository"
 button = "rotate-cw"
 
+# Shows a set of changes on a page.
+[[contributes.scm.actions]]
+id = "compare"
+title = "Compare Two Hands"
+on = "repository"
+
 [[contributes.scm.actions]]
 id = "stop-shuffling"
 title = "Stop Shuffling"

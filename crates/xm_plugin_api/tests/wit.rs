@@ -84,6 +84,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "run-repository-action",
             "read-file-version",
             "read-history",
+            "handle-change-set",
             "close-repository",
             "handle-notification-closed",
             "handle-question-text",
@@ -112,6 +113,8 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     assert_eq!(
         functions,
         [
+            "show-changes",
+            "update-changes",
             "give-file-version",
             "give-history",
             "finish-action",

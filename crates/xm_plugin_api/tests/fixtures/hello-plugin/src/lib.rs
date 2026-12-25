@@ -27,9 +27,10 @@ use xm_plugin_api::guest::{
     questions,
     run::{self, BuildStep, DebugRequest, RunConfiguration, RunDebug},
     scm::{
-        self, ActionRun, ActionTarget, ChangeGroup, ChangedFile, ChosenLines, Commit, CommitName,
-        Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery, HistoryRequest,
-        NameKind, Repository, RepositoryChanges, RepositoryId, RepositoryKind, VersionRequest,
+        self, ActionRun, ActionTarget, ChangeGroup, ChangeSet, ChangedFile, ChosenLines, Commit,
+        CommitName, Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery,
+        HistoryRequest, LineCounts, NameKind, Repository, RepositoryChanges, RepositoryId,
+        RepositoryKind, SetEvent, SetFile, SetSwitch, VersionRequest,
     },
     tab,
     tests::{self, TestItem, TestResult, TestState},
@@ -135,6 +136,49 @@ fn report_changes(repository: RepositoryId, drawn: u32) {
         },
     ];
     scm::set_changes(repository, &groups);
+}
+
+/// What is not the same in the hands of two games, with or without the joker.
+fn hands(with_joker: bool) -> ChangeSet {
+    let file = |path: &str, state, from: Option<&str>| SetFile {
+        file: ChangedFile {
+            path: path.into(),
+            state,
+            original_path: from.map(Into::into),
+        },
+        lines: Some(LineCounts {
+            removed: 1,
+            added: 1,
+        }),
+        is_generated: path == "score.greeting",
+    };
+    let mut files = vec![
+        file("hearts/queen.greeting", FileState::Modified, None),
+        file("score.greeting", FileState::Modified, None),
+        file(
+            "spades/ace.greeting",
+            FileState::Renamed,
+            Some("ace.greeting"),
+        ),
+    ];
+    if with_joker {
+        files.push(file("joker.greeting", FileState::Added, None));
+    }
+    ChangeSet {
+        id: "hands".into(),
+        title: "Two Hands".into(),
+        note: Some("2 games apart".into()),
+        compare: Comparison {
+            old: version("half", "Half"),
+            new: Some(version("dealt", "As Dealt")),
+        },
+        files,
+        switches: vec![SetSwitch {
+            id: "joker".into(),
+            label: "With the Joker".into(),
+            is_on: with_joker,
+        }],
+    }
 }
 
 /// The games of a deck, the last first: it was cut in two halves that were put together.
@@ -1339,6 +1383,10 @@ impl Plugin for Hello {
         );
         match action.as_str() {
             "play" | "turn" => scm::finish_action(run, None),
+            "compare" => {
+                scm::show_changes(repository, &hands(false));
+                scm::finish_action(run, None);
+            }
             "shuffle" => SHUFFLED.lock().unwrap().push(run),
             "stop-shuffling" => {
                 for shuffled in SHUFFLED.lock().unwrap().drain(..) {
@@ -1400,6 +1448,16 @@ impl Plugin for Hello {
         let page = HistoryPage { commits, next };
         scm::give_history(request, Ok(&page));
         scm::give_history(request, Err("said twice"));
+    }
+
+    fn handle_change_set(repository: RepositoryId, set: String, event: SetEvent) {
+        match event {
+            SetEvent::Closed => {
+                let line = format!("{set} of {repository} was closed");
+                guest::log(LogLevel::Debug, &line);
+            }
+            SetEvent::Switched(it) => scm::update_changes(repository, &hands(it.is_on)),
+        }
     }
 
     fn close_repository(repository: RepositoryId) {

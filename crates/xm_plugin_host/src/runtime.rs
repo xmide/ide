@@ -21,8 +21,8 @@ use crate::{
     questions::{Answer, QuestionChange, QuestionId},
     run::{RunConfiguration, RunDebug},
     scm::{
-        ActionRun, ActionTarget, ChangeGroup, HistoryPage, HistoryQuery, HistoryRequest,
-        Repository, RepositoryChanges, RepositoryId, VersionRequest,
+        ActionRun, ActionTarget, ChangeGroup, ChangeSet, HistoryPage, HistoryQuery, HistoryRequest,
+        Repository, RepositoryChanges, RepositoryId, SetEvent, VersionRequest,
     },
     tests::{FileCoverage, RunId, TestItem, TestResult},
     view,
@@ -295,6 +295,14 @@ pub enum PluginEvent {
         plugin_id: String,
         repository: RepositoryId,
         groups: Vec<ChangeGroup>,
+    },
+    /// A plugin said what is in a set of changes of such a repository: to show it, or only for
+    /// where it is shown.
+    ChangeSetSaid {
+        plugin_id: String,
+        repository: RepositoryId,
+        set: ChangeSet,
+        shows: bool,
     },
     /// A plugin set what is written in the message box of such a repository, if it is
     /// `instead_of`, or whatever it is without that.
@@ -659,6 +667,21 @@ impl HostHandler for Forward {
         });
     }
 
+    fn set_change_set(
+        &mut self,
+        plugin_id: &str,
+        repository: RepositoryId,
+        set: ChangeSet,
+        shows: bool,
+    ) {
+        (self.emit)(PluginEvent::ChangeSetSaid {
+            plugin_id: plugin_id.into(),
+            repository,
+            set,
+            shows,
+        });
+    }
+
     fn set_repository_message(
         &mut self,
         plugin_id: &str,
@@ -923,6 +946,12 @@ enum Request {
         plugin_id: String,
         repository: RepositoryId,
         changes: RepositoryChanges,
+    },
+    ChangeSetEvent {
+        plugin_id: String,
+        repository: RepositoryId,
+        set: String,
+        event: SetEvent,
     },
     RunRepositoryAction {
         plugin_id: String,
@@ -1478,6 +1507,23 @@ impl PluginRuntime {
         });
     }
 
+    /// Tells the plugin what the user did with a set of changes, as
+    /// [`Plugin::change_set_event`]. A plugin that is not running is not told.
+    pub fn change_set_event(
+        &self,
+        plugin_id: &str,
+        repository: RepositoryId,
+        set: String,
+        event: SetEvent,
+    ) {
+        let _ = self.requests.send(Request::ChangeSetEvent {
+            plugin_id: plugin_id.into(),
+            repository,
+            set,
+            event,
+        });
+    }
+
     /// Asks the plugin to do one of its actions in a repository, as
     /// [`Plugin::run_repository_action`]. Its end is always told, once, as
     /// [`PluginEvent::RepositoryActionFinished`], unless the plugin is unloaded meanwhile.
@@ -2027,6 +2073,24 @@ impl Plugins {
                     return;
                 }
                 let told = |plugin: &mut Plugin| plugin.repository_changed(repository, changes);
+                if let Err(error) = self.call(&plugin_id, told) {
+                    (self.emit)(PluginEvent::RepositoryCallFailed {
+                        plugin_id,
+                        repository,
+                        error,
+                    });
+                }
+            }
+            Request::ChangeSetEvent {
+                plugin_id,
+                repository,
+                set,
+                event,
+            } => {
+                if !self.running.contains_key(&plugin_id) {
+                    return;
+                }
+                let told = |plugin: &mut Plugin| plugin.change_set_event(repository, &set, &event);
                 if let Err(error) = self.call(&plugin_id, told) {
                     (self.emit)(PluginEvent::RepositoryCallFailed {
                         plugin_id,
