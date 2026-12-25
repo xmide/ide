@@ -174,6 +174,12 @@ impl Workspace {
             |it, window, cx| it.pick_run(window, cx),
             cx,
         );
+        let root = on::<PickProfile>(
+            root,
+            self.can_profile(cx),
+            |it, window, cx| it.pick_profile(window, cx),
+            cx,
+        );
         let running = self.is_anything_running();
         let root = on::<StopRun>(
             root,

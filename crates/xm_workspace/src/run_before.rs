@@ -81,7 +81,7 @@ pub(crate) fn circle_before(all: &[RunBefore]) -> Option<Vec<String>> {
 impl Workspace {
     /// What runs before the configuration `id` of `owner` in `root`, in order: only the
     /// user's own, of the open folder, have any.
-    fn runs_before(&self, owner: &str, root: &Path, id: &str) -> Vec<String> {
+    pub(crate) fn runs_before(&self, owner: &str, root: &Path, id: &str) -> Vec<String> {
         let folder = self.project.as_ref().map(|it| it.entry(it.root()).path());
         match owner == USER_RUN_OWNER && folder == Some(root) {
             true => order_before(&self.run_roots.before, id),

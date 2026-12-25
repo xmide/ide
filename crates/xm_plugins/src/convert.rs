@@ -420,6 +420,41 @@ pub(crate) fn run_configuration(
     (kept, wrong)
 }
 
+/// What a profiler of a manifest measures.
+pub(crate) fn measure(it: &xm_plugin_api::ProfileMeasure) -> xm_workspace::ProfileMeasure {
+    match it {
+        xm_plugin_api::ProfileMeasure::Cpu => xm_workspace::ProfileMeasure::Cpu,
+        xm_plugin_api::ProfileMeasure::Memory => xm_workspace::ProfileMeasure::Memory,
+    }
+}
+
+/// The other way: something that can be run as a plugin is told of it, to record it.
+pub(crate) fn run_configuration_told(it: xm_workspace::RunConfiguration) -> run::RunConfiguration {
+    let folder = |cwd: Option<std::path::PathBuf>| cwd.map(|it| it.to_string_lossy().into_owned());
+    run::RunConfiguration {
+        id: it.id,
+        label: it.label,
+        program: it.program,
+        args: it.args,
+        cwd: folder(it.cwd),
+        env: it.env,
+        debug: it.debug.map(|debug| run::RunDebug {
+            debugger: debug.debugger,
+            request: match debug.start {
+                xm_workspace::DebugStart::Launch => run::DebugRequest::Launch,
+                xm_workspace::DebugStart::Attach => run::DebugRequest::Attach,
+            },
+            arguments: debug.arguments.to_string(),
+            build: debug.build.map(|build| run::BuildStep {
+                program: build.program,
+                args: build.args,
+                cwd: folder(build.cwd),
+                env: build.env,
+            }),
+        }),
+    }
+}
+
 /// A setting of a plugin, called `key` in the files, as the IDE's settings have it. Without a
 /// bound, a number can be any.
 pub(crate) fn setting(

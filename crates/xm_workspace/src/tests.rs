@@ -29320,3 +29320,283 @@ fn the_explorers_menu_opens_the_history_of_a_file(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(active_tab(&workspace, cx), ("History: a.txt".into(), false));
 }
+
+/// Run: Profile... lists what a profiler of the project can record; what is chosen is asked of
+/// its provider, and shown in a tab when it has told what it found: both views lead to the
+/// source.
+#[gpui::test]
+fn a_run_configuration_is_recorded_and_its_profile_shown(cx: &mut TestAppContext) {
+    use crate::profile_tab::{By, ProfileTab, Shown};
+    use std::{cell::RefCell, rc::Rc};
+    let folder = TestFolder::new("profile", &["cards.toml", "deck.rs"]);
+    let home = folder.0.canonicalize().unwrap();
+    let deck = home.join("deck.rs");
+    std::fs::write(&deck, "one\ntwo\nthree\nfour\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let asked: Rc<RefCell<Vec<ProfileRequest>>> = Rc::default();
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", cards).unwrap();
+        let runs = cx.default_global::<RunConfigurations>();
+        let kinds = vec!["cards".into()];
+        runs.register("acme", kinds, |_, _| {}).unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    let can = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.can_profile(cx))
+    };
+    let deal = RunConfiguration {
+        id: "deal".into(),
+        label: "Deal".into(),
+        program: "deal".into(),
+        args: Vec::new(),
+        cwd: None,
+        env: Vec::new(),
+        debug: None,
+    };
+    wait_until(&workspace, "the project is found", cx, &|cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_project_roots(cx);
+            workspace.sync_run_roots(cx);
+            let runs = cx.global_mut::<RunConfigurations>();
+            runs.set("acme", &home, vec![deal.clone()])
+        })
+    });
+
+    // With no profiler, and with one of another kind of project, there is nothing to choose.
+    assert!(!can(cx));
+    let profiler = |id: &str, kind: &str, measures: Vec<ProfileMeasure>| Profiler {
+        id: id.into(),
+        name: id.to_uppercase(),
+        kinds: vec![kind.into()],
+        measures,
+    };
+    let (cpu, memory) = (ProfileMeasure::Cpu, ProfileMeasure::Memory);
+    cx.update(|_, cx| {
+        let all = cx.default_global::<Profilers>();
+        let other = vec![profiler("other", "chess", vec![cpu])];
+        all.register("other", other, |_, _| {}).unwrap();
+    });
+    assert!(!can(cx));
+    let log = asked.clone();
+    cx.update(|_, cx| {
+        let all = cx.default_global::<Profilers>();
+        let its = vec![
+            profiler("counter", "cards", vec![cpu]),
+            profiler("heap", "cards", vec![cpu, memory]),
+        ];
+        let ask = move |request, _: &mut App| log.borrow_mut().push(request);
+        all.register("acme", its, ask).unwrap();
+        assert!(all.register("acme", Vec::new(), |_, _| {}).is_err());
+        cx.refresh_windows();
+    });
+    cx.run_until_parked();
+
+    // Chooses the one called so, and gives its tab and what the provider was asked.
+    let record = |name: &str, cx: &mut gpui::VisualTestContext| {
+        cx.dispatch_action(PickProfile);
+        cx.run_until_parked();
+        let rows = workspace.read_with(cx, |workspace, cx| {
+            let (picker, _) = workspace.command_palette.as_ref().unwrap();
+            let rows = picker.read(cx).rows().map(ToString::to_string);
+            rows.collect::<Vec<_>>()
+        });
+        let expected = [
+            "Deal: CPU (COUNTER)",
+            "Deal: CPU (HEAP)",
+            "Deal: Memory (HEAP)",
+        ];
+        assert_eq!(rows, expected);
+        cx.simulate_input(name);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let tab = workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.area.pane.read(cx).active_view().unwrap().clone();
+            view.downcast::<ProfileTab>().unwrap()
+        });
+        (tab, asked.borrow_mut().pop().unwrap())
+    };
+    let (tab, request) = record("memory", cx);
+    assert_eq!(
+        active_tab(&workspace, cx),
+        ("Profile: Deal: Memory".into(), false)
+    );
+    let ProfileRequest::Start { profile, .. } = request.clone() else {
+        panic!("{request:?}")
+    };
+    let expected = ProfileRequest::Start {
+        profile,
+        profiler: "heap".into(),
+        measure: memory,
+        root: home.clone(),
+        configuration: Box::new(deal.clone()),
+    };
+    assert_eq!(request, expected);
+
+    // Stopped by the user, the provider is asked once to tell what there is.
+    click_named("profile-stop", cx);
+    assert_eq!(
+        asked.borrow_mut().split_off(0),
+        [ProfileRequest::Stop(profile)]
+    );
+    // Its button is gone: a click there does nothing.
+    click_named("profile-stop", cx);
+    assert!(asked.borrow().is_empty());
+
+    // It tells: `main` in a library calls `deal` and `shuffle`, which are in the project.
+    let mut builder = xm_profile::Builder::new(xm_profile::Unit::Bytes);
+    let frame = |name: &str, file: Option<&std::path::Path>, line| xm_profile::Frame {
+        name: name.into(),
+        module: None,
+        file: file.map(Into::into),
+        line,
+    };
+    let frames = vec![
+        frame("main", None, None),
+        frame("deal", Some(&deck), Some(1)),
+        frame("shuffle", Some(&deck), Some(3)),
+    ];
+    builder.add_frames(frames).unwrap();
+    builder.add_sample(&[0, 1], 1000).unwrap();
+    builder.add_sample(&[0, 1, 2], 2000).unwrap();
+    builder.add_sample(&[0, 2], 1000).unwrap();
+    let found = builder.finish();
+    cx.update(|_, cx| {
+        // Not one of another provider, and only once.
+        finish_profile("other", profile, Err("not mine".into()), cx);
+        finish_profile("acme", profile, Ok(found.clone()), cx);
+        finish_profile("acme", profile, Err("again".into()), cx);
+    });
+    cx.run_until_parked();
+
+    // Drawn at once in the width there is, without anything else being done.
+    let drawn = tab.read_with(cx, |tab, _| tab.rows.clone().unwrap());
+    assert!(drawn.0 > gpui::px(0.0));
+    assert_eq!(drawn.2.len(), 3);
+
+    // The place of a box, by its call: a row under the one that called it.
+    let graph = cx.debug_bounds("flame-graph").unwrap();
+    let place = |row: f32, share: f32| {
+        let x = graph.left() + graph.size.width * share;
+        gpui::point(x, graph.top() + gpui::px(20.0 * row + 8.0))
+    };
+    let hovered = |cx: &mut gpui::VisualTestContext| {
+        tab.read_with(cx, |tab, _| {
+            let call = &found.calls()[tab.hovered?];
+            Some(found.functions()[call.function].frame.name.clone())
+        })
+    };
+    let none = Modifiers::default();
+    for (at, name) in [
+        (place(0.0, 0.9), Some("main")),
+        (place(1.0, 0.5), Some("deal")),
+        (place(1.0, 0.9), Some("shuffle")),
+        (place(2.0, 0.4), Some("shuffle")),
+        (place(2.0, 0.9), None),
+    ] {
+        cx.simulate_mouse_move(at, None, none);
+        cx.run_until_parked();
+        assert_eq!(hovered(cx).as_deref(), name);
+    }
+
+    // A click gives a call all the width; Escape gives it back.
+    cx.simulate_click(place(1.0, 0.5), none);
+    cx.run_until_parked();
+    cx.simulate_mouse_move(place(1.0, 0.99), None, none);
+    cx.run_until_parked();
+    assert_eq!(hovered(cx).as_deref(), Some("deal"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |tab, _| tab.zoomed), None);
+    cx.simulate_click(place(1.0, 0.5), none);
+    cx.run_until_parked();
+    click_named("profile-reset", cx);
+    assert_eq!(tab.read_with(cx, |tab, _| tab.zoomed), None);
+
+    // With the command key it goes to the source.
+    let line = |cx: &mut gpui::VisualTestContext| {
+        let title = active_tab(&workspace, cx).0;
+        workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.active_editor(cx).unwrap().read(cx);
+            let cursor = editor.selections().primary().head();
+            let buffer = editor.buffer();
+            (title, buffer.offset_to_point(cursor).unwrap().line)
+        })
+    };
+    cx.simulate_click(place(1.0, 0.5), Modifiers::secondary_key());
+    cx.run_until_parked();
+    assert_eq!(line(cx), ("deck.rs".into(), 1));
+
+    // The functions, by what they weigh themselves and with what they call.
+    let back = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_tab(tab.entity_id(), window, cx);
+        });
+        cx.run_until_parked();
+    };
+    back(cx);
+    click_named("profile-Functions", cx);
+    let names = |cx: &mut gpui::VisualTestContext| {
+        tab.read_with(cx, |tab, _| {
+            assert_eq!(tab.shown, Shown::Functions);
+            let functions = tab.functions.iter();
+            let names = functions.map(|at| found.functions()[*at].frame.name.clone());
+            (tab.by, names.collect::<Vec<_>>())
+        })
+    };
+    let own = ["shuffle", "deal", "main"].map(String::from).to_vec();
+    assert_eq!(names(cx), (By::Own, own));
+    click_named("profile-by-Total", cx);
+    let total = ["main", "shuffle", "deal"].map(String::from).to_vec();
+    assert_eq!(names(cx), (By::Total, total));
+    click_named("profile-function-1", cx);
+    assert_eq!(line(cx), ("deck.rs".into(), 3));
+    back(cx);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(line(cx), ("deck.rs".into(), 1));
+
+    // A source that is not here is told, and the profile stays.
+    std::fs::rename(&deck, home.join("gone.rs")).unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        let editor = workspace.open_files[0].views[0];
+        workspace.close_view(editor, window, cx);
+    });
+    back(cx);
+    cx.simulate_keystrokes("home down enter");
+    cx.run_until_parked();
+    assert_eq!(active_tab(&workspace, cx).0, "Profile: Deal: Memory");
+    let told = cx.update(|_, cx| {
+        let center = NotificationCenter::global(cx).read(cx);
+        center.shown().last().unwrap().1.text.to_string()
+    });
+    assert!(
+        told.starts_with("The source is not on this machine"),
+        "{told}"
+    );
+
+    // One that failed says why, and one whose tab is closed is not waited for.
+    let (_, request) = record("counter", cx);
+    let ProfileRequest::Start { profile, .. } = request else {
+        panic!("{request:?}")
+    };
+    cx.update(|_, cx| finish_profile("acme", profile, Err("no cards".into()), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("profile-failed").is_some());
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert_eq!(asked.borrow().len(), 0);
+    let (closed, request) = record("counter", cx);
+    let ProfileRequest::Start { profile, .. } = request else {
+        panic!("{request:?}")
+    };
+    drop(closed);
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert_eq!(asked.borrow()[..], [ProfileRequest::Stop(profile)]);
+    cx.update(|_, cx| finish_profile("acme", profile, Ok(found.clone()), cx));
+}

@@ -9192,6 +9192,7 @@ dependencies = [
  "xm_lsp",
  "xm_markdown",
  "xm_process",
+ "xm_profile",
  "xm_project",
  "xm_run",
  "xm_settings",

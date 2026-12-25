@@ -74,6 +74,7 @@ mod file_moves;
 mod file_nesting;
 mod file_tab;
 mod files;
+mod flame_graph;
 mod fuzzy;
 mod fuzzy_path;
 mod go_to_file;
@@ -132,6 +133,8 @@ mod problem_marks;
 mod problem_patterns;
 mod problem_steps;
 mod problems_panel;
+mod profile_tab;
+mod profilers;
 mod project;
 mod project_folders;
 mod project_roots;
@@ -267,6 +270,9 @@ pub use plugin_commands::{
 pub use problem_marks::register_problem_settings;
 pub use problem_patterns::{ProblemPattern, ProblemPatterns};
 pub use problems_panel::ProblemsPanel;
+pub use profilers::{
+    ProfileId, ProfileMeasure, ProfileRequest, Profiler, Profilers, finish_profile,
+};
 pub use project_roots::{OpenProjects, ProjectKindRegistry};
 pub use rail::register_rail_settings;
 pub use recent_folders::{
@@ -403,6 +409,7 @@ actions!(
         StopWatchingTests,
         RunLast,
         PickRun,
+        PickProfile,
         EditRunConfigurations,
         AddRunConfiguration,
         StopRun,
@@ -662,6 +669,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.run_configuration",
         "Run: Run Configuration\u{2026}",
         PickRun,
+    )?;
+    registry.register(
+        "workspace.profile_configuration",
+        "Run: Profile\u{2026}",
+        PickProfile,
     )?;
     registry.register(
         "workspace.edit_run_configurations",

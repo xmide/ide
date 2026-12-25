@@ -59,9 +59,10 @@ use xm_workspace::{
     DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest, GivenCommand,
     GrammarRegistry, LanguageIcons, LanguageIdRegistry, LanguageServerRegistry, Notification,
     NotificationCenter, NotificationLevel, OpenProjects, OutputChannels, OwnerIcon, OwnerIcons,
-    PanelButton, PanelIcon, PanelProjects, Progress, ProjectKindRegistry, RunConfigurations,
-    RunDiscovery, RunId, SavedView, SecondarySidePanelRegistry, SidePanelRegistry, TestRequest,
-    Tests, ViewTabRestorers, Workspace,
+    PanelButton, PanelIcon, PanelProjects, ProfileId, ProfileMeasure, ProfileRequest, Profiler,
+    Profilers, Progress, ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId, SavedView,
+    SecondarySidePanelRegistry, SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
+    finish_profile,
 };
 
 mod convert;
@@ -880,6 +881,7 @@ impl Plugins {
                 register_decorator(&manifest, cx);
                 register_tests(&manifest, cx);
                 register_run(&manifest, cx);
+                register_profilers(&manifest, cx);
                 register_problems(&manifest, cx);
                 register_language_servers(&manifest, &folder, cx);
                 register_debuggers(&manifest, &folder, cx);
@@ -1089,8 +1091,12 @@ impl Plugins {
                 document,
                 error,
             } => eprintln!("xmide: [{plugin_id}] document {document} failed: {error}"),
-            // Nothing asks for a profile yet (TASK-617).
-            PluginEvent::ProfileFinished { .. } => {}
+            // What came of a profile is for the tab it was asked for (decision-92).
+            PluginEvent::ProfileFinished {
+                plugin_id,
+                profile,
+                result,
+            } => finish_profile(&plugin_id, ProfileId(profile), result, cx),
             // What a plugin says can be run is kept for its root (decision-36).
             PluginEvent::RunConfigurationsSet {
                 plugin_id,
@@ -1723,6 +1729,58 @@ fn register_run(manifest: &Manifest, cx: &mut App) {
     }
 }
 
+/// Makes a plugin that was just activated and has profilers a provider of profiles, under its
+/// id (decision-92): what the IDE asks goes to the plugin, on its thread.
+fn register_profilers(manifest: &Manifest, cx: &mut App) {
+    use xm_plugin_host::profiling::Measure;
+    if manifest.profilers.is_empty() {
+        return;
+    }
+    let profilers = manifest.profilers.iter().map(|it| Profiler {
+        id: it.id.clone(),
+        name: it.name.clone(),
+        kinds: it.projects.clone(),
+        measures: it.measures.iter().map(convert::measure).collect(),
+    });
+    let plugin_id = manifest.id.clone();
+    let ask = move |request: ProfileRequest, cx: &mut App| {
+        let plugins = cx.try_global::<Plugins>();
+        let runtime = plugins.and_then(|plugins| plugins.runtime.as_ref());
+        match (request, runtime) {
+            (
+                ProfileRequest::Start {
+                    profile,
+                    profiler,
+                    measure,
+                    root,
+                    configuration,
+                },
+                Some(runtime),
+            ) => {
+                let measure = match measure {
+                    ProfileMeasure::Cpu => Measure::Cpu,
+                    ProfileMeasure::Memory => Measure::Memory,
+                };
+                let told = convert::run_configuration_told(*configuration);
+                let id = &plugin_id;
+                runtime.start_profile(id, profile.0, profiler, measure, root, told);
+            }
+            (ProfileRequest::Stop(profile), Some(runtime)) => {
+                runtime.stop_profile(&plugin_id, profile.0);
+            }
+            (ProfileRequest::Start { profile, .. }, None) => {
+                let error = "the plugins are not running".to_string();
+                finish_profile(&plugin_id, profile, Err(error), cx);
+            }
+            (ProfileRequest::Stop(_), None) => {}
+        }
+    };
+    let registry = cx.default_global::<Profilers>();
+    if let Err(error) = registry.register(&manifest.id, profilers.collect(), ask) {
+        eprintln!("xmide: [{}] not asked for profiles: {error}", manifest.id);
+    }
+}
+
 /// Makes the languages of a plugin that was just activated known to the IDE, under the
 /// plugin's id: a file with one of a language's names is then a file of that language. Its
 /// grammar, if the plugin brings one, is read when the first of them is opened.
@@ -2037,6 +2095,10 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     if manifest.run.is_some() {
         let registry = cx.default_global::<RunConfigurations>();
         registry.unregister_owner(&manifest.id);
+    }
+    if !manifest.profilers.is_empty() {
+        cx.default_global::<Profilers>()
+            .unregister_owner(&manifest.id);
     }
     cx.refresh_windows();
 }

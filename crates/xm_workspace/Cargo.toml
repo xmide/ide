@@ -23,6 +23,7 @@ xm_ftp.workspace = true
 xm_icons.workspace = true
 xm_lsp.workspace = true
 xm_process.workspace = true
+xm_profile.workspace = true
 xm_markdown.workspace = true
 xm_project.workspace = true
 xm_run.workspace = true

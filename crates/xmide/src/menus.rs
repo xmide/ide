@@ -236,6 +236,7 @@ fn run() -> Menu {
     let items = vec![
         MenuItem::action("Run Configuration...", PickRun),
         MenuItem::action("Run Last", RunLast),
+        MenuItem::action("Profile...", PickProfile),
         MenuItem::action("Stop", StopRun),
         MenuItem::separator(),
         MenuItem::action("Start Debugging", StartDebugging),
