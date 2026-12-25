@@ -19,6 +19,8 @@ use xm_project::{ChangesPlace, SourceControlLayout};
 use xm_scm::{ChangedFile, FileState, Head, Repository};
 use xm_theme::{OneLine, ThemeColors};
 
+use crate::change_tabs::{ChangeOfFile, ShowChange};
+use crate::icon_button::row_button;
 use crate::rail::render_badge;
 use crate::source_control_actions::RunRepositoryAction;
 use crate::source_control_chosen::Chosen;
@@ -245,12 +247,14 @@ impl SourceControlPanel {
         });
     }
 
-    /// What a click or Enter does to a row: the file is opened, whatever else closes or
-    /// opens. The keyboard goes to the editor only if `focus_editor`.
-    fn activate(
+    /// What a click or Enter does to a row: what changed in the file is shown, or the file
+    /// if its group does not say what to compare, or that was asked for; whatever else
+    /// closes or opens. The keyboard goes there only if `how` says so.
+    pub(crate) fn activate(
         &mut self,
         index: usize,
-        focus_editor: bool,
+        how: ShowChange,
+        open_file: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -264,13 +268,15 @@ impl SourceControlPanel {
                 let repository = all.get(row.repository)?;
                 let file = repository.groups.get(group)?.files.get(file)?;
                 let path = repository.root.join(&file.path);
+                let change = ChangeOfFile::new(repository, &repository.groups[group], file);
                 // One kept inside another is a change of that: its own are where it is shown.
                 if let Some(inside) = all.iter().find(|it| it.root == path) {
                     let place = place(inside);
                     return Some(Err(rows.iter().position(|row| row.place == place)?));
                 }
                 // There is no file to open of one that was deleted.
-                (file.state != FileState::Deleted).then_some(Ok(path))
+                let path = (file.state != FileState::Deleted).then_some(path);
+                Some(Ok((change, path)))
             }),
             _ => {
                 self.set_open(row, row.is_open == Some(false), cx);
@@ -284,18 +290,25 @@ impl SourceControlPanel {
                     .scroll_to_item(repository, ScrollStrategy::Center);
                 None
             }
-            Some(Ok(path)) => Some(path),
+            Some(Ok(file)) => Some(file),
             None => None,
         };
-        let has_file = file.is_some();
-        if let Some(path) = file {
-            let _ = self.workspace.update(cx, |workspace, cx| {
+        // Where it goes back to, if it does not go to what is opened.
+        self.focus_handle.focus(window);
+        let Some((change, path)) = file else {
+            return;
+        };
+        let _ = self.workspace.update(cx, |workspace, cx| {
+            if !open_file && workspace.show_change(change, how, window, cx) {
+                return;
+            }
+            if let Some(path) = path {
                 workspace.open_file(&path, window, cx);
-            });
-        }
-        if !has_file || !focus_editor {
-            self.focus_handle.focus(window);
-        }
+                if !how.focus {
+                    self.focus_handle.focus(window);
+                }
+            }
+        });
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -320,7 +333,11 @@ impl SourceControlPanel {
                 at
             }
             ("enter", Some(at)) => {
-                self.activate(at, true, window, cx);
+                let how = ShowChange {
+                    focus: true,
+                    keep: false,
+                };
+                self.activate(at, how, false, window, cx);
                 return cx.stop_propagation();
             }
             _ => return,
@@ -417,6 +434,7 @@ impl SourceControlPanel {
                 if self.hovered == Some(index) {
                     // Before the letter of a file, or how many there are.
                     let end = words.pop();
+                    words.extend(self.open_file_button(index, row, all, cx));
                     words.extend(self.action_buttons(index, rows, all, cx));
                     words.extend(end);
                 }
@@ -425,6 +443,37 @@ impl SourceControlPanel {
             range.filter_map(render).collect()
         });
         shown.unwrap_or_default()
+    }
+
+    /// Opens the file of a row, as it is now, in place of what changed in it.
+    fn open_file_button(
+        &self,
+        index: usize,
+        row: &Row,
+        all: &[&Repository],
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let RowKind::File(group, file) = row.kind else {
+            return None;
+        };
+        let group = &all.get(row.repository)?.groups[group];
+        // Where nothing is compared a click on the row does that.
+        if group.files[file].state == FileState::Deleted || group.compare.is_none() {
+            return None;
+        }
+        let selector = format!("source-control-file-{index}");
+        let button = row_button(selector, "Open File".into(), Icon::Files, cx);
+        // The press is not the row's either: a move of the pointer would end it there.
+        let button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let button = button.on_click(cx.listener(move |this, _, window, cx| {
+            let how = ShowChange {
+                focus: true,
+                keep: true,
+            };
+            this.activate(index, how, true, window, cx);
+            cx.stop_propagation();
+        }));
+        Some(button.into_any_element())
     }
 
     /// A row without its words.
@@ -464,7 +513,13 @@ impl SourceControlPanel {
                 let keys = event.modifiers();
                 match keys.secondary() || keys.shift {
                     true => this.choose(index, keys.shift, cx),
-                    false => this.activate(index, false, window, cx),
+                    false => {
+                        let how = ShowChange {
+                            focus: false,
+                            keep: event.click_count() > 1,
+                        };
+                        this.activate(index, how, false, window, cx);
+                    }
                 }
             }))
             .on_mouse_down(

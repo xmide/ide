@@ -419,6 +419,31 @@ impl DiffTab {
         self.scrolled[other] = self.editors[other].read(cx).scrolled();
     }
 
+    pub(crate) fn has_text(&self, side: usize) -> bool {
+        matches!(self.sides[side].content, DiffContent::Text(_))
+    }
+
+    /// What the file is in the version of `side` is another now, or was not known.
+    pub(crate) fn set_content(
+        &mut self,
+        side: usize,
+        content: DiffContent,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match &content {
+            DiffContent::Text(text) => text.as_str(),
+            _ => "",
+        };
+        let shown = self.editors[side].read(cx).document().clone();
+        if shown.read(cx).buffer().text() != text {
+            shown.update(cx, |shown, cx| shown.reload(text, cx));
+        }
+        self.sides[side].content = content;
+        self.coloured[side] = None;
+        self.compare(cx);
+        cx.notify();
+    }
+
     /// Whether it compares what is saved of `document` with what is in its editors.
     fn is_of_saved(&self, document: &Entity<Document>) -> bool {
         let [old, new] = self.sides.each_ref().map(|side| &side.content);
@@ -843,11 +868,26 @@ impl Workspace {
             DiffContent::Edited(document) => self.editor_of_file(document, cx),
             _ => None,
         };
-        let tab = cx.new(|cx| DiffTab::new(sides, shown.is_some(), window, cx));
-        let title = tab.read(cx).title();
         let Some(shown) = shown else {
+            let tab = cx.new(|cx| DiffTab::new(sides, false, window, cx));
+            let title = tab.read(cx).title();
             return self.open_view_tab(title, CustomEditorView::new(tab, cx), window, cx);
         };
+        let editor = self.open_diff_of_file(sides, window, cx);
+        self.add_editor_of_file(&shown, &editor, cx);
+        editor.entity_id()
+    }
+
+    /// Opens a tab with two versions of a file, of which the new one is what is in its
+    /// editors, and gives the one it has for that: it is still to be made one of the file.
+    pub(crate) fn open_diff_of_file(
+        &mut self,
+        sides: [DiffSide; 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
+        let tab = cx.new(|cx| DiffTab::new(sides, true, window, cx));
+        let title = tab.read(cx).title();
         let editor = tab.read(cx).editors[1].clone();
         self.follow_editor(&editor, window, cx);
         let modified = editor.read(cx).is_modified(cx);
@@ -857,9 +897,8 @@ impl Workspace {
             pane.set_modified(editor.entity_id(), modified);
             cx.notify();
         });
-        self.add_editor_of_file(&shown, &editor, cx);
         self.focus_active_tab(window, cx);
-        editor.entity_id()
+        editor
     }
 
     /// A text editor of the open file that has `document`. `None` for one shown by an editor

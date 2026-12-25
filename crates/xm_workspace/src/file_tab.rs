@@ -51,6 +51,25 @@ pub(crate) struct OpenFile {
     pub(crate) document: Option<Entity<Document>>,
 }
 
+impl OpenFile {
+    /// One of which nothing is known but where it is, and with no tab yet.
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            views: Vec::new(),
+            format: None,
+            disk: None,
+            language: None,
+            syntax: None,
+            custom_editor: None,
+            as_text: false,
+            conflicts: None,
+            changes: ChangeMarks::default(),
+            document: None,
+        }
+    }
+}
+
 /// The text of a file that is already open, for the tab that takes over from its tabs.
 pub(crate) struct LoadedText {
     pub(crate) document: Entity<Document>,
@@ -59,7 +78,7 @@ pub(crate) struct LoadedText {
 }
 
 /// The text of a file that was read, for its first tab.
-fn loaded_text(read: TextFile, disk: Option<FileStamp>, cx: &mut App) -> LoadedText {
+pub(crate) fn loaded_text(read: TextFile, disk: Option<FileStamp>, cx: &mut App) -> LoadedText {
     LoadedText {
         document: cx.new(|_| Document::new(Buffer::from(read.text.as_str()))),
         format: read.format,
@@ -148,7 +167,7 @@ impl Workspace {
     /// Closes the untitled tabs of `pane` whose text was never edited: a file was opened
     /// there, which is what the user wanted. One that was typed in stays, also if it is
     /// empty again: there is something to undo.
-    fn close_unused_untitled_tabs(&self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
+    pub(crate) fn close_unused_untitled_tabs(&self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
         let is_unused = |view: &AnyView| {
             let id = view.entity_id();
             let has_file = self.open_files.iter().any(|file| file.views.contains(&id));
@@ -187,6 +206,8 @@ impl Workspace {
     ) {
         self.remember_recent_file(path);
         self.forget_closed_tabs(cx);
+        // What was still being read to be shown is not to cover this one.
+        self.opening_change = None;
         self.learn_opened_path(path, window, cx);
         // However the path is spelled: one file, one tab. The tab keeps the first spelling.
         if let Some(file) = self
@@ -230,17 +251,8 @@ impl Workspace {
             self.ask_default_editor(path, window, cx);
         }
         let mut file = OpenFile {
-            path: path.to_path_buf(),
-            views: Vec::new(),
-            format: None,
-            disk: None,
-            language: None,
-            syntax: None,
-            custom_editor: None,
             as_text: matches!(with, OpenWith::Text),
-            conflicts: None,
-            changes: ChangeMarks::default(),
-            document: None,
+            ..OpenFile::new(path.to_path_buf())
         };
         // An editor that shows the file its own way: the file is not read here.
         if let Some(editor) = editor.as_ref().filter(|editor| !editor.text_backed) {

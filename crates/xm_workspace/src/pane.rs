@@ -46,6 +46,9 @@ struct Tab {
     deleted: bool,
     /// The worst that is wrong in the file it shows: its title has the colour of that.
     problem: Option<Severity>,
+    /// It is there to have a look: the next one of its kind takes its place, unless the
+    /// user keeps it, with a double click or by changing something. Its title is slanted.
+    passing: bool,
 }
 
 /// What is carried while a tab is dragged, and drawn under the pointer: which tab it is.
@@ -270,6 +273,7 @@ impl Pane {
             modified: false,
             deleted: false,
             problem: None,
+            passing: false,
         });
         self.active = Some(self.tabs.len() - 1);
     }
@@ -291,7 +295,21 @@ impl Pane {
     pub fn set_modified(&mut self, view: EntityId, modified: bool) {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == view) {
             tab.modified = modified;
+            tab.passing &= !modified;
         }
+    }
+
+    /// Says whether the tab showing `view` is only there until the next of its kind. One with
+    /// unsaved changes never is.
+    pub(crate) fn set_passing(&mut self, view: EntityId, passing: bool) {
+        if let Some(index) = self.index_of(view) {
+            self.tabs[index].passing = passing && !self.tabs[index].modified;
+        }
+    }
+
+    /// Whether there is a tab showing `view`, and it is only there until the next.
+    pub(crate) fn is_passing(&self, view: EntityId) -> bool {
+        self.index_of(view).is_some_and(|it| self.tabs[it].passing)
     }
 
     /// Renames the tab showing `view`. Does nothing if no tab shows it.
@@ -520,6 +538,7 @@ impl Pane {
             modified,
             deleted,
             problem,
+            passing,
             ..
         } = &self.tabs[index];
         let state = match self.active == Some(index) {
@@ -605,8 +624,11 @@ impl Pane {
             .group(TAB)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
                     this.activate_tab(index);
+                    if event.click_count == 2 {
+                        this.set_passing(view, false);
+                    }
                     cx.emit(PaneEvent::ActiveTabChanged);
                     cx.notify();
                 }),
@@ -614,6 +636,7 @@ impl Pane {
             .child(
                 div()
                     .when(*deleted, |title| title.line_through())
+                    .when(*passing, |title| title.italic())
                     .when_some(*problem, |title, worst| {
                         title.text_color(mark_color(worst, &colors))
                     })

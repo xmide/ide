@@ -38,6 +38,7 @@ mod breadcrumbs;
 mod breakpoint_edit;
 mod breakpoints;
 mod call_hierarchy_panel;
+mod change_tabs;
 mod changed_lines;
 mod close;
 mod command_palette;
@@ -969,6 +970,9 @@ pub struct Workspace {
     chosen_run: Option<RunChoice>,
     /// How the changes of its repositories are shown.
     source_control_layout: xm_project::SourceControlLayout,
+    /// The tabs that show what changed in a file: see `change_tabs.rs`.
+    change_tabs: Vec<change_tabs::ChangeTab>,
+    opening_change: Option<change_tabs::OpeningChange>,
     /// Those buttons: see [`Workspace::place_run_controls`].
     run_controls: Entity<run_controls::RunControls>,
     /// The programs of run configurations started in this window: the last of each.
@@ -1197,6 +1201,8 @@ impl Workspace {
         // And what the open files are compared with may be another.
         cx.observe_global::<SourceControl>(Self::sync_changed_lines)
             .detach();
+        cx.observe_global_in::<SourceControl>(window, Self::sync_change_tabs)
+            .detach();
         // How the tests stand is shown in the gutter of their files.
         cx.observe_global::<Tests>(Self::sync_test_markers).detach();
         cx.observe_global::<Tests>(|_, cx| tests_panel::count_failed_tests(cx))
@@ -1253,6 +1259,8 @@ impl Workspace {
             run_file_problem_place: Default::default(),
             chosen_run: None,
             source_control_layout: Default::default(),
+            change_tabs: Vec::new(),
+            opening_change: None,
             run_controls,
             runs: Vec::new(),
             run_chains: Vec::new(),
