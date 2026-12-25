@@ -676,7 +676,7 @@ fn render_words(
     let repository = *all.get(row.repository)?;
     // What is beside a name gives way before the name does.
     let muted = |words: SharedString| {
-        let mut words = div().one_line().child(words);
+        let mut words = div().one_line(words);
         words.style().flex_shrink = Some(1000.0);
         words.min_w_0().text_color(colors.text_muted)
     };
@@ -687,16 +687,16 @@ fn render_words(
     let words = match &row.kind {
         RowKind::Repository => {
             let mut words = repository_words(repository, all).into_iter();
-            let name = div().min_w_0().one_line().font_weight(FontWeight::SEMIBOLD);
+            let name = div().min_w_0().font_weight(FontWeight::SEMIBOLD);
             let changes = repository.groups.iter().map(|it| it.files.len()).sum();
             let badge = (changes > 0).then(|| render_badge(changes, &colors).into_any_element());
-            let name = name.child(words.next()?).into_any_element();
+            let name = name.one_line(words.next()?).into_any_element();
             let words = words.map(|it| muted(it.into()).into_any_element());
             // What is said of the head gives way to it.
             let running = cx.try_global::<SourceControl>();
             let running = running.and_then(|it| it.running_in(repository.id));
             let running = running.map(|title| {
-                let title = div().min_w_0().one_line().child(title);
+                let title = div().min_w_0().one_line(title);
                 title.text_color(colors.accent).into_any_element()
             });
             let words = std::iter::once(name).chain(words).chain(running);
@@ -707,13 +707,13 @@ fn render_words(
         RowKind::Message(_) => return None,
         RowKind::Group(at) => {
             let group = repository.groups.get(*at)?;
-            let label = div().min_w_0().one_line().child(group.label.clone());
+            let label = div().min_w_0().one_line(group.label.clone());
             let count = render_badge(group.files.len(), &colors);
             vec![label.into_any_element(), end(), count.into_any_element()]
         }
         RowKind::Folder(_, name) => {
             let picture = folder_icon(row.is_open == Some(true), theme);
-            let name = div().min_w_0().one_line().child(name.clone());
+            let name = div().min_w_0().one_line(name.clone());
             vec![
                 picture.image(PICTURE, is_light).into_any_element(),
                 name.into_any_element(),
@@ -729,7 +729,7 @@ fn render_words(
             let plugins_first = crate::themes::plugin_icons_first(cx);
             let picture = file_icon(&name, theme, of_plugin.as_ref(), plugins_first);
             let is_gone = file.state == FileState::Deleted;
-            let name = div().min_w_0().one_line().text_color(color).child(name);
+            let name = div().min_w_0().text_color(color).one_line(name);
             let name = name.when(is_gone, |name| name.line_through());
             let letter = div().flex_none().text_color(color).child(letter);
             vec![

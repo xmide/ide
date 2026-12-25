@@ -49,22 +49,6 @@ pub fn field(cx: &App) -> Div {
         .bg(colors.input_background)
 }
 
-/// A text held to one line, which ends in an ellipsis where it is cut.
-pub trait OneLine: Styled + Sized {
-    /// As `truncate()` is meant to: GPUI 0.2 keeps the first layout of a text that may not
-    /// wrap, so in a box whose width is not fixed such a text is cut with no ellipsis. One
-    /// that may wrap is laid out again for the width it gets, and one line of it is kept.
-    #[must_use]
-    fn one_line(self) -> Self {
-        self.overflow_hidden()
-            .whitespace_normal()
-            .line_clamp(1)
-            .text_ellipsis()
-    }
-}
-
-impl<E: Styled> OneLine for E {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,16 +75,5 @@ mod tests {
                 assert_eq!(style.border_color, Some(colors.surface_border));
             }
         });
-    }
-
-    #[test]
-    fn a_text_on_one_line_may_wrap_and_ends_in_an_ellipsis() {
-        // What makes GPUI lay it out again for its width, and cut it with the ellipsis.
-        let mut text = div().one_line();
-        let style = text.style().text.clone().unwrap();
-        assert_eq!(style.white_space, Some(gpui::WhiteSpace::Normal));
-        assert_eq!(style.line_clamp, Some(1));
-        let overflow = style.text_overflow.clone();
-        assert!(matches!(overflow, Some(gpui::TextOverflow::Truncate(end)) if end == "…"));
     }
 }

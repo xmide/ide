@@ -90,10 +90,7 @@ impl Workspace {
             cx.listener(move |this, _, window, cx| this.show_server_output(serial, window, cx)),
         );
         let dot = div().flex_none().size(px(8.0)).rounded_full();
-        let muted = |text: SharedString| {
-            let text = div().text_color(colors.text_muted).child(text);
-            text.one_line()
-        };
+        let muted = |text: SharedString| div().text_color(colors.text_muted).one_line(text);
         let name = div().flex().gap_2().child(row.name);
         let name = name.child(muted(state_name(row.state).into()));
         div()

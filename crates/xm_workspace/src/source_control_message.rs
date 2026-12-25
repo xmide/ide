@@ -278,12 +278,7 @@ impl SourceControlPanel {
         };
         let run = main.map(|(id, title)| {
             let run = part("run").flex_1().min_w_0().px_2();
-            let title = div()
-                .flex_1()
-                .min_w_0()
-                .text_center()
-                .one_line()
-                .child(title);
+            let title = div().flex_1().min_w_0().text_center().one_line(title);
             run.child(title)
                 .on_click(cx.listener(move |_, _, _, cx| run_message_action(repository, &id, cx)))
         });

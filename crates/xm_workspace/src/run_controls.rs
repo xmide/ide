@@ -322,7 +322,7 @@ impl Workspace {
                     this.open_header_menu(choices.map(item).collect(), position, window, cx);
                 }),
             )
-            .child(div().flex_1().min_w_0().one_line().child(name.clone()))
+            .child(div().flex_1().min_w_0().one_line(name.clone()))
             .child(icon(Icon::ChevronDown, px(14.0), colors.text));
 
         let start = match running {
@@ -443,12 +443,11 @@ impl Workspace {
                 .debug_selector(|| "debug-state".into())
                 .min_w_0()
                 .max_w(px(240.0))
-                .one_line()
                 .text_size(px(12.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(colors.notification_warning)
                 // Some room before the buttons, which goes with the text.
-                .child(format!("{text}  "))
+                .one_line(format!("{text}  "))
         });
         let buttons = controls.len();
         Some((div().children(state).children(controls), buttons))

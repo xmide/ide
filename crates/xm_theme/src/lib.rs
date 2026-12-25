@@ -17,6 +17,7 @@ mod builtin;
 mod color;
 mod controls;
 mod file;
+mod one_line;
 mod popup;
 
 use std::sync::Arc;
@@ -26,7 +27,8 @@ use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_text::SyntaxKind;
 
 pub use color::Color;
-pub use controls::{CONTROL_RADIUS, OneLine, button, field};
+pub use controls::{CONTROL_RADIUS, button, field};
+pub use one_line::OneLine;
 pub use popup::{POPUP_BORDER, POPUP_PADDING, popup, popup_row, tooltip};
 
 actions!(theme, [ToggleTheme]);

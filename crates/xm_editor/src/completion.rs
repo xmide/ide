@@ -312,7 +312,7 @@ impl Editor {
             let detail = item
                 .detail
                 .clone()
-                .map(|detail| div().text_color(colors.text_muted).one_line().child(detail));
+                .map(|detail| div().text_color(colors.text_muted).one_line(detail));
             let choose = cx.listener(move |editor, _: &MouseDownEvent, _window, cx| {
                 editor.apply_completion(Some(row), cx)
             });

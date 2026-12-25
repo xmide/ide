@@ -11,6 +11,7 @@ use gpui::{div, prelude::*};
 use serde_json::{Value, json};
 use xm_editor::Editor;
 use xm_project::DebugSessionId;
+use xm_theme::OneLine;
 
 use crate::debug_panel::render_variable;
 use crate::debug_variables::{DebugVariable, DebugVariables, names_of, variable, variables_in};
@@ -86,11 +87,11 @@ impl Render for ValueHover {
             let open = cx.listener(move |this, _, _, cx| this.open(reference, cx));
             // A long name of a type is cut before the value is.
             let kind = kind.map(|kind| {
-                let mut shown = div().min_w_0().truncate().text_color(colors.text_muted);
+                let mut shown = div().min_w_0().text_color(colors.text_muted);
                 shown.style().flex_shrink = Some(1000.0);
                 shown
                     .debug_selector(|| "hover-value-type".into())
-                    .child(kind)
+                    .one_line(kind)
             });
             render_variable("hover-value", index, &row, open, cx).children(kind)
         });

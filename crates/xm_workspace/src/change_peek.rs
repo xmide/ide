@@ -154,13 +154,7 @@ impl Render for ChangePeek {
             .items_center()
             .gap_1()
             .text_color(colors.text_muted)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .one_line()
-                    .child(self.title.clone()),
-            )
+            .child(div().flex_1().min_w_0().one_line(self.title.clone()))
             .children(self.can_revert.then_some(revert))
             .child(button("change-peek-previous", "↑", step(false)))
             .child(button("change-peek-next", "↓", step(true)))

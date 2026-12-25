@@ -213,21 +213,14 @@ impl Render for ContextMenu {
                         .w(ICON_ROW_WIDTH)
                         .gap(px(10.0))
                         .child(render_panel_icon(icon, px(19.0), colors.text, cx))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .one_line()
-                                .child(item.label.clone()),
-                        )
+                        .child(div().flex_1().min_w_0().one_line(item.label.clone()))
                         .child(
                             div()
                                 .flex_none()
                                 .max_w(px(120.0))
-                                .one_line()
                                 .text_xs()
                                 .text_color(colors.text_muted)
-                                .child(from.clone()),
+                                .one_line(from.clone()),
                         ),
                 })
         });

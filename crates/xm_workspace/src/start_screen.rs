@@ -89,7 +89,7 @@ impl Workspace {
                 .hover(|style| style.bg(colors.list_selection_background))
                 .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
                 .child(icon(drawing, px(19.0), colors.accent))
-                .child(div().flex_1().min_w_0().one_line().child(name))
+                .child(div().flex_1().min_w_0().one_line(name))
                 .children(keys.map(|keys| {
                     div()
                         .debug_selector(|| format!("start-keys-{id}"))

@@ -379,13 +379,12 @@ impl HistoryTab {
                 this.focus.focus(window);
                 this.choose(index, cx);
             }))
-            .child(div().one_line().child(when))
+            .child(div().one_line(when))
             .child(
                 div()
-                    .one_line()
                     .text_size(px(11.0))
                     .text_color(colors.text_muted)
-                    .child(from),
+                    .one_line(from),
             );
         Some(row)
     }

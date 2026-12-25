@@ -419,12 +419,12 @@ impl ProfileTab {
         let call = &profile.calls()[call];
         let function = &profile.functions()[call.function];
         let of = |weight| share_text(weight, profile);
-        let name = div().one_line().text_color(colors.text);
+        let name = div().text_color(colors.text);
         strip
-            .child(name.child(function.frame.name.clone()))
+            .child(name.one_line(function.frame.name.clone()))
             .child(div().flex_none().child(format!("{} total", of(call.total))))
             .child(div().flex_none().child(format!("{} own", of(call.own))))
-            .child(div().one_line().child(self.place_text(function)))
+            .child(div().one_line(self.place_text(function)))
     }
 
     /// Where a function is: from the project's folder, or the library it is in.
@@ -516,13 +516,12 @@ impl ProfileTab {
                     .min_w_0()
                     .flex()
                     .gap_3()
-                    .child(div().one_line().child(function.frame.name.clone()))
+                    .child(div().one_line(function.frame.name.clone()))
                     .child(
                         div()
                             .flex_1()
-                            .one_line()
                             .text_color(colors.text_muted)
-                            .child(self.place_text(function)),
+                            .one_line(self.place_text(function)),
                     ),
             )
             .child(weight(function.own))

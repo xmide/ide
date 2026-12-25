@@ -53,22 +53,18 @@ impl Workspace {
         let running = model.and_then(|it| it.running_in(repository.id));
         let colors = xm_theme::colors(cx);
         let drawing = icon(Icon::GitBranch, px(13.0), colors.frame_text);
-        let text = div().max_w(px(220.0)).one_line().child(head.name.clone());
+        let text = div().max_w(px(220.0)).one_line(head.name.clone());
         let name = part(repository.id, "head", ActionOn::Head, Some(&head.name), cx);
         let name = name.min_w_0().child(drawing).child(text);
         let operation = head.operation.as_ref().map(|operation| {
-            let operation = div()
-                .max_w(px(160.0))
-                .min_w_0()
-                .one_line()
-                .child(operation.clone());
+            let operation = div().max_w(px(160.0)).min_w_0().one_line(operation.clone());
             operation.debug_selector(|| "repository-operation".into())
         });
         let counts = counts_words(head).map(|counts| {
             let part = part(repository.id, "upstream", ActionOn::Upstream, None, cx);
             part.flex_none().child(counts)
         });
-        let running = running.map(|it| div().max_w(px(160.0)).min_w_0().one_line().child(it));
+        let running = running.map(|it| div().max_w(px(160.0)).min_w_0().one_line(it));
         let all = div().min_w_0().flex().items_center().gap_2();
         let all = all.child(name).children(operation).children(counts);
         Some(all.children(running).into_any_element())

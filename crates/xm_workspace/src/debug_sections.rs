@@ -87,10 +87,9 @@ impl DebugPanel {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .one_line()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(section.title()),
+                    .one_line(section.title()),
             )
             .children(buttons);
         let mut section = vec![header.into_any_element()];

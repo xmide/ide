@@ -170,8 +170,7 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .one_line()
-                    .child("Search files, commands and symbols"),
+                    .one_line("Search files, commands and symbols"),
             )
             .children(shortcut.map(|keys| {
                 div()

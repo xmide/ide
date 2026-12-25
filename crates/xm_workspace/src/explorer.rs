@@ -1204,7 +1204,7 @@ impl Explorer {
                     _ => None,
                 };
                 let label = match shown {
-                    Shown::Label(label) => label.into_any_element(),
+                    Shown::Label(label) => div().min_w_0().one_line(label).into_any_element(),
                     // The shared field, as tall as its row, with the border of what is
                     // being typed in.
                     Shown::NameField => xm_theme::field(cx)
@@ -1224,9 +1224,8 @@ impl Explorer {
                         .flex_1()
                         .min_w_0()
                         .px_1()
-                        .one_line()
                         .text_color(colors.notification_error)
-                        .child(message)
+                        .one_line(message)
                         .into_any_element(),
                 };
                 let label = match marks[index] {
@@ -1243,7 +1242,7 @@ impl Explorer {
                             .flex()
                             .gap_2()
                             .text_color(mark_color(mark.worst, &colors))
-                            .child(div().flex_1().min_w_0().one_line().child(label))
+                            .child(div().flex_1().min_w_0().child(label))
                             .child(div().debug_selector(|| selector).flex_none().child(count))
                             .into_any_element()
                     }

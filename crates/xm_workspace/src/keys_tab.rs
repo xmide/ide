@@ -239,8 +239,10 @@ impl KeysTab {
     fn render_row(&self, index: usize, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = xm_theme::colors(cx);
         let problem = row.problem.clone().map(|problem| {
-            let shown = div().flex_1().min_w_0().one_line();
-            shown.text_color(colors.notification_warning).child(problem)
+            let shown = div().flex_1().min_w_0();
+            shown
+                .text_color(colors.notification_warning)
+                .one_line(problem)
         });
         let command = div()
             .flex_1()

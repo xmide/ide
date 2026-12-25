@@ -410,9 +410,8 @@ fn rail_entry(
             .debug_selector(|| label)
             .max_w_full()
             .px(px(3.0))
-            .one_line()
             .font_weight(weight)
-            .child(title.clone())
+            .one_line(title.clone())
     });
     div()
         .id(SharedString::from(entry.clone()))

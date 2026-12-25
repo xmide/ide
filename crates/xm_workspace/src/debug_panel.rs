@@ -592,11 +592,10 @@ impl DebugPanel {
                     let why = paused_text(Some(&stop.reason));
                     div()
                         .max_w(relative(0.6))
-                        .one_line()
                         .debug_selector(|| "call-stack-why".into())
                         .text_xs()
                         .text_color(colors.debug_stopped_line)
-                        .child(why)
+                        .one_line(why)
                 });
                 let id = *id;
                 let workspace = self.workspace.clone();
@@ -613,7 +612,7 @@ impl DebugPanel {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().one_line().child(name.clone()))
+                    .child(div().flex_1().min_w_0().one_line(name.clone()))
                     .children(why)
                     .into_any_element()
             }
@@ -642,7 +641,7 @@ impl DebugPanel {
                         .gap_1()
                         .text_xs()
                         .text_color(colors.text_muted)
-                        .child(div().min_w_0().one_line().child(file.to_owned()))
+                        .child(div().min_w_0().one_line(file.to_owned()))
                         .child(line)
                 });
                 let workspace = self.workspace.clone();
@@ -663,7 +662,7 @@ impl DebugPanel {
                             workspace.go_to_frame(thread, index, window, cx)
                         });
                     })
-                    .child(div().flex_1().min_w_0().one_line().child(name.clone()))
+                    .child(div().flex_1().min_w_0().one_line(name.clone()))
                     .children(place)
                     .into_any_element()
             }

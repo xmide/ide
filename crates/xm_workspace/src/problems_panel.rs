@@ -579,7 +579,7 @@ fn related_row<E: ParentElement>(
     let message = message.lines().next().unwrap_or_default().to_owned();
     let (name, _) = file_words(&path, &FileNames::default());
     let muted = || div().flex_none().text_color(colors.text_muted);
-    let row = row.child(div().min_w_0().one_line().child(message));
+    let row = row.child(div().min_w_0().one_line(message));
     Some(
         row.child(muted().child(name))
             .child(muted().child(place_words(start))),
@@ -600,7 +600,7 @@ fn problem_row<E: ParentElement>(row: E, listed: &ListedProblem, colors: &ThemeC
     let place = place_words(listed.start());
     let muted = |text: String| div().flex_none().text_color(colors.text_muted).child(text);
     row.child(icon(drawing, px(14.0), color))
-        .child(div().min_w_0().one_line().child(message.to_owned()))
+        .child(div().min_w_0().one_line(message.to_owned()))
         .child(muted(about))
         .child(muted(place))
 }

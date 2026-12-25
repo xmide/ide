@@ -292,9 +292,8 @@ impl Render for SearchEverywhere {
             div()
                 .flex_none()
                 .max_w_1_2()
-                .one_line()
                 .text_color(colors.text_muted)
-                .child(text)
+                .one_line(text)
         };
         let mut list = Vec::new();
         let mut row = 0;
@@ -332,7 +331,7 @@ impl Render for SearchEverywhere {
                     }
                     Group::Symbols => {
                         let symbol = &self.found_symbols[of_group];
-                        let name = div().one_line().child(symbol.name.clone());
+                        let name = div().one_line(symbol.name.clone());
                         line.child(name).child(muted(self.place_of(symbol).into()))
                     }
                 };

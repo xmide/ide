@@ -686,8 +686,8 @@ impl DiffTab {
         let title = |side: usize| {
             let its = &self.sides[side];
             let name = has_moved.then(|| SharedString::from(tab_title(&its.path)));
-            let name = name.map(|name| div().one_line().text_color(colors.text).child(name));
-            let title = div().one_line().child(its.title.clone());
+            let name = name.map(|name| div().text_color(colors.text).one_line(name));
+            let title = div().one_line(its.title.clone());
             name.into_iter().chain([title])
         };
         let titles: Vec<Div> = match one {
