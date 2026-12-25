@@ -30200,20 +30200,107 @@ fn the_history_tab_follows_its_file(cx: &mut TestAppContext) {
     let to = root.join("b.txt");
     std::fs::rename(&path, &to).unwrap();
     std::fs::write(&to, [0xff, 0xfe, 0x00]).unwrap();
-    workspace.update(cx, |workspace, cx| {
-        workspace.move_open_files(&path, &to, cx)
-    });
+    let renamed =
+        |from: &std::path::Path, to: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+            workspace.update(cx, |workspace, cx| {
+                workspace
+                    .keeper(cx)
+                    .unwrap()
+                    .renamed([(from, to)].into_iter());
+                workspace.move_open_files(from, to, cx)
+            });
+            cx.run_until_parked();
+        };
+    renamed(&path, &to, cx);
     cx.run_until_parked();
     assert_eq!(active_tab(&workspace, cx), ("History: b.txt".into(), false));
     restore(cx);
     assert_eq!(active_tab(&workspace, cx).0, "Untitled-2");
-    // The history of the new name is another, in a tab of its own.
+    // The history of the new name is the same, in the same tab.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.show_history(&to, window, cx)
     });
     cx.run_until_parked();
     let tabs = workspace.read_with(cx, |workspace, _| workspace.history_tabs.len());
-    assert_eq!(tabs, 2);
+    assert_eq!(tabs, 1);
+
+    // The folder it is in is renamed in the Explorer, or undone: it goes on with it.
+    let versions = tab.read_with(cx, |tab, _| tab.versions.clone());
+    assert!(!versions.is_empty());
+    let (deep, moved) = (root.join("deep"), root.join("moved"));
+    std::fs::create_dir(&deep).unwrap();
+    std::fs::rename(&to, deep.join("b.txt")).unwrap();
+    renamed(&to, &deep.join("b.txt"), cx);
+    std::fs::rename(&deep, &moved).unwrap();
+    renamed(&deep, &moved, cx);
+    let of = |path: PathBuf| xm_project::HistoryFile {
+        machine: None,
+        path,
+    };
+    let history = xm_project::History::new(kept.0.clone());
+    assert_eq!(history.versions(&of(moved.join("b.txt"))), versions);
+    assert_eq!(history.versions(&of(path)), []);
+    assert_eq!(tab.read_with(cx, |tab, _| tab.versions.clone()), versions);
+}
+
+/// An edit renames a file, puts another in its place and writes both: the versions of each
+/// are its own. Undone, they are where they were.
+#[gpui::test]
+fn the_history_of_a_file_an_edit_renames_goes_with_it(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let folder = TestFolder::new("history-edit", &["a.txt"]);
+    let kept = TestFolder::new("history-edit-kept", &[]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    std::fs::write(root.join("a.txt"), "old\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let explorer = explorer_of(&workspace, cx);
+    cx.update(|_, cx| cx.set_global(LocalHistory::new(kept.0.clone(), cx)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap()
+    });
+    let uri = |name: &str| format!("file://{}", root.join(name).display());
+    let at = json!({"line": 0, "character": 0});
+    let write = |name: &str, text: &str| {
+        let edits = json!([{"range": {"start": at, "end": at}, "newText": text}]);
+        json!({"textDocument": {"uri": uri(name), "version": null}, "edits": edits})
+    };
+    let edit = json!({"documentChanges": [
+        {"kind": "rename", "oldUri": uri("a.txt"), "newUri": uri("b.txt")},
+        {"kind": "create", "uri": uri("a.txt")},
+        write("a.txt", "another"),
+        write("b.txt", "more "),
+    ]});
+    let edit = xm_lsp::workspace_edit(edit).unwrap();
+    let told = workspace.update_in(cx, |workspace, window, cx| {
+        let server = crate::workspace_edit::NO_SERVER;
+        workspace.apply_workspace_edit(server, &edit, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(applied(told), Ok(()));
+    let texts = |name: &str| -> Vec<String> {
+        let history = xm_project::History::new(kept.0.clone());
+        let path = root.join(name);
+        let of = xm_project::HistoryFile {
+            machine: None,
+            path,
+        };
+        let versions = history.versions(&of).into_iter();
+        versions.map(|it| history.text(&of, it).unwrap()).collect()
+    };
+    assert_eq!(texts("b.txt"), ["more old\n", "old\n"]);
+    assert!(texts("a.txt").contains(&"another".to_owned()));
+    assert!(!texts("a.txt").contains(&"old\n".to_owned()));
+
+    // What it had goes back with it. (What is saved right after takes the place of what was.)
+    explorer.update_in(cx, |explorer, window, _| explorer.focus_tree(window));
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "old\n"
+    );
+    assert!(texts("a.txt").contains(&"old\n".to_owned()));
+    assert_eq!(texts("b.txt"), [""; 0]);
 }
 
 /// Local History in the menu of the Explorer is that of the selected file; a folder has none.

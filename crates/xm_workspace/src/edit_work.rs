@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use xm_project::{Delete, FileFormat, FileTask, Files};
 
+use crate::kept::is_kept;
 use crate::local_history::Keeper;
 
 /// Taking something from a place, if it is anywhere, to a place, if it is to be anywhere:
@@ -31,23 +32,39 @@ pub(crate) fn carry(
     writes: Vec<Write>,
     writes_first: bool,
 ) -> FileTask<Result<(), String>> {
+    // The history of the files goes with them, before what is written where they are now is
+    // kept. What is only held, to be put back, keeps the name it had.
+    let renamed = move |keeper: Option<&Keeper>, steps: &[OwnedStep]| {
+        let renames = steps.iter().filter_map(|(from, to)| {
+            let renamed = from.as_deref().zip(to.as_deref());
+            renamed.filter(|(from, to)| !is_kept(from) && !is_kept(to))
+        });
+        if let Some(keeper) = keeper {
+            keeper.renamed(renames);
+        }
+    };
     Box::pin(async move {
         if writes_first {
             write_all(&files, keeper.as_ref(), &writes).await?;
             let taken = take_steps(&files, &steps).await;
-            if taken.is_err() {
-                write_back(&files, &writes).await;
+            match &taken {
+                Ok(()) => renamed(keeper.as_ref(), &steps),
+                Err(_) => write_back(&files, &writes).await,
             }
             return taken;
         }
         take_steps(&files, &steps).await?;
+        renamed(keeper.as_ref(), &steps);
         let written = write_all(&files, keeper.as_ref(), &writes).await;
         if written.is_err() {
             let back = steps
                 .iter()
                 .rev()
                 .map(|(from, to)| (to.clone(), from.clone()));
-            let _ = take_steps(&files, &back.collect::<Vec<_>>()).await;
+            let back = back.collect::<Vec<_>>();
+            if take_steps(&files, &back).await.is_ok() {
+                renamed(keeper.as_ref(), &back);
+            }
         }
         written
     })

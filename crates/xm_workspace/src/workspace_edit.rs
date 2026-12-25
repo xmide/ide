@@ -1413,6 +1413,9 @@ impl Workspace {
             // The tree still has it where it was.
             let old = this.entry_at(&from, cx);
             this.refresh_project(cx);
+            if let Some(keeper) = this.keeper(cx) {
+                keeper.renamed([(&*from, &*to)].into_iter());
+            }
             this.move_open_files(&from, &to, cx);
             this.tell_renamed_one(&from, &to, directory);
             if let (Some(explorer), Some(old)) = (explorer, old) {

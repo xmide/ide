@@ -15,6 +15,7 @@
 //! Everything here waits for the disk: it is to be called from a background thread, and
 //! changed by one at a time.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
@@ -236,6 +237,55 @@ impl History {
         Ok(true)
     }
 
+    /// Files, or folders with all that is in them, went from the first name of each of `renames`
+    /// to the second, one after another: the versions go on with the new names, with those
+    /// that these had. What cannot be moved stays with its old name.
+    pub fn rename(&mut self, renames: &[(HistoryFile, HistoryFile)]) {
+        // Every file that has versions is asked for its name, and only once.
+        let mut files = Vec::new();
+        for folder in folders_in(&self.folder) {
+            let its = whose_is(&folder).unwrap_or_default();
+            let Some((machine, path)) = its.split_once('\n') else {
+                continue;
+            };
+            let of = HistoryFile {
+                machine: (!machine.is_empty()).then(|| machine.to_owned()),
+                path: path.into(),
+            };
+            // Not one with a name that cannot be written as it is.
+            if self.folder_of(&of) == folder {
+                files.push(of);
+            }
+        }
+        for (from, to) in renames {
+            let (from, to) = (named_in_folder(from), named_in_folder(to));
+            if from == to {
+                continue;
+            }
+            let mut came = HashSet::new();
+            files.retain(|file| {
+                let inside = file.path.strip_prefix(&from.path).ok();
+                let Some(inside) = inside.filter(|_| file.machine == from.machine) else {
+                    return true;
+                };
+                let path = match inside.as_os_str().is_empty() {
+                    true => to.path.clone(),
+                    false => to.path.join(inside),
+                };
+                let machine = to.machine.clone();
+                let of = HistoryFile { machine, path };
+                let moved = move_versions(&self.folder_of(file), &self.folder_of(&of), &whose(&of));
+                if moved.is_err() {
+                    return true;
+                }
+                came.insert(of);
+                false
+            });
+            files.retain(|file| !came.contains(file));
+            files.extend(came);
+        }
+    }
+
     /// Deletes what is over `limits` at `now`: the versions that are too old and, if the
     /// rest is still too much, the oldest.
     pub fn clean(&mut self, now: SystemTime, limits: HistoryLimits) {
@@ -307,6 +357,43 @@ fn spelled_once(of: &HistoryFile) -> HistoryFile {
         of.path = real.unwrap_or(of.path);
     }
     of
+}
+
+/// The file with the folder it is in as the system spells it, and its own name as it is given:
+/// for a name that a file had, or has now.
+fn named_in_folder(of: &HistoryFile) -> HistoryFile {
+    let mut of = of.clone();
+    let folder = of.path.parent().filter(|_| of.machine.is_none());
+    let folder = folder.and_then(|folder| folder.canonicalize().ok());
+    if let Some((folder, name)) = folder.zip(of.path.file_name()) {
+        of.path = folder.join(name);
+    }
+    of
+}
+
+/// The versions in the folder `from` go to the folder `to`, and are of `whose` from now on. At
+/// every moment what is in each is of who it says.
+fn move_versions(from: &Path, to: &Path, whose: &str) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    match whose_is(to) {
+        Some(other) if other != whose => {
+            return Err(io::Error::other("another file has the same hash"));
+        }
+        Some(_) => {}
+        None => write_whole(to, OF, whose)?,
+    }
+    // The oldest first, for those of the same moment to stay in order.
+    for version in versions_in(from).into_iter().rev() {
+        let mut free = version;
+        while versions_in(to).iter().any(|it| it.at == free.at) {
+            free.at += 1;
+        }
+        fs::rename(from.join(version.name()), to.join(free.name()))?;
+    }
+    fs::remove_file(from.join(OF))?;
+    // Not with something else in it.
+    let _ = fs::remove_dir(from);
+    Ok(())
 }
 
 /// The bytes of a file, 0 if it is not there.
@@ -531,6 +618,76 @@ mod tests {
         // One of its own files, as when the folder it is in is open as a project.
         let own = folders_in(&kept.0.folder)[0].join(OF);
         assert!(!kept.keep(own.to_str().unwrap(), "x", Changed, 2));
+    }
+
+    #[test]
+    fn a_renamed_file_keeps_its_versions() {
+        let mut kept = Kept::new("renamed");
+        kept.keep("/p/a/one.rs", "1", Saved, 10);
+        kept.keep("/p/a/one.rs", "2", Saved, 50);
+        kept.keep("/p/a/in/two.rs", "3", Saved, 20);
+        kept.keep("/p/ab.rs", "4", Saved, 30);
+        let mut there = file("/p/a/one.rs");
+        there.machine = Some("ssh:build".into());
+        let at = UNIX_EPOCH + Duration::from_secs(40);
+        kept.0.keep(&there, "5", Saved, at, LIMITS).unwrap();
+
+        // A folder, with what is in it and nothing else.
+        let rename = |kept: &mut Kept, renames: &[(&str, &str)]| {
+            let renames = renames.iter().map(|(from, to)| (file(from), file(to)));
+            kept.0.rename(&renames.collect::<Vec<_>>());
+        };
+        rename(&mut kept, &[("/p/a", "/p/b")]);
+        let versions = |kept: &Kept, path: &str| -> Vec<(u64, String)> {
+            let all = kept.all(path).into_iter();
+            all.map(|(at, _, text)| (at / 1000, text)).collect()
+        };
+        assert_eq!(
+            versions(&kept, "/p/b/one.rs"),
+            [(50, "2".into()), (10, "1".into())]
+        );
+        assert_eq!(versions(&kept, "/p/b/in/two.rs"), [(20, "3".into())]);
+        assert_eq!(versions(&kept, "/p/ab.rs"), [(30, "4".into())]);
+        assert_eq!(versions(&kept, "/p/a/one.rs"), []);
+        assert_eq!(kept.0.versions(&there).len(), 1);
+
+        // A name that had versions has both, those of the same moment too.
+        kept.keep("/p/ab.rs", "6", Saved, 50);
+        rename(&mut kept, &[("/p/b/one.rs", "/p/ab.rs")]);
+        let texts = versions(&kept, "/p/ab.rs")
+            .into_iter()
+            .map(|(_, text)| text);
+        assert_eq!(texts.collect::<Vec<_>>(), ["2", "6", "4", "1"]);
+        // And back, and to where it is.
+        rename(&mut kept, &[("/p/ab.rs", "/p/b/one.rs")]);
+        rename(&mut kept, &[("/p/b/one.rs", "/p/b/one.rs")]);
+        assert_eq!(versions(&kept, "/p/b/one.rs").len(), 4);
+        // The old name starts again, with nothing in the way.
+        assert!(kept.keep("/p/ab.rs", "7", Saved, 60));
+        assert_eq!(versions(&kept, "/p/ab.rs"), [(60, "7".into())]);
+
+        // Two that change places, one after another.
+        let swap = [("/p/ab.rs", "/p/t"), ("/p/b", "/p/ab.rs"), ("/p/t", "/p/b")];
+        rename(&mut kept, &swap);
+        assert_eq!(versions(&kept, "/p/b"), [(60, "7".into())]);
+        assert_eq!(versions(&kept, "/p/ab.rs/one.rs").len(), 4);
+        assert_eq!(versions(&kept, "/p/t"), []);
+    }
+
+    /// Only the case of the name, where the system finds the file by both.
+    #[test]
+    fn a_file_whose_name_is_spelled_another_way_keeps_its_versions() {
+        let mut kept = Kept::new("case");
+        let folder = kept.0.folder.with_extension("files");
+        fs::create_dir_all(&folder).unwrap();
+        let (old, new) = (folder.join("readme.md"), folder.join("README.md"));
+        fs::write(&old, "1").unwrap();
+        kept.keep(old.to_str().unwrap(), "1", Saved, 10);
+        fs::rename(&old, &new).unwrap();
+        let of = |path: &Path| file(path.to_str().unwrap());
+        kept.0.rename(&[(of(&old), of(&new))]);
+        assert_eq!(kept.all(new.to_str().unwrap()).len(), 1);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

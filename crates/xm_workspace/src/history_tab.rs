@@ -90,7 +90,11 @@ impl HistoryTab {
             cx.observe_global::<LocalHistory>(|this, cx| {
                 let history = cx.try_global::<LocalHistory>();
                 let kept = history.and_then(LocalHistory::kept);
-                if this.real.is_none() || kept == this.real.as_ref() {
+                let real = this.real.as_ref();
+                let is_its = real.zip(kept).is_none_or(|(real, kept)| {
+                    real.machine == kept.machine && real.path.starts_with(&kept.path)
+                });
+                if is_its {
                     this.read(cx);
                 }
             }),
@@ -561,7 +565,6 @@ impl Workspace {
         let whose = (cx.weak_entity(), self.history_file(path));
         let mut open = open.filter(|tab| {
             let tab = tab.read(cx);
-            // Not that of a file that had another name: its versions are those of that name.
             tab.path == path && tab.of == whose.1
         });
         let open = open.find(|tab| self.pane_of(tab.entity_id(), cx).is_some());
@@ -644,8 +647,8 @@ impl Workspace {
         }
     }
 
-    /// The tabs with the history of the file at `from`, or of those in it, go on with the
-    /// file at `to`: its versions are those of the name it had.
+    /// The tabs with the history of the file at `from`, or of those in it, go on with the file
+    /// at `to`. What was kept of it goes there with [`Keeper::renamed`], said before.
     pub(crate) fn move_histories(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
         for tab in self
             .history_tabs
@@ -660,8 +663,16 @@ impl Workspace {
                 true => to.to_path_buf(),
                 false => to.join(inside),
             };
+            if let Some(history) = cx.try_global::<LocalHistory>() {
+                history.tell(self.history_file(&path));
+            }
             self.set_tab_title(tab.entity_id(), history_title(&path), cx);
-            tab.update(cx, |tab, _| tab.path = path);
+            let of = self.history_file(&path);
+            // Read again when they are there: what is shown stays until then.
+            tab.update(cx, |tab, _| {
+                (tab.path, tab.of, tab.real) = (path, of, None);
+                tab._reading = Task::ready(());
+            });
         }
     }
 }

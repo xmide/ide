@@ -95,6 +95,10 @@ struct ToKeep {
 
 enum Work {
     Keep(ToKeep),
+    /// Files or folders went from the first name of each to the second.
+    Rename(Vec<(HistoryFile, HistoryFile)>),
+    /// Everything asked for before is done: who shows this file, or one in this folder, is told.
+    Tell(HistoryFile),
     /// Everything asked for before is done: dropped then.
     Done(async_channel::Sender<()>),
 }
@@ -145,6 +149,17 @@ impl LocalHistory {
             while let Ok(work) = to_do.recv().await {
                 let next = match work {
                     Work::Keep(next) => next,
+                    Work::Rename(renames) => {
+                        history.rename(&renames);
+                        for (_, to) in &renames {
+                            drop(kept.try_send(History::real(to)));
+                        }
+                        continue;
+                    }
+                    Work::Tell(of) => {
+                        drop(kept.try_send(History::real(&of)));
+                        continue;
+                    }
                     Work::Done(done) => {
                         drop(done);
                         continue;
@@ -199,8 +214,15 @@ impl LocalHistory {
 }
 
 impl LocalHistory {
+    /// Tells who observes the global of `of`, a file or a folder, once all that was asked for
+    /// before is done: see [`Self::kept`].
+    pub(crate) fn tell(&self, of: HistoryFile) {
+        // Fails only when the application ends.
+        let _ = self.work.try_send(Work::Tell(of));
+    }
+
     /// The file that the global was changed for, when who observes it is told: something may
-    /// have been kept of it.
+    /// have been kept of it, or of what is in it if it is a folder.
     pub(crate) fn kept(&self) -> Option<&HistoryFile> {
         self.kept.as_ref()
     }
@@ -282,6 +304,20 @@ impl Keeper {
             at: SystemTime::now(),
             limits: self.limits,
         }));
+    }
+
+    /// Files, or folders with all that is in them, went from the first name of each to the
+    /// second, one after another: what was kept of them goes with them. To be said before
+    /// anything is kept of what is written there afterwards.
+    pub(crate) fn renamed<'a>(&self, renames: impl Iterator<Item = (&'a Path, &'a Path)>) {
+        let of = |path: &Path| HistoryFile {
+            machine: self.machine.clone(),
+            path: path.to_path_buf(),
+        };
+        let renames: Vec<_> = renames.map(|(from, to)| (of(from), of(to))).collect();
+        if !renames.is_empty() {
+            let _ = self.work.try_send(Work::Rename(renames));
+        }
     }
 
     /// The file at `path` had `before`, and the IDE wrote `after`.

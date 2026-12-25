@@ -493,6 +493,9 @@ impl Workspace {
             self.watch_loaded_directories();
         }
         self.refresh_project(cx);
+        if let Some(keeper) = self.keeper(cx) {
+            keeper.renamed([(from, to)].into_iter());
+        }
         self.move_open_files(from, to, cx);
         self.tell_renamed_one(from, to, directory);
         cx.notify();
