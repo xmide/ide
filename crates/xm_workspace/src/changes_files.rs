@@ -2,7 +2,7 @@
 //! name, where a click goes to a file and the one that is read is marked. It is there where there
 //! is room for it and the texts, or when the user asks for it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use gpui::{
@@ -57,6 +57,8 @@ enum Kind {
         name: String,
         path: String,
         is_open: bool,
+        /// How many of the files in it are not marked as read, if any on the page is.
+        left: Option<usize>,
     },
     File(usize),
 }
@@ -83,7 +85,8 @@ impl FilesSide {
 
     /// The rows of the files at `paths`: those with the words of the filter, all of them open, or
     /// everything that is in no closed folder.
-    fn make_rows(&self, paths: &[&str], filter: &str) -> Vec<Row> {
+    /// `is_left` says which are not marked as read, if any is.
+    fn make_rows(&self, paths: &[&str], filter: &str, is_left: Option<&[bool]>) -> Vec<Row> {
         let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
         let has_words = |path: &str| {
             let path = path.to_lowercase();
@@ -92,7 +95,16 @@ impl FilesSide {
         let kept: Vec<usize> = (0..paths.len())
             .filter(|at| has_words(paths[*at]))
             .collect();
+        // Of all that is in a folder, whatever the filter leaves of it.
+        let all = paths;
         let paths: Vec<&str> = kept.iter().map(|at| paths[*at]).collect();
+        let mut left: HashMap<&str, usize> = HashMap::new();
+        let its = all.iter().enumerate();
+        for (_, path) in its.filter(|(at, _)| is_left.is_some_and(|it| it[*at])) {
+            for (end, _) in path.match_indices('/') {
+                *left.entry(&path[..end]).or_default() += 1;
+            }
+        }
         let is_closed = |path: &str| words.is_empty() && self.closed.contains(path);
         let rows = tree(&paths, &is_closed).into_iter().map(|(depth, row)| {
             let kind = match row {
@@ -100,6 +112,7 @@ impl FilesSide {
                     name: name.to_owned(),
                     path: path.to_owned(),
                     is_open: !is_closed(path),
+                    left: is_left.map(|_| left.get(path).copied().unwrap_or_default()),
                 },
                 TreeRow::File(at) => Kind::File(kept[at]),
             };
@@ -231,7 +244,13 @@ impl ChangesPage {
         };
         if self.side.rows.is_none() {
             let paths: Vec<&str> = self.files().map(|(file, _)| file.path.as_str()).collect();
-            let rows = self.side.make_rows(&paths, &self.filter(cx));
+            let is_left = self.left_to_view().map(|_| {
+                let files = self.files();
+                files.map(|(it, _)| !self.is_viewed(it)).collect::<Vec<_>>()
+            });
+            let rows = self
+                .side
+                .make_rows(&paths, &self.filter(cx), is_left.as_deref());
             self.side.rows = Some(rows);
         }
         // Only for another file: the user may have scrolled, or closed a folder.
@@ -314,7 +333,13 @@ impl ChangesPage {
                 name: folder,
                 path,
                 is_open,
+                left,
             } => {
+                let left = left.map(|left| match left {
+                    0 => "✓".to_owned(),
+                    left => left.to_string(),
+                });
+                let left = left.map(|it| div().flex_none().text_color(colors.text_muted).child(it));
                 let chevron = match is_open {
                     true => Icon::ChevronDown,
                     false => Icon::ChevronRight,
@@ -322,6 +347,7 @@ impl ChangesPage {
                 let path = path.clone();
                 line.child(icon(chevron, px(12.0), colors.text_muted))
                     .child(name(folder).text_color(colors.text_muted))
+                    .children(left)
                     .tooltip(says(&path))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // All of them are open for what the filter finds.
@@ -339,8 +365,16 @@ impl ChangesPage {
                 let (index, (file, counts)) = (*index, self.file(*index)?);
                 let (letter, color) = state_mark(file.state, &colors);
                 let own = file.path.rsplit('/').next().unwrap_or_default();
-                line.child(name(own).text_color(color))
-                    .children(render_counts(counts, &colors))
+                let is_viewed = self.is_viewed(file);
+                let counts = match is_viewed {
+                    true => Vec::new(),
+                    false => render_counts(counts, &colors),
+                };
+                let mark = is_viewed.then(|| div().flex_none().child("✓"));
+                line.when(is_viewed, |it| it.opacity(0.6))
+                    .child(name(own).text_color(color))
+                    .children(counts)
+                    .children(mark)
                     .child(div().flex_none().text_color(color).child(letter))
                     .tooltip(says(&file.path))
                     .on_click(cx.listener(move |this, _, window, cx| {

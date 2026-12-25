@@ -16,7 +16,7 @@ use xm_scm::{ChangeGroup, ChangeSet, FileState, Repository, RepositoryId, SetEve
 use crate::Workspace;
 use crate::change_tabs::{ChangeOfFile, versions};
 use crate::changes_files::in_tree_order;
-use crate::changes_page::{ActInPage, ChangesPage, PageFile, ReadChange, TurnSwitch};
+use crate::changes_page::{ActInPage, ChangesPage, PageFile, ReadChange, TurnSwitch, Viewed};
 use crate::file_versions::{FileContent, Read};
 use crate::files::in_open_window;
 use crate::line_actions::ActOnLines;
@@ -44,6 +44,23 @@ struct SetShown {
     /// The repository when its provider said it. For another, though it is of the same folder,
     /// it says nothing. `None`: the page is not the one of the set any more.
     said_of: Rc<Cell<Option<RepositoryId>>>,
+}
+
+/// What the user marked as read in the groups and the sets, of which it says whether it is one:
+/// it is there for as long as the window is.
+#[derive(Default)]
+pub(crate) struct ViewedFiles(Vec<(GroupOf, bool, Viewed)>);
+
+impl ViewedFiles {
+    fn of(&mut self, of: &GroupOf, is_set: bool) -> Viewed {
+        let mut all = self.0.iter();
+        if let Some((.., its)) = all.find(|(other, is, _)| other == of && *is == is_set) {
+            return its.clone();
+        }
+        let its = Viewed::default();
+        self.0.push((of.clone(), is_set, its.clone()));
+        its
+    }
 }
 
 impl GroupPage {
@@ -203,6 +220,8 @@ impl Workspace {
         };
         let read = Self::read_for_page(cx);
         let page = self.open_changes_page(label, titles, files, read, window, cx);
+        let viewed = self.viewed_files.of(&of, false);
+        page.update(cx, |page, cx| page.keep_viewed(viewed, cx));
         self.group_pages.push(GroupPage {
             of,
             page: page.downgrade(),
@@ -262,6 +281,8 @@ impl Workspace {
         };
         let read = Self::read_for_page(cx);
         let page = self.open_changes_page(label, titles, files, read, window, cx);
+        let viewed = self.viewed_files.of(&of, true);
+        page.update(cx, |page, cx| page.keep_viewed(viewed, cx));
         let said_of = Rc::new(Cell::new(Some(seen.0)));
         let (name, its) = (of.group.clone(), said_of.clone());
         // The page goes with its tab, or with its window.
@@ -601,6 +622,31 @@ mod tests {
         say(&[], &[("b", CHANGED)], cx);
         answer_with(Some(""), &["index:b"], &asked, cx);
         assert_eq!(texts(&page, cx), ["b: index:b | b on disk"]);
+    }
+
+    #[gpui::test]
+    fn what_was_viewed_of_a_group_is_known_when_its_page_is_opened_again(cx: &mut TestAppContext) {
+        let (folder, workspace, asked, cx) = open("group-viewed", cx);
+        let files = [("a", CHANGED), ("b", CHANGED)];
+        say(&[], &files, cx);
+        open_page(2, cx);
+        answer_with(Some(""), &["index:a", "index:b"], &asked, cx);
+        for index in [0, 1] {
+            press(format!("changes-page-viewed-{index}"), 1, cx);
+        }
+        let left = |cx: &mut VisualTestContext| {
+            let page = page(&workspace, cx);
+            page.read_with(cx, |page, _| page.left_to_view())
+        };
+        assert_eq!(left(cx), Some(0));
+        cx.dispatch_action(crate::CloseActiveTab);
+        cx.run_until_parked();
+        // Both are read again, though they are folded, and one is something else.
+        std::fs::write(folder.0.join("w/a"), "a again\n").unwrap();
+        open_page(2, cx);
+        assert_eq!(left(cx), Some(0));
+        answer_with(Some(""), &["index:a", "index:b"], &asked, cx);
+        assert_eq!(left(cx), Some(1));
     }
 
     #[gpui::test]

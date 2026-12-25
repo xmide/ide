@@ -1071,6 +1071,7 @@ pub struct Workspace {
     /// The pages with all the changes of a group, or of a set that a provider shows. See
     /// `group_page.rs`.
     group_pages: Vec<group_page::GroupPage>,
+    viewed_files: group_page::ViewedFiles,
     /// The tabs with the versions of a file. See `history_tab.rs`.
     history_tabs: Vec<gpui::WeakEntity<history_tab::HistoryTab>>,
     /// The tab with the history of a repository, while it is open. See `commits_tab.rs`.
@@ -1377,6 +1378,7 @@ impl Workspace {
             show_excluded_files: false,
             keys_tab: None,
             group_pages: Vec::new(),
+            viewed_files: group_page::ViewedFiles::default(),
             history_tabs: Vec::new(),
             commits_tab: None,
             settings_tab: None,

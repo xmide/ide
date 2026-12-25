@@ -36,6 +36,11 @@ use crate::icon_button::{row_button, sign_row_button};
 use crate::line_actions::{ActOnLines, LineAction, WantActOnLines};
 use crate::source_control_panel::state_mark;
 
+mod viewed;
+
+pub(crate) use viewed::Viewed;
+use viewed::WasRead;
+
 /// How high the name of a file is, and what is under its block.
 const HEADER: f32 = 32.0;
 const UNDER: f32 = 10.0;
@@ -122,6 +127,11 @@ struct Block {
     reading: Option<Task<()>>,
     /// The document of the editor that has the file, if there was one, and its version.
     document: Option<(EntityId, u64)>,
+    was_read: [WasRead; 2],
+    /// It is to be marked as read, once it is known what it is.
+    is_wanted: bool,
+    /// Whether it is what it was when it was marked is being looked at.
+    checking: Option<Task<()>>,
     is_folded: bool,
     /// The user asked for it: it is shown however large it is.
     is_asked: bool,
@@ -148,6 +158,8 @@ pub(crate) struct ChangesPage {
     turned: Option<TurnSwitch>,
     /// The list of the files beside them.
     pub(crate) side: FilesSide,
+    /// Those that the user marked as read.
+    viewed: Viewed,
     /// The file that the user went to, without going into its texts.
     chosen_file: Option<usize>,
     going: Option<Going>,
@@ -242,6 +254,9 @@ impl Block {
             failed: [false; 2],
             document: None,
             reading: None,
+            was_read: [WasRead::No; 2],
+            checking: None,
+            is_wanted: false,
             is_folded: false,
             is_asked: false,
             is_measured: false,
@@ -275,10 +290,10 @@ impl Block {
             }
             _ => [true; 2],
         };
-        let failed = self.failed.into_iter();
-        let sides = self.stale.iter_mut().zip(is_other.into_iter().zip(failed));
-        for (stale, (is_other, failed)) in sides {
-            *stale |= is_other || failed;
+        for (side, is_other) in is_other.into_iter().enumerate() {
+            if is_other || self.failed[side] || self.was_read[side] == WasRead::Failed {
+                self.set_stale(side);
+            }
         }
         // Those of what is shown are counted.
         let is_shown = matches!(self.texts, Texts::Shown(_));
@@ -308,6 +323,7 @@ impl ChangesPage {
             switches: Vec::new(),
             turned: None,
             side: FilesSide::default(),
+            viewed: Viewed::default(),
             chosen_file: None,
             going: None,
             top: None,
@@ -354,7 +370,7 @@ impl ChangesPage {
                     block.set_file(file);
                     block
                 }
-                None => Block::new(file),
+                None => self.new_block(file),
             });
         self.blocks = blocks.collect();
         self.side.forget_rows();
@@ -387,7 +403,7 @@ impl ChangesPage {
     pub(crate) fn read_again(&mut self, paths: &HashSet<&Path>, cx: &mut Context<Self>) {
         for block in &mut self.blocks {
             if block.disk_path().is_some_and(|it| paths.contains(it)) {
-                block.stale[1] = true;
+                block.set_stale(1);
                 cx.notify();
             }
         }
@@ -397,16 +413,21 @@ impl ChangesPage {
     pub(crate) fn try_again(&mut self, cx: &mut Context<Self>) {
         for block in &mut self.blocks {
             for side in 0..2 {
-                block.stale[side] |= block.failed[side];
+                if block.failed[side] || block.was_read[side] == WasRead::Failed {
+                    block.set_stale(side);
+                }
             }
         }
         cx.notify();
     }
 
-    /// The files whose texts are shown as they are on the disk, or in their editors.
+    /// The files whose texts are shown as they are on the disk, or in their editors, and those
+    /// with a mark that goes with these.
     pub(crate) fn shown_from_disk(&self) -> Vec<PathBuf> {
         let shown = self.blocks.iter();
-        let shown = shown.filter(|it| matches!(it.texts, Texts::Shown(_)));
+        let is_shown =
+            |it: &&Block| matches!(it.texts, Texts::Shown(_)) || self.is_viewed(&it.file);
+        let shown = shown.filter(is_shown);
         let shown = shown.filter_map(|it| it.disk_path().map(Path::to_owned));
         shown.collect()
     }
@@ -417,11 +438,12 @@ impl ChangesPage {
         documents: Vec<(PathBuf, Option<(EntityId, u64)>)>,
         cx: &mut Context<Self>,
     ) {
-        for (path, document) in documents {
-            let mut blocks = self.blocks.iter_mut();
-            let block = blocks.find(|it| it.disk_path() == Some(&path));
-            if let Some(block) = block.filter(|it| it.document != document) {
-                (block.document, block.stale[1]) = (document, true);
+        let documents: HashMap<PathBuf, _> = documents.into_iter().collect();
+        for block in &mut self.blocks {
+            let document = block.disk_path().and_then(|it| documents.get(it));
+            if let Some(document) = document.copied().filter(|it| block.document != *it) {
+                block.document = document;
+                block.set_stale(1);
                 cx.notify();
             }
         }
@@ -809,7 +831,13 @@ impl ChangesPage {
     /// Shows what was read of a block.
     fn take(&mut self, index: usize, reads: Reads, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
+        self.note_read(index, &reads);
         let block = &mut self.blocks[index];
+        for (was_read, is_stale) in block.was_read.iter_mut().zip(block.stale) {
+            if is_stale {
+                *was_read = WasRead::No;
+            }
+        }
         // Of one that was not read it is as it was.
         for (failed, read) in block.failed.iter_mut().zip(&reads) {
             *failed = read.as_ref().map_or(*failed, Result::is_err);
@@ -983,6 +1011,10 @@ impl ChangesPage {
             "pagedown" | "space" => self.scroll_by(page, cx),
             "home" => (self.at, self.is_at_end) = ((0, 0.0), false),
             "end" => self.is_at_end = true,
+            "v" => {
+                self.view_and_go_on(window, cx);
+                return cx.stop_propagation();
+            }
             _ => return,
         }
         self.leave();
@@ -1113,6 +1145,7 @@ impl ChangesPage {
             .children(counts)
             .child(div().flex_1())
             .children(note.map(|note| div().flex_none().text_color(colors.text_muted).child(note)))
+            .child(self.render_viewed(index, cx))
             .children(open)
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(index, window, cx)))
     }
@@ -1160,6 +1193,10 @@ impl ChangesPage {
         let files = match self.blocks.len() {
             1 => "1 file".to_owned(),
             count => format!("{count} files"),
+        };
+        let files = match self.left_to_view() {
+            Some(left) => format!("{files}, {left} to view"),
+            None => files,
         };
         let [old, new] = &self.titles;
         let note = self.note.as_ref();
@@ -1219,6 +1256,7 @@ impl ChangesPage {
 impl Render for ChangesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let places = self.arrange(window, cx);
+        self.check_viewed(window, cx);
         self.forget(window, cx);
         self.scrolled.clear();
         let blocks = places.into_iter();
