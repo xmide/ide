@@ -144,6 +144,7 @@ xm_process = { path = "crates/xm_process" }
 xm_profile = { path = "crates/xm_profile" }
 xm_project = { path = "crates/xm_project" }
 xm_run = { path = "crates/xm_run" }
+xm_scm = { path = "crates/xm_scm" }
 xm_tests = { path = "crates/xm_tests" }
 xm_settings = { path = "crates/xm_settings" }
 xm_ssh = { path = "crates/xm_ssh" }

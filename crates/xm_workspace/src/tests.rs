@@ -12305,6 +12305,7 @@ fn wait_until(
             workspace.refresh_language_servers(cx);
             workspace.sync_documents(cx);
             workspace.tell_changed_files(cx);
+            workspace.refresh_repositories(cx);
         });
         cx.run_until_parked();
         if done(cx) {
@@ -26784,6 +26785,166 @@ fn the_language_servers_of_another_machine_open_definitions_hear_of_files_and_co
         workspace.leave_folder(window, cx)
     });
     let _ = std::fs::remove_file(&log);
+}
+
+/// Makes `owner` a provider whose repositories hold a `.deck` or something ending in `.pile`.
+/// What it is asked, as text: the ids, and the folders from `base`.
+fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::App) -> Asked {
+    let asked = Asked::default();
+    let (log, base) = (asked.clone(), base.to_path_buf());
+    let ask = move |request, _: &mut gpui::App| {
+        let line = match request {
+            crate::SourceControlRequest::Open {
+                repository,
+                root,
+                marker,
+                there,
+            } => {
+                let from = |path: &std::path::Path| {
+                    let inside = path.strip_prefix(&base).unwrap_or(path);
+                    inside.display().to_string()
+                };
+                let (id, root) = (repository.0, from(&root));
+                let there = if there.is_some() { " there" } else { "" };
+                format!("open {id} [{root}] by {marker}{there}")
+            }
+            crate::SourceControlRequest::Close(repository) => format!("close {}", repository.0),
+        };
+        log.borrow_mut().push(line);
+    };
+    let marks = |name: &str| name == ".deck" || name.ends_with(".pile");
+    let patterns = vec![".deck".into(), "*.pile".into()];
+    let all = cx.default_global::<crate::SourceControl>();
+    all.register(owner, "Decks", patterns, marks, ask).unwrap();
+    asked
+}
+
+type Asked = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+#[gpui::test]
+fn the_repositories_in_and_above_the_folder_are_opened_and_closed(cx: &mut TestAppContext) {
+    let files = [
+        ".deck",
+        "w/red/.deck",
+        "w/red/src/a.card",
+        "w/red/deep/er/x.pile",
+        "w/built/out/.deck",
+        "w/note.md",
+    ];
+    let base = TestFolder::new("repositories", &files);
+    let home = base.0.canonicalize().unwrap();
+    std::fs::write(home.join("w/.gitignore"), "out/\n").unwrap();
+    let settings = home.join("settings.toml");
+    std::fs::write(&settings, "").unwrap();
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        crate::register_source_control_settings(&mut registry).unwrap();
+        crate::init_settings(registry, Some(settings.clone()), cx);
+    });
+    let (workspace, cx) = open_new_window(cx);
+    let asked = cx.update(|_, cx| deck_provider("acme", &home, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(home.join("w"), window, cx).unwrap();
+    });
+    let until = |count: usize, cx: &mut gpui::VisualTestContext| {
+        wait_until(&workspace, "the requests", cx, &|_| {
+            asked.borrow().len() >= count
+        });
+        std::mem::take(&mut *asked.borrow_mut())
+    };
+    // The one of the ignored folder is not among them.
+    let opened = [
+        "open 1 [w/red] by .deck",
+        "open 2 [w/red/deep/er] by x.pile",
+        "open 3 [] by .deck",
+    ];
+    assert_eq!(until(3, cx), opened);
+    // A file is of the innermost.
+    let of = |file: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let found = workspace.repository_of(&home.join(file), cx);
+            found.map(|it| it.id.0)
+        })
+    };
+    assert_eq!(of("w/red/src/a.card", cx), Some(1));
+    assert_eq!(of("w/red/deep/er/b.card", cx), Some(2));
+    assert_eq!(of("w/note.md", cx), Some(3));
+
+    // Its marker goes and comes back: another repository. The folder itself becomes one, and
+    // is not looked above any more.
+    std::fs::remove_file(home.join("w/red/.deck")).unwrap();
+    assert_eq!(until(1, cx), ["close 1"]);
+    assert_eq!(of("w/red/src/a.card", cx), Some(3));
+    std::fs::write(home.join("w/red/.deck"), "").unwrap();
+    assert_eq!(until(1, cx), ["open 4 [w/red] by .deck"]);
+    std::fs::write(home.join("w/.deck"), "").unwrap();
+    assert_eq!(until(2, cx), ["open 5 [w] by .deck", "close 3"]);
+
+    // Looked for less deep, those below are closed.
+    std::fs::write(&settings, "scm.search_depth = 1\n").unwrap();
+    cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+    assert_eq!(until(1, cx), ["close 2"]);
+
+    // Another window has the same folder: they stay open until it goes too.
+    let handle = cx.add_window(Workspace::new);
+    let other = handle.root(cx).unwrap();
+    let _ = handle.update(cx, |other, window, cx| {
+        other.open_folder(home.join("w/red"), window, cx).unwrap();
+    });
+    wait_until(&workspace, "the other window's", cx, &|cx| {
+        other.update(cx, |other, cx| {
+            other.refresh_repositories(cx);
+            other.repositories(cx).count() == 1
+        })
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.leave_folder(window, cx);
+    });
+    assert_eq!(until(1, cx), ["close 5"]);
+    let _ = handle.update(cx, |other, window, cx| other.leave_folder(window, cx));
+    assert_eq!(until(1, cx), ["close 4"]);
+}
+
+#[gpui::test]
+fn the_repositories_of_a_folder_of_another_machine_are_looked_for_there(cx: &mut TestAppContext) {
+    let Some(server) = xm_ssh::test_server::Server::start("repositories") else {
+        return;
+    };
+    let work = server.folder.join("it's/work");
+    let names = [
+        "it's/.deck",
+        "it's/work/red/a.pile",
+        "it's/work/red/a.card",
+        "it's/work/one/two/three/four/five/.deck",
+        "it's/work/one/two/three/four/five/b.card",
+        "it's/work/note.md",
+    ];
+    for name in names {
+        let path = server.folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    let connection = server.open("test").unwrap();
+    let files = xm_ssh::SftpFiles::open(&connection).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let asked = cx.update(|_, cx| deck_provider("acme", &server.folder, cx));
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(connection.clone(), window, cx);
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
+    });
+    wait_until(&workspace, "the repositories", cx, &|_| {
+        asked.borrow().len() >= 2
+    });
+    drop(opening);
+    let opened = [
+        "open 1 [it's/work/red] by a.pile there",
+        "open 2 [it's] by .deck there",
+    ];
+    assert_eq!(*asked.borrow(), opened);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.leave_folder(window, cx)
+    });
+    assert_eq!(asked.borrow()[2..], ["close 1", "close 2"]);
 }
 
 #[gpui::test]

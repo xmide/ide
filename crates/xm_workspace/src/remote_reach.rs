@@ -55,6 +55,13 @@ impl FolderElsewhere for Reach {
 /// The window's hold on the reach of its folder: gone with the folder, or the window.
 pub(crate) struct KeptReach(Arc<Reach>);
 
+impl KeptReach {
+    /// For whoever keeps it for as long as the window has the folder.
+    pub(crate) fn reach(&self) -> Arc<dyn FolderElsewhere> {
+        self.0.clone()
+    }
+}
+
 impl Drop for KeptReach {
     fn drop(&mut self) {
         self.0.set(None);

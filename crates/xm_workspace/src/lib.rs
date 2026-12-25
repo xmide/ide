@@ -154,6 +154,7 @@ mod remote_reach;
 mod remote_search;
 mod remote_state;
 mod replace;
+mod repositories;
 mod run_before;
 mod run_compounds;
 mod run_configurations;
@@ -286,6 +287,7 @@ pub use remote_container::register_container_settings;
 pub use remote_ftp::{FtpCertificates, FtpRoots};
 pub use remote_open::{NewWindows, RemoteSsh};
 pub use remote_reach::FoldersElsewhere;
+pub use repositories::{SourceControl, SourceControlRequest, register_source_control_settings};
 pub use run_compounds::{CompoundMember, RunCompound};
 pub use run_configurations::{
     BuildStep, RunConfiguration, RunConfigurations, RunDebug, RunDiscovery,
@@ -895,6 +897,8 @@ pub struct Workspace {
     test_roots: test_explorer::TestRoots,
     /// The roots this workspace has among the run configurations.
     run_roots: run_configurations::RunRoots,
+    /// The repositories of its folders (see `repositories.rs`).
+    found_repositories: repositories::FoundRepositories,
     /// What is wrong in the user's file of run configurations, while it is open.
     run_file_problem: run_file_marks::RunFileProblem,
     /// Where that is, by line and character.
@@ -1079,6 +1083,7 @@ impl Workspace {
                 workspace.window_activated(window, cx);
                 workspace.refresh_project(cx);
                 workspace.check_open_files(window, cx);
+                workspace.repositories_may_have_changed();
             }
         })
         .detach();
@@ -1169,6 +1174,7 @@ impl Workspace {
             ended_debug_channels: Vec::new(),
             test_roots: test_explorer::TestRoots::default(),
             run_roots: run_configurations::RunRoots::default(),
+            found_repositories: repositories::FoundRepositories::default(),
             run_file_problem: None,
             run_file_problem_place: Default::default(),
             chosen_run: None,

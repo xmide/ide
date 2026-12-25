@@ -51,6 +51,7 @@ use xm_plugin_host::{
     MessageLevel, NotificationId, OutputStream, PluginEvent, PluginRuntime, ProgressChange,
     SidecarId, TextEdit, view,
 };
+use xm_scm::RepositoryId;
 use xm_ui_tree::TreeError;
 use xm_workspace::{
     BottomPanelRegistry, BreakpointLanguages, ClientCommands, CommandAnswer, CustomEditorData,
@@ -61,8 +62,8 @@ use xm_workspace::{
     NotificationCenter, NotificationLevel, OpenProjects, OutputChannels, OwnerIcon, OwnerIcons,
     PanelButton, PanelIcon, PanelProjects, ProfileId, ProfileMeasure, ProfileRequest, Profiler,
     Profilers, Progress, ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId, SavedView,
-    SecondarySidePanelRegistry, SidePanelRegistry, TestRequest, Tests, ViewTabRestorers, Workspace,
-    finish_profile,
+    SecondarySidePanelRegistry, SidePanelRegistry, SourceControl, SourceControlRequest,
+    TestRequest, Tests, ViewTabRestorers, Workspace, finish_profile,
 };
 
 mod convert;
@@ -882,6 +883,7 @@ impl Plugins {
                 register_tests(&manifest, cx);
                 register_run(&manifest, cx);
                 register_profilers(&manifest, cx);
+                register_source_control(&manifest, cx);
                 register_problems(&manifest, cx);
                 register_language_servers(&manifest, &folder, cx);
                 register_debuggers(&manifest, &folder, cx);
@@ -1137,9 +1139,26 @@ impl Plugins {
             PluginEvent::SettingsChangeFailed { plugin_id, error } => {
                 eprintln!("xmide: [{plugin_id}] failed when its settings changed: {error}");
             }
-            // Nothing opens a repository yet, so nothing is said of one (decision-82): the
-            // model of source control comes with TASK-580.
-            PluginEvent::RepositorySet { .. } | PluginEvent::RepositoryChangesSet { .. } => {}
+            // What a provider says of its repositories is kept for as long as they are open
+            // (decision-82).
+            PluginEvent::RepositorySet {
+                plugin_id,
+                repository,
+                info,
+            } => {
+                let all = cx.default_global::<SourceControl>().repositories_mut();
+                let info = convert::repository(info);
+                all.set_info(&plugin_id, RepositoryId(repository), info);
+            }
+            PluginEvent::RepositoryChangesSet {
+                plugin_id,
+                repository,
+                groups,
+            } => {
+                let all = cx.default_global::<SourceControl>().repositories_mut();
+                let groups = groups.into_iter().map(convert::change_group).collect();
+                all.set_changes(&plugin_id, RepositoryId(repository), groups);
+            }
             PluginEvent::RepositoryCallFailed {
                 plugin_id,
                 repository,
@@ -1781,6 +1800,44 @@ fn register_profilers(manifest: &Manifest, cx: &mut App) {
     }
 }
 
+/// Makes a plugin that was just activated and is a provider of source control look after the
+/// repositories its manifest says the marks of, under its id (decision-82).
+fn register_source_control(manifest: &Manifest, cx: &mut App) {
+    let Some(scm) = manifest.scm.clone() else {
+        return;
+    };
+    let plugin_id = manifest.id.clone();
+    let ask = move |request: SourceControlRequest, cx: &mut App| {
+        let plugins = cx.try_global::<Plugins>();
+        let Some(runtime) = plugins.and_then(|plugins| plugins.runtime.as_ref()) else {
+            return;
+        };
+        match request {
+            SourceControlRequest::Open {
+                repository,
+                root,
+                marker,
+                there,
+            } => {
+                runtime.set_root_elsewhere(&plugin_id, root.clone(), there);
+                runtime.open_repository(&plugin_id, repository.0, root, marker);
+            }
+            SourceControlRequest::Close(repository) => {
+                runtime.close_repository(&plugin_id, repository.0);
+            }
+        }
+    };
+    let registry = cx.default_global::<SourceControl>();
+    let (name, patterns) = (scm.name.clone(), scm.markers.clone());
+    let marks = move |name: &str| scm.marks(name);
+    if let Err(error) = registry.register(&manifest.id, &name, patterns, marks, ask) {
+        eprintln!(
+            "xmide: [{}] looks after no repositories: {error}",
+            manifest.id
+        );
+    }
+}
+
 /// Makes the languages of a plugin that was just activated known to the IDE, under the
 /// plugin's id: a file with one of a language's names is then a file of that language. Its
 /// grammar, if the plugin brings one, is read when the first of them is opened.
@@ -2100,6 +2157,10 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     if !manifest.profilers.is_empty() {
         cx.default_global::<Profilers>()
             .unregister_owner(&manifest.id);
+    }
+    if manifest.scm.is_some() {
+        let all = cx.default_global::<SourceControl>();
+        all.unregister_owner(&manifest.id);
     }
     cx.refresh_windows();
 }

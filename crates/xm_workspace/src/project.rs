@@ -415,6 +415,7 @@ impl Workspace {
                     }
                     workspace.refresh_file_finder(cx);
                     workspace.refresh_project_roots(cx);
+                    workspace.refresh_repositories(cx);
                     workspace.sync_test_roots(cx);
                     workspace.sync_run_roots(cx);
                     workspace.sync_test_markers(cx);
@@ -599,6 +600,7 @@ impl Workspace {
     /// The folder that was open is left, for another or for none: what ran in it ends.
     fn end_work_of_folder(&mut self, cx: &mut Context<Self>) {
         self.forget_project_roots(cx);
+        self.forget_repositories(cx);
         self.forget_test_roots(cx);
         self.forget_run_roots(cx);
         self.stop_runs(cx);

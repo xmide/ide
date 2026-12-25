@@ -8,10 +8,54 @@ use xm_editor::{
 };
 use xm_plugin_host::language_servers::CommandOutcome;
 use xm_plugin_host::view as wit;
-use xm_plugin_host::{decorations, drawing, run, tests};
+use xm_plugin_host::{decorations, drawing, run, scm, tests};
+use xm_scm::{ChangeGroup, ChangedFile, FileState, Head, RepositoryInfo, RepositoryKind};
 use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
 use xm_workspace::{DocumentDecorations, TestState};
+
+/// What a provider of source control says a repository is.
+pub(crate) fn repository(said: scm::Repository) -> RepositoryInfo {
+    RepositoryInfo {
+        name: said.name,
+        kind: match said.kind {
+            scm::RepositoryKind::Main => RepositoryKind::Main,
+            scm::RepositoryKind::Worktree => RepositoryKind::Worktree,
+            scm::RepositoryKind::Submodule => RepositoryKind::Submodule,
+        },
+        parent: said.parent.map(Into::into),
+        head: said.head.map(|head| Head {
+            name: head.name,
+            is_detached: head.detached,
+            upstream: head.upstream,
+            ahead: head.ahead,
+            behind: head.behind,
+            operation: head.operation,
+        }),
+    }
+}
+
+/// Files that changed in the same way.
+pub(crate) fn change_group(said: scm::ChangeGroup) -> ChangeGroup {
+    let file = |said: scm::ChangedFile| ChangedFile {
+        path: said.path,
+        state: match said.state {
+            scm::FileState::Modified => FileState::Modified,
+            scm::FileState::Added => FileState::Added,
+            scm::FileState::Deleted => FileState::Deleted,
+            scm::FileState::Renamed => FileState::Renamed,
+            scm::FileState::Copied => FileState::Copied,
+            scm::FileState::Untracked => FileState::Untracked,
+            scm::FileState::Conflict => FileState::Conflict,
+        },
+        original_path: said.original_path,
+    };
+    ChangeGroup {
+        id: said.id,
+        label: said.label,
+        files: said.files.into_iter().map(file).collect(),
+    }
+}
 
 fn column(column: wit::TableColumn) -> ui::TableColumn {
     ui::TableColumn {

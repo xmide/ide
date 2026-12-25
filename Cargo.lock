@@ -9055,6 +9055,7 @@ dependencies = [
  "xm_icons",
  "xm_plugin_api",
  "xm_plugin_host",
+ "xm_scm",
  "xm_settings",
  "xm_text",
  "xm_theme",
@@ -9093,6 +9094,10 @@ version = "0.1.0"
 dependencies = [
  "xm_process",
 ]
+
+[[package]]
+name = "xm_scm"
+version = "0.1.0"
 
 [[package]]
 name = "xm_settings"
@@ -9196,6 +9201,7 @@ dependencies = [
  "xm_profile",
  "xm_project",
  "xm_run",
+ "xm_scm",
  "xm_settings",
  "xm_ssh",
  "xm_syntax",

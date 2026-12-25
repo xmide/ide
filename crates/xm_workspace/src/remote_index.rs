@@ -119,6 +119,23 @@ pub(crate) fn list_files_there(
         "cd -- {} || exit 1\n{git}exec find . -name .git -prune -o -type f -print0\n",
         quoted(root)
     );
+    let output = run_script_there(connection, &script)?;
+    let listed = &output[..output.len().min(MOST_BYTES)];
+    let names = listed
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty());
+    let names = names.filter_map(|name| std::str::from_utf8(name).ok());
+    let mut files: Vec<_> = names
+        .map(|name| name.trim_start_matches("./").to_owned())
+        .collect();
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+/// What `script`, for `sh`, prints on the machine of `connection`. Or what ssh, or the other
+/// machine, says if it failed.
+pub(crate) fn run_script_there(connection: &Remote, script: &str) -> Result<Vec<u8>, String> {
     let output = match connection {
         Remote::Ssh(connection) => {
             let mut ssh = connection.ssh(&[]);
@@ -133,24 +150,14 @@ pub(crate) fn list_files_there(
             ssh.wait_with_output()
         }
         // No shell of the user's in between: the script is a word of its own.
-        Remote::Container { docker, id } => docker.exec(id, &script, &[], None),
+        Remote::Container { docker, id } => docker.exec(id, script, &[], None),
         Remote::Ftp(_) => return Err("nothing can be run on a server reached by FTP".into()),
     };
     let output = output.map_err(|error| error.to_string())?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
-    let listed = &output.stdout[..output.stdout.len().min(MOST_BYTES)];
-    let names = listed
-        .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty());
-    let names = names.filter_map(|name| std::str::from_utf8(name).ok());
-    let mut files: Vec<_> = names
-        .map(|name| name.trim_start_matches("./").to_owned())
-        .collect();
-    files.sort();
-    files.dedup();
-    Ok(files)
+    Ok(output.stdout)
 }
 
 impl Workspace {

@@ -56,6 +56,7 @@ impl Workspace {
                     this.tell_reach(cx);
                     this.refresh_file_finder(cx);
                     this.refresh_project_roots(cx);
+                    this.refresh_repositories(cx);
                     this.sync_test_roots(cx);
                     this.sync_run_roots(cx);
                     this.sync_test_markers(cx);

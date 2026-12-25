@@ -1175,6 +1175,54 @@ fn the_project_kinds_of_the_installed_plugins_have_their_roots_found(cx: &mut Te
 }
 
 #[gpui::test]
+fn the_repositories_of_a_provider_are_opened_and_what_it_says_is_kept(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-repositories");
+    let _ = fs::remove_dir_all(&root);
+    let (plugins_dir, project) = (root.join("plugins"), root.join("p"));
+    let hello = plugins_dir.join("hello");
+    fs::create_dir_all(&hello).unwrap();
+    let fixture = common::fixture_folder();
+    for file in [common::WASM, MANIFEST_FILE] {
+        fs::copy(fixture.join(file), hello.join(file)).unwrap();
+    }
+    for file in [".deck", "spare/a.pile", "notes/readme.md"] {
+        fs::create_dir_all(project.join(file).parent().unwrap()).unwrap();
+        fs::write(project.join(file), "").unwrap();
+    }
+    start(&plugins_dir, cx);
+    let (workspace, cx) = cx.add_window_view(workspace_with_docks);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&project, window, cx).unwrap();
+    });
+    // Each as `name (parent) head: files of each group`.
+    let decks = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let one = |it: &xm_scm::Repository| {
+                let info = it.info.as_ref()?;
+                let parent = info.parent.as_ref().and_then(|it| it.file_name());
+                let files: Vec<_> = it.groups.iter().map(|it| it.files.len()).collect();
+                let head = &info.head.as_ref()?.name;
+                Some(format!("{} ({parent:?}) {head}: {files:?}", info.name))
+            };
+            workspace
+                .repositories(cx)
+                .filter_map(one)
+                .collect::<Vec<_>>()
+        })
+    };
+    let both = ["p (None) main: [2, 1]", "spare (Some(\"p\")) spare: [2, 1]"];
+    wait_for("what both decks are", cx, |cx| decks(cx) == both);
+    // With the plugin they go.
+    cx.update(|_, cx| {
+        fs::remove_dir_all(&hello).unwrap();
+        xm_plugins::reload(cx);
+    });
+    wait_for("the decks to go", cx, |cx| decks(cx).is_empty());
+}
+
+#[gpui::test]
 fn the_languages_of_the_installed_plugins_have_their_files_known(cx: &mut TestAppContext) {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-languages");
     let _ = fs::remove_dir_all(&root);
