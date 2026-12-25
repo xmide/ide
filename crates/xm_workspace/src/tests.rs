@@ -10451,11 +10451,8 @@ fn breadcrumbs_list_the_folders_of_another_machine_when_its_files_answer(cx: &mu
     let folder = TestFolder::new("breadcrumbs-remote", &names);
     let root = std::fs::canonicalize(&folder.0).unwrap();
     let (workspace, cx) = open_new_window(cx);
-    let files: std::sync::Arc<dyn xm_project::Files> = std::sync::Arc::new(SlowFiles {
-        executor: cx.executor(),
-        writes: std::sync::Mutex::default(),
-        elsewhere: true,
-    });
+    let files: std::sync::Arc<dyn xm_project::Files> =
+        std::sync::Arc::new(SlowFiles::elsewhere(cx.executor()));
     let opened = workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_remote_folder(files, "ana@build", &root, window, cx)
     });
@@ -24050,11 +24047,23 @@ const SLOW: std::time::Duration = std::time::Duration::from_millis(100);
 struct SlowFiles {
     executor: gpui::BackgroundExecutor,
     writes: std::sync::Mutex<Vec<std::time::Duration>>,
+    /// The names of the files whose text takes longer to read, and how long.
+    reads: Vec<(&'static str, std::time::Duration)>,
     /// Whether they are as those of another machine: nothing of theirs can be held here.
     elsewhere: bool,
 }
 
 impl SlowFiles {
+    /// As the files of another machine.
+    fn elsewhere(executor: gpui::BackgroundExecutor) -> Self {
+        Self {
+            executor,
+            writes: std::sync::Mutex::default(),
+            reads: Vec::new(),
+            elsewhere: true,
+        }
+    }
+
     fn later<T: 'static>(
         &self,
         wait: std::time::Duration,
@@ -24088,7 +24097,13 @@ impl xm_project::Files for SlowFiles {
         path: &std::path::Path,
         limit: u64,
     ) -> xm_project::FileTask<Result<Vec<u8>, xm_project::OpenError>> {
-        self.later(SLOW, xm_project::LocalFiles.read(path, limit))
+        let named = |(name, _): &&(&str, _)| path.ends_with(name);
+        let wait = self
+            .reads
+            .iter()
+            .find(named)
+            .map_or(SLOW, |(_, wait)| *wait);
+        self.later(wait, xm_project::LocalFiles.read(path, limit))
     }
 
     fn write(
@@ -24160,6 +24175,7 @@ fn use_slow_files(workspace: &Entity<Workspace>, writes: &[u64], cx: &mut gpui::
     let files = SlowFiles {
         executor: cx.executor(),
         writes: std::sync::Mutex::new(writes.collect()),
+        reads: Vec::new(),
         elsewhere: false,
     };
     workspace.update(cx, |workspace, _| {
@@ -24823,11 +24839,7 @@ fn a_workspace_edit_is_planned_and_made_without_waiting_for_slow_files(cx: &mut 
     // puts it back from there, and a deletion that is forgotten is for good, as they
     // have no Trash.
     let executor = cx.executor();
-    let there = SlowFiles {
-        executor,
-        writes: std::sync::Mutex::default(),
-        elsewhere: true,
-    };
+    let there = SlowFiles::elsewhere(executor);
     let held = xm_project::Files::holding_folder(&there);
     let _ = std::fs::remove_dir_all(&held);
     workspace.update(cx, |workspace, _| {
@@ -24954,11 +24966,8 @@ fn a_window_works_on_a_folder_of_another_machine(cx: &mut TestAppContext) {
     let (workspace, cx) = open_new_window(cx);
     // Files that take their time and are not of this machine, as those of a connection.
     let elsewhere = |cx: &mut gpui::VisualTestContext| {
-        let files: std::sync::Arc<dyn xm_project::Files> = std::sync::Arc::new(SlowFiles {
-            executor: cx.executor(),
-            writes: std::sync::Mutex::default(),
-            elsewhere: true,
-        });
+        let files: std::sync::Arc<dyn xm_project::Files> =
+            std::sync::Arc::new(SlowFiles::elsewhere(cx.executor()));
         files
     };
     let open = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
@@ -25065,11 +25074,8 @@ fn go_to_file_lists_a_folder_of_a_server_that_runs_nothing_by_walking_it(cx: &mu
     let folder = TestFolder::new("ftp-walk", &names);
     let root = std::fs::canonicalize(&folder.0).unwrap();
     let (workspace, cx) = open_new_window(cx);
-    let files: std::sync::Arc<dyn xm_project::Files> = std::sync::Arc::new(SlowFiles {
-        executor: cx.executor(),
-        writes: std::sync::Mutex::default(),
-        elsewhere: true,
-    });
+    let files: std::sync::Arc<dyn xm_project::Files> =
+        std::sync::Arc::new(SlowFiles::elsewhere(cx.executor()));
     // A window on a server reached by FTP, whose files take time.
     let server = xm_ftp::Server {
         host: "build".into(),
@@ -25150,11 +25156,8 @@ fn what_would_run_on_this_machine_says_so_in_a_window_on_another(cx: &mut TestAp
     let root = std::fs::canonicalize(&folder.0).unwrap();
     std::fs::write(root.join("src/main.rs"), "notes.txt\n").unwrap();
     let (workspace, cx) = open_new_window(cx);
-    let files: std::sync::Arc<dyn xm_project::Files> = std::sync::Arc::new(SlowFiles {
-        executor: cx.executor(),
-        writes: std::sync::Mutex::default(),
-        elsewhere: true,
-    });
+    let files: std::sync::Arc<dyn xm_project::Files> =
+        std::sync::Arc::new(SlowFiles::elsewhere(cx.executor()));
     let opened = workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_remote_folder(files, "ana@build", &root, window, cx)
     });
@@ -25214,11 +25217,8 @@ fn what_is_of_this_machine_opens_in_another_window_than_one_on_another(cx: &mut 
     let here = TestFolder::new("remote-local-here", &["mine.txt", "sub/deep.txt"]);
     let root = std::fs::canonicalize(&folder.0).unwrap();
     let (workspace, cx) = open_workspace(cx);
-    let files: std::sync::Arc<dyn xm_project::Files> = std::sync::Arc::new(SlowFiles {
-        executor: cx.executor(),
-        writes: std::sync::Mutex::default(),
-        elsewhere: true,
-    });
+    let files: std::sync::Arc<dyn xm_project::Files> =
+        std::sync::Arc::new(SlowFiles::elsewhere(cx.executor()));
     let opened = workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_remote_folder(files, "ana@build", &root, window, cx)
     });
@@ -25817,11 +25817,7 @@ fn a_slow_folder_of_another_machine_says_it_is_listed_and_can_be_given_up(cx: &m
             .is_some()
     );
     let files = |cx: &mut gpui::VisualTestContext| -> std::sync::Arc<dyn xm_project::Files> {
-        std::sync::Arc::new(SlowFiles {
-            executor: cx.executor(),
-            writes: std::sync::Mutex::default(),
-            elsewhere: true,
-        })
+        std::sync::Arc::new(SlowFiles::elsewhere(cx.executor()))
     };
     let rows = |cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| {
@@ -26646,11 +26642,8 @@ fn what_changes_on_the_other_machine_is_seen_while_the_window_is_in_front(cx: &m
     let root = std::fs::canonicalize(&folder.0).unwrap();
     std::fs::write(root.join("notes.txt"), "one\n").unwrap();
     let (workspace, cx) = open_new_window(cx);
-    let files: std::sync::Arc<dyn xm_project::Files> = std::sync::Arc::new(SlowFiles {
-        executor: cx.executor(),
-        writes: std::sync::Mutex::default(),
-        elsewhere: true,
-    });
+    let files: std::sync::Arc<dyn xm_project::Files> =
+        std::sync::Arc::new(SlowFiles::elsewhere(cx.executor()));
     let opened = workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_remote_folder(files, "ana@build", &root, window, cx)
     });
@@ -27068,7 +27061,8 @@ fn the_session_of_a_folder_of_another_machine_comes_back_and_is_its_own(cx: &mut
     while open(&again, cx).len() < 2 && waited.elapsed().as_secs() < 10 {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    // In the order they were read from the other machine, which is not always the same.
+    // `open_files` is in the order they were read from the other machine; for that of the
+    // tabs, see `remote_tabs_keep_their_order_whichever_is_read_first`.
     let mut back = open(&again, cx);
     back.sort();
     assert_eq!(back, ["one.txt", "two.txt"]);
@@ -27076,6 +27070,68 @@ fn the_session_of_a_folder_of_another_machine_comes_back_and_is_its_own(cx: &mut
         workspace.breakpoints.in_file(&work.join("two.txt")).len()
     });
     assert_eq!(marked, 1);
+}
+
+/// The text of a remote file takes the place of its tab, which is there before: the order,
+/// the tab in front and the session saved then do not depend on which is read first.
+#[gpui::test]
+fn remote_tabs_keep_their_order_whichever_is_read_first(cx: &mut TestAppContext) {
+    let names = ["one.txt", "two.txt", "three.txt"];
+    let folder = TestFolder::new("remote-order", &names);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let sessions = TestFolder::new("remote-order-sessions", &[]);
+    let mut session = xm_project::Session::default();
+    let tab = |name: &&str| xm_project::SessionTab::File {
+        file: root.join(name),
+    };
+    session.tabs = names.iter().map(tab).collect();
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    for (waits, active) in [
+        ([200, 400, 600], 0),
+        ([600, 400, 200], 0),
+        ([600, 400, 200], 2),
+        ([400, 600, 200], 1),
+        ([200, 600, 400], 1),
+    ] {
+        session.active = Some(active);
+        session.save_there(&sessions.0, "ssh:test", &root).unwrap();
+        let (workspace, cx) = open_new_window(cx);
+        let mut files = SlowFiles::elsewhere(cx.executor());
+        let waits = waits.map(std::time::Duration::from_millis);
+        files.reads = names.into_iter().zip(waits).collect();
+        let opened = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_remote_folder(std::sync::Arc::new(files), "test", &root, window, cx)
+        });
+        // As each is read, and once all are.
+        let mut read = 0;
+        for _ in 0..30 {
+            pass_time(50, cx);
+            let shown = workspace.read_with(cx, |workspace, cx| {
+                let pane = workspace.area.pane.read(cx);
+                let titles = (0..pane.tab_count()).filter_map(|at| pane.title(at));
+                let titles: Vec<_> = titles.map(|title| title.to_string()).collect();
+                (titles, pane.active_index())
+            });
+            read = workspace.read_with(cx, |workspace, _| {
+                let files = workspace.open_files.iter();
+                files.filter(|file| file.format.is_some()).count()
+            });
+            // Which files are there is asked first.
+            if !shown.0.is_empty() {
+                assert_eq!(shown, (names.map(str::to_owned).to_vec(), Some(active)));
+            }
+            workspace.update(cx, |workspace, cx| workspace.save_session(cx));
+        }
+        drop(opened);
+        assert_eq!(read, 3);
+        let saved = xm_project::Session::load_there(&sessions.0, "ssh:test", &root).unwrap();
+        assert_eq!(
+            (saved.tabs, saved.active),
+            (session.tabs.clone(), Some(active))
+        );
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
 }
 
 #[gpui::test]
