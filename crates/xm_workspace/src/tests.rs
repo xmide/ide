@@ -6148,6 +6148,90 @@ fn replace_in_files_changes_open_buffers_and_files_on_disk(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_search_stops_at_a_number_of_results_and_says_so(cx: &mut TestAppContext) {
+    // 20,000 in the first two files, which are all there is at first.
+    let folder = TestFolder::new("search-limit", &["a.txt", "b.txt"]);
+    let line = "x ".repeat(5000);
+    let file = |name: &str| folder.0.join(name);
+    std::fs::write(file("a.txt"), format!("{line}\n{line}\n{line}\n")).unwrap();
+    std::fs::write(file("b.txt"), format!("{line}\n")).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    cx.simulate_keystrokes("cmd-shift-h");
+    let panel = search_panel(&workspace, cx);
+    cx.simulate_input("x");
+    let row = |line: usize| format!("  {line}: {}", "[x] ".repeat(5000));
+    let rows = ["a.txt", &row(1), &row(2), &row(3), "b.txt", &row(1)];
+    expect_search(&rows, Some("20000 results in 2 files"), &workspace, cx);
+
+    // One more in the same file, or in another.
+    let more = "20000 results in 2 files, and there are more: make the search narrower to see them";
+    std::fs::write(file("b.txt"), format!("{line}\nx\n")).unwrap();
+    panel.update(cx, |panel, cx| panel.refresh(cx));
+    expect_search(&rows, Some(more), &workspace, cx);
+    std::fs::write(file("b.txt"), format!("{line}\n")).unwrap();
+    std::fs::write(file("c.txt"), "x\n").unwrap();
+    panel.update(cx, |panel, cx| panel.refresh(cx));
+    expect_search(&rows, Some(more), &workspace, cx);
+
+    // Replace All says that it is not all, and so does the panel after it.
+    let [_, _, _, replace] = panel.read_with(cx, |panel, _| panel.fields());
+    let document = replace.read_with(cx, |editor, _| editor.document().clone());
+    document.update(cx, |document, cx| document.reload("y", cx));
+    panel.update_in(cx, |panel, window, cx| panel.replace_all(window, cx));
+    let (message, detail) = cx.pending_prompt().unwrap();
+    let expected = "Replace the first 20000 occurrences across 2 files with 'y'?";
+    assert_eq!(message, expected);
+    assert!(detail.contains("There are more occurrences"), "{detail}");
+    // The results are others when the user answers: what was asked is not what is there.
+    panel.update(cx, |panel, cx| {
+        panel.dismiss(search_panel::Row::Line(1, 0), cx)
+    });
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    let notice = |cx: &mut gpui::VisualTestContext| {
+        panel.read_with(cx, |panel, _| panel.notice().map(str::to_string))
+    };
+    let changed = "The results changed meanwhile: nothing was replaced.";
+    assert_eq!(notice(cx).as_deref(), Some(changed));
+    assert!(
+        std::fs::read_to_string(file("a.txt"))
+            .unwrap()
+            .starts_with("x x")
+    );
+    panel.update(cx, |panel, cx| panel.refresh(cx));
+    // Nor while they are still coming: nobody is asked.
+    let mut waited = false;
+    while !waited && cx.executor().tick() {
+        let is_partial = panel.read_with(cx, |panel, cx| {
+            panel.is_searching() && !panel.rows_text(cx).is_empty()
+        });
+        if is_partial {
+            panel.update_in(cx, |panel, window, cx| panel.replace_all(window, cx));
+            assert!(!cx.has_pending_prompt());
+            let wait = "Replace All has to wait until the search ends.";
+            assert_eq!(notice(cx).as_deref(), Some(wait));
+            waited = true;
+        }
+    }
+    assert!(waited);
+    let rows = rows.map(|row| row.replace("[x]", "[x→y]"));
+    let rows = rows.each_ref().map(String::as_str);
+    expect_search(&rows, Some(more), &workspace, cx);
+    panel.update_in(cx, |panel, window, cx| panel.replace_all(window, cx));
+    cx.simulate_prompt_answer("Replace");
+    let left = Some("There are more results: refresh, or make the search narrower");
+    expect_search(&[], left, &workspace, cx);
+    assert_eq!(std::fs::read_to_string(file("c.txt")).unwrap(), "x\n");
+    panel.update(cx, |panel, cx| panel.refresh(cx));
+    let rest = ["c.txt", "  1: [x→y]"];
+    expect_search(&rest, Some("1 result in 1 file"), &workspace, cx);
+}
+
+#[gpui::test]
 fn a_replace_in_files_is_undone_and_redone_as_one(cx: &mut TestAppContext) {
     let folder = TestFolder::new("replace-undo", &["a.rs", "b.rs", "c.rs"]);
     let (workspace, cx) = open_workspace(cx);

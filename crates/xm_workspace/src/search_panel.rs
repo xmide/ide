@@ -52,6 +52,10 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 /// How much of a line a result shows, in bytes. Minified files have very long lines.
 const MAX_PREVIEW: usize = 300;
 
+/// How many results are listed: the search stops there. A common word has millions in a large
+/// project, which nobody reads and all have to be kept.
+const MAX_RESULTS: usize = 20_000;
+
 /// A file with matches, as the panel shows it.
 struct FileResult {
     path: SharedString,
@@ -104,6 +108,10 @@ pub struct SearchPanel {
     whole_word: bool,
     regex: bool,
     results: Vec<FileResult>,
+    /// How many matches the search has given.
+    found: usize,
+    /// It stopped at [`MAX_RESULTS`]: there are more.
+    is_cut: bool,
     /// Why the last search could not start (an invalid regular expression or glob).
     error: Option<SharedString>,
     /// The search is still finding files.
@@ -181,6 +189,8 @@ impl SearchPanel {
             whole_word: false,
             regex: false,
             results: Vec::new(),
+            found: 0,
+            is_cut: false,
             error: None,
             searching: false,
             search: None,
@@ -263,6 +273,7 @@ impl SearchPanel {
             Some(Err(why)) => {
                 self.search = None;
                 self.results.clear();
+                (self.searching, self.is_cut) = (false, false);
                 self.selected = None;
                 self.notice = Some(why.into());
                 return cx.notify();
@@ -297,6 +308,7 @@ impl SearchPanel {
             });
             let started = panel.update(cx, |panel, cx| {
                 panel.results.clear();
+                (panel.found, panel.is_cut) = (0, false);
                 panel.selected = None;
                 panel.notice = None;
                 panel.error = None;
@@ -333,9 +345,9 @@ impl SearchPanel {
                     Err(problem) => (None, problem),
                 };
                 let added = panel.update(cx, |panel, cx| {
-                    panel.searching = file.is_some();
                     panel.error = problem.map(Into::into).or(panel.error.take());
-                    panel.add_file(file, cx)
+                    panel.searching = panel.add_file(file, cx);
+                    panel.searching
                 });
                 if !matches!(added, Ok(true)) {
                     return;
@@ -351,14 +363,27 @@ impl SearchPanel {
         names.unwrap_or_default()
     }
 
-    /// Adds a file to the results; `false` when there is none, the search being over.
+    /// Adds a file to the results; `false` if the search is over, there being none or
+    /// too many already.
     /// It goes where a walk of the folder has it: the files of another machine come as
     /// they are found there, in any order.
     fn add_file(&mut self, file: Option<FileMatches>, cx: &mut Context<Self>) -> bool {
         cx.notify();
-        let Some(file) = file else {
+        let Some(mut file) = file else {
             return false;
         };
+        let all = file.lines.len();
+        // A line is whole or not there: the last can go over it.
+        file.lines.retain(|line| {
+            let fits = self.found < MAX_RESULTS;
+            self.found += if fits { line.ranges.len() } else { 0 };
+            fits
+        });
+        self.is_cut = file.lines.len() < all;
+        file.lines.shrink_to_fit();
+        if file.lines.is_empty() {
+            return false;
+        }
         let before = |listed: &FileResult| walk_order(&listed.path, &file.path).is_lt();
         let at = self.results.partition_point(before);
         // The rows from there on are one file further down.
@@ -373,7 +398,7 @@ impl SearchPanel {
             collapsed: false,
         };
         self.results.insert(at, result);
-        true
+        !self.is_cut
     }
 
     /// Shows or hides the replace field.
@@ -438,6 +463,7 @@ impl SearchPanel {
         let document = self.query_editor.read(cx).document().clone();
         document.update(cx, |document, cx| document.reload("", cx));
         self.results.clear();
+        (self.searching, self.is_cut) = (false, false);
         self.selected = None;
         self.search = None;
         cx.notify();
@@ -765,28 +791,34 @@ impl SearchPanel {
 
     /// Replace All, once the user confirms.
     pub(crate) fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let matches: usize = self
-            .results
-            .iter()
-            .flat_map(|file| &file.lines)
-            .map(|line| line.ranges.len())
-            .sum();
+        let listed = self.count();
+        let (matches, files) = listed;
         if self.replacer.is_none() || matches == 0 {
             return;
         }
-        let files = self.results.len();
+        // What is asked is what is replaced.
+        if self.searching {
+            self.notice = Some("Replace All has to wait until the search ends.".into());
+            cx.notify();
+            return;
+        }
         let with = self.replace_editor.read(cx).buffer().text();
+        let the_first = if self.is_cut { "the first " } else { "" };
         let message = format!(
-            "Replace {matches} occurrence{} across {files} file{} with '{with}'?",
+            "Replace {the_first}{matches} occurrence{} across {files} file{} with '{with}'?",
             if matches == 1 { "" } else { "s" },
             if files == 1 { "" } else { "s" },
         );
-        let detail = "Files that are not open are changed on disk. \
-                      Undo in any of the changed files takes all of it back.";
+        let mut detail = "Files that are not open are changed on disk. \
+                          Undo in any of the changed files takes all of it back."
+            .to_owned();
+        if self.is_cut {
+            detail += " There are more occurrences, which are not listed and stay as they are.";
+        }
         let answer = window.prompt(
             PromptLevel::Warning,
             &message,
-            Some(detail),
+            Some(&detail),
             &["Replace", "Cancel"],
             cx,
         );
@@ -795,6 +827,12 @@ impl SearchPanel {
                 return;
             }
             let _ = panel.update(cx, |panel, cx| {
+                if panel.searching || panel.count() != listed {
+                    panel.notice =
+                        Some("The results changed meanwhile: nothing was replaced.".into());
+                    cx.notify();
+                    return;
+                }
                 let rows: Vec<Row> = (0..panel.results.len()).map(Row::File).collect();
                 panel.replace_rows(&rows, cx);
             });
@@ -802,10 +840,22 @@ impl SearchPanel {
         .detach();
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_searching(&self) -> bool {
+        self.searching
+    }
+
     /// What the last replacement did.
     #[cfg(test)]
     pub(crate) fn notice(&self) -> Option<&str> {
         self.notice.as_ref().map(|notice| notice.as_ref())
+    }
+
+    /// How many matches are listed, and in how many files.
+    fn count(&self) -> (usize, usize) {
+        let lines = self.results.iter().flat_map(|file| &file.lines);
+        let matches = lines.map(|line| line.ranges.len()).sum();
+        (matches, self.results.len())
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -821,19 +871,22 @@ impl SearchPanel {
 
     /// "3 results in 2 files", or what is happening instead. `None` with nothing typed.
     fn summary(&self, cx: &App) -> Option<String> {
-        let lines = self.results.iter().flat_map(|file| &file.lines);
-        let matches: usize = lines.map(|line| line.ranges.len()).sum();
-        let files = self.results.len();
+        let (matches, files) = self.count();
         let count = |count: usize, what: &str| match count {
             1 => format!("1 {what}"),
             _ => format!("{count} {what}s"),
         };
         if files > 0 {
-            Some(format!(
-                "{} in {}",
-                count(matches, "result"),
-                count(files, "file")
-            ))
+            let (matches, files) = (count(matches, "result"), count(files, "file"));
+            Some(match self.is_cut {
+                true => format!(
+                    "{matches} in {files}, and there are more: make the search narrower to see them"
+                ),
+                false => format!("{matches} in {files}"),
+            })
+        } else if self.is_cut {
+            // Those that were listed were replaced or taken off.
+            Some("There are more results: refresh, or make the search narrower".into())
         } else if self.searching {
             Some("Searching...".into())
         } else if self.query_editor.read(cx).buffer().is_empty() {
