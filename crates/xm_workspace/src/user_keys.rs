@@ -8,6 +8,7 @@
 //!
 //! [[unbind]]                              # by its keys, its command or both
 //! keys = "cmd-j"
+//! when = "Editor"                         # optional: only the one there, or "everywhere"
 //! ```
 //!
 //! They are laid over the keys of the application and of its plugins (see `Keymap` in
@@ -40,7 +41,8 @@ pub const USER_KEYS_EXAMPLE: &str = r#"# Your own keys. They win over the ones x
 # command = "workspace.start_debugging"
 # when = "Editor"
 #
-# To take a key away from a command, say the keys, the command, or both.
+# To take a key away from a command, say the keys, the command, or both; and "when" to
+# take away only the one of a place, or the one that is for "everywhere".
 #
 # [[unbind]]
 # keys = "cmd-j"
@@ -80,7 +82,7 @@ pub fn parse_user_keys(text: &str) -> Result<(UserKeys, Vec<String>), String> {
     Ok((keys, problems))
 }
 
-fn read_binding(entry: &toml::Value) -> Result<Binding, String> {
+pub(crate) fn read_binding(entry: &toml::Value) -> Result<Binding, String> {
     let missing = |key: &str| format!("it has no \"{key}\"");
     only(entry, &["keys", "command", "when"])?;
     let binding = Binding {
@@ -92,11 +94,12 @@ fn read_binding(entry: &toml::Value) -> Result<Binding, String> {
     Ok(binding)
 }
 
-fn read_unbinding(entry: &toml::Value) -> Result<Unbinding, String> {
-    only(entry, &["keys", "command"])?;
+pub(crate) fn read_unbinding(entry: &toml::Value) -> Result<Unbinding, String> {
+    only(entry, &["keys", "command", "when"])?;
     let unbinding = Unbinding {
         keystrokes: text(entry, "keys")?,
         action_id: text(entry, "command")?,
+        context: text(entry, "when")?,
     };
     match &unbinding.keystrokes {
         Some(keys) => check_keystrokes(keys).map_err(|error| error.to_string())?,
@@ -193,7 +196,26 @@ fn take(read: Result<String, String>, commands: bool, cx: &mut App) {
     }
 }
 
-fn tell(problems: &[String], cx: &mut App) {
+/// Writes in the user's file what `change` makes of its text, and applies it.
+///
+/// # Errors
+/// Why it could not be done, for the user. Nothing changes then.
+pub(crate) fn change_user_keys(
+    change: impl FnOnce(&str) -> Result<String, String>,
+    cx: &mut App,
+) -> Result<(), String> {
+    let known = cx.try_global::<UserKeysFile>();
+    let file = known.ok_or("there is no file for it")?.file.clone();
+    // As it is now, which may not have been read yet.
+    let text = change(&read_here(&file)?)?;
+    // What is added may not fit how the rest is written: `bind = [...]`.
+    parse_user_keys(&text).map_err(|_| "the file cannot have it as it is written".to_owned())?;
+    write_here(&file, &text).map_err(|error| format!("the file could not be written: {error}"))?;
+    take(Ok(text), true, cx);
+    Ok(())
+}
+
+pub(crate) fn tell(problems: &[String], cx: &mut App) {
     let text = format!("{USER_KEYS_FILE}: {}", problems.join("\n"));
     let level = NotificationLevel::Warning;
     notify(Notification::new(level, "Key bindings", text), cx);
@@ -209,6 +231,15 @@ fn read_here(file: &Path) -> Result<String, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         read => read.map_err(|error| error.to_string()),
     }
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "as what is read: a file of the user, on this machine"
+)]
+fn write_here(file: &Path, text: &str) -> std::io::Result<()> {
+    file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    std::fs::write(file, text)
 }
 
 impl Workspace {
@@ -253,6 +284,7 @@ mod tests {
             command = "a.b"
             [[unbind]]
             keys = "cmd-j"
+            when = "everywhere"
             [[unbind]]
             command = "a.b"
             [[unbind]]
@@ -269,10 +301,12 @@ mod tests {
                 Unbinding {
                     keystrokes: Some("cmd-j".into()),
                     action_id: None,
+                    context: Some("everywhere".into()),
                 },
                 Unbinding {
                     keystrokes: None,
                     action_id: Some("a.b".into()),
+                    context: None,
                 },
             ],
         };

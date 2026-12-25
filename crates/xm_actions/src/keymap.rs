@@ -54,7 +54,12 @@ pub enum Giver {
 pub struct Unbinding {
     pub keystrokes: Option<SharedString>,
     pub action_id: Option<SharedString>,
+    /// Only those with this context or, with [`EVERYWHERE`], with none. `None`: with any.
+    pub context: Option<SharedString>,
 }
+
+/// What an [`Unbinding`] says for the bindings that have no context.
+pub const EVERYWHERE: &str = "everywhere";
 
 /// What the user says of their keys.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -90,14 +95,22 @@ impl Binding {
 impl UserKeys {
     /// Whether the user does not want `binding`, which is not theirs.
     fn takes_away(&self, binding: &Binding) -> bool {
-        self.unbindings.iter().any(|it| {
-            let same = |keys: &SharedString| {
-                parse_keystrokes(keys) == parse_keystrokes(&binding.keystrokes)
-            };
-            let action = it.action_id.as_ref();
-            it.keystrokes.as_ref().is_none_or(same)
-                && action.is_none_or(|action| *action == binding.action_id)
-        })
+        self.unbindings.iter().any(|it| it.is_for(binding))
+    }
+}
+
+impl Unbinding {
+    fn is_for(&self, binding: &Binding) -> bool {
+        let same =
+            |keys: &SharedString| parse_keystrokes(keys) == parse_keystrokes(&binding.keystrokes);
+        let action = self.action_id.as_ref();
+        let place = self.context.as_ref();
+        self.keystrokes.as_ref().is_none_or(same)
+            && action.is_none_or(|action| *action == binding.action_id)
+            && place.is_none_or(|place| match &binding.context {
+                Some(context) => place == context,
+                None => place.as_ref() == EVERYWHERE,
+            })
     }
 }
 
@@ -331,6 +344,48 @@ impl Keymap {
             conflicts.extend(by.map(|(by, ..)| (*hidden, *by)));
         }
         conflicts
+    }
+
+    /// Whether `unbinding` takes keys from an action, which the application or a plugin gave
+    /// it, or names it.
+    pub fn takes_from(&self, unbinding: &Unbinding, action_id: &str) -> bool {
+        let mut given = self.bindings.iter().chain(&self.of_plugins);
+        unbinding
+            .action_id
+            .as_ref()
+            .is_some_and(|it| it.as_ref() == action_id)
+            || given.any(|it| it.action_id.as_ref() == action_id && unbinding.is_for(it))
+    }
+
+    /// What takes away `binding`, of the application or of a plugin, and no other: its place
+    /// is said if the same keys run the same action in another one.
+    pub fn unbinding_of(&self, binding: &Binding) -> Unbinding {
+        let mut unbinding = Unbinding {
+            keystrokes: Some(binding.keystrokes.clone()),
+            action_id: Some(binding.action_id.clone()),
+            context: None,
+        };
+        let mut others = self.bindings.iter().chain(&self.of_plugins);
+        if others.any(|it| it.context != binding.context && unbinding.is_for(it)) {
+            let place = binding.context.clone();
+            unbinding.context = place.or_else(|| Some(EVERYWHERE.into()));
+        }
+        unbinding
+    }
+
+    /// What `unbinding` takes from other actions than `action_id`, one by one: to put in its
+    /// place when that action is to have its keys back.
+    pub fn takes_from_others(&self, unbinding: &Unbinding, action_id: &str) -> Vec<Unbinding> {
+        let given = self.bindings.iter().chain(&self.of_plugins);
+        let others = given.filter(|it| it.action_id.as_ref() != action_id && unbinding.is_for(it));
+        let mut taken = Vec::new();
+        for other in others {
+            let other = self.unbinding_of(other);
+            if !taken.contains(&other) {
+                taken.push(other);
+            }
+        }
+        taken
     }
 
     /// What the user says of their keys.
@@ -670,6 +725,7 @@ mod tests {
         let unbinding = |keys: Option<&'static str>, action: Option<&'static str>| Unbinding {
             keystrokes: keys.map(Into::into),
             action_id: action.map(Into::into),
+            context: None,
         };
         // What runs for the keys in an editor, by what GPUI has.
         let runs = |keys: &str, cx: &mut TestAppContext| -> Vec<String> {
@@ -836,6 +892,50 @@ mod tests {
         assert_eq!(hidden(same(None, EDITOR)), [""; 0]);
         assert_eq!(hidden(same(EDITOR, FIND)), [""; 0]);
         assert_eq!(hidden(same(EDITOR, Some("Explorer"))), [""; 0]);
+    }
+
+    #[test]
+    fn a_binding_is_taken_away_alone() {
+        let binding =
+            |keys: &'static str, action: &'static str, context: Option<&'static str>| Binding {
+                keystrokes: keys.into(),
+                action_id: action.into(),
+                context: context.map(Into::into),
+            };
+        let keymap = Keymap::new()
+            .bind("cmd-z", "undo")
+            .bind_in("Editor", "cmd-z", "undo")
+            .bind("escape", "a")
+            .bind("escape", "b");
+        // What is left when a binding is taken away.
+        let left = |unbindings: Vec<Unbinding>| {
+            let mut keymap = keymap.clone();
+            keymap.user.unbindings = unbindings;
+            keymap.work_out();
+            keymap.applied[..keymap.applied.len() - 2].to_vec()
+        };
+        let (every, inside) = (
+            binding("cmd-z", "undo", None),
+            binding("cmd-z", "undo", Some("Editor")),
+        );
+        assert_eq!(
+            left(vec![keymap.unbinding_of(&every)]),
+            std::slice::from_ref(&inside)
+        );
+        assert_eq!(left(vec![keymap.unbinding_of(&inside)]), [every]);
+        let alone = keymap.unbinding_of(&binding("escape", "a", None));
+        assert_eq!(alone.context, None);
+
+        // One for some keys, whatever they run, in others for each action.
+        let keys = Unbinding {
+            keystrokes: Some("escape".into()),
+            action_id: None,
+            context: None,
+        };
+        assert!(keymap.takes_from(&keys, "a") && !keymap.takes_from(&keys, "undo"));
+        let others = keymap.takes_from_others(&keys, "a");
+        assert_eq!(others, [keymap.unbinding_of(&binding("escape", "b", None))]);
+        assert_eq!(keymap.takes_from_others(&alone, "a"), []);
     }
 
     #[test]

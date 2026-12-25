@@ -12,6 +12,7 @@ use xm_theme::OneLine;
 
 use crate::Workspace;
 use crate::custom_editors::CustomEditorView;
+use crate::keys_tab_change::{Change, Recording, is_changed};
 
 /// What is searched for the rows in conflict.
 const IN_CONFLICT: &str = "in conflict";
@@ -31,6 +32,8 @@ pub(crate) struct Row {
     pub problem: Option<SharedString>,
     /// Whether that is that they hide those of another command, or are hidden by them.
     pub in_conflict: bool,
+    /// Whether the user changed the keys of the command.
+    pub is_changed: bool,
 }
 
 impl Row {
@@ -57,7 +60,7 @@ impl Row {
 }
 
 /// A text that can be missing: empty, then.
-fn text_of(text: &Option<SharedString>) -> &str {
+pub(crate) fn text_of(text: &Option<SharedString>) -> &str {
     text.as_ref().map_or("", AsRef::as_ref)
 }
 
@@ -93,6 +96,7 @@ fn rows(registry: &ActionRegistry, keymap: &Keymap) -> Vec<Row> {
             from: Some(from),
             problem: problem.map(Into::into),
             in_conflict,
+            is_changed: is_changed(keymap, &binding.action_id),
         }
     };
     let applied: Vec<_> = keymap.applied().collect();
@@ -110,6 +114,7 @@ fn rows(registry: &ActionRegistry, keymap: &Keymap) -> Vec<Row> {
                 from: None,
                 problem: None,
                 in_conflict: false,
+                is_changed: is_changed(keymap, entry.id()),
             });
         }
     }
@@ -123,8 +128,10 @@ fn rows(registry: &ActionRegistry, keymap: &Keymap) -> Vec<Row> {
 
 pub(crate) struct KeysTab {
     workspace: WeakEntity<Workspace>,
-    query: Entity<Editor>,
-    rows: Vec<Row>,
+    pub(crate) query: Entity<Editor>,
+    pub(crate) rows: Vec<Row>,
+    /// The box that takes keys, while it is open. See `keys_tab_change.rs`.
+    pub(crate) recording: Option<Recording>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -151,6 +158,7 @@ impl KeysTab {
             workspace,
             query,
             rows: Vec::new(),
+            recording: None,
             _subscriptions: vec![
                 edited,
                 cx.observe_global::<Keymap>(Self::read),
@@ -230,16 +238,6 @@ impl KeysTab {
 
     fn render_row(&self, index: usize, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = xm_theme::colors(cx);
-        let presses = text_of(&row.keys).split_whitespace();
-        let presses = presses.map(|press| {
-            div()
-                .px(px(6.0))
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(colors.surface_border)
-                .bg(colors.input_background)
-                .child(display_keystrokes(press))
-        });
         let problem = row.problem.clone().map(|problem| {
             let shown = div().flex_1().min_w_0().one_line();
             shown.text_color(colors.notification_warning).child(problem)
@@ -252,10 +250,45 @@ impl KeysTab {
             .gap_2()
             .child(div().flex_none().child(row.title.clone()))
             .children(problem);
-        let presses = div().flex().gap_1().children(presses);
         let place = row.place.clone().unwrap_or_default();
-        columns(command, presses, place, row.giver().into())
+        let has_keys = row.keys.is_some();
+        let keys = match has_keys {
+            true => "Change",
+            false => "Add Keys",
+        };
+        let buttons = [
+            (keys, Change::Keys, true),
+            ("Remove", Change::Remove, has_keys),
+            ("Reset", Change::Reset, row.is_changed),
+        ];
+        let buttons = buttons.into_iter().filter(|(.., shown)| *shown);
+        let buttons = buttons.map(|(name, change, _)| {
+            let row = row.clone();
+            div()
+                .id(name)
+                .debug_selector(move || format!("keys-{name}-{index}"))
+                .text_color(colors.accent)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.change(&row, change, window, cx);
+                }))
+                .child(name)
+        });
+        // With the pointer on the row, in place of where the keys work and who gave them.
+        let buttons = div()
+            .absolute()
+            .right(MARGIN)
+            .flex()
+            .gap_3()
+            .children(buttons)
+            .invisible()
+            .group_hover(GROUP, |it| it.visible());
+        let keys = key_signs(text_of(&row.keys), cx);
+        columns(command, keys, place, row.giver().into())
+            .relative()
+            .child(buttons)
             .id(("keys-row", index))
+            .group(GROUP)
             .debug_selector(move || format!("keys-row-{index}"))
             .h(ROW_HEIGHT)
             .hover(|line| line.bg(colors.list_selection_background))
@@ -263,6 +296,26 @@ impl KeysTab {
 }
 
 const ROW_HEIGHT: gpui::Pixels = px(30.0);
+
+/// The pointer on a row.
+const GROUP: &str = "keys-row";
+/// At the sides of the tab.
+const MARGIN: gpui::Pixels = px(24.0);
+
+/// The keys as signs in boxes, one for each press.
+pub(crate) fn key_signs(keys: &str, cx: &App) -> Div {
+    let colors = xm_theme::colors(cx);
+    let presses = keys.split_whitespace().map(|press| {
+        div()
+            .px(px(6.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(colors.surface_border)
+            .bg(colors.input_background)
+            .child(display_keystrokes(press))
+    });
+    div().flex().gap_1().children(presses)
+}
 
 /// The cells of a line that are as wide as their column.
 fn cell(width: f32) -> Div {
@@ -273,15 +326,23 @@ fn cell(width: f32) -> Div {
 fn columns(command: Div, keys: Div, place: SharedString, from: SharedString) -> Div {
     div()
         .w_full()
-        .px(px(24.0))
+        .px(MARGIN)
         .flex()
         .items_center()
         .gap_3()
         .whitespace_nowrap()
         .child(command)
         .child(cell(170.0).child(keys))
-        .child(cell(140.0).child(place))
-        .child(cell(70.0).child(from))
+        .child(
+            cell(140.0)
+                .child(place)
+                .group_hover(GROUP, |it| it.invisible()),
+        )
+        .child(
+            cell(70.0)
+                .child(from)
+                .group_hover(GROUP, |it| it.invisible()),
+        )
 }
 
 impl Render for KeysTab {
@@ -315,6 +376,7 @@ impl Render for KeysTab {
             },
         );
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -325,6 +387,7 @@ impl Render for KeysTab {
             .child(titles)
             .children(nothing)
             .child(uniform_list("keys-rows", count, rows).flex_1())
+            .children(self.render_recording(cx))
     }
 }
 

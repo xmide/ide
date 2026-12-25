@@ -14,7 +14,7 @@ mod keymap;
 mod registry;
 
 pub use keymap::{
-    Binding, Giver, Keymap, KeymapError, Unbinding, UserKeys, apply_keymap, check_keystrokes,
-    display_keystrokes, searched_keystrokes,
+    Binding, EVERYWHERE, Giver, Keymap, KeymapError, Unbinding, UserKeys, apply_keymap,
+    check_keystrokes, display_keystrokes, searched_keystrokes,
 };
 pub use registry::{ActionEntry, ActionRegistry, DuplicateActionId};

@@ -28192,3 +28192,132 @@ fn the_key_bindings_tab_lists_and_finds_commands_by_their_keys(cx: &mut TestAppC
     cx.run_until_parked();
     assert_eq!((active(cx).as_str(), tabs(cx)), ("Key Bindings", before));
 }
+
+#[gpui::test]
+fn keys_are_given_and_taken_away_in_the_key_bindings_tab(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("keys-change", &["settings.toml"]);
+    let file = folder.0.join(crate::USER_KEYS_FILE);
+    std::fs::write(&file, "# Mine\n").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let mut registry = xm_actions::ActionRegistry::new();
+        register_actions(&mut registry).unwrap();
+        let keymap = Keymap::new()
+            .bind("cmd-b", "workspace.toggle_side_dock")
+            .bind("cmd-j", "workspace.toggle_bottom_dock")
+            .bind_in("Explorer", "cmd-backspace", "workspace.delete_entry");
+        keymap.install(&registry, cx).unwrap();
+        cx.set_global(registry);
+        cx.set_global(keymap);
+        init_user_keys(Some(file.clone()), cx);
+    });
+    cx.dispatch_action(OpenKeyBindings);
+    cx.run_until_parked();
+    let tab = workspace.read_with(cx, |it, _| it.keys_tab.clone());
+    let tab = tab.unwrap().upgrade().unwrap();
+    // Clicks a button of the first row found for a text.
+    let click = |query: &str, button: &'static str, cx: &mut gpui::VisualTestContext| {
+        tab.update(cx, |tab, cx| tab.search(query, cx));
+        cx.run_until_parked();
+        // They are there with the pointer on the row.
+        let row = cx.debug_bounds("keys-row-0").unwrap().center();
+        cx.simulate_mouse_move(row, None, Modifiers::none());
+        cx.run_until_parked();
+        let place = cx.debug_bounds(button).expect(button).center();
+        cx.simulate_click(place, Modifiers::none());
+        cx.run_until_parked();
+    };
+    let keys_of = |query: &str, cx: &mut gpui::VisualTestContext| {
+        tab.update(cx, |tab, cx| tab.search(query, cx));
+        let rows = tab.read_with(cx, |tab, cx| tab.found(cx));
+        let keys = rows.into_iter().map(|row| {
+            let keys = row.keys.map(|keys| keys.to_string()).unwrap_or_default();
+            (keys, row.is_changed)
+        });
+        keys.collect::<Vec<_>>()
+    };
+    let text = || std::fs::read_to_string(&file).unwrap();
+    let side_shown = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.side_dock.is_visible())
+    };
+    const SIDE: &str = "toggle_side_dock";
+    const BOTTOM: &str = "toggle_bottom_dock";
+    const CHANGE: &str = "keys-Change-0";
+
+    // The keys that are pressed are taken, whatever they do now, and only written with
+    // Enter; who has them is said.
+    let shown = side_shown(cx);
+    click(BOTTOM, CHANGE, cx);
+    cx.simulate_keystrokes("cmd-b");
+    let recorded = tab.read_with(cx, |tab, _| {
+        let presses = tab.recording.as_ref().map(|it| it.presses.join(" "));
+        (
+            presses,
+            tab.others_with("cmd-b", "workspace.toggle_bottom_dock"),
+        )
+    });
+    let others = vec!["\u{2318}B is for Toggle Side Bar".to_owned()];
+    assert_eq!(recorded, (Some("cmd-b".into()), others));
+    cx.simulate_keystrokes("escape");
+    let is_open =
+        |cx: &mut gpui::VisualTestContext| tab.read_with(cx, |it, _| it.recording.is_some());
+    assert!(!is_open(cx) && side_shown(cx) == shown);
+    assert_eq!(text(), "# Mine\n");
+
+    // The application's go, and the user's come. A third press starts again.
+    click(BOTTOM, CHANGE, cx);
+    cx.simulate_keystrokes("cmd-k cmd-j cmd-u cmd-alt-i enter");
+    assert!(!is_open(cx));
+    let entry = |name: &str, keys: &str, command: &str| {
+        format!("\n[[{name}]]\nkeys = \"{keys}\"\ncommand = \"workspace.{command}\"\n")
+    };
+    let gone = entry("unbind", "cmd-j", BOTTOM);
+    let given = entry("bind", "cmd-u alt-cmd-i", BOTTOM);
+    assert_eq!(text(), format!("# Mine\n{gone}{given}"));
+    assert_eq!(keys_of(BOTTOM, cx), [("cmd-u alt-cmd-i".to_owned(), true)]);
+
+    // Those of the user are changed where they are.
+    click(BOTTOM, CHANGE, cx);
+    cx.simulate_keystrokes("cmd-u enter");
+    assert_eq!(
+        text(),
+        format!("# Mine\n{gone}{}", entry("bind", "cmd-u", BOTTOM))
+    );
+    assert_eq!(keys_of(BOTTOM, cx), [("cmd-u".to_owned(), true)]);
+
+    // In the place where the others worked.
+    click("delete_entry", CHANGE, cx);
+    cx.simulate_keystrokes("cmd-i enter");
+    assert!(text().ends_with("command = \"workspace.delete_entry\"\nwhen = \"Explorer\"\n"));
+
+    // Taken away: the user's go from the file, the application's are written not to be.
+    click(BOTTOM, "keys-Remove-0", cx);
+    assert!(!text().contains("cmd-u"));
+    assert_eq!(keys_of(BOTTOM, cx), [(String::new(), true)]);
+    click(SIDE, "keys-Remove-0", cx);
+    assert!(text().ends_with(&entry("unbind", "cmd-b", SIDE)));
+    assert_eq!(keys_of(SIDE, cx), [(String::new(), true)]);
+
+    // Put back, nothing is left of it in the file.
+    for command in [SIDE, BOTTOM, "delete_entry"] {
+        click(command, "keys-Reset-0", cx);
+    }
+    assert_eq!(text(), "# Mine\n");
+    assert_eq!(keys_of(SIDE, cx), [("cmd-b".to_owned(), false)]);
+    assert_eq!(keys_of(BOTTOM, cx), [("cmd-j".to_owned(), false)]);
+
+    // What cannot be written is said, and the box stays.
+    std::fs::write(&file, "[[bind").unwrap();
+    click(BOTTOM, CHANGE, cx);
+    cx.simulate_keystrokes("cmd-u enter");
+    assert!(is_open(cx));
+    assert_eq!(text(), "[[bind");
+    // Elsewhere, it closes. A window that is not the active one is told of no blur.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_settings(window, cx)
+    });
+    cx.run_until_parked();
+    assert!(!is_open(cx));
+}
