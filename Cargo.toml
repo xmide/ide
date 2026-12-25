@@ -117,6 +117,8 @@ unicode-width = "0.2"
 wasmtime = { version = "51", default-features = false, features = [
     "component-model",
     "cranelift",
+    # A component is compiled on several cores.
+    "parallel-compilation",
     "runtime",
     "std",
 ] }
@@ -151,6 +153,12 @@ xm_text = { path = "crates/xm_text" }
 xm_theme = { path = "crates/xm_theme" }
 xm_ui_tree = { path = "crates/xm_ui_tree" }
 xm_workspace = { path = "crates/xm_workspace" }
+
+# The dependencies are built once and run all the time: wasmtime compiles the plugins at each
+# start, which takes seconds if its compiler is not optimised itself. The crates of the workspace
+# are left as they are, for a change in them to build fast and be easy to debug.
+[profile.dev.package."*"]
+opt-level = 3
 
 [workspace.lints.rust]
 unsafe_code = "warn"

@@ -7622,6 +7622,7 @@ dependencies = [
  "once_cell",
  "postcard",
  "pulley-interpreter 51.0.1",
+ "rayon",
  "rustix 1.1.6",
  "semver",
  "serde",
