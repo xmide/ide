@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{App, AppContext, AsyncApp, Context};
-use xm_project::{FileMatches, Files, SearchQuery, SearchScope, TextSearch, line_starts};
+use xm_project::{
+    FileMatches, Files, SearchQuery, SearchScope, StopsSearch, TextSearch, line_starts,
+};
 use xm_syntax::Language;
 use xm_text::SyntaxKind;
 
@@ -71,6 +73,8 @@ pub(crate) struct Found {
 /// Dropping it stops it.
 pub(crate) struct TextMatches {
     search: Arc<Mutex<TextSearch>>,
+    /// The search itself is not dropped while its next file is waited for.
+    _stops: StopsSearch,
     /// The folder of the project, and the text of its files with unsaved changes.
     folder: PathBuf,
     files: Arc<dyn Files>,
@@ -168,6 +172,7 @@ impl Workspace {
         // Only an expression or a mask can be wrong.
         let search = TextSearch::start(&root, &query, &scope, unsaved.clone()).ok()?;
         Some(TextMatches {
+            _stops: search.stops_when_dropped(),
             search: Arc::new(Mutex::new(search)),
             folder: root,
             files: self.files(),

@@ -1,9 +1,10 @@
 //! Finding text in the files of the project, like Find in Files.
 //!
-//! A [`TextSearch`] reads the files on a thread of its own and hands out what it finds one
-//! file at a time, as it goes: whoever shows the results shows the first ones while the
-//! rest are still being looked for. Dropping the search, or [`TextSearch::cancel`], stops
-//! it; a new query is a new search, and dropping the old one is what cancels it.
+//! A [`TextSearch`] reads the files on threads of its own and hands out what it finds one
+//! file at a time, in the order the folders have them, as it goes: whoever shows the results
+//! shows the first ones while the rest are still being looked for. Dropping the search, or
+//! [`TextSearch::cancel`], stops it; a new query is a new search, and dropping the old one is
+//! what cancels it.
 //!
 //! The files are those the [`FileIndex`](crate::FileIndex) lists: what git ignores is left
 //! out. Files the editor would refuse to open, over [`MAX_FILE_SIZE`](crate::MAX_FILE_SIZE) or not UTF-8 (which
@@ -17,7 +18,7 @@ use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
@@ -122,6 +123,78 @@ pub struct TextSearch {
 pub type Candidates =
     Box<dyn FnOnce(&AtomicBool, &mut dyn FnMut(String)) -> Result<(), String> + Send>;
 
+/// The most threads that read. More are slower: the system gets in their way.
+const MOST_READERS: usize = 6;
+
+/// How many files can be waiting, read or not, for one before them.
+const WAITING_FILES: usize = 256;
+
+/// How many files with matches can be waiting to be taken: the search waits then.
+const WAITING_RESULTS: usize = 256;
+
+/// Gives `results` what `read` finds in each of `files`, in their order, reading several at
+/// once. Returns when all were read, nobody takes the results any more, or it is cancelled.
+fn find_in_order(
+    files: impl Iterator<Item = PathBuf> + Send,
+    read: impl Fn(&Path) -> Option<FileMatches> + Sync,
+    results: &SyncSender<FileMatches>,
+    cancelled: &AtomicBool,
+) {
+    // One core is left for who shows the results.
+    let cores = thread::available_parallelism().map_or(1, |cores| cores.get() - 1);
+    let readers = cores.clamp(1, MOST_READERS);
+    let is_cancelled = || cancelled.load(Ordering::Acquire);
+    // A file goes to the readers with where to leave what is found in it, and to `in_order`
+    // goes where that will be: it is taken in order, whichever is read first.
+    let (work, to_read) = mpsc::channel::<(PathBuf, SyncSender<Option<FileMatches>>)>();
+    let (order, in_order) = mpsc::sync_channel::<Receiver<Option<FileMatches>>>(WAITING_FILES);
+    // Only the readers have it: if all fail, what waits for them ends.
+    let to_read = Arc::new(Mutex::new(to_read));
+    let read = &read;
+    thread::scope(move |scope| {
+        for _ in 0..readers {
+            let to_read = to_read.clone();
+            scope.spawn(move || {
+                loop {
+                    // The lock is only held while waiting for work, not while reading.
+                    let next = {
+                        let to_read = to_read.lock().unwrap_or_else(PoisonError::into_inner);
+                        to_read.recv()
+                    };
+                    // The walk is over, and all is read.
+                    let Ok((file, found)) = next else { return };
+                    // Nobody waits for it if the search is over.
+                    if !is_cancelled() {
+                        let _ = found.send(read(&file));
+                    }
+                }
+            });
+        }
+        scope.spawn(move || {
+            for file in files {
+                let (found, will_be_found) = mpsc::sync_channel(1);
+                // The first fails when what follows has ended.
+                if order.send(will_be_found).is_err() || work.send((file, found)).is_err() {
+                    return;
+                }
+            }
+        });
+        drop(to_read);
+        // Ending drops `in_order`, which ends the walk, and that ends the readers.
+        for found in in_order {
+            if is_cancelled() {
+                return;
+            }
+            if let Ok(Some(file)) = found.recv()
+                && results.send(file).is_err()
+            {
+                cancelled.store(true, Ordering::Release);
+                return;
+            }
+        }
+    });
+}
+
 /// The order a walk gives the files in, by their names from the root: name by name, a
 /// folder before what is inside the next. Those of the folders added to the project come
 /// after those of the first.
@@ -155,7 +228,7 @@ impl TextSearch {
             walk(folder, &scope.file_mask, excludes)
         });
         let walks = walks.collect::<Result<Vec<_>, _>>()?;
-        let (sender, results) = mpsc::channel();
+        let (sender, results) = mpsc::sync_channel(WAITING_RESULTS);
         let cancelled = Arc::new(AtomicBool::new(false));
         let search = Self {
             results,
@@ -167,36 +240,25 @@ impl TextSearch {
             return Ok(search);
         };
         thread::spawn(move || {
-            for entry in walks.iter().flat_map(|walk| walk.build().flatten()) {
-                if cancelled.load(Ordering::Acquire) {
-                    return;
-                }
-                let path = entry.path();
-                // The second case is a link to a file.
-                let is_file = entry.file_type().is_some_and(|kind| kind.is_file());
-                if !is_file && !(entry.path_is_symlink() && path.is_file()) {
-                    continue;
-                }
+            let read = |path: &Path| {
                 // A name that is not Unicode cannot be shown, like in the index.
-                let Some(name) = path.to_str().and_then(|_| names.name_of(path)) else {
-                    continue;
-                };
+                let name = path.to_str().and_then(|_| names.name_of(path))?;
                 let lines = match unsaved.get(path) {
                     Some(text) => matcher.find(text),
-                    None => match read_text_file(path) {
-                        Ok(file) => matcher.find(&file.text),
-                        // Too large, not text, or gone meanwhile.
-                        Err(_) => continue,
-                    },
+                    // An error: too large, not text, or gone meanwhile.
+                    None => matcher.find(&read_text_file(path).ok()?.text),
                 };
-                if lines.is_empty() {
-                    continue;
-                }
-                // The receiver is gone: nobody wants the results any more.
-                if sender.send(FileMatches { path: name, lines }).is_err() {
-                    return;
-                }
-            }
+                (!lines.is_empty()).then_some(FileMatches { path: name, lines })
+            };
+            let entries = walks.iter().flat_map(|walk| walk.build().flatten());
+            let entries = entries.take_while(|_| !cancelled.load(Ordering::Acquire));
+            // The second case is a link to a file.
+            let files = entries.filter(|entry| {
+                let is_file = entry.file_type().is_some_and(|kind| kind.is_file());
+                is_file || entry.path_is_symlink() && entry.path().is_file()
+            });
+            let files = files.map(|entry| entry.into_path());
+            find_in_order(files, read, &sender, &cancelled);
         });
         Ok(search)
     }
@@ -850,6 +912,62 @@ mod tests {
         let cancelled = search.cancelled.clone();
         drop(search);
         assert!(cancelled.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn files_are_read_at_once_and_given_in_order() {
+        let found = |path: &Path| FileMatches {
+            path: path.to_str().unwrap().into(),
+            lines: Vec::new(),
+        };
+        let names = |count: usize| (0..count).map(|n| PathBuf::from(format!("{n}")));
+        // The earlier ones take longer, and one of three has nothing.
+        let read = |path: &Path| {
+            let n: u64 = path.to_str()?.parse().ok()?;
+            thread::sleep(std::time::Duration::from_micros(400 - n));
+            (!n.is_multiple_of(3)).then(|| found(path))
+        };
+        let cancelled = AtomicBool::new(false);
+        let (sender, results) = mpsc::sync_channel(400);
+        find_in_order(names(400), read, &sender, &cancelled);
+        drop(sender);
+        let given: Vec<_> = results.iter().map(|file| file.path).collect();
+        let expected = (0..400).filter(|n| n % 3 != 0).map(|n| n.to_string());
+        assert_eq!(given, expected.collect::<Vec<_>>());
+
+        // Nobody takes them: only so many are read. And then nobody is there: it ends.
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (sender, results) = mpsc::sync_channel(1);
+        let search = thread::spawn({
+            let count = count.clone();
+            move || {
+                let read = |path: &Path| {
+                    count.fetch_add(1, Ordering::AcqRel);
+                    Some(found(path))
+                };
+                find_in_order(names(100_000), read, &sender, &AtomicBool::new(false));
+            }
+        });
+        let most = 1 + 2 + WAITING_FILES + 1;
+        assert_eq!(results.recv().unwrap().path, "0");
+        thread::sleep(std::time::Duration::from_millis(100));
+        assert!((1..=most).contains(&count.load(Ordering::Acquire)));
+        drop(results);
+        search.join().unwrap();
+        assert!(count.load(Ordering::Acquire) <= most + MOST_READERS);
+    }
+
+    /// If reading fails as it should not, the search ends: nobody waits for ever.
+    #[test]
+    fn a_search_whose_readers_fail_ends() {
+        let (sender, results) = mpsc::sync_channel(1);
+        let search = thread::spawn(move || {
+            let files = (0..10_000).map(|n| PathBuf::from(format!("{n}")));
+            let read = |_: &Path| -> Option<FileMatches> { panic!("as it should not") };
+            find_in_order(files, read, &sender, &AtomicBool::new(false));
+        });
+        assert!(results.recv().is_err());
+        assert!(search.join().is_err());
     }
 
     #[test]
