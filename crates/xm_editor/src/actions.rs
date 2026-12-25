@@ -398,8 +398,8 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("shift-f12", "editor.go_to_references"),
         ("shift-alt-f12", "editor.find_all_references"),
         ("shift-alt-h", "editor.show_call_hierarchy"),
-        ("f2", "editor.rename_symbol"),
         ("shift-f6", "editor.rename_symbol"),
+        ("f2", "editor.rename_symbol"),
         ("cmd-.", "editor.code_actions"),
         ("cmd-/", "editor.toggle_line_comment"),
         // shift-\\ on a US keyboard: with shift, a key is called what it writes.

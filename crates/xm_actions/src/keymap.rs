@@ -1,7 +1,7 @@
 //! Which keys run which action.
 
+use std::collections::HashMap;
 use std::fmt;
-
 use std::rc::Rc;
 
 use gpui::{
@@ -450,13 +450,51 @@ impl Keymap {
         Ok(())
     }
 
-    /// The keys bound to an action, if any. With several bindings, the last one added.
+    /// The keys bound to an action, if any. With several bindings, the last one added of
+    /// those that work everywhere; or else, of those the application itself has for a place,
+    /// as an editor for what is done in one; or else of all. In each, those of one press
+    /// before those of several, which the menu bar cannot show.
     pub fn keystrokes_for(&self, action_id: &str) -> Option<&SharedString> {
-        self.applied
-            .iter()
-            .rev()
-            .find(|binding| binding.action_id.as_ref() == action_id)
-            .map(|binding| &binding.keystrokes)
+        let its = |binding: &&Binding| binding.action_id.as_ref() == action_id;
+        let its: Vec<&Binding> = self.applied.iter().filter(its).collect();
+        self.shown(&its).map(|binding| &binding.keystrokes)
+    }
+
+    /// Of all the bindings of an action, the one whose keys are shown.
+    fn shown<'a>(&self, its: &[&'a Binding]) -> Option<&'a Binding> {
+        let last = |is_one: &dyn Fn(&Binding) -> bool| {
+            let one_press = |it: &&&Binding| is_one(it) && !it.keystrokes.trim().contains(' ');
+            let one = its.iter().rfind(one_press);
+            one.or_else(|| its.iter().rfind(|it| is_one(it))).copied()
+        };
+        last(&|it| it.context.is_none())
+            .or_else(|| last(&|it| self.bindings.contains(it)))
+            .or_else(|| last(&|_| true))
+    }
+
+    /// What goes before the bindings that apply, for the menu bar of macOS. GPUI gives an item
+    /// of it the first keys of its action, if it is only one, and they then work everywhere,
+    /// whatever the place the user gave them for. So the first are those that are shown, once
+    /// more; or, if those are for such a place, two that no keyboard has.
+    fn keys_for_menus(&self) -> Vec<Binding> {
+        let mut of_action: HashMap<&SharedString, Vec<&Binding>> = HashMap::new();
+        for binding in &self.applied {
+            let its = of_action.entry(&binding.action_id).or_default();
+            its.push(binding);
+        }
+        let first = of_action.into_iter().filter_map(|(id, its)| {
+            let shown = self.shown(&its)?;
+            let is_for_menus = shown.context.is_none() || self.bindings.contains(shown);
+            if is_for_menus {
+                return (its[0] != shown).then(|| shown.clone());
+            }
+            Some(Binding {
+                keystrokes: NOT_FOR_MENUS.into(),
+                action_id: id.clone(),
+                context: None,
+            })
+        });
+        first.collect()
     }
 
     /// Adds one binding to a keymap that is already installed and hands it to GPUI, unless
@@ -540,7 +578,7 @@ impl Keymap {
         cx: &App,
     ) -> Result<Vec<KeyBinding>, KeymapError> {
         let mut key_bindings = Vec::with_capacity(self.applied.len());
-        for binding in &self.applied {
+        for binding in self.keys_for_menus().iter().chain(&self.applied) {
             let Binding {
                 keystrokes,
                 action_id,
@@ -549,7 +587,9 @@ impl Keymap {
             let context = binding.predicate()?;
             let entry = match registry.get(action_id) {
                 Some(entry) => entry,
-                None if self.user.bindings.contains(binding) => continue,
+                None if *keystrokes == NOT_FOR_MENUS || self.user.bindings.contains(binding) => {
+                    continue;
+                }
                 None => {
                     return Err(KeymapError::UnknownAction {
                         keystrokes: keystrokes.clone(),
@@ -573,6 +613,9 @@ impl Keymap {
         Ok(key_bindings)
     }
 }
+
+/// Keys that no keyboard has, for [`Keymap::keys_for_menus`].
+const NOT_FOR_MENUS: &str = "f35 f35";
 
 /// The keystrokes of a binding, one per key press. `None` if any is not valid, or there is
 /// none.
@@ -683,7 +726,10 @@ mod tests {
                 let keymap = keymap.borrow();
                 let (bindings, _) = keymap.bindings_for_input(&typed, &[]);
                 let name = |binding: &KeyBinding| binding.action().name().to_owned();
-                bindings.iter().map(name).collect()
+                // Some are there once more for the menu bar.
+                let mut names: Vec<_> = bindings.iter().map(name).collect();
+                names.dedup();
+                names
             })
         };
 
@@ -736,7 +782,10 @@ mod tests {
                 let keymap = keymap.borrow();
                 let (bindings, _) = keymap.bindings_for_input(&typed, &place);
                 let name = |binding: &KeyBinding| binding.action().name().to_owned();
-                bindings.iter().map(name).collect()
+                // Some are there once more for the menu bar.
+                let mut names: Vec<_> = bindings.iter().map(name).collect();
+                names.dedup();
+                names
             })
         };
         let set = |user: UserKeys,
@@ -780,7 +829,8 @@ mod tests {
         assert_eq!(runs("cmd-y", cx), [KEPT]);
         assert_eq!(runs("cmd-k cmd-s", cx), [KEPT]);
         assert_eq!(keymap.keystrokes_for("test.kept"), Some(&"cmd-y".into()));
-        assert_eq!(keymap.keystrokes_for("test.added"), Some(&"cmd-e".into()));
+        // Not those it has last, which are for a place.
+        assert_eq!(keymap.keystrokes_for("test.added"), Some(&"cmd-b".into()));
         registry.register("test.added", "Added", Added).unwrap();
         cx.update(|cx| keymap.apply(&registry, cx).unwrap());
         assert_eq!(runs("cmd-b", cx), [ADDED]);
@@ -988,6 +1038,88 @@ mod tests {
         assert_eq!(searched_keystrokes("shift-ctrl--"), "ctrl-shift--");
         assert_eq!(searched_keystrokes("⌘"), "cmd");
         assert_eq!(searched_keystrokes("side bar"), "side bar");
+    }
+
+    #[gpui::test]
+    fn the_menu_bar_has_the_keys_that_are_shown_and_none_that_are_for_a_place(
+        cx: &mut TestAppContext,
+    ) {
+        let mut registry = ActionRegistry::new();
+        registry.register("test.kept", "Kept", Kept).unwrap();
+        // As GPUI looks for the keys of an item (platform/mac/platform.rs).
+        let of_menu = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let keymap = cx.key_bindings();
+                let keymap = keymap.borrow();
+                let place = ["Workspace", "Pane", "Editor"];
+                let place = place.map(|it| gpui::KeyContext::parse(it).unwrap());
+                let bindings: Vec<_> = keymap.bindings_for_action(&Kept).collect();
+                let matches = bindings.iter().find(|binding| {
+                    let predicate = binding.predicate();
+                    predicate.is_none_or(|predicate| predicate.depth_of(&place).is_some())
+                });
+                let binding = matches.or(bindings.first())?;
+                let [keys] = binding.keystrokes() else {
+                    return None;
+                };
+                Some(keys.unparse())
+            })
+        };
+        let shown = |keymap: &Keymap| keymap.keystrokes_for("test.kept").map(ToString::to_string);
+        let user = |keys: &'static str, context: Option<&'static str>| Binding {
+            keystrokes: keys.into(),
+            action_id: "test.kept".into(),
+            context: context.map(Into::into),
+        };
+        let with = |keymap: &Keymap, bindings: Vec<Binding>, cx: &mut TestAppContext| {
+            let user = UserKeys {
+                bindings,
+                ..UserKeys::default()
+            };
+            let mut keymap = keymap.clone();
+            cx.update(|cx| keymap.set_user_keys(user, &registry, cx).unwrap());
+            keymap
+        };
+
+        // Several: the last, which is the one the palette shows.
+        let given = Keymap::new().bind("cmd-b", "test.kept");
+        let keymap = with(&given, vec![user("cmd-j", None)], cx);
+        assert_eq!(
+            (shown(&keymap), of_menu(cx)),
+            (Some("cmd-j".into()), Some("cmd-j".into()))
+        );
+        // One for a place is not in the way of the one that is for everywhere.
+        let keymap = with(&given, vec![user("cmd-e", Some("Editor"))], cx);
+        assert_eq!(
+            (shown(&keymap), of_menu(cx)),
+            (Some("cmd-b".into()), Some("cmd-b".into()))
+        );
+        // Nor is one of several presses, which an item cannot have.
+        let keymap = with(&given, vec![user("cmd-k cmd-b", None)], cx);
+        assert_eq!(
+            (shown(&keymap), of_menu(cx)),
+            (Some("cmd-b".into()), Some("cmd-b".into()))
+        );
+        // One of an editor's own; the user's for a place, that one or another, is not for
+        // the menu, which would give it to all.
+        let of_editor = Keymap::new().bind_in("Editor", "cmd-z", "test.kept");
+        let keymap = with(&of_editor, Vec::new(), cx);
+        assert_eq!(
+            (shown(&keymap), of_menu(cx)),
+            (Some("cmd-z".into()), Some("cmd-z".into()))
+        );
+        for place in ["Editor", "Pane"] {
+            let keymap = with(&of_editor, vec![user("cmd-y", Some(place))], cx);
+            assert_eq!(
+                (shown(&keymap), of_menu(cx)),
+                (Some("cmd-z".into()), Some("cmd-z".into()))
+            );
+        }
+        // Only the user's for a place: the menu has none.
+        for place in ["Editor", "Terminal"] {
+            let keymap = with(&Keymap::new(), vec![user("cmd-e", Some(place))], cx);
+            assert_eq!((shown(&keymap), of_menu(cx)), (Some("cmd-e".into()), None));
+        }
     }
 
     #[test]
