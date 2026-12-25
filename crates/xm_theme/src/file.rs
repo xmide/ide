@@ -79,6 +79,9 @@ impl ThemeColors {
                 debug_chosen_frame_line_background,
                 test_passed,
                 test_failed,
+                added_lines,
+                changed_lines,
+                removed_lines,
             ],
             terminal_ansi,
             syntax,
@@ -199,6 +202,10 @@ const GROUPS: &[(&str, &[&str])] = &[
             "test_passed",
             "test_failed",
         ],
+    ),
+    (
+        "Beside the lines that are not as in the last version",
+        &["added_lines", "changed_lines", "removed_lines"],
     ),
 ];
 

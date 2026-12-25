@@ -107,6 +107,11 @@ pub struct ThemeColors {
     /// The mark of a test that passed, and of one that failed.
     pub test_passed: Hsla,
     pub test_failed: Hsla,
+    /// Beside the lines of a file that are not as in its last version: those that were added,
+    /// those that were changed, and where some were removed.
+    pub added_lines: Hsla,
+    pub changed_lines: Hsla,
+    pub removed_lines: Hsla,
     /// The 16 colours programs in a terminal name: black, red, green, yellow, blue, magenta,
     /// cyan and white, then their bright forms in the same order.
     pub terminal_ansi: [Hsla; 16],

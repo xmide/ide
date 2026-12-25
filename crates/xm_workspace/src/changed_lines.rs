@@ -1,0 +1,384 @@
+//! The lines of each open file that are not as in the last version, marked in the gutter: that
+//! version is the one the provider of the file's repository gives as its base (decision-98).
+//!
+//! It is read when the file is opened, and again when the provider says something of the
+//! repository, as after a commit or a change of branch, unless it says that the version holds
+//! the same. The text is compared with it away
+//! from this thread after each change, saved or not, one time after another; the marks follow
+//! what is typed until then. A file that is in no repository has none, nor has one that is
+//! not in that version, for being new or ignored.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use gpui::{App, AppContext, Context, Entity, Subscription, Task};
+use xm_diff::{Block, BlockKind, WhiteSpace, compare};
+use xm_editor::{ChangedLines, Document, DocumentEvent, LineChange};
+use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
+
+use crate::Workspace;
+use crate::file_tab::OpenFile;
+use crate::file_versions::{FileContent, FileInVersion};
+
+const ENABLED_KEY: &str = "scm.changed_lines";
+
+/// Registers the setting of the marks.
+///
+/// # Errors
+/// If its key is taken.
+pub(crate) fn register_setting(registry: &mut SettingsRegistry) -> Result<(), RegisterError> {
+    registry.register(Setting {
+        key: ENABLED_KEY.into(),
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        description: "Whether the lines of a file that were added, changed or removed since its \
+                      last version are marked beside their numbers."
+            .into(),
+        per_language: false,
+    })
+}
+
+/// The marks of an open file.
+#[derive(Default)]
+pub(crate) struct ChangeMarks {
+    /// What it is compared with, or is to be once that is read.
+    base: Option<FileInVersion>,
+    /// What the file is in it, if it is there and is text.
+    text: Option<Arc<str>>,
+    /// Another is not begun before it ends: a provider may say several things in a row.
+    reading: Option<Task<()>>,
+    /// It could not be read, when the repository had this revision.
+    failed: Option<u64>,
+    comparing: Option<Task<()>>,
+    /// The text changed since the comparison in progress began.
+    is_stale: bool,
+    edits: Option<Subscription>,
+}
+
+impl Workspace {
+    /// Reads the version that each open file is compared with, where it is another than the
+    /// last time, or could not be read then and its provider said something since.
+    pub(crate) fn sync_changed_lines(&mut self, cx: &mut Context<Self>) {
+        let settings = Settings::global(cx);
+        let project = self.settings_project.as_deref();
+        let enabled = settings.and_then(|it| it.read(cx).get(ENABLED_KEY, project));
+        let enabled = enabled.unwrap_or(true);
+        let files = self.open_files.iter();
+        let files = files.map(|file| (file.path.clone(), self.base_of(&file.path, cx)));
+        let files: Vec<_> = files.collect();
+        for (at, (path, base)) in files.into_iter().enumerate() {
+            let base = base.filter(|_| enabled);
+            let changes = &self.open_files[at].changes;
+            let revision = base.as_ref().map(|(_, revision)| *revision);
+            let base = base.map(|(base, _)| base);
+            let is_known = changes.base == base;
+            let is_known = is_known && (changes.failed.is_none() || changes.failed == revision);
+            if is_known || base.is_some() && changes.reading.is_some() {
+                continue;
+            }
+            let Some(document) = self.document_of(&path, cx) else {
+                continue;
+            };
+            let Some(base) = base else {
+                self.open_files[at].changes = ChangeMarks::default();
+                document.update(cx, |it, cx| it.set_line_changes(Vec::new(), cx));
+                continue;
+            };
+            let read = base.read(cx);
+            let its = document.clone();
+            let reading = cx.spawn(async move |this, cx| {
+                let read = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(file) = this.file_of_document(&its, cx) else {
+                        return;
+                    };
+                    file.changes.reading = None;
+                    file.changes.failed = revision.filter(|_| read.is_err());
+                    file.changes.text = match read {
+                        Ok(FileContent::Text(text)) => Some(text.into()),
+                        _ => None,
+                    };
+                    this.compare_with_base(&its, cx);
+                    // It may be another by now.
+                    this.sync_changed_lines(cx);
+                });
+            });
+            let edits = cx.subscribe(&document, |this, document, event: &DocumentEvent, cx| {
+                if matches!(event, DocumentEvent::Changed(_)) {
+                    this.compare_with_base(&document, cx);
+                }
+            });
+            let changes = &mut self.open_files[at].changes;
+            changes.edits = Some(edits);
+            changes.base = Some(base);
+            changes.reading = Some(reading);
+        }
+    }
+
+    /// What the file at `path` is compared with, if its repository says so, and the revision
+    /// that is at.
+    fn base_of(&self, path: &Path, cx: &App) -> Option<(FileInVersion, u64)> {
+        let repository = self.repository_of(path, cx)?;
+        let base = repository.info.as_ref()?.base.as_ref()?;
+        let inside = path.strip_prefix(&repository.root).ok()?;
+        let parts = inside.iter().map(|part| part.to_str());
+        let inside = parts.collect::<Option<Vec<_>>>()?.join("/");
+        let its = FileInVersion::new(repository, base, repository.path_in(&base.id, &inside));
+        Some((its, repository.revision))
+    }
+
+    fn file_of_document(&mut self, document: &Entity<Document>, cx: &App) -> Option<&mut OpenFile> {
+        let mut files = self.open_files.iter();
+        let at = files.position(|it| self.document_of(&it.path, cx).as_ref() == Some(document))?;
+        self.open_files.get_mut(at)
+    }
+
+    /// Finds what is not as in the version that was read, and marks it. One time after
+    /// another: a text that changes meanwhile is compared again after.
+    fn compare_with_base(&mut self, document: &Entity<Document>, cx: &mut Context<Self>) {
+        let Some(file) = self.file_of_document(document, cx) else {
+            return;
+        };
+        let changes = &mut file.changes;
+        let Some(base) = changes.text.clone() else {
+            changes.comparing = None;
+            document.update(cx, |it, cx| it.set_line_changes(Vec::new(), cx));
+            return;
+        };
+        if changes.comparing.is_some() {
+            changes.is_stale = true;
+            return;
+        }
+        changes.is_stale = false;
+        let version = document.read(cx).version();
+        let buffer = document.read(cx).buffer().clone();
+        let finding = cx.background_spawn(async move {
+            let found = compare(&base, &buffer.text(), WhiteSpace::Counts);
+            found.into_iter().map(changed_lines).collect::<Vec<_>>()
+        });
+        let its = document.clone();
+        changes.comparing = Some(cx.spawn(async move |this, cx| {
+            let found = finding.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(file) = this.file_of_document(&its, cx) else {
+                    return;
+                };
+                file.changes.comparing = None;
+                if file.changes.is_stale {
+                    this.compare_with_base(&its, cx);
+                } else if its.read(cx).version() == version {
+                    its.update(cx, |it, cx| it.set_line_changes(found, cx));
+                }
+            });
+        }));
+    }
+}
+
+fn changed_lines(block: Block) -> ChangedLines {
+    ChangedLines {
+        change: match block.kind() {
+            BlockKind::Added => LineChange::Added,
+            BlockKind::Removed => LineChange::Removed,
+            BlockKind::Changed => LineChange::Changed,
+        },
+        lines: block.after,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+    use xm_scm::{
+        ChangeGroup, ChangedFile, Comparison, FileState, FileVersion, RepositoryId, RepositoryInfo,
+        RepositoryKind,
+    };
+
+    use super::*;
+    use crate::tests::{TestFolder, deck_provider, open_workspace, wait_until};
+    use crate::{SourceControl, VersionRequest, give_file_version};
+
+    /// What `acme` says of its repository 1: its base, and that `new` was `old` in it.
+    fn say(base: Option<&str>, stamp: Option<&str>, cx: &mut VisualTestContext) {
+        let version = |id: &str| FileVersion {
+            id: id.into(),
+            title: id.into(),
+            stamp: stamp.map(Into::into),
+        };
+        let info = RepositoryInfo {
+            name: "w".into(),
+            kind: RepositoryKind::Main,
+            parent: None,
+            head: None,
+            watched: Vec::new(),
+            offers: Vec::new(),
+            base: base.map(version),
+        };
+        let renamed = ChangeGroup {
+            id: "changes".into(),
+            label: "Changes".into(),
+            files: vec![ChangedFile {
+                path: "src/new".into(),
+                state: FileState::Renamed,
+                original_path: Some("src/old".into()),
+            }],
+            compare: base.map(|base| Comparison {
+                old: version(base),
+                new: None,
+            }),
+        };
+        cx.update(|_, cx| {
+            let all = cx.global_mut::<SourceControl>().repositories_mut();
+            assert!(all.set_info("acme", RepositoryId(1), info));
+            assert!(all.set_changes("acme", RepositoryId(1), vec![renamed]));
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_lines_of_a_file_that_changed_since_its_last_version_are_marked(cx: &mut TestAppContext) {
+        let folder = TestFolder::new("changed-lines", &["w/.deck", "w/src/new", "w/b", "c"]);
+        let home = folder.0.canonicalize().unwrap();
+        std::fs::write(home.join("w/src/new"), "one\ntwo\nthree\n").unwrap();
+        let (workspace, cx) = open_workspace(cx);
+        let asked = cx.update(|_, cx| deck_provider("acme", &home, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(home.join("w"), window, cx).unwrap();
+        });
+        wait_until(&workspace, "the repository", cx, &|_| {
+            !asked.borrow().is_empty()
+        });
+        asked.borrow_mut().clear();
+        let open = |name: &str, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.open_file(home.join(name), window, cx);
+            });
+            cx.run_until_parked();
+            workspace.read_with(cx, |it, cx| it.active_text_file(cx).unwrap().1)
+        };
+        let give =
+            |request: u64, answer: Result<FileContent, String>, cx: &mut VisualTestContext| {
+                cx.update(|_, cx| give_file_version("acme", VersionRequest(request), answer, cx));
+                cx.run_until_parked();
+            };
+        let text = |text: &str| Ok(FileContent::Text(text.into()));
+        let marks = |document: &Entity<Document>, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            document.read_with(cx, |it, _| {
+                let marks = it.line_changes().iter();
+                let marks = marks.map(|it| (it.change, it.lines.clone()));
+                marks.collect::<Vec<_>>()
+            })
+        };
+        use LineChange::{Added, Changed, Removed};
+
+        // Its provider has said nothing yet; then it is asked for it where it was.
+        let document = open("w/src/new", cx);
+        assert_eq!(asked.take(), [""; 0]);
+        say(Some("head"), None, cx);
+        assert_eq!(asked.take(), ["read 1 head:src/old in 1"]);
+        give(1, text("one\n2\nthree\n"), cx);
+        assert_eq!(marks(&document, cx), [(Changed, 1..2)]);
+
+        // As it is typed, not saved.
+        document.update(cx, |it, cx| {
+            it.replace(&[(0..0, "zero\n"), (8..14, "")], cx)
+        });
+        assert_eq!(marks(&document, cx), [(Added, 0..1), (Changed, 2..3)]);
+        document.update(cx, |it, cx| {
+            let end = it.buffer().len();
+            it.replace(&[(0..end, "one\nthree\n")], cx);
+        });
+        assert_eq!(marks(&document, cx), [(Removed, 1..1)]);
+
+        // A commit: what was there stays marked until the new version is known.
+        say(Some("head"), None, cx);
+        assert_eq!(asked.take(), ["read 2 head:src/old in 1"]);
+        assert_eq!(marks(&document, cx), [(Removed, 1..1)]);
+        give(2, text("one\nthree\n"), cx);
+        assert_eq!(marks(&document, cx), []);
+        // Where the version has a name for what it holds, it is read when that is another.
+        say(Some("head"), Some("abc"), cx);
+        assert_eq!(asked.take(), ["read 3 head:src/old in 1"]);
+        give(3, text("three\n"), cx);
+        assert_eq!(marks(&document, cx), [(Added, 0..1)]);
+        say(Some("head"), Some("abc"), cx);
+        assert_eq!(asked.take(), [""; 0]);
+        say(Some("head"), Some("def"), cx);
+        // It cannot be read: nothing is marked, and nothing is said.
+        give(4, Err("broken".into()), cx);
+        assert_eq!(marks(&document, cx), []);
+        assert_eq!(asked.take(), ["read 4 head:src/old in 1"]);
+        // It is tried again when the provider says something, also if the version is the same;
+        // and only once more, however much it says before it answers.
+        workspace.update(cx, |it, cx| it.sync_changed_lines(cx));
+        assert_eq!(asked.take(), [""; 0]);
+        for _ in 0..3 {
+            say(Some("head"), Some("def"), cx);
+        }
+        assert_eq!(asked.take(), ["read 5 head:src/old in 1"]);
+
+        // In two tabs, of which the first is closed while the answer is awaited.
+        cx.dispatch_action(crate::SplitRight);
+        let first = workspace.read_with(cx, |it, _| it.open_files[0].views[0]);
+        workspace.update_in(cx, |it, window, cx| it.close_view(first, window, cx));
+        give(5, text("three\n"), cx);
+        assert_eq!(marks(&document, cx), [(Added, 0..1)]);
+
+        // One that is new, or ignored, is not in it; and one of no repository is not asked for.
+        let new = open("w/b", cx);
+        assert_eq!(asked.take(), ["read 6 head:b in 1"]);
+        give(6, Ok(FileContent::Missing), cx);
+        assert_eq!(marks(&new, cx), []);
+        let outside = open("c", cx);
+        assert_eq!(asked.take(), [""; 0]);
+        assert_eq!(marks(&outside, cx), []);
+
+        // The provider has no version to compare with any more.
+        say(Some("head"), Some("ghi"), cx);
+        assert_eq!(asked.take().len(), 2);
+        give(7, text(""), cx);
+        assert_eq!(marks(&document, cx).len(), 1);
+        say(None, None, cx);
+        assert_eq!(marks(&document, cx), []);
+    }
+
+    #[gpui::test]
+    fn a_setting_turns_the_marks_off(cx: &mut TestAppContext) {
+        let folder = TestFolder::new("changed-lines-off", &["w/.deck", "w/a", "s/x"]);
+        let home = folder.0.canonicalize().unwrap();
+        let settings = home.join("s/settings.toml");
+        cx.update(|cx| {
+            let mut registry = SettingsRegistry::default();
+            crate::register_source_control_settings(&mut registry).unwrap();
+            crate::init_settings(registry, Some(settings.clone()), cx);
+        });
+        let (workspace, cx) = open_workspace(cx);
+        let asked = cx.update(|_, cx| deck_provider("acme", &home, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(home.join("w"), window, cx).unwrap();
+            workspace.open_file(home.join("w/a"), window, cx);
+        });
+        wait_until(&workspace, "the repository", cx, &|_| {
+            !asked.borrow().is_empty()
+        });
+        say(Some("head"), None, cx);
+        cx.update(|_, cx| {
+            let content = Ok(FileContent::Text("another".into()));
+            give_file_version("acme", VersionRequest(1), content, cx);
+        });
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |it, cx| it.active_text_file(cx).unwrap().1);
+        let marks = |cx: &mut VisualTestContext| {
+            // It is looked at with the rest that may have changed.
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+            document.read_with(cx, |it, _| it.line_changes().len())
+        };
+        assert_eq!(marks(cx), 1);
+        std::fs::write(&settings, "scm.changed_lines = false\n").unwrap();
+        cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+        cx.run_until_parked();
+        assert_eq!(marks(cx), 0);
+    }
+}

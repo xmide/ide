@@ -8,7 +8,7 @@ use async_channel::Sender;
 use futures::future::{Either, select};
 use gpui::{App, AppContext, Task};
 use xm_project::{MAX_FILE_SIZE, OpenError, TextFile};
-use xm_scm::RepositoryId;
+use xm_scm::{FileVersion, Repository, RepositoryId};
 
 use crate::{SourceControl, SourceControlRequest};
 
@@ -48,7 +48,44 @@ impl FileContent {
 }
 
 /// What was read, or why it could not be.
-type Read = Result<FileContent, String>;
+pub(crate) type Read = Result<FileContent, String>;
+
+/// A file in a version, to be read and to know when that is to be done again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileInVersion {
+    repository: RepositoryId,
+    version: String,
+    /// From the folder of the repository, where the file is in that version.
+    path: String,
+    holds: Holds,
+}
+
+/// Tells whether a version may be other than when it was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Holds {
+    /// What the provider calls what it holds.
+    Stamp(String),
+    /// It has no name for that: how many times it said something of the repository.
+    Revision(u64),
+}
+
+impl FileInVersion {
+    pub(crate) fn new(repository: &Repository, version: &FileVersion, path: &str) -> Self {
+        Self {
+            repository: repository.id,
+            version: version.id.clone(),
+            path: path.to_owned(),
+            holds: match &version.stamp {
+                Some(stamp) => Holds::Stamp(stamp.clone()),
+                None => Holds::Revision(repository.revision),
+            },
+        }
+    }
+
+    pub(crate) fn read(&self, cx: &mut App) -> Task<Read> {
+        read_file_version(self.repository, &self.version, &self.path, cx)
+    }
+}
 
 struct Asked {
     request: VersionRequest,

@@ -19,6 +19,7 @@
 //! - `find`: the bar to find and replace in the text.
 //! - `hover`: asking about the place the pointer rests on, and the popup with the answer.
 //! - `indent`: what the tab key, shift-tab and Enter do.
+//! - `line_changes`: which lines are not as in another version, beside their numbers.
 //! - `line_view`: a view some feature shows under a line.
 //! - `markers`: icons features put next to the line numbers, which follow the text.
 //! - `occurrences`: selecting the other places that have what is selected.
@@ -46,6 +47,7 @@ mod folding;
 mod hover;
 mod indent;
 mod input;
+mod line_changes;
 mod line_view;
 mod markers;
 mod measure;
@@ -73,6 +75,7 @@ pub use decorations::{
 pub use document::{Change, Document, DocumentEvent};
 pub use editor::{Editor, EditorEvent, Underline, ViewPosition};
 pub use hover::HOVER_DELAY;
+pub use line_changes::{ChangedLines, LineChange};
 pub use markers::{GutterMarker, GutterPlace, MarkerIcon, MarkerLane, MarkerLook, MarkerOwner};
 pub use settings::{
     EditorOptions, FORMAT_ON_SAVE_KEY, register_settings, set_language_indentation,

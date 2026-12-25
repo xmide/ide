@@ -13,7 +13,9 @@ fn sizes() -> xm_theme::ThemeSizes {
 /// Sets up actions and keys the way the binary does, and opens a workspace window.
 /// A window as it is once something was opened: with a tab that was used, Untitled-1, and
 /// the docks.
-fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
+pub(crate) fn open_workspace(
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
     let (workspace, cx) = open_new_window(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_untitled_tab(window, cx);
@@ -1687,10 +1689,10 @@ fn a_removed_panel_loses_its_view_and_its_place_on_screen(cx: &mut TestAppContex
 
 /// A folder in the system's temporary directory with these files (and the directories
 /// leading to them), deleted when dropped.
-struct TestFolder(std::path::PathBuf);
+pub(crate) struct TestFolder(pub(crate) std::path::PathBuf);
 
 impl TestFolder {
-    fn new(name: &str, files: &[&str]) -> Self {
+    pub(crate) fn new(name: &str, files: &[&str]) -> Self {
         let folder = std::env::temp_dir().join(format!("xmide-{name}-{}", std::process::id()));
         for file in files {
             let path = folder.join(file);
@@ -12293,7 +12295,7 @@ fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestApp
 }
 
 /// Does what the workspace does every `WATCH_INTERVAL` until `done` says so.
-fn wait_until(
+pub(crate) fn wait_until(
     workspace: &Entity<Workspace>,
     what: &str,
     cx: &mut gpui::VisualTestContext,
@@ -26790,7 +26792,7 @@ fn the_language_servers_of_another_machine_open_definitions_hear_of_files_and_co
 
 /// Makes `owner` a provider whose repositories hold a `.deck` or something ending in `.pile`.
 /// What it is asked, as text: the ids, and the folders from `base`.
-fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::App) -> Asked {
+pub(crate) fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::App) -> Asked {
     let asked = Asked::default();
     let (log, base) = (asked.clone(), base.to_path_buf());
     let ask = move |request, cx: &mut gpui::App| {
@@ -26849,7 +26851,7 @@ fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::App) -> Ask
     asked
 }
 
-type Asked = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+pub(crate) type Asked = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
 /// What the provider of [`deck_provider`] was told that changed, in a test that asks for it:
 /// the repository, its files, and what the tool keeps of it.

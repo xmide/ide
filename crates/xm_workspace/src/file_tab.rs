@@ -13,6 +13,7 @@ use xm_project::{FileFormat, FileStamp, LineEnding, OpenError, TextFile};
 use xm_syntax::{Language, SyntaxTree};
 use xm_text::Buffer;
 
+use crate::changed_lines::ChangeMarks;
 use crate::files::in_open_window;
 use crate::grammars::embed_languages;
 use crate::{CustomEditorRegistry, Pane, Workspace, custom_editors::OpenWith};
@@ -43,6 +44,8 @@ pub(crate) struct OpenFile {
     pub(crate) as_text: bool,
     /// Keeps the conflicts in its text shown: see `conflicts.rs`.
     pub(crate) conflicts: Option<gpui::Subscription>,
+    /// What its lines are compared with, to mark those that changed: see `changed_lines.rs`.
+    pub(crate) changes: ChangeMarks,
     /// The file's text, when a text-backed custom editor shows it. (The document of a text
     /// editor's tab is the editor's.)
     pub(crate) document: Option<Entity<Document>>,
@@ -236,6 +239,7 @@ impl Workspace {
             custom_editor: None,
             as_text: matches!(with, OpenWith::Text),
             conflicts: None,
+            changes: ChangeMarks::default(),
             document: None,
         };
         // An editor that shows the file its own way: the file is not read here.
@@ -612,6 +616,7 @@ impl Workspace {
         if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
             file.conflicts = conflicts;
         }
+        self.sync_changed_lines(cx);
         // What the tests ran of it, if that was measured, is marked from the start.
         self.sync_coverage_markers(cx);
         self.tell_languages(cx);

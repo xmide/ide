@@ -15,6 +15,7 @@ use xm_text::{Buffer, History, Indentation, Selection, Selections};
 use crate::comment::CommentMarkers;
 use crate::completion::in_word;
 use crate::decorations::Decorations;
+use crate::line_changes::{self, ChangedLines};
 use crate::markers::GutterMarkers;
 use crate::settings::INDENTATION;
 
@@ -86,6 +87,7 @@ pub struct Document {
     not_closed: Vec<char>,
     /// What features have put in the gutter, kept on its lines as the text changes.
     pub(crate) markers: GutterMarkers,
+    pub(crate) line_changes: Vec<ChangedLines>,
     /// How features have styled stretches of the text, kept on them as it changes.
     pub(crate) decorations: Decorations,
 }
@@ -108,6 +110,7 @@ impl Document {
             comments: CommentMarkers::default(),
             not_closed: Vec::new(),
             markers: GutterMarkers::default(),
+            line_changes: Vec::new(),
             decorations: Decorations::default(),
         }
     }
@@ -276,16 +279,18 @@ impl Document {
         result
     }
 
-    /// The text before a change, kept only if there are markers or decorations to move
-    /// after it.
+    /// The text before a change, kept only if there are markers, decorations or changed
+    /// lines to move after it.
     fn before_change(&self) -> Option<Buffer> {
-        let followed = !self.markers.is_empty() || !self.decorations.is_empty();
+        let followed = !self.markers.is_empty()
+            || !self.decorations.is_empty()
+            || !self.line_changes.is_empty();
         followed.then(|| self.buffer.clone())
     }
 
-    /// Moves the gutter's markers and the decorations after the text `before` became the
-    /// current one through `changes`; an undo or a redo does not say which, so there the
-    /// two texts are compared.
+    /// Moves the gutter's markers, the decorations and the changed lines after the text
+    /// `before` became the current one through `changes`; an undo or a redo does not say
+    /// which, so there the two texts are compared.
     fn move_markers(&mut self, before: Option<Buffer>, changes: Option<&[Change]>) {
         let Some(before) = before else { return };
         let compared = match changes {
@@ -294,6 +299,7 @@ impl Document {
         };
         let changes = changes.unwrap_or(compared.as_slice());
         self.markers.follow(&before, changes, &self.buffer);
+        line_changes::follow(&mut self.line_changes, &before, changes, &self.buffer);
         self.decorations.follow(&before, changes, &self.buffer);
     }
 

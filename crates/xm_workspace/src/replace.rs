@@ -147,7 +147,9 @@ impl Workspace {
     /// The document of the file at `path`, if it is open in an editor.
     pub(crate) fn document_of(&self, path: &Path, cx: &App) -> Option<Entity<Document>> {
         let file = self.open_files.iter().find(|file| file.path == path)?;
-        self.view_document(*file.views.first()?, cx)
+        // A tab that was closed may still be among them.
+        let mut views = file.views.iter();
+        views.find_map(|view| self.view_document(*view, cx))
     }
 }
 

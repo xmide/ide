@@ -267,7 +267,7 @@ impl Document {
 /// An arrow head to the right in a square of `size`, with its middle, which is a third of
 /// the way from its back to its tip, in that of the square. With a `rim`, on that colour, which
 /// goes round it.
-fn arrow(
+pub(crate) fn arrow(
     size: Pixels,
     color: gpui::Hsla,
     outline: bool,

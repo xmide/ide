@@ -67,6 +67,9 @@ impl Theme {
                 debug_chosen_frame_line_background: hexa(0x63c88224),
                 test_passed: hex(0x63c882),
                 test_failed: hex(0xff8a80),
+                added_lines: hex(0x63c882),
+                changed_lines: hex(0x5aa9e6),
+                removed_lines: hex(0xff8a80),
                 terminal_ansi: [
                     0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5,
                     0x666666, 0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
@@ -140,6 +143,9 @@ impl Theme {
                 debug_chosen_frame_line_background: hexa(0x63c88240),
                 test_passed: hex(0x1d7a3c),
                 test_failed: hex(0xb3261e),
+                added_lines: hex(0x1d7a3c),
+                changed_lines: hex(0x1f6fb5),
+                removed_lines: hex(0xb3261e),
                 terminal_ansi: [
                     0x000000, 0xcd3131, 0x00bc00, 0x949800, 0x0451a5, 0xbc05bc, 0x0598bc, 0x555555,
                     0x666666, 0xcd3131, 0x14ce14, 0xb5ba00, 0x0451a5, 0xbc05bc, 0x0598bc, 0xa5a5a5,

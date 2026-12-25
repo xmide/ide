@@ -38,6 +38,7 @@ mod breadcrumbs;
 mod breakpoint_edit;
 mod breakpoints;
 mod call_hierarchy_panel;
+mod changed_lines;
 mod close;
 mod command_palette;
 mod commands;
@@ -1192,6 +1193,9 @@ impl Workspace {
             .detach();
         // What changed in the repositories is counted on the rail, and listed.
         cx.observe_global::<SourceControl>(|_, cx| cx.notify())
+            .detach();
+        // And what the open files are compared with may be another.
+        cx.observe_global::<SourceControl>(Self::sync_changed_lines)
             .detach();
         // How the tests stand is shown in the gutter of their files.
         cx.observe_global::<Tests>(Self::sync_test_markers).detach();

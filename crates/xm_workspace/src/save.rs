@@ -276,6 +276,7 @@ impl Workspace {
                 // Written as text here: it stays in this editor.
                 as_text: true,
                 conflicts: None,
+                changes: Default::default(),
                 document: None,
             },
         };

@@ -2205,6 +2205,19 @@ impl Render for Editor {
                 Some(behind.top(row_height * at as f32).bg(color))
             })
             .collect();
+        // A comparison says it with the signs of its own.
+        let changes = match self.compared {
+            Some(_) => Vec::new(),
+            None => {
+                let rows = drawn_rows.iter().map(|row| {
+                    let shown = !row.above && !row.below && !row.gap;
+                    shown.then_some((row.line, row.first, row.last))
+                });
+                let rows: Vec<_> = rows.collect();
+                let changes = &self.document.read(cx).line_changes;
+                crate::line_changes::marks(changes, &rows, row_height, line_count, &colors)
+            }
+        };
         let foldable = self.foldable_lines();
         let rows = drawn_rows.iter().map(|row| (row.line, row.first));
         let markers = self.render_markers(&rows.collect::<Vec<_>>(), cx);
@@ -2249,7 +2262,8 @@ impl Render for Editor {
                             div().w(char_width).children(sign)
                         });
                         row().flex().children(number).children(sign).child(fold)
-                    })),
+                    }))
+                    .children(changes),
             );
 
         // A canvas is an element that only runs code while the window is laid out and
