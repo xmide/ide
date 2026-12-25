@@ -46,6 +46,7 @@ use xm_plugin_api::{
     DebugConfiguration, DebugRequest, EditorPriority, Manifest, ViewButton, ViewContribution,
     ViewLocation,
 };
+use xm_plugin_host::questions::{QuestionChange, QuestionId};
 use xm_plugin_host::{
     EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, IconImage,
     MessageLevel, NotificationId, OutputStream, PluginEvent, PluginRuntime, ProgressChange,
@@ -137,6 +138,8 @@ pub struct Plugins {
     restoring: Vec<(u64, SavedView, AnyWindowHandle)>,
     /// The notifications with buttons and the progress notifications of plugins on screen.
     notifications: Vec<PluginNotification>,
+    /// What plugins ask the user now.
+    questions: Vec<PluginQuestion>,
     /// The badges a plugin gave its views (by their ids) in its `activate`, until it is
     /// known to be active and the views are registered.
     early_badges: Vec<(String, String, u32)>,
@@ -177,6 +180,13 @@ struct PluginNotification {
     id: NotificationId,
     /// Shown with `show-progress`: the plugin may change it and take it away.
     progress: bool,
+}
+
+/// A question of a plugin that the user is asked.
+struct PluginQuestion {
+    plugin_id: String,
+    id: QuestionId,
+    popup: WeakEntity<xm_workspace::QuestionPopup>,
 }
 
 /// Where the answer to a request made of an editor goes.
@@ -225,6 +235,63 @@ impl Plugins {
     pub fn run_command(&self, plugin_id: &str, command_id: &str) {
         if let Some(runtime) = &self.runtime {
             runtime.run_command(plugin_id, command_id);
+        }
+    }
+
+    /// A plugin asks the user something, says something about it or takes it away. What the
+    /// user types and answers goes back to the plugin.
+    fn question(
+        &mut self,
+        plugin_id: String,
+        id: QuestionId,
+        change: QuestionChange,
+        cx: &mut App,
+    ) {
+        let question = match change {
+            QuestionChange::AskChoice(asked) => convert::choice_question(asked),
+            QuestionChange::AskText(asked) => convert::text_question(asked),
+            QuestionChange::Message(message) => {
+                let message = message.map(|it| (level_of(it.level), it.text.into()));
+                let shown = self.questions.iter().find(|it| it.id == id);
+                if let Some(popup) = shown.and_then(|it| it.popup.upgrade()) {
+                    popup.update(cx, |popup, cx| popup.set_message(message, cx));
+                }
+                return;
+            }
+            QuestionChange::Close => {
+                self.close_questions(|it| it.id == id, cx);
+                return;
+            }
+        };
+        let (of_typed, of_answer) = (plugin_id.clone(), plugin_id.clone());
+        let typed = move |text: &str, cx: &mut App| {
+            let plugins = cx.try_global::<Plugins>();
+            if let Some(runtime) = plugins.and_then(|plugins| plugins.runtime.as_ref()) {
+                runtime.send_question_text(&of_typed, id, text.to_owned());
+            }
+        };
+        let answered = move |answer, cx: &mut App| {
+            if !cx.has_global::<Plugins>() {
+                return;
+            }
+            let plugins = cx.global_mut::<Plugins>();
+            plugins.questions.retain(|it| it.id != id);
+            if let Some(runtime) = &plugins.runtime {
+                runtime.answer_question(&of_answer, id, convert::answer(answer));
+            }
+        };
+        let popup = xm_workspace::ask_user(question, typed, answered, cx);
+        self.questions.extend(popup.map(|popup| PluginQuestion {
+            plugin_id,
+            id,
+            popup,
+        }));
+    }
+
+    /// Takes these questions off the screen: their plugins do not wait for an answer.
+    fn close_questions(&mut self, which: impl Fn(&PluginQuestion) -> bool, cx: &mut App) {
+        for gone in self.questions.extract_if(.., |it| which(it)) {
+            xm_workspace::close_question(&gone.popup, cx);
         }
     }
 
@@ -943,6 +1010,7 @@ impl Plugins {
                     .into_iter()
                     .partition(|shown| shown.plugin_id == plugin_id);
                 self.notifications = kept;
+                self.close_questions(|it| it.plugin_id == plugin_id, cx);
                 let center = NotificationCenter::global(cx);
                 center.update(cx, |center, cx| {
                     for gone in gone {
@@ -1023,6 +1091,19 @@ impl Plugins {
                 id,
                 change,
             } => self.progress(plugin_id, id, change, cx),
+            PluginEvent::Question {
+                plugin_id,
+                id,
+                change,
+            } => self.question(plugin_id, id, change, cx),
+            PluginEvent::QuestionFailed { plugin_id, error } => {
+                eprintln!("xmide: [{plugin_id}] answer not taken: {error}");
+                // Once: it is not told more of what is typed.
+                self.close_questions(|it| it.plugin_id == plugin_id, cx);
+                let source = self.display_name(&plugin_id);
+                let notification = Notification::new(NotificationLevel::Error, source, error);
+                xm_workspace::notify(notification, cx);
+            }
             PluginEvent::NotificationFailed { plugin_id, error } => {
                 eprintln!("xmide: [{plugin_id}] notification answer not taken: {error}");
                 let source = self.display_name(&plugin_id);
@@ -2451,6 +2532,75 @@ mod tests {
         cx.run_until_parked();
         assert!(notifications(cx).is_empty());
         assert!(asking(cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn what_a_plugin_asks_goes_with_its_answer_or_with_the_plugin(cx: &mut TestAppContext) {
+        use xm_plugin_host::questions::{ChoiceQuestion, TextMessage, TextQuestion};
+        cx.update(|cx| {
+            xm_theme::init(cx);
+            cx.set_global(Plugins::default());
+        });
+        let change = |id: QuestionId, change, cx: &mut TestAppContext| {
+            let plugin_id = "acme.hello".into();
+            apply(
+                PluginEvent::Question {
+                    plugin_id,
+                    id,
+                    change,
+                },
+                cx,
+            );
+            cx.run_until_parked();
+        };
+        let asking = |cx: &mut TestAppContext| {
+            cx.read(|cx| {
+                let asked = cx.global::<Plugins>().questions.iter();
+                let is_shown = |it: &&PluginQuestion| it.popup.upgrade().is_some();
+                asked.filter(is_shown).map(|it| it.id).collect::<Vec<_>>()
+            })
+        };
+        let text = || {
+            QuestionChange::AskText(TextQuestion {
+                title: "The name".into(),
+                value: "a".into(),
+                placeholder: None,
+            })
+        };
+        // With no window nobody is asked, and nothing stays.
+        change(1, text(), cx);
+        cx.read(|cx| assert!(cx.global::<Plugins>().questions.is_empty()));
+
+        let (_workspace, cx) = cx.add_window_view(Workspace::new);
+        change(2, text(), cx);
+        assert_eq!(asking(cx), [2]);
+        let message = TextMessage {
+            level: MessageLevel::Error,
+            text: "It is taken".into(),
+        };
+        change(2, QuestionChange::Message(Some(message)), cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(asking(cx), [2], "it cannot be answered with an error");
+        change(2, QuestionChange::Message(None), cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(asking(cx), [0; 0]);
+
+        // A new one takes the place of the last.
+        change(3, text(), cx);
+        let list = ChoiceQuestion {
+            title: "Which".into(),
+            choices: Vec::new(),
+            several: false,
+        };
+        change(4, QuestionChange::AskChoice(list), cx);
+        assert_eq!(asking(cx), [4]);
+        change(4, QuestionChange::Close, cx);
+        assert_eq!(asking(cx), [0; 0]);
+        change(5, text(), cx);
+        let plugin_id = "acme.hello".into();
+        apply(PluginEvent::Unloaded { plugin_id }, cx);
+        cx.run_until_parked();
+        cx.read(|cx| assert!(cx.global::<Plugins>().questions.is_empty()));
     }
 
     #[gpui::test]

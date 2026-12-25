@@ -95,6 +95,7 @@ world plugin {
     use process.{process-id, output-stream};
     use editor.{instance-id, request};
     use host.{notification-id};
+    use questions.{answer, question-id};
         use decorations.{document-id};
     use tests.{run-id};
     use scm.{repository-changes, repository-id};
@@ -112,6 +113,7 @@ world plugin {
     import language-servers;
     import files;
     import scm;
+    import questions;
 
     /// Called once, after the component is loaded and before anything else.
     export activate: func();
@@ -298,6 +300,15 @@ world plugin {
     /// for the notifications of a plugin that is unloaded while they are shown. Also called,
     /// with no action, when the user cancels a progress notification of `show-progress`.
     export handle-notification-closed: func(notification: notification-id, action: option<u32>);
+
+    /// Tells the plugin what is now in the field of a question of `ask-text`, each time the
+    /// user changes it: to check it, and say what is wrong with `set-text-message`. Never
+    /// after its answer.
+    export handle-question-text: func(question: question-id, text: string);
+
+    /// Tells the plugin how a question it asked ended. Called once for each, unless the
+    /// plugin took it away itself or is unloaded.
+    export handle-question-answered: func(question: question-id, answer: answer);
 
     /// Gives the plugin what one of the processes it started printed. The bytes of one output
     /// arrive in order, split wherever they happened to be read: a line or a message may come

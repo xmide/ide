@@ -18,6 +18,7 @@ use crate::{
     decorations::{DecorationSet, DocumentId},
     platform,
     profiling::{Measure, ProfileId},
+    questions::{Answer, QuestionChange, QuestionId},
     run::{RunConfiguration, RunDebug},
     scm::{ChangeGroup, Repository, RepositoryChanges, RepositoryId},
     tests::{FileCoverage, RunId, TestItem, TestResult},
@@ -109,6 +110,16 @@ pub enum PluginEvent {
     /// The answer to a notification sent with [`PluginRuntime::close_notification`] could
     /// not be delivered: the plugin crashed on it, overran or is stopped.
     NotificationFailed { plugin_id: String, error: String },
+    /// A plugin asks the user something as `id`, says something about its question or takes it
+    /// away. To be answered once with [`PluginRuntime::answer_question`].
+    Question {
+        plugin_id: String,
+        id: QuestionId,
+        change: QuestionChange,
+    },
+    /// What the user typed for a question, or its answer, could not be delivered: the plugin
+    /// crashed on it, overran or is stopped.
+    QuestionFailed { plugin_id: String, error: String },
     /// A plugin changed the tree of one of its views.
     ViewUpdate {
         plugin_id: String,
@@ -443,6 +454,14 @@ impl HostHandler for Forward {
 
     fn progress(&mut self, plugin_id: &str, id: NotificationId, change: ProgressChange) {
         (self.emit)(PluginEvent::Progress {
+            plugin_id: plugin_id.into(),
+            id,
+            change,
+        });
+    }
+
+    fn question(&mut self, plugin_id: &str, id: QuestionId, change: QuestionChange) {
+        (self.emit)(PluginEvent::Question {
             plugin_id: plugin_id.into(),
             id,
             change,
@@ -855,6 +874,16 @@ enum Request {
     CloseEditor {
         plugin_id: String,
         instance: EditorInstanceId,
+    },
+    QuestionText {
+        plugin_id: String,
+        id: QuestionId,
+        text: String,
+    },
+    AnswerQuestion {
+        plugin_id: String,
+        id: QuestionId,
+        answer: Answer,
     },
     CloseNotification {
         plugin_id: String,
@@ -1450,6 +1479,26 @@ impl PluginRuntime {
         });
     }
 
+    /// Tells the plugin what the user typed so far for a question of its own. A failure
+    /// arrives as [`PluginEvent::QuestionFailed`].
+    pub fn send_question_text(&self, plugin_id: &str, id: QuestionId, text: String) {
+        let _ = self.requests.send(Request::QuestionText {
+            plugin_id: plugin_id.into(),
+            id,
+            text,
+        });
+    }
+
+    /// Tells the plugin how a question of its own ended. A failure arrives as
+    /// [`PluginEvent::QuestionFailed`].
+    pub fn answer_question(&self, plugin_id: &str, id: QuestionId, answer: Answer) {
+        let _ = self.requests.send(Request::AnswerQuestion {
+            plugin_id: plugin_id.into(),
+            id,
+            answer,
+        });
+    }
+
     /// Tells the plugin that one of its editors is closed. Nothing is reported, also if the
     /// plugin is no longer running or fails on it: there is no tab left to say it in.
     pub fn close_editor(&self, plugin_id: &str, instance: EditorInstanceId) {
@@ -1908,6 +1957,26 @@ impl Plugins {
                 instance,
             } => {
                 let _ = self.call(&plugin_id, |plugin| plugin.close_editor(instance));
+            }
+            Request::QuestionText {
+                plugin_id,
+                id,
+                text,
+            } => {
+                let result = self.call(&plugin_id, |plugin| plugin.question_text(id, &text));
+                if let Err(error) = result {
+                    (self.emit)(PluginEvent::QuestionFailed { plugin_id, error });
+                }
+            }
+            Request::AnswerQuestion {
+                plugin_id,
+                id,
+                answer,
+            } => {
+                let result = self.call(&plugin_id, |plugin| plugin.question_answered(id, &answer));
+                if let Err(error) = result {
+                    (self.emit)(PluginEvent::QuestionFailed { plugin_id, error });
+                }
             }
             Request::CloseNotification {
                 plugin_id,

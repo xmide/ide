@@ -453,6 +453,7 @@ impl Workspace {
     /// asked about already, and come back with the folder.
     pub(crate) fn close_detached_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.closing = true;
+        self.leave_question(cx);
         let main = self.main_area().pane.clone();
         self.activate_pane(&main, cx);
         for area in std::mem::take(&mut self.other_areas) {

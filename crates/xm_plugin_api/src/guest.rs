@@ -36,6 +36,7 @@ use editor::{InstanceId, Request};
 use language_servers::CommandOutcome;
 use process::{OutputStream, ProcessId};
 use profiling::{ProfileId, ProfileRequest};
+use questions::{Answer, QuestionId};
 use scm::{RepositoryChanges, RepositoryId};
 use tests::RunId;
 use view::{Event, Node, NodeKind, Tree};
@@ -200,6 +201,11 @@ pub trait Plugin {
     /// chose, if any. Also called, without one, when the user cancels a [`show_progress`].
     fn handle_notification_closed(notification: NotificationId, action: Option<u32>) {}
 
+    /// What is in the field of a question asked with [`questions::ask_text`] changed.
+    fn handle_question_text(question: QuestionId, text: String) {}
+    /// A question of the plugin was answered, or closed without an answer.
+    fn handle_question_answered(question: QuestionId, answer: Answer) {}
+
     /// What a process the plugin started printed.
     fn handle_process_output(process: ProcessId, output: OutputStream, bytes: Vec<u8>) {}
 
@@ -335,6 +341,14 @@ impl<P: Plugin> bindings::Guest for P {
         <P as Plugin>::handle_notification_closed(notification, action)
     }
 
+    fn handle_question_text(question: QuestionId, text: String) {
+        <P as Plugin>::handle_question_text(question, text)
+    }
+
+    fn handle_question_answered(question: QuestionId, answer: Answer) {
+        <P as Plugin>::handle_question_answered(question, answer)
+    }
+
     fn handle_process_output(process: ProcessId, output: OutputStream, bytes: Vec<u8>) {
         <P as Plugin>::handle_process_output(process, output, bytes)
     }
@@ -425,6 +439,15 @@ pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
         ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryChanges, RepositoryId,
         RepositoryKind, set_changes, set_repository,
+    };
+}
+
+/// Questions to the user, to choose from a list or to type a text: the `questions`
+/// interface.
+pub mod questions {
+    pub use super::bindings::xmide::plugin::questions::{
+        Answer, Choice, ChoiceQuestion, QuestionId, TextMessage, TextQuestion, ask_choice,
+        ask_text, close_question, set_text_message,
     };
 }
 

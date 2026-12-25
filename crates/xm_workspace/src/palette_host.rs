@@ -77,6 +77,7 @@ impl Workspace {
         let palette = self.command_palette.take();
         self.file_finder = None;
         self.search_everywhere = None;
+        self.leave_question(cx);
         // The popup had the keyboard focus; give it back to the editor the user was in, or
         // to what had it in the window of a dock, or the text Go to Line is about.
         match self.palette_from.take().filter(|_| palette.is_some()) {
@@ -262,7 +263,9 @@ impl Workspace {
         let finder = finder.map(|(finder, _)| AnyView::from(finder.clone()));
         let everywhere = self.search_everywhere.as_ref();
         let everywhere = everywhere.map(|(popup, _)| AnyView::from(popup.clone()));
-        let popup = palette.or(finder).or(everywhere)?;
+        let question = self.question.as_ref();
+        let question = question.map(|(popup, _)| AnyView::from(popup.clone()));
+        let popup = palette.or(finder).or(everywhere).or(question)?;
         // In the window it was asked from, where that is known.
         let asked_in = self.palette_from.as_ref().map(|(window, _)| *window);
         let asked_in = asked_in.filter(|_| self.command_palette.is_some());

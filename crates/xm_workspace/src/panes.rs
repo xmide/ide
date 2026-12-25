@@ -73,6 +73,7 @@ impl Workspace {
             self.file_finder = None;
             self.palette_over = None;
             self.palette_from = None;
+            self.leave_question(cx);
         }
         set_active(&left, false, cx);
         set_active(pane, true, cx);

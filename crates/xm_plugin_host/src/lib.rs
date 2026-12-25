@@ -94,6 +94,9 @@ pub enum ProgressChange {
 /// loaded in its place.
 static NEXT_NOTIFICATION: AtomicU64 = AtomicU64::new(1);
 
+/// The same for the questions plugins ask.
+static NEXT_QUESTION: AtomicU64 = AtomicU64::new(1);
+
 /// The types of a view's UI tree, its patches and its events, as the host sees them.
 pub mod view {
     pub use super::bindings::xmide::plugin::view::{
@@ -171,6 +174,24 @@ pub mod scm {
 }
 use scm::{ChangeGroup, Repository, RepositoryId};
 
+/// What a plugin asks the user (decision-96): the types of the `questions` interface.
+pub mod questions {
+    pub use super::bindings::xmide::plugin::questions::{
+        Answer, Choice, ChoiceQuestion, QuestionId, TextMessage, TextQuestion,
+    };
+
+    /// What a plugin does with a question.
+    #[derive(Debug)]
+    pub enum QuestionChange {
+        AskChoice(ChoiceQuestion),
+        AskText(TextQuestion),
+        /// Of a text that is being asked.
+        Message(Option<TextMessage>),
+        Close,
+    }
+}
+use questions::{Answer, QuestionChange, QuestionId};
+
 /// What the IDE asks of an open editor that keeps the file's data: save, undo, redo, reload.
 pub use bindings::xmide::plugin::editor::Request as EditorRequest;
 
@@ -217,6 +238,11 @@ pub trait HostHandler: Send + 'static {
     /// action. Changes for an id that is gone, or not one of this plugin's progress
     /// notifications, are to be ignored. By default it is dropped.
     fn progress(&mut self, _plugin_id: &str, _id: NotificationId, _change: ProgressChange) {}
+
+    /// The plugin asks the user something, as `id`, says something about its question, or
+    /// takes it away. Whoever shows it answers once with [`Plugin::question_answered`], also
+    /// when it could not be shown. By default nobody answers.
+    fn question(&mut self, _plugin_id: &str, _id: QuestionId, _change: QuestionChange) {}
 
     /// Changes to the tree of one of the plugin's views.
     fn update_view(&mut self, plugin_id: &str, view_id: &str, patches: Vec<view::Patch>);
@@ -570,6 +596,8 @@ struct State {
     /// The repositories the plugin was asked to look after and that are open, each with its
     /// folder: those it may say something of.
     repositories: HashMap<RepositoryId, String>,
+    /// The questions of the plugin that are open, and whether each is for a text.
+    questions: HashMap<QuestionId, bool>,
     /// The machine of those roots and folders: how it is reached, or `None` for this one
     /// (decision-73). See [`State::there`].
     machines: HashMap<String, Option<Arc<dyn FolderElsewhere>>>,
@@ -704,6 +732,39 @@ impl bindings::xmide::plugin::host::Host for State {
 
     fn get_setting(&mut self, key: String, path: Option<String>) -> Option<WitSettingValue> {
         setting_in(&self.settings, &key, path.as_deref().map(Path::new)).map(to_wit)
+    }
+}
+
+impl State {
+    fn ask(&mut self, is_text: bool, question: QuestionChange) -> QuestionId {
+        let id = NEXT_QUESTION.fetch_add(1, Ordering::Relaxed);
+        self.questions.insert(id, is_text);
+        self.handler.question(&self.plugin_id, id, question);
+        id
+    }
+}
+
+impl bindings::xmide::plugin::questions::Host for State {
+    fn ask_choice(&mut self, question: questions::ChoiceQuestion) -> QuestionId {
+        self.ask(false, QuestionChange::AskChoice(question))
+    }
+
+    fn ask_text(&mut self, question: questions::TextQuestion) -> QuestionId {
+        self.ask(true, QuestionChange::AskText(question))
+    }
+
+    fn set_text_message(&mut self, id: QuestionId, message: Option<questions::TextMessage>) {
+        if self.questions.get(&id) == Some(&true) {
+            let message = QuestionChange::Message(message);
+            self.handler.question(&self.plugin_id, id, message);
+        }
+    }
+
+    fn close_question(&mut self, id: QuestionId) {
+        if self.questions.remove(&id).is_some() {
+            self.handler
+                .question(&self.plugin_id, id, QuestionChange::Close);
+        }
     }
 }
 
@@ -1295,6 +1356,7 @@ impl PluginHost {
             test_roots: HashSet::new(),
             run_roots: HashSet::new(),
             repositories: HashMap::new(),
+            questions: HashMap::new(),
             machines: HashMap::new(),
             settable_servers: {
                 let servers = manifest.language_servers.iter();
@@ -2131,6 +2193,35 @@ impl Plugin {
         action: Option<u32>,
     ) -> Result<(), PluginError> {
         self.call(|exports, store| exports.call_handle_notification_closed(store, id, action))
+    }
+
+    /// Tells the plugin what is in the field of the text it asks for as `id`. Does nothing if
+    /// that is not open.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn question_text(&mut self, id: QuestionId, text: &str) -> Result<(), PluginError> {
+        match self.store.data().questions.contains_key(&id) {
+            true => self.call(|exports, store| exports.call_handle_question_text(store, id, text)),
+            false => Ok(()),
+        }
+    }
+
+    /// Tells the plugin how the question `id` ended. Does nothing if it is over already.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn question_answered(
+        &mut self,
+        id: QuestionId,
+        answer: &Answer,
+    ) -> Result<(), PluginError> {
+        match self.store.data_mut().questions.remove(&id) {
+            Some(_) => {
+                self.call(|exports, store| exports.call_handle_question_answered(store, id, answer))
+            }
+            None => Ok(()),
+        }
     }
 
     /// Gives the plugin what one of its sidecars printed

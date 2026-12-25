@@ -21,6 +21,7 @@ use xm_plugin_host::{
     Plugin, PluginError, PluginHost, ProfileResult, ProgressChange, TextEdit,
     decorations::DecorationSet,
     profiling::Measure,
+    questions::{Answer, QuestionChange},
     run::RunConfiguration,
     run::RunDebug,
     scm::{self, ChangeGroup, Repository},
@@ -59,6 +60,27 @@ impl HostHandler for Recorder {
     ) {
         let line = format!("{plugin_id} notification {level:?}: {message} {actions:?}");
         self.0.lock().unwrap().push(line);
+    }
+
+    fn question(&mut self, plugin_id: &str, id: u64, change: QuestionChange) {
+        let what = match change {
+            QuestionChange::AskChoice(asked) => {
+                let last = asked.choices.last();
+                let (count, several) = (asked.choices.len(), asked.several);
+                format!("{}: {count} ({several}), {last:?}", asked.title)
+            }
+            QuestionChange::AskText(asked) => {
+                format!("{}: {} {:?}", asked.title, asked.value, asked.placeholder)
+            }
+            QuestionChange::Message(message) => {
+                format!("says {:?}", message.map(|it| (it.level, it.text)))
+            }
+            QuestionChange::Close => "closed".into(),
+        };
+        let line = format!("{plugin_id} question {what}");
+        let mut lines = self.0.lock().unwrap();
+        lines.push(line);
+        lines.push(format!("{id}"));
     }
 
     fn progress(&mut self, plugin_id: &str, id: u64, change: ProgressChange) {
@@ -387,6 +409,8 @@ fn a_plugin_that_implements_nothing_answers_everything() {
     plugin.document_closed(1).unwrap();
     plugin.discover_run_configurations(root, "quiet").unwrap();
     plugin.notification_closed(1, None).unwrap();
+    plugin.question_text(1, "text").unwrap();
+    plugin.question_answered(1, &Answer::None).unwrap();
     plugin
         .process_output(1, OutputStream::Stdout, b"x")
         .unwrap();
@@ -448,6 +472,67 @@ fn a_command_runs_and_reaches_the_handler() {
         recorder.calls(),
         ["xmide.hello message MessageLevel::Info: Hello from a plugin"]
     );
+}
+
+#[test]
+fn what_a_plugin_asks_is_answered_once() {
+    let (mut plugin, recorder) = load_fixture();
+    // What was said since the last time, and the id of the question it was said of.
+    let mut seen = 0;
+    let mut news = || {
+        let mut lines = recorder.calls().split_off(seen);
+        seen += lines.len();
+        let id = lines.iter().rev().find_map(|line| line.parse::<u64>().ok());
+        lines.retain(|line| line.parse::<u64>().is_err());
+        (lines, id.unwrap_or_default())
+    };
+    let answered = |what: &str| vec![format!("xmide.hello message MessageLevel::Info: {what}")];
+
+    plugin.run_command("ask-card").unwrap();
+    let (asked, card) = news();
+    let last = "Choice { id: \"spades-2500\", label: \"2500 of spades\", note: Some(\"black\"), \
+                detail: None, icon: None, chosen: false }";
+    let expected = format!("xmide.hello question Which card: 5000 (false), Some({last})");
+    assert_eq!(asked, [expected]);
+    // Another question at the same time has another id.
+    plugin.run_command("ask-name").unwrap();
+    let (asked, name) = news();
+    let expected = "xmide.hello question The name of the deck: red Some(\"Without spaces\")";
+    assert_eq!(asked, [expected]);
+    assert_ne!(card, name);
+
+    // Of the text it is told what is typed, and says what is wrong.
+    plugin.question_text(name, "my deck").unwrap();
+    let wrong =
+        "xmide.hello question says Some((MessageLevel::Error, \"\\\"my deck\\\" has a space\"))";
+    assert_eq!(news().0, [wrong]);
+    plugin.question_text(name, "my-deck").unwrap();
+    assert_eq!(news().0, ["xmide.hello question says None"]);
+    // Nothing can be said under a list.
+    plugin.question_text(card, "a b").unwrap();
+    assert_eq!(news().0, [""; 0]);
+
+    let text = Answer::Text("my-deck".into());
+    plugin.question_answered(name, &text).unwrap();
+    assert_eq!(news().0, answered("Answered: Answer::Text(\"my-deck\")"));
+    let chosen = Answer::Chosen(vec!["hearts-7".into()]);
+    plugin.question_answered(card, &chosen).unwrap();
+    assert_eq!(
+        news().0,
+        answered("Answered: Answer::Chosen([\"hearts-7\"])")
+    );
+    // Both are over.
+    plugin.question_answered(card, &chosen).unwrap();
+    plugin.question_text(name, "a b").unwrap();
+    assert_eq!(news().0, [""; 0]);
+
+    // One that the plugin takes away is not answered.
+    plugin.run_command("ask-and-close").unwrap();
+    let (asked, id) = news();
+    let none = "xmide.hello question Never seen: 0 (false), None";
+    assert_eq!(asked, [none, "xmide.hello question closed"]);
+    plugin.question_answered(id, &Answer::None).unwrap();
+    assert_eq!(news().0, [""; 0]);
 }
 
 #[test]

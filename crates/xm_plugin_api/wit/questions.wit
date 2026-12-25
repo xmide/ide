@@ -1,0 +1,81 @@
+/// Questions to the user, asked in the place of the command palette (decision-96). None of
+/// this needs a capability.
+interface questions {
+    use host.{message-level};
+
+    /// Names one question. Unique for as long as the IDE runs, across all plugins and their
+    /// reloads.
+    type question-id = u64;
+
+    /// One of the things to choose from.
+    record choice {
+        /// What the answer names it by: another for each. The user does not see it.
+        id: string,
+        label: string,
+        /// Dimmed, after the label. What the user types is looked for in both.
+        note: option<string>,
+        /// A second line, dimmed.
+        detail: option<string>,
+        /// One of the icons of the IDE, by its name. Without a known one, none is drawn.
+        icon: option<string>,
+        /// Whether it is ticked from the start. Only where several can be chosen.
+        chosen: bool,
+    }
+
+    /// To choose from a list, which is filtered as the user types.
+    record choice-question {
+        /// What the choice is for, as "Switch to a branch". Said in the empty field.
+        title: string,
+        /// In this order, until the user types. Thousands of them are fine.
+        choices: list<choice>,
+        /// Whether several can be chosen, or none; otherwise it is exactly one.
+        several: bool,
+    }
+
+    /// To type a text of one line.
+    record text-question {
+        /// What the text is for, as "The name of the new branch". Said above the field.
+        title: string,
+        /// What is in the field at first, selected: its first line. It is not told with
+        /// `handle-question-text`, so say at once if something is wrong with it.
+        value: string,
+        /// Said in the field while it is empty.
+        placeholder: option<string>,
+    }
+
+    /// What is said under the field of a text. With an `error` the user cannot answer until
+    /// it is taken away.
+    record text-message {
+        level: message-level,
+        text: string,
+    }
+
+    /// How a question ended.
+    variant answer {
+        /// The user closed it or went elsewhere, another question took its place, or it
+        /// could not be asked: no window is there, or it is busy with a question of ssh.
+        none,
+        /// The ids of the choices, in the order of the list.
+        chosen(list<string>),
+        text(string),
+    }
+
+    /// Asks the user to choose. Returns at once: the answer comes with
+    /// `handle-question-answered`, once. There is one question at a time, of all plugins: a
+    /// new one takes the place of the one that is open. So ask only in answer to something
+    /// the user did, as a command.
+    ask-choice: func(question: choice-question) -> question-id;
+
+    /// Asks the user for a text, as `ask-choice` does. What is in the field is told with
+    /// `handle-question-text` each time the user changes it. They may answer before the
+    /// plugin has said what is wrong, so check the text of the answer too.
+    ask-text: func(question: text-question) -> question-id;
+
+    /// Says something under the field of a text, in place of what was said there, or nothing
+    /// any more. Ignored for a question that is over or is not one of the plugin's texts.
+    set-text-message: func(question: question-id, message: option<text-message>);
+
+    /// Takes a question of the plugin away. It is not told with `handle-question-answered`.
+    /// Ignored for one that is over.
+    close-question: func(question: question-id);
+}

@@ -24,6 +24,7 @@ use xm_plugin_api::guest::{
     language_servers::{self, CommandOutcome, Locations},
     process::{self, OutputStream, ProcessId, SpawnOptions},
     profiling::{self, Frame, ProfileId, ProfileRequest, Sample},
+    questions,
     run::{self, BuildStep, DebugRequest, RunConfiguration, RunDebug},
     scm::{
         self, ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryChanges, RepositoryId,
@@ -470,6 +471,49 @@ impl Plugin for Hello {
                 for repository in open.into_iter().chain(closed).chain([999]) {
                     report_changes(repository, 1);
                 }
+                Ok(())
+            }
+            // A card of a deck of many, or several of a hand: the answer comes to
+            // handle_question_answered.
+            "ask-card" | "ask-cards" => {
+                let several = id == "ask-cards";
+                let suits = [("hearts", "red"), ("spades", "black")];
+                let cards = (1..=if several { 2 } else { 2500 }).flat_map(|number| {
+                    suits.map(|(suit, color)| questions::Choice {
+                        id: format!("{suit}-{number}"),
+                        label: format!("{number} of {suit}"),
+                        note: Some(color.into()),
+                        detail: several.then(|| format!("Worth {number}")),
+                        icon: several.then(|| "play".into()),
+                        chosen: number == 2,
+                    })
+                });
+                questions::ask_choice(&questions::ChoiceQuestion {
+                    title: "Which card".into(),
+                    choices: cards.collect(),
+                    several,
+                });
+                Ok(())
+            }
+            // The name of a deck, which may not have a space.
+            "ask-name" => {
+                questions::ask_text(&questions::TextQuestion {
+                    title: "The name of the deck".into(),
+                    value: "red".into(),
+                    placeholder: Some("Without spaces".into()),
+                });
+                Ok(())
+            }
+            // One that is taken away at once, and what is said of one that is over.
+            "ask-and-close" => {
+                let question = questions::ask_choice(&questions::ChoiceQuestion {
+                    title: "Never seen".into(),
+                    choices: Vec::new(),
+                    several: false,
+                });
+                questions::set_text_message(question, None);
+                questions::close_question(question);
+                questions::close_question(question);
                 Ok(())
             }
             // A question: the answer comes to handle_notification_closed.
@@ -1230,6 +1274,20 @@ impl Plugin for Hello {
         // What is said of a root nobody asked about is dropped.
         run::set_configurations("/elsewhere", &[deal.clone()]);
         run::set_configurations(&root, &[deal, shuffle]);
+    }
+
+    /// The name of a deck has no spaces.
+    fn handle_question_text(question: questions::QuestionId, text: String) {
+        let message = text.contains(' ').then(|| questions::TextMessage {
+            level: MessageLevel::Error,
+            text: format!("\"{text}\" has a space"),
+        });
+        questions::set_text_message(question, message.as_ref());
+    }
+
+    fn handle_question_answered(_: questions::QuestionId, answer: questions::Answer) {
+        let message = format!("Answered: {answer:?}");
+        guest::show_message(MessageLevel::Info, &message);
     }
 
     /// Says what the user answered to `ask`.

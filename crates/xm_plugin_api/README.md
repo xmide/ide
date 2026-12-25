@@ -88,6 +88,7 @@ calls a method only for something the manifest declares or the plugin started:
 | `handle_project_closed` | `contributes.tests` and `contributes.run` |
 | `handle_settings_changed` | `contributes.settings` |
 | `handle_notification_closed` | notifications shown with `show_notification`, and progress the user cancels |
+| `handle_question_answered`, `handle_question_text` | questions to the user, asked with `questions::ask_choice` and `questions::ask_text` |
 | `handle_process_output`, `handle_process_exit` | processes the plugin started |
 
 `xmide-plugin.toml`, next to `Cargo.toml` (format: decision-6):
@@ -145,6 +146,51 @@ key = "cmd-alt-h"            # optional: its key, unless the user gives it anoth
 The IDE calls `run_command("say-hello")`. An error it returns is shown to the user as a
 notification. The call has five seconds: for work that takes longer, start it and return,
 and show how it goes with `show_progress`.
+
+## Questions to the user
+
+A plugin asks the user to choose from a list, or for a text, and the IDE draws it in the
+place of the command palette (decision-96). No capability is needed:
+
+```rust
+use xm_plugin_api::guest::questions::{self, Answer, Choice, ChoiceQuestion, QuestionId};
+
+let question = questions::ask_choice(&ChoiceQuestion {
+    title: "Switch to a branch".into(),       // said in the empty field
+    choices: vec![Choice {
+        id: "refs/heads/main".into(),         // what the answer names it by: unique
+        label: "main".into(),
+        note: Some("origin/main".into()),     // dimmed, after the label
+        detail: Some("2 days ago".into()),    // a second line
+        icon: Some("git-branch".into()),      // one of the icons of the IDE
+        chosen: false,                        // ticked from the start, if several can be
+    }],
+    several: false,
+});
+
+fn handle_question_answered(question: QuestionId, answer: Answer) {
+    match answer {
+        Answer::Chosen(ids) => {}             // in the order of the list
+        Answer::Text(text) => {}
+        Answer::None => {}                    // closed or left, or it could not be asked
+    }
+}
+```
+
+What the user types is looked for in the label and the note; a list of thousands is fine.
+With `several` they tick as many as they want, or none, with Tab or a click, and Enter is
+done.
+
+`ask_text` asks for one line, with a title over the field and a start value. The plugin is
+told each change of it with `handle_question_text`, and may say something under the field with
+`questions::set_text_message`: that the name is taken, say. With an error there the user cannot
+answer until the plugin takes it away with `None`. The start value is not told, so say at once
+if something is wrong with it, and check the text of the answer again: the user may be faster
+than the plugin.
+
+Both return an id at once, and the answer comes later, once. There is one question at a time,
+of all plugins, and a new one takes the place of the last, so ask only in answer to something
+the user did. `questions::close_question` takes one away, which is then not answered.
 
 ## Views
 
@@ -1337,6 +1383,8 @@ away.
 | `log(level, message)` | A line in the IDE's log, tagged with the plugin id |
 | `show_message(level, message)` | A notification shown to the user |
 | `show_notification(level, message, actions)` | A notification with buttons (at most three; the first is the main one, in the accent colour); returns its id, and the answer comes to `handle_notification_closed(id, action)`: the index of the button clicked, or `None` if the user closed it |
+| `questions::ask_choice(question)`, `questions::ask_text(question)` | Asks the user to choose from a list, or for a text; see "Questions to the user" |
+| `questions::set_text_message(question, message)`, `questions::close_question(question)` | Says something under the text being asked for; takes a question away |
 | `show_progress(title, message, percentage, cancellable)` | A notification with a progress bar (`None` percentage: not known); returns its id. With `cancellable`, a Cancel button that calls `handle_notification_closed(id, None)` |
 | `update_progress(id, message, percentage)` | Changes its message and how far it got |
 | `close_progress(id)` | Takes it away when the work is over |

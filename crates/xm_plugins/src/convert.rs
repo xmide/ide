@@ -6,13 +6,51 @@ use gpui::MouseButton;
 use xm_editor::{
     GutterMarker, InlineText, LineText, MarkerIcon, MarkerLook, RangeDecoration, RangeStyle,
 };
+use xm_icons::Icon;
 use xm_plugin_host::language_servers::CommandOutcome;
 use xm_plugin_host::view as wit;
-use xm_plugin_host::{decorations, drawing, run, scm, tests};
+use xm_plugin_host::{decorations, drawing, questions, run, scm, tests};
 use xm_scm::{ChangeGroup, ChangedFile, FileState, Head, RepositoryInfo, RepositoryKind};
 use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
-use xm_workspace::{DocumentDecorations, TestState};
+use xm_workspace::{Answer, Choice, DocumentDecorations, Question, TestState};
+
+/// A question of a plugin, to choose from a list.
+pub(crate) fn choice_question(asked: questions::ChoiceQuestion) -> Question {
+    let choices = asked.choices.into_iter().map(|choice| Choice {
+        id: choice.id.into(),
+        label: choice.label.into(),
+        note: choice.note.map(Into::into),
+        detail: choice.detail.map(Into::into),
+        icon: choice.icon.and_then(|name| Icon::named(&name)),
+        is_chosen: choice.chosen,
+    });
+    Question::Choose {
+        title: asked.title.into(),
+        choices: choices.collect(),
+        several: asked.several,
+    }
+}
+
+/// A question of a plugin, to type a text.
+pub(crate) fn text_question(asked: questions::TextQuestion) -> Question {
+    Question::Type {
+        title: asked.title.into(),
+        value: asked.value,
+        placeholder: asked.placeholder.unwrap_or_default().into(),
+    }
+}
+
+/// What the user answered, for the plugin.
+pub(crate) fn answer(answer: Answer) -> questions::Answer {
+    match answer {
+        Answer::None => questions::Answer::None,
+        Answer::Chosen(ids) => {
+            questions::Answer::Chosen(ids.into_iter().map(|id| id.to_string()).collect())
+        }
+        Answer::Text(text) => questions::Answer::Text(text),
+    }
+}
 
 /// What a provider of source control says a repository is.
 pub(crate) fn repository(said: scm::Repository) -> RepositoryInfo {

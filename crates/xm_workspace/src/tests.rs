@@ -31997,3 +31997,233 @@ fn a_provider_is_told_what_changed_in_its_repositories(cx: &mut TestAppContext) 
     std::fs::write(home.join("w/blue/a.card"), "once more").unwrap();
     assert_eq!(told(&[], cx), []);
 }
+
+/// The answers to what is asked with it, one after another, and what was typed.
+type Answers = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+/// Asks the user `question` in the window at hand.
+fn ask(
+    question: crate::Question,
+    answers: &Answers,
+    cx: &mut gpui::VisualTestContext,
+) -> Entity<crate::QuestionPopup> {
+    let (typed, answered) = (answers.clone(), answers.clone());
+    let popup = cx.cx.update(|cx| {
+        crate::ask_user(
+            question,
+            move |text, _| typed.borrow_mut().push(format!("typed {text}")),
+            move |answer, _| answered.borrow_mut().push(format!("{answer:?}")),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    popup.unwrap().upgrade().unwrap()
+}
+
+#[gpui::test]
+fn the_user_is_asked_to_choose_from_a_long_list(cx: &mut TestAppContext) {
+    use crate::{Choice, Question};
+    let (workspace, cx) = open_workspace(cx);
+    let answers = Answers::default();
+    let list = |several| Question::Choose {
+        title: "Switch to a branch".into(),
+        choices: (0..5000)
+            .map(|number| Choice {
+                id: format!("id-{number}").into(),
+                label: format!("branch-{number}").into(),
+                note: Some(format!("by person {}", number % 7).into()),
+                detail: (number % 2 == 0).then(|| "yesterday".into()),
+                icon: None,
+                is_chosen: number == 4999,
+            })
+            .collect(),
+        several,
+    };
+    let take = |answers: &Answers| std::mem::take(&mut *answers.borrow_mut());
+    let rows = |popup: &Entity<crate::QuestionPopup>, cx: &mut gpui::VisualTestContext| {
+        popup.read_with(cx, |popup, _| popup.rows().count())
+    };
+    // Only those on screen are drawn, and the highlighted one is brought into sight.
+    let popup = ask(list(false), &answers, cx);
+    assert_eq!(rows(&popup, cx), 5000);
+    assert!(cx.debug_bounds("question-row-0").is_some());
+    assert!(cx.debug_bounds("question-row-40").is_none());
+    for _ in 0..40 {
+        cx.simulate_keystrokes("down");
+    }
+    assert!(cx.debug_bounds("question-row-40").is_some());
+    // The label is looked in, and the note after it.
+    cx.simulate_input("branch-49 person 0");
+    let found = popup.read_with(cx, |popup, _| popup.rows().next().cloned());
+    assert_eq!(found.unwrap(), "branch-49");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(take(&answers), ["Chosen([\"id-49\"])"]);
+    // It is gone, and the keyboard is back where it was.
+    workspace.read_with(cx, |it, _| assert!(it.question.is_none()));
+    cx.simulate_input("x");
+    assert_eq!(active_text(&workspace, cx), "x");
+
+    // Closed, or with nothing that matches, nothing is chosen.
+    let popup = ask(list(false), &answers, cx);
+    cx.simulate_input("nothing like it");
+    assert_eq!(rows(&popup, cx), 0);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(take(&answers), [""; 0]);
+    cx.simulate_keystrokes("escape");
+    drop(popup);
+    cx.run_until_parked();
+    assert_eq!(take(&answers), ["None"]);
+
+    // Several: ticked with Tab or a click, whatever is typed in between, and taken together.
+    let popup = ask(list(true), &answers, cx);
+    cx.simulate_keystrokes("down tab");
+    let third = cx.debug_bounds("question-row-2").unwrap().center();
+    cx.simulate_click(third, gpui::Modifiers::none());
+    cx.simulate_input("branch-4999");
+    cx.simulate_keystrokes("tab enter");
+    assert_eq!(take(&answers), ["Chosen([\"id-1\", \"id-2\"])"]);
+    drop(popup);
+    ask(list(true), &answers, cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(take(&answers), ["Chosen([\"id-4999\"])"]);
+}
+
+#[gpui::test]
+fn the_user_is_asked_for_a_text(cx: &mut TestAppContext) {
+    use crate::Question;
+    let (workspace, cx) = open_workspace(cx);
+    let answers = Answers::default();
+    let take = |answers: &Answers| std::mem::take(&mut *answers.borrow_mut());
+    let text = |value: &str| Question::Type {
+        title: "The name of the new branch".into(),
+        value: value.into(),
+        placeholder: "".into(),
+    };
+    // What is there at first is not told, and is typed over.
+    let popup = ask(text("old name\nmore"), &answers, cx);
+    let field = |cx: &mut gpui::VisualTestContext| {
+        popup.read_with(cx, |popup, cx| popup.field().read(cx).buffer().text())
+    };
+    assert_eq!(field(cx), "old name");
+    assert_eq!(take(&answers), [""; 0]);
+    cx.simulate_input("a");
+    cx.simulate_input("b");
+    assert_eq!(take(&answers), ["typed a", "typed ab"]);
+    // While something is wrong it cannot be answered; a warning is no reason.
+    let say = |message: Option<(NotificationLevel, &'static str)>,
+               cx: &mut gpui::VisualTestContext| {
+        popup.update(cx, |popup, cx| {
+            popup.set_message(message.map(|(level, text)| (level, text.into())), cx)
+        });
+        cx.run_until_parked();
+    };
+    say(Some((NotificationLevel::Error, "It is taken")), cx);
+    assert!(cx.debug_bounds("question-message").is_some());
+    cx.simulate_keystrokes("enter");
+    assert_eq!(take(&answers), [""; 0]);
+    say(Some((NotificationLevel::Warning, "It is long")), cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(take(&answers), ["Text(\"ab\")"]);
+
+    // Another question, another popup or the end of the window: each has its answer.
+    let first = ask(text(""), &answers, cx).downgrade();
+    ask(text(""), &answers, cx);
+    assert!(first.upgrade().is_none());
+    assert_eq!(take(&answers), ["None"]);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.run_until_parked();
+    assert_eq!(take(&answers), ["None"]);
+    workspace.read_with(cx, |it, _| {
+        assert!(it.question.is_none() && it.command_palette.is_some());
+    });
+    ask(text(""), &answers, cx);
+    cx.update(|window, _| window.remove_window());
+    drop(workspace);
+    // What is dropped goes with the next update.
+    cx.cx.update(|_| {});
+    assert_eq!(take(&answers), ["None"]);
+}
+
+#[gpui::test]
+fn a_question_is_asked_in_the_window_the_user_is_in_and_stays_there(cx: &mut TestAppContext) {
+    use crate::Question;
+    let folder = TestFolder::new("question-windows", &["a.txt", "b.txt"]);
+    let answers = Answers::default();
+    let take = |answers: &Answers| std::mem::take(&mut *answers.borrow_mut());
+    let text = || Question::Type {
+        title: "The name".into(),
+        value: "a".into(),
+        placeholder: "".into(),
+    };
+    let (workspace, main) = open_new_window(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    for name in ["a.txt", "b.txt"] {
+        workspace.update_in(main, |workspace, window, cx| {
+            workspace.open_file(folder.0.join(name), window, cx)
+        });
+    }
+    main.run_until_parked();
+    main.dispatch_action(MoveTabToNewWindow);
+    main.run_until_parked();
+    let detached = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut other = gpui::VisualTestContext::from_window(detached, main);
+    let mut main = gpui::VisualTestContext::from_window(main_window, &other);
+    let activate = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+    };
+
+    // In the detached one. The user goes back to the main one: it does not go with them.
+    activate(&mut other);
+    ask(text(), &answers, &mut other);
+    other.simulate_keystrokes("enter");
+    other.run_until_parked();
+    assert_eq!(take(&answers), ["Text(\"a\")"]);
+    ask(text(), &answers, &mut other);
+    activate(&mut main);
+    workspace.read_with(&main, |it, _| assert!(it.question.is_none()));
+    assert_eq!(take(&answers), ["None"]);
+
+    // From the window of a dock it is in that of the project, which comes to the front.
+    workspace.update_in(&mut main, |workspace, window, cx| {
+        workspace.pop_out_bottom_dock(window, cx);
+    });
+    main.run_until_parked();
+    let dock = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut dock = gpui::VisualTestContext::from_window(dock, &main);
+    activate(&mut dock);
+    ask(text(), &answers, &mut dock);
+    let active = main.update(|_, cx| cx.active_window());
+    assert!(active == Some(main_window));
+    main.simulate_keystrokes("enter");
+    main.run_until_parked();
+    assert_eq!(take(&answers), ["Text(\"a\")"]);
+
+    // Taken away by whoever asked, it is not answered.
+    let popup = ask(text(), &answers, &mut main);
+    main.cx
+        .update(|cx| crate::close_question(&popup.downgrade(), cx));
+    main.run_until_parked();
+    workspace.read_with(&main, |it, _| assert!(it.question.is_none()));
+    assert_eq!(take(&answers), [""; 0]);
+
+    // One of ssh goes first, and gives the keyboard back to the file once answered.
+    ask(text(), &answers, &mut main);
+    let secret = || ssh_question("password", xm_ssh::QuestionKind::Secret);
+    let _answered =
+        workspace.update_in(&mut main, |it, window, cx| it.ask_ssh(secret(), window, cx));
+    main.run_until_parked();
+    assert_eq!(take(&answers), ["None"]);
+    let answered = answers.clone();
+    let popup = main.cx.update(|cx| {
+        let answered = move |answer, _: &mut App| answered.borrow_mut().push(format!("{answer:?}"));
+        crate::ask_user(text(), |_, _| {}, answered, cx)
+    });
+    assert!(popup.is_none());
+    assert_eq!(take(&answers), ["None"]);
+    main.simulate_keystrokes("escape");
+    main.simulate_input("typed");
+    assert_eq!(active_text(&workspace, &mut main), "typed");
+}

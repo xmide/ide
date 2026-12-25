@@ -372,7 +372,8 @@ impl Workspace {
         }
         let path = path.to_path_buf();
         cx.defer_in(window, move |this, window, cx| {
-            if this.command_palette.is_none() && this.file_finder.is_none() {
+            let is_free = this.command_palette.is_none() && this.file_finder.is_none();
+            if is_free && this.question.is_none() {
                 this.show_default_editor(&path, window, cx);
             }
         });

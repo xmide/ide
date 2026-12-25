@@ -140,6 +140,7 @@ mod profilers;
 mod project;
 mod project_folders;
 mod project_roots;
+mod question_popup;
 mod rail;
 mod rail_order;
 mod real_paths;
@@ -282,6 +283,7 @@ pub use profilers::{
     ProfileId, ProfileMeasure, ProfileRequest, Profiler, Profilers, finish_profile,
 };
 pub use project_roots::{OpenProjects, ProjectKindRegistry};
+pub use question_popup::{Answer, Choice, Question, QuestionPopup, ask_user, close_question};
 pub use rail::register_rail_settings;
 pub use recent_folders::{
     OpenRecent, RecentFolder, RecentFolders, recent_folder_label, recent_label,
@@ -817,6 +819,8 @@ pub struct Workspace {
     file_finder: Option<(Entity<FileFinder>, Subscription)>,
     /// The popup that looks for files, commands and symbols at once, while it is open.
     search_everywhere: Option<(Entity<search_everywhere::SearchEverywhere>, Subscription)>,
+    /// A question to the user, while it is asked.
+    question: Option<(Entity<QuestionPopup>, Subscription)>,
     /// The places the user has been, to go back to. See `places.rs`.
     places: places::Places,
     /// The kinds of file (`*.png`) the user was asked about, as several default editors are
@@ -1172,6 +1176,7 @@ impl Workspace {
             command_palette: None,
             file_finder: None,
             search_everywhere: None,
+            question: None,
             places: places::Places::default(),
             asked_editors: HashSet::new(),
             file_index: None,
