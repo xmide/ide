@@ -97,7 +97,7 @@ world plugin {
     use host.{notification-id};
         use decorations.{document-id};
     use tests.{run-id};
-    use scm.{repository-id};
+    use scm.{repository-changes, repository-id};
     use language-servers.{command-outcome};
     use profiling.{profile-id, profile-request};
 
@@ -277,6 +277,14 @@ world plugin {
     /// changed. Only called for a plugin with `contributes.scm`. A folder that only looks
     /// like a repository is opened too: the plugin then says nothing of it.
     export open-repository: func(repository: repository-id, root: string, marker: string);
+
+    /// Tells the plugin that something may have changed in a repository, whoever changed it,
+    /// and which part of it. A burst of changes is told once, when it is over or at most
+    /// some seconds after it began. Also called when the IDE begins to watch it, soon after
+    /// it is opened, since something could change before. The plugin looks again and says
+    /// what is new; what it changes itself to do so is told as well, so looking has to
+    /// change nothing.
+    export repository-changed: func(repository: repository-id, changes: repository-changes);
 
     /// Tells the plugin that a repository is not open any more: its marker is gone, or the
     /// last window that had its folder closed. Called once for a repository that was

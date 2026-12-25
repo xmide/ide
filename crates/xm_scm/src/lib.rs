@@ -52,6 +52,9 @@ pub struct RepositoryInfo {
     /// The folder of the one it belongs to, for a worktree or a submodule. It may not be open.
     pub parent: Option<PathBuf>,
     pub head: Option<Head>,
+    /// The folders where the provider keeps more of it than under its marker, for it to be
+    /// told when something changes there.
+    pub watched: Vec<PathBuf>,
 }
 
 /// What happened to a file.
@@ -83,6 +86,9 @@ pub struct ChangeGroup {
     pub label: String,
     pub files: Vec<ChangedFile>,
 }
+
+/// How many folders a provider can have watched for one repository.
+const MOST_WATCHED: usize = 16;
 
 /// A repository that is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,6 +154,10 @@ impl Repositories {
         let root = &repository.root;
         let is_main = info.kind == RepositoryKind::Main;
         info.parent = info.parent.filter(|it| !is_main && it != root);
+        // What is in its own folder is known already, and so is all that is around it.
+        info.watched
+            .retain(|it| it.is_absolute() && !root.starts_with(it));
+        info.watched.truncate(MOST_WATCHED);
         repository.info = Some(info);
         true
     }
@@ -272,10 +282,19 @@ mod tests {
             kind,
             parent: Some(parent.into()),
             head: None,
+            watched: ["/main/kept", "here", "/", "/w", "/w/.git/more"]
+                .map(Into::into)
+                .into(),
         };
         let parent = |all: &Repositories| all.get(id).unwrap().info.clone().unwrap().parent;
         assert!(all.set_info("git", id, info(RepositoryKind::Worktree, "/main")));
         assert_eq!(parent(&all), Some("/main".into()));
+        // Neither the folder itself, nor one it is in, nor one that is nowhere.
+        let watched = &all.get(id).unwrap().info.as_ref().unwrap().watched;
+        assert_eq!(
+            watched[..],
+            ["/main/kept", "/w/.git/more"].map(PathBuf::from)
+        );
         assert!(all.set_info("git", id, info(RepositoryKind::Worktree, "/w")));
         assert_eq!(parent(&all), None);
         assert!(all.set_info("git", id, info(RepositoryKind::Main, "/main")));

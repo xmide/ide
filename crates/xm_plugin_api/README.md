@@ -1112,6 +1112,7 @@ fn open_repository(repository: scm::RepositoryId, root: String, _marker: String)
             behind: 0,                   // versions to take
             operation: None,             // "Rebasing 2/5", while one is not finished
         }),
+        watch: Vec::new(),               // other folders where the tool keeps something of it
     });
     scm::set_changes(repository, &[scm::ChangeGroup {
         id: "staged".into(),             // the same from one answer to the next
@@ -1122,6 +1123,10 @@ fn open_repository(repository: scm::RepositoryId, root: String, _marker: String)
             original_path: None,         // where a renamed or copied file comes from
         }],
     }]);
+}
+
+fn repository_changed(repository: scm::RepositoryId, changes: scm::RepositoryChanges) {
+    // Look again, at `changes.files` or at `changes.state`, and say what is new.
 }
 
 fn close_repository(repository: scm::RepositoryId) {
@@ -1136,8 +1141,26 @@ found again is opened with another id. To look at a repository the plugin starts
 `root` with `process::spawn_background`, which needs the `process` capability; in a folder on
 another machine the tool runs there.
 
-In API 0.1 the IDE has the calls and nothing that uses them yet: finding the repositories and
-the Source Control view come next, then the actions on a repository and its files.
+The plugin watches nothing itself: `repository_changed` says when something may have changed,
+whoever changed it, and which part (decision-95). `files` is the files of the repository that
+are in the folders the user has open, but not those that are ignored; a change of their mode
+alone is not told. `state` is what the tool keeps for itself: the marker, with all that is in
+it if it is a folder, and the places the plugin names in `watch`, as absolute paths. A Git
+worktree has its head in a folder of its main repository, so its provider names that one. A
+place may come to be later. One that is a file is looked at every few seconds. A burst of
+changes is told once; the first call comes when the watch begins, soon after
+`open_repository`, and another when it begins for what `watch` names. On another machine nothing is watched, and the plugin is
+told of both parts whenever the window looks there again, every ten seconds or less often.
+
+The IDE cannot tell who changed something, so a plugin is told of what it does itself too.
+After an action that is what it needs. But to *look* must change nothing under the marker, nor
+name other places in `watch` each time, or each look brings the next, for ever: `git status`
+writes its index unless it is started with the variable `GIT_OPTIONAL_LOCKS=0`, and writes for
+its file system monitor unless with `-c core.fsmonitor=false`. A plugin that is told again while its tool still runs
+starts it once more when that is done, not another beside it.
+
+In API 0.1 the IDE shows the repositories and their changes; the actions on a repository and
+its files come next.
 
 ## Problems in the output of what is run
 

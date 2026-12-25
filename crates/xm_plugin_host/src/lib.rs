@@ -165,7 +165,8 @@ use language_servers::CommandOutcome;
 /// `scm` interface.
 pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
-        ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryId, RepositoryKind,
+        ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryChanges, RepositoryId,
+        RepositoryKind,
     };
 }
 use scm::{ChangeGroup, Repository, RepositoryId};
@@ -1969,6 +1970,22 @@ impl Plugin {
             self.store.data_mut().repositories.remove(&repository);
         }
         opened
+    }
+
+    /// Tells the plugin that something may have changed in a repository. Does nothing for one
+    /// that is not open.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn repository_changed(
+        &mut self,
+        repository: RepositoryId,
+        changes: scm::RepositoryChanges,
+    ) -> Result<(), PluginError> {
+        if !self.store.data().repositories.contains_key(&repository) {
+            return Ok(());
+        }
+        self.call(|exports, store| exports.call_repository_changed(store, repository, changes))
     }
 
     /// Tells the plugin that a repository is not open any more: from now on what it says of

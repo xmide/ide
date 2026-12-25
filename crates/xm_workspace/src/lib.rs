@@ -156,6 +156,7 @@ mod remote_search;
 mod remote_state;
 mod replace;
 mod repositories;
+mod repository_changes;
 mod run_before;
 mod run_compounds;
 mod run_configurations;
@@ -1107,6 +1108,7 @@ impl Workspace {
                 workspace.refresh_project(cx);
                 workspace.check_open_files(window, cx);
                 workspace.repositories_may_have_changed();
+                workspace.note_look_there(cx);
             }
         })
         .detach();

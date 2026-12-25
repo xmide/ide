@@ -22,6 +22,7 @@ use xm_ssh::quoted;
 
 use crate::remote::Remote;
 use crate::remote_index::run_script_there;
+use crate::repository_changes::Watching;
 use crate::{DuplicateId, Workspace};
 
 const DEPTH_KEY: &str = "scm.search_depth";
@@ -56,11 +57,17 @@ pub enum SourceControlRequest {
         /// How it is reached, if it is on another machine: through the window that has it.
         there: Option<Arc<dyn FolderElsewhere>>,
     },
+    /// Something may have changed in it: its files, or what the tool keeps of it.
+    Changed {
+        repository: RepositoryId,
+        files: bool,
+        kept: bool,
+    },
     /// No window has it any more. What is still said of it is dropped.
     Close(RepositoryId),
 }
 
-type Ask = Rc<dyn Fn(SourceControlRequest, &mut App)>;
+pub(crate) type Ask = Rc<dyn Fn(SourceControlRequest, &mut App)>;
 
 /// What is to be asked, and how.
 type Asked = Vec<(Ask, SourceControlRequest)>;
@@ -87,6 +94,7 @@ pub struct SourceControl {
     windows: HashMap<Key, Vec<Holder>>,
     /// Which of them each that is open was opened for.
     opened_for: HashMap<RepositoryId, Holder>,
+    watching: Watching,
 }
 
 /// The owner of a repository and its folder.
@@ -182,6 +190,22 @@ impl SourceControl {
     pub fn repositories_mut(&mut self) -> &mut Repositories {
         self.changes += 1;
         &mut self.repositories
+    }
+
+    pub(crate) fn watching(&self) -> &Watching {
+        &self.watching
+    }
+
+    /// Those that are on this machine.
+    pub(crate) fn repositories_here(&self) -> impl Iterator<Item = &Repository> {
+        let is_here = |it: &&Repository| self.opened_for.get(&it.id).is_some_and(Holder::is_here);
+        self.repositories.iter().filter(is_here)
+    }
+
+    /// How the provider of a repository that is open is asked.
+    pub(crate) fn asker_of(&self, repository: RepositoryId) -> Option<Ask> {
+        let owner = &self.repositories.get(repository)?.owner;
+        self.provider(owner).map(|it| it.ask.clone())
     }
 
     fn provider(&self, owner: &str) -> Option<&Provider> {
@@ -600,6 +624,7 @@ mod tests {
                 SourceControlRequest::Open {
                     repository, there, ..
                 } => format!("open {} {}", repository.0, there.is_some()),
+                SourceControlRequest::Changed { .. } => unreachable!("nothing changed"),
                 SourceControlRequest::Close(id) => format!("close {}", id.0),
             };
             let asked: Vec<_> = asked.into_iter().map(told).collect();

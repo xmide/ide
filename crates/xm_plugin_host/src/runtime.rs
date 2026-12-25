@@ -19,7 +19,7 @@ use crate::{
     platform,
     profiling::{Measure, ProfileId},
     run::{RunConfiguration, RunDebug},
-    scm::{ChangeGroup, Repository, RepositoryId},
+    scm::{ChangeGroup, Repository, RepositoryChanges, RepositoryId},
     tests::{FileCoverage, RunId, TestItem, TestResult},
     view,
 };
@@ -813,6 +813,11 @@ enum Request {
         root: PathBuf,
         marker: String,
     },
+    RepositoryChanged {
+        plugin_id: String,
+        repository: RepositoryId,
+        changes: RepositoryChanges,
+    },
     CloseRepository {
         plugin_id: String,
         repository: RepositoryId,
@@ -1319,6 +1324,21 @@ impl PluginRuntime {
         });
     }
 
+    /// Tells the plugin that something may have changed in a repository that is open, as
+    /// [`Plugin::repository_changed`]. A plugin that is not running is not told.
+    pub fn repository_changed(
+        &self,
+        plugin_id: &str,
+        repository: RepositoryId,
+        changes: RepositoryChanges,
+    ) {
+        let _ = self.requests.send(Request::RepositoryChanged {
+            plugin_id: plugin_id.into(),
+            repository,
+            changes,
+        });
+    }
+
     /// Tells the plugin that a repository is not open any more: nothing it says of it
     /// arrives after that. A plugin that is not running is not told.
     pub fn close_repository(&self, plugin_id: &str, repository: RepositoryId) {
@@ -1768,6 +1788,23 @@ impl Plugins {
                 let asked =
                     |plugin: &mut Plugin| plugin.open_repository(repository, &root, &marker);
                 if let Err(error) = self.call(&plugin_id, asked) {
+                    (self.emit)(PluginEvent::RepositoryCallFailed {
+                        plugin_id,
+                        repository,
+                        error,
+                    });
+                }
+            }
+            Request::RepositoryChanged {
+                plugin_id,
+                repository,
+                changes,
+            } => {
+                if !self.running.contains_key(&plugin_id) {
+                    return;
+                }
+                let told = |plugin: &mut Plugin| plugin.repository_changed(repository, changes);
+                if let Err(error) = self.call(&plugin_id, told) {
                     (self.emit)(PluginEvent::RepositoryCallFailed {
                         plugin_id,
                         repository,

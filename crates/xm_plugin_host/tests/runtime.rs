@@ -20,7 +20,7 @@ use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, PluginEvent, PluginRuntime, discover, drawing,
     profiling::Measure,
     run::RunConfiguration,
-    scm::{FileState, RepositoryKind},
+    scm::{FileState, RepositoryChanges, RepositoryKind},
     tests::TestState,
     view,
 };
@@ -495,6 +495,16 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
                     && groups[0].files[1].original_path.as_deref() == Some("ace.greeting")
         ));
     }
+    let changes = RepositoryChanges {
+        files: true,
+        state: true,
+    };
+    runtime.repository_changed("xmide.hello", 2, changes);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::RepositoryChangesSet { repository: 2, groups, .. }
+            if groups[0].files.len() == 5
+    ));
     runtime.close_repository("xmide.hello", 1);
     assert!(matches!(next(&events), PluginEvent::Message { .. }));
     runtime.run_command("xmide.hello", "draw-a-card");

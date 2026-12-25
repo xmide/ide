@@ -18,6 +18,7 @@ mod files;
 mod history;
 mod index;
 mod names;
+mod place_watch;
 mod platform;
 mod rail_order;
 mod recent;
@@ -44,6 +45,7 @@ pub use history::{
 };
 pub use index::{FileChange, FileIndex, HiddenBy};
 pub use names::{FileNames, is_in_folder, is_of_added};
+pub use place_watch::PlaceWatcher;
 pub use platform::{has_trash, move_to_trash, user_data_dir};
 pub use rail_order::RailOrder;
 pub use recent::{RecentFolder, RecentFolders};

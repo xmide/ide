@@ -26,7 +26,8 @@ use xm_plugin_api::guest::{
     profiling::{self, Frame, ProfileId, ProfileRequest, Sample},
     run::{self, BuildStep, DebugRequest, RunConfiguration, RunDebug},
     scm::{
-        self, ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryId, RepositoryKind,
+        self, ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryChanges, RepositoryId,
+        RepositoryKind,
     },
     tab,
     tests::{self, TestItem, TestResult, TestState},
@@ -73,6 +74,8 @@ fn report_deck(repository: RepositoryId, root: &str, marker: &str) {
             behind: if pile { 0 } else { 1 },
             operation: pile.then(|| "Shuffling 1/3".into()),
         }),
+        // The cards of a spare are in the box of its deck.
+        watch: pile.then(|| format!("{above}/box")).into_iter().collect(),
     };
     scm::set_repository(repository, &info);
 }
@@ -1124,6 +1127,12 @@ impl Plugin for Hello {
         report_deck(repository, &root, &marker);
         report_changes(repository, 0);
         DECKS.lock().unwrap().push((repository, root));
+    }
+
+    /// Another card is drawn for each part of it that changed.
+    fn repository_changed(repository: RepositoryId, changes: RepositoryChanges) {
+        let drawn = u32::from(changes.files) + 2 * u32::from(changes.state);
+        report_changes(repository, drawn);
     }
 
     fn close_repository(repository: RepositoryId) {

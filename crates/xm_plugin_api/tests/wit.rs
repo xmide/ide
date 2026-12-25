@@ -80,6 +80,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "stop-profile",
             "handle-project-closed",
             "open-repository",
+            "repository-changed",
             "close-repository",
             "handle-notification-closed",
             "handle-process-output",

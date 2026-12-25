@@ -32,6 +32,7 @@ pub(crate) fn repository(said: scm::Repository) -> RepositoryInfo {
             behind: head.behind,
             operation: head.operation,
         }),
+        watched: said.watch.into_iter().map(Into::into).collect(),
     }
 }
 

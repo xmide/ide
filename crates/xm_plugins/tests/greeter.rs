@@ -1212,8 +1212,14 @@ fn the_repositories_of_a_provider_are_opened_and_what_it_says_is_kept(cx: &mut T
                 .collect::<Vec<_>>()
         })
     };
-    let both = ["p (None) main: [2, 1]", "spare (Some(\"p\")) spare: [2, 1]"];
+    // With two cards more, for being told that what the tool keeps may have changed: the
+    // watch of it began.
+    let both = ["p (None) main: [4, 1]", "spare (Some(\"p\")) spare: [4, 1]"];
     wait_for("what both decks are", cx, |cx| decks(cx) == both);
+    // A file changes, and the plugin is told of it: it has one card more for that.
+    fs::write(project.join("notes/new.md"), "").unwrap();
+    let changed = ["p (None) main: [3, 1]", both[1]];
+    wait_for("what changed in one deck", cx, |cx| decks(cx) == changed);
     // With the plugin they go.
     cx.update(|_, cx| {
         fs::remove_dir_all(&hello).unwrap();

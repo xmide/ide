@@ -1822,6 +1822,14 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
                 runtime.set_root_elsewhere(&plugin_id, root.clone(), there);
                 runtime.open_repository(&plugin_id, repository.0, root, marker);
             }
+            SourceControlRequest::Changed {
+                repository,
+                files,
+                kept,
+            } => {
+                let changes = xm_plugin_host::scm::RepositoryChanges { files, state: kept };
+                runtime.repository_changed(&plugin_id, repository.0, changes);
+            }
             SourceControlRequest::Close(repository) => {
                 runtime.close_repository(&plugin_id, repository.0);
             }

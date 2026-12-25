@@ -422,6 +422,7 @@ impl Workspace {
                     workspace.refresh_language_servers(cx);
                     workspace.sync_documents(cx);
                     workspace.tell_changed_files(cx);
+                    workspace.tell_repositories(cx);
                     workspace.sync_decorators(cx);
                 });
                 if alive.is_err() {

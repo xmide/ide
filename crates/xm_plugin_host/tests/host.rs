@@ -23,7 +23,7 @@ use xm_plugin_host::{
     profiling::Measure,
     run::RunConfiguration,
     run::RunDebug,
-    scm::{ChangeGroup, Repository},
+    scm::{self, ChangeGroup, Repository},
     tests::{TestItem, TestResult},
     view,
 };
@@ -185,8 +185,8 @@ impl HostHandler for Recorder {
             )
         });
         let line = format!(
-            "{plugin_id} repository {repository}: {} {:?} of {:?} at {head:?}",
-            info.name, info.kind, info.parent
+            "{plugin_id} repository {repository}: {} {:?} of {:?} at {head:?}, in {:?}",
+            info.name, info.kind, info.parent, info.watch
         );
         self.0.lock().unwrap().push(line);
     }
@@ -1227,11 +1227,12 @@ fn a_provider_of_source_control_says_what_its_repositories_are_until_they_are_cl
     };
     let expected = [
         "xmide.hello repository 1: red RepositoryKind::Main of None at \
-         Some(\"main (detached: false) after Some(\\\"table/main\\\") +2 -1, None\")"
+         Some(\"main (detached: false) after Some(\\\"table/main\\\") +2 -1, None\"), in []"
             .to_string(),
         changes(1, ""),
         "xmide.hello repository 2: spare RepositoryKind::Worktree of Some(\"/decks/red\") at \
-         Some(\"spare (detached: false) after None +0 -0, Some(\\\"Shuffling 1/3\\\")\")"
+         Some(\"spare (detached: false) after None +0 -0, Some(\\\"Shuffling 1/3\\\")\"), \
+         in [\"/decks/red/box\"]"
             .to_string(),
         changes(2, ""),
     ];
@@ -1248,6 +1249,15 @@ fn a_provider_of_source_control_says_what_its_repositories_are_until_they_are_cl
     plugin.run_command("draw-a-card").unwrap();
     let drawn = ", drawn-0.greeting FileState::Added";
     assert_eq!(since(start), [changes(1, drawn), changes(2, drawn)]);
+
+    // Something changed in one, and the plugin is told which part of it.
+    let told = |files: bool, state: bool| scm::RepositoryChanges { files, state };
+    let start = recorder.calls().len();
+    plugin.repository_changed(1, told(true, false)).unwrap();
+    plugin.repository_changed(2, told(false, true)).unwrap();
+    plugin.repository_changed(7, told(true, true)).unwrap();
+    let two = format!("{drawn}, drawn-1.greeting FileState::Added");
+    assert_eq!(since(start), [changes(1, drawn), changes(2, &two)]);
 
     // Closed, it is told once, and what it says of that one from then on is dropped.
     let start = recorder.calls().len();

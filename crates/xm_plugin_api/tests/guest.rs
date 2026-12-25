@@ -79,6 +79,7 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
             "stop-profile",
             "handle-project-closed",
             "open-repository",
+            "repository-changed",
             "close-repository",
             "handle-notification-closed",
             "handle-process-output",

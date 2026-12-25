@@ -12306,6 +12306,7 @@ fn wait_until(
             workspace.sync_documents(cx);
             workspace.tell_changed_files(cx);
             workspace.refresh_repositories(cx);
+            workspace.tell_repositories(cx);
         });
         cx.run_until_parked();
         if done(cx) {
@@ -26792,7 +26793,7 @@ fn the_language_servers_of_another_machine_open_definitions_hear_of_files_and_co
 fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::App) -> Asked {
     let asked = Asked::default();
     let (log, base) = (asked.clone(), base.to_path_buf());
-    let ask = move |request, _: &mut gpui::App| {
+    let ask = move |request, cx: &mut gpui::App| {
         let line = match request {
             crate::SourceControlRequest::Open {
                 repository,
@@ -26809,6 +26810,17 @@ fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::App) -> Ask
                 format!("open {id} [{root}] by {marker}{there}")
             }
             crate::SourceControlRequest::Close(repository) => format!("close {}", repository.0),
+            crate::SourceControlRequest::Changed {
+                repository,
+                files,
+                kept,
+            } => {
+                // For the tests of what is told of changes.
+                if let Some(told) = cx.try_global::<ToldOfChanges>() {
+                    told.0.borrow_mut().push((repository.0, files, kept));
+                }
+                return;
+            }
         };
         log.borrow_mut().push(line);
     };
@@ -26820,6 +26832,13 @@ fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::App) -> Ask
 }
 
 type Asked = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+/// What the provider of [`deck_provider`] was told that changed, in a test that asks for it:
+/// the repository, its files, and what the tool keeps of it.
+#[derive(Default)]
+struct ToldOfChanges(std::cell::RefCell<Vec<(u64, bool, bool)>>);
+
+impl gpui::Global for ToldOfChanges {}
 
 #[gpui::test]
 fn the_repositories_in_and_above_the_folder_are_opened_and_closed(cx: &mut TestAppContext) {
@@ -26927,7 +26946,10 @@ fn the_repositories_of_a_folder_of_another_machine_are_looked_for_there(cx: &mut
     let connection = server.open("test").unwrap();
     let files = xm_ssh::SftpFiles::open(&connection).unwrap();
     let (workspace, cx) = open_new_window(cx);
-    let asked = cx.update(|_, cx| deck_provider("acme", &server.folder, cx));
+    let asked = cx.update(|_, cx| {
+        cx.set_global(ToldOfChanges::default());
+        deck_provider("acme", &server.folder, cx)
+    });
     let opening = workspace.update_in(cx, |workspace, window, cx| {
         workspace.keep_remote(connection.clone(), window, cx);
         workspace.open_remote_folder(std::sync::Arc::new(files), "test", &work, window, cx)
@@ -26941,6 +26963,27 @@ fn the_repositories_of_a_folder_of_another_machine_are_looked_for_there(cx: &mut
         "open 2 [it's] by .deck there",
     ];
     assert_eq!(*asked.borrow(), opened);
+    // Whenever the window looks there, both parts of each may have changed; but it does not
+    // look while the machine is not there.
+    let told =
+        |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.global::<ToldOfChanges>().0.take());
+    let after_the_pause = |cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        wait_until(&workspace, "the pause", cx, &|_| {
+            start.elapsed() > std::time::Duration::from_millis(600)
+        });
+    };
+    after_the_pause(cx);
+    told(cx);
+    workspace.read_with(cx, |workspace, cx| workspace.note_look_there(cx));
+    after_the_pause(cx);
+    assert_eq!(told(cx), [(1, true, true), (2, true, true)]);
+    workspace.update(cx, |workspace, cx| {
+        workspace.remote_state = crate::remote_state::RemoteState::NotConnected;
+        workspace.note_look_there(cx);
+    });
+    after_the_pause(cx);
+    assert_eq!(told(cx), []);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.leave_folder(window, cx)
     });
@@ -31547,6 +31590,7 @@ fn each_repository_shows_its_changes_and_how_they_are_shown_is_kept(cx: &mut Tes
                 ahead: 2,
                 ..Default::default()
             }),
+            watched: Vec::new(),
         };
         cx.update(|_, cx| {
             let all = cx
@@ -31674,4 +31718,99 @@ fn each_repository_shows_its_changes_and_how_they_are_shown_is_kept(cx: &mut Tes
             .unwrap();
     });
     assert_eq!(layout(&workspace, cx), Default::default());
+}
+
+#[gpui::test]
+fn a_provider_is_told_what_changed_in_its_repositories(cx: &mut TestAppContext) {
+    let files = [
+        "w/red/.deck/cards",
+        "w/red/a.card",
+        "w/red/out/b.card",
+        "w/blue/.deck/cards",
+        "w/blue/a.card",
+        "box/cards",
+    ];
+    let base = TestFolder::new("repository-changes", &files);
+    let home = base.0.canonicalize().unwrap();
+    std::fs::write(home.join("w/.gitignore"), "out/\n").unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let asked = cx.update(|_, cx| {
+        cx.set_global(ToldOfChanges::default());
+        deck_provider("acme", &home, cx)
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(home.join("w"), window, cx).unwrap();
+    });
+    // What was told, one after another, until there is some of each of `expected`, and then
+    // for as long as something could still come.
+    let told = |expected: &[(u64, bool, bool)], cx: &mut gpui::VisualTestContext| {
+        let all = std::cell::RefCell::new(Vec::new());
+        let take = |cx: &mut gpui::VisualTestContext| {
+            let told = cx.update(|_, cx| cx.global::<ToldOfChanges>().0.take());
+            all.borrow_mut().extend(told);
+        };
+        wait_until(&workspace, "what changed to be told", cx, &|cx| {
+            take(cx);
+            expected.iter().all(|it| all.borrow().contains(it))
+        });
+        let start = std::time::Instant::now();
+        wait_until(&workspace, "nothing more", cx, &|cx| {
+            take(cx);
+            start.elapsed() > std::time::Duration::from_millis(1000)
+        });
+        // One burst may be told as two, on a slow machine.
+        let mut all = all.take();
+        all.dedup();
+        all
+    };
+    // The watch of what each keeps has begun: something could have changed before.
+    let (blue, red) = ((1, false, true), (2, false, true));
+    assert_eq!(told(&[blue, red], cx), [blue, red]);
+    assert_eq!(asked.borrow().len(), 2);
+
+    // Files, many at once: told once, and only of their repository.
+    for number in 0..50 {
+        std::fs::write(home.join(format!("w/red/{number}.card")), "").unwrap();
+    }
+    std::fs::write(home.join("w/red/a.card"), "changed").unwrap();
+    assert_eq!(told(&[(2, true, false)], cx), [(2, true, false)]);
+    // What the tool keeps under the marker.
+    std::fs::write(home.join("w/blue/.deck/cards"), "changed").unwrap();
+    assert_eq!(told(&[blue], cx), [blue]);
+    // What is ignored, or in no repository of the window, is told to nobody.
+    std::fs::write(home.join("w/red/out/b.card"), "changed").unwrap();
+    std::fs::write(home.join("box/cards"), "changed").unwrap();
+    assert_eq!(told(&[], cx), []);
+
+    // Unless the provider says that it keeps something there.
+    cx.update(|_, cx| {
+        let all = cx
+            .default_global::<crate::SourceControl>()
+            .repositories_mut();
+        let info = xm_scm::RepositoryInfo {
+            name: "blue".into(),
+            kind: xm_scm::RepositoryKind::Worktree,
+            parent: None,
+            head: None,
+            watched: vec![home.join("box")],
+        };
+        assert!(all.set_info("acme", xm_scm::RepositoryId(1), info));
+    });
+    assert_eq!(told(&[blue], cx), [blue]);
+    std::fs::write(home.join("box/cards"), "again").unwrap();
+    assert_eq!(told(&[blue], cx), [blue]);
+
+    // Nothing is said of what no window has.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .open_folder(home.join("w/red"), window, cx)
+            .unwrap();
+    });
+    wait_until(&workspace, "the other to be closed", cx, &|_| {
+        asked.borrow().iter().any(|it| it == "close 1")
+    });
+    told(&[], cx);
+    std::fs::write(home.join("w/blue/.deck/cards"), "once more").unwrap();
+    std::fs::write(home.join("w/blue/a.card"), "once more").unwrap();
+    assert_eq!(told(&[], cx), []);
 }

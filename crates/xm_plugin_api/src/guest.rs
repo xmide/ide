@@ -36,7 +36,7 @@ use editor::{InstanceId, Request};
 use language_servers::CommandOutcome;
 use process::{OutputStream, ProcessId};
 use profiling::{ProfileId, ProfileRequest};
-use scm::RepositoryId;
+use scm::{RepositoryChanges, RepositoryId};
 use tests::RunId;
 use view::{Event, Node, NodeKind, Tree};
 
@@ -181,6 +181,10 @@ pub trait Plugin {
     /// whenever they change.
     fn open_repository(repository: RepositoryId, root: String, marker: String) {}
 
+    /// Something may have changed in a repository: its files, or what the tool keeps of it.
+    /// Looking again must change nothing there, or it is told of that too.
+    fn repository_changed(repository: RepositoryId, changes: RepositoryChanges) {}
+
     /// A repository is not open any more: what is said of it from now on is dropped.
     fn close_repository(repository: RepositoryId) {}
 
@@ -315,6 +319,10 @@ impl<P: Plugin> bindings::Guest for P {
         <P as Plugin>::open_repository(repository, root, marker)
     }
 
+    fn repository_changed(repository: RepositoryId, changes: RepositoryChanges) {
+        <P as Plugin>::repository_changed(repository, changes)
+    }
+
     fn close_repository(repository: RepositoryId) {
         <P as Plugin>::close_repository(repository)
     }
@@ -415,8 +423,8 @@ pub mod profiling {
 /// `scm` interface.
 pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
-        ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryId, RepositoryKind,
-        set_changes, set_repository,
+        ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryChanges, RepositoryId,
+        RepositoryKind, set_changes, set_repository,
     };
 }
 

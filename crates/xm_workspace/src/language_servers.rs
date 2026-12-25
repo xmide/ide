@@ -508,6 +508,7 @@ impl Workspace {
             return;
         }
         self.keep_changed_files(&changes, cx);
+        self.note_changed_files(changes.iter().map(|(path, _)| path.as_path()), cx);
         let mut told = Vec::new();
         for running in &self.language_servers {
             let (LanguageServerState::Ready, Some(server)) = (running.state, &running.server)

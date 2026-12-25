@@ -32,6 +32,7 @@ impl Workspace {
                     if window.is_window_active() && this.not_connected().is_none() {
                         this.refresh_project(cx);
                         this.check_open_files(window, cx);
+                        this.note_look_there(cx);
                     }
                 });
                 if looked.is_err() {
@@ -63,6 +64,7 @@ impl Workspace {
                     this.refresh_language_servers(cx);
                     this.sync_documents(cx);
                     this.tell_changed_files(cx);
+                    this.tell_repositories(cx);
                     this.sync_decorators(cx);
                 });
                 if kept.is_err() {
