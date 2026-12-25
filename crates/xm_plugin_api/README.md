@@ -1299,7 +1299,7 @@ scm::finish_action(run, None);
 scm::set_message(repository, "Merge branch 'fix'", Some(""));
 ```
 
-In API 0.1 the IDE keeps the text; the box to write it comes next.
+While one of these actions runs in a repository no other of them can be begun there.
 
 The plugin watches nothing itself: `repository_changed` says when something may have changed,
 whoever changed it, and which part (decision-95). `files` is the files of the repository that

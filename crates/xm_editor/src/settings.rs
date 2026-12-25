@@ -307,6 +307,14 @@ impl EditorOptions {
             ..Self::default()
         }
     }
+
+    /// The same for a field of several lines.
+    pub(crate) fn of_box(self) -> Self {
+        Self {
+            auto_close: false,
+            ..self.of_field()
+        }
+    }
 }
 
 /// Has the texts in `language` indented this way, with tabs `tab_size` columns wide if it is

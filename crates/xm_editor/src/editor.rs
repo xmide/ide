@@ -156,6 +156,8 @@ pub struct Editor {
     /// A text field instead of a code editor: one line, no line numbers. See
     /// [`Editor::single_line`].
     pub(crate) single_line: bool,
+    /// It is a field of several lines: see [`Editor::text_box`].
+    pub(crate) in_box: bool,
     /// The user cannot change the text. See [`Editor::set_read_only`].
     pub(crate) read_only: bool,
     /// What the lines have in place of their numbers. See [`Editor::set_line_labels`].
@@ -395,6 +397,7 @@ impl Editor {
             signature: crate::signature::SignatureHelp::default(),
             completion_triggers: Vec::new(),
             single_line: false,
+            in_box: false,
             read_only: false,
             line_labels: None,
             line_label_width: 0,
@@ -485,6 +488,36 @@ impl Editor {
         }
     }
 
+    /// An empty editor used as a field for a text of several lines, as a message. It fills
+    /// what it is in, whose size is its owner's to say ([`Editor::rows_drawn`]): it has only
+    /// the text, wrapped, with no gutter, no background and nothing over it. What goes with
+    /// code, such as the other half of a pair, is not done.
+    pub fn text_box(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let editor = Self::new(Buffer::new(), window, cx);
+        Self {
+            in_box: true,
+            wrap_override: Some(true),
+            minimap_override: Some(false),
+            sticky_override: Some(false),
+            options: editor.options.clone().of_box(),
+            ..editor
+        }
+    }
+
+    /// How many rows the text takes as it is now, at the width it was last drawn.
+    pub fn rows_drawn(&mut self, window: &Window) -> usize {
+        self.update_rows(window);
+        self.rows.row_count()
+    }
+
+    /// It will be drawn this high: known before it is, no line goes out of view for the one
+    /// that was typed. Nothing happens before it is drawn once.
+    pub fn set_height(&mut self, height: Pixels) {
+        if self.text_area.height > px(0.0) {
+            self.text_area.height = height;
+        }
+    }
+
     /// What the settings say for this editor.
     pub fn options(&self) -> &EditorOptions {
         &self.options
@@ -501,6 +534,8 @@ impl Editor {
         let mut options = EditorOptions::of_window(self.window, language.as_deref(), cx);
         if self.single_line {
             options = options.of_field();
+        } else if self.in_box {
+            options = options.of_box();
         }
         if options == self.options {
             return;
@@ -1477,6 +1512,11 @@ impl Editor {
     /// Types the text on the system clipboard: see [`Editor::replace_selection`].
     pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            // A field has one kind of line break, whatever file the text is from.
+            let text = match self.in_box {
+                true => text.replace("\r\n", "\n").replace('\r', "\n"),
+                false => text,
+            };
             self.replace_selection(&text, cx);
         }
     }
@@ -1588,6 +1628,10 @@ impl Editor {
             self.scroll = scrolled;
             self.show_bar(cx);
             cx.notify();
+            // Not also what the box is in.
+            if self.in_box {
+                cx.stop_propagation();
+            }
         }
     }
 }
@@ -2201,6 +2245,11 @@ impl Render for Editor {
             f32::from(content_width),
             f32::from(self.text_area.width),
         );
+        if self.in_box {
+            // It is no larger than its text, and ends with it.
+            let height = row_count as f32 * line_height;
+            self.scroll_limits.max_y = (height - f32::from(viewport_height)).max(0.0);
+        }
         // The limits may have shrunk since the last wheel event (window resized).
         self.scroll = self.scroll.clamped(self.scroll_limits);
         // Whoever scrolls another with it hears of what drawing it did.
@@ -2221,7 +2270,10 @@ impl Render for Editor {
         let digits = self.gutter_characters();
         // One more for the signs of the lines that differ.
         let digits = digits + usize::from(self.compared.is_some());
-        self.gutter_width = self.lanes_width(cx) + char_width * digits as f32 + FOLD_COLUMN;
+        self.gutter_width = match self.in_box {
+            true => px(0.0),
+            false => self.lanes_width(cx) + char_width * digits as f32 + FOLD_COLUMN,
+        };
         // The lines that differ from another text, with the row each is in.
         let differ = |row: &DrawnRow| {
             let shown = !row.above && !row.gap;
@@ -2604,12 +2656,13 @@ impl Render for Editor {
             true => None,
             false => self.render_sticky(shift_up, wrap_width, cx),
         };
-        let scrollbar = (!single_line).then(|| self.render_scrollbar(cx));
+        let is_code = !single_line && !self.in_box;
+        let scrollbar = is_code.then(|| self.render_scrollbar(cx));
         let minimap = self.shows_minimap().then(|| self.render_minimap(cx));
-        let root = handle_actions(div(), !single_line, several, popup, cx);
-        let root = match single_line {
-            true => root,
-            false => self.handle_find_actions(root, cx),
+        let root = handle_actions(div(), (!single_line, self.in_box), several, popup, cx);
+        let root = match is_code {
+            true => self.handle_find_actions(root, cx),
+            false => root,
         };
         root.children(line_view)
             .children(hover)
@@ -2625,6 +2678,7 @@ impl Render for Editor {
             // its area and has line numbers.
             .map(|root| match single_line {
                 true => root.h(row_height),
+                false if !is_code => root.h_full(),
                 false => root.h_full().bg(colors.editor_background).child(gutter),
             })
             .text_color(colors.editor_foreground)

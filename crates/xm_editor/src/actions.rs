@@ -485,7 +485,7 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
 /// close a popup of their own.
 pub(crate) fn handle_actions(
     element: Div,
-    multi_line: bool,
+    (multi_line, in_box): (bool, bool),
     several_cursors: bool,
     popup: bool,
     cx: &mut Context<Editor>,
@@ -602,7 +602,7 @@ pub(crate) fn handle_actions(
     let element = on_box::<SelectBoxRight>(element, Movement::Right, cx);
     let element = on_box::<SelectBoxUp>(element, Movement::Up, cx);
     let element = on_box::<SelectBoxDown>(element, Movement::Down, cx);
-    element
+    let element = element
         .on_action(
             cx.listener(|editor, _: &AddCursorAbove, _window, cx| editor.add_cursors(true, cx)),
         )
@@ -640,6 +640,17 @@ pub(crate) fn handle_actions(
             }),
         )
         .on_action(cx.listener(|editor, _: &GoToBracket, _window, cx| editor.go_to_bracket(cx)))
+        .on_action(cx.listener(|editor, _: &MovePageUp, _, cx| editor.move_page(false, false, cx)))
+        .on_action(cx.listener(|editor, _: &MovePageDown, _, cx| editor.move_page(true, false, cx)))
+        .on_action(cx.listener(|editor, _: &SelectPageUp, _, cx| editor.move_page(false, true, cx)))
+        .on_action(
+            cx.listener(|editor, _: &SelectPageDown, _, cx| editor.move_page(true, true, cx)),
+        );
+    if in_box {
+        return element;
+    }
+    // How a file is shown.
+    element
         .on_action(
             cx.listener(|editor, _: &ToggleWordWrap, _window, cx| editor.toggle_word_wrap(cx)),
         )
@@ -651,10 +662,4 @@ pub(crate) fn handle_actions(
         .on_action(cx.listener(|editor, _: &Unfold, _, cx| editor.unfold(cx)))
         .on_action(cx.listener(|editor, _: &FoldAll, _, cx| editor.fold_all(cx)))
         .on_action(cx.listener(|editor, _: &UnfoldAll, _, cx| editor.unfold_all(cx)))
-        .on_action(cx.listener(|editor, _: &MovePageUp, _, cx| editor.move_page(false, false, cx)))
-        .on_action(cx.listener(|editor, _: &MovePageDown, _, cx| editor.move_page(true, false, cx)))
-        .on_action(cx.listener(|editor, _: &SelectPageUp, _, cx| editor.move_page(false, true, cx)))
-        .on_action(
-            cx.listener(|editor, _: &SelectPageDown, _, cx| editor.move_page(true, true, cx)),
-        )
 }

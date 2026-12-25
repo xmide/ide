@@ -16,7 +16,7 @@ use gpui::{
 };
 use xm_icons::{Icon, file_icon, folder_icon, icon};
 use xm_project::{ChangesPlace, SourceControlLayout};
-use xm_scm::{ChangedFile, FileState, Head, Repository};
+use xm_scm::{ChangedFile, FileState, Head, Repository, RepositoryId};
 use xm_theme::{OneLine, ThemeColors};
 
 use crate::change_tabs::{ChangeOfFile, ShowChange};
@@ -24,15 +24,18 @@ use crate::icon_button::row_button;
 use crate::rail::render_badge;
 use crate::source_control_actions::RunRepositoryAction;
 use crate::source_control_chosen::Chosen;
+use crate::source_control_message::{MessageBoxes, RunMessageAction};
 use crate::source_control_rows::{
     Row, RowKind, belongs_to, forget_closed, hidden_count, info, name_and_folder, place, rows,
     shown,
 };
-use crate::{ContextMenu, ContextMenuItem, PanelButton, SourceControl, Workspace};
+use crate::{
+    ContextMenu, ContextMenuItem, PanelButton, SourceControl, Workspace, run_message_action,
+};
 
 actions!(source_control, [HideRepository, ShowHiddenRepositories]);
 
-const ROW_HEIGHT: Pixels = px(24.0);
+pub(crate) const ROW_HEIGHT: Pixels = px(24.0);
 /// The side of the picture of a file or a folder.
 const PICTURE: Pixels = px(16.0);
 
@@ -43,8 +46,9 @@ struct Selected {
     place: ChangesPlace,
 }
 
-/// Rows, and what they were made of: [`SourceControl::changes`] and how they are shown.
-type KeptRows = (u64, SourceControlLayout, Rc<Vec<Row>>);
+/// Rows, and what they were made of: [`SourceControl::changes`], how they are shown, and
+/// [`MessageBoxes::version`].
+type KeptRows = (u64, SourceControlLayout, u64, Rc<Vec<Row>>);
 
 pub struct SourceControlPanel {
     workspace: WeakEntity<Workspace>,
@@ -55,8 +59,9 @@ pub struct SourceControlPanel {
     pub(crate) chosen: Chosen,
     /// The row under the pointer, as last drawn, with its buttons.
     pub(crate) hovered: Option<usize>,
-    context_menu: Option<(Entity<ContextMenu>, Subscription)>,
-    scroll_handle: UniformListScrollHandle,
+    pub(crate) context_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    pub(crate) messages: MessageBoxes,
+    pub(crate) scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
     _changed: Option<Subscription>,
 }
@@ -112,6 +117,7 @@ impl SourceControlPanel {
                     chosen: Chosen::default(),
                     hovered: None,
                     context_menu: None,
+                    messages: MessageBoxes::default(),
                     scroll_handle: UniformListScrollHandle::new(),
                     focus_handle: cx.focus_handle(),
                     _changed: changed,
@@ -173,12 +179,14 @@ impl SourceControlPanel {
         let changes = changes.map_or(0, SourceControl::changes);
         let rows = self.with_repositories(cx, |all, layout| {
             let mut kept = self.rows.borrow_mut();
-            let is_same = |(of, how, _): &&KeptRows| *of == changes && how == layout;
-            if let Some((_, _, rows)) = kept.as_ref().filter(is_same) {
+            let boxes = self.messages.version;
+            let is_same =
+                |(of, how, with, _): &&KeptRows| *of == changes && how == layout && *with == boxes;
+            if let Some((.., rows)) = kept.as_ref().filter(is_same) {
                 return rows.clone();
             }
-            let rows = Rc::new(rows(all, layout));
-            *kept = Some((changes, layout.clone(), rows.clone()));
+            let rows = Rc::new(rows(all, layout, &self.messages.rows()));
+            *kept = Some((changes, layout.clone(), boxes, rows.clone()));
             rows
         });
         rows.unwrap_or_default()
@@ -193,7 +201,9 @@ impl SourceControlPanel {
         }
         let last = rows.len().checked_sub(1)?;
         let same = rows.iter().position(|row| row.place == selected.place);
-        Some(same.unwrap_or(selected.index.min(last)))
+        // What is near where it was, and is not a message.
+        let is_row = |at: &usize| !matches!(rows[*at].kind, RowKind::Message(_));
+        same.or_else(|| (0..=selected.index.min(last)).rev().find(is_row))
     }
 
     fn select(&mut self, index: usize, rows: &[Row], cx: &mut Context<Self>) {
@@ -234,7 +244,7 @@ impl SourceControlPanel {
         is_over.then_some((down / ROW_HEIGHT) as usize)
     }
 
-    fn set_open(&mut self, row: &Row, open: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_open(&mut self, row: &Row, open: bool, cx: &mut Context<Self>) {
         // Nothing opens or closes the rest.
         if row.is_open.is_none_or(|is_open| is_open == open) {
             return;
@@ -312,7 +322,8 @@ impl SourceControlPanel {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
+        // Not those of a message that is being written.
+        if event.keystroke.modifiers.modified() || !self.focus_handle.is_focused(window) {
             return;
         }
         let rows = self.rows(cx);
@@ -341,6 +352,15 @@ impl SourceControlPanel {
                 return cx.stop_propagation();
             }
             _ => return,
+        };
+        // Over a message, to the next row that is one.
+        let is_message = |at: &usize| matches!(rows[*at].kind, RowKind::Message(_));
+        let next = match at.is_some_and(|at| at > next) {
+            true => (0..=next).rev().find(|at| !is_message(at)),
+            false => (next..rows.len()).find(|at| !is_message(at)),
+        };
+        let Some(next) = next.or(at) else {
+            return;
         };
         self.select(next, &rows, cx);
         self.scroll_handle.scroll_to_item(next, ScrollStrategy::Top);
@@ -397,20 +417,36 @@ impl SourceControlPanel {
                 items.push(ContextMenuItem::new("Show Hidden Repositories", show));
             }
         }
+        self.show_menu(items, position, window, cx);
+    }
+
+    pub(crate) fn show_menu(
+        &mut self,
+        items: Vec<ContextMenuItem>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if items.is_empty() {
             return;
         }
+        // To the message that is being written, or else for what was chosen to act on the row.
+        let back = self.messages.focused(window, cx);
+        let back = back.unwrap_or_else(|| self.focus_handle.clone());
         let menu = cx.new(|cx| ContextMenu::new(items, position, window, cx));
-        let closed = cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
-            // Not a menu opened since, by a right-click that closed this one.
-            let is_open = this.context_menu.as_ref();
-            if is_open.is_some_and(|(open, _)| open == menu) {
-                this.context_menu = None;
-                // For what was chosen to act on the row.
-                this.focus_handle.focus(window);
-                cx.notify();
-            }
-        });
+        let closed = cx.subscribe_in(
+            &menu,
+            window,
+            move |this, menu, _: &DismissEvent, window, cx| {
+                // Not a menu opened since, by a right-click that closed this one.
+                let is_open = this.context_menu.as_ref();
+                if is_open.is_some_and(|(open, _)| open == menu) {
+                    this.context_menu = None;
+                    back.focus(window);
+                    cx.notify();
+                }
+            },
+        );
         self.context_menu = Some((menu, closed));
         cx.notify();
     }
@@ -425,6 +461,10 @@ impl SourceControlPanel {
         let shown = self.with_repositories(cx, |all, layout| {
             let render = |index: usize| {
                 let row = rows.get(index)?;
+                if let RowKind::Message(_) = row.kind {
+                    // The box is drawn over them.
+                    return Some(div().h(ROW_HEIGHT).into_any_element());
+                }
                 let is_selected = match self.chosen.is_empty() {
                     true => selected == Some(index),
                     false => self.chosen.has(index),
@@ -567,6 +607,7 @@ impl SourceControlPanel {
                         let words = words.chain(running.map(|it| format!("{it}…")));
                         words.collect::<Vec<_>>().join(" ")
                     }
+                    RowKind::Message(at) => format!("message {at}"),
                     RowKind::Group(at) => {
                         let group = &of.groups[*at];
                         format!("{} {}", group.label, group.files.len())
@@ -655,6 +696,7 @@ fn render_words(
             let badge = badge.unwrap_or_else(|| div().into_any_element());
             words.chain([end(), badge]).collect()
         }
+        RowKind::Message(_) => return None,
         RowKind::Group(at) => {
             let group = repository.groups.get(*at)?;
             let label = div().min_w_0().one_line().child(group.label.clone());
@@ -705,10 +747,12 @@ impl Workspace {
 }
 
 impl Render for SourceControlPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_messages(window, cx);
         let colors = xm_theme::colors(cx);
         let rows = self.rows(cx);
         self.chosen.follow(&rows);
+        let boxes = self.render_messages(&rows, window, cx);
         let hidden = self.with_repositories(cx, |all, layout| hidden_count(all, &layout.hidden));
         let hidden = hidden.unwrap_or_default();
         let nothing = (rows.is_empty() && hidden == 0).then(|| {
@@ -750,7 +794,10 @@ impl Render for SourceControlPanel {
                 }
             }))
             .on_hover(cx.listener(|_, _, _, cx| cx.notify()))
-            .child(list.track_scroll(self.scroll_handle.clone()).size_full());
+            .relative()
+            .overflow_hidden()
+            .child(list.track_scroll(self.scroll_handle.clone()).size_full())
+            .children(boxes);
         div()
             .size_full()
             .track_focus(&self.focus_handle)
@@ -758,6 +805,9 @@ impl Render for SourceControlPanel {
             .on_action(cx.listener(Self::hide_repository))
             .on_action(cx.listener(|this, action: &RunRepositoryAction, _, cx| {
                 this.run_action(action, cx);
+            }))
+            .on_action(cx.listener(|_, action: &RunMessageAction, _, cx| {
+                run_message_action(RepositoryId(action.repository), &action.id, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowHiddenRepositories, _, cx| this.show_hidden(cx)))
             .on_mouse_down(

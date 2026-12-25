@@ -181,6 +181,7 @@ mod settings_tab;
 mod settings_transfer;
 mod source_control_actions;
 mod source_control_chosen;
+mod source_control_message;
 mod source_control_panel;
 mod source_control_rows;
 mod ssh_question;
@@ -423,6 +424,9 @@ actions!(
         NewFolder,
         RenameEntry,
         DeleteEntry,
+        /// Does the first of what can be done with the message that is being written, as to
+        /// commit with it.
+        RunMainMessageAction,
         NewTab,
         Save,
         SaveAs,
@@ -678,6 +682,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     registry.register("workspace.new_folder", "New Folder...", NewFolder)?;
     registry.register("workspace.rename_entry", "Rename...", RenameEntry)?;
     registry.register("workspace.delete_entry", "Delete", DeleteEntry)?;
+    registry.register(
+        "workspace.run_main_message_action",
+        "Commit",
+        RunMainMessageAction,
+    )?;
     registry.register("workspace.new_tab", "New File", NewTab)?;
     registry.register("workspace.save", "Save", Save)?;
     registry.register("workspace.save_as", "Save As...", SaveAs)?;

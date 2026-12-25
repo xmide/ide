@@ -50,6 +50,11 @@ fn default_keymap() -> Keymap {
             "cmd-backspace",
             "workspace.delete_entry",
         )
+        .bind_in(
+            SourceControlPanel::MESSAGE_KEY_CONTEXT,
+            "cmd-enter",
+            "workspace.run_main_message_action",
+        )
         .bind("cmd-shift-f", "workspace.find_in_files")
         .bind("cmd-shift-h", "workspace.replace_in_files")
         .bind("f4", "workspace.next_search_result")

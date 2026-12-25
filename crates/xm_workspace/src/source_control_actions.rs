@@ -65,6 +65,8 @@ pub(crate) struct Running {
     owner: String,
     repository: RepositoryId,
     title: SharedString,
+    /// It is done with the message of the repository.
+    with_message: bool,
     /// It has run for long enough to be said.
     is_shown: bool,
 }
@@ -100,6 +102,13 @@ impl SourceControl {
         let actions = repository.map_or(&[][..], |it| self.actions_of(&it.owner));
         let of_message = actions.iter().filter(|it| it.on == ActionOn::Message);
         of_message.filter(move |it| repository.is_some_and(|its| is_offered(it, its)))
+    }
+
+    /// Whether something is being done with the message of a repository: what else could be
+    /// waits for it.
+    pub(crate) fn is_message_used(&self, repository: RepositoryId) -> bool {
+        let mut running = self.running.all.iter();
+        running.any(|it| it.repository == repository && it.with_message)
     }
 
     /// The title of what runs in a repository, for long enough to be said: of several, what
@@ -303,9 +312,12 @@ impl SourceControlPanel {
 }
 
 /// Tells the provider to do its action `id` with what is written in the message box of a
-/// repository. Nothing happens if that cannot be done now.
+/// repository. Nothing happens if that cannot be done now, as while another is.
 pub fn run_message_action(repository: RepositoryId, id: &str, cx: &mut App) {
     let all = cx.default_global::<SourceControl>();
+    if all.is_message_used(repository) {
+        return;
+    }
     let mut actions = all.message_actions(repository);
     let found = actions.find(|it| it.id.as_ref() == id);
     let what = found.map(|it| (it.id.clone(), it.title.clone()));
@@ -341,6 +353,7 @@ fn begin(
         owner,
         repository,
         title,
+        with_message: message.is_some(),
         is_shown: false,
     });
     let request = SourceControlRequest::Act {

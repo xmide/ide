@@ -4,16 +4,18 @@
 //! A worktree and a submodule come after the repository they belong to, one level in; if
 //! that one is not in the window they stand among the others, and say what they belong to.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use xm_project::{ChangesPlace, SourceControlLayout};
-use xm_scm::{ChangeGroup, ChangedFile, Repository, RepositoryInfo, RepositoryKind};
+use xm_scm::{ChangeGroup, ChangedFile, Repository, RepositoryId, RepositoryInfo, RepositoryKind};
 
 /// What a row is about: by its place in what it was made from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RowKind {
     Repository,
+    /// One of those that the message box of the repository is over, from 0.
+    Message(usize),
     Group(usize),
     /// A folder of the tree, with what is shown of it: the part after the folder it is in.
     Folder(usize, String),
@@ -107,8 +109,13 @@ pub(crate) fn hidden_count(all: &[&Repository], hidden: &BTreeSet<ChangesPlace>)
 }
 
 /// Every row, but for what is under a closed one. The row of the only repository closes
-/// nothing, and nothing is moved in under it.
-pub(crate) fn rows(all: &[&Repository], layout: &SourceControlLayout) -> Vec<Row> {
+/// nothing, and nothing is moved in under it. `boxes` says how many rows the message box of
+/// each repository that has one takes.
+pub(crate) fn rows(
+    all: &[&Repository],
+    layout: &SourceControlLayout,
+    boxes: &HashMap<RepositoryId, usize>,
+) -> Vec<Row> {
     let shown = shown(all, &layout.hidden);
     let is_only = shown.len() == 1;
     let mut rows = Vec::new();
@@ -129,6 +136,18 @@ pub(crate) fn rows(all: &[&Repository], layout: &SourceControlLayout) -> Vec<Row
             true => 0,
             false => depth + 1,
         };
+        let of_box = boxes.get(&all[repository].id).copied().unwrap_or(0);
+        rows.extend((0..of_box).map(|at| Row {
+            // Of no group: no other row has it.
+            place: ChangesPlace {
+                path: Some(at.to_string()),
+                ..self::place(all[repository])
+            },
+            repository,
+            kind: RowKind::Message(at),
+            depth,
+            is_open: None,
+        }));
         for (index, group) in all[repository].groups.iter().enumerate() {
             let within = Within {
                 of: all[repository],
@@ -325,6 +344,7 @@ mod tests {
             };
             let of = all[row.repository];
             let text = match &row.kind {
+                RowKind::Message(at) => format!("message {at}"),
                 RowKind::Repository => {
                     let info = info(of).unwrap();
                     let parent = belongs_to(of, &all).map(|it| format!(" ({it})"));
@@ -342,7 +362,10 @@ mod tests {
             };
             format!("{}{mark}{text}", "  ".repeat(row.depth))
         };
-        rows(&all, layout).into_iter().map(told).collect()
+        rows(&all, layout, &HashMap::new())
+            .into_iter()
+            .map(told)
+            .collect()
     }
 
     #[test]
