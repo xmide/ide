@@ -22,6 +22,7 @@ use crate::document::{Document, DocumentEvent};
 use crate::folding::FOLD_COLUMN;
 use crate::markers::GutterPlace;
 use crate::measure::LineMeasure;
+use crate::removed::RemovedRow;
 use crate::scroll::{Scroll, ScrollLimits, centring, revealing, visible_rows};
 use crate::settings::{EditorOptions, observe_settings};
 use crate::wrap::{
@@ -555,7 +556,11 @@ impl Editor {
     fn gutter_characters(&self) -> usize {
         match &self.line_labels {
             Some(_) => self.line_label_width,
-            None => self.buffer.line_count().to_string().len(),
+            None => {
+                let removed = self.compared.as_ref().and_then(|it| it.removed.as_ref());
+                let removed = removed.map_or(0, |it| it.line_count());
+                self.buffer.line_count().max(removed).to_string().len()
+            }
         }
     }
 
@@ -1003,8 +1008,11 @@ impl Editor {
             None => WrapMap::unwrapped(lines, &hidden, above),
         };
         let rows = rows.with_cuts(self.folds.rows_of_cuts(lines));
-        let rows = match &self.compared {
+        let rows = match &mut self.compared {
             Some(compared) => {
+                if let Some(removed) = &mut compared.removed {
+                    removed.wrap(wrap_width, tab_size);
+                }
                 let (gaps, tail) = compared.gaps(&self.buffer);
                 rows.with_gaps(&gaps, tail)
             }
@@ -2000,10 +2008,34 @@ impl Render for Editor {
             })
             .collect();
 
+        // Those of the empty rows that show what an old version had there.
+        let removed = compared.and_then(|it| it.removed.as_ref());
+        let mut last = None;
+        let removed_rows: Vec<Option<RemovedRow>> = shown_rows
+            .clone()
+            .map(|row| {
+                let (line, of_gap) = self.rows.place_in_gap(row)?;
+                let above = line.map(|line| {
+                    let start = offset_of_line(line);
+                    start..=start + self.buffer.line_len(line).unwrap_or_default()
+                });
+                removed?.row(above, of_gap, &colors, &mut last)
+            })
+            .collect();
+        let removed_look = removed.map(|it| (it.color().resolve(&colors), it.sign().clone()));
+
         // The part of its line each row shows.
         #[cfg(test)]
         self.drawn_rows.borrow_mut().clear();
-        let row_texts = drawn_rows.iter().map(|row| {
+        let row_texts = drawn_rows.iter().zip(&removed_rows).map(|(row, removed)| {
+            if let Some(removed) = removed {
+                #[cfg(test)]
+                self.drawn_rows
+                    .borrow_mut()
+                    .push(format!("- {}", removed.text));
+                let text = StyledText::new(removed.text.clone());
+                return text.with_highlights(removed.runs.iter().cloned());
+            }
             if row.gap {
                 #[cfg(test)]
                 {
@@ -2146,6 +2178,9 @@ impl Render for Editor {
         let content_width = match wrap_width {
             Some(_) => px(0.0),
             None => {
+                let removed = removed_rows.iter().flatten();
+                let removed = removed.map(|it| char_width * cells_of(&it.text) as f32);
+                let widths = widths.chain(removed);
                 let widest_visible = widths.fold(px(0.0), |widest, width| widest.max(width));
                 self.widest_line_seen = self.widest_line_seen.max(widest_visible);
                 self.widest_line_seen + char_width * RIGHT_MARGIN_COLUMNS as f32
@@ -2195,12 +2230,14 @@ impl Render for Editor {
         };
         let behind_gutter: Vec<_> = drawn_rows
             .iter()
+            .zip(&removed_rows)
             .enumerate()
-            .filter_map(|(at, row)| {
+            .filter_map(|(at, (row, removed))| {
                 let behind = div().absolute().left_0().w_full().h(row_height);
-                let color = match row.cut {
-                    Some(_) => colors.elevated_background,
-                    None => differ(row)?.0.resolve(&colors),
+                let color = match (row.cut, removed) {
+                    (Some(_), _) => colors.elevated_background,
+                    (_, Some(_)) => removed_look.as_ref()?.0,
+                    _ => differ(row)?.0.resolve(&colors),
                 };
                 Some(behind.top(row_height * at as f32).bg(color))
             })
@@ -2250,19 +2287,31 @@ impl Render for Editor {
                     .items_end()
                     .children(behind_gutter)
                     // A line has its number on its first row, and after it what folds it.
-                    .children(drawn_rows.iter().map(|drawn| {
-                        let number = drawn.first.then(|| self.line_label(drawn.line));
-                        let fold = match drawn.first && !self.single_line {
-                            true => self.fold_chevron(drawn.line, &foldable, cx),
-                            false => div().id("no-fold").w(FOLD_COLUMN),
-                        };
-                        let sign = self.compared.as_ref().map(|_| {
-                            let sign = differ(drawn).filter(|_| drawn.first);
-                            let sign = sign.map(|(_, sign)| sign.clone());
-                            div().w(char_width).children(sign)
-                        });
-                        row().flex().children(number).children(sign).child(fold)
-                    }))
+                    .children(
+                        drawn_rows
+                            .iter()
+                            .zip(&removed_rows)
+                            .map(|(drawn, removed)| {
+                                if let Some(number) = removed.as_ref().and_then(|it| it.number) {
+                                    let sign = removed_look.as_ref().map(|(_, sign)| sign.clone());
+                                    let sign = div().w(char_width).children(sign);
+                                    let number = SharedString::from((number + 1).to_string());
+                                    let end = div().w(FOLD_COLUMN);
+                                    return row().flex().child(number).child(sign).child(end);
+                                }
+                                let number = drawn.first.then(|| self.line_label(drawn.line));
+                                let fold = match drawn.first && !self.single_line {
+                                    true => self.fold_chevron(drawn.line, &foldable, cx),
+                                    false => div().id("no-fold").w(FOLD_COLUMN),
+                                };
+                                let sign = self.compared.as_ref().map(|_| {
+                                    let sign = differ(drawn).filter(|_| drawn.first);
+                                    let sign = sign.map(|(_, sign)| sign.clone());
+                                    div().w(char_width).children(sign)
+                                });
+                                row().flex().children(number).children(sign).child(fold)
+                            }),
+                    )
                     .children(changes),
             );
 
@@ -2452,14 +2501,18 @@ impl Render for Editor {
                 cut.w_full().h(row_height)
             })
             .collect();
-        let gaps = drawn_rows.iter().enumerate();
-        let gaps = gaps.filter(|(_, row)| row.gap && row.cut.is_none());
+        let gaps = drawn_rows.iter().zip(&removed_rows).enumerate();
+        let gaps = gaps.filter(|(_, (row, _))| row.gap && row.cut.is_none());
         let hatched = pattern_slash(colors.text_muted.opacity(0.2), 1.0, 5.0);
         let gaps: Vec<_> = gaps
-            .map(|(row, _)| {
+            .map(|(row, (_, removed))| {
                 let top = row_height * row as f32 + shift_up;
                 let gap = div().absolute().top(top).left_0().w_full();
-                gap.h(row_height).bg(hatched)
+                let gap = gap.h(row_height);
+                match removed_look.as_ref().filter(|_| removed.is_some()) {
+                    Some((color, _)) => gap.bg(*color),
+                    None => gap.bg(hatched),
+                }
             })
             .collect();
 

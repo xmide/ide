@@ -1,5 +1,6 @@
 //! A tab with two versions of a file side by side: the old one on the left and the new one on
-//! the right, each in an editor of its own, in the colours of its language.
+//! the right, each in an editor of its own, in the colours of its language. Or in one column,
+//! which is the editor of the new one with the lines that were removed drawn between its own.
 //!
 //! What differs has a colour and a sign, and the words that differ inside a block another
 //! colour. Rows are left empty where the other side has more, so what is the same is beside
@@ -15,10 +16,11 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, Pixels,
-    SharedString, Subscription, Task, Window, div, prelude::*, px,
+    SharedString, Subscription, Task, Window, canvas, div, prelude::*, px,
 };
 use xm_diff::{WhiteSpace, compare, compare_words};
 use xm_editor::{ComparedLines, Comparison, Document, DocumentEvent, DrawnRows, Editor};
+use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 use xm_text::{Buffer, HighlightSpan, Point, Selection};
 use xm_theme::OneLine;
 
@@ -32,6 +34,10 @@ use crate::{GrammarRegistry, Workspace};
 const AROUND: usize = 3;
 /// How many there have to be further away to be left out.
 const LEAST_CUT: usize = 4;
+/// With less than this there is no room for two texts beside each other.
+const NARROW: Pixels = px(640.0);
+
+const ONE_COLUMN_KEY: &str = "diff.one_column";
 
 /// What a button of the header does.
 type Act = fn(&mut DiffTab, &mut Context<DiffTab>);
@@ -94,6 +100,13 @@ pub(crate) struct DiffTab {
     /// Also those that were shown before: when it was opened, or that was asked for.
     cuts_again: bool,
     white_space: WhiteSpace,
+    /// What the user chose for this tab, one column or side by side: while there is room for
+    /// two, and while there is not.
+    chosen: [Option<bool>; 2],
+    /// How it was last drawn.
+    in_one_column: bool,
+    /// How wide it was then; nothing before the first time.
+    width: Pixels,
     /// The languages are others since the texts being compared were taken.
     is_stale: bool,
     _subscriptions: Vec<Subscription>,
@@ -125,6 +138,9 @@ impl DiffTab {
                 this.compare(cx);
             }),
         ];
+        if let Some(settings) = Settings::global(cx) {
+            subscriptions.push(cx.subscribe(&settings, |_, _, _, cx| cx.notify()));
+        }
         let editors = [0, 1].map(|side| {
             let content = &sides[side].content;
             let editor = cx.new(|cx| {
@@ -171,6 +187,9 @@ impl DiffTab {
             leaves_out: true,
             cuts_again: true,
             white_space: WhiteSpace::Counts,
+            chosen: [None; 2],
+            in_one_column: false,
+            width: px(0.0),
             is_stale: false,
             is_file,
             _subscriptions: subscriptions,
@@ -361,15 +380,91 @@ impl DiffTab {
         cx.notify();
     }
 
+    fn is_narrow(&self) -> bool {
+        self.width > px(0.0) && self.width < NARROW
+    }
+
+    /// Whether it is to be in one column: as the user chose for this tab, or else as the
+    /// settings say, or because there is no room for two.
+    fn wants_one_column(&self, cx: &App) -> bool {
+        let settings = Settings::global(cx);
+        let first = || settings.and_then(|it| it.read(cx).get(ONE_COLUMN_KEY, None));
+        let is_narrow = self.is_narrow();
+        let chosen = self.chosen[usize::from(is_narrow)];
+        chosen.unwrap_or_else(|| is_narrow || first().unwrap_or(false))
+    }
+
+    pub(crate) fn toggle_columns(&mut self, cx: &mut Context<Self>) {
+        self.chosen[usize::from(self.is_narrow())] = Some(!self.wants_one_column(cx));
+        cx.notify();
+    }
+
+    fn set_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        let before = self.wants_one_column(cx);
+        self.width = width;
+        if self.wants_one_column(cx) != before {
+            cx.notify();
+        }
+    }
+
+    /// Puts the two texts together before they are drawn: in one column or side by side.
+    fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let one = self.wants_one_column(cx);
+        if one != self.in_one_column {
+            self.in_one_column = one;
+            self.aligned = None;
+            let old = self.editors[0].focus_handle(cx);
+            // It is not drawn any more, nor what is over it.
+            let is_gone = one && !self.sides[1].is_nothing();
+            if is_gone && old.contains_focused(window, cx) {
+                self.focus_handle(cx).focus(window);
+            }
+        }
+        if self.sides.iter().any(DiffSide::is_nothing) {
+            // There may have been two before.
+            for editor in &self.editors {
+                editor.update(cx, |editor, cx| {
+                    editor.show_removed(None, cx);
+                    editor.set_gaps(&[], 0);
+                });
+            }
+            return;
+        }
+        if !one {
+            return self.align(window, cx);
+        }
+        if self.is_being_compared(cx) {
+            return;
+        }
+        // A line that a cursor went to is shown with the rows.
+        self.editors[1].update(cx, |editor, _| editor.rows_made(window));
+        self.follow_cuts(cx);
+        if self.aligned.is_some() {
+            return;
+        }
+        let blocks = self.blocks.iter();
+        let blocks = blocks.map(|[old, new]| (new.start, old.clone())).collect();
+        let removed = self.editors[0].read(cx).removed_lines(blocks);
+        self.editors[1].update(cx, |new, cx| {
+            new.show_removed(Some(removed), cx);
+        });
+        self.aligned = Some([0, 0]);
+    }
+
+    /// Whether what is known of the two is not of the texts as they are.
+    fn is_being_compared(&self, cx: &App) -> bool {
+        let editors = self.editors.each_ref();
+        let versions = editors.map(|it| it.read(cx).document().read(cx).version());
+        self.compared != Some(versions)
+    }
+
     /// Leaves rows empty where the other side has more, if the rows are others than when that
     /// was last done.
     fn align(&mut self, window: &Window, cx: &mut Context<Self>) {
         let editors = self.editors.clone();
-        let versions = editors
-            .each_ref()
-            .map(|it| it.read(cx).document().read(cx).version());
+        editors[1].update(cx, |new, cx| new.show_removed(None, cx));
         // Of a text that is being compared the empty rows go with it.
-        if self.compared != Some(versions) || self.sides.iter().any(DiffSide::is_nothing) {
+        if self.is_being_compared(cx) {
             return;
         }
         let made = |cx: &mut Context<Self>| {
@@ -400,7 +495,8 @@ impl DiffTab {
     fn scroll_the_other(&mut self, side: usize, cx: &mut Context<Self>) {
         let now = self.editors[side].read(cx).scrolled();
         let before = self.scrolled[side];
-        if now == before {
+        // In one column the other is not drawn, and goes with this one when it is.
+        if now == before || self.in_one_column {
             return;
         }
         let other = 1 - side;
@@ -579,28 +675,33 @@ impl DiffTab {
 
     fn render_header(&self, side: usize, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
-        let its = &self.sides[side];
+        let one = self.in_one_column;
         // Only one that has another name needs to say it.
-        let name = (self.sides[0].path != self.sides[1].path)
-            .then(|| SharedString::from(tab_title(&its.path)));
+        let has_moved = self.sides[0].path != self.sides[1].path;
+        let title = |side: usize| {
+            let its = &self.sides[side];
+            let name = has_moved.then(|| SharedString::from(tab_title(&its.path)));
+            let name = name.map(|name| div().one_line().text_color(colors.text).child(name));
+            let title = div().one_line().child(its.title.clone());
+            name.into_iter().chain([title])
+        };
+        let titles: Vec<Div> = match one {
+            true => title(0).chain([div().child("↔")]).chain(title(1)).collect(),
+            false => title(side).collect(),
+        };
         let counts = self.counts();
         let is_right = side == 1;
         let is_equal = self.compared.is_some() && !self.has_changes();
-        let what = match is_equal && is_right {
+        let looks = [("−", colors.test_failed), ("+", colors.test_passed)];
+        let count = |side: usize| {
+            let (sign, color) = looks[side];
+            let count = Some(counts[side]).filter(|count| *count > 0)?;
+            Some(div().text_color(color).child(format!("{sign}{count}")))
+        };
+        let what: Vec<Div> = match is_equal && is_right {
             true => vec![div().child("No differences")],
-            false => match counts[side] {
-                0 => Vec::new(),
-                count if is_right => vec![
-                    div()
-                        .text_color(colors.test_passed)
-                        .child(format!("+{count}")),
-                ],
-                count => vec![
-                    div()
-                        .text_color(colors.test_failed)
-                        .child(format!("−{count}")),
-                ],
-            },
+            false if one => [count(0), count(1)].into_iter().flatten().collect(),
+            false => count(side).into_iter().collect(),
         };
         let ignores = self.white_space == WhiteSpace::Ignored;
         let choices = is_right.then(|| {
@@ -615,8 +716,11 @@ impl DiffTab {
             let is_cut = !self.cuts.is_empty();
             let (title, act) = ("Leave Out What Is the Same", Self::toggle_cuts as Act);
             let same = choice("diff-same", title, "⋯", is_cut, act, cx);
+            let (title, act) = ("In One Column", Self::toggle_columns as Act);
+            let columns = choice("diff-one-column", title, "▤", one, act, cx);
             div()
                 .flex()
+                .child(columns)
                 .child(white_space)
                 .when(self.has_changes(), |it| it.child(same))
         });
@@ -640,8 +744,7 @@ impl DiffTab {
             .items_center()
             .gap_2()
             .text_color(colors.text_muted)
-            .children(name.map(|name| div().one_line().text_color(colors.text).child(name)))
-            .child(div().one_line().child(its.title.clone()))
+            .children(titles)
             .children(what)
             .child(div().flex_1())
             .children(choices)
@@ -651,7 +754,7 @@ impl DiffTab {
     fn render_side(&self, side: usize, cx: &App) -> AnyElement {
         let colors = xm_theme::colors(cx);
         let half = div().flex_1().min_w_0().h_full();
-        let half = half.when(side == 1, |it| {
+        let half = half.when(side == 1 && !self.in_one_column, |it| {
             it.border_l_1().border_color(colors.surface_border)
         });
         if !self.sides[side].is_nothing() {
@@ -679,7 +782,8 @@ impl DiffSide {
 impl Render for DiffTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Before the editors are drawn, which is after this.
-        self.align(window, cx);
+        self.arrange(window, cx);
+        let one = self.in_one_column;
         let colors = xm_theme::colors(cx);
         let header = div()
             .flex_none()
@@ -687,7 +791,7 @@ impl Render for DiffTab {
             .flex()
             .border_b_1()
             .border_color(colors.surface_border)
-            .child(self.render_header(0, cx))
+            .children((!one).then(|| self.render_header(0, cx)))
             .child(self.render_header(1, cx));
         let body = match self.message(cx) {
             Some(message) => div()
@@ -698,23 +802,59 @@ impl Render for DiffTab {
                 .p_4()
                 .text_color(colors.text_muted)
                 .child(message),
-            None => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(self.render_side(0, cx))
-                .child(self.render_side(1, cx)),
+            None => {
+                // Of one that is deleted there is only the old text.
+                let is_gone = self.sides[1].is_nothing();
+                let old = (!one || is_gone).then(|| self.render_side(0, cx));
+                let new = (!one || !is_gone).then(|| self.render_side(1, cx));
+                let body = div().flex_1().min_h_0().flex();
+                body.children(old).children(new)
+            }
         };
+        let this = cx.weak_entity();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                // Not while it is being drawn.
+                cx.defer(move |cx| {
+                    let width = bounds.size.width;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.width != width {
+                            this.set_width(width, cx);
+                        }
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        );
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(colors.editor_background)
             .text_color(colors.text)
             .text_size(px(13.0))
+            .child(measure.absolute().size_full())
             .child(header)
             .child(body)
     }
+}
+
+/// Registers the setting for how two versions are first shown.
+///
+/// # Errors
+/// If its key is taken.
+pub(crate) fn register_setting(registry: &mut SettingsRegistry) -> Result<(), RegisterError> {
+    registry.register(Setting {
+        key: ONE_COLUMN_KEY.into(),
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        description: "Whether two versions of a file are first shown in one column, with the \
+                      lines that were removed above the new ones, and not side by side. A \
+                      narrow tab always begins in one column."
+            .into(),
+        per_language: false,
+    })
 }
 
 /// What differs between the two texts, of which one may be of no file: then all of the other
@@ -1078,5 +1218,118 @@ mod tests {
                 .blocks
                 .is_empty()
         );
+    }
+
+    #[gpui::test]
+    fn two_versions_are_shown_in_one_column(cx: &mut gpui::TestAppContext) {
+        use crate::tests::{TestFolder, open_workspace};
+        use crate::{CompareWithSaved, Save, ToggleDiffColumns};
+        let folder = TestFolder::new("diff-one-column", &["a.txt"]);
+        let path = folder.0.join("a.txt");
+        let lines: Vec<String> = (0..100).map(|line| format!("line {line}")).collect();
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let settings = folder.0.join("settings.toml");
+        std::fs::write(&settings, "").unwrap();
+        cx.update(|cx| {
+            let mut registry = SettingsRegistry::default();
+            crate::register_source_control_settings(&mut registry).unwrap();
+            crate::init_settings(registry, Some(settings.clone()), cx);
+        });
+        let (workspace, cx) = open_workspace(cx);
+        cx.simulate_resize(gpui::size(px(1600.0), px(800.0)));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(&path, window, cx);
+        });
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |it, cx| it.active_text_file(cx).unwrap().1);
+        document.update(cx, |document, cx| {
+            let at = document.buffer().text().find("line 50\n").unwrap();
+            document.replace(&[(at..at + 16, "fifty\n")], cx);
+        });
+        cx.dispatch_action(CompareWithSaved);
+        cx.run_until_parked();
+        let diff = workspace.read_with(cx, |it, cx| it.active_diff(cx).unwrap());
+        // Whether it is one column, in which row line 52 of the new text is, and the cuts.
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            diff.read_with(cx, |it, cx| {
+                let new = it.editors[1].read(cx);
+                (it.in_one_column, new.row_of(52), new.cuts().len())
+            })
+        };
+        // After the row of a cut, five lines, and a row beside the second that was removed; or
+        // two rows, with the two that were.
+        assert_eq!(state(cx), (false, 7, 2));
+        let old = diff.read_with(cx, |it, _| it.editors[0].clone());
+        let is_in = |editor: &Entity<Editor>, cx: &mut gpui::VisualTestContext| {
+            let editor = editor.clone();
+            cx.update(|window, cx| editor.focus_handle(cx).is_focused(window))
+        };
+        cx.update(|window, cx| old.focus_handle(cx).focus(window));
+        cx.dispatch_action(ToggleDiffColumns);
+        assert_eq!(state(cx), (true, 8, 2));
+        let new = diff.read_with(cx, |it, _| it.editors[1].clone());
+        assert!(is_in(&new, cx) && !is_in(&old, cx));
+
+        // It is the file: typed in, compared and saved.
+        cx.dispatch_action(crate::NextChange);
+        cx.simulate_input("x\n");
+        cx.run_until_parked();
+        let blocks = diff.read_with(cx, |it, _| it.blocks.clone());
+        assert_eq!(blocks, [[50..52, 50..52]]);
+        assert_eq!(state(cx), (true, 8, 2));
+        cx.dispatch_action(Save);
+        cx.run_until_parked();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("line 49\nx\nfifty\nline 52")
+        );
+        assert!(!diff.read_with(cx, |it, _| it.has_changes()));
+
+        // Side by side again; and where there is no room, whatever was chosen, one column.
+        cx.dispatch_action(ToggleDiffColumns);
+        assert!(!state(cx).0);
+        let resize = |width: f32, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_resize(gpui::size(px(width), px(800.0)));
+        };
+        resize(700.0, cx);
+        assert!(state(cx).0);
+        let at = cx.debug_bounds("diff-one-column").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        assert!(!state(cx).0);
+        // What was chosen with room is there again with it.
+        cx.dispatch_action(ToggleDiffColumns);
+        resize(1600.0, cx);
+        assert!(!state(cx).0);
+
+        // With nothing chosen, as the settings say, also when they change.
+        diff.update(cx, |diff, _| diff.chosen = [None; 2]);
+        std::fs::write(&settings, "diff.one_column = true\n").unwrap();
+        cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+        assert!(state(cx).0);
+    }
+
+    #[gpui::test]
+    fn in_one_column_the_old_lines_go_with_the_old_version(cx: &mut gpui::TestAppContext) {
+        let side = |title: &'static str, text: &str| DiffSide {
+            title: title.into(),
+            path: "a".into(),
+            content: DiffContent::Text(text.into()),
+        };
+        cx.update(xm_theme::init);
+        let sides = [side("old", "one\ntwo\nthree"), side("new", "one\nthree")];
+        let (diff, cx) = cx.add_window_view(|window, cx| DiffTab::new(sides, false, window, cx));
+        // The row of the last line, after the one that was removed.
+        let last = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            diff.read_with(cx, |it, cx| {
+                (it.in_one_column, it.editors[1].read(cx).row_of(1))
+            })
+        };
+        diff.update(cx, |diff, cx| diff.toggle_columns(cx));
+        assert_eq!(last(cx), (true, 2));
+        diff.update(cx, |diff, cx| diff.set_content(0, DiffContent::Nothing, cx));
+        assert_eq!(last(cx), (true, 1));
     }
 }

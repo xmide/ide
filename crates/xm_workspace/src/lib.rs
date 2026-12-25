@@ -407,6 +407,8 @@ actions!(
         ShowLocalHistory,
         /// What was changed in the active file since it was saved, side by side.
         CompareWithSaved,
+        /// Shows the two texts that a tab compares in one column, or side by side.
+        ToggleDiffColumns,
         /// The next block of lines that differs, in a tab that compares two texts.
         NextChange,
         PreviousChange,
@@ -639,6 +641,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.compare_with_saved",
         "Compare with Saved",
         CompareWithSaved,
+    )?;
+    registry.register(
+        "workspace.toggle_diff_columns",
+        "Toggle One Column in a Comparison",
+        ToggleDiffColumns,
     )?;
     registry.register("workspace.next_change", "Next Change", NextChange)?;
     registry.register(

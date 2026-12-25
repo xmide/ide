@@ -18,6 +18,7 @@ use xm_theme::Color;
 use crate::document::Change;
 use crate::editor::Editor;
 use crate::markers::line_start_after;
+use crate::removed::RemovedLines;
 
 /// How lines that differ are drawn.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +79,8 @@ pub(crate) struct Compared {
     gaps: Vec<(usize, usize)>,
     /// And after the last.
     tail: usize,
+    /// What the text had before, in the place of those rows.
+    pub(crate) removed: Option<Box<RemovedLines>>,
 }
 
 impl Compared {
@@ -104,6 +107,9 @@ impl Compared {
         self.words.retain(|(range, _)| range.start < range.end);
         for (at, _) in &mut self.gaps {
             *at = moved(*at);
+        }
+        if let Some(removed) = &mut self.removed {
+            removed.follow(changes);
         }
     }
 
@@ -136,9 +142,12 @@ impl Compared {
             let line = buffer.offset_to_point(buffer.clip_offset(*at)).ok()?.line;
             Some((line, *rows))
         });
-        let mut gaps: Vec<_> = gaps.collect();
+        let (mut gaps, tail) = match &self.removed {
+            Some(removed) => removed.gaps(buffer),
+            None => (gaps.collect(), self.tail),
+        };
         gaps.dedup_by_key(|(line, _)| *line);
-        (gaps, self.tail)
+        (gaps, tail)
     }
 }
 
@@ -253,7 +262,7 @@ impl Editor {
     }
 
     /// Where `line` starts; what is after the last does nowhere.
-    fn start_of(&self, line: usize) -> usize {
+    pub(crate) fn start_of(&self, line: usize) -> usize {
         let start = self.buffer().point_to_offset(xm_text::Point::new(line, 0));
         start.unwrap_or(usize::MAX)
     }

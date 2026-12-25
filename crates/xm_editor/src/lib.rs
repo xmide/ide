@@ -55,6 +55,7 @@ mod minimap;
 mod occurrences;
 mod platform;
 mod popup;
+mod removed;
 mod row_moves;
 mod scroll;
 mod scrollbar;
@@ -77,6 +78,7 @@ pub use editor::{Editor, EditorEvent, Underline, ViewPosition};
 pub use hover::HOVER_DELAY;
 pub use line_changes::{ChangedLines, LineChange};
 pub use markers::{GutterMarker, GutterPlace, MarkerIcon, MarkerLane, MarkerLook, MarkerOwner};
+pub use removed::RemovedLines;
 pub use settings::{
     EditorOptions, FORMAT_ON_SAVE_KEY, register_settings, set_language_indentation,
     set_window_project,

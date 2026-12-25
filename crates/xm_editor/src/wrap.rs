@@ -318,6 +318,26 @@ impl WrapMap {
         row < self.starts[line] + self.gap(line) || row >= self.row_count() - self.tail
     }
 
+    /// For a row that is left empty and is of no cut: the line it is before, or `None` for one
+    /// after the last, and which of those of that line it is.
+    pub(crate) fn place_in_gap(&self, row: usize) -> Option<(Option<usize>, usize)> {
+        if !self.is_gap(row) || self.cut_at(row).is_some() {
+            return None;
+        }
+        let tail = self.row_count() - self.tail;
+        let (line, at) = match row >= tail {
+            true => (self.starts.len() - 1, row - tail),
+            false => {
+                let line = self.starts.partition_point(|start| *start <= row) - 1;
+                (line, row - self.starts[line])
+            }
+        };
+        // Those of the cuts are the first.
+        let of_cuts = |end: usize| self.cuts.partition_point(|it| *it < end);
+        let cuts = of_cuts(line + 1) - of_cuts(line);
+        Some(((row < tail).then_some(line), at - cuts))
+    }
+
     /// Which of the cuts `row` is in the place of, if it is of one.
     pub(crate) fn cut_at(&self, row: usize) -> Option<usize> {
         if self.cuts.is_empty() || !self.is_gap(row) {

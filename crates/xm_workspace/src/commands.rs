@@ -89,6 +89,12 @@ impl Workspace {
         let compare: Act = |it, w, cx| it.compare_with_saved(w, cx);
         let root = on::<CompareWithSaved>(root, compared, compare, cx);
         let differs = self.active_diff(cx);
+        let columns: Act = |it, _, cx| {
+            if let Some(diff) = it.active_diff(cx) {
+                diff.update(cx, |diff, cx| diff.toggle_columns(cx));
+            }
+        };
+        let root = on::<ToggleDiffColumns>(root, differs.is_some(), columns, cx);
         let differs = differs.is_some_and(|diff| diff.read(cx).has_changes());
         let next: Act = |it, w, cx| it.step_change(true, w, cx);
         let previous: Act = |it, w, cx| it.step_change(false, w, cx);

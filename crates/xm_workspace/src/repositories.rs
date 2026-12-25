@@ -39,6 +39,7 @@ pub fn register_source_control_settings(
     registry: &mut SettingsRegistry,
 ) -> Result<(), RegisterError> {
     crate::changed_lines::register_setting(registry)?;
+    crate::diff_tab::register_setting(registry)?;
     registry.register(Setting {
         key: DEPTH_KEY.into(),
         kind: Kind::Integer { min: 0, max: 100 },
