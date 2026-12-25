@@ -10,9 +10,10 @@ use xm_project::{FolderWatcher, take_watch_limit};
 
 const FOLDERS: usize = 300;
 
-/// Whether `what` holds within a time in which the system has long got to it.
+/// Whether `what` holds within a time in which the system has long got to it: it took over half
+/// a minute while builds wrote their files (TASK-667).
 fn soon(what: impl Fn() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(180);
     while Instant::now() < deadline {
         if what() {
             return true;

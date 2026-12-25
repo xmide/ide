@@ -153,7 +153,7 @@ mod tests {
     /// Waits for the watcher to report a change. Notifications come from the system when
     /// it gets to them, usually well within a second.
     fn changed_soon(watcher: &FolderWatcher) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + crate::PATIENCE;
         while Instant::now() < deadline {
             if watcher.take_changed() {
                 return true;

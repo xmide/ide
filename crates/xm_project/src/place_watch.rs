@@ -202,7 +202,7 @@ mod tests {
         let watcher = PlaceWatcher::new().unwrap();
         let until = |expected: &[u64]| {
             let (start, mut told) = (Instant::now(), HashSet::new());
-            while start.elapsed() < Duration::from_secs(30) {
+            while start.elapsed() < crate::PATIENCE {
                 told.extend(watcher.take_changed());
                 if expected.iter().all(|it| told.contains(it)) {
                     break;

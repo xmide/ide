@@ -7846,7 +7846,7 @@ fn expect_project_roots(
 ) {
     let start = std::time::Instant::now();
     let mut roots = Vec::new();
-    while start.elapsed() < std::time::Duration::from_secs(10) {
+    while start.elapsed() < PATIENCE {
         // What the workspace does every `WATCH_INTERVAL`.
         workspace.update(cx, |workspace, cx| workspace.refresh_project_roots(cx));
         cx.run_until_parked();
@@ -8398,7 +8398,7 @@ fn a_language_server_is_told_of_the_documents_routed_to_it(cx: &mut TestAppConte
                 assert_eq!(told.len(), count, "{told:?}");
                 return told;
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "the server was told {told:?}");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -8515,7 +8515,7 @@ fn diagnostics_are_underlined_follow_edits_and_are_counted(cx: &mut TestAppConte
             if found.2 == counts {
                 return (found.0, found.1);
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "the problems are {found:?}");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -8638,7 +8638,7 @@ fn wait_for_messages(
         if seen.last() != Some(&messages) {
             seen.push(messages);
         }
-        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        let waited = start.elapsed() < PATIENCE;
         assert!(waited, "waiting for {expected:?}, there were {seen:?}");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -8706,7 +8706,7 @@ fn a_server_that_waits_is_asked_on_opening_and_when_the_typing_stops(cx: &mut Te
     pause(cx);
     let start = std::time::Instant::now();
     while asked_about(&log).len() < 7 {
-        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        assert!(start.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(10));
         pause(cx);
     }
@@ -8717,7 +8717,7 @@ fn a_server_that_waits_is_asked_on_opening_and_when_the_typing_stops(cx: &mut Te
     cx.simulate_input("@");
     let start = std::time::Instant::now();
     while asked_about(&log).iter().all(|(_, held)| held.is_none()) {
-        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        assert!(start.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(10));
         pause(cx);
     }
@@ -8809,7 +8809,7 @@ fn wait_for_problems(
         if found == expected {
             return;
         }
-        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        let waited = start.elapsed() < PATIENCE;
         assert!(waited, "waiting for {expected:?}, there were {found:?}");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -8856,7 +8856,7 @@ fn the_problems_of_files_that_are_not_open_are_asked_for_and_those_of_open_ones_
     let wait_for_questions = |count: usize, cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while asked_about_project(&log).len() < count {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(10));
             cx.executor().advance_clock(PROJECT_PAUSE);
             cx.run_until_parked();
@@ -8907,7 +8907,7 @@ fn a_server_that_always_answers_about_the_project_is_only_asked_after_a_change(
     let start = std::time::Instant::now();
     let mut asked = 0;
     while asked < 2 || ask(cx).len() != asked {
-        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        assert!(start.elapsed() < PATIENCE);
         asked = ask(cx).len();
     }
     // What it both publishes and answers of a file that is not open is there once.
@@ -8921,7 +8921,7 @@ fn a_server_that_always_answers_about_the_project_is_only_asked_after_a_change(
     let start = std::time::Instant::now();
     let new = "d.card 1 an error".to_owned();
     while !all_problems(&workspace, &home, cx).contains(&new) {
-        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        assert!(start.elapsed() < PATIENCE);
         ask(cx);
     }
 }
@@ -8973,7 +8973,7 @@ fn run_check(
         workspace.run_status("acme", home, "check") == Some(&RunStatus::Running)
     };
     while workspace.read_with(cx, |workspace, _| running(workspace)) {
-        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert!(started.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(5));
         cx.run_until_parked();
     }
@@ -9141,7 +9141,7 @@ fn the_problems_of_a_file_are_kept_whole_whether_it_is_open_or_not(cx: &mut Test
     let wait_for_problems = |cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while workspace.read_with(cx, |workspace, _| workspace.problem_counts()) != (1, 1) {
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "timed out waiting for the problems");
             std::thread::sleep(std::time::Duration::from_millis(10));
             tick(cx);
@@ -9292,7 +9292,7 @@ fn problems_in_a_file_its_server_was_not_told_of_are_shown_in_its_tab(cx: &mut T
     let wait_for = |expected: &[(usize, usize)], cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while underlined(cx) != expected {
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "{:?} is not {expected:?}", underlined(cx));
             std::thread::sleep(std::time::Duration::from_millis(10));
             workspace.update(cx, |workspace, cx| {
@@ -9440,7 +9440,7 @@ fn the_problems_panel_lists_them_by_file_and_goes_to_them(cx: &mut TestAppContex
     let wait = |counts: (usize, usize), cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while workspace.read_with(cx, |workspace, _| workspace.problem_counts()) != counts {
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "timed out waiting for {counts:?}");
             std::thread::sleep(std::time::Duration::from_millis(10));
             workspace.update(cx, |workspace, cx| {
@@ -9640,7 +9640,7 @@ fn the_next_and_the_previous_problem_are_gone_to_and_said(cx: &mut TestAppContex
     expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
     let start = std::time::Instant::now();
     while workspace.read_with(cx, |workspace, _| workspace.problem_counts()) != (3, 3) {
-        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        let waited = start.elapsed() < PATIENCE;
         assert!(waited, "timed out waiting for the problems");
         std::thread::sleep(std::time::Duration::from_millis(10));
         workspace.update(cx, |workspace, cx| {
@@ -9729,7 +9729,7 @@ fn the_message_of_a_problem_is_after_its_line_as_the_setting_says(cx: &mut TestA
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "timed out waiting for the server");
             std::thread::sleep(std::time::Duration::from_millis(10));
             workspace.update(cx, |workspace, cx| {
@@ -9823,7 +9823,7 @@ fn files_with_problems_are_marked_in_the_explorer_and_on_their_tabs(cx: &mut Tes
     expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
     let start = std::time::Instant::now();
     while workspace.read_with(cx, |workspace, _| workspace.problem_counts()) != (1, 1) {
-        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        let waited = start.elapsed() < PATIENCE;
         assert!(waited, "timed out waiting for the problems");
         std::thread::sleep(std::time::Duration::from_millis(10));
         workspace.update(cx, |workspace, cx| {
@@ -9957,7 +9957,7 @@ fn hover_asks_the_language_server_and_shows_its_answer(cx: &mut TestAppContext) 
             if done(cx) {
                 return;
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "timed out waiting for {what}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -10036,7 +10036,7 @@ fn completions_come_from_the_language_server_and_are_written(cx: &mut TestAppCon
             if done(cx) {
                 return;
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "timed out waiting for {what}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -10142,7 +10142,7 @@ fn go_to_definition_asks_the_language_server_and_goes_there(cx: &mut TestAppCont
             if done(cx) {
                 return;
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "timed out waiting for {what}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -11530,7 +11530,7 @@ fn the_folding_ranges_of_a_language_server_are_those_that_fold(cx: &mut TestAppC
             if given == expected {
                 return;
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "waiting for {expected:?}, there was {given:?}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -11613,7 +11613,7 @@ fn format_document_makes_the_changes_the_language_server_says(cx: &mut TestAppCo
             if done(cx) {
                 return;
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "timed out waiting for {what}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -11822,7 +11822,7 @@ fn a_workspace_edit_changes_open_and_closed_files_or_none(cx: &mut TestAppContex
     let start = std::time::Instant::now();
     while told(cx).is_none() {
         cx.run_until_parked();
-        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        let waited = start.elapsed() < PATIENCE;
         assert!(waited, "timed out waiting for the server");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -11956,7 +11956,7 @@ fn workspace_edits_are_undone_and_redone_as_one(cx: &mut TestAppContext) {
     let start = std::time::Instant::now();
     while told(cx).is_none() {
         cx.run_until_parked();
-        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        let waited = start.elapsed() < PATIENCE;
         assert!(waited, "timed out waiting for the server");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -12066,7 +12066,7 @@ fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestApp
     let start = std::time::Instant::now();
     while told(cx).is_none() {
         cx.run_until_parked();
-        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        let waited = start.elapsed() < PATIENCE;
         assert!(waited, "timed out waiting for the server");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -12294,6 +12294,11 @@ fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestApp
     assert!(!held());
 }
 
+/// How long the tests wait for what goes on outside of them. Most of it takes less than a
+/// second, but macOS took over half a minute to say what changed on disk while builds wrote
+/// their files (TASK-667). Only a test that fails waits so long.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(180);
+
 /// Does what the workspace does every `WATCH_INTERVAL` until `done` says so.
 pub(crate) fn wait_until(
     workspace: &Entity<Workspace>,
@@ -12314,7 +12319,7 @@ pub(crate) fn wait_until(
         if done(cx) {
             return;
         }
-        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        let waited = start.elapsed() < PATIENCE;
         assert!(waited, "timed out waiting for {what}");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -13606,7 +13611,7 @@ fn a_line_whose_diagnostic_has_a_quick_fix_shows_it_and_lists_them(cx: &mut Test
                 (false, None) => panic!("a mark on line {:?}", mark(cx)),
                 _ => {}
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "timed out waiting for the mark on {line:?}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -13994,7 +13999,7 @@ fn hover_on_a_diagnostic_says_it_above_what_the_server_answers(cx: &mut TestAppC
             if done(cx) {
                 return;
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "timed out waiting for {what}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -14514,7 +14519,7 @@ fn a_language_server_has_an_output_channel_with_what_it_prints(cx: &mut TestAppC
         }
         // Its channel is there from its start.
         assert_eq!(channels(cx).len(), servers.len());
-        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        let waited = start.elapsed() < PATIENCE;
         assert!(waited, "timed out waiting for the server to die");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -15334,7 +15339,7 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
             if wanted(&sessions) {
                 return sessions;
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "the sessions are {sessions:?}");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -15583,7 +15588,7 @@ fn a_debug_session_is_sent_the_breakpoints_and_what_it_answers_is_shown(cx: &mut
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "the adapter was sent {:?}", sent());
             std::thread::sleep(std::time::Duration::from_millis(20));
             cx.run_until_parked();
@@ -15762,7 +15767,7 @@ fn a_debug_session_is_sent_the_breakpoints_of_the_files_inside_its_folder_only(
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(20));
             cx.run_until_parked();
         }
@@ -15896,7 +15901,7 @@ fn a_debug_session_follows_what_its_adapter_says_of_a_breakpoint_later(cx: &mut 
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(20));
             cx.run_until_parked();
         }
@@ -16012,7 +16017,7 @@ fn a_breakpoint_is_shown_on_the_line_a_debug_session_took_it_on(cx: &mut TestApp
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(20));
             cx.run_until_parked();
         }
@@ -16171,7 +16176,7 @@ fn breakpoint_options_the_adapter_cannot_honour_are_shown_and_not_sent(cx: &mut 
         workspace.breakpoints().shown(conditional)
     }) != verified
     {
-        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        assert!(start.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(20));
         cx.run_until_parked();
     }
@@ -16196,8 +16201,9 @@ fn breakpoint_options_the_adapter_cannot_honour_are_shown_and_not_sent(cx: &mut 
 
     // The session over, nothing says they will not be honoured.
     workspace.update(cx, |workspace, _| workspace.stop_debugging());
+    let start = std::time::Instant::now();
     while !workspace.read_with(cx, |workspace, _| workspace.debug_sessions().is_empty()) {
-        assert!(start.elapsed() < std::time::Duration::from_secs(40));
+        assert!(start.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(20));
         cx.run_until_parked();
     }
@@ -16264,7 +16270,7 @@ fn start_debugging_asks_once_what_to_debug_a_project_with(cx: &mut TestAppContex
         workspace.update(cx, |workspace, _| workspace.stop_debugging());
         let start = std::time::Instant::now();
         while !debugged(cx).is_empty() {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(20));
             cx.run_until_parked();
         }
@@ -16376,7 +16382,7 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(20));
             cx.run_until_parked();
         }
@@ -16540,7 +16546,7 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(20));
             cx.run_until_parked();
         }
@@ -16732,7 +16738,7 @@ fn hover_says_what_a_variable_contains(name: &str, args: &[&str], cx: &mut TestA
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(20));
             cx.run_until_parked();
         }
@@ -16900,7 +16906,7 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(20));
             cx.run_until_parked();
         }
@@ -17101,7 +17107,7 @@ fn what_is_chosen_beside_the_tabs_is_run_stopped_and_debugged(cx: &mut TestAppCo
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             workspace.update(cx, |workspace, cx| {
                 workspace.refresh_project_roots(cx);
                 workspace.sync_run_roots(cx);
@@ -17121,7 +17127,7 @@ fn what_is_chosen_beside_the_tabs_is_run_stopped_and_debugged(cx: &mut TestAppCo
             id: id.into(),
             label: label.into(),
             program: "sleep".into(),
-            args: vec!["30".into()],
+            args: vec!["600".into()],
             cwd: None,
             env: Vec::new(),
             debug,
@@ -17312,7 +17318,7 @@ fn the_variables_of_the_chosen_frame_are_listed_and_asked_for_when_opened(cx: &m
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while variables(cx) != listed {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(20));
             cx.run_until_parked();
         }
@@ -17505,7 +17511,7 @@ fn several_debug_sessions_run_at_once_and_the_selected_one_is_shown(cx: &mut Tes
             if shown == wanted {
                 return;
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "shown {shown:?}, not {wanted:?}");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -17636,7 +17642,7 @@ fn the_debug_panel_lists_the_debug_sessions_to_select_stop_and_restart_each(
             if rows == wanted {
                 return;
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "listed {rows:?}, not {wanted:?}");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -17664,7 +17670,7 @@ fn the_debug_panel_lists_the_debug_sessions_to_select_stop_and_restart_each(
             if top.as_deref() == Some(wanted) {
                 return;
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "the top frame is {top:?}, not {wanted:?}");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -17763,7 +17769,7 @@ fn what_a_debug_session_prints_is_kept_in_an_output_channel(cx: &mut TestAppCont
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(20));
             cx.run_until_parked();
         }
@@ -18232,7 +18238,7 @@ fn a_click_on_a_group_of_tests_whose_file_is_being_read_leaves_it_open(cx: &mut 
     });
     let start = std::time::Instant::now();
     while workspace.read_with(cx, |workspace, _| workspace.test_roots().count()) == 0 {
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert!(start.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(20));
         workspace.update(cx, |workspace, cx| {
             workspace.refresh_project_roots(cx);
@@ -18312,7 +18318,7 @@ fn the_tests_panel_runs_with_coverage_and_lists_how_much_of_each_file_was_run(
     });
     let start = std::time::Instant::now();
     while workspace.read_with(cx, |workspace, _| workspace.test_roots().count()) == 0 {
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert!(start.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(20));
         workspace.update(cx, |workspace, cx| {
             workspace.refresh_project_roots(cx);
@@ -18439,7 +18445,7 @@ fn the_lines_the_tests_ran_and_did_not_run_are_marked_in_the_gutter(cx: &mut Tes
     });
     let start = std::time::Instant::now();
     while workspace.read_with(cx, |workspace, _| workspace.test_roots().count()) == 0 {
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert!(start.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(20));
         workspace.update(cx, |workspace, cx| {
             workspace.refresh_project_roots(cx);
@@ -18531,7 +18537,7 @@ fn the_testing_panel_lists_the_tests_runs_them_and_goes_to_them(cx: &mut TestApp
     });
     let start = std::time::Instant::now();
     while workspace.read_with(cx, |workspace, _| workspace.test_roots().count()) == 0 {
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert!(start.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(20));
         workspace.update(cx, |workspace, cx| {
             workspace.refresh_project_roots(cx);
@@ -18842,7 +18848,7 @@ fn the_tests_of_an_open_file_have_gutter_markers_that_run_them(cx: &mut TestAppC
     });
     let start = std::time::Instant::now();
     while workspace.read_with(cx, |workspace, _| workspace.test_roots().count()) == 0 {
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert!(start.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(20));
         workspace.update(cx, |workspace, cx| {
             workspace.refresh_project_roots(cx);
@@ -19203,7 +19209,7 @@ fn run_configurations_are_started_stopped_and_restarted_each_with_its_channel(
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(20));
             cx.run_until_parked();
         }
@@ -19363,11 +19369,7 @@ fn the_debug_panel_lists_what_can_be_run_by_root_and_runs_it(cx: &mut TestAppCon
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(20),
-                "{:?}",
-                rows(cx)
-            );
+            assert!(start.elapsed() < PATIENCE, "{:?}", rows(cx));
             workspace.update(cx, |workspace, cx| {
                 workspace.refresh_project_roots(cx);
                 workspace.sync_run_roots(cx);
@@ -19494,7 +19496,7 @@ fn a_command_lists_what_can_be_run_and_runs_the_chosen_one(cx: &mut TestAppConte
     // The provider's root and the user's own.
     let start = std::time::Instant::now();
     while workspace.read_with(cx, |workspace, _| workspace.run_roots().count() != 2) {
-        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        assert!(start.elapsed() < PATIENCE);
         workspace.update(cx, |workspace, cx| workspace.sync_run_roots(cx));
         cx.run_until_parked();
     }
@@ -19521,7 +19523,7 @@ fn a_command_lists_what_can_be_run_and_runs_the_chosen_one(cx: &mut TestAppConte
     let wait = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while runs(cx) != expected {
-            let late = start.elapsed() > std::time::Duration::from_secs(20);
+            let late = start.elapsed() > PATIENCE;
             assert!(!late, "{:?}", runs(cx));
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -19587,7 +19589,7 @@ fn a_run_of_the_user_waits_for_what_it_says_runs_before_it(cx: &mut TestAppConte
     let wait = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while runs(cx) != expected {
-            let late = start.elapsed() > std::time::Duration::from_secs(20);
+            let late = start.elapsed() > PATIENCE;
             assert!(!late, "{:?}", runs(cx));
             workspace.update(cx, |workspace, cx| workspace.sync_run_roots(cx));
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -19606,7 +19608,7 @@ fn a_run_of_the_user_waits_for_what_it_says_runs_before_it(cx: &mut TestAppConte
     // Once the file was read.
     let asked = std::time::Instant::now();
     while !start("Serve", cx) {
-        assert!(asked.elapsed() < std::time::Duration::from_secs(20));
+        assert!(asked.elapsed() < PATIENCE);
         workspace.update(cx, |workspace, cx| workspace.sync_run_roots(cx));
         cx.run_until_parked();
     }
@@ -19624,11 +19626,7 @@ fn a_run_of_the_user_waits_for_what_it_says_runs_before_it(cx: &mut TestAppConte
     wait(&all, cx);
     let start_time = std::time::Instant::now();
     while log() != "fetch\nbuild\nserve\n" {
-        assert!(
-            start_time.elapsed() < std::time::Duration::from_secs(20),
-            "{}",
-            log()
-        );
+        assert!(start_time.elapsed() < PATIENCE, "{}", log());
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(workspace.update(cx, |workspace, _| workspace.stop_run(user, &home, "Serve")));
@@ -19848,11 +19846,7 @@ fn run_last_starts_again_what_was_started_last_and_stop_ends_what_runs(cx: &mut 
     let wait = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while runs(cx) != expected {
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(20),
-                "{:?}",
-                runs(cx)
-            );
+            assert!(start.elapsed() < PATIENCE, "{:?}", runs(cx));
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     };
@@ -20044,11 +20038,7 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
     let wait = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while rows(cx) != expected {
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(20),
-                "{:?}",
-                rows(cx)
-            );
+            assert!(start.elapsed() < PATIENCE, "{:?}", rows(cx));
             workspace.update(cx, |workspace, cx| {
                 workspace.refresh_project_roots(cx);
                 workspace.sync_run_roots(cx);
@@ -20068,7 +20058,7 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
     wait(&["[root]", "Where"], cx);
     let start = std::time::Instant::now();
     while workspace.read_with(cx, |workspace, _| workspace.run_roots().count()) < 2 {
-        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        assert!(start.elapsed() < PATIENCE);
         workspace.update(cx, |workspace, cx| {
             workspace.refresh_project_roots(cx);
             workspace.sync_run_roots(cx);
@@ -20200,7 +20190,7 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             workspace.update(cx, |workspace, cx| {
                 workspace.refresh_project_roots(cx);
                 workspace.sync_run_roots(cx);
@@ -20366,7 +20356,7 @@ fn what_is_debugged_is_built_first_and_not_debugged_if_that_fails(cx: &mut TestA
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             workspace.update(cx, |workspace, cx| {
                 workspace.refresh_project_roots(cx);
                 workspace.sync_run_roots(cx);
@@ -20453,7 +20443,7 @@ fn what_is_debugged_is_built_first_and_not_debugged_if_that_fails(cx: &mut TestA
 
     // While it goes it is listed, to stop and not to start again, and is not started
     // twice. Stopped, that is all.
-    debug("sleep 30", cx);
+    debug("sleep 600", cx);
     assert_eq!((status(cx), rows(cx)), (Some(RunStatus::Running), 2));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.debug_run("cards", &real, "deal", window, cx);
@@ -20518,7 +20508,7 @@ fn a_program_that_waits_for_the_debugger_is_started_first_and_they_end_together(
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             workspace.update(cx, |workspace, cx| {
                 workspace.refresh_project_roots(cx);
                 workspace.sync_run_roots(cx);
@@ -20538,7 +20528,7 @@ fn a_program_that_waits_for_the_debugger_is_started_first_and_they_end_together(
             id: "serve".into(),
             label: "Serve".into(),
             program: "sleep".into(),
-            args: vec!["30".into()],
+            args: vec!["600".into()],
             cwd: None,
             env: Vec::new(),
             debug: Some(RunDebug {
@@ -20594,7 +20584,7 @@ fn a_program_that_waits_for_the_debugger_is_started_first_and_they_end_together(
 
     // It says so: the adapter is started then, and told what the line said. The program
     // is a run as any other, and neither is started twice.
-    let waits = "echo up >> log; echo starting; echo waiting on 127.0.0.1:4711; sleep 30";
+    let waits = "echo up >> log; echo starting; echo waiting on 127.0.0.1:4711; sleep 600";
     debug(waits, cx);
     assert_eq!(status(cx), Some(RunStatus::Running));
     wait(&|cx| sessions(cx).len() == 1 && started.exists(), cx);
@@ -20700,7 +20690,7 @@ fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut Tes
                 cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while !done(cx) {
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             workspace.update(cx, |workspace, cx| {
                 workspace.refresh_project_roots(cx);
                 workspace.sync_run_roots(cx);
@@ -20718,7 +20708,7 @@ fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut Tes
             id: "deal".into(),
             label: "Deal".into(),
             program: "sleep".into(),
-            args: vec!["30".into()],
+            args: vec!["600".into()],
             cwd: None,
             env: Vec::new(),
             debug: Some(RunDebug {
@@ -20786,7 +20776,7 @@ fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut Tes
     // What is being built to be debugged goes too, and is stopped with the rest.
     let build = BuildStep {
         program: "sleep".into(),
-        args: vec!["30".into()],
+        args: vec!["600".into()],
         cwd: None,
         env: Vec::new(),
     };
@@ -20835,7 +20825,7 @@ fn the_status_bar_shows_the_server_of_the_active_file(cx: &mut TestAppContext) {
     // It follows what becomes of the server.
     let start = std::time::Instant::now();
     while shown(cx) != [Some(LanguageServerState::Failed)] {
-        let waited = start.elapsed() < std::time::Duration::from_secs(20);
+        let waited = start.elapsed() < PATIENCE;
         assert!(waited, "timed out waiting for the server to die");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -20901,7 +20891,7 @@ fn the_servers_popup_stops_restarts_and_shows_the_output_of_a_server(cx: &mut Te
             if short.eq(expected) {
                 return rows.iter().map(|row| row.serial).collect::<Vec<_>>();
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "timed out: {rows:?}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -20965,7 +20955,7 @@ fn the_servers_popup_stops_restarts_and_shows_the_output_of_a_server(cx: &mut Te
     assert_eq!(again[1], serials[1]);
     let start = std::time::Instant::now();
     while opened("b.card") < 2 {
-        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        assert!(start.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     // One that runs is stopped first.
@@ -21512,7 +21502,7 @@ fn the_symbols_of_the_project_are_asked_of_every_server_that_has_them(cx: &mut T
             if done(cx) {
                 return;
             }
-            let waited = start.elapsed() < std::time::Duration::from_secs(20);
+            let waited = start.elapsed() < PATIENCE;
             assert!(waited, "timed out waiting for {what}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -23517,7 +23507,7 @@ fn what_runs_is_run_and_stopped_from_a_dock_window(cx: &mut TestAppContext) {
     let wait = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
         let start = std::time::Instant::now();
         while runs(cx) != expected {
-            let late = start.elapsed() > std::time::Duration::from_secs(20);
+            let late = start.elapsed() > PATIENCE;
             assert!(!late, "{:?}", runs(cx));
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -23984,7 +23974,7 @@ fn search_everywhere_lists_files_commands_and_symbols_in_groups(cx: &mut TestApp
         if done(cx) {
             return;
         }
-        let waited = start.elapsed() < std::time::Duration::from_secs(30);
+        let waited = start.elapsed() < PATIENCE;
         assert!(waited, "timed out waiting for {what}");
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
@@ -24480,7 +24470,7 @@ fn what_is_chosen_beside_the_tabs_is_remembered_with_the_folder(cx: &mut TestApp
             if found {
                 break;
             }
-            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         cx.update(|_, cx| {
@@ -24488,7 +24478,7 @@ fn what_is_chosen_beside_the_tabs_is_remembered_with_the_folder(cx: &mut TestApp
                 id: id.to_lowercase(),
                 label: id.to_string(),
                 program: "sleep".into(),
-                args: vec!["30".into()],
+                args: vec!["600".into()],
                 cwd: None,
                 env: Vec::new(),
                 debug: None,
@@ -29872,7 +29862,7 @@ fn watched_tests_are_run_again_when_a_file_is_saved(cx: &mut TestAppContext) {
     });
     let start = std::time::Instant::now();
     while workspace.read_with(cx, |workspace, _| workspace.test_roots().count()) == 0 {
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert!(start.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(20));
         workspace.update(cx, |workspace, cx| {
             workspace.refresh_project_roots(cx);

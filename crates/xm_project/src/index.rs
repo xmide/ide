@@ -972,7 +972,7 @@ mod tests {
     /// notifications take the time they take; this gives them a while.
     fn expect_files(index: &FileIndex, expected: &[&str]) {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(10) {
+        while start.elapsed() < crate::PATIENCE {
             if index.version() > 0 && *index.files() == expected {
                 return;
             }
@@ -1059,7 +1059,7 @@ mod tests {
         index.set_include_ignored(true);
         let start = Instant::now();
         while !index.files().iter().any(|file| file == "build.log") {
-            assert!(start.elapsed() < Duration::from_secs(10));
+            assert!(start.elapsed() < crate::PATIENCE);
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(*index.entries(), entries);
@@ -1089,7 +1089,7 @@ mod tests {
         expect_files(&index, &[&ignore, &c, &e, "a.txt"]);
         let start = Instant::now();
         let mut changes = Vec::new();
-        while changes.is_empty() && start.elapsed() < Duration::from_secs(10) {
+        while changes.is_empty() && start.elapsed() < crate::PATIENCE {
             changes.extend(index.take_changes());
             thread::sleep(Duration::from_millis(20));
         }
@@ -1134,7 +1134,7 @@ mod tests {
         index.set_include_ignored(true);
         let start = Instant::now();
         while !index.files().iter().any(|file| file == "src/ui/panel.rs") {
-            assert!(start.elapsed() < Duration::from_secs(10));
+            assert!(start.elapsed() < crate::PATIENCE);
             thread::sleep(Duration::from_millis(20));
         }
         assert!(
@@ -1149,7 +1149,7 @@ mod tests {
         index.set_include_ignored(true);
         let start = Instant::now();
         while !index.files().iter().any(|file| file == "build.log") {
-            assert!(start.elapsed() < Duration::from_secs(10));
+            assert!(start.elapsed() < crate::PATIENCE);
             thread::sleep(Duration::from_millis(20));
         }
         let hidden = index.hidden();
@@ -1237,7 +1237,7 @@ mod tests {
                 expected.all(|(path, change)| told.contains(&(path.to_string(), *change)))
             };
             while !is_told(&told) {
-                assert!(start.elapsed() < Duration::from_secs(10), "told {told:?}");
+                assert!(start.elapsed() < crate::PATIENCE, "told {told:?}");
                 thread::sleep(Duration::from_millis(20));
                 for (path, change) in index.take_changes() {
                     let path = path.strip_prefix(index.root()).unwrap();
@@ -1294,7 +1294,7 @@ mod tests {
         folder.write("a.rs", "changed in place");
         let start = Instant::now();
         while index.changed() == before {
-            assert!(start.elapsed() < Duration::from_secs(10));
+            assert!(start.elapsed() < crate::PATIENCE);
             thread::sleep(Duration::from_millis(20));
         }
     }

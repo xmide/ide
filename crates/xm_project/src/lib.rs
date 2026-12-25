@@ -61,3 +61,9 @@ pub use session::{
 pub use watch::{FolderWatcher, take_watch_limit};
 pub use window_place::WindowPlace;
 pub use worktree::{Entry, EntryId, EntryKind, Listing, Worktree};
+
+/// How long the tests wait for the system to say what changed on disk. It does within a second,
+/// but took over half a minute on macOS while builds wrote their files (TASK-667). Only a test
+/// that fails waits so long.
+#[cfg(test)]
+pub(crate) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(180);
