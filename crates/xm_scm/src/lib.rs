@@ -89,6 +89,8 @@ pub struct Comparison {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileState {
     Modified,
+    /// It is something else now, such as a link in place of a file.
+    TypeChanged,
     Added,
     Deleted,
     Renamed,

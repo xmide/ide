@@ -274,6 +274,7 @@ pub(crate) fn change_group(said: scm::ChangeGroup) -> ChangeGroup {
         path: said.path,
         state: match said.state {
             scm::FileState::Modified => FileState::Modified,
+            scm::FileState::TypeChanged => FileState::TypeChanged,
             scm::FileState::Added => FileState::Added,
             scm::FileState::Deleted => FileState::Deleted,
             scm::FileState::Renamed => FileState::Renamed,

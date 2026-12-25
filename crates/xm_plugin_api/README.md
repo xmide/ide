@@ -1270,7 +1270,7 @@ fn close_repository(repository: scm::RepositoryId) {
 ```
 
 The groups and their names are the plugin's: the IDE shows them in the order they come. A
-state is one of `Modified`, `Added`, `Deleted`, `Renamed`, `Copied`, `Untracked` and
+state is one of `Modified`, `TypeChanged` (a link in place of a file), `Added`, `Deleted`, `Renamed`, `Copied`, `Untracked` and
 `Conflict`, and the IDE gives each its letter and colour. A repository that is closed and
 found again is opened with another id. To look at a repository the plugin starts its tool in
 `root` with `process::spawn_background`, which needs the `process` capability; in a folder on

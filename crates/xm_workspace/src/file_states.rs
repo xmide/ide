@@ -57,9 +57,10 @@ pub(crate) struct KnownStates {
 
 /// Which of two states is shown, for a file that is in several groups or a folder that holds
 /// both: the first here.
-const FIRST: [FileState; 7] = [
+const FIRST: [FileState; 8] = [
     FileState::Conflict,
     FileState::Modified,
+    FileState::TypeChanged,
     FileState::Untracked,
     FileState::Added,
     FileState::Renamed,

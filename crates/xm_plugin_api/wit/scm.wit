@@ -112,6 +112,8 @@ interface scm {
     /// What happened to a file. The IDE gives each a letter and a colour of the theme.
     enum file-state {
         modified,
+        /// It is something else now, such as a link in place of a file.
+        type-changed,
         added,
         deleted,
         /// It has another name now: `original-path` is the one it had.

@@ -128,7 +128,7 @@ fn report_changes(repository: RepositoryId, drawn: u32) {
         ChangeGroup {
             id: "table".into(),
             label: "On the Table".into(),
-            files: vec![file("joker.greeting", FileState::Untracked, None)],
+            files: vec![file("joker.greeting", FileState::TypeChanged, None)],
             compare: Some(Comparison {
                 old: version("dealt", "As Dealt"),
                 new: None,

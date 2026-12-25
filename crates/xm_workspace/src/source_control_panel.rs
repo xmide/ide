@@ -78,6 +78,7 @@ impl Focusable for SourceControlPanel {
 pub(crate) fn state_mark(state: FileState, colors: &ThemeColors) -> (&'static str, Hsla) {
     match state {
         FileState::Modified => ("M", colors.notification_warning),
+        FileState::TypeChanged => ("T", colors.notification_warning),
         FileState::Added => ("A", colors.test_passed),
         FileState::Untracked => ("U", colors.test_passed),
         FileState::Deleted => ("D", colors.test_failed),

@@ -1419,7 +1419,7 @@ fn a_provider_of_source_control_says_what_its_repositories_are_until_they_are_cl
     plugin.open_repository(2, spare, "spare.pile").unwrap();
     let hand = "hand (In Hand): hearts/queen.greeting FileState::Modified, \
                 spades/ace.greeting FileState::Renamed from ace.greeting";
-    let table = "table (On the Table): joker.greeting FileState::Untracked";
+    let table = "table (On the Table): joker.greeting FileState::TypeChanged";
     let changes = |repository: u64, drawn: &str| {
         format!("xmide.hello changes of {repository}: | {hand}{drawn} | {table}")
     };

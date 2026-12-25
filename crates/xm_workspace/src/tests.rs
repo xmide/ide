@@ -32035,7 +32035,7 @@ fn each_repository_shows_its_changes_and_how_they_are_shown_is_kept(cx: &mut Tes
     // repository that is a change of another is shown there.
     let odd = [
         ("a", FileState::Deleted),
-        ("a/b", FileState::Added),
+        ("a/b", FileState::TypeChanged),
         ("z", FileState::Untracked),
     ];
     say("red", None, &odd, cx);
@@ -32046,7 +32046,7 @@ fn each_repository_shows_its_changes_and_how_they_are_shown_is_kept(cx: &mut Tes
         "red main 2↑",
         "  Changes 3",
         "    a/",
-        "      A b",
+        "      T b",
         "    D a",
         "    U z",
     ];
