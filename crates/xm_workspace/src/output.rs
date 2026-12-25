@@ -19,6 +19,7 @@ use xm_editor::Editor;
 use xm_text::{Buffer, Selections};
 
 use crate::Workspace;
+use crate::activity_bar::PanelDock;
 
 /// How much text a channel keeps, in bytes. Past it the oldest lines are dropped.
 pub const MAX_CHANNEL_SIZE: usize = 1024 * 1024;
@@ -156,6 +157,39 @@ pub struct OutputPanel {
     /// The channel the editor has the text of, and at which revision.
     written: Option<(SharedString, u64)>,
     _channels: Subscription,
+}
+
+impl Workspace {
+    /// Shows what is printed to `channel`, in the Output panel, for something the user just
+    /// started. The keyboard stays where it is, unless it was in the panel this one takes
+    /// the place of.
+    pub(crate) fn show_output(&mut self, channel: SharedString, cx: &mut Context<Self>) {
+        let window = self.dock_window(PanelDock::Bottom);
+        let window = window.unwrap_or(self.main_window);
+        let this = cx.weak_entity();
+        // After whatever is going on now: what starts something may not have the window.
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    let id = SharedString::from(OutputPanel::ID);
+                    match this.bottom_dock_focus.contains_focused(window, cx) {
+                        true => this.show_bottom_panel(&id, window, cx),
+                        false => drop(this.reveal_bottom_panel(&id, window, cx)),
+                    }
+                    this.choose_output(channel, cx);
+                });
+            });
+        });
+    }
+
+    /// Has the Output panel, if it was ever shown, show `channel`.
+    pub(crate) fn choose_output(&mut self, channel: SharedString, cx: &mut Context<Self>) {
+        let view = self.bottom_panel_views.get(OutputPanel::ID);
+        let panel = view.and_then(|(_, view)| view.clone().downcast::<OutputPanel>().ok());
+        if let Some(panel) = panel {
+            panel.update(cx, |panel, cx| panel.choose(channel, cx));
+        }
+    }
 }
 
 impl OutputPanel {

@@ -38,11 +38,7 @@ impl Workspace {
         self.close_status_popup(window, cx);
         let id = SharedString::from(OutputPanel::ID);
         self.show_bottom_panel(&id, window, cx);
-        let view = self.bottom_panel_views.get(&id);
-        let panel = view.and_then(|(_, view)| view.clone().downcast::<OutputPanel>().ok());
-        if let Some(panel) = panel {
-            panel.update(cx, |panel, cx| panel.choose(channel, cx));
-        }
+        self.choose_output(channel, cx);
     }
 
     /// The rows: the servers for the active file first.

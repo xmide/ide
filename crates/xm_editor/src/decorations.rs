@@ -1039,6 +1039,19 @@ mod tests {
         // A text without a hover says nothing either.
         assert_eq!(rest(1, 8.0, cx), (None, None));
         assert_eq!(*asked.borrow(), 0);
+        // One that can be clicked has a hand over it, and one inside the line, which is
+        // drawn with it, is told apart from the others.
+        let hand = |line: usize, cells: f32, cx: &mut VisualTestContext| {
+            rest(line, cells, cx);
+            editor.read_with(cx, |editor, _| {
+                (editor.on_clickable(), editor.on_clickable_inside(&hints, 9))
+            })
+        };
+        assert_eq!(hand(0, 10.5, cx), (true, true));
+        assert_eq!(hand(0, 23.0, cx), (false, false));
+        assert_eq!(hand(1, 8.0, cx), (true, false));
+        assert_eq!(hand(1, 2.0, cx), (false, false));
+        *asked.borrow_mut() = 0;
         // A word of a decorated range: asked about as any word, and what the decoration
         // says is there at once, with the answers after it.
         assert_eq!(rest(0, 5.5, cx), (Some(5), Some("a mark".into())));
@@ -1158,6 +1171,16 @@ mod tests {
             });
             cx.simulate_click(position, Modifiers::default());
         };
+        // The hand is there over those with an action only, though all are at one place.
+        let hand = |cells: f32, cx: &mut VisualTestContext| {
+            let position = editor.read_with(cx, |editor, _| {
+                editor.text_origin + point(editor.char_width * cells, LINE_HEIGHT * 1.5)
+            });
+            cx.simulate_mouse_move(position, None, Modifiers::default());
+            editor.read_with(cx, |editor, _| editor.on_clickable())
+        };
+        let hands = [3.5, 9.5, 12.5, 18.5, 3.5, 18.5].map(|cells| hand(cells, cx));
+        assert_eq!(hands, [true, false, true, false, true, false]);
         cx.simulate_keystrokes("cmd-up");
         // The row starts where the line does: after two cells. `2 uses | Run | more`.
         click(1, 3.5, cx);

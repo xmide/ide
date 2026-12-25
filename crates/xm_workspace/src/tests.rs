@@ -15926,6 +15926,7 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
     let a = real.join("a.card");
     std::fs::write(&a, "one\ntwo\nthree\nfour\nfive\n").unwrap();
     let (workspace, cx) = open_workspace(cx);
+    add_output_panel(cx);
     cx.update(|_, cx| {
         let languages = cx.default_global::<LanguageIdRegistry>();
         languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
@@ -16022,7 +16023,23 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.start_debugging(window, cx)
     });
+    // What it prints is on screen from the start, and the panel of the debugger once it
+    // stops.
+    let side = |cx: &mut gpui::VisualTestContext| {
+        let panel = workspace.read_with(cx, |workspace, _| workspace.active_panel().cloned());
+        panel.map(|id| id.to_string())
+    };
+    assert_eq!(side(cx).as_deref(), Some(Explorer::ID));
+    assert_eq!(
+        output_on_screen(&workspace, cx).as_deref(),
+        Some("Debug: Debug card")
+    );
     wait(&stopped_at("breakpoint", 0), cx);
+    assert_eq!(side(cx).as_deref(), Some(DebugPanel::ID));
+    // Another panel chosen meanwhile stays through the steps.
+    workspace.update(cx, |workspace, cx| {
+        workspace.select_panel(&Explorer::ID.into(), cx)
+    });
     assert_eq!(applying(cx), [true, false, true, true, true]);
     control(DebugControl::Pause, cx);
     assert_eq!(says(cx).as_deref(), Some("Paused on breakpoint"));
@@ -16033,6 +16050,7 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
     wait(&stopped_at("step", 3), cx);
     control(DebugControl::StepOut, cx);
     wait(&stopped_at("step", 2), cx);
+    assert_eq!(side(cx).as_deref(), Some(Explorer::ID));
 
     // Start Debugging continues it: it runs once the adapter accepts, and only Pause
     // applies.
@@ -16046,6 +16064,7 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
     control(DebugControl::StepOver, cx);
     click("debug-pause", cx);
     wait(&stopped_at("pause", 2), cx);
+    assert_eq!(side(cx).as_deref(), Some(DebugPanel::ID));
     click("debug-continue", cx);
     wait(&|cx| state(cx) == Some(DebugSessionState::Running), cx);
 
@@ -18136,6 +18155,37 @@ fn what_can_be_run_in_the_project_roots_is_asked_of_its_providers_and_kept(
     assert_eq!(ids(cx, &home), None);
 }
 
+/// Has the window an Output panel, as the application gives it.
+fn add_output_panel(cx: &mut gpui::VisualTestContext) {
+    cx.update(|_, cx| {
+        let panels = cx.default_global::<BottomPanelRegistry>();
+        let logs = xm_icons::Icon::Logs;
+        panels
+            .register(OutputPanel::ID, "Output", logs, OutputPanel::build())
+            .unwrap();
+    });
+}
+
+/// The title of the channel on screen, while the bottom dock shows the Output panel.
+fn output_on_screen(
+    workspace: &Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> Option<String> {
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        let id = workspace.active_bottom_panel()?;
+        if !workspace.bottom_dock.is_visible() || id.as_ref() != OutputPanel::ID {
+            return None;
+        }
+        let (_, view) = &workspace.bottom_panel_views[id];
+        let panel = view.clone().downcast::<OutputPanel>().ok()?;
+        let shown = panel.read(cx).shown(cx)?;
+        let mut channels = cx.global::<OutputChannels>().iter();
+        let (_, title) = channels.find(|(id, _)| **id == shown)?;
+        Some(title.to_string())
+    })
+}
+
 #[cfg(unix)]
 #[gpui::test]
 fn run_configurations_are_started_stopped_and_restarted_each_with_its_channel(
@@ -18144,6 +18194,7 @@ fn run_configurations_are_started_stopped_and_restarted_each_with_its_channel(
     let folder = TestFolder::new("running", &["cards.toml", "tools/readme.md"]);
     let home = folder.0.canonicalize().unwrap();
     let (workspace, cx) = open_workspace(cx);
+    add_output_panel(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_folder(&folder.0, window, cx).unwrap();
     });
@@ -18208,13 +18259,23 @@ fn run_configurations_are_started_stopped_and_restarted_each_with_its_channel(
         }
     };
 
-    // Nothing runs what is not a configuration of the root.
+    // Nothing runs what is not a configuration of the root, and nothing is shown.
+    workspace.update(cx, |workspace, _| workspace.bottom_dock.toggle());
+    let editor = workspace.read_with(cx, |workspace, cx| workspace.active_editor(cx).unwrap());
+    cx.update(|window, cx| editor.focus_handle(cx).focus(window));
     assert!(!start("nothing", cx));
+    assert_eq!(output_on_screen(&workspace, cx), None);
     assert_eq!(status("deal", cx), None);
 
     // A program runs in its folder with its environment; what it prints is in its
     // channel, after the command and before how it ended.
+    // The dock opens with it, and the keyboard stays in the editor.
     assert!(start("deal", cx));
+    assert_eq!(
+        output_on_screen(&workspace, cx).as_deref(),
+        Some("Run: DEAL")
+    );
+    assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)));
     wait(
         &|cx| status("deal", cx) == Some(RunStatus::Exited(Some(3))),
         cx,
@@ -18225,6 +18286,10 @@ fn run_configurations_are_started_stopped_and_restarted_each_with_its_channel(
 
     // Several run at once, each once; one is stopped without the other.
     assert!(start("serve", cx) && start("wait", cx));
+    assert_eq!(
+        output_on_screen(&workspace, cx).as_deref(),
+        Some("Run: WAIT")
+    );
     assert!(!start("serve", cx));
     wait(
         &|cx| printed("Run: SERVE", cx).is_some_and(|text| text.contains("serving\n")),
@@ -18268,6 +18333,10 @@ fn run_configurations_are_started_stopped_and_restarted_each_with_its_channel(
         1
     );
     assert!(restart("deal", cx));
+    assert_eq!(
+        output_on_screen(&workspace, cx).as_deref(),
+        Some("Run: DEAL")
+    );
     wait(
         &|cx| status("deal", cx) == Some(RunStatus::Exited(Some(3))),
         cx,

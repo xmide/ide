@@ -301,6 +301,8 @@ impl Workspace {
         };
         channels.open(channel.clone(), title);
         channels.clear(&channel);
+        // The user sees that something happens, and what a short program printed.
+        self.show_output(channel.clone(), cx);
 
         let cwd = cwd.unwrap_or_else(|| root.to_path_buf());
         self.runs_started += 1;

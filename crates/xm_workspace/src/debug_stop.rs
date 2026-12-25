@@ -23,9 +23,9 @@ use xm_project::DebugSessionId;
 use xm_text::{Point, Selection};
 use xm_theme::Color;
 
-use crate::Workspace;
 use crate::debug_sessions::{DebugSession, DebugSessionState, SessionNews};
 use crate::debug_variables::DebugVariables;
+use crate::{DebugPanel, Workspace};
 
 /// The mark of the line the program is stopped on: in the breakpoints' lane, over them.
 pub const STOPPED_LINE_MARKERS: MarkerOwner = MarkerOwner {
@@ -160,6 +160,10 @@ impl Workspace {
         }
         session.stop = Some((serial, stop));
         session.state = DebugSessionState::Stopped;
+        // Not after each step: the user may have gone to another panel meanwhile.
+        if body["reason"] != "step" {
+            self.reveal_side_panel(&DebugPanel::ID.into(), cx);
+        }
         cx.notify();
     }
 

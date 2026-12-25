@@ -15,7 +15,7 @@ use gpui::{
 use xm_actions::ActionRegistry;
 
 use crate::{
-    BottomPanelRegistry, ContextMenu, ContextMenuItem, Workspace,
+    BottomPanelRegistry, ContextMenu, ContextMenuItem, FocusPanelView, Workspace,
     activity_bar::{PanelDock, panel_registry},
 };
 
@@ -121,16 +121,9 @@ impl Workspace {
         }) {
             return;
         }
-        let panels = self.panels_here(PanelDock::Bottom, cx);
-        let panel = panels.into_iter().find(|panel| panel.id == *id);
-        let Some(focus_view) = panel.map(|panel| panel.focus_view) else {
+        let Some(focus_view) = self.reveal_bottom_panel(id, window, cx) else {
             return;
         };
-        self.hidden_bottom_panels.remove(id);
-        // A view built for an earlier registration of the panel is not the one to focus.
-        self.forget_removed_panels(cx);
-        self.select_bottom_panel(id, cx);
-        // Its view is built now, if this is its first time, to have the keyboard.
         match (
             self.dock_panel_view(PanelDock::Bottom, window, cx),
             focus_view,
@@ -138,6 +131,26 @@ impl Workspace {
             (Some(view), Some(focus_view)) => focus_view(&view, window, cx),
             _ => self.bottom_dock_focus.focus(window),
         }
+    }
+
+    /// As [`Self::show_bottom_panel`], with `window` the one the dock is in, and the keyboard
+    /// left where it is. How the panel would take it; `None` if this window has no such
+    /// panel.
+    pub(crate) fn reveal_bottom_panel(
+        &mut self,
+        id: &SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<FocusPanelView>> {
+        let panels = self.panels_here(PanelDock::Bottom, cx);
+        let panel = panels.into_iter().find(|panel| panel.id == *id)?;
+        self.hidden_bottom_panels.remove(id);
+        // A view built for an earlier registration of the panel is not the one to show.
+        self.forget_removed_panels(cx);
+        self.select_bottom_panel(id, cx);
+        // Its view is built now, if this is its first time.
+        self.dock_panel_view(PanelDock::Bottom, window, cx);
+        Some(panel.focus_view)
     }
 
     /// Takes a panel out of the tab strip. If it was the one shown, the first one left takes

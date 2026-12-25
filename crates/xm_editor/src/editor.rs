@@ -1824,11 +1824,15 @@ impl Render for Editor {
                 #[cfg(test)]
                 self.drawn_styles.borrow_mut().insert(line, runs.clone());
                 // The texts features put inside the line: drawn with it, in its row.
-                let inline = document.decorations.inline_in(start, text.len());
-                let insertions = inline.iter().map(|inline| {
+                let inline = document.decorations.inline_owned_in(start, text.len());
+                let insertions = inline.iter().map(|(owner, inline)| {
                     let color = inline.color.map(|color| color.resolve(&colors));
+                    let color = match self.on_clickable_inside(owner, inline.offset) {
+                        true => colors.text,
+                        false => color.unwrap_or(colors.text_muted),
+                    };
                     let style = HighlightStyle {
-                        color: Some(color.unwrap_or(colors.text_muted)),
+                        color: Some(color),
                         ..HighlightStyle::default()
                     };
                     let at = drawn_offset(&text, inline.offset.saturating_sub(start), tab_size);
@@ -1906,10 +1910,14 @@ impl Render for Editor {
                 let after = self.texts_after(&document.decorations, line);
                 let after = after.map(|(_, after)| {
                     let color = after.color.map(|color| color.resolve(&colors));
+                    let plain = colors.text;
                     div()
                         .flex_none()
                         .ml(char_width * LINE_TEXT_GAP as f32)
                         .text_color(color.unwrap_or(colors.text_muted))
+                        .when(after.action.is_some(), |shown| {
+                            shown.hover(move |shown| shown.text_color(plain))
+                        })
                         .child(after.text.clone())
                 });
                 // A folded line says that there is more, before anything else.
@@ -2219,7 +2227,10 @@ impl Render for Editor {
             .min_w_0()
             .relative()
             .overflow_hidden()
-            .cursor_text()
+            .map(|text| match self.on_clickable() {
+                true => text.cursor_pointer(),
+                false => text.cursor_text(),
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .child(measure)
             .child(

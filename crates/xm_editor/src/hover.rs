@@ -78,6 +78,8 @@ struct Answer {
 pub(crate) struct Hover {
     /// What the pointer is on, if it is on a word or on a drawn text.
     target: Option<Target>,
+    /// What the pointer is on is a drawn text that can be clicked.
+    clickable: bool,
     /// What is shown is a drawn text's own hover: nobody was asked, and no answer is taken.
     own: bool,
     /// Runs while the pointer rests on that word, until hover is asked for.
@@ -276,7 +278,14 @@ impl Editor {
         };
         let word = under.as_ref().map(|(word, _)| Target::Word(word.clone()));
         let target = drawn.as_ref().map(|drawn| drawn.target.clone()).or(word);
-        if target == self.hover.target {
+        // Such a text, and the pointer over it, are drawn another way.
+        let clickable = drawn.as_ref().is_some_and(|drawn| drawn.action.is_some());
+        let another = target != self.hover.target;
+        if clickable != self.hover.clickable || (clickable && another) {
+            self.hover.clickable = clickable;
+            cx.notify();
+        }
+        if !another {
             return;
         }
         self.hide_hover(cx);
@@ -300,6 +309,21 @@ impl Editor {
                 (None, None) => {}
             });
         }));
+    }
+
+    /// Whether the pointer is on a text a feature drew that can be clicked.
+    pub(crate) fn on_clickable(&self) -> bool {
+        self.hover.clickable
+    }
+
+    /// Whether the pointer is on the clickable text `owner` drew inside a line at `place`.
+    pub(crate) fn on_clickable_inside(&self, owner: &DecorationOwner, place: usize) -> bool {
+        let here = Target::Drawn {
+            owner: owner.clone(),
+            inline: true,
+            place,
+        };
+        self.hover.clickable && self.hover.target.as_ref() == Some(&here)
     }
 
     /// Asks whoever listens what there is to say about `place`.

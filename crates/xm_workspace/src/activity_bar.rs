@@ -82,6 +82,21 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Shows a panel of the side dock, and the dock if it was hidden, for something that
+    /// happened: nothing if this window has no such panel. A dock that is out in a window
+    /// of its own is not brought to the front.
+    pub(crate) fn reveal_side_panel(&mut self, id: &SharedString, cx: &mut Context<Self>) {
+        let panels = self.panels_here(PanelDock::Side, cx);
+        if !panels.iter().any(|panel| panel.id == *id) {
+            return;
+        }
+        self.active_panel = Some(id.clone());
+        if !self.is_dock_out(PanelDock::Side) {
+            self.side_dock.show();
+        }
+        cx.notify();
+    }
+
     /// The active panel of a dock and the views built for its panels.
     pub(crate) fn dock_panels(
         &mut self,

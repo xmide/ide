@@ -742,6 +742,10 @@ impl Workspace {
             channels.remove(&ended);
         }
         channels.open(channel.clone(), format!("Debug: {}", configuration.name));
+        // One that was running already prints where it was started.
+        if configuration.start == DebugStart::Launch {
+            self.show_output(channel.clone(), cx);
+        }
         self.debug_sessions.push(DebugSession {
             id,
             channel,
