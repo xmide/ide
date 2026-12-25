@@ -391,6 +391,10 @@ mod tests {
                     ("error", colors.notification_error, back),
                     ("passed", colors.test_passed, back),
                     ("failed", colors.test_failed, back),
+                    ("name of a variable", colors.syntax.attribute, back),
+                    ("text of a variable", colors.syntax.string, back),
+                    ("number of a variable", colors.syntax.number, back),
+                    ("word of a variable", colors.syntax.keyword, back),
                 ]);
             }
             for kind in SyntaxKind::ALL {

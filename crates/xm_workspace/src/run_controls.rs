@@ -133,6 +133,17 @@ pub(crate) fn pressed(
     })
 }
 
+/// Why a program is stopped, in words, from the reason its adapter gave.
+pub(crate) fn paused_text(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some(reason) if reason.contains("breakpoint") => "Paused on breakpoint",
+        Some("exception") => "Paused on exception",
+        Some("entry") => "Paused on entry",
+        Some("step") => "Paused after a step",
+        _ => "Paused",
+    }
+}
+
 impl Workspace {
     /// What can be chosen, with the name of each: the compounds, then the configurations.
     /// With several project roots, a configuration's name has its root's after it.
@@ -366,13 +377,7 @@ impl Workspace {
     pub(crate) fn debug_state_text(&self) -> Option<SharedString> {
         let session = self.selected_session()?;
         let stop = session.stop.as_ref().map(|(_, stop)| stop.reason.as_str());
-        let paused = (session.state == DebugSessionState::Stopped).then(|| match stop {
-            Some(reason) if reason.contains("breakpoint") => "Paused on breakpoint",
-            Some("exception") => "Paused on exception",
-            Some("entry") => "Paused on entry",
-            Some("step") => "Paused after a step",
-            _ => "Paused",
-        });
+        let paused = (session.state == DebugSessionState::Stopped).then(|| paused_text(stop));
         let name = (self.debug_sessions.len() > 1).then(|| session.configuration.as_ref());
         match (name, paused) {
             (Some(name), Some(paused)) => Some(format!("{name}: {paused}").into()),

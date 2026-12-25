@@ -14131,6 +14131,9 @@ fn the_breakpoints_view_lists_them_by_file_and_enables_removes_and_opens_them(
     assert_eq!(shown(cx), [verified; 3]);
     click("breakpoints-disable-all", cx);
     assert_eq!(shown(cx), [disabled; 3]);
+    // It is no click on the header it is in, which would fold the section.
+    click("breakpoint-check-1", cx);
+    assert_eq!(shown(cx), [disabled, verified, disabled]);
     click("breakpoints-enable-all", cx);
     assert_eq!(shown(cx), [verified; 3]);
     // Its condition is kept through it.
@@ -15916,6 +15919,36 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
     assert_eq!((call_stack(cx), marked(cx)), (main((1, 0)), vec![]));
     click("call-stack-frame-1-1", cx);
     assert_eq!(marked(cx), [0]);
+
+    // Why it stopped is in the row of its thread, and only there.
+    let at = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds(selector).expect("the view shows it")
+    };
+    let (why, thread) = (at("call-stack-why", cx), at("call-stack-thread-1", cx));
+    assert!(thread.contains(&why.center()));
+    // A frame has its file and line at its end.
+    let (place, row) = (
+        at("call-stack-place-1-0", cx),
+        at("call-stack-frame-1-0", cx),
+    );
+    assert!(row.contains(&place.center()) && place.right() > row.right() - gpui::px(10.0));
+    assert!(place.left() > row.center().x);
+
+    // The header of a section folds it, and opens it again: what is under it moves up. The
+    // others stay as they are.
+    let breakpoints = |cx: &mut gpui::VisualTestContext| {
+        let of_frame = at("call-stack-frame-1-0", cx).top();
+        (at("debug-section-breakpoints", cx).top(), of_frame)
+    };
+    let (open, frame) = breakpoints(cx);
+    click("debug-section-call-stack", cx);
+    let folded = at("debug-section-breakpoints", cx).top();
+    assert!(folded < open);
+    click("debug-section-variables", cx);
+    assert!(at("debug-section-breakpoints", cx).top() < folded);
+    click("debug-section-variables", cx);
+    click("debug-section-call-stack", cx);
+    assert_eq!(breakpoints(cx), (open, frame));
 
     // The session over, there is no call stack.
     workspace.update(cx, |workspace, _| workspace.stop_debugging());

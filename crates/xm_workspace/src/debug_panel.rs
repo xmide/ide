@@ -25,6 +25,8 @@
 //! The breakpoints are the workspace's (see `breakpoints.rs`); the panel only lists them,
 //! by file, and asks the workspace for what the user does to them: enable or not, remove,
 //! go to the line.
+//!
+//! Each of these is a section with a header that folds it (see `debug_sections.rs`).
 
 use std::path::{Path, PathBuf};
 
@@ -33,10 +35,13 @@ use gpui::{
     Subscription, WeakEntity, Window, div, prelude::*, px, relative,
 };
 use xm_project::{Breakpoint, BreakpointId, BreakpointShown, DebugSessionId};
+use xm_theme::OneLine;
 
+use crate::debug_sections::{Section, name_color, value_color};
 use crate::debug_sessions::DebugSessionState;
 use crate::debug_stop::{DebugFrame, DebugThread};
-use crate::icon_button::{no_row_button, row_button};
+use crate::icon_button::{no_row_button, row_button, sign_row_button};
+use crate::run_controls::paused_text;
 use crate::{PanelButton, RunConfigurations, RunStatus, Workspace, breakpoints::breakpoint_says};
 use xm_icons::Icon;
 
@@ -144,6 +149,8 @@ pub struct CompoundRow {
 pub struct DebugPanel {
     /// How far the variables are scrolled in their place.
     variables_scroll: ScrollHandle,
+    /// The sections that are folded.
+    pub(crate) folded: Vec<Section>,
     workspace: WeakEntity<Workspace>,
     _workspace_changed: Option<Subscription>,
     _runs_changed: Subscription,
@@ -182,6 +189,7 @@ impl DebugPanel {
                     .map(|workspace| cx.observe(&workspace, |_, _, cx| cx.notify()));
                 Self {
                     variables_scroll: ScrollHandle::new(),
+                    folded: Vec::new(),
                     workspace,
                     _workspace_changed: changed,
                     _runs_changed: cx.observe_global::<RunConfigurations>(|_, cx| cx.notify()),
@@ -587,7 +595,18 @@ impl DebugPanel {
         let colors = xm_theme::colors(cx);
         match row {
             CallStackRow::Thread { id, name, stopped } => {
-                let state = if *stopped { "paused" } else { "" };
+                let workspace = self.workspace.upgrade();
+                let stop = workspace.as_ref().and_then(|it| it.read(cx).debug_stop());
+                let why = stop.filter(|_| *stopped).map(|stop| {
+                    let why = paused_text(Some(&stop.reason));
+                    div()
+                        .max_w(relative(0.6))
+                        .one_line()
+                        .debug_selector(|| "call-stack-why".into())
+                        .text_xs()
+                        .text_color(colors.debug_stopped_line)
+                        .child(why)
+                });
                 let id = *id;
                 let workspace = self.workspace.clone();
                 div()
@@ -601,11 +620,10 @@ impl DebugPanel {
                     })
                     .px_2()
                     .flex()
+                    .items_center()
                     .gap_2()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(name.clone())
-                    .child(div().text_color(colors.text_muted).child(state))
+                    .child(div().flex_1().min_w_0().one_line().child(name.clone()))
+                    .children(why)
                     .into_any_element()
             }
             CallStackRow::Frame {
@@ -616,6 +634,26 @@ impl DebugPanel {
                 place,
             } => {
                 let (thread, index) = (*thread, *index);
+                // At the end: the file, and its line in a mark.
+                let place = place.as_deref().and_then(|place| place.rsplit_once(':'));
+                let place = place.map(|(file, line)| {
+                    let line = div()
+                        .px_1()
+                        .rounded(px(4.0))
+                        .bg(colors.border)
+                        .child(line.to_owned());
+                    div()
+                        .debug_selector(move || format!("call-stack-place-{thread}-{index}"))
+                        .flex_none()
+                        .max_w(relative(0.6))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(colors.text_muted)
+                        .child(div().min_w_0().one_line().child(file.to_owned()))
+                        .child(line)
+                });
                 let workspace = self.workspace.clone();
                 div()
                     .id(SharedString::from(format!(
@@ -626,21 +664,16 @@ impl DebugPanel {
                     .pl_5()
                     .pr_2()
                     .flex()
+                    .items_center()
                     .gap_2()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
                     .hover(|row| row.bg(colors.list_selection_background))
                     .on_click(move |_, window, cx| {
                         let _ = workspace.update(cx, |workspace, cx| {
                             workspace.go_to_frame(thread, index, window, cx)
                         });
                     })
-                    .child(name.clone())
-                    .child(
-                        div()
-                            .text_color(colors.text_muted)
-                            .child(place.clone().unwrap_or_default()),
-                    )
+                    .child(div().flex_1().min_w_0().one_line().child(name.clone()))
+                    .children(place)
                     .into_any_element()
             }
         }
@@ -753,10 +786,10 @@ impl DebugPanel {
     }
 }
 
-/// A row of the variables, the `index`th of the list `name`: indented by its depth, with a
+/// A row of the variables, the `index`th of `list`: indented by its depth, with a
 /// mark if something is in it, which a click opens or closes with `open`.
 pub(crate) fn render_variable(
-    name: &'static str,
+    list: &'static str,
     index: usize,
     row: &VariableRow,
     open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -770,10 +803,16 @@ pub(crate) fn render_variable(
     };
     #[allow(clippy::cast_precision_loss)]
     let indent = px(12.0 * row.depth as f32);
-    let value = div().min_w_0().text_color(colors.text_muted);
+    let color = value_color(&row.value, &colors).unwrap_or(colors.text_muted);
+    let value = div().min_w_0().text_color(color);
+    // A scope is no variable.
+    let name = match row.depth == 0 && row.value.is_empty() {
+        true => div(),
+        false => div().text_color(name_color(cx)),
+    };
     div()
-        .id(SharedString::from(format!("{name}-{index}")))
-        .debug_selector(move || format!("{name}-{index}"))
+        .id(SharedString::from(format!("{list}-{index}")))
+        .debug_selector(move || format!("{list}-{index}"))
         .flex()
         .gap_1()
         .overflow_hidden()
@@ -783,7 +822,7 @@ pub(crate) fn render_variable(
                 .on_click(open)
         })
         .child(div().ml(indent).w_3().flex_none().child(mark))
-        .child(div().flex_none().child(row.name.clone()))
+        .child(name.flex_none().child(row.name.clone()))
         .child(value.child(row.value.clone()))
 }
 
@@ -791,37 +830,48 @@ impl Render for DebugPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
         let rows = self.rows(cx);
-        let action = |name: &'static str, label: &'static str| {
-            div()
-                .id(name)
-                .debug_selector(move || name.into())
-                .px_1()
-                .rounded_sm()
-                .hover(|button| button.bg(colors.list_selection_background))
-                .child(label)
-        };
-        let all = |enabled: bool| {
-            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
-                let _ = this.workspace.update(cx, |workspace, cx| {
-                    workspace.enable_all_breakpoints(enabled, cx)
-                });
+        // Those of a header are not a click on it.
+        type Act = fn(&mut Workspace, &mut Context<Workspace>);
+        let act = |act: Act| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                let _ = this.workspace.update(cx, act);
             })
         };
-        let actions = div()
-            .flex()
-            .gap_1()
-            .text_color(colors.text_muted)
-            .child(action("breakpoints-enable-all", "Enable All").on_click(all(true)))
-            .child(action("breakpoints-disable-all", "Disable All").on_click(all(false)))
-            .child(
-                action("breakpoints-remove-all", "Remove All").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let _ = this
-                            .workspace
-                            .update(cx, |workspace, cx| workspace.remove_all_breakpoints(cx));
-                    },
-                )),
-            );
+        let sign = |name: &str, title: &str, sign: &'static str, does: Act| {
+            let button = sign_row_button(name.into(), title.into(), sign, cx);
+            button.on_click(act(does)).into_any_element()
+        };
+        let actions = match rows.is_empty() {
+            true => Vec::new(),
+            false => vec![
+                sign(
+                    "breakpoints-enable-all",
+                    "Enable All Breakpoints",
+                    "\u{2611}",
+                    |it, cx| it.enable_all_breakpoints(true, cx),
+                ),
+                sign(
+                    "breakpoints-disable-all",
+                    "Disable All Breakpoints",
+                    "\u{2610}",
+                    |it, cx| it.enable_all_breakpoints(false, cx),
+                ),
+                sign(
+                    "breakpoints-remove-all",
+                    "Remove All Breakpoints",
+                    "\u{d7}",
+                    Workspace::remove_all_breakpoints,
+                ),
+            ],
+        };
+        let refresh = row_button(
+            "run-refresh".into(),
+            "Refresh What Can Be Run".into(),
+            Icon::RotateCw,
+            cx,
+        );
+        let refresh = refresh.on_click(act(Workspace::refresh_run_configurations));
         let mut list: Vec<AnyElement> = Vec::new();
         for (index, row) in rows.iter().enumerate() {
             // Each file's name stands once, over its breakpoints.
@@ -844,11 +894,8 @@ impl Render for DebugPanel {
         // The variables and the call stack stand over the breakpoints while the program
         // is stopped.
         let call_stack = self.call_stack(cx);
-        let mut stack: Vec<AnyElement> = Vec::new();
-        if !call_stack.is_empty() {
-            let title = div().px_2().py_1().text_xs().child("VARIABLES");
-            stack.push(title.into_any_element());
-        }
+        let mut sections: Vec<AnyElement> = Vec::new();
+        let mut on_stop: Vec<AnyElement> = Vec::new();
         if !call_stack.is_empty() {
             let variables = self.variables(cx);
             let rows = variables.iter().enumerate();
@@ -868,64 +915,42 @@ impl Render for DebugPanel {
                     }
                 })
                 .children(rows);
-            stack.push(place.into_any_element());
-            let title = div().px_2().py_1().text_xs().child("CALL STACK");
-            stack.push(title.into_any_element());
-        }
-        for row in &call_stack {
-            stack.push(self.render_call_stack_row(row, cx));
+            let variables = vec![place.into_any_element()];
+            let rows = call_stack.iter();
+            let stack = rows
+                .map(|row| self.render_call_stack_row(row, cx))
+                .collect();
+            on_stop.extend(self.render_section(Section::Variables, Vec::new(), variables, cx));
+            on_stop.extend(self.render_section(Section::CallStack, Vec::new(), stack, cx));
         }
         // What can be run stands first, when there is something.
         let run_rows = self.run_rows(cx);
         let mut run: Vec<AnyElement> = Vec::new();
         let compounds = self.compound_rows(cx);
-        if !run_rows.is_empty() || !compounds.is_empty() {
-            let refresh =
-                action("run-refresh", "Refresh").on_click(cx.listener(|this, _, _, cx| {
-                    let _ = this.workspace.update(cx, |workspace, cx| {
-                        workspace.refresh_run_configurations(cx);
-                    });
-                }));
-            let title = div().px_2().py_1().flex().justify_between().text_xs();
-            let refresh = div().text_color(colors.text_muted).child(refresh);
-            run.push(title.child("RUN").child(refresh).into_any_element());
-        }
         for (index, row) in compounds.iter().enumerate() {
             run.push(self.render_compound_row(index, row, cx));
         }
         for (index, row) in run_rows.iter().enumerate() {
             run.push(self.render_run_row(index, row, cx));
         }
+        if !run.is_empty() {
+            let refresh = vec![refresh.into_any_element()];
+            sections.extend(self.render_section(Section::Run, refresh, run, cx));
+        }
         // Then what is being debugged, while something is.
         let sessions = self.sessions(cx);
-        let mut debugging: Vec<AnyElement> = Vec::new();
         if !sessions.is_empty() {
-            let title = div().px_2().py_1().text_xs().child("DEBUGGING");
-            debugging.push(title.into_any_element());
+            let rows = sessions.iter();
+            let rows = rows.map(|row| self.render_session_row(row, cx)).collect();
+            sections.extend(self.render_section(Section::Sessions, Vec::new(), rows, cx));
         }
-        for row in &sessions {
-            debugging.push(self.render_session_row(row, cx));
-        }
+        sections.extend(on_stop);
+        sections.extend(self.render_section(Section::Breakpoints, actions, list, cx));
         div()
             .id("debug-panel")
             .size_full()
             .overflow_y_scroll()
             .text_sm()
-            .children(run)
-            .children(debugging)
-            .children(stack)
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap_1()
-                    .text_xs()
-                    .child("BREAKPOINTS")
-                    .child(actions),
-            )
-            .children(list)
+            .children(sections)
     }
 }

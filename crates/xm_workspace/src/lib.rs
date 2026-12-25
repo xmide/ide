@@ -50,6 +50,7 @@ mod debug_builds;
 mod debug_control;
 mod debug_hover;
 mod debug_panel;
+mod debug_sections;
 mod debug_sessions;
 mod debug_stop;
 mod debug_variables;
