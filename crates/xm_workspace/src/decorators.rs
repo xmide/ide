@@ -26,7 +26,7 @@ use std::sync::Arc;
 use gpui::{App, Context, Entity, Global, SharedString, WeakEntity};
 use xm_editor::{
     DecorationClicked, DecorationOwner, Document, Editor, GutterMarker, GutterPlace, InlineText,
-    LineText, MarkerOwner, RangeDecoration,
+    LineText, MarkerLane, MarkerOwner, RangeDecoration,
 };
 
 use crate::pane::Pane;
@@ -154,6 +154,7 @@ fn set_owner(owner: &str, name: &str) -> DecorationOwner {
 fn lane(owner: &str) -> MarkerOwner {
     MarkerOwner {
         order: DECORATOR_ORDER,
+        lane: MarkerLane::Own,
         name: owner.to_owned().into(),
     }
 }

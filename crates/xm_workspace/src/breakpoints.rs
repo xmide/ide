@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use gpui::{AnyView, App, Context, Entity, EntityId, Global, SharedString, Window};
 use xm_editor::{
-    Document, DocumentEvent, Editor, GutterMarker, MarkerIcon, MarkerLook, MarkerOwner,
+    Document, DocumentEvent, Editor, GutterMarker, MarkerIcon, MarkerLane, MarkerLook, MarkerOwner,
 };
 use xm_project::{Breakpoint, BreakpointId, BreakpointShown, Breakpoints};
 use xm_text::Selection;
@@ -31,6 +31,7 @@ use crate::{Notification, NotificationLevel, Workspace, language_id, notify};
 /// The gutter lane of the breakpoints: the first one.
 pub const BREAKPOINT_MARKERS: MarkerOwner = MarkerOwner {
     order: 0,
+    lane: MarkerLane::First,
     name: SharedString::new_static("breakpoints"),
 };
 

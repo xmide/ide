@@ -155,14 +155,14 @@ impl Editor {
 
     /// Whether `line` has a chevron in the gutter, `foldable` being the lines that show
     /// that they can be folded, and if so whether it is that of a folded line.
-    fn chevron_of(&self, line: usize, foldable: &HashSet<usize>) -> Option<bool> {
+    pub(crate) fn chevron_of(&self, line: usize, foldable: &HashSet<usize>) -> Option<bool> {
         let folded = self.folds.fold_at(line).is_some();
         (folded || foldable.contains(&line)).then_some(folded)
     }
 
     /// What the gutter has after the number of `line`, as wide as [`FOLD_COLUMN`]: if the
     /// line is folded, a chevron to the right that unfolds it; if it is one of `foldable`,
-    /// one that points down and folds it; or else nothing.
+    /// one that points down and folds it; or else the marker a feature has there, if any.
     pub(crate) fn fold_chevron(
         &self,
         line: usize,
@@ -171,7 +171,8 @@ impl Editor {
     ) -> Stateful<Div> {
         let cell = div().id(("fold", line)).flex_none().w(FOLD_COLUMN);
         let Some(folded) = self.chevron_of(line, foldable) else {
-            return cell;
+            let marker = self.fold_column_marker(line, cx);
+            return cell.h_full().flex().items_center().children(marker);
         };
         let colors = xm_theme::colors(cx);
         let (shape, color) = match folded {

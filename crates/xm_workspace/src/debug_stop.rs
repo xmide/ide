@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{Context, SharedString, Window};
 use serde_json::{Value, json};
-use xm_editor::{GutterMarker, MarkerIcon, MarkerLook, MarkerOwner};
+use xm_editor::{GutterMarker, MarkerIcon, MarkerLane, MarkerLook, MarkerOwner};
 use xm_project::DebugSessionId;
 use xm_text::{Point, Selection};
 use xm_theme::Color;
@@ -27,15 +27,17 @@ use crate::Workspace;
 use crate::debug_sessions::{DebugSession, DebugSessionState, SessionNews};
 use crate::debug_variables::DebugVariables;
 
-/// The gutter lane of the line the program is stopped on: after the breakpoints'.
+/// The mark of the line the program is stopped on: in the breakpoints' lane, over them.
 pub const STOPPED_LINE_MARKERS: MarkerOwner = MarkerOwner {
     order: 1,
+    lane: MarkerLane::First,
     name: SharedString::new_static("debug-stopped-line"),
 };
 
-/// The gutter lane of the line of the frame the user chose to look at.
+/// The mark of the line of the frame the user chose to look at: in the same lane.
 pub const CHOSEN_FRAME_MARKERS: MarkerOwner = MarkerOwner {
     order: 2,
+    lane: MarkerLane::First,
     name: SharedString::new_static("debug-chosen-frame"),
 };
 
@@ -342,7 +344,7 @@ impl Workspace {
         let marker = GutterMarker {
             line,
             look: MarkerLook {
-                icon: MarkerIcon::Glyph("▷".into()),
+                icon: MarkerIcon::ArrowOutline,
                 color: Color::DebugChosenFrameLine,
                 tooltip: Some("The chosen frame of the call stack is here".into()),
             },
@@ -405,7 +407,7 @@ impl Workspace {
         let marker = GutterMarker {
             line,
             look: MarkerLook {
-                icon: MarkerIcon::Glyph("▶".into()),
+                icon: MarkerIcon::Arrow,
                 color: Color::DebugStoppedLine,
                 tooltip: Some("The program is stopped here".into()),
             },

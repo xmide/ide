@@ -14380,6 +14380,7 @@ fn a_decorators_markers_share_a_lane_and_its_documents_close_with_the_window(
     });
     let owner = MarkerOwner {
         order: 100,
+        lane: xm_editor::MarkerLane::Own,
         name: "acme.cover".into(),
     };
 
@@ -15685,7 +15686,7 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
             let marked = workspace.document_of(&b, cx).map(|document| {
                 let markers = document.read(cx).gutter_markers(STOPPED_LINE_MARKERS);
                 let marker = |marker: &xm_editor::GutterMarker| {
-                    assert_eq!(marker.look.icon, MarkerIcon::Glyph("▶".into()));
+                    assert_eq!(marker.look.icon, MarkerIcon::Arrow);
                     marker.line
                 };
                 markers.iter().map(marker).collect::<Vec<_>>()

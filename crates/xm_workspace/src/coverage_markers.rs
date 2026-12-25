@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use gpui::{Context, EntityId, SharedString};
-use xm_editor::{GutterMarker, MarkerIcon, MarkerLook, MarkerOwner};
+use xm_editor::{GutterMarker, MarkerIcon, MarkerLane, MarkerLook, MarkerOwner};
 use xm_theme::Color;
 
 use crate::{Tests, Workspace};
@@ -17,6 +17,7 @@ use crate::{Tests, Workspace};
 /// The gutter lane of the coverage: after that of the tests.
 pub const COVERAGE_MARKERS: MarkerOwner = MarkerOwner {
     order: 4,
+    lane: MarkerLane::Own,
     name: SharedString::new_static("coverage"),
 };
 

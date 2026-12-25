@@ -2,12 +2,13 @@
 //!
 //! The editor does not know what a marker means. A feature, its *owner*, gives the document
 //! the markers it wants on which lines ([`Document::set_gutter_markers`]), and the editors
-//! showing the document draw them in a column of the gutter, each owner in a lane of its own
-//! so several can mark one line. The markers belong to the document: they follow its text as
+//! showing the document draw them in the gutter, where the owner says ([`MarkerLane`]): in the
+//! first lane, which is always there, in one of its own while it uses it, or after the line
+//! numbers, in the fold column. The markers belong to the document: they follow its text as
 //! it is edited, and the owner reads back where they are now
-//! ([`Document::gutter_markers`]). The gutter only has the column while some owner uses it.
+//! ([`Document::gutter_markers`]).
 //!
-//! What the pointer does in the column is told to whoever listens to the editor, with the
+//! What the pointer does in the gutter is told to whoever listens to the editor, with the
 //! owner of the lane and the line: [`EditorEvent::GutterClicked`],
 //! [`EditorEvent::GutterMenuRequested`] (the right button) and
 //! [`EditorEvent::GutterHovered`]. An owner can also give a *ghost*, drawn faded on the line
@@ -17,22 +18,56 @@
 use std::collections::{BTreeMap, HashMap};
 
 use gpui::{Context, Div, MouseDownEvent, MouseMoveEvent, Pixels, SharedString, Stateful};
-use gpui::{MouseButton, Window, div, prelude::*, px};
+use gpui::{MouseButton, PathBuilder, Window, canvas, div, point, prelude::*, px};
 use xm_text::{Buffer, Point};
 use xm_theme::{Color, ThemeColors};
 
 use crate::document::{Change, Document, DocumentEvent};
 use crate::editor::{Editor, EditorEvent};
+use crate::folding::FOLD_COLUMN;
 
-/// Width of one owner's lane in the gutter.
+/// Width of one lane of the gutter.
 pub(crate) const LANE_WIDTH: Pixels = px(16.0);
 
+/// The empty space before the first lane, so that a marker is not against the border.
+const LANES_MARGIN: Pixels = px(6.0);
+
+/// How big a marker is alone, and when one is drawn over another: the one under is bigger,
+/// so that it is seen around the one over it.
+const ICON_SIZE: Pixels = px(9.0);
+const UNDER_SIZE: Pixels = px(14.0);
+const OVER_SIZE: Pixels = px(7.0);
+
+/// Where in the gutter the markers of an owner are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MarkerLane {
+    /// In the first lane, with those of the other owners that have it, drawn one over
+    /// another. It is always there, so nothing moves when a marker comes or goes. What the
+    /// pointer does there is told as the first owner's.
+    First,
+    /// In a lane of their own, which is there while it has markers or a ghost.
+    Own,
+    /// Between the line numbers and the text, where the chevrons that fold are: it is always
+    /// there, so nothing moves. A chevron is drawn instead of a marker.
+    FoldColumn,
+}
+
 /// A feature that puts markers in the gutter. Lanes are drawn from left to right in the
-/// order of their owners: by `order`, then by `name`.
+/// order of their owners, and in the one they share, from the bottom up: by `order`, then by
+/// `name`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MarkerOwner {
     pub order: u8,
+    pub lane: MarkerLane,
     pub name: SharedString,
+}
+
+impl MarkerOwner {
+    /// Whether the markers of both are in one lane.
+    fn same_lane(&self, other: &Self) -> bool {
+        let first = |owner: &Self| owner.lane == MarkerLane::First;
+        self == other || first(self) && first(other)
+    }
 }
 
 /// The shape of a marker.
@@ -40,7 +75,10 @@ pub struct MarkerOwner {
 pub enum MarkerIcon {
     Dot,
     Ring,
-    /// A character drawn in the editor's font, like `▶`.
+    /// An arrow head to the right, whose middle is that of its place: solid, or its outline.
+    Arrow,
+    ArrowOutline,
+    /// A character drawn in the editor's font, like `✦`.
     Glyph(SharedString),
 }
 
@@ -60,7 +98,7 @@ pub struct GutterMarker {
     pub look: MarkerLook,
 }
 
-/// A lane of the marker column, on a line: what a click or the pointer was on.
+/// A lane of the gutter, on a line: what a click or the pointer was on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GutterPlace {
     pub owner: MarkerOwner,
@@ -84,9 +122,29 @@ impl GutterMarkers {
         self.lanes.is_empty()
     }
 
-    /// The owners using the gutter, in the order their lanes are drawn.
-    pub(crate) fn owners(&self) -> impl Iterator<Item = &MarkerOwner> {
-        self.lanes.keys()
+    /// The lanes left of the line numbers, from left to right, each with the owners that
+    /// have it: the first one, which can have none, and those of one owner.
+    fn columns(&self) -> Vec<Vec<(&MarkerOwner, &Lane)>> {
+        let mut columns = vec![Vec::new()];
+        for (owner, lane) in &self.lanes {
+            match owner.lane {
+                MarkerLane::First => columns[0].push((owner, lane)),
+                MarkerLane::Own => columns.push(vec![(owner, lane)]),
+                MarkerLane::FoldColumn => {}
+            }
+        }
+        columns
+    }
+
+    /// The marker of `line` in the fold column, and its owner.
+    fn in_fold_column(&self, line: usize) -> Option<(&MarkerOwner, &MarkerLook)> {
+        let mut lanes = self.lanes.iter();
+        lanes.find_map(|(owner, lane)| {
+            let mut markers = lane.markers.iter();
+            let marker = markers.find(|marker| marker.line == line);
+            let marker = marker.filter(|_| owner.lane == MarkerLane::FoldColumn)?;
+            Some((owner, &marker.look))
+        })
     }
 
     fn markers(&self, owner: &MarkerOwner) -> &[GutterMarker] {
@@ -164,7 +222,7 @@ impl Document {
     }
 
     /// What to draw, faded, on the line of `owner`'s lane the pointer is over when it has
-    /// no marker. With a ghost the lane is there even without markers.
+    /// no marker. With a ghost a lane of its own is there even without markers.
     pub fn set_gutter_ghost(
         &mut self,
         owner: MarkerOwner,
@@ -176,24 +234,53 @@ impl Document {
     }
 }
 
-fn icon(look: &MarkerLook, ghost: bool, colors: &ThemeColors) -> Div {
+/// An arrow head to the right in a square of `size`, with its middle, which is a third of
+/// the way from its back to its tip, in that of the square.
+fn arrow(size: Pixels, color: gpui::Hsla, outline: bool) -> impl IntoElement {
+    let paint = move |bounds: gpui::Bounds<Pixels>, _, window: &mut Window, _: &mut gpui::App| {
+        let mut path = match outline {
+            true => PathBuilder::stroke(px(1.0)),
+            false => PathBuilder::fill(),
+        };
+        let (middle, width) = (bounds.center(), size * 0.9);
+        let back = middle.x - width / 3.0;
+        path.move_to(point(back, middle.y - size / 2.0));
+        path.line_to(point(middle.x + width * 2.0 / 3.0, middle.y));
+        path.line_to(point(back, middle.y + size / 2.0));
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+    };
+    canvas(|_, _, _| (), paint).size(size).flex_none()
+}
+
+/// `size` is how big a dot is: 9 pixels, but for markers drawn one over another.
+fn icon(look: &MarkerLook, ghost: bool, size: Pixels, colors: &ThemeColors) -> Div {
     let color = look.color.resolve(colors);
     let color = if ghost { color.opacity(0.4) } else { color };
-    let shape = div().size(px(9.0)).rounded_full();
+    let shape = div().size(size).flex_none().rounded_full();
     match &look.icon {
         MarkerIcon::Dot => shape.bg(color),
         MarkerIcon::Ring => shape.border_1().border_color(color),
-        MarkerIcon::Glyph(glyph) => div().text_color(color).child(glyph.clone()),
+        MarkerIcon::Arrow => div().child(arrow(size, color, false)),
+        MarkerIcon::ArrowOutline => div().child(arrow(size, color, true)),
+        MarkerIcon::Glyph(glyph) => {
+            let glyph = div().text_color(color).child(glyph.clone());
+            // Alone it is as big as the text.
+            glyph.when(size != ICON_SIZE, |glyph| glyph.text_size(size * 1.2))
+        }
     }
 }
 
 impl Editor {
-    /// How wide the marker column is: nothing while no owner uses it.
-    pub(crate) fn marker_column_width(&self, cx: &Context<Self>) -> Pixels {
-        LANE_WIDTH * self.document().read(cx).markers.lanes.len() as f32
+    /// How wide the lanes left of the line numbers are, with the margin before them.
+    pub(crate) fn lanes_width(&self, cx: &Context<Self>) -> Pixels {
+        LANES_MARGIN + LANE_WIDTH * self.document().read(cx).markers.columns().len() as f32
     }
 
-    /// The lane and line of the marker column at a point of the window.
+    /// The owner and line of what is at a point of the window, over the gutter: that of the
+    /// lane there, or in the fold column, that of the marker drawn there.
     fn gutter_place(
         &self,
         position: gpui::Point<Pixels>,
@@ -214,11 +301,23 @@ impl Editor {
             return None;
         }
         let markers = &self.document().read(cx).markers;
-        let owner = markers.owners().nth((x / LANE_WIDTH) as usize)?.clone();
+        let columns = markers.columns();
+        // The margin before the lanes is the first one's.
+        let lane = ((x - LANES_MARGIN).max(px(0.0)) / LANE_WIDTH) as usize;
+        let owner = if let Some(column) = columns.get(lane) {
+            column.first()?.0
+        } else if x < self.gutter_width - FOLD_COLUMN {
+            return None;
+        } else {
+            let (owner, _) = markers.in_fold_column(line)?;
+            let chevron = self.chevron_of(line, &self.foldable_lines());
+            chevron.is_none().then_some(owner)?
+        };
+        let owner = owner.clone();
         Some(GutterPlace { owner, line })
     }
 
-    /// The pointer is on `place` of the marker column, or left it.
+    /// The pointer is on `place` of the gutter, or on none.
     pub(crate) fn set_gutter_hover(&mut self, place: Option<GutterPlace>, cx: &mut Context<Self>) {
         if place != self.gutter_hover {
             self.gutter_hover = place.clone();
@@ -227,52 +326,96 @@ impl Editor {
         }
     }
 
-    /// The marker column for `rows`, the rows that are drawn: the line each is of and
-    /// whether it is the line's first, which is the one that has its marker. And the tooltip
-    /// of the marker the pointer is on, with which of those rows it belongs to.
-    pub(crate) fn render_markers(
-        &self,
-        rows: &[(usize, bool)],
-        cx: &mut Context<Self>,
-    ) -> (Stateful<Div>, Option<(usize, SharedString)>) {
+    /// The lanes for `rows`, the rows that are drawn: the line each is of and whether
+    /// it is the line's first, which is the one that has its markers.
+    pub(crate) fn render_markers(&self, rows: &[(usize, bool)], cx: &Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
-        let mut tooltip = None;
-        let mut column = div().flex();
-        for (owner, lane) in &self.document().read(cx).markers.lanes {
+        let visible = self.visible_lines();
+        let columns = self.document().read(cx).markers.columns();
+        let columns = columns.into_iter().map(|column| {
             // Only the markers on screen, and the first of each line.
-            let mut on_line = HashMap::new();
-            let lines = self.visible_lines();
-            let visible = |marker: &&GutterMarker| lines.contains(&marker.line);
-            for marker in lane.markers.iter().filter(visible).rev() {
-                on_line.insert(marker.line, &marker.look);
-            }
-            let hovered = self.gutter_hover.as_ref();
-            let hovered = hovered.filter(|place| place.owner == *owner);
-            let cells = rows.iter().enumerate().map(|(row, &(line, first))| {
-                let pointed = first && hovered.is_some_and(|place| place.line == line);
-                let marker = on_line.get(&line).copied().filter(|_| first);
-                let ghost = lane.ghost.as_ref().filter(|_| pointed && marker.is_none());
-                let shown = marker.or(ghost);
-                if let Some(text) = shown
-                    .filter(|_| pointed)
-                    .and_then(|look| look.tooltip.clone())
-                {
-                    tooltip = Some((row, text));
+            let lanes = column.into_iter().map(|(owner, lane)| {
+                let mut on_line = HashMap::new();
+                let markers = lane.markers.iter();
+                for marker in markers.filter(|it| visible.contains(&it.line)).rev() {
+                    on_line.insert(marker.line, &marker.look);
                 }
-                let cell = div()
-                    .h(self.options.line_height)
-                    .flex()
-                    .items_center()
-                    .justify_center();
-                cell.children(shown.map(|look| icon(look, marker.is_none(), &colors)))
+                (owner, lane, on_line)
             });
-            column = column.child(div().w(LANE_WIDTH).flex_none().children(cells));
-        }
+            let lanes: Vec<_> = lanes.collect();
+            let cells = rows.iter().map(|&(line, first)| {
+                let shown = lanes.iter().filter_map(|(owner, lane, on_line)| {
+                    let marker = on_line.get(&line).copied();
+                    let pointed = self.pointed_in_gutter(owner, line);
+                    let ghost = lane.ghost.as_ref().filter(|_| pointed);
+                    let look = marker.or(ghost).filter(|_| first)?;
+                    Some((look, marker.is_none()))
+                });
+                let shown: Vec<_> = shown.collect();
+                let last = shown.len().saturating_sub(1);
+                let shown = shown.iter().enumerate().map(|(index, &(look, ghost))| {
+                    let size = match index {
+                        _ if last == 0 => ICON_SIZE,
+                        _ if index == last => OVER_SIZE,
+                        _ => UNDER_SIZE,
+                    };
+                    // One over another, in the middle of the cell.
+                    let place = div().absolute().inset_0().flex();
+                    let place = place.items_center().justify_center();
+                    place.child(icon(look, ghost, size, &colors))
+                });
+                let cell = div().relative().h(self.options.line_height);
+                cell.children(shown.collect::<Vec<_>>())
+            });
+            let cells: Vec<_> = cells.collect();
+            div().w(LANE_WIDTH).flex_none().children(cells)
+        });
+        div()
+            .flex()
+            .flex_none()
+            .pl(LANES_MARGIN)
+            .children(columns.collect::<Vec<_>>())
+    }
+
+    /// Whether the pointer is on `line` where the gutter is `owner`'s.
+    fn pointed_in_gutter(&self, owner: &MarkerOwner, line: usize) -> bool {
+        let hover = self.gutter_hover.as_ref();
+        hover.is_some_and(|place| place.owner == *owner && place.line == line)
+    }
+
+    /// The marker to draw in the fold column of `line`, if there is one.
+    pub(crate) fn fold_column_marker(&self, line: usize, cx: &Context<Self>) -> Option<Div> {
+        let (_, look) = self.document().read(cx).markers.in_fold_column(line)?;
+        Some(icon(look, false, ICON_SIZE, &xm_theme::colors(cx)))
+    }
+
+    /// What is said of what the pointer is on in the gutter, the marker drawn on top first,
+    /// and the line it is on.
+    pub(crate) fn gutter_tooltip(&self, cx: &Context<Self>) -> Option<(usize, SharedString)> {
+        let place = self.gutter_hover.as_ref()?;
+        let markers = &self.document().read(cx).markers;
+        let lanes = markers.lanes.iter().rev();
+        let lanes = lanes.filter(|(owner, _)| owner.same_lane(&place.owner));
+        let said = lanes.filter_map(|(owner, lane)| {
+            let marker = lane.markers.iter().find(|it| it.line == place.line);
+            let ghost = lane.ghost.as_ref().filter(|_| *owner == place.owner);
+            marker.map(|it| &it.look).or(ghost)?.tooltip.clone()
+        });
+        let said: Vec<_> = said.collect();
+        (!said.is_empty()).then(|| (place.line, said.join("\n").into()))
+    }
+
+    /// Has `gutter` tell what the pointer does in it.
+    pub(crate) fn follow_gutter_pointer(
+        gutter: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let moved =
             |editor: &mut Self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>| {
                 editor.set_gutter_hover(editor.gutter_place(event.position, cx), cx);
             };
-        let left = |editor: &mut Self, over: &bool, _: &mut Window, cx: &mut Context<Self>| {
+        let over = |editor: &mut Self, over: &bool, _: &mut Window, cx: &mut Context<Self>| {
+            editor.set_gutter_pointed(*over, cx);
             if !over {
                 editor.set_gutter_hover(None, cx);
             }
@@ -289,14 +432,11 @@ impl Editor {
                     cx.emit(EditorEvent::GutterMenuRequested(place));
                 }
             };
-        let column = column
-            .id("gutter-markers")
-            .flex_none()
+        gutter
             .on_mouse_move(cx.listener(moved))
-            .on_hover(cx.listener(left))
+            .on_hover(cx.listener(over))
             .on_mouse_down(MouseButton::Left, cx.listener(pressed))
-            .on_mouse_down(MouseButton::Right, cx.listener(menu));
-        (column, tooltip)
+            .on_mouse_down(MouseButton::Right, cx.listener(menu))
     }
 }
 
@@ -307,6 +447,7 @@ mod tests {
 
     const OWNER: MarkerOwner = MarkerOwner {
         order: 0,
+        lane: MarkerLane::First,
         name: SharedString::new_static("test"),
     };
 
@@ -355,7 +496,11 @@ mod tests {
         let themes = [xm_theme::Theme::dark(), xm_theme::Theme::light()];
         let [dark, light] = themes.map(|theme| {
             let color = theme.colors.notification_warning;
-            let drawn = |ghost| icon(&ring, ghost, &theme.colors).style().border_color;
+            let drawn = |ghost| {
+                icon(&ring, ghost, ICON_SIZE, &theme.colors)
+                    .style()
+                    .border_color
+            };
             assert_eq!(drawn(false), Some(color));
             assert_eq!(drawn(true), Some(color.opacity(0.4)));
             color
@@ -395,7 +540,7 @@ mod tests {
 
     #[gpui::test]
     fn any_row_of_a_wrapped_line_is_that_line_in_the_gutter(cx: &mut gpui::TestAppContext) {
-        use gpui::{Modifiers, point};
+        use gpui::Modifiers;
         use std::{cell::RefCell, rc::Rc};
 
         let long = "word ".repeat(300);
@@ -443,7 +588,7 @@ mod tests {
     fn the_gutter_has_lanes_while_used_and_says_what_the_pointer_does(
         cx: &mut gpui::TestAppContext,
     ) {
-        use gpui::{Modifiers, point};
+        use gpui::Modifiers;
         use std::{cell::RefCell, rc::Rc};
 
         let (editor, cx) = crate::editor::tests::open_editor(TEXT, cx);
@@ -462,6 +607,7 @@ mod tests {
         };
         let second = MarkerOwner {
             order: 1,
+            lane: MarkerLane::Own,
             name: "second".into(),
         };
         let document = editor.read_with(cx, |editor, _| editor.document().clone());
@@ -479,14 +625,16 @@ mod tests {
             document.set_gutter_markers(second.clone(), vec![marker], cx);
             document.set_gutter_ghost(OWNER, Some(look(MarkerIcon::Ring)), cx);
         });
-        assert_eq!(width(cx), plain + LANE_WIDTH * 2.0);
+        // One more: the first is always there.
+        assert_eq!(width(cx), plain + LANE_WIDTH);
 
         // The pointer and a click on the second lane of the third line, then on the first
         // lane of the second line, where there is only the ghost.
         let at = |lane: f32, line: f32, cx: &mut gpui::VisualTestContext| {
             let editor =
                 editor.read_with(cx, |editor, _| (editor.text_origin, editor.gutter_width));
-            editor.0 + point(LANE_WIDTH * lane - editor.1, LINE_HEIGHT * line)
+            let right = LANES_MARGIN + LANE_WIDTH * lane - editor.1;
+            editor.0 + point(right, LINE_HEIGHT * line)
         };
         for (lane, line) in [(1.5, 2.5), (0.5, 1.5)] {
             let position = at(lane, line, cx);
@@ -527,17 +675,80 @@ mod tests {
         assert_eq!(width(cx), plain);
     }
 
-    #[test]
-    fn a_lane_is_there_while_it_has_markers_or_a_ghost() {
-        let look = MarkerLook {
+    fn saying(text: &'static str) -> MarkerLook {
+        MarkerLook {
             icon: MarkerIcon::Ring,
             color: Color::Text,
-            tooltip: None,
+            tooltip: Some(text.into()),
+        }
+    }
+
+    #[gpui::test]
+    fn the_first_lane_is_always_there_and_shared_and_the_fold_column_takes_no_space(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Modifiers;
+
+        let (editor, cx) = crate::editor::tests::open_editor("a {\n    b\n}\nc\n", cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        let over = MarkerOwner {
+            name: "test-over".into(),
+            ..OWNER
         };
-        let mut markers = GutterMarkers::default();
-        markers.update(OWNER, |lane| lane.ghost = Some(look));
-        assert_eq!(markers.owners().collect::<Vec<_>>(), [&OWNER]);
-        markers.update(OWNER, |lane| lane.ghost = None);
-        assert!(markers.is_empty());
+        let fix = MarkerOwner {
+            lane: MarkerLane::FoldColumn,
+            ..OWNER
+        };
+        let marker = |line, text| GutterMarker {
+            line,
+            look: saying(text),
+        };
+        cx.run_until_parked();
+        let width = editor.read_with(cx, |editor, _| editor.gutter_width);
+        // Moves the pointer to the middle of a line, `right` from the gutter's left side.
+        // What is under it: the owner and what is said.
+        let point_at = |right: Pixels, line: usize, cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            let position = editor.read_with(cx, |editor, _| {
+                let down = LINE_HEIGHT * (line as f32 + 0.5);
+                editor.text_origin + point(right - editor.gutter_width, down)
+            });
+            cx.simulate_mouse_move(position, None, Modifiers::default());
+            cx.run_until_parked();
+            editor.update(cx, |editor, cx| {
+                let owner = editor.gutter_hover.clone().map(|place| place.owner);
+                let said = editor.gutter_tooltip(cx).map(|it| it.1.to_string());
+                (owner, said)
+            })
+        };
+        let said = |text: &str| Some(text.to_string());
+        let (in_lane, in_fold) = (LANES_MARGIN + LANE_WIDTH / 2.0, width - FOLD_COLUMN / 2.0);
+        // Nobody has the lane.
+        assert_eq!(point_at(in_lane, 1, cx), (None, None));
+        document.update(cx, |document, cx| {
+            document.set_gutter_ghost(OWNER, Some(saying("add")), cx);
+        });
+        assert_eq!(point_at(in_lane, 1, cx), (Some(OWNER), said("add")));
+        // The margin before the lane is part of it; the number and the fold column are not.
+        assert_eq!(point_at(px(1.0), 1, cx), (Some(OWNER), said("add")));
+        let on_number = LANES_MARGIN + LANE_WIDTH + px(2.0);
+        assert_eq!(point_at(on_number, 1, cx), (None, None));
+        assert_eq!(point_at(in_fold, 3, cx), (None, None));
+        // A marker in the fold column; a chevron is over it.
+        document.update(cx, |document, cx| {
+            let markers = vec![marker(0, "fix"), marker(3, "fix")];
+            document.set_gutter_markers(fix.clone(), markers, cx);
+        });
+        assert_eq!(point_at(in_fold, 3, cx), (Some(fix), said("fix")));
+        assert_eq!(point_at(in_fold, 0, cx), (None, None));
+        // Two on one line of the first lane: both are said, the one on top first, and the
+        // lane is the first owner's.
+        document.update(cx, |document, cx| {
+            document.set_gutter_markers(OWNER, vec![marker(1, "under")], cx);
+            document.set_gutter_markers(over, vec![marker(1, "over")], cx);
+        });
+        assert_eq!(point_at(in_lane, 1, cx), (Some(OWNER), said("over\nunder")));
+        // None of it moved the text.
+        assert_eq!(editor.read_with(cx, |it, _| it.gutter_width), width);
     }
 }

@@ -18,6 +18,7 @@ use crate::display::{
     stop_at, with_insertions,
 };
 use crate::document::{Document, DocumentEvent};
+use crate::folding::FOLD_COLUMN;
 use crate::markers::GutterPlace;
 use crate::measure::LineMeasure;
 use crate::scroll::{Scroll, ScrollLimits, centring, revealing, visible_rows};
@@ -110,12 +111,12 @@ pub enum EditorEvent {
     /// The user wants to know what can be done about this range of the text: the
     /// selection, which is empty at the cursor.
     CodeActionsRequested(Range<usize>),
-    /// The left button was pressed on this lane and line of the gutter's marker column,
+    /// The left button was pressed on this lane and line of the gutter,
     /// with or without a marker there. See `markers.rs`.
     GutterClicked(GutterPlace),
     /// The right button was pressed there: the user wants the menu of that place.
     GutterMenuRequested(GutterPlace),
-    /// The pointer is now on this lane and line of the marker column, or left the column.
+    /// The pointer is now on this lane and line of the gutter, or on none.
     GutterHovered(Option<GutterPlace>),
     /// The editor had the keyboard and no longer has it: it went elsewhere in the window,
     /// or the window is no longer the one in use.
@@ -240,7 +241,7 @@ pub struct Editor {
     pub(crate) text_origin: gpui::Point<Pixels>,
     /// Width of the gutter in the last render: it is to the left of the text area.
     pub(crate) gutter_width: Pixels,
-    /// Where the pointer is in the gutter's marker column.
+    /// Whose lane, and on which line, the pointer is over in the gutter.
     pub(crate) gutter_hover: Option<GutterPlace>,
     /// The left button went down on the text and has not been released: moving the mouse
     /// selects.
@@ -2005,31 +2006,25 @@ impl Render for Editor {
 
         // The gutter fits the largest line number of the whole file, so it does not change
         // width while scrolling. It is not affected by horizontal scrolling. Left of the
-        // numbers it has a column for markers, as wide as the features using it need.
+        // numbers it has the lanes of the markers.
         let digits = line_count.to_string().len();
-        let marker_width = self.marker_column_width(cx);
-        self.gutter_width = char_width * digits as f32 + px(28.0) + marker_width;
+        self.gutter_width = self.lanes_width(cx) + char_width * digits as f32 + FOLD_COLUMN;
         let foldable = self.foldable_lines();
-        let pointed = |editor: &mut Self, over: &bool, _: &mut Window, cx: &mut Context<Self>| {
-            editor.set_gutter_pointed(*over, cx);
-        };
-        let (markers, marker_tooltip) = match marker_width > px(0.0) && !self.single_line {
-            true => {
-                let rows = drawn_rows.iter().map(|row| (row.line, row.first));
-                self.render_markers(&rows.collect::<Vec<_>>(), cx)
-            }
-            false => (div().id("gutter-markers"), None),
-        };
-        let marker_tooltip = marker_tooltip.map(|(row, text)| {
-            xm_theme::tooltip(cx)
+        let rows = drawn_rows.iter().map(|row| (row.line, row.first));
+        let markers = self.render_markers(&rows.collect::<Vec<_>>(), cx);
+        let marker_tooltip = self.gutter_tooltip(cx).and_then(|(line, text)| {
+            let row = drawn_rows
+                .iter()
+                .position(|row| row.first && row.line == line)?;
+            // Beside the gutter: it does not cover what it is about.
+            let tooltip = xm_theme::tooltip(cx)
                 .absolute()
-                .left(marker_width)
+                .left(self.gutter_width)
                 .top(row_height * row as f32 + shift_up)
-                .child(text)
+                .child(text);
+            Some(tooltip)
         });
-        let gutter = div()
-            .id("gutter")
-            .on_hover(cx.listener(pointed))
+        let gutter = Self::follow_gutter_pointer(div().id("gutter"), cx)
             .flex_none()
             .flex()
             .w(self.gutter_width)
@@ -2049,7 +2044,7 @@ impl Render for Editor {
                         let number = drawn.first.then(|| (drawn.line + 1).to_string());
                         let fold = match drawn.first && !self.single_line {
                             true => self.fold_chevron(drawn.line, &foldable, cx),
-                            false => div().id("no-fold").w(crate::folding::FOLD_COLUMN),
+                            false => div().id("no-fold").w(FOLD_COLUMN),
                         };
                         row().flex().children(number).child(fold)
                     })),

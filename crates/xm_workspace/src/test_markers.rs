@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{Context, EntityId, SharedString};
-use xm_editor::{GutterMarker, GutterPlace, MarkerIcon, MarkerLook, MarkerOwner};
+use xm_editor::{GutterMarker, GutterPlace, MarkerIcon, MarkerLane, MarkerLook, MarkerOwner};
 use xm_tests::TestState;
 use xm_theme::Color;
 
@@ -19,6 +19,7 @@ use crate::{Tests, Workspace, run_tests};
 /// The gutter lane of the tests: after those of debugging.
 pub const TEST_MARKERS: MarkerOwner = MarkerOwner {
     order: 3,
+    lane: MarkerLane::Own,
     name: SharedString::new_static("tests"),
 };
 

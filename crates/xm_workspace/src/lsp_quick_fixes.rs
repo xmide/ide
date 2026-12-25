@@ -12,7 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use gpui::{Context, Entity, EntityId, SharedString, Task, WeakEntity, Window};
-use xm_editor::{Document, Editor, GutterMarker, MarkerIcon, MarkerLook, MarkerOwner};
+use xm_editor::{Document, Editor, GutterMarker, MarkerIcon, MarkerLane, MarkerLook, MarkerOwner};
 use xm_lsp::provides_code_actions;
 use xm_text::Point;
 use xm_theme::Color;
@@ -21,9 +21,11 @@ use crate::Workspace;
 use crate::asked_diagnostics::TYPING_PAUSE;
 use crate::lsp_code_actions::{NONE, Offered, all_offered};
 
-/// The gutter lane of the quick fixes: the last, next to the line numbers.
+/// Where the gutter has the mark of the quick fixes: after the line numbers, where it takes
+/// no space, since it comes and goes with the cursor.
 pub const QUICK_FIX_MARKERS: MarkerOwner = MarkerOwner {
     order: 4,
+    lane: MarkerLane::FoldColumn,
     name: SharedString::new_static("quick-fixes"),
 };
 
@@ -103,17 +105,6 @@ impl Workspace {
             )
         };
         let (wrong, mends) = self.wrong_in(editor.entity_id(), &range);
-        // The lane is there before any mark is.
-        if mends && document.read(cx).gutter_ghost(QUICK_FIX_MARKERS).is_none() {
-            let nothing = MarkerLook {
-                icon: MarkerIcon::Glyph("".into()),
-                color: Color::Warning,
-                tooltip: None,
-            };
-            document.update(cx, |document, cx| {
-                document.set_gutter_ghost(QUICK_FIX_MARKERS, Some(nothing), cx);
-            });
-        }
         let version = document.read(cx).version();
         let looked = (editor.entity_id(), line, version, wrong.unwrap_or_default());
         if self.quick_fixes.looked == Some(looked) {
