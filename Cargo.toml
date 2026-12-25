@@ -18,6 +18,8 @@ futures = "0.3"
 # Unlicense OR MIT. Already built for `ignore`; the file patterns of language servers (xm_lsp)
 # and of the files a plugin asks for (xm_plugin_host).
 globset = "0.4"
+# Apache-2.0. The differences of two texts (xm_diff). Without its printer of patches.
+imara-diff = { version = "0.2", default-features = false }
 # Apache-2.0. The SFTP protocol, spoken over the pipes of the system's ssh (decision-54).
 russh-sftp = "4"
 # MIT. Already built for GPUI; runs russh-sftp and the ssh it talks to, inside xm_ssh only.

@@ -1,0 +1,11 @@
+[package]
+name = "xm_diff"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+imara-diff.workspace = true
+
+[lints]
+workspace = true
