@@ -188,13 +188,7 @@ impl Workspace {
     /// tab shows no file, if the file is not in the open folder, or if `files.exclude` hides
     /// it and excluded files are not shown.
     pub(crate) fn reveal_active_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active) = self
-            .area
-            .pane
-            .read(cx)
-            .active_view()
-            .map(|view| view.entity_id())
-        else {
+        let Some(active) = self.area.pane.read(cx).active_id() else {
             return;
         };
         let of_tab = |file: &&crate::file_tab::OpenFile| file.views.contains(&active);

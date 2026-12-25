@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{AnyView, Context, Window};
+use gpui::{Context, Window};
 
 use crate::diagnostics::ProblemPlace;
 use crate::{ListedProblem, Severity, Workspace};
@@ -34,8 +34,7 @@ impl Workspace {
         }
         files.retain(|_, problems| !problems.is_empty());
 
-        let view = self.area.pane.read(cx).active_view();
-        let view = view.map(AnyView::entity_id);
+        let view = self.area.pane.read(cx).active_id();
         let mut open = self.open_files.iter();
         let active = open.find(|file| view.is_some_and(|view| file.views.contains(&view)));
         // As the problems name it, however its tab does.

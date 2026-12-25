@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use async_channel::Receiver;
 use futures::future::{Either, select};
-use gpui::{AnyView, App, Context, Entity, Task};
+use gpui::{App, Context, Entity, Task};
 use serde_json::{Value, json};
 use xm_editor::{Document, Editor, FORMAT_ON_SAVE_KEY};
 use xm_lsp::{PositionEncoding, formatting_edits, provides_formatting};
@@ -90,12 +90,7 @@ impl Workspace {
     /// again is dropped: it is about another text. Nothing happens in a tab that is not a
     /// text editor, or without such a server.
     pub fn format_active_document(&mut self, cx: &mut Context<Self>) {
-        let view = self
-            .area
-            .pane
-            .read(cx)
-            .active_view()
-            .map(AnyView::entity_id);
+        let view = self.area.pane.read(cx).active_id();
         let Some(editor) = view.and_then(|view| self.editor_of(view, cx)) else {
             return;
         };

@@ -275,7 +275,7 @@ impl Workspace {
     /// draws nothing else, and the user with it. It is the same tab, with its view.
     pub fn move_tab_to_new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let source = self.area.pane.clone();
-        if let Some(view) = source.read(cx).active_view().map(|view| view.entity_id()) {
+        if let Some(view) = source.read(cx).active_id() {
             self.detach_tab(source, view, None, window, cx);
         }
     }
@@ -422,8 +422,7 @@ impl Workspace {
             .iter()
             .flat_map(|pane| {
                 let pane = pane.read(cx);
-                let views = (0..pane.tab_count()).filter_map(|index| pane.view(index));
-                views.map(|view| view.entity_id()).collect::<Vec<_>>()
+                pane.ids().collect::<Vec<_>>()
             })
             .collect();
         if views.is_empty() {

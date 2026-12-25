@@ -335,8 +335,9 @@ fn lines_on_screen(
     document: &Entity<Document>,
     cx: &App,
 ) -> Option<(usize, usize)> {
-    let front = panes.iter().filter_map(|pane| pane.read(cx).active_view());
-    let editors = front.filter_map(|view| view.clone().downcast::<Editor>().ok());
+    let editors = panes
+        .iter()
+        .filter_map(|pane| pane.read(cx).active_editor());
     let lines = editors.filter_map(|editor| {
         let editor = editor.read(cx);
         let lines = editor.visible_lines();

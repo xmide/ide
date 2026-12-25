@@ -41,7 +41,7 @@ use std::sync::Arc;
 
 use futures::channel::oneshot;
 
-use gpui::{AnyView, App, Context, Entity, EntityId, Focusable, Task, WeakEntity, Window};
+use gpui::{App, Context, Entity, EntityId, Focusable, Task, WeakEntity, Window};
 use xm_editor::Document;
 use xm_lsp::{FileOperation, PositionEncoding, WorkspaceEdit, file_path, text_edit_ranges};
 use xm_project::{EntryId, FileFormat, FileTask, Files};
@@ -1159,12 +1159,7 @@ impl Workspace {
         let explorer = self.panel_view(Explorer::ID).cloned();
         let explorer = explorer.and_then(|view| view.downcast::<Explorer>().ok());
         let explorer = explorer.filter(|explorer| explorer.read(cx).is_tree_focused(window));
-        let view = self
-            .area
-            .pane
-            .read(cx)
-            .active_view()
-            .map(AnyView::entity_id);
+        let view = self.area.pane.read(cx).active_id();
         let editor = view.and_then(|view| self.editor_of(view, cx));
         let editor = editor.filter(|it| it.focus_handle(cx).contains_focused(window, cx));
         let active = editor.map(|editor| (editor.read(cx).document().clone(), editor));

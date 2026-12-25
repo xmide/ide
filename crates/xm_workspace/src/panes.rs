@@ -110,8 +110,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Pane> {
-        let view = self.area.pane.read(cx).active_view();
-        let view = view.map(|view| view.entity_id());
+        let view = self.area.pane.read(cx).active_id();
         let pane = self.split_pane(side, window, cx);
         if let Some(view) = view {
             self.copy_tab_here(view, window, cx);
@@ -122,6 +121,7 @@ impl Workspace {
     /// Opens in the active pane one more tab of what the tab showing `view` shows, in
     /// whichever pane that is: as [`Self::split_active_tab`] says. Nothing if it is neither
     /// an editor, nor a custom editor, nor what is said of a file in place of showing it.
+    /// Of a comparison it is the text of the file: a tab of its own.
     pub(crate) fn copy_tab_here(
         &mut self,
         view: EntityId,
@@ -137,7 +137,7 @@ impl Workspace {
             return;
         };
         let shown = index.and_then(|index| source.view(index));
-        let editor = shown.and_then(|view| view.clone().downcast::<Editor>().ok());
+        let editor = index.and_then(|index| source.editor(index).cloned());
         let message = shown.and_then(|view| view.clone().downcast::<FileMessage>().ok());
         if let Some((custom, path)) = self.custom_editor_of(view, cx) {
             let file = self.open_files.iter().find(|file| file.path == path);
@@ -154,9 +154,25 @@ impl Workspace {
         let Some(editor) = editor else {
             return;
         };
+        let mut title = title.to_string();
+        if self.is_diff(view, cx) {
+            let file = self.open_files.iter().find(|it| it.views.contains(&view));
+            title = file.map_or(title, |file| crate::file_tab::tab_title(&file.path));
+        }
         let document = editor.read(cx).document().clone();
-        let copy = self.open_document_tab(title.to_string(), document, window, cx);
-        // The new tab is one more tab of the same file, in the same colours.
+        let copy = self.open_document_tab(title, document, window, cx);
+        self.add_editor_of_file(&editor, &copy, cx);
+        let position = editor.read(cx).view_position();
+        copy.update(cx, |copy, cx| copy.set_view_position(position, cx));
+    }
+
+    /// `copy` is one more editor of the file that `editor` shows, in the same colours.
+    pub(crate) fn add_editor_of_file(
+        &mut self,
+        editor: &Entity<Editor>,
+        copy: &Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) {
         let of_editor =
             |file: &&mut crate::file_tab::OpenFile| file.views.contains(&editor.entity_id());
         if let Some(file) = self.open_files.iter_mut().find(of_editor) {
@@ -164,11 +180,9 @@ impl Workspace {
         }
         let spans = editor.read(cx).highlights().to_vec();
         let blocks = editor.read(cx).fold_blocks();
-        let position = editor.read(cx).view_position();
         copy.update(cx, |copy, cx| {
             copy.set_highlights(spans, cx);
             copy.set_fold_blocks(blocks, cx);
-            copy.set_view_position(position, cx);
         });
     }
 

@@ -1,8 +1,9 @@
 //! A pane: a row of tabs with the content of the active one underneath.
 //!
-//! A tab is a title and a view. The pane does not know what the view is: an editor, a
-//! plugin screen, anything that can render itself. Whoever opens a tab provides it. Several
-//! panes side by side come later.
+//! A tab is a title and a view: an editor, a plugin screen, anything that can render itself.
+//! Whoever opens a tab provides it. The pane only knows whether there is a text editor in
+//! it, and which: a tab goes by the id of that, or else by the id of its view, and that is
+//! what is meant below by the id of a view.
 //!
 //! The keyboard focus is in the view of the active tab; the pane remembers each view's focus
 //! handle so its owner can hand the focus over. With no tab the pane holds the focus itself,
@@ -18,6 +19,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use xm_actions::{Keymap, display_keystrokes};
+use xm_editor::Editor;
 use xm_icons::{Icon, icon};
 
 use crate::problem_marks::mark_color;
@@ -28,9 +30,14 @@ use crate::{ActivateNextTab, ActivatePreviousTab, CloseActiveTab, NewTab, Severi
 const TABS_WIDTH: Pixels = px(100.0);
 
 struct Tab {
+    /// What everyone else names it by: the id of `editor`, or else that of `view`.
+    id: EntityId,
     title: SharedString,
     /// What the pane shows while this tab is active.
     view: AnyView,
+    /// The text editor that the view is or, in a view with more than one, that of the file
+    /// the tab is about.
+    editor: Option<Entity<Editor>>,
     /// Focusing it gives the keyboard to the view.
     focus_handle: FocusHandle,
     /// The view has unsaved changes: the tab shows a dot.
@@ -77,7 +84,7 @@ pub enum PaneEvent {
     /// The user clicked `+`. The owner of the pane decides what the new tab contains.
     NewTabRequested,
     /// The user clicked the close button of the tab showing this view
-    /// (`entity.entity_id()`). The owner closes it, with [`Pane::close_tab`], or not.
+    /// (its id). The owner closes it, with [`Pane::close_tab`], or not.
     CloseRequested(EntityId),
     /// Close Tab was asked for and the pane has no tab: the owner may close the pane itself.
     ClosePaneRequested,
@@ -167,8 +174,8 @@ impl Pane {
     /// The Close Tab action: the owner closes the active tab, or not. With no tab left it is
     /// the pane that is asked to go.
     pub fn request_close_active_tab(&mut self, cx: &mut Context<Self>) {
-        match self.active_view() {
-            Some(view) => cx.emit(PaneEvent::CloseRequested(view.entity_id())),
+        match self.active_id() {
+            Some(view) => cx.emit(PaneEvent::CloseRequested(view)),
             None => cx.emit(PaneEvent::ClosePaneRequested),
         }
     }
@@ -230,10 +237,36 @@ impl Pane {
         view: AnyView,
         focus_handle: FocusHandle,
     ) {
+        let editor = view.clone().downcast::<Editor>().ok();
+        self.push_tab(title.into(), view, editor, focus_handle);
+    }
+
+    /// [`Self::open_view_tab`] for a view that has `editor`, a text editor of the file the
+    /// tab is about, among other things. The tab goes by the id of that editor, and is
+    /// saved, asked about and used by commands as one of the editor alone.
+    pub(crate) fn open_tab_around(
+        &mut self,
+        title: impl Into<SharedString>,
+        view: AnyView,
+        editor: Entity<Editor>,
+        focus_handle: FocusHandle,
+    ) {
+        self.push_tab(title.into(), view, Some(editor), focus_handle);
+    }
+
+    fn push_tab(
+        &mut self,
+        title: SharedString,
+        view: AnyView,
+        editor: Option<Entity<Editor>>,
+        focus_handle: FocusHandle,
+    ) {
         self.tabs.push(Tab {
-            title: title.into(),
+            id: (editor.as_ref()).map_or(view.entity_id(), Entity::entity_id),
+            title,
             focus_handle,
             view,
+            editor,
             modified: false,
             deleted: false,
             problem: None,
@@ -241,12 +274,10 @@ impl Pane {
         self.active = Some(self.tabs.len() - 1);
     }
 
-    /// Where the tab showing this view (`entity.entity_id()`) is. Indexes shift when tabs
+    /// Where the tab showing this view (its id) is. Indexes shift when tabs
     /// close, so an index is only good until then.
     pub fn index_of(&self, view: EntityId) -> Option<usize> {
-        self.tabs
-            .iter()
-            .position(|tab| tab.view.entity_id() == view)
+        self.tabs.iter().position(|tab| tab.id == view)
     }
 
     /// The title of the tab at `index`.
@@ -255,25 +286,17 @@ impl Pane {
     }
 
     /// Says whether the view of a tab has unsaved changes. The tab is found by its view
-    /// (`entity.entity_id()`), because indexes shift when tabs close. Does nothing if no tab
+    /// (its id), because indexes shift when tabs close. Does nothing if no tab
     /// shows that view.
     pub fn set_modified(&mut self, view: EntityId, modified: bool) {
-        if let Some(tab) = self
-            .tabs
-            .iter_mut()
-            .find(|tab| tab.view.entity_id() == view)
-        {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == view) {
             tab.modified = modified;
         }
     }
 
     /// Renames the tab showing `view`. Does nothing if no tab shows it.
     pub fn set_title(&mut self, view: EntityId, title: impl Into<SharedString>) {
-        if let Some(tab) = self
-            .tabs
-            .iter_mut()
-            .find(|tab| tab.view.entity_id() == view)
-        {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == view) {
             tab.title = title.into();
         }
     }
@@ -310,12 +333,12 @@ impl Pane {
         self.tabs.get(index).is_some_and(|tab| tab.modified)
     }
 
-    /// The views (`entity.entity_id()`) of the tabs marked as modified, left to right.
+    /// The views (its id) of the tabs marked as modified, left to right.
     pub fn modified_views(&self) -> Vec<EntityId> {
         self.tabs
             .iter()
             .filter(|tab| tab.modified)
-            .map(|tab| tab.view.entity_id())
+            .map(|tab| tab.id)
             .collect()
     }
 
@@ -329,18 +352,40 @@ impl Pane {
         self.active.map(|index| &self.tabs[index].view)
     }
 
-    /// Whether a tab shows this view (`entity.entity_id()`).
+    /// What the active tab is known by: the id of its text editor, or else of its view.
+    pub fn active_id(&self) -> Option<EntityId> {
+        self.id(self.active?)
+    }
+
+    /// The same of the tab at `index`.
+    pub fn id(&self, index: usize) -> Option<EntityId> {
+        self.tabs.get(index).map(|tab| tab.id)
+    }
+
+    /// What every tab is known by, left to right.
+    pub fn ids(&self) -> impl Iterator<Item = EntityId> {
+        self.tabs.iter().map(|tab| tab.id)
+    }
+
+    /// The text editor of the tab at `index`: its view or, in a tab with two versions of a
+    /// file, the one of the file.
+    pub fn editor(&self, index: usize) -> Option<&Entity<Editor>> {
+        self.tabs.get(index)?.editor.as_ref()
+    }
+
+    /// The same of the active tab.
+    pub fn active_editor(&self) -> Option<&Entity<Editor>> {
+        self.editor(self.active?)
+    }
+
+    /// Whether a tab shows this view (its id).
     pub fn has_view(&self, view: EntityId) -> bool {
-        self.tabs.iter().any(|tab| tab.view.entity_id() == view)
+        self.tabs.iter().any(|tab| tab.id == view)
     }
 
     /// Makes the tab showing this view active. Does nothing if no tab shows it.
     pub fn activate_view(&mut self, view: EntityId) {
-        if let Some(index) = self
-            .tabs
-            .iter()
-            .position(|tab| tab.view.entity_id() == view)
-        {
+        if let Some(index) = self.tabs.iter().position(|tab| tab.id == view) {
             self.active = Some(index);
         }
     }
@@ -470,8 +515,8 @@ impl Pane {
     fn render_tab(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = xm_theme::colors(cx);
         let Tab {
+            id,
             title,
-            view,
             modified,
             deleted,
             problem,
@@ -482,7 +527,7 @@ impl Pane {
             true => TabState::ActiveElsewhere,
             false => TabState::Inactive,
         };
-        let view = view.entity_id();
+        let view = *id;
 
         // The active tab has a cross, the others while the pointer is over them. An unsaved
         // one has a dot, which is a cross with the pointer on it, as in VS Code.
@@ -602,7 +647,7 @@ impl Render for Pane {
         let activate = cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(PaneEvent::Activated));
         let activate = std::rc::Rc::new(activate);
         // The tab that became active since they were last drawn is brought into view.
-        let active = self.active.map(|active| self.tabs[active].view.entity_id());
+        let active = self.active.map(|active| self.tabs[active].id);
         if active != self.shown_active {
             self.shown_active = active;
             if let Some(active) = self.active {

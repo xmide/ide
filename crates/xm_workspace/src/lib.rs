@@ -1349,8 +1349,28 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<Editor> {
         let editor = cx.new(|cx| Editor::for_document(document, window, cx));
+        self.follow_editor(&editor, window, cx);
+        // The document may have unsaved changes already, made in another tab.
+        let modified = editor.read(cx).is_modified(cx);
+        self.area.pane.update(cx, |pane, cx| {
+            pane.open_tab(title, editor.clone(), cx);
+            pane.set_modified(editor.entity_id(), modified);
+            cx.notify();
+        });
+        self.focus_active_tab(window, cx);
+        editor
+    }
+
+    /// Does what `editor`, a text editor of a tab, asks for, and what follows from its
+    /// edits.
+    pub(crate) fn follow_editor(
+        &mut self,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Its cursor may have moved: see `places.rs`.
-        cx.observe(&editor, |this, editor, cx| {
+        cx.observe(editor, |this, editor, cx| {
             this.note_place(cx);
             this.look_for_quick_fixes(&editor, cx);
             this.look_for_symbol_uses(&editor, cx);
@@ -1364,7 +1384,7 @@ impl Workspace {
         // is passed on. The subscription ends by itself when the tab closes and the editor
         // is dropped.
         cx.subscribe_in(
-            &editor,
+            editor,
             window,
             |this, editor, event: &EditorEvent, window, cx| match event {
                 EditorEvent::ModifiedChanged => {
@@ -1449,21 +1469,12 @@ impl Workspace {
         )
         .detach();
         cx.subscribe(
-            &editor,
+            editor,
             |this, editor, event: &xm_editor::DecorationClicked, cx| {
                 this.decoration_clicked(&editor, event, cx);
             },
         )
         .detach();
-        // The document may have unsaved changes already, made in another tab.
-        let modified = editor.read(cx).is_modified(cx);
-        self.area.pane.update(cx, |pane, cx| {
-            pane.open_tab(title, editor.clone(), cx);
-            pane.set_modified(editor.entity_id(), modified);
-            cx.notify();
-        });
-        self.focus_active_tab(window, cx);
-        editor
     }
 
     /// Changes the pane, redraws it and moves the focus to the tab that ends up active. The

@@ -239,10 +239,10 @@ impl Workspace {
         self.save_session(cx);
     }
 
-    /// What is open now: every file that has a tab, once, and every view tab that has a
+    /// What is open now: every file that has a tab of its own, once, and every view tab that has a
     /// state, pane after pane. The view tabs still waiting for their owner come last: an
     /// owner that is late, or missing this once, does not lose them.
-    fn session_now(&self, cx: &App) -> Session {
+    pub(crate) fn session_now(&self, cx: &App) -> Session {
         let mut session = Session::default();
         session.added_folders = self.added_folders();
         session.breakpoints = self.breakpoints.saved();
@@ -261,7 +261,9 @@ impl Workspace {
         for pane in &self.all_panes() {
             let pane = pane.read(cx);
             for index in 0..pane.tab_count() {
-                let Some(view) = pane.view(index).map(|view| view.entity_id()) else {
+                // A comparison is not shown again: it is of what was known of the versions.
+                let view = pane.id(index).filter(|view| !self.is_diff(*view, cx));
+                let Some(view) = view else {
                     continue;
                 };
                 let file = self
@@ -334,7 +336,7 @@ impl Workspace {
             let entity = area.panes.iter().find(|pane| pane.entity_id() == id);
             if let Some(pane) = entity.map(|pane| pane.read(cx)) {
                 for index in 0..pane.tab_count() {
-                    let view = pane.view(index).map(|view| view.entity_id());
+                    let view = pane.id(index);
                     let Some(place) = view.and_then(|view| places.get(&view)) else {
                         continue;
                     };

@@ -1273,8 +1273,7 @@ impl Workspace {
     }
 
     fn show_search(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let view = self.area.pane.read(cx).active_view().cloned();
-        let editor = view.and_then(|view| view.downcast::<Editor>().ok());
+        let editor = self.active_editor(cx);
         let selected = editor.and_then(|editor| {
             let editor = editor.read(cx);
             let text = editor.buffer().text_in_range(editor.selection().range());

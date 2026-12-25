@@ -642,13 +642,7 @@ impl Workspace {
     /// editor would. If that tab is a text-backed custom editor, its document goes one step
     /// back or forward; a custom editor that keeps the file's data is asked to.
     pub(crate) fn travel_active_document(&mut self, undo: bool, cx: &mut Context<Self>) {
-        let Some(view) = self
-            .area
-            .pane
-            .read(cx)
-            .active_view()
-            .map(AnyView::entity_id)
-        else {
+        let Some(view) = self.area.pane.read(cx).active_id() else {
             return;
         };
         if self.editor_data.contains_key(&view) {
@@ -727,7 +721,7 @@ impl Workspace {
             return;
         }
         let active = self.area.pane.clone();
-        let tab = active.read(cx).active_view().map(|view| view.entity_id());
+        let tab = active.read(cx).active_id();
         for (path, views) in gone {
             self.replace_file_tabs(&path, views, OpenWith::Default, None, window, cx);
         }
@@ -775,16 +769,13 @@ impl Workspace {
         }
         // Opened before the old tabs close, so that no pane is left empty in between.
         self.open_file_with(path, with, loaded, window, cx);
-        let (pane, new) = (
-            self.area.pane.clone(),
-            self.area.pane.read(cx).active_view().cloned(),
-        );
+        let (pane, new) = (self.area.pane.clone(), self.area.pane.read(cx).active_id());
         for view in views {
             self.close_view(view, window, cx);
         }
         // Closing a tab goes to its pane: back to the new one.
         self.activate_pane(&pane, cx);
-        if let Some(new) = new.map(|new| new.entity_id()) {
+        if let Some(new) = new {
             self.update_pane(window, cx, |pane| {
                 if let Some((from, to)) = pane.index_of(new).zip(place) {
                     pane.move_tab(from, to);
@@ -798,7 +789,7 @@ impl Workspace {
     /// custom editor showing it. `None` if the active tab does not show a file.
     fn active_file(&mut self, cx: &App) -> Option<(PathBuf, Vec<EntityId>, Option<SharedString>)> {
         self.forget_closed_tabs(cx);
-        let active = self.area.pane.read(cx).active_view()?.entity_id();
+        let active = self.area.pane.read(cx).active_id()?;
         let file = self
             .open_files
             .iter()

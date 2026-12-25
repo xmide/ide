@@ -42,8 +42,7 @@ impl Workspace {
     /// The editor of the active tab. `None` if that is not a text editor: the status bar then
     /// says nothing of what follows.
     pub(crate) fn active_editor(&self, cx: &App) -> Option<Entity<Editor>> {
-        let view = self.area.pane.read(cx).active_view()?.clone();
-        view.downcast().ok()
+        self.area.pane.read(cx).active_editor().cloned()
     }
 
     /// What the status bar says of the main cursor of the active editor.

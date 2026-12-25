@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyView, App, AppContext, Context, Global, SharedString, Task, Window};
+use gpui::{App, AppContext, Context, Global, SharedString, Task, Window};
 use serde_json::{Value, json};
 use xm_dap::{AdapterEvent, AdapterSpec, DebugAdapter, Exit, ResponseError};
 use xm_project::{BreakpointId, BreakpointState, Breakpoints, DebugSessionId, is_in_folder};
@@ -450,12 +450,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let view = self
-            .area
-            .pane
-            .read(cx)
-            .active_view()
-            .map(AnyView::entity_id);
+        let view = self.area.pane.read(cx).active_id();
         let editor = view.and_then(|view| self.editor_of(view, cx));
         let view = editor.map(|editor| editor.entity_id());
         let mut files = self.open_files.iter();

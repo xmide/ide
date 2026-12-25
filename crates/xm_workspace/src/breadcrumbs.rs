@@ -17,7 +17,6 @@ use gpui::{
     App, ClickEvent, Context, Entity, EntityId, SharedString, Subscription, WeakEntity, Window,
     div, prelude::*, px,
 };
-use xm_editor::Editor;
 use xm_icons::{Icon, icon};
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 
@@ -364,8 +363,8 @@ impl Breadcrumbs {
     /// The parts of the line now.
     pub(crate) fn crumbs(&self, cx: &App) -> Vec<Crumb> {
         let view = self.pane.upgrade().and_then(|pane| {
-            let view = pane.read(cx).active_view()?.clone();
-            Some(view.downcast::<Editor>().ok()?.entity_id())
+            let editor = pane.read(cx).active_editor()?;
+            Some(editor.entity_id())
         });
         let workspace = self.workspace.upgrade();
         let crumbs = view

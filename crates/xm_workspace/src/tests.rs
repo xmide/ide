@@ -26553,7 +26553,7 @@ fn a_lost_connection_keeps_the_tabs_and_reconnect_saves_them(cx: &mut TestAppCon
     });
     let text = |cx: &mut gpui::VisualTestContext| {
         workspace.update(cx, |workspace, cx| {
-            let view = workspace.area.pane.read(cx).active_view()?.entity_id();
+            let view = workspace.area.pane.read(cx).active_id()?;
             Some(workspace.view_document(view, cx)?.read(cx).buffer().text())
         })
     };
@@ -27517,7 +27517,7 @@ fn what_changes_on_the_other_machine_is_seen_while_the_window_is_in_front(cx: &m
     pass_time(300, cx);
     let text = |cx: &mut gpui::VisualTestContext| {
         workspace.update(cx, |workspace, cx| {
-            let view = workspace.area.pane.read(cx).active_view()?.entity_id();
+            let view = workspace.area.pane.read(cx).active_id()?;
             Some(workspace.view_document(view, cx)?.read(cx).buffer().text())
         })
     };
@@ -27778,7 +27778,7 @@ fn a_folder_in_a_container_is_opened_edited_saved_and_run_in(cx: &mut TestAppCon
     });
     let text = |cx: &mut gpui::VisualTestContext| {
         workspace.update(cx, |workspace, cx| {
-            let view = workspace.area.pane.read(cx).active_view()?.entity_id();
+            let view = workspace.area.pane.read(cx).active_id()?;
             Some(workspace.view_document(view, cx)?.read(cx).buffer().text())
         })
     };
@@ -31378,9 +31378,167 @@ fn the_active_file_is_compared_with_what_was_saved_of_it(cx: &mut TestAppContext
         (active_diff(&workspace, cx), tabs(cx)),
         (diff.clone(), count)
     );
-    // Nothing is typed in the comparison itself.
+    // Nothing is typed in the version that was saved.
+    diff.update_in(cx, |diff, window, cx| {
+        diff.editors[0].focus_handle(cx).focus(window)
+    });
     cx.simulate_input("typed");
     assert!(!document.read_with(cx, |it, _| it.is_modified()));
+}
+
+#[gpui::test]
+fn commands_about_the_text_work_in_the_new_version_of_a_comparison(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("compare-commands", &["a.txt", "b.rs"]);
+    let (path, code) = (folder.0.join("a.txt"), folder.0.join("b.rs"));
+    let (workspace, cx) = open_new_window(cx);
+    let compare = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path, window, cx);
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(CompareWithSaved);
+        active_diff(&workspace, cx)
+    };
+    // Of an empty file, which is typed in, and when all of it is deleted too.
+    let diff = compare(&path, cx);
+    let text = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        diff.read_with(cx, |it, cx| it.editors[1].read(cx).buffer().text())
+    };
+    cx.simulate_input("a");
+    assert_eq!(text(cx), "a");
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(text(cx), "");
+    cx.simulate_input("bc");
+    assert_eq!(text(cx), "bc");
+    cx.dispatch_action(xm_editor::Undo);
+    assert_eq!(text(cx), "");
+
+    // Breakpoints are of the line of the file, and not of the one in the old version.
+    std::fs::write(&code, "one\ntwo\nthree\n").unwrap();
+    cx.update(|_, cx| allow_breakpoints_in(".rs", cx));
+    let diff = compare(&code, cx);
+    let lines = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| {
+            let all = it.breakpoints().in_file(&code).iter();
+            all.map(|(_, it)| it.line).collect::<Vec<_>>()
+        })
+    };
+    cx.simulate_keystrokes("down");
+    cx.dispatch_action(crate::ToggleBreakpoint);
+    assert_eq!(lines(cx), [1]);
+    diff.update_in(cx, |diff, window, cx| {
+        diff.editors[0].focus_handle(cx).focus(window)
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(crate::ToggleBreakpoint);
+    assert_eq!(lines(cx), [1]);
+}
+
+#[gpui::test]
+fn the_new_version_of_a_comparison_is_the_file_itself(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("compare-edit", &["a.txt", "b.txt"]);
+    let (path, moved) = (folder.0.join("a.txt"), folder.0.join("c.txt"));
+    std::fs::write(&path, "one\ntwo\n").unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let open = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(&path, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    // What each tab says, with a dot if it has unsaved changes, and which is active.
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workspace.read_with(cx, |it, cx| {
+            let pane = it.area.pane.read(cx);
+            let titles = (0..pane.tab_count()).map(|tab| {
+                let dot = if pane.is_tab_modified(tab) {
+                    " •"
+                } else {
+                    ""
+                };
+                format!("{}{dot}", pane.title(tab).unwrap())
+            });
+            (titles.collect::<Vec<_>>(), pane.active_index())
+        })
+    };
+    let on_disk = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+    open(cx);
+    cx.dispatch_action(CompareWithSaved);
+    let diff = active_diff(&workspace, cx);
+    // The keyboard is in it: it is typed in, compared, undone and saved as the file.
+    cx.simulate_input("zero ");
+    let both = ["a.txt •", "a.txt (Saved ↔ Edited) •"].map(String::from);
+    assert_eq!(tabs(cx), (both.to_vec(), Some(1)));
+    let blocks = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        diff.read_with(cx, |it, _| it.blocks.clone())
+    };
+    assert_eq!(blocks(cx), [[0..1, 0..1]]);
+    cx.dispatch_action(xm_editor::Undo);
+    assert!(blocks(cx).is_empty());
+    cx.dispatch_action(xm_editor::Redo);
+    assert_eq!(blocks(cx), [[0..1, 0..1]]);
+    cx.dispatch_action(Save);
+    assert!(blocks(cx).is_empty());
+    assert_eq!(on_disk(&path), "zero one\ntwo\n");
+    let status = workspace.read_with(cx, |it, cx| it.position_status(cx));
+    assert_eq!(status.unwrap(), "1:6");
+
+    // Its own tab is closed: nothing is lost with it, and the file goes on in the comparison.
+    cx.simulate_input("and ");
+    open(cx);
+    assert_eq!(tabs(cx).1, Some(0));
+    cx.dispatch_action(CloseActiveTab);
+    let one = |title: &str| (vec![title.to_owned()], Some(0));
+    assert_eq!(tabs(cx), one("a.txt (Saved ↔ Edited) •"));
+    assert!(!cx.has_pending_prompt());
+    // It is no tab to come back to in the session.
+    let kept = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, cx| it.session_now(cx).tabs.len())
+    };
+    assert_eq!(kept(cx), 0);
+    // What another program changes is seen, and what is moved has its new name.
+    cx.dispatch_action(Save);
+    cx.run_until_parked();
+    std::fs::write(&path, "from elsewhere\n").unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.check_open_files(window, cx)
+    });
+    cx.run_until_parked();
+    let text = |cx: &mut gpui::VisualTestContext| {
+        diff.read_with(cx, |it, cx| it.editors[1].read(cx).buffer().text())
+    };
+    assert_eq!(text(cx), "from elsewhere\n");
+    std::fs::rename(&path, &moved).unwrap();
+    workspace.update(cx, |it, cx| it.move_open_files(&path, &moved, cx));
+    assert_eq!(tabs(cx), one("c.txt (Saved ↔ Edited)"));
+
+    // Closed with changes it asks, as the file's tab does.
+    cx.simulate_input("typed ");
+    cx.dispatch_action(CloseActiveTab);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    assert_eq!(tabs(cx), one("c.txt (Saved ↔ Edited) •"));
+    // Opened, the file has a tab of its own beside it, with the same text.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&moved, window, cx);
+    });
+    let both = ["c.txt (Saved ↔ Edited) •", "c.txt •"].map(String::from);
+    assert_eq!(tabs(cx), (both.to_vec(), Some(1)));
+    assert_eq!(kept(cx), 1);
+    cx.dispatch_action(CloseActiveTab);
+    cx.run_until_parked();
+    cx.dispatch_action(CloseActiveTab);
+    cx.simulate_prompt_answer("Save");
+    assert_eq!(tabs(cx), (vec![], None));
+    assert!(on_disk(&moved).contains("typed "));
+    let is_open = workspace.update(cx, |it, cx| {
+        it.forget_closed_tabs(cx);
+        !it.open_files.is_empty()
+    });
+    assert!(!is_open);
 }
 
 #[gpui::test]

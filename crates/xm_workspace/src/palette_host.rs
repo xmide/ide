@@ -67,9 +67,8 @@ impl Workspace {
         let pane = self.area.pane.read(cx);
         let its = self.area.window == window.window_handle();
         if its && pane.has_focus_inside(window, cx) {
-            let focused = pane.active_view().zip(window.focused(cx));
-            self.palette_over =
-                focused.map(|(view, focused)| (view.entity_id(), focused.downgrade()));
+            let focused = pane.active_id().zip(window.focused(cx));
+            self.palette_over = focused.map(|(view, focused)| (view, focused.downgrade()));
         }
     }
 
@@ -85,8 +84,7 @@ impl Workspace {
                 .into_iter()
                 .for_each(|focused| focused.focus(window)),
             None => {
-                let active = self.area.pane.read(cx).active_view();
-                let active = active.map(|view| view.entity_id());
+                let active = self.area.pane.read(cx).active_id();
                 let over = self.palette_over.take();
                 let over = over.filter(|(view, _)| Some(*view) == active);
                 match over.and_then(|(_, focused)| focused.upgrade()) {

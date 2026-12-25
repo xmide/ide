@@ -5,7 +5,7 @@
 //! A command that tells the user why it cannot go on (Start Debugging, Add Run Configuration)
 //! is not one of them: it is always handled.
 
-use gpui::{Action, AnyView, Context, Div, Window, prelude::*};
+use gpui::{Action, Context, Div, Window, prelude::*};
 
 use crate::debug_control::DebugControl;
 use crate::go_to_line::read_only_text;
@@ -71,12 +71,7 @@ impl Workspace {
         // passed to the active pane.
         let tabs = self.area.pane.read(cx).tab_count();
         let several = self.area.panes.len() > 1;
-        let view = self
-            .area
-            .pane
-            .read(cx)
-            .active_view()
-            .map(AnyView::entity_id);
+        let view = self.area.pane.read(cx).active_id();
         let text = view.is_some_and(|view| self.editor_of(view, cx).is_some());
         let file = self.open_files.iter();
         let file = file
@@ -154,7 +149,9 @@ impl Workspace {
         let outline: Act = |it, _, cx| it.show_outline(cx);
         let root = on::<ShowOutline>(root, true, outline, cx);
 
-        // Breakpoints, which are on a line of a text.
+        // Breakpoints, which are on a line of a text: not while the keyboard is in the old
+        // version of a comparison, whose cursor is on another.
+        let text = text && read_only_text(window, cx).is_none();
         let edit: [Act; 3] = [
             |it, w, cx| it.edit_breakpoint_option(BreakpointOption::Condition, w, cx),
             |it, w, cx| it.edit_breakpoint_option(BreakpointOption::HitCount, w, cx),

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyView, Context, Entity, EntityId, PromptLevel, Task, Window};
+use gpui::{Context, Entity, EntityId, PromptLevel, Task, Window};
 use xm_editor::{Document, Editor};
 use xm_project::{FileFormat, FileStamp};
 
@@ -15,13 +15,7 @@ impl Workspace {
     /// asks where to save, with the system's dialog. Does nothing if the active tab does
     /// not show a text.
     pub fn save_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self
-            .area
-            .pane
-            .read(cx)
-            .active_view()
-            .map(AnyView::entity_id)
-        {
+        if let Some(view) = self.area.pane.read(cx).active_id() {
             self.save_view(view, window, cx).detach();
         }
     }
@@ -117,12 +111,7 @@ impl Workspace {
     /// active tab does not show a text of ours: a custom editor that keeps the file's data
     /// saves it only where it was.
     pub fn save_active_tab_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = self
-            .area
-            .pane
-            .read(cx)
-            .active_view()
-            .map(AnyView::entity_id);
+        let view = self.area.pane.read(cx).active_id();
         let document = view.and_then(|view| Some((view, self.view_document(view, cx)?)));
         if let Some((view, document)) = document {
             self.save_document_as(view, document, window, cx).detach();
@@ -170,10 +159,7 @@ impl Workspace {
         let file = self.open_files.iter().find(|it| it.views.contains(&view));
         let folder = file.and_then(|file| Some(file.path.parent()?.to_path_buf()));
         let folder = folder.unwrap_or_else(|| self.default_save_folder());
-        let title = self.pane_of(view, cx).and_then(|pane| {
-            let pane = pane.read(cx);
-            Some(pane.title(pane.index_of(view)?)?.to_string())
-        });
+        let title = self.name_of_text(view, cx);
         // The dialog is the system's and answers later; the rest runs when it does.
         let answer = cx.prompt_for_new_path(&folder, title.as_deref());
         cx.spawn_in(window, async move |workspace, cx| {
@@ -297,9 +283,9 @@ impl Workspace {
             return;
         }
         for &view in &file.views {
+            self.name_tab_after(view, &path, cx);
             if let Some(pane) = self.pane_of(view, cx) {
                 pane.update(cx, |pane, cx| {
-                    pane.set_title(view, tab_title(&path));
                     pane.set_deleted(view, false);
                     cx.notify();
                 });

@@ -59,7 +59,7 @@ impl Workspace {
     /// serial numbers.
     pub(crate) fn servers_of_active_file(&self, cx: &App) -> Vec<u64> {
         let pane = self.area.pane.read(cx);
-        let view = pane.active_view().map(|view| view.entity_id());
+        let view = pane.active_id();
         let mut files = self.open_files.iter();
         let file = view.and_then(|view| files.find(|file| file.views.contains(&view)));
         let Some(file) = file.and_then(|file| self.routed_file(file, cx)) else {

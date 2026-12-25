@@ -77,8 +77,7 @@ impl Workspace {
         self.activate_pane(&pane, cx);
         // Show the tab the question is about.
         self.update_pane(window, cx, |pane| pane.activate_view(view));
-        let title = self.area.pane.read(cx).active_title().cloned();
-        let title = title.unwrap_or_default();
+        let title = self.name_of_text(view, cx).unwrap_or_default();
 
         let message = format!("Do you want to save the changes you made to {title}?");
         let ask = move |window: &mut Window, cx: &mut App| {
@@ -135,8 +134,7 @@ impl Workspace {
                 workspace.leave_folder(window, cx);
                 for pane in workspace.all_panes() {
                     let pane = pane.read(cx);
-                    let views = (0..pane.tab_count()).filter_map(|index| pane.view(index));
-                    let views: Vec<_> = views.map(|view| view.entity_id()).collect();
+                    let views: Vec<_> = pane.ids().collect();
                     for view in views {
                         workspace.close_view(view, window, cx);
                     }

@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{AnyView, App, Context, Entity, EntityId, Global, SharedString, Window};
+use gpui::{App, Context, Entity, EntityId, Global, SharedString, Window};
 use xm_editor::{
     Document, DocumentEvent, Editor, GutterMarker, MarkerIcon, MarkerLane, MarkerLook, MarkerOwner,
 };
@@ -145,12 +145,7 @@ impl Workspace {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<(Entity<Editor>, PathBuf, usize)> {
-        let view = self
-            .area
-            .pane
-            .read(cx)
-            .active_view()
-            .map(AnyView::entity_id);
+        let view = self.area.pane.read(cx).active_id();
         let editor = view.and_then(|view| self.editor_of(view, cx))?;
         let view = editor.entity_id();
         let mut files = self.open_files.iter();

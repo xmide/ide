@@ -539,12 +539,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let active = self
-            .area
-            .pane
-            .read(cx)
-            .active_view()
-            .map(|it| it.entity_id());
+        let active = self.area.pane.read(cx).active_id();
         let Some(active) = active else {
             return;
         };

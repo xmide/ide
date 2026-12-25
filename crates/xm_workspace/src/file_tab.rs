@@ -189,8 +189,12 @@ impl Workspace {
             .iter()
             .find(|file| self.same_file(&file.path, path))
         {
-            let here = |view: &&EntityId| self.area.pane.read(cx).has_view(**view);
-            let view = *file.views.iter().find(here).unwrap_or(&file.views[0]);
+            let own = self.own_tabs(&file.views, cx);
+            // It is only compared with another version of it: it gets a tab of its own.
+            let Some(&view) = own.first() else {
+                let compared = file.views[0];
+                return self.copy_tab_here(compared, window, cx);
+            };
             // Its tab may be in another pane: go there.
             if let Some(pane) = self.pane_of(view, cx) {
                 self.activate_pane(&pane, cx);
@@ -325,12 +329,12 @@ impl Workspace {
         let Some(view) = self.area.pane.read(cx).active_view().cloned() else {
             return false;
         };
-        match view.clone().downcast::<Editor>() {
-            Ok(editor) => {
+        match self.active_editor(cx) {
+            Some(editor) => {
                 then(self, &editor, cx);
                 true
             }
-            Err(_) => {
+            None => {
                 let message = view.downcast::<FileMessage>().ok();
                 if let Some(message) = message.filter(|message| message.read(cx).reading) {
                     self.wanted_in_editor
@@ -448,7 +452,7 @@ impl Workspace {
         let loaded = loaded_text(read, disk, cx);
         // The user's pane, that of each other window, and what each pane has in front.
         let used: Vec<_> = self.areas().map(|area| area.pane.clone()).collect();
-        let front = |pane: &Entity<Pane>| pane.read(cx).active_view().map(AnyView::entity_id);
+        let front = |pane: &Entity<Pane>| pane.read(cx).active_id();
         let panes = self.all_panes().into_iter();
         let fronts: Vec<_> = panes
             .filter_map(|pane| Some((front(&pane)?, pane)))
@@ -531,7 +535,7 @@ impl Workspace {
         self.activate_pane(&pane, cx);
         // Before the other closes, so that the pane is not left empty in between.
         self.copy_tab_here(shown, window, cx);
-        let copy = pane.read(cx).active_view()?.entity_id();
+        let copy = pane.read(cx).active_id()?;
         self.close_view(view, window, cx);
         pane.update(cx, |pane, cx| {
             if let Some(from) = pane.index_of(copy) {
@@ -556,7 +560,7 @@ impl Workspace {
         let area = self.areas().find(|area| area.panes.contains(&pane))?;
         let its = area.window;
         let focus = message.read(cx).focus_handle.clone();
-        let is_shown = pane.read(cx).active_view().map(AnyView::entity_id) == Some(view);
+        let is_shown = pane.read(cx).active_id() == Some(view);
         let is_in = |window: &Window, cx: &App| {
             focus.is_focused(window) || is_shown && pane.read(cx).has_focus_in_view(window, cx)
         };
@@ -657,18 +661,13 @@ impl Workspace {
         let mut editors = Vec::new();
         for pane in &self.all_panes() {
             let pane = pane.read(cx);
-            let views = (0..pane.tab_count()).filter_map(|index| pane.view(index));
-            let of_document = |editor: &Entity<Editor>| editor.read(cx).document() == document;
-            editors.extend(
-                views
-                    .filter_map(|view| view.clone().downcast::<Editor>().ok())
-                    .filter(of_document),
-            );
+            let its = (0..pane.tab_count()).filter_map(|index| pane.editor(index));
+            let its = its.filter(|editor| editor.read(cx).document() == document);
+            editors.extend(its.cloned());
         }
         editors
     }
 
-    /// The editor in the tab showing `view`, in whichever pane, if that tab shows one.
     /// Tabs are closed inside the pane without telling us, so files whose tab is gone are
     /// forgotten when it matters, by calling this.
     pub(crate) fn forget_closed_tabs(&mut self, cx: &App) {
@@ -708,14 +707,8 @@ impl Workspace {
             }
         }
         for (path, views) in moved {
-            let title = tab_title(&path);
             for &view in &views {
-                if let Some(pane) = self.pane_of(view, cx) {
-                    pane.update(cx, |pane, cx| {
-                        pane.set_title(view, title.clone());
-                        cx.notify();
-                    });
-                }
+                self.name_tab_after(view, &path, cx);
                 // A custom editor may hold the path: it is told the new one.
                 if let Some(editor_moved) = self.editor_moves.get(&view).cloned() {
                     editor_moved(&path, cx);
@@ -760,11 +753,41 @@ impl Workspace {
             .any(|file| self.same_file(&file.path, path))
     }
 
+    /// The text editor of the tab showing `view`, in whichever pane, if it has one: see
+    /// [`Pane::editor`].
     pub(crate) fn editor_of(&self, view: EntityId, cx: &App) -> Option<Entity<Editor>> {
         let pane = self.pane_of(view, cx)?;
         let pane = pane.read(cx);
-        let view = pane.view(pane.index_of(view)?)?.clone();
-        view.downcast::<Editor>().ok()
+        pane.editor(pane.index_of(view)?).cloned()
+    }
+
+    /// What the user knows the text in the tab of `view` by: the name of its file, or the
+    /// title of the tab of one without a file.
+    pub(crate) fn name_of_text(&self, view: EntityId, cx: &App) -> Option<String> {
+        if let Some(file) = self.open_files.iter().find(|it| it.views.contains(&view)) {
+            return Some(tab_title(&file.path));
+        }
+        let pane = self.pane_of(view, cx)?;
+        let pane = pane.read(cx);
+        Some(pane.title(pane.index_of(view)?)?.to_string())
+    }
+
+    /// The tabs of those showing the views `views` of a file that show only it, those of
+    /// the active pane first: not where it is compared.
+    pub(crate) fn own_tabs(&self, views: &[EntityId], cx: &App) -> Vec<EntityId> {
+        let own = views.iter().filter(|view| !self.is_diff(**view, cx));
+        let mut own: Vec<_> = own.copied().collect();
+        own.sort_by_key(|view| !self.area.pane.read(cx).has_view(*view));
+        own
+    }
+
+    /// The file of the tab showing `view` is at `path` now: the tab says so.
+    pub(crate) fn name_tab_after(&mut self, view: EntityId, path: &Path, cx: &mut Context<Self>) {
+        let title = match self.diff_of(view, cx) {
+            Some(diff) => diff.update(cx, |diff, cx| diff.file_moved(path, cx)),
+            None => tab_title(path),
+        };
+        self.set_tab_title(view, title, cx);
     }
 
     /// The line ending remembered for an open file. `None` if the file has no editor tab.

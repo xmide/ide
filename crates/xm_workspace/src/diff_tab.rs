@@ -6,7 +6,9 @@
 //! itself, however each side wraps or folds its lines; and the two scroll as one.
 //!
 //! A version is a text, or that of an open document, which is compared again as it is
-//! edited. There may be none, of a file that was added or deleted. Both sides are read only.
+//! edited. There may be none, of a file that was added or deleted. When the new version is
+//! that of a file open as text, its side is one more editor of the file: the tab is known by
+//! it, and is edited, saved and asked about as a tab of the file. The rest is read only.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -65,6 +67,8 @@ pub(crate) struct DiffTab {
     pub(crate) blocks: Vec<[Range<usize>; 2]>,
     /// The versions of the documents that `blocks` are of.
     compared: Option<[u64; 2]>,
+    /// The version of the new text when the tab was opened.
+    opened: u64,
     /// The versions of the documents that have the colours of their language.
     coloured: [Option<u64>; 2],
     /// The rows of the editors that were last put side by side.
@@ -72,6 +76,9 @@ pub(crate) struct DiffTab {
     /// How far each is scrolled, as last known.
     scrolled: [gpui::Point<Pixels>; 2],
     comparing: Option<Task<()>>,
+    /// The new version is an open file, whose tabs all have the same colours: they are not
+    /// made here.
+    is_file: bool,
     /// The languages are others since the texts being compared were taken.
     is_stale: bool,
     _subscriptions: Vec<Subscription>,
@@ -89,7 +96,13 @@ impl Focusable for DiffTab {
 }
 
 impl DiffTab {
-    pub(crate) fn new(sides: [DiffSide; 2], window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `is_file` is whether the new version is an open file, and may be edited.
+    pub(crate) fn new(
+        sides: [DiffSide; 2],
+        is_file: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut subscriptions = vec![
             // The colours of its language may be there now.
             cx.observe_global::<GrammarRegistry>(|this, cx| {
@@ -107,7 +120,7 @@ impl DiffTab {
                     DiffContent::Text(text) => Editor::new(Buffer::from(text.as_str()), window, cx),
                     _ => Editor::new(Buffer::new(), window, cx),
                 };
-                editor.set_read_only(true);
+                editor.set_read_only(!(is_file && side == 1));
                 if editor.shows_minimap() {
                     editor.toggle_minimap(cx);
                 }
@@ -134,14 +147,17 @@ impl DiffTab {
             editors,
             blocks: Vec::new(),
             compared: None,
+            opened: 0,
             coloured: [None; 2],
             aligned: None,
             scrolled: Default::default(),
             comparing: None,
             is_stale: false,
+            is_file,
             _subscriptions: subscriptions,
         };
         this.take_saved(cx);
+        this.opened = this.editors[1].read(cx).document().read(cx).version();
         this.compare(cx);
         this
     }
@@ -184,7 +200,8 @@ impl DiffTab {
             .each_ref()
             .map(|side| crate::grammars::wanted_language(&side.path, cx));
         let is_nothing = self.sides.each_ref().map(DiffSide::is_nothing);
-        let is_coloured = [0, 1].map(|side| self.coloured[side] == Some(versions[side]));
+        let is_coloured = [0, 1]
+            .map(|side| self.coloured[side] == Some(versions[side]) || self.is_file && side == 1);
         let work = cx.background_spawn(async move {
             let texts = buffers.map(|buffer| buffer.text());
             let mut found = find(&texts, is_nothing);
@@ -243,7 +260,10 @@ impl DiffTab {
             // After a change of the languages these are of the last, and are made again.
             self.coloured[side] = (!self.is_stale).then_some(versions[side]);
         }
-        let is_first = self.compared.is_none();
+        // The user may be somewhere by now, or have typed.
+        let new = self.editors[1].read(cx);
+        let is_untouched = versions[1] == self.opened && new.selection().range() == (0..0);
+        let is_first = self.compared.is_none() && is_untouched;
         (self.blocks, self.compared, self.aligned) = (blocks, Some(versions), None);
         if is_first && !self.blocks.is_empty() {
             self.go_to(0, cx);
@@ -313,6 +333,37 @@ impl DiffTab {
         saved && matches!(new, DiffContent::Edited(its) if its == document)
     }
 
+    /// What its tab says.
+    fn title(&self) -> String {
+        let [old, new] = &self.sides;
+        match old.path == new.path {
+            true => format!("{} ({} ↔ {})", tab_title(&new.path), old.title, new.title),
+            false => format!("{} ↔ {}", tab_title(&old.path), tab_title(&new.path)),
+        }
+    }
+
+    /// The file that is the new version is at `path` now, and so is what is saved of it.
+    /// Returns what the tab says then.
+    pub(crate) fn file_moved(&mut self, path: &Path, cx: &mut Context<Self>) -> String {
+        let DiffContent::Edited(file) = &self.sides[1].content else {
+            return self.title();
+        };
+        let file = file.clone();
+        for side in &mut self.sides {
+            let its = match &side.content {
+                DiffContent::Edited(its) | DiffContent::Saved(its) => Some(its),
+                _ => None,
+            };
+            if its == Some(&file) {
+                side.path = path.to_path_buf();
+            }
+        }
+        // It may be of another language.
+        self.coloured = [None; 2];
+        self.compare(cx);
+        self.title()
+    }
+
     /// How many lines were removed and added.
     fn counts(&self) -> [usize; 2] {
         [0, 1].map(|side| self.blocks.iter().map(|block| block[side].len()).sum())
@@ -378,6 +429,10 @@ impl DiffTab {
         let reasons: Vec<_> = reasons.collect();
         if !reasons.is_empty() {
             return Some(reasons.join("\n").into());
+        }
+        // A file is typed in, also when there is nothing in it.
+        if self.is_file {
+            return None;
         }
         let is_empty = |editor: &Entity<Editor>| editor.read(cx).buffer().is_empty();
         let all_empty = self.editors.iter().all(is_empty);
@@ -602,21 +657,57 @@ fn gaps(
 }
 
 impl Workspace {
-    /// Opens a tab with two versions of a file side by side. Returns the id of its view.
+    /// Opens a tab with two versions of a file side by side. Returns what it is known by. If
+    /// the new one is what is in the editors of an open file, it is one more of them.
     pub fn open_diff(
         &mut self,
         sides: [DiffSide; 2],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::EntityId {
-        let [old, new] = &sides;
-        let name = |path: &Path| tab_title(path);
-        let title = match old.path == new.path {
-            true => format!("{} ({} ↔ {})", name(&new.path), old.title, new.title),
-            false => format!("{} ↔ {}", name(&old.path), name(&new.path)),
+        let shown = match &sides[1].content {
+            DiffContent::Edited(document) => self.editor_of_file(document, cx),
+            _ => None,
         };
-        let tab = cx.new(|cx| DiffTab::new(sides, window, cx));
-        self.open_view_tab(title, CustomEditorView::new(tab, cx), window, cx)
+        let tab = cx.new(|cx| DiffTab::new(sides, shown.is_some(), window, cx));
+        let title = tab.read(cx).title();
+        let Some(shown) = shown else {
+            return self.open_view_tab(title, CustomEditorView::new(tab, cx), window, cx);
+        };
+        let editor = tab.read(cx).editors[1].clone();
+        self.follow_editor(&editor, window, cx);
+        let modified = editor.read(cx).is_modified(cx);
+        let focus_handle = tab.focus_handle(cx);
+        self.area.pane.update(cx, |pane, cx| {
+            pane.open_tab_around(title, tab.into(), editor.clone(), focus_handle);
+            pane.set_modified(editor.entity_id(), modified);
+            cx.notify();
+        });
+        self.add_editor_of_file(&shown, &editor, cx);
+        self.focus_active_tab(window, cx);
+        editor.entity_id()
+    }
+
+    /// A text editor of the open file that has `document`. `None` for one shown by an editor
+    /// of a plugin that works on its text: that one edits it.
+    fn editor_of_file(&self, document: &Entity<Document>, cx: &App) -> Option<Entity<Editor>> {
+        let editors = self.open_files.iter().filter_map(|file| {
+            let view = file.views.iter().filter(|_| file.custom_editor.is_none());
+            view.copied().find_map(|view| self.editor_of(view, cx))
+        });
+        let mut editors = editors.filter(|editor| editor.read(cx).document() == document);
+        editors.next()
+    }
+
+    /// The comparison in the tab known by `view`, if it has one.
+    pub(crate) fn diff_of(&self, view: gpui::EntityId, cx: &App) -> Option<Entity<DiffTab>> {
+        let pane = self.pane_of(view, cx)?;
+        let pane = pane.read(cx);
+        pane.view(pane.index_of(view)?)?.clone().downcast().ok()
+    }
+
+    pub(crate) fn is_diff(&self, view: gpui::EntityId, cx: &App) -> bool {
+        self.diff_of(view, cx).is_some()
     }
 
     /// Compare with Saved: what was changed in the active file since it was saved.
@@ -626,16 +717,14 @@ impl Workspace {
         };
         // The one there is, if it was asked for before.
         let panes = self.all_panes();
-        let mut views = panes.iter().flat_map(|pane| {
-            let pane = pane.read(cx);
-            (0..pane.tab_count()).filter_map(|tab| pane.view(tab).cloned())
-        });
+        let mut views = panes.iter().flat_map(|pane| pane.read(cx).ids());
         let there = views.find(|view| {
-            let diff = view.clone().downcast::<DiffTab>().ok();
+            let diff = self.diff_of(*view, cx);
             diff.is_some_and(|diff| diff.read(cx).is_of_saved(&document))
         });
+        drop(views);
         if let Some(view) = there {
-            return self.show_tab(view.entity_id(), window, cx);
+            return self.show_tab(view, window, cx);
         }
         let side = |title: &'static str, content| DiffSide {
             title: title.into(),
@@ -650,7 +739,7 @@ impl Workspace {
     /// The file of the active tab and its document, if it is shown as text or by an editor
     /// that works on its text.
     pub(crate) fn active_text_file(&self, cx: &App) -> Option<(PathBuf, Entity<Document>)> {
-        let view = self.area.pane.read(cx).active_view()?.entity_id();
+        let view = self.area.pane.read(cx).active_id()?;
         let mut files = self.open_files.iter();
         let file = files.find(|file| file.views.contains(&view))?;
         Some((file.path.clone(), self.view_document(view, cx)?))
@@ -658,8 +747,7 @@ impl Workspace {
 
     /// The comparison of the active tab, if it has one.
     pub(crate) fn active_diff(&self, cx: &App) -> Option<Entity<DiffTab>> {
-        let view = self.area.pane.read(cx).active_view()?.clone();
-        view.downcast().ok()
+        self.diff_of(self.area.pane.read(cx).active_id()?, cx)
     }
 
     /// Next Change and Previous Change.

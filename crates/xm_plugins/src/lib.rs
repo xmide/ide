@@ -476,11 +476,7 @@ impl Plugins {
             let panel = cx.new(|cx| PluginViewPanel::new(plugin_id.to_owned(), shown, cx));
             let data = editor_data(plugin_id, instance, cx);
             let built = CustomEditorView::new(panel.clone(), cx).with_data(data.clone());
-            let before = workspace
-                .pane()
-                .read(cx)
-                .active_view()
-                .map(|view| view.entity_id());
+            let before = workspace.pane().read(cx).active_id();
             workspace.open_view_tab(title, built, window, cx);
             if let Some(saved) = saved {
                 // It has the state it had, and the user stays where they are unless they

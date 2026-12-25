@@ -95,14 +95,15 @@ impl Workspace {
         for view in gone {
             self.close_view(view, window, cx);
         }
-        let here = |view: &&gpui::EntityId| self.area.pane.read(cx).has_view(**view);
-        let Some(view) = kept.iter().find(here).or(kept.first()).copied() else {
-            return;
-        };
-        if let Some(pane) = self.pane_of(view, cx) {
-            self.activate_pane(&pane, cx);
+        match self.own_tabs(&kept, cx).first() {
+            Some(&view) => {
+                if let Some(pane) = self.pane_of(view, cx) {
+                    self.activate_pane(&pane, cx);
+                }
+                self.update_pane(window, cx, |pane| pane.activate_view(view));
+            }
+            None => self.copy_tab_here(kept[0], window, cx),
         }
-        self.update_pane(window, cx, |pane| pane.activate_view(view));
         if let Some(wanted) = wanted {
             self.in_active_editor(cx, wanted);
         } else if let Some(at) = cursor {
