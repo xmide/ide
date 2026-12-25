@@ -323,10 +323,7 @@ impl Workspace {
             return;
         };
         let left = self.window_of_pane(&source);
-        // The pane it leaves goes while its area is the one in use: it may be of another
-        // window, which goes with its last pane.
-        self.activate_pane(&source, cx);
-        self.take_out_empty_pane(&source, window, cx);
+        // In its new pane first: with its tab in none, a file is taken for closed.
         self.activate_pane(target, cx);
         let target = match side {
             Some(side) => self.split_pane(side, window, cx),
@@ -338,6 +335,10 @@ impl Workspace {
             pane.move_tab(last, at.unwrap_or(last));
             cx.notify();
         });
+        // The pane it leaves goes while its area is the one in use: it may be of another
+        // window, which goes with its last pane.
+        self.activate_pane(&source, cx);
+        self.take_out_empty_pane(&source, window, cx);
         self.activate_pane(&target, cx);
         self.focus_active_tab(window, cx);
         self.keep_keyboard_in(left, window, cx);

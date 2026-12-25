@@ -23180,6 +23180,41 @@ fn a_folder_opens_with_the_other_windows_it_had(cx: &mut TestAppContext) {
     assert_eq!(windows(&mut main), 2);
 }
 
+/// The window goes with its only tab when that is dragged to another: its file stays open.
+#[gpui::test]
+fn the_file_of_the_only_tab_of_a_window_stays_open_when_it_goes_to_another(
+    cx: &mut TestAppContext,
+) {
+    let folder = TestFolder::new("only-tab", &["a.txt", "b.txt"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("b.txt");
+    let (workspace, cx) = open_new_window(cx);
+    let main = cx.update(|window, _| window.window_handle());
+    for side in [None, Some(Direction::Right)] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path.with_file_name("a.txt"), window, cx);
+            workspace.open_file(&path, window, cx);
+        });
+        cx.dispatch_action(MoveTabToNewWindow);
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            let from = workspace.area.pane.clone();
+            let to = workspace.main_area().pane.clone();
+            let view = from.read(cx).active_view().unwrap().entity_id();
+            let tab = DraggedTab::new(from.entity_id(), view, "b.txt".into());
+            workspace.drop_tab(&tab, &to, None, side, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| cx.windows()) == [main]);
+        assert_eq!(active_tab(&workspace, cx).0, "b.txt");
+        // Typed in where it is now, and saved to its file.
+        cx.simulate_input("x");
+        cx.dispatch_action(Save);
+        cx.run_until_parked();
+        assert_eq!(active_tab(&workspace, cx), ("b.txt".into(), false));
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "xx");
+}
+
 #[gpui::test]
 fn the_window_a_tab_leaves_still_takes_commands(cx: &mut TestAppContext) {
     let folder = TestFolder::new("window-left", &["a.txt", "b.txt", "c.txt"]);
