@@ -10410,7 +10410,8 @@ fn breadcrumbs_say_where_the_text_is_and_list_what_is_beside_each_part(cx: &mut 
     assert_eq!(picker(cx).as_deref(), Some(&files[..]));
     cx.simulate_keystrokes("down enter");
     assert_eq!(picker(cx), None);
-    assert_eq!(crumbs(&workspace, cx), ["app", "b.card"]);
+    // Its symbols are after them as soon as the server has told them, which may be now.
+    assert_eq!(crumbs(&workspace, cx)[..2], ["app", "b.card"]);
     // On a folder, those beside it; choosing one lists what is in it.
     let tabs = |cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| workspace.area.pane.read(cx).tab_count())
