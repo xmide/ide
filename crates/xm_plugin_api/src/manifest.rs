@@ -130,6 +130,16 @@
 //! [contributes.debuggers.attach.arguments]  # optional: what else it is told with the
 //!                              # attach; in texts, ${root} is the folder that is open
 //!
+//! [contributes.debuggers.ready]  # optional, only with a program: it debugs programs that
+//!                              # wait for the debugger. A run configuration debugged with
+//!                              # an attach of it has its own program started first, as
+//!                              # when it is run, or the command of its debug part, and
+//!                              # the adapter when the program says that it waits
+//!                              # (decision-87)
+//! line = '^Listening on (?<address>\S+)$'  # how a line of what it prints says so: a
+//!                              # regular expression. What a group named in it found is
+//!                              # ${name} in the texts of the configuration's arguments
+//!
 //! [[contributes.debuggers.configurations]]  # optional, only with a program: something
 //!                              # the debugger above can be started on, for the file being
 //!                              # edited; without any, only run configurations start it
@@ -548,6 +558,10 @@ pub struct DebugAdapterContribution {
     pub launch: LaunchFields,
     /// How it is told the process to attach to, if it can be (decision-85).
     pub attach: Option<AttachFields>,
+    /// For a debugger of programs that wait for it (decision-87): the regular expression
+    /// of the line by which such a program says that it waits. What its named groups
+    /// found fills the arguments of the attach.
+    pub ready: Option<String>,
 }
 
 /// How a debug adapter is told, in the arguments of an attach, which process to attach to:
@@ -1260,8 +1274,15 @@ struct RawDebugger {
     install: Option<String>,
     launch: Option<RawLaunch>,
     attach: Option<RawAttach>,
+    ready: Option<RawReady>,
     #[serde(default)]
     configurations: Vec<RawDebugConfiguration>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawReady {
+    line: String,
 }
 
 #[derive(Deserialize)]
@@ -1620,6 +1641,21 @@ fn check_launch(
         env: raw.env,
         env_as_list,
     })
+}
+
+/// Checks the expression of the line by which a program says that it waits for the debugger.
+#[cfg(feature = "host")]
+fn check_ready_line(field: String, line: &str) -> Result<(), ManifestError> {
+    match regex::Regex::new(line) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(invalid(field, error.to_string())),
+    }
+}
+
+/// A plugin does not check them: the IDE does, when it reads the manifest.
+#[cfg(not(feature = "host"))]
+fn check_ready_line(_: String, _: &str) -> Result<(), ManifestError> {
+    Ok(())
 }
 
 /// Checks how a debugger says its adapter is told the process to attach to.
@@ -2077,6 +2113,10 @@ impl Manifest {
                         .attach
                         .map(|raw| check_attach(&|key| field(&format!("attach.{key}")), raw))
                         .transpose()?;
+                    let ready = debugger.ready.map(|raw| raw.line);
+                    if let Some(line) = &ready {
+                        check_ready_line(field("ready.line"), line)?;
+                    }
                     Some(DebugAdapterContribution {
                         program,
                         args: debugger.args.unwrap_or_default(),
@@ -2084,6 +2124,7 @@ impl Manifest {
                         configurations,
                         launch,
                         attach,
+                        ready,
                     })
                 }
                 None => {
@@ -2103,6 +2144,9 @@ impl Manifest {
                     }
                     if debugger.attach.is_some() {
                         return Err(invalid(field("attach"), message));
+                    }
+                    if debugger.ready.is_some() {
+                        return Err(invalid(field("ready"), message));
                     }
                     None
                 }
@@ -2428,6 +2472,9 @@ process = "pid"
 process-format = "text"
 [contributes.debuggers.attach.arguments]
 sourceMap = [["/build", "${root}"]]
+
+[contributes.debuggers.ready]
+line = 'listening on (?<address>\S+)$'
 
 [[contributes.debuggers.configurations]]
 name = "Debug file"
@@ -3418,6 +3465,18 @@ entry = "tiny.wasm"
                 ),
                 "contributes.debuggers[1].attach",
             ),
+            // The line by which a program says that it waits for the debugger.
+            (
+                changed("(?<address>\\S+)$", "(?<address>\\S+$"),
+                "contributes.debuggers[0].ready.line",
+            ),
+            (
+                changed(
+                    "id = \"scripts\"\nlanguages = [\"cmake\"]\n",
+                    "id = \"scripts\"\nlanguages = [\"cmake\"]\n[contributes.debuggers.ready]\nline = \"x\"\n",
+                ),
+                "contributes.debuggers[1].ready",
+            ),
             (
                 changed(
                     "id = \"scripts\"\nlanguages = [\"cmake\"]\n",
@@ -3619,6 +3678,16 @@ entry = "tiny.wasm"
             bare.debuggers[0].adapter.as_ref().unwrap().attach,
             adapter.attach
         );
+        // The line by which a program says that it waits for it; none unless said.
+        assert_eq!(
+            adapter.ready.as_deref(),
+            Some(r"listening on (?<address>\S+)$")
+        );
+        let at = FULL.find("[contributes.debuggers.ready]").unwrap();
+        let rest = FULL[at..].find("\n\n").unwrap();
+        let without = format!("{}{}", &FULL[..at], &FULL[at + rest + 2..]);
+        let without = Manifest::parse(&without).unwrap();
+        assert_eq!(without.debuggers[0].adapter.as_ref().unwrap().ready, None);
         let [file, attach] = &adapter.configurations[..] else {
             panic!("not two configurations");
         };

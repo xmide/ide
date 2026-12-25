@@ -55,6 +55,8 @@ pub struct RunDebug {
     /// What the adapter is told with the request, in its own terms.
     pub arguments: serde_json::Value,
     /// What builds the program, run before the adapter is started (see `debug_builds.rs`).
+    /// With a debugger of programs that wait for it, the program that is started and
+    /// waits, in place of the configuration's own (see `debug_waits.rs`).
     pub build: Option<BuildStep>,
 }
 

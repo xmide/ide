@@ -55,6 +55,7 @@ use crate::debug_builds::DebugBuild;
 use crate::debug_control::DebugControl;
 use crate::debug_stop::{DebugStop, StopAnswer};
 use crate::debug_variables::VariablesAnswer;
+use crate::debug_waits::WaitingRun;
 use crate::missing_program::{
     NeverReady, how_to_get, how_to_get_if_missing, never_ready, not_installed,
 };
@@ -102,6 +103,9 @@ pub struct DeclaredDebugger {
     /// open folder given as `root`: without it, it is not attached to a process the user
     /// chooses among those that run (decision-85).
     pub attach: Option<DebugAttach>,
+    /// For a debugger of programs that wait for it (decision-87): the line by which such
+    /// a program says that it waits. See `debug_waits.rs`.
+    pub ready: Option<regex::Regex>,
 }
 
 /// What an adapter is told with an attach to the process with that id; its texts are
@@ -240,6 +244,9 @@ pub(crate) struct DebugSession {
     started_on: (PathBuf, DebugCandidate),
     /// What built its program, to do it again.
     build: Option<DebugBuild>,
+    /// The run whose program it debugs, where the program was started first and waited
+    /// for it (see `debug_waits.rs`): they end together.
+    waiting: Option<WaitingRun>,
     /// Whether it is to be started again when its adapter has ended.
     restarting: bool,
     /// The ids of the languages its debugger debugs.
@@ -539,6 +546,12 @@ impl Workspace {
                 // What it is run with is what it is debugged with, where its debug part
                 // does not say otherwise and its debugger says how (decision-56).
                 let debugger = Self::debugger_called(owner, &debug.debugger, cx);
+                // A program that waits for the debugger is started first (decision-87).
+                let ready = debugger.as_ref().and_then(|it| it.ready.clone());
+                if let Some(line) = ready.filter(|_| debug.start == DebugStart::Attach) {
+                    let started = self.debug_when_ready(owner, root, run, line, window, cx);
+                    return self.say_debug_refusal(started, cx);
+                }
                 if let Some(debugger) = debugger.filter(|_| debug.start == DebugStart::Launch) {
                     debugger.launch.fill(&mut debug.arguments, &run, root);
                 }
@@ -625,6 +638,14 @@ impl Workspace {
                 Err(format!("{name} is being debugged already: stop it first."))
             }
             false => Ok(()),
+        }
+    }
+
+    /// Keeps with the session `id` the run whose program it debugs.
+    pub(crate) fn waits_for(&mut self, id: DebugSessionId, waiting: WaitingRun) {
+        let mut sessions = self.debug_sessions.iter_mut();
+        if let Some(session) = sessions.find(|session| session.id == id) {
+            session.waiting = Some(waiting);
         }
     }
 
@@ -731,6 +752,7 @@ impl Workspace {
             root,
             started_on,
             build: None,
+            waiting: None,
             restarting: false,
             languages: debugger.languages,
             state: DebugSessionState::Starting,
@@ -968,7 +990,9 @@ impl Workspace {
                     let level = NotificationLevel::Error;
                     notify(Notification::new(level, session.owner_name, text), cx);
                 }
-                if session.restarting {
+                if let Some(waiting) = session.waiting {
+                    self.waited_session_ended(waiting, session.restarting, window, cx);
+                } else if session.restarting {
                     let (file, candidate) = session.started_on;
                     let root = session.root;
                     let build = session.build;

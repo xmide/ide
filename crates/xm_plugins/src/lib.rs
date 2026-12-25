@@ -1864,6 +1864,11 @@ fn register_debuggers(manifest: &Manifest, folder: &Path, cx: &mut App) {
                     serde_json::to_value(arguments).unwrap_or_default()
                 })
             }),
+            // Checked when the manifest was read.
+            ready: adapter
+                .ready
+                .as_deref()
+                .and_then(|line| regex::Regex::new(line).ok()),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     }

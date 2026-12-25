@@ -43,7 +43,10 @@ interface run {
         /// taken as one that cannot be debugged.
         arguments: string,
         /// What builds the program the adapter is told of, if it has to be built: run each
-        /// time before the adapter is started, which is not if it fails.
+        /// time before the adapter is started, which is not if it fails. With a debugger
+        /// of programs that wait for it (`contributes.debuggers.ready`, decision-87), what
+        /// is started and waits, in place of the configuration's own program: the adapter
+        /// is started when it says that it waits, and they end together.
         build: option<build-step>,
     }
 

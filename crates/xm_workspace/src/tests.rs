@@ -14557,6 +14557,7 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.update(|_, cx| {
             let registry = cx.default_global::<DebuggerRegistry>();
@@ -14636,6 +14637,7 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
         configurations: Vec::new(),
         launch: DebugLaunchFields::default(),
         attach: None,
+        ready: None,
     };
     cx.update(|_, cx| {
         let languages = cx.default_global::<LanguageIdRegistry>();
@@ -14807,6 +14809,7 @@ fn a_debug_session_is_sent_the_breakpoints_and_what_it_answers_is_shown(cx: &mut
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -14995,6 +14998,7 @@ fn a_debug_session_is_sent_the_breakpoints_of_the_files_inside_its_folder_only(
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15134,6 +15138,7 @@ fn a_debug_session_follows_what_its_adapter_says_of_a_breakpoint_later(cx: &mut 
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15234,6 +15239,7 @@ fn a_breakpoint_is_shown_on_the_line_a_debug_session_took_it_on(cx: &mut TestApp
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15365,6 +15371,7 @@ fn breakpoint_options_the_adapter_cannot_honour_are_shown_and_not_sent(cx: &mut 
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15496,6 +15503,7 @@ fn start_debugging_asks_once_what_to_debug_a_project_with(cx: &mut TestAppContex
             configurations: configurations.iter().copied().map(configuration).collect(),
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         let registry = cx.default_global::<DebuggerRegistry>();
         registry.register(debugger("card-debug", &["Run", "Attach"]));
@@ -15623,6 +15631,7 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15776,6 +15785,7 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15934,6 +15944,7 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -16114,6 +16125,7 @@ fn what_is_chosen_beside_the_tabs_is_run_stopped_and_debugged(cx: &mut TestAppCo
             configurations: Vec::new(),
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -16309,6 +16321,7 @@ fn the_variables_of_the_chosen_frame_are_listed_and_asked_for_when_opened(cx: &m
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -16459,6 +16472,7 @@ fn declare_game_debuggers(card: &std::path::Path, dice: &std::path::Path, cx: &m
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     }
@@ -16761,6 +16775,7 @@ fn what_a_debug_session_prints_is_kept_in_an_output_channel(cx: &mut TestAppCont
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -19018,6 +19033,7 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
                 env_as_list: true,
             },
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -19182,6 +19198,7 @@ fn what_is_debugged_is_built_first_and_not_debugged_if_that_fails(cx: &mut TestA
             configurations: Vec::new(),
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -19311,6 +19328,175 @@ fn what_is_debugged_is_built_first_and_not_debugged_if_that_fails(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_program_that_waits_for_the_debugger_is_started_first_and_they_end_together(
+    cx: &mut TestAppContext,
+) {
+    let folder = TestFolder::new("debug-waits", &["cards.toml", "a.card"]);
+    let real = folder.0.canonicalize().unwrap();
+    let started = real.join("started.json");
+    let record = format!("--record-start={}", started.display());
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        kinds.register("cards", "deck", cards).unwrap();
+        let all = cx.default_global::<RunConfigurations>();
+        all.register("cards", vec!["deck".into()], |_, _| {})
+            .unwrap();
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-wait".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
+            args: vec![record],
+            configurations: Vec::new(),
+            launch: DebugLaunchFields::default(),
+            attach: None,
+            // How a program of cards says that it waits, and where.
+            ready: Some(regex::Regex::new(r"^waiting on (?<address>\S+)$").unwrap()),
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+    });
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            workspace.update(cx, |workspace, cx| {
+                workspace.refresh_project_roots(cx);
+                workspace.sync_run_roots(cx);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    wait(
+        &|cx| workspace.read_with(cx, |workspace, _| workspace.run_roots().count()) > 0,
+        cx,
+    );
+    // Debugs a program that does `script`, as an attach of the debugger. It is run
+    // otherwise: debugged, the command of its debug part is what is started.
+    let debug = |script: &str, cx: &mut gpui::VisualTestContext| {
+        let serve = RunConfiguration {
+            id: "serve".into(),
+            label: "Serve".into(),
+            program: "sleep".into(),
+            args: vec!["30".into()],
+            cwd: None,
+            env: Vec::new(),
+            debug: Some(RunDebug {
+                debugger: "card-wait".into(),
+                start: DebugStart::Attach,
+                arguments: serde_json::json!({"connect": "tcp://${address}", "to": "${root}"}),
+                build: Some(BuildStep {
+                    program: "sh".into(),
+                    args: vec!["-c".into(), script.into()],
+                    cwd: None,
+                    env: Vec::new(),
+                }),
+            }),
+        };
+        cx.update(|_, cx| {
+            let all = cx.global_mut::<RunConfigurations>();
+            assert!(all.set("cards", &real, vec![serve]));
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.debug_run("cards", &real, "serve", window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let sessions = |cx: &mut gpui::VisualTestContext| -> Vec<xm_project::DebugSessionId> {
+        workspace.read_with(cx, |workspace, _| {
+            let sessions = workspace.debug_sessions();
+            sessions.iter().map(|session| session.id).collect()
+        })
+    };
+    let notified = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        cx.update(|_, cx| {
+            let center = NotificationCenter::global(cx);
+            let texts = center.read(cx).shown().map(|(_, it)| it.text.to_string());
+            texts.collect()
+        })
+    };
+    let status = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.run_status("cards", &real, "serve").cloned()
+        })
+    };
+
+    // It ends without saying that it waits: the user is told, and nothing is debugged.
+    debug("echo waiting for nothing; exit 2", cx);
+    wait(&|cx| !notified(cx).is_empty(), cx);
+    let unsaid = "Serve ended before it said that it waits for the debugger, so it is not \
+                  debugged. \u{201c}Run: Serve\u{201d} in the Output panel has what it printed.";
+    assert_eq!(notified(cx), [unsaid]);
+    assert_eq!(
+        (sessions(cx), status(cx)),
+        (Vec::new(), Some(RunStatus::Exited(Some(2))))
+    );
+
+    // It says so: the adapter is started then, and told what the line said. The program
+    // is a run as any other, and neither is started twice.
+    let waits = "echo up >> log; echo starting; echo waiting on 127.0.0.1:4711; sleep 30";
+    debug(waits, cx);
+    assert_eq!(status(cx), Some(RunStatus::Running));
+    wait(&|cx| sessions(cx).len() == 1 && started.exists(), cx);
+    let told = std::fs::read_to_string(&started).unwrap();
+    let told: serde_json::Value = serde_json::from_str(&told).unwrap();
+    let expected = serde_json::json!({"connect": "tcp://127.0.0.1:4711", "to": "${root}"});
+    assert_eq!(told, expected);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.debug_run("cards", &real, "serve", window, cx);
+    });
+    let twice = "Serve is being debugged already: stop it first.";
+    assert_eq!(notified(cx), [unsaid, twice]);
+
+    // Restarted, the program is started again too, and the session when it waits again.
+    let first = sessions(cx);
+    workspace.update(cx, |workspace, _| workspace.restart_debug_session(first[0]));
+    wait(&|cx| sessions(cx).len() == 1 && sessions(cx) != first, cx);
+    let log = std::fs::read_to_string(real.join("log")).unwrap();
+    assert_eq!(
+        (log.as_str(), status(cx)),
+        ("up\nup\n", Some(RunStatus::Running))
+    );
+
+    // The session ends: the program is stopped.
+    let second = sessions(cx);
+    workspace.update(cx, |workspace, _| workspace.stop_debug_session(second[0]));
+    wait(&|cx| status(cx) == Some(RunStatus::Stopped), cx);
+    assert_eq!(sessions(cx), Vec::new());
+
+    // The program ends: so does the session. A program that is run and not debugged
+    // has to be stopped before it is.
+    workspace.update(cx, |workspace, cx| {
+        assert!(workspace.start_run("cards", &real, "serve", cx));
+    });
+    debug(waits, cx);
+    assert_eq!(
+        notified(cx).last().unwrap(),
+        "Serve is running: stop it first."
+    );
+    workspace.update(cx, |workspace, _| {
+        assert!(workspace.stop_run("cards", &real, "serve"));
+    });
+    wait(&|cx| status(cx) == Some(RunStatus::Stopped), cx);
+    debug(waits, cx);
+    wait(&|cx| sessions(cx).len() == 1, cx);
+    workspace.update(cx, |workspace, _| {
+        assert!(workspace.stop_run("cards", &real, "serve"));
+    });
+    wait(&|cx| sessions(cx).is_empty(), cx);
+    assert_eq!(status(cx), Some(RunStatus::Stopped));
+    assert_eq!(notified(cx).len(), 3);
+}
+
+#[gpui::test]
 fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut TestAppContext) {
     let folder = TestFolder::new("compound-runs", &["app/cards.toml", "app/a.card"]);
     let real = folder.0.canonicalize().unwrap();
@@ -19344,6 +19530,7 @@ fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut Tes
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -19850,6 +20037,7 @@ fn a_run_configuration_is_added_to_the_users_file_from_a_template(cx: &mut TestA
             ..DebugLaunchFields::default()
         },
         attach: None,
+        ready: None,
     };
     let debuggers = [
         declared("card-debug", true, false),
@@ -26762,6 +26950,7 @@ fn a_debugger_is_attached_to_a_running_program_chosen_from_a_list(cx: &mut TestA
                     json!({ "pid": process, "with": id, "cwd": value_of("root") })
                 })
             }),
+            ready: None,
         };
         cx.update(|_, cx| cx.default_global::<DebuggerRegistry>().register(debugger));
     };
@@ -26919,6 +27108,7 @@ fn a_folder_of_another_machine_is_debugged_there(cx: &mut TestAppContext) {
             }],
             launch: DebugLaunchFields::default(),
             attach: None,
+            ready: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });

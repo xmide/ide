@@ -52,6 +52,7 @@ mod debug_panel;
 mod debug_sessions;
 mod debug_stop;
 mod debug_variables;
+mod debug_waits;
 mod decorators;
 mod delete;
 mod detached_window;
@@ -798,6 +799,9 @@ pub struct Workspace {
     debug_sessions: Vec<debug_sessions::DebugSession>,
     /// How many debug sessions this workspace started so far: the id of the last one.
     debug_sessions_started: u64,
+    /// The runs whose sessions were restarted: debugged again once their programs have
+    /// ended (see `debug_waits.rs`).
+    debugged_again: Vec<debug_waits::WaitingRun>,
     /// The session whose stop, controls and status are shown: one of `debug_sessions`,
     /// while there are any.
     selected_debug_session: Option<xm_project::DebugSessionId>,
@@ -1059,6 +1063,7 @@ impl Workspace {
             main_window: window.window_handle(),
             debug_sessions: Vec::new(),
             debug_sessions_started: 0,
+            debugged_again: Vec::new(),
             selected_debug_session: None,
             debug_choices: Vec::new(),
             stopped_line: None,
