@@ -26,6 +26,7 @@
 //! condition = "pages > 3"
 //! ```
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
@@ -149,6 +150,53 @@ pub struct Session {
     /// What the run and debug buttons beside the tabs were chosen to be for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen_run: Option<ChosenRun>,
+    /// How its Source Control view was left.
+    #[serde(default, skip_serializing_if = "SourceControlLayout::is_default")]
+    pub source_control: SourceControlLayout,
+}
+
+/// How the changes of the repositories of a folder are shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceControlLayout {
+    /// The files are under their folders.
+    pub is_tree: bool,
+    /// The repositories that are left out.
+    pub hidden: BTreeSet<ChangesPlace>,
+    /// What does not show what it has.
+    pub closed: BTreeSet<ChangesPlace>,
+}
+
+impl SourceControlLayout {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A repository, a group of its changes, or a file or a folder in one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ChangesPlace {
+    /// The provider: two may have a repository in one folder.
+    pub owner: String,
+    /// The folder of the repository.
+    pub repository: PathBuf,
+    /// The provider's name for the group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// From the folder of the repository, with `/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl ChangesPlace {
+    pub fn of_repository(owner: &str, root: &Path) -> Self {
+        Self {
+            owner: owner.to_owned(),
+            repository: root.to_path_buf(),
+            group: None,
+            path: None,
+        }
+    }
 }
 
 /// What the user chose the run and debug buttons to be for.

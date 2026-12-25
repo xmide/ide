@@ -53,8 +53,8 @@ pub use search::{
     StopsSearch, TextSearch, line_starts, walk_order,
 };
 pub use session::{
-    ChosenRun, DebugChoice, SESSIONS_DIR_VARIABLE, Session, SessionPanes, SessionTab,
-    SessionWindow, sessions_dir,
+    ChangesPlace, ChosenRun, DebugChoice, SESSIONS_DIR_VARIABLE, Session, SessionPanes, SessionTab,
+    SessionWindow, SourceControlLayout, sessions_dir,
 };
 pub use watch::FolderWatcher;
 pub use window_place::WindowPlace;

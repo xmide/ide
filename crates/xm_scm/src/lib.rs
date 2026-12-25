@@ -164,9 +164,13 @@ impl Repositories {
         repository.groups = groups.into_iter().filter(first).collect();
         for group in &mut repository.groups {
             let mut paths = HashSet::new();
-            group
-                .files
-                .retain(|it| is_inside(&it.path) && paths.insert(it.path.clone()));
+            group.files.retain_mut(|it| {
+                let Some(path) = inside(&it.path) else {
+                    return false;
+                };
+                it.path = path;
+                paths.insert(it.path.clone())
+            });
         }
         true
     }
@@ -203,10 +207,15 @@ pub fn repository_of<'a>(
     })
 }
 
-/// Whether `path`, as a provider says it, stays inside the folder it is from.
-fn is_inside(path: &str) -> bool {
-    let mut parts = Path::new(path).components().peekable();
-    parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
+/// `path`, as a provider says it, with one `/` between its parts and none at its ends: a
+/// folder may be said with one after it. `None` if it is not inside the folder it is from.
+fn inside(path: &str) -> Option<String> {
+    let part = |part| match part {
+        Component::Normal(part) => part.to_str(),
+        _ => None,
+    };
+    let parts: Option<Vec<&str>> = Path::new(path).components().map(part).collect();
+    parts.filter(|it| !it.is_empty()).map(|it| it.join("/"))
 }
 
 #[cfg(test)]
@@ -282,6 +291,11 @@ mod tests {
         let kept = [group("staged", &["a", "b/c"]), group("changes", &["a"])];
         assert_eq!(all.get(id).unwrap().groups, kept);
         // All of it is replaced.
+        // A folder may be said with a `/` after it.
+        let said = vec![group("changes", &["nested/", "x//y", "nested", "/", ""])];
+        assert!(all.set_changes("git", id, said));
+        let files = &all.get(id).unwrap().groups[0].files;
+        assert_eq!(files[..], [file("nested"), file("x/y")]);
         assert!(all.set_changes("git", id, vec![group("changes", &[])]));
         assert_eq!(all.get(id).unwrap().groups, [group("changes", &[])]);
 

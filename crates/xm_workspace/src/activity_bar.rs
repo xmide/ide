@@ -11,7 +11,7 @@ use crate::rail::render_badge;
 use crate::tabs::{DOCK_TABS_HEIGHT, EDITOR_TABS_HEIGHT, TabState, tab, tab_row, tab_strip};
 use crate::{
     BottomPanelRegistry, ProblemsPanel, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry,
-    Workspace,
+    SourceControlPanel, Workspace,
 };
 
 /// The docks that show registered panels.
@@ -213,14 +213,7 @@ impl Workspace {
                 false => TabState::Inactive,
             };
             let selector = format!("dock-tab-{}", panel.id);
-            // Each window has its own problems: the registry is of them all.
-            let count = match panel.id.as_ref() {
-                ProblemsPanel::ID => {
-                    let (errors, warnings) = self.problem_counts();
-                    Some(errors + warnings).filter(|count| *count > 0)
-                }
-                _ => panel.badge,
-            };
+            let count = self.panel_badge(&panel.id, panel.badge, cx);
             let badge = count.map(|count| {
                 let selector = format!("dock-tab-badge-{}", panel.id);
                 render_badge(count, &colors).debug_selector(|| selector)
@@ -263,6 +256,20 @@ impl Workspace {
                 let button = self.render_dock_window_button(dock, cx);
                 strip.child(button.flex_none().ml_auto())
             })
+    }
+
+    /// The count that this window shows on a panel: `of_all`, the registry's, which is of
+    /// every window, but for a panel of which each has its own.
+    pub(crate) fn panel_badge(&self, id: &str, of_all: Option<usize>, cx: &App) -> Option<usize> {
+        let count = match id {
+            ProblemsPanel::ID => {
+                let (errors, warnings) = self.problem_counts();
+                errors + warnings
+            }
+            SourceControlPanel::ID => self.change_count(cx),
+            _ => return of_all,
+        };
+        Some(count).filter(|count| *count > 0)
     }
 
     /// The view built for a panel in this window, if it has been shown.

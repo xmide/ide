@@ -173,6 +173,8 @@ mod session;
 mod settings;
 mod settings_tab;
 mod settings_transfer;
+mod source_control_panel;
+mod source_control_rows;
 mod ssh_question;
 mod start_screen;
 mod status_bar;
@@ -301,6 +303,7 @@ pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use settings::{SETTINGS_FILE_VARIABLE, init_settings, user_settings_file};
 pub use settings_tab::Scope as SettingsScope;
 pub use settings_transfer::{InstalledPlugin, InstalledPlugins};
+pub use source_control_panel::SourceControlPanel;
 pub use terminal_panel::TerminalPanel;
 pub use terminal_settings::register_terminal_settings;
 pub use test_explorer::{
@@ -923,6 +926,8 @@ pub struct Workspace {
     run_file_problem_place: diagnostics::ProblemPlace,
     /// What the user chose to run with the buttons beside the tabs.
     chosen_run: Option<RunChoice>,
+    /// How the changes of its repositories are shown.
+    source_control_layout: xm_project::SourceControlLayout,
     /// Those buttons: see [`Workspace::place_run_controls`].
     run_controls: Entity<run_controls::RunControls>,
     /// The programs of run configurations started in this window: the last of each.
@@ -1142,6 +1147,9 @@ impl Workspace {
         // A plugin brought a grammar or took it away, or one is loaded.
         cx.observe_global::<GrammarRegistry>(Self::sync_colours)
             .detach();
+        // What changed in the repositories is counted on the rail, and listed.
+        cx.observe_global::<SourceControl>(|_, cx| cx.notify())
+            .detach();
         // How the tests stand is shown in the gutter of their files.
         cx.observe_global::<Tests>(Self::sync_test_markers).detach();
         cx.observe_global::<Tests>(|_, cx| tests_panel::count_failed_tests(cx))
@@ -1196,6 +1204,7 @@ impl Workspace {
             run_file_problem: None,
             run_file_problem_place: Default::default(),
             chosen_run: None,
+            source_control_layout: Default::default(),
             run_controls,
             runs: Vec::new(),
             run_chains: Vec::new(),

@@ -640,6 +640,7 @@ impl Workspace {
         self.breakpoints = Breakpoints::default();
         self.debug_choices.clear();
         self.chosen_run = None;
+        self.source_control_layout = Default::default();
         // As in a new window: they show with the next folder.
         self.docks().into_iter().for_each(Dock::hide);
         self.docks_await_folder = true;

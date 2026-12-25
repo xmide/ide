@@ -347,6 +347,7 @@ impl Workspace {
             badge,
             ..
         } = panel;
+        let badge = self.panel_badge(&id, badge, cx);
         let labels = self.rail_has_labels(cx);
         let dragged = DraggedPanel {
             id: id.clone(),

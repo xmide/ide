@@ -1,0 +1,627 @@
+//! The Source Control view of the side dock: each repository of the window on its own, with
+//! its head and its changes in the groups its provider puts them in.
+//!
+//! What it shows is the model's ([`SourceControl`]), which knows no tool. What is closed,
+//! whether the files are a list or a tree, and which repositories are hidden is the
+//! window's, kept with the session of its folder. See `source_control_rows.rs` for the rows.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, AnyView, App, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable,
+    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy,
+    SharedString, Subscription, UniformListScrollHandle, WeakEntity, Window, actions, div,
+    prelude::*, px, uniform_list,
+};
+use xm_icons::{Icon, file_icon, folder_icon, icon};
+use xm_project::{ChangesPlace, SourceControlLayout};
+use xm_scm::{ChangedFile, FileState, Head, Repository};
+use xm_theme::{OneLine, ThemeColors};
+
+use crate::rail::render_badge;
+use crate::source_control_rows::{
+    Row, RowKind, belongs_to, forget_closed, hidden_count, info, name_and_folder, place, rows,
+    shown,
+};
+use crate::{ContextMenu, ContextMenuItem, PanelButton, SourceControl, Workspace};
+
+actions!(source_control, [HideRepository, ShowHiddenRepositories]);
+
+/// The side of the picture of a file or a folder.
+const PICTURE: Pixels = px(16.0);
+
+/// The row the user is on.
+struct Selected {
+    /// Where it was: what takes its place when it goes is selected instead.
+    index: usize,
+    place: ChangesPlace,
+}
+
+/// Rows, and what they were made of: [`SourceControl::changes`] and how they are shown.
+type KeptRows = (u64, SourceControlLayout, Rc<Vec<Row>>);
+
+pub struct SourceControlPanel {
+    workspace: WeakEntity<Workspace>,
+    /// It is drawn whenever the window is, and there may be many thousands.
+    rows: RefCell<Option<KeptRows>>,
+    selected: Option<Selected>,
+    context_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    scroll_handle: UniformListScrollHandle,
+    focus_handle: FocusHandle,
+    _changed: Option<Subscription>,
+}
+
+impl Focusable for SourceControlPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+/// The letter and the colour of what happened to a file.
+pub(crate) fn state_mark(state: FileState, colors: &ThemeColors) -> (&'static str, Hsla) {
+    match state {
+        FileState::Modified => ("M", colors.notification_warning),
+        FileState::Added => ("A", colors.test_passed),
+        FileState::Untracked => ("U", colors.test_passed),
+        FileState::Deleted => ("D", colors.test_failed),
+        FileState::Renamed => ("R", colors.notification_info),
+        FileState::Copied => ("C", colors.notification_info),
+        FileState::Conflict => ("!", colors.notification_error),
+    }
+}
+
+/// Where a repository is, in a few words.
+fn head_words(head: &Head) -> String {
+    let mut words = head.name.clone();
+    // How far it is from what it follows.
+    let counts = [(head.ahead, '↑'), (head.behind, '↓')];
+    for (count, sign) in counts.into_iter().filter(|(count, _)| *count > 0) {
+        words.push_str(&format!(" {count}{sign}"));
+    }
+    if let Some(operation) = &head.operation {
+        words.push_str(&format!(" ({operation})"));
+    }
+    words
+}
+
+impl SourceControlPanel {
+    /// The id the panel is registered under.
+    pub const ID: &'static str = "source_control";
+
+    /// What to give [`SidePanelRegistry::register`](crate::SidePanelRegistry::register).
+    pub fn build() -> impl Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> AnyView + 'static {
+        |workspace, _, cx| {
+            cx.new(|cx| {
+                // It is drawn again when the model changes too.
+                let changed = workspace.upgrade();
+                let changed = changed.map(|it| cx.observe(&it, |_, _, cx| cx.notify()));
+                Self {
+                    workspace,
+                    rows: RefCell::default(),
+                    selected: None,
+                    context_menu: None,
+                    scroll_handle: UniformListScrollHandle::new(),
+                    focus_handle: cx.focus_handle(),
+                    _changed: changed,
+                }
+            })
+            .into()
+        }
+    }
+
+    /// What to give [`SidePanelRegistry::set_buttons`](crate::SidePanelRegistry::set_buttons).
+    pub fn buttons() -> Vec<PanelButton> {
+        let tree = |panel: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            panel.change_layout(cx, |layout| layout.is_tree = !layout.is_tree);
+        };
+        let close = |panel: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            let rows = panel.rows(cx);
+            let open = rows.iter().filter(|row| row.is_open.is_some());
+            let places: Vec<_> = open.map(|row| row.place.clone()).collect();
+            panel.change_layout(cx, |layout| layout.closed.extend(places));
+        };
+        let title = "View as Tree or List";
+        vec![
+            PanelButton::new("source-control-tree", title, Icon::Logs, tree),
+            PanelButton::new(
+                "source-control-close-all",
+                "Collapse All",
+                Icon::ChevronsDownUp,
+                close,
+            ),
+        ]
+    }
+
+    fn change_layout(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut SourceControlLayout)) {
+        let _ = self.workspace.update(cx, |workspace, cx| {
+            let mut layout = std::mem::take(&mut workspace.source_control_layout);
+            change(&mut layout);
+            let all: Vec<_> = workspace.repositories(cx).collect();
+            forget_closed(&all, &mut layout);
+            workspace.source_control_layout = layout;
+            workspace.save_session(cx);
+            cx.notify();
+        });
+    }
+
+    /// What `read` says of the repositories of the window and how they are shown.
+    fn with_repositories<T>(
+        &self,
+        cx: &App,
+        read: impl FnOnce(&[&Repository], &SourceControlLayout) -> T,
+    ) -> Option<T> {
+        let workspace = self.workspace.upgrade()?;
+        let workspace = workspace.read(cx);
+        let all: Vec<_> = workspace.repositories(cx).collect();
+        Some(read(&all, &workspace.source_control_layout))
+    }
+
+    fn rows(&self, cx: &App) -> Rc<Vec<Row>> {
+        let changes = cx.try_global::<SourceControl>();
+        let changes = changes.map_or(0, SourceControl::changes);
+        let rows = self.with_repositories(cx, |all, layout| {
+            let mut kept = self.rows.borrow_mut();
+            let is_same = |(of, how, _): &&KeptRows| *of == changes && how == layout;
+            if let Some((_, _, rows)) = kept.as_ref().filter(is_same) {
+                return rows.clone();
+            }
+            let rows = Rc::new(rows(all, layout));
+            *kept = Some((changes, layout.clone(), rows.clone()));
+            rows
+        });
+        rows.unwrap_or_default()
+    }
+
+    fn selected_index(&self, rows: &[Row]) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        // Another row may have the same place: it is the one that was selected first.
+        let is_it = |row: &Row| row.place == selected.place;
+        if rows.get(selected.index).is_some_and(is_it) {
+            return Some(selected.index);
+        }
+        let last = rows.len().checked_sub(1)?;
+        let same = rows.iter().position(|row| row.place == selected.place);
+        Some(same.unwrap_or(selected.index.min(last)))
+    }
+
+    fn select(&mut self, index: usize, rows: &[Row], cx: &mut Context<Self>) {
+        if let Some(row) = rows.get(index) {
+            let place = row.place.clone();
+            self.selected = Some(Selected { index, place });
+            cx.notify();
+        }
+    }
+
+    fn set_open(&mut self, row: &Row, open: bool, cx: &mut Context<Self>) {
+        // Nothing opens or closes the rest.
+        if row.is_open.is_none_or(|is_open| is_open == open) {
+            return;
+        }
+        self.change_layout(cx, |layout| {
+            match open {
+                true => layout.closed.remove(&row.place),
+                false => layout.closed.insert(row.place.clone()),
+            };
+        });
+    }
+
+    /// What a click or Enter does to a row: the file is opened, whatever else closes or
+    /// opens. The keyboard goes to the editor only if `focus_editor`.
+    fn activate(
+        &mut self,
+        index: usize,
+        focus_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.rows(cx);
+        let Some(row) = rows.get(index) else {
+            return;
+        };
+        self.select(index, &rows, cx);
+        let file = match row.kind {
+            RowKind::File(group, file) => self.with_repositories(cx, |all, _| {
+                let repository = all.get(row.repository)?;
+                let file = repository.groups.get(group)?.files.get(file)?;
+                let path = repository.root.join(&file.path);
+                // One kept inside another is a change of that: its own are where it is shown.
+                if let Some(inside) = all.iter().find(|it| it.root == path) {
+                    let place = place(inside);
+                    return Some(Err(rows.iter().position(|row| row.place == place)?));
+                }
+                // There is no file to open of one that was deleted.
+                (file.state != FileState::Deleted).then_some(Ok(path))
+            }),
+            _ => {
+                self.set_open(row, row.is_open == Some(false), cx);
+                None
+            }
+        };
+        let file = match file.flatten() {
+            Some(Err(repository)) => {
+                self.select(repository, &rows, cx);
+                self.scroll_handle
+                    .scroll_to_item(repository, ScrollStrategy::Center);
+                None
+            }
+            Some(Ok(path)) => Some(path),
+            None => None,
+        };
+        let has_file = file.is_some();
+        if let Some(path) = file {
+            let _ = self.workspace.update(cx, |workspace, cx| {
+                workspace.open_file(&path, window, cx);
+            });
+        }
+        if !has_file || !focus_editor {
+            self.focus_handle.focus(window);
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let rows = self.rows(cx);
+        let at = self.selected_index(&rows);
+        let next = match (event.keystroke.key.as_str(), at) {
+            _ if rows.is_empty() => return,
+            ("up", Some(at)) => at.saturating_sub(1),
+            ("down", Some(at)) => (at + 1).min(rows.len() - 1),
+            ("up" | "down", None) => 0,
+            // Closes it, or goes to the row it is under.
+            ("left", Some(at)) if rows[at].is_open != Some(true) => {
+                let depth = rows[at].depth;
+                let above = rows[..at].iter().rposition(|row| row.depth < depth);
+                above.unwrap_or(at)
+            }
+            ("left" | "right", Some(at)) => {
+                self.set_open(&rows[at], event.keystroke.key == "right", cx);
+                at
+            }
+            ("enter", Some(at)) => {
+                self.activate(at, true, window, cx);
+                return cx.stop_propagation();
+            }
+            _ => return,
+        };
+        self.select(next, &rows, cx);
+        self.scroll_handle.scroll_to_item(next, ScrollStrategy::Top);
+        cx.stop_propagation();
+    }
+
+    fn hide_repository(&mut self, _: &HideRepository, _: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selected.as_ref().map(|it| &it.place);
+        let selected = selected.map(|it| ChangesPlace::of_repository(&it.owner, &it.repository));
+        if let Some(repository) = selected {
+            self.change_layout(cx, |layout| layout.hidden.extend([repository]));
+        }
+    }
+
+    fn show_hidden(&mut self, cx: &mut Context<Self>) {
+        // Those that are not in the window now stay hidden: they may be back.
+        let here = self.with_repositories(cx, |all, _| {
+            let places = all.iter().map(|it| place(it));
+            places.collect::<Vec<_>>()
+        });
+        let here = here.unwrap_or_default();
+        self.change_layout(cx, |layout| layout.hidden.retain(|it| !here.contains(it)));
+    }
+
+    /// The menu of the right-click on the row at `index`.
+    fn open_menu(
+        &mut self,
+        index: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.rows(cx);
+        let Some(row) = rows.get(index) else {
+            return;
+        };
+        self.select(index, &rows, cx);
+        self.focus_handle.focus(window);
+        if row.kind != RowKind::Repository {
+            return;
+        }
+        let mut items = vec![ContextMenuItem::new("Hide Repository", HideRepository)];
+        let hidden = self.with_repositories(cx, |all, layout| hidden_count(all, &layout.hidden));
+        if hidden.unwrap_or_default() > 0 {
+            let show = ShowHiddenRepositories;
+            items.push(ContextMenuItem::new("Show Hidden Repositories", show));
+        }
+        let menu = cx.new(|cx| ContextMenu::new(items, position, window, cx));
+        let closed = cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
+            // Not a menu opened since, by a right-click that closed this one.
+            let is_open = this.context_menu.as_ref();
+            if is_open.is_some_and(|(open, _)| open == menu) {
+                this.context_menu = None;
+                // For what was chosen to act on the row.
+                this.focus_handle.focus(window);
+                cx.notify();
+            }
+        });
+        self.context_menu = Some((menu, closed));
+        cx.notify();
+    }
+
+    fn render_rows(
+        &self,
+        rows: &[Row],
+        range: std::ops::Range<usize>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let selected = self.selected_index(rows);
+        let shown = self.with_repositories(cx, |all, layout| {
+            let render = |index: usize| {
+                let row = rows.get(index)?;
+                let line = self.render_line(index, row, selected == Some(index), cx);
+                let words = render_words(row, all, layout.is_tree, cx)?;
+                Some(line.children(words).into_any_element())
+            };
+            range.filter_map(render).collect()
+        });
+        shown.unwrap_or_default()
+    }
+
+    /// A row without its words.
+    fn render_line(
+        &self,
+        index: usize,
+        row: &Row,
+        is_selected: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let colors = xm_theme::colors(cx);
+        let mark = row.is_open.map(|is_open| {
+            let mark = match is_open {
+                true => Icon::ChevronDown,
+                false => Icon::ChevronRight,
+            };
+            icon(mark, px(14.0), colors.text_muted)
+        });
+        div()
+            .id(("source-control-row", index))
+            .debug_selector(|| format!("source-control-row-{index}"))
+            .w_full()
+            .h(px(24.0))
+            .pl(px(8.0 + 12.0 * row.depth as f32))
+            .pr_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .when(is_selected, |line| {
+                line.bg(colors.list_selection_background)
+            })
+            .hover(|line| line.bg(colors.list_selection_background))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.activate(index, false, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_menu(index, event.position, window, cx);
+                    // The menu has the keyboard: the press does not give it to the dock.
+                    cx.stop_propagation();
+                }),
+            )
+            .children(mark)
+    }
+
+    /// What is said where there are no rows.
+    pub(crate) fn nothing(&self, cx: &App) -> &'static str {
+        let workspace = self.workspace.upgrade();
+        let workspace = workspace.as_ref().map(|it| it.read(cx));
+        let has_folder = workspace.is_some_and(|it| it.project().is_some());
+        let has_repository = workspace.is_some_and(|it| it.repositories(cx).next().is_some());
+        let has_provider = cx
+            .try_global::<SourceControl>()
+            .is_some_and(SourceControl::has_providers);
+        match (has_folder, has_provider, has_repository) {
+            (false, ..) => "Open a folder to see what changed in its repositories.",
+            (_, false, _) => "No plugin for source control is running.",
+            (.., false) => "There is no repository in this folder.",
+            (.., true) => "Nothing is known yet of the repository in this folder.",
+        }
+    }
+
+    /// The rows as text, for tests: the selected one after a `>`.
+    #[cfg(test)]
+    pub(crate) fn row_texts(&self, cx: &App) -> Vec<String> {
+        let rows = self.rows(cx);
+        let selected = self.selected_index(&rows);
+        let told = self.with_repositories(cx, |all, layout| {
+            let text = |(index, row): (usize, &Row)| {
+                let of = all[row.repository];
+                let mark = if selected == Some(index) { "> " } else { "" };
+                let text = match &row.kind {
+                    RowKind::Repository => repository_words(of, all).join(" "),
+                    RowKind::Group(at) => {
+                        let group = &of.groups[*at];
+                        format!("{} {}", group.label, group.files.len())
+                    }
+                    RowKind::Folder(_, name) => format!("{name}/"),
+                    RowKind::File(group, at) => {
+                        let file = &of.groups[*group].files[*at];
+                        let (letter, _) = state_mark(file.state, &xm_theme::colors(cx));
+                        let (name, folder) = file_words(file, layout.is_tree);
+                        format!("{letter} {name} {folder}").trim_end().to_owned()
+                    }
+                };
+                format!("{}{mark}{text}", "  ".repeat(row.depth))
+            };
+            rows.iter().enumerate().map(text).collect()
+        });
+        told.unwrap_or_default()
+    }
+
+    /// The labels of the menu, if it is open, for tests.
+    #[cfg(test)]
+    pub(crate) fn menu_labels(&self, cx: &App) -> Option<Vec<String>> {
+        let (menu, _) = self.context_menu.as_ref()?;
+        Some(menu.read(cx).labels())
+    }
+}
+
+/// What the row of a repository says: its name, where it is and what it belongs to.
+fn repository_words(repository: &Repository, all: &[&Repository]) -> Vec<String> {
+    let Some(info) = info(repository) else {
+        return Vec::new();
+    };
+    let name = Some(info.name.clone());
+    let head = info.head.as_ref().map(head_words);
+    let words = [name, head, belongs_to(repository, all)];
+    words.into_iter().flatten().collect()
+}
+
+/// The name of a file, and what is said after it: its folder, unless it is under it, and
+/// where it was before.
+fn file_words(file: &ChangedFile, is_tree: bool) -> (SharedString, SharedString) {
+    let (name, folder) = name_and_folder(file);
+    let folder = if is_tree { "" } else { folder };
+    let from = file.original_path.as_ref().map(|from| format!("← {from}"));
+    let words = [folder, from.as_deref().unwrap_or_default()];
+    let words: Vec<_> = words.into_iter().filter(|it| !it.is_empty()).collect();
+    (name.to_owned().into(), words.join(" ").into())
+}
+
+/// The words of a row, with its picture. `None` if what it is about is gone.
+fn render_words(
+    row: &Row,
+    all: &[&Repository],
+    is_tree: bool,
+    cx: &App,
+) -> Option<Vec<AnyElement>> {
+    let colors = xm_theme::colors(cx);
+    let repository = *all.get(row.repository)?;
+    // What is beside a name gives way before the name does.
+    let muted = |words: SharedString| {
+        let mut words = div().one_line().child(words);
+        words.style().flex_shrink = Some(1000.0);
+        words.min_w_0().text_color(colors.text_muted)
+    };
+    let end = || div().flex_1().into_any_element();
+    let theme = crate::icon_themes::icon_theme(cx);
+    let theme = theme.as_deref();
+    let is_light = xm_theme::theme(cx).appearance == xm_theme::Appearance::Light;
+    let words = match &row.kind {
+        RowKind::Repository => {
+            let mut words = repository_words(repository, all).into_iter();
+            let name = div().min_w_0().one_line().font_weight(FontWeight::SEMIBOLD);
+            let changes = repository.groups.iter().map(|it| it.files.len()).sum();
+            let badge = (changes > 0).then(|| render_badge(changes, &colors).into_any_element());
+            let name = name.child(words.next()?).into_any_element();
+            let words = words.map(|it| muted(it.into()).into_any_element());
+            let words = std::iter::once(name).chain(words).chain([end()]);
+            words.chain(badge).collect()
+        }
+        RowKind::Group(at) => {
+            let group = repository.groups.get(*at)?;
+            let label = div().min_w_0().one_line().child(group.label.clone());
+            let count = render_badge(group.files.len(), &colors);
+            vec![label.into_any_element(), end(), count.into_any_element()]
+        }
+        RowKind::Folder(_, name) => {
+            let picture = folder_icon(row.is_open == Some(true), theme);
+            let name = div().min_w_0().one_line().child(name.clone());
+            vec![
+                picture.image(PICTURE, is_light).into_any_element(),
+                name.into_any_element(),
+            ]
+        }
+        RowKind::File(group, at) => {
+            let file = repository.groups.get(*group)?.files.get(*at)?;
+            let (letter, color) = state_mark(file.state, &colors);
+            let (name, after) = file_words(file, is_tree);
+            let of_plugin = crate::language_icon(&name, cx);
+            let plugins_first = crate::themes::plugin_icons_first(cx);
+            let picture = file_icon(&name, theme, of_plugin.as_ref(), plugins_first);
+            let is_gone = file.state == FileState::Deleted;
+            let name = div().min_w_0().one_line().text_color(color).child(name);
+            let name = name.when(is_gone, |name| name.line_through());
+            let letter = div().flex_none().text_color(color).child(letter);
+            vec![
+                picture.image(PICTURE, is_light).into_any_element(),
+                name.into_any_element(),
+                muted(after).text_xs().into_any_element(),
+                end(),
+                letter.into_any_element(),
+            ]
+        }
+    };
+    Some(words)
+}
+
+impl Workspace {
+    /// How many changes the repositories in the view have: a file in two groups is two.
+    pub(crate) fn change_count(&self, cx: &App) -> usize {
+        let all: Vec<_> = self.repositories(cx).collect();
+        let shown = shown(&all, &self.source_control_layout.hidden).into_iter();
+        let groups = shown.flat_map(|(at, _)| &all[at].groups);
+        groups.map(|group| group.files.len()).sum()
+    }
+}
+
+impl Render for SourceControlPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = xm_theme::colors(cx);
+        let rows = self.rows(cx);
+        let hidden = self.with_repositories(cx, |all, layout| hidden_count(all, &layout.hidden));
+        let hidden = hidden.unwrap_or_default();
+        let nothing = (rows.is_empty() && hidden == 0).then(|| {
+            let nothing = div().debug_selector(|| "source-control-nothing".into());
+            let nothing = nothing.p_2().text_color(colors.text_muted);
+            nothing.child(self.nothing(cx))
+        });
+        // Where they went, and how they come back.
+        let hidden = (hidden > 0).then(|| {
+            let words = match hidden {
+                1 => "1 repository is hidden. Show it".into(),
+                count => format!("{count} repositories are hidden. Show them"),
+            };
+            div()
+                .id("source-control-hidden")
+                .debug_selector(|| "source-control-hidden".into())
+                .flex_none()
+                .p_2()
+                .text_color(colors.text_muted)
+                .cursor_pointer()
+                .hover(|it| it.text_color(colors.text))
+                .on_click(cx.listener(|this, _, _, cx| this.show_hidden(cx)))
+                .child(words)
+        });
+        let list = uniform_list("source-control", rows.len(), {
+            cx.processor(move |this, range, _, cx| this.render_rows(&rows, range, cx))
+        });
+        div()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_action(cx.listener(Self::hide_repository))
+            .on_action(cx.listener(|this, _: &ShowHiddenRepositories, _, cx| this.show_hidden(cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    // Not to the dock around it.
+                    this.focus_handle.focus(window);
+                    cx.stop_propagation();
+                }),
+            )
+            .flex()
+            .flex_col()
+            .text_size(px(13.0))
+            .children(nothing)
+            .child(list.track_scroll(self.scroll_handle.clone()).flex_1())
+            .children(hidden)
+            .children(
+                self.context_menu
+                    .as_ref()
+                    .map(|(menu, _)| ContextMenu::overlay(menu, cx)),
+            )
+    }
+}

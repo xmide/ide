@@ -248,6 +248,7 @@ impl Workspace {
         session.breakpoints = self.breakpoints.saved();
         session.debug_choices = self.debug_choices.clone();
         session.chosen_run = self.chosen_run.as_ref().map(RunChoice::to_saved);
+        session.source_control = self.source_control_layout.clone();
         // The panel still waited for, before the one shown in its place meanwhile.
         let panel = self.wanted_bottom_panel.as_ref();
         let panel = panel.or(self.active_bottom_panel.as_ref());
@@ -495,6 +496,8 @@ impl Workspace {
         self.debug_choices = choices.unwrap_or_default();
         let chosen = saved.as_ref().and_then(|saved| saved.chosen_run.as_ref());
         self.chosen_run = chosen.map(RunChoice::from_saved);
+        let layout = saved.as_ref().map(|saved| saved.source_control.clone());
+        self.source_control_layout = layout.unwrap_or_default();
         let Some(saved) = saved else {
             return;
         };

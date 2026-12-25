@@ -31473,3 +31473,205 @@ fn a_file_that_is_not_in_a_version_or_not_text_is_said_so(cx: &mut TestAppContex
     cx.run_until_parked();
     assert_eq!(tabs(cx), before - 1);
 }
+
+#[gpui::test]
+fn each_repository_shows_its_changes_and_how_they_are_shown_is_kept(cx: &mut TestAppContext) {
+    use xm_scm::{ChangeGroup, ChangedFile, FileState, Head, RepositoryInfo, RepositoryKind};
+    let files = ["w/red/.deck", "w/blue/.deck", "w/blue/src/a.card"];
+    let base = TestFolder::new("source-control", &files);
+    let home = base.0.canonicalize().unwrap();
+    let sessions = home.join("sessions");
+    cx.update(|cx| cx.set_global(SessionStore(sessions)));
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let panels = cx.global_mut::<SidePanelRegistry>();
+        let build = SourceControlPanel::build();
+        let id = SourceControlPanel::ID;
+        let icon = xm_icons::Icon::GitBranch;
+        panels.register(id, "Changes", icon, build).unwrap();
+        panels.set_buttons(id, SourceControlPanel::buttons());
+    });
+    workspace.update(cx, |workspace, cx| {
+        workspace.select_panel(&SourceControlPanel::ID.into(), cx);
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(700.0)));
+    let panel_of = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        let view = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.active_panel_view(window, cx).unwrap()
+        });
+        view.downcast::<SourceControlPanel>().unwrap()
+    };
+    let panel = panel_of(&workspace, cx);
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| panel.row_texts(cx))
+    };
+    assert!(rows(cx).is_empty());
+    assert!(cx.debug_bounds("source-control-nothing").is_some());
+    let nothing = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| panel.nothing(cx).to_owned())
+    };
+    assert!(nothing(cx).starts_with("Open a folder"));
+
+    let asked = cx.update(|_, cx| deck_provider("acme", &home, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(home.join("w"), window, cx).unwrap();
+    });
+    wait_until(&workspace, "the repositories", cx, &|_| {
+        asked.borrow().len() == 2
+    });
+    // Until its provider speaks of one, it is not there.
+    assert!(rows(cx).is_empty());
+    assert!(nothing(cx).starts_with("Nothing is known yet"));
+    let say = |root: &str,
+               parent: Option<&str>,
+               files: &[(&str, FileState)],
+               cx: &mut gpui::VisualTestContext| {
+        let file = |(path, state): &(&str, FileState)| ChangedFile {
+            path: path.to_string(),
+            state: *state,
+            original_path: (*state == FileState::Renamed).then(|| "old.card".into()),
+        };
+        let group = ChangeGroup {
+            id: "changes".into(),
+            label: "Changes".into(),
+            files: files.iter().map(file).collect(),
+        };
+        let info = RepositoryInfo {
+            name: root.into(),
+            kind: parent.map_or(RepositoryKind::Main, |_| RepositoryKind::Worktree),
+            parent: parent.map(|parent| home.join("w").join(parent)),
+            head: Some(Head {
+                name: "main".into(),
+                ahead: 2,
+                ..Default::default()
+            }),
+        };
+        cx.update(|_, cx| {
+            let all = cx
+                .default_global::<crate::SourceControl>()
+                .repositories_mut();
+            let id = all.at("acme", &home.join("w").join(root)).unwrap().id;
+            all.set_info("acme", id, info);
+            all.set_changes("acme", id, vec![group]);
+        });
+        cx.run_until_parked();
+    };
+    let red = [
+        ("deep/new.card", FileState::Renamed),
+        ("gone.card", FileState::Deleted),
+    ];
+    say("red", Some("blue"), &red, cx);
+    // The only one is no level; and it says what it belongs to.
+    let badge = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, cx| {
+            it.panel_badge(SourceControlPanel::ID, None, cx)
+        })
+    };
+    let expected = [
+        "red main 2↑ worktree of blue",
+        "Changes 2",
+        "  R new.card deep ← old.card",
+        "  D gone.card",
+    ];
+    assert_eq!(rows(cx), expected);
+    assert_eq!(badge(cx), Some(2));
+    assert!(cx.debug_bounds("rail-badge-source_control").is_some());
+    say("blue", None, &[("src/a.card", FileState::Modified)], cx);
+    let expected = [
+        "blue main 2↑",
+        "  Changes 1",
+        "    M a.card src",
+        "  red main 2↑ worktree of blue",
+        "    Changes 2",
+        "      R new.card deep ← old.card",
+        "      D gone.card",
+    ];
+    assert_eq!(rows(cx), expected);
+    assert_eq!(badge(cx), Some(3));
+
+    // A click opens the file, and the keyboard stays: Down, Up, Left and Right walk the rows.
+    let row = |index: usize, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let name = format!("source-control-row-{index}").leak();
+        cx.debug_bounds(name).unwrap().center()
+    };
+    let at = row(2, cx);
+    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.run_until_parked();
+    let title = workspace.read_with(cx, |it, cx| it.area.pane.read(cx).active_title().cloned());
+    assert_eq!(title.unwrap(), "a.card");
+    cx.simulate_keystrokes("left left");
+    assert!(rows(cx).iter().any(|row| row == "  > Changes 1"));
+    assert_eq!(rows(cx).len(), 6);
+    cx.simulate_keystrokes("up");
+    assert_eq!(rows(cx)[0], "> blue main 2↑");
+
+    // Hidden from the menu of its row, the other is the only one; and shown again.
+    let at = row(0, cx);
+    right_click(at, cx);
+    let labels = panel.read_with(cx, |panel, cx| panel.menu_labels(cx));
+    assert_eq!(labels.unwrap(), ["Hide Repository"]);
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(rows(cx)[0], "> red main 2↑ worktree of blue");
+    assert_eq!(badge(cx), Some(2));
+    let tree = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let at = cx.debug_bounds("source-control-tree").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+    };
+    tree(cx);
+    assert_eq!(rows(cx)[2..4], ["  deep/", "    R new.card ← old.card"]);
+
+    // Another window with the folder shows them as they were left.
+    let handle = cx.add_window(Workspace::new);
+    let other = handle.root(cx).unwrap();
+    let _ = handle.update(cx, |other, window, cx| {
+        other.open_folder(home.join("w"), window, cx).unwrap();
+    });
+    let layout = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.source_control_layout.clone())
+    };
+    let kept = layout(&other, cx);
+    assert_eq!(kept, layout(&workspace, cx));
+    assert!(kept.is_tree && kept.hidden.len() == 1 && kept.closed.len() == 1);
+    cx.run_until_parked();
+    let at = cx.debug_bounds("source-control-hidden").unwrap().center();
+    cx.simulate_click(at, gpui::Modifiers::default());
+    assert_eq!(rows(cx).len(), 7);
+
+    // A file that took the place of a folder: each row is walked over, and what is under a
+    // repository that is a change of another is shown there.
+    let odd = [
+        ("a", FileState::Deleted),
+        ("a/b", FileState::Added),
+        ("z", FileState::Untracked),
+    ];
+    say("red", None, &odd, cx);
+    say("blue", None, &[("", FileState::Added)], cx);
+    let expected = [
+        "blue main 2↑",
+        "  Changes 0",
+        "red main 2↑",
+        "  Changes 3",
+        "    a/",
+        "      A b",
+        "    D a",
+        "    U z",
+    ];
+    let shown: Vec<String> = rows(cx).iter().map(|row| row.replace("> ", "")).collect();
+    assert_eq!(shown, expected);
+    let at = row(5, cx);
+    right_click(at, cx);
+    cx.simulate_keystrokes("down down");
+    assert_eq!(rows(cx)[7], "    > U z");
+
+    // What is of one folder is not of the next.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .open_folder(home.join("w/red"), window, cx)
+            .unwrap();
+    });
+    assert_eq!(layout(&workspace, cx), Default::default());
+}

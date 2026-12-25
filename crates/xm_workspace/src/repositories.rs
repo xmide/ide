@@ -80,6 +80,8 @@ pub struct SourceControl {
     providers: Vec<Provider>,
     /// How many times the providers changed.
     version: u64,
+    /// Goes up when the repositories, or what is said of them, may be others.
+    changes: u64,
     repositories: Repositories,
     /// The windows that have each repository, by its owner and its folder.
     windows: HashMap<Key, Vec<Holder>>,
@@ -147,6 +149,7 @@ impl SourceControl {
         let before = self.providers.len();
         self.providers.retain(|it| *it.markers.owner != *owner);
         self.repositories.close_all_of(owner);
+        self.changes += 1;
         let all = &self.repositories;
         self.opened_for.retain(|id, _| all.get(*id).is_some());
         let removed = self.providers.len() != before;
@@ -154,6 +157,15 @@ impl SourceControl {
             self.version += 1;
         }
         removed
+    }
+
+    /// A number that is another once the repositories, or what is said of them, are.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    pub fn has_providers(&self) -> bool {
+        !self.providers.is_empty()
     }
 
     /// The name the user knows the provider `owner` by.
@@ -168,6 +180,7 @@ impl SourceControl {
 
     /// For what a provider says of them.
     pub fn repositories_mut(&mut self) -> &mut Repositories {
+        self.changes += 1;
         &mut self.repositories
     }
 
@@ -185,6 +198,7 @@ impl SourceControl {
         before: &[Key],
         found: Vec<Found>,
     ) -> (Vec<Key>, Asked) {
+        self.changes += 1;
         for key in before {
             if let Some(holders) = self.windows.get_mut(key) {
                 holders.retain(|it| it.window != window);

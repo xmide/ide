@@ -18,8 +18,8 @@ use xm_settings::SettingsRegistry;
 use xm_workspace::{
     BottomPanelRegistry, CallHierarchyPanel, DebugPanel, Explorer, OpenRecent, OpenSettings,
     OpenSettingsFile, OutlinePanel, OutputPanel, ProblemsPanel, RecentFolder, ReferencesPanel,
-    SearchPanel, SecondarySidePanelRegistry, SettingsScope, SidePanelRegistry, StatusAlignment,
-    StatusBarRegistry, TerminalPanel, TestsPanel, ThemeChoices, Workspace,
+    SearchPanel, SecondarySidePanelRegistry, SettingsScope, SidePanelRegistry, SourceControlPanel,
+    StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel, ThemeChoices, Workspace,
 };
 
 actions!(
@@ -231,6 +231,14 @@ fn init_contributions(cx: &mut App) {
                 SearchPanel::build(),
             )
         })
+        .and_then(|()| {
+            panels.register(
+                SourceControlPanel::ID,
+                "Changes",
+                Icon::GitBranch,
+                SourceControlPanel::build(),
+            )
+        })
         .and_then(|()| panels.register(DebugPanel::ID, "Debug", Icon::Bug, DebugPanel::build()))
         .and_then(|()| {
             panels.register(
@@ -243,6 +251,7 @@ fn init_contributions(cx: &mut App) {
         .expect("built-in panel ids are unique");
     panels.set_buttons(Explorer::ID, Explorer::buttons());
     panels.set_buttons(SearchPanel::ID, SearchPanel::buttons());
+    panels.set_buttons(SourceControlPanel::ID, SourceControlPanel::buttons());
     panels.set_buttons(TestsPanel::ID, TestsPanel::buttons());
     panels.set_buttons(DebugPanel::ID, DebugPanel::buttons());
     cx.set_global(panels);
