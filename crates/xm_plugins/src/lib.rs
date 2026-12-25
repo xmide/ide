@@ -1937,6 +1937,7 @@ fn register_debuggers(manifest: &Manifest, folder: &Path, cx: &mut App) {
                 .ready
                 .as_deref()
                 .and_then(|line| regex::Regex::new(line).ok()),
+            apply_changes: adapter.apply_changes.clone(),
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     }
@@ -2230,6 +2231,7 @@ mod tests {
             languages = ["card"]
             program = "bin/card-dap"
             args = ["--stdio"]
+            apply-changes = "hotReload"
 
             [contributes.debuggers.attach]
             process = "processId"
@@ -2258,6 +2260,7 @@ mod tests {
             assert_eq!(debugger.languages, ["card"]);
             assert_eq!(debugger.program, "/plugins/debug/bin/card-dap");
             assert_eq!(debugger.args, ["--stdio"]);
+            assert_eq!(debugger.apply_changes.as_deref(), Some("hotReload"));
             let [attach] = &debugger.configurations[..] else {
                 panic!("not one configuration");
             };

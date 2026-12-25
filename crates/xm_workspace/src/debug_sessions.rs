@@ -52,6 +52,7 @@ pub use xm_dap::Start as DebugStart;
 
 use crate::breakpoint_edit::BreakpointOption;
 use crate::debug_builds::DebugBuild;
+use crate::debug_changes::CodeChanges;
 use crate::debug_control::DebugControl;
 use crate::debug_stop::{DebugStop, StopAnswer};
 use crate::debug_variables::VariablesAnswer;
@@ -106,6 +107,9 @@ pub struct DeclaredDebugger {
     /// For a debugger of programs that wait for it (decision-87): the line by which such
     /// a program says that it waits. See `debug_waits.rs`.
     pub ready: Option<regex::Regex>,
+    /// The request of its adapter that applies changed code to the program (decision-93),
+    /// if it has one. See `debug_changes.rs`.
+    pub apply_changes: Option<String>,
 }
 
 /// What an adapter is told with an attach to the process with that id; its texts are
@@ -234,7 +238,7 @@ pub struct RunningDebugSession {
 pub(crate) struct DebugSession {
     pub(crate) id: DebugSessionId,
     owner: Arc<str>,
-    owner_name: SharedString,
+    pub(crate) owner_name: SharedString,
     debugger: Arc<str>,
     pub(crate) configuration: SharedString,
     /// The folder its adapter runs in.
@@ -270,6 +274,8 @@ pub(crate) struct DebugSession {
     /// By file, what the adapter calls the breakpoints in its last answer that counts:
     /// its id of each. None for a file whose breakpoints were sent and not answered yet.
     adapter_ids: HashMap<PathBuf, Vec<(i64, BreakpointId)>>,
+    /// The changed code it was asked to apply.
+    pub(crate) changes: CodeChanges,
     /// Dropping it ends the process, unless it was told to stop.
     pub(crate) adapter: DebugAdapter,
     /// Where what happens to the session on other threads is put.
@@ -281,7 +287,7 @@ pub(crate) struct DebugSession {
 /// Who prints to the channel of a session. What one prints never goes on with a line that
 /// another left open.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Printer {
+pub(crate) enum Printer {
     Program,
     Debugger,
     /// The debugger too, with something the user should not miss: a whole text each time,
@@ -292,7 +298,7 @@ enum Printer {
 
 impl DebugSession {
     /// Adds what `printer` printed to the channel of the session.
-    fn print(&mut self, printer: Printer, text: &str, cx: &mut App) {
+    pub(crate) fn print(&mut self, printer: Printer, text: &str, cx: &mut App) {
         if text.is_empty() {
             return;
         }
@@ -321,6 +327,8 @@ pub(crate) enum SessionNews {
     /// The threads of the running program, asked for in order to pause it. `None` if the
     /// adapter refused, or is gone.
     ThreadsToPause(Option<Value>),
+    /// The adapter answered the request to apply changed code: why not, if it refused.
+    ChangesApplied(Result<Value, String>),
 }
 
 /// The adapter answered a request with the breakpoints of a file.
@@ -759,6 +767,9 @@ impl Workspace {
                     SessionNews::ThreadsToPause(body) => {
                         workspace.threads_to_pause_answered(id, body.as_ref());
                     }
+                    SessionNews::ChangesApplied(answer) => {
+                        workspace.changes_applied(id, answer, cx);
+                    }
                 });
                 if handled.is_err() {
                     break;
@@ -797,6 +808,7 @@ impl Workspace {
             breakpoints_sent: HashMap::new(),
             breakpoint_requests: 0,
             adapter_ids: HashMap::new(),
+            changes: CodeChanges::default(),
             adapter,
             news,
             _events: listening,
@@ -1039,8 +1051,13 @@ impl Workspace {
 impl DebugSession {
     /// Whether it stops in `file`, named as by `Workspace::debug_place` and written in
     /// `language`: a language of its debugger, and a file inside the folder it runs in.
-    fn stops_in(&self, language: &str, file: &Path) -> bool {
+    pub(crate) fn stops_in(&self, language: &str, file: &Path) -> bool {
         file.starts_with(&self.root) && self.debugs(language)
+    }
+
+    /// Its debugger, as it was declared when the session was started.
+    pub(crate) fn declared(&self) -> &DeclaredDebugger {
+        &self.started_on.1.0
     }
 
     /// Whether `language` is one of its debugger's.

@@ -382,6 +382,7 @@ impl Workspace {
                 self.snippets_may_have_changed(path);
                 self.run_watched_tests_after_save(path, cx);
                 self.run_configurations_may_have_changed();
+                self.apply_changes_after_save(path, cx);
                 // The file on disk is ours again: not a change made by someone else.
                 if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
                     file.disk = disk;

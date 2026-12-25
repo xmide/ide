@@ -14910,6 +14910,159 @@ fn decorators_are_told_the_lines_on_screen_of_their_documents(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn code_changes_are_applied_by_a_command_or_on_save(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("code-changes", &["cards.toml", "a.card", "notes.txt"]);
+    let settings = folder.0.join("settings.toml");
+    let mut registry = xm_settings::SettingsRegistry::default();
+    crate::register_debug_settings(&mut registry).unwrap();
+    cx.update(|cx| init_settings(registry, Some(settings), cx));
+    let (workspace, cx) = open_workspace(cx);
+    let declare = |request: Option<&str>, args: &[&str], cx: &mut gpui::VisualTestContext| {
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
+            args: args.iter().map(ToString::to_string).collect(),
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+            launch: DebugLaunchFields::default(),
+            attach: None,
+            ready: None,
+            apply_changes: request.map(Into::into),
+        };
+        cx.update(|_, cx| {
+            let registry = cx.default_global::<DebuggerRegistry>();
+            registry.unregister_owner("cards");
+            registry.register(debugger);
+        });
+    };
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        languages.register("cards", "text", |name| name.ends_with(".txt").then_some(4));
+    });
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(folder.0.join(name), window, cx);
+        });
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    let can = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.can_apply_code_changes())
+    };
+    let start = |cx: &mut gpui::VisualTestContext| {
+        open("a.card", cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.start_debugging(window, cx)
+        });
+        wait_until(&workspace, "the program to run", cx, &|cx| {
+            let sessions = workspace.read_with(cx, |workspace, _| workspace.debug_sessions());
+            matches!(&sessions[..], [session] if session.state == DebugSessionState::Running)
+        });
+    };
+    let stop = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, _| workspace.stop_debugging());
+        wait_until(&workspace, "the session to end", cx, &|cx| {
+            workspace.read_with(cx, |workspace, _| workspace.debug_sessions().is_empty())
+        });
+    };
+    // What the last session was answered about its code, a line each.
+    let printed = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let channels = cx.global::<OutputChannels>();
+            let last = channels
+                .iter()
+                .filter(|(id, _)| id.starts_with("debug:"))
+                .last();
+            let text = channels.text(last.unwrap().0).unwrap();
+            let lines = text.lines().filter(|line| line.contains("code changes"));
+            lines.map(str::to_owned).collect::<Vec<_>>()
+        })
+    };
+    let told = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let center = NotificationCenter::global(cx).read(cx);
+            let texts = center.shown().map(|(_, shown)| shown.text.to_string());
+            texts.collect::<Vec<_>>()
+        })
+    };
+    let save = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_input("x");
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.save_active_tab(window, cx)
+        });
+        cx.run_until_parked();
+    };
+    let answers = |count: usize, cx: &mut gpui::VisualTestContext| {
+        wait_until(&workspace, "the adapter's answers", cx, &|cx| {
+            printed(cx).len() >= count
+        });
+        printed(cx)
+    };
+    let applied = |times: usize| format!("The code changes were applied. {{\"reloads\":{times}}}");
+
+    // A debugger that names no request for it: there is nothing to use.
+    declare(None, &[], cx);
+    assert!(!can(cx));
+    start(cx);
+    assert!(!can(cx));
+    stop(cx);
+
+    // The answer is printed, and the user told it. What is asked while the adapter has not
+    // answered is asked once more after it.
+    declare(Some("hotReload"), &[], cx);
+    start(cx);
+    assert!(can(cx));
+    cx.dispatch_action(ApplyCodeChanges);
+    assert_eq!(answers(1, cx), [applied(1)]);
+    assert_eq!(told(cx), ["The code changes were applied."]);
+    workspace.update(cx, |workspace, _| {
+        for _ in 0..3 {
+            workspace.apply_code_changes();
+        }
+    });
+    assert_eq!(answers(3, cx), [applied(1), applied(2), applied(3)]);
+
+    // Saving asks for it where the setting says so, for a file of the debugger's only.
+    let before = told(cx);
+    save(cx);
+    cx.update(|_, cx| {
+        let settings = xm_settings::Settings::global(cx).unwrap();
+        settings.update(cx, |settings, cx| {
+            let on = xm_settings::Value::Bool(true);
+            settings.set("debug.apply_changes_on_save", Some(&on), None, cx)
+        })
+    })
+    .unwrap();
+    open("notes.txt", cx);
+    save(cx);
+    open("a.card", cx);
+    save(cx);
+    let all = [applied(1), applied(2), applied(3), applied(4)];
+    assert_eq!(answers(4, cx), all);
+    assert_eq!(told(cx), before);
+    stop(cx);
+    assert!(!can(cx));
+
+    // Refused, the user is told why, also when it was on saving.
+    declare(Some("hotReload"), &["--refuse-changes"], cx);
+    start(cx);
+    save(cx);
+    let refused = "The code changes were not applied: a card changed its shape";
+    assert_eq!(answers(1, cx), [refused]);
+    assert_eq!(told(cx).iter().filter(|it| *it == refused).count(), 1);
+    stop(cx);
+}
+
+#[gpui::test]
 fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut TestAppContext) {
     use std::{cell::RefCell, rc::Rc};
     use xm_project::{Breakpoint, BreakpointShown};
@@ -14945,6 +15098,7 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.update(|_, cx| {
             let registry = cx.default_global::<DebuggerRegistry>();
@@ -15025,6 +15179,7 @@ fn a_debug_session_starts_on_the_active_file_and_ends_with_its_adapter(cx: &mut 
         launch: DebugLaunchFields::default(),
         attach: None,
         ready: None,
+        apply_changes: None,
     };
     cx.update(|_, cx| {
         let languages = cx.default_global::<LanguageIdRegistry>();
@@ -15197,6 +15352,7 @@ fn a_debug_session_is_sent_the_breakpoints_and_what_it_answers_is_shown(cx: &mut
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15386,6 +15542,7 @@ fn a_debug_session_is_sent_the_breakpoints_of_the_files_inside_its_folder_only(
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15526,6 +15683,7 @@ fn a_debug_session_follows_what_its_adapter_says_of_a_breakpoint_later(cx: &mut 
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15627,6 +15785,7 @@ fn a_breakpoint_is_shown_on_the_line_a_debug_session_took_it_on(cx: &mut TestApp
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15759,6 +15918,7 @@ fn breakpoint_options_the_adapter_cannot_honour_are_shown_and_not_sent(cx: &mut 
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -15891,6 +16051,7 @@ fn start_debugging_asks_once_what_to_debug_a_project_with(cx: &mut TestAppContex
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         let registry = cx.default_global::<DebuggerRegistry>();
         registry.register(debugger("card-debug", &["Run", "Attach"]));
@@ -16019,6 +16180,7 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -16175,6 +16337,7 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -16359,6 +16522,7 @@ fn declare_card_debugger(args: Vec<String>, cx: &mut gpui::VisualTestContext) {
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -16541,6 +16705,7 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -16740,6 +16905,7 @@ fn what_is_chosen_beside_the_tabs_is_run_stopped_and_debugged(cx: &mut TestAppCo
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -16936,6 +17102,7 @@ fn the_variables_of_the_chosen_frame_are_listed_and_asked_for_when_opened(cx: &m
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -17087,6 +17254,7 @@ fn declare_game_debuggers(card: &std::path::Path, dice: &std::path::Path, cx: &m
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     }
@@ -17390,6 +17558,7 @@ fn what_a_debug_session_prints_is_kept_in_an_output_channel(cx: &mut TestAppCont
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -19703,6 +19872,7 @@ fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppCont
             },
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -19868,6 +20038,7 @@ fn what_is_debugged_is_built_first_and_not_debugged_if_that_fails(cx: &mut TestA
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -20025,6 +20196,7 @@ fn a_program_that_waits_for_the_debugger_is_started_first_and_they_end_together(
             attach: None,
             // How a program of cards says that it waits, and where.
             ready: Some(regex::Regex::new(r"^waiting on (?<address>\S+)$").unwrap()),
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -20200,6 +20372,7 @@ fn a_compound_runs_debugs_and_stops_its_run_configurations_together(cx: &mut Tes
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });
@@ -20707,6 +20880,7 @@ fn a_run_configuration_is_added_to_the_users_file_from_a_template(cx: &mut TestA
         },
         attach: None,
         ready: None,
+        apply_changes: None,
     };
     let debuggers = [
         declared("card-debug", true, false),
@@ -28601,6 +28775,7 @@ fn a_debugger_is_attached_to_a_running_program_chosen_from_a_list(cx: &mut TestA
                 })
             }),
             ready: None,
+            apply_changes: None,
         };
         cx.update(|_, cx| cx.default_global::<DebuggerRegistry>().register(debugger));
     };
@@ -28759,6 +28934,7 @@ fn a_folder_of_another_machine_is_debugged_there(cx: &mut TestAppContext) {
             launch: DebugLaunchFields::default(),
             attach: None,
             ready: None,
+            apply_changes: None,
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     });

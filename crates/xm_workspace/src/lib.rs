@@ -48,6 +48,7 @@ mod coverage_markers;
 mod custom_editors;
 mod debug_attach;
 mod debug_builds;
+mod debug_changes;
 mod debug_control;
 mod debug_hover;
 mod debug_panel;
@@ -217,6 +218,7 @@ pub use custom_editors::{
     AnswerEditorRequest, BuildEditorView, CustomEditor, CustomEditorData, CustomEditorRegistry,
     CustomEditorView, EditorMoved, EditorRequest, register_editor_association_settings,
 };
+pub use debug_changes::register_debug_settings;
 pub use debug_control::DebugControl;
 pub use debug_panel::{
     BreakpointRow, CallStackRow, CompoundRow, DebugPanel, RunRow, SessionRow, VariableRow,
@@ -418,6 +420,7 @@ actions!(
         DebugStepOver,
         DebugStepInto,
         DebugStepOut,
+        ApplyCodeChanges,
         EditBreakpointCondition,
         EditBreakpointHitCount,
         EditBreakpointLogMessage,
@@ -699,6 +702,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         DebugStepInto,
     )?;
     registry.register("workspace.debug_step_out", "Debug: Step Out", DebugStepOut)?;
+    registry.register(
+        "workspace.apply_code_changes",
+        "Debug: Apply Code Changes",
+        ApplyCodeChanges,
+    )?;
     registry.register(
         "workspace.edit_breakpoint_condition",
         "Breakpoint: Edit Condition...",

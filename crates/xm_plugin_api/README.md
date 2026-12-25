@@ -965,6 +965,17 @@ stopOnEntry = false
 In the texts of these `arguments`, at any depth, `${root}` is the folder that is open; they
 cannot hold the field of the process. Stopping such a session leaves the program running.
 
+Some adapters can put changed code into the program that runs, each with a request of its
+own. A debugger that names it (decision-93) has it sent by **Debug: Apply Code Changes**, and
+when a file it debugs is saved if the setting `debug.apply_changes_on_save` is on:
+
+```toml
+apply-changes = "hotReload"  # in [[contributes.debuggers]]; optional, only with a program
+```
+
+The request has no arguments; the adapter reads the files. What it answers is printed in the
+output of the session, and a refusal is shown to the user with the adapter's reason.
+
 The folder and the environment of the configuration are filled in wherever its debug part
 does not give them. The program and its arguments are filled in only if the debug part
 names no program: one that does is debugging another program than the one that is run, as

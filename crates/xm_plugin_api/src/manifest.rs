@@ -108,6 +108,9 @@
 //! args = []                    # optional, only with a program
 //! install = "install LLVM, or Xcode on macOS"  # optional, only with a program: as a
 //!                              # language server's
+//! apply-changes = "hotReload"  # optional, only with a program: the request, one of the
+//!                              # adapter's own, that applies changed code to the program
+//!                              # that runs (decision-93). It is sent without arguments
 //!
 //! [contributes.debuggers.launch]  # optional, only with a program: the names its adapter
 //!                              # gives, in the arguments of a launch, to what a program is
@@ -570,6 +573,8 @@ pub struct DebugAdapterContribution {
     /// of the line by which such a program says that it waits. What its named groups
     /// found fills the arguments of the attach.
     pub ready: Option<String>,
+    /// The adapter's own request that applies changed code to the program (decision-93).
+    pub apply_changes: Option<String>,
 }
 
 /// How a debug adapter is told, in the arguments of an attach, which process to attach to:
@@ -1308,6 +1313,8 @@ struct RawDebugger {
     program: Option<String>,
     args: Option<Vec<String>>,
     install: Option<String>,
+    #[serde(rename = "apply-changes")]
+    apply_changes: Option<String>,
     launch: Option<RawLaunch>,
     attach: Option<RawAttach>,
     ready: Option<RawReady>,
@@ -2164,6 +2171,12 @@ impl Manifest {
                     if let Some(line) = &ready {
                         check_ready_line(field("ready.line"), line)?;
                     }
+                    let apply_changes = debugger.apply_changes;
+                    let is_name = |it: &String| !it.is_empty() && !it.contains(char::is_whitespace);
+                    if !apply_changes.as_ref().is_none_or(is_name) {
+                        let message = "the name of a request is one word";
+                        return Err(invalid(field("apply-changes"), message));
+                    }
                     Some(DebugAdapterContribution {
                         program,
                         args: debugger.args.unwrap_or_default(),
@@ -2172,6 +2185,7 @@ impl Manifest {
                         launch,
                         attach,
                         ready,
+                        apply_changes,
                     })
                 }
                 None => {
@@ -2194,6 +2208,9 @@ impl Manifest {
                     }
                     if debugger.ready.is_some() {
                         return Err(invalid(field("ready"), message));
+                    }
+                    if debugger.apply_changes.is_some() {
+                        return Err(invalid(field("apply-changes"), message));
                     }
                     None
                 }
@@ -2530,6 +2547,7 @@ languages = ["rust", "cmake"]
 program = "bin/lldb-dap"
 args = ["--quiet"]
 install = "brew install llvm"
+apply-changes = "hotReload"
 
 [contributes.debuggers.launch]
 program = "program"
@@ -3536,6 +3554,18 @@ entry = "tiny.wasm"
                 ),
                 "contributes.debuggers[1].attach",
             ),
+            // The request that applies changed code.
+            (
+                changed("\"hotReload\"", "\"hot reload\""),
+                "contributes.debuggers[0].apply-changes",
+            ),
+            (
+                changed(
+                    "id = \"scripts\"\nlanguages = [\"cmake\"]\n",
+                    "id = \"scripts\"\nlanguages = [\"cmake\"]\napply-changes = \"hotReload\"\n",
+                ),
+                "contributes.debuggers[1].apply-changes",
+            ),
             // The line by which a program says that it waits for the debugger.
             (
                 changed("(?<address>\\S+)$", "(?<address>\\S+$"),
@@ -3749,6 +3779,12 @@ entry = "tiny.wasm"
             bare.debuggers[0].adapter.as_ref().unwrap().attach,
             adapter.attach
         );
+        // The request that applies changed code; none unless said.
+        assert_eq!(adapter.apply_changes.as_deref(), Some("hotReload"));
+        let without = FULL.replace("apply-changes = \"hotReload\"", "");
+        let without = Manifest::parse(&without).unwrap();
+        let told = without.debuggers[0].adapter.as_ref().unwrap();
+        assert_eq!(told.apply_changes, None);
         // The line by which a program says that it waits for it; none unless said.
         assert_eq!(
             adapter.ready.as_deref(),

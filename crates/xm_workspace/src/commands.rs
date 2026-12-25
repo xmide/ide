@@ -202,7 +202,9 @@ impl Workspace {
         let root = on::<DebugPause>(root, pauses, pause, cx);
         let root = on::<DebugStepOver>(root, stopped, over, cx);
         let root = on::<DebugStepInto>(root, stopped, into, cx);
-        on::<DebugStepOut>(root, stopped, out, cx)
+        let root = on::<DebugStepOut>(root, stopped, out, cx);
+        let changes = self.can_apply_code_changes();
+        on::<ApplyCodeChanges>(root, changes, |it, _, _| it.apply_code_changes(), cx)
     }
 
     /// Undo and Redo, with a workspace edit to take back or a `document` in the active tab.

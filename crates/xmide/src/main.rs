@@ -203,6 +203,7 @@ fn init_settings(cx: &mut App) {
         .and_then(|()| xm_workspace::register_problem_settings(&mut registry))
         .and_then(|()| xm_workspace::register_rail_settings(&mut registry))
         .and_then(|()| xm_workspace::register_local_history_settings(&mut registry))
+        .and_then(|()| xm_workspace::register_debug_settings(&mut registry))
         .and_then(|()| xm_workspace::register_editor_association_settings(&mut registry))
         .expect("built-in settings are right");
     let file = xm_workspace::user_settings_file();

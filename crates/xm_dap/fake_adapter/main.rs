@@ -16,6 +16,7 @@
 //!   in thread 1 of two, for a breakpoint), in `inner`, called from the first line of the
 //!   file in `outer`, called from `start`, which is in no file. Thread 2 is in `wait`,
 //!   on the second line of the file.
+//! - `--refuse-changes`: answers `hotReload` with a failure.
 //! - `--record=<file>`: adds to that file, a line each, the arguments of every
 //!   `setBreakpoints` it is sent, before it answers.
 //! - `--record-start=<file>`: writes to that file the arguments of the `launch` or
@@ -42,6 +43,9 @@
 //! Asked to `continue`, the program runs, and it says no more of it. Asked to `pause` it
 //! stops where it was. A step stops it again at once, in the same thread: `next` a line
 //! further, `stepIn` two lines further, `stepOut` a line back.
+//!
+//! Asked for `hotReload` it answers how many times it was, and with `--refuse-changes` that it
+//! cannot.
 //!
 //! It answers `echo` with its arguments. Asked to `finish`, the program it debugs ends:
 //! it says `terminated`. Told to `disconnect` it exits: with code 0 if it is to end the
@@ -107,6 +111,8 @@ fn main() {
     let mut start = Value::Null;
     // How many lines after where it stopped the program is, for the steps it was asked.
     let mut stepped: i64 = 0;
+    // How many times it was asked to apply changed code.
+    let mut reloads = 0;
     while let Ok(Some(body)) = read_frame(&mut stdin) {
         let message: Value = serde_json::from_slice(&body).expect("the client sends JSON");
         // A response names the command it answers: it is not asked to do it.
@@ -289,6 +295,16 @@ fn main() {
                 let failure = json!({"message": "there is nothing called that"});
                 let result = Some(result).filter(|result| !result.is_null());
                 sender.respond(&message, result.ok_or(failure));
+            }
+            Some("hotReload") if told("--refuse-changes") => {
+                sender.respond(
+                    &message,
+                    Err(json!({"message": "a card changed its shape"})),
+                );
+            }
+            Some("hotReload") => {
+                reloads += 1;
+                sender.respond(&message, Ok(json!({"reloads": reloads})));
             }
             Some("echo") => sender.respond(&message, Ok(message["arguments"].clone())),
             Some("finish") => {
