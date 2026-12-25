@@ -4079,6 +4079,184 @@ fn go_to_line_moves_the_cursor_and_shows_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn go_to_line_is_about_the_read_only_text_that_has_the_keyboard(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("go-to-line-read", &["long.txt"]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("long.txt");
+    std::fs::write(&path, "a line\n".repeat(200)).unwrap();
+    let (workspace, main) = open_workspace(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    add_output_panel(main);
+    let output = workspace.update_in(main, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx);
+        let channels = cx.default_global::<OutputChannels>();
+        channels.open("log", "Log");
+        channels.append("log", &"printed\n".repeat(100));
+        workspace.show_output("log".into(), cx);
+        workspace.show_bottom_panel(&OutputPanel::ID.into(), window, cx);
+        let view = workspace.bottom_panel_views[OutputPanel::ID].1.clone();
+        let panel = view.downcast::<OutputPanel>().unwrap();
+        panel.read(cx).editor().clone()
+    });
+    main.run_until_parked();
+    // The line, counted from one, of the cursor of the Output panel and of the file; and
+    // whether the keyboard is in the first.
+    let at = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let line = |editor: &Entity<Editor>, cx: &gpui::App| {
+            let editor = editor.read(cx);
+            let head = editor.selection().head();
+            editor.buffer().offset_to_point(head).unwrap().line + 1
+        };
+        cx.update(|window, cx| {
+            let file = workspace.read(cx).active_editor(cx).unwrap();
+            let focused = output.read(cx).focus_handle(cx).is_focused(window);
+            (line(&output, cx), line(&file, cx), focused)
+        })
+    };
+    main.update(|window, cx| output.read(cx).focus_handle(cx).focus(window));
+    main.run_until_parked();
+
+    // By its key, and the panel keeps the keyboard, also when the user gives up.
+    main.simulate_keystrokes("ctrl-g");
+    main.simulate_input("30");
+    main.simulate_keystrokes("enter");
+    assert_eq!(at(main), (30, 1, true));
+    main.simulate_keystrokes("ctrl-g escape");
+    assert_eq!(at(main), (30, 1, true));
+    // And from the palette, which has the keyboard meanwhile.
+    main.simulate_keystrokes("cmd-shift-p");
+    main.simulate_input("Go to Line");
+    main.simulate_keystrokes("enter");
+    main.simulate_input("40");
+    main.simulate_keystrokes("enter");
+    assert_eq!(at(main), (40, 1, true));
+
+    // With the keyboard in the file it is about the file, as before.
+    workspace.update_in(main, |workspace, window, cx| {
+        workspace.focus_active_tab(window, cx)
+    });
+    main.run_until_parked();
+    main.simulate_keystrokes("ctrl-g");
+    main.simulate_input("50");
+    main.simulate_keystrokes("enter");
+    assert_eq!(at(main), (40, 50, false));
+
+    // And so it is from the position in the status bar, wherever the keyboard is.
+    main.update(|window, cx| output.read(cx).focus_handle(cx).focus(window));
+    main.run_until_parked();
+    let place = main.debug_bounds("cursor-position").unwrap().center();
+    main.simulate_click(place, gpui::Modifiers::none());
+    main.simulate_input("51");
+    main.simulate_keystrokes("enter");
+    assert_eq!(at(main), (40, 51, false));
+
+    // In the window of the dock.
+    workspace.update_in(main, |workspace, window, cx| {
+        workspace.pop_out_bottom_dock(window, cx)
+    });
+    main.run_until_parked();
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    let its_window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut side = gpui::VisualTestContext::from_window(its_window, &main);
+    side.update(|window, cx| output.read(cx).focus_handle(cx).focus(window));
+    side.run_until_parked();
+    side.simulate_keystrokes("ctrl-g");
+    side.simulate_input("60");
+    side.simulate_keystrokes("enter");
+    assert_eq!(at(&mut side), (60, 51, true));
+    assert_eq!(at(&mut main), (60, 51, false));
+
+    // From the palette there, also with no text in the tabs.
+    workspace.update_in(&mut main, |workspace, window, cx| {
+        let view = workspace.active_editor(cx).unwrap().entity_id();
+        workspace.close_view(view, window, cx);
+    });
+    main.run_until_parked();
+    side.update(|window, cx| output.read(cx).focus_handle(cx).focus(window));
+    side.run_until_parked();
+    side.simulate_keystrokes("cmd-shift-p");
+    side.simulate_input("Go to Line");
+    side.simulate_keystrokes("enter");
+    side.simulate_input("70");
+    // The popup is of that window: in another there is none, and the next one is drawn there.
+    let drawn = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.render_palette_overlay(window, cx).is_some()
+            })
+        })
+    };
+    assert!(drawn(&mut side) && !drawn(&mut main));
+    side.simulate_keystrokes("enter");
+    let head = output.read_with(&side, |editor, _| editor.selection().head());
+    assert_eq!(head, "printed\n".len() * 69);
+}
+
+#[gpui::test]
+fn go_to_line_about_a_read_only_text_is_over_when_the_user_goes_to_another_window(
+    cx: &mut TestAppContext,
+) {
+    let folder = TestFolder::new("go-to-line-leave", &["a.txt", "b.txt"]);
+    let (workspace, main) = open_workspace(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    add_output_panel(main);
+    let output = workspace.update_in(main, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.open_file(folder.0.join("a.txt"), window, cx);
+        workspace.open_file(folder.0.join("b.txt"), window, cx);
+        workspace.move_tab_to_new_window(window, cx);
+        let channels = cx.default_global::<OutputChannels>();
+        channels.open("log", "Log");
+        workspace.show_output("log".into(), cx);
+        workspace.show_bottom_panel(&OutputPanel::ID.into(), window, cx);
+        workspace.bottom_panel_views[OutputPanel::ID].1.clone()
+    });
+    main.run_until_parked();
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    let other_window = main.update(|_, cx| *cx.windows().last().unwrap());
+    let mut other = gpui::VisualTestContext::from_window(other_window, &main);
+    let panel = output.downcast::<OutputPanel>().unwrap();
+    // The user is in the main window, with the keyboard in the Output panel.
+    let pane = workspace.read_with(&main, |workspace, _| {
+        let mut areas = workspace.areas();
+        let area = areas.find(|area| area.window == main_window).unwrap();
+        area.pane.clone()
+    });
+    workspace.update(&mut main, |workspace, cx| {
+        workspace.activate_pane(&pane, cx)
+    });
+    main.update(|window, cx| {
+        let editor = panel.read(cx).editor().clone();
+        editor.read(cx).focus_handle(cx).focus(window);
+    });
+    main.run_until_parked();
+    let drawn = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.render_palette_overlay(window, cx).is_some()
+            })
+        })
+    };
+    main.simulate_keystrokes("ctrl-g");
+    assert!(drawn(&mut main) && !drawn(&mut other));
+    // In the other window, what is asked next is asked there.
+    let pane = workspace.read_with(&other, |workspace, _| {
+        let mut areas = workspace.areas();
+        let area = areas.find(|area| area.window == other_window).unwrap();
+        area.pane.clone()
+    });
+    workspace.update_in(&mut other, |workspace, window, cx| {
+        workspace.activate_pane(&pane, cx);
+        workspace.focus_active_tab(window, cx);
+    });
+    assert!(!drawn(&mut main) && !drawn(&mut other));
+    other.simulate_keystrokes("ctrl-g");
+    assert!(drawn(&mut other) && !drawn(&mut main));
+}
+
+#[gpui::test]
 fn the_status_bar_follows_the_cursor_of_the_active_editor(cx: &mut TestAppContext) {
     let folder = TestFolder::new("position", &["notes.txt", "other.txt", "image.bin"]);
     let path = |name: &str| std::fs::canonicalize(&folder.0).unwrap().join(name);

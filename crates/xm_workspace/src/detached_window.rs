@@ -81,7 +81,7 @@ impl Render for DetachedWindow {
         let its = window.window_handle();
         let workspace = self.workspace.clone();
         let (root, panes, title, popup) = workspace.update(cx, |workspace, cx| {
-            let root = workspace.handle_usable_commands(div(), cx);
+            let root = workspace.handle_usable_commands(div(), window, cx);
             let root = workspace.tab_drag_across_windows(root, cx);
             let root = root
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {

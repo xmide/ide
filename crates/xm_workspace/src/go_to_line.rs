@@ -1,10 +1,17 @@
 //! Go to Line: a popup that asks for a line of the active editor, and the column if the user
 //! wants, and puts the cursor there. The position in the status bar opens it too.
+//!
+//! With the keyboard in a text that is only read, as that of the Output panel, of the Local
+//! history or of a plugin's view, it is about that one, also in the window of a dock.
 
-use gpui::{Context, SharedString, Window, prelude::*};
+use gpui::{App, Context, Entity, Focusable, SharedString, Window, prelude::*};
+use xm_editor::Editor;
 use xm_text::{Buffer, Point, Selection};
 
 use crate::{CommandPalette, PaletteEvent, Workspace};
+
+/// The id of the command.
+pub(crate) const GO_TO_LINE_ID: &str = "workspace.go_to_line";
 
 /// The line and the column a text asks for, counted from one as the user sees them: `12`,
 /// `12:5` or `12,5`. `None` if it is something else.
@@ -29,16 +36,48 @@ fn offset_of((line, column): (usize, Option<usize>), buffer: &Buffer) -> usize {
     offset.unwrap_or_default()
 }
 
+/// The text that is only read and has the keyboard in `window`, if one has.
+pub(crate) fn read_only_text(window: &Window, cx: &App) -> Option<Entity<Editor>> {
+    Editor::focused_in(window, cx).filter(|editor| editor.read(cx).is_read_only())
+}
+
 impl Workspace {
-    /// Opens Go to Line for the active editor, or closes the popup that is open.
+    /// Opens Go to Line for the read-only text that has the keyboard, or else for the active
+    /// editor; or closes the popup that is open.
     pub fn toggle_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.command_palette.is_some() {
             self.close_command_palette(window, cx);
             return;
         }
-        let Some(editor) = self.active_editor(cx) else {
-            return;
-        };
+        let editor = read_only_text(window, cx).or_else(|| self.active_editor(cx));
+        if let Some(editor) = editor {
+            self.go_to_line_in(editor, window, cx);
+        }
+    }
+
+    /// [`Self::toggle_go_to_line`] for the active editor, wherever the keyboard is: from its
+    /// position in the status bar.
+    pub(crate) fn toggle_go_to_line_in_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.command_palette.is_some() {
+            self.close_command_palette(window, cx);
+        } else if let Some(editor) = self.active_editor(cx) {
+            self.go_to_line_in(editor, window, cx);
+        }
+    }
+
+    /// Asks for a line of `editor`.
+    pub(crate) fn go_to_line_in(
+        &mut self,
+        editor: Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Where the popup is, and what gets the keyboard back: not the active tab.
+        let read_only = editor.read(cx).is_read_only();
+        self.palette_from = read_only.then(|| {
+            let focused = editor.read(cx).focus_handle(cx);
+            (window.window_handle(), Some(focused))
+        });
         self.file_finder = None;
         self.search_everywhere = None;
         let shown = editor.clone();

@@ -22,6 +22,7 @@ use xm_icons::Icon;
 
 use crate::activity_bar::PanelDock;
 use crate::detached_window::window_title_strip;
+use crate::go_to_line::read_only_text;
 use crate::icon_button::icon_button;
 use crate::window_frame::frame_background;
 use crate::{
@@ -96,6 +97,8 @@ impl Render for DockWindow {
             let popup = workspace.render_palette_overlay(window, cx);
             // What runs is run and debugged from any window.
             let root = workspace.handle_run_commands(div(), cx);
+            let text = read_only_text(window, cx).is_some();
+            let root = workspace.handle_go_to_line(root, text, cx);
             (
                 title.map(|panel| panel.title),
                 drawn,
@@ -340,8 +343,8 @@ impl Workspace {
         self.dock_windows.retain(|(other, _)| *other != dock);
         self.save_session(cx);
         // The palette asked from it goes with it.
-        if self.palette_in_dock.as_ref().map(|(window, _)| *window) == its
-            && self.palette_in_dock.take().is_some()
+        if self.palette_from.as_ref().map(|(window, _)| *window) == its
+            && self.palette_from.take().is_some()
         {
             self.command_palette = None;
         }

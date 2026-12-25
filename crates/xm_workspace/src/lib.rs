@@ -466,7 +466,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         ToggleCommandPalette,
     )?;
     registry.register("workspace.go_to_file", "Go to File...", GoToFile)?;
-    registry.register("workspace.go_to_line", "Go to Line...", GoToLine)?;
+    registry.register(go_to_line::GO_TO_LINE_ID, "Go to Line...", GoToLine)?;
     registry.register(
         "workspace.search_everywhere",
         "Search Everywhere...",
@@ -1031,9 +1031,12 @@ pub struct Workspace {
     dock_tab_scrolls: [(gpui::ScrollHandle, std::cell::RefCell<Option<SharedString>>); 3],
     /// The docks that are out of the main window, each with its window. See `dock_window.rs`.
     dock_windows: Vec<(activity_bar::PanelDock, gpui::AnyWindowHandle)>,
-    /// With the command palette asked from a dock's window: that window, and what had the
-    /// keyboard there, which gets it back. See `palette_host.rs`.
-    palette_in_dock: Option<(gpui::AnyWindowHandle, Option<FocusHandle>)>,
+    /// With the command palette asked from a dock's window, or Go to Line about a text that is
+    /// only read: the window, and what gets the keyboard back there. See `palette_host.rs`.
+    palette_from: Option<(gpui::AnyWindowHandle, Option<FocusHandle>)>,
+    /// The text that is only read and had the keyboard when the command palette was asked, for
+    /// Go to Line.
+    palette_over_text: Option<gpui::WeakEntity<Editor>>,
     /// What had the keyboard inside the active tab, and that tab, when a popup opened over
     /// it: its find field, or a text of a plugin's view.
     palette_over: Option<(EntityId, gpui::WeakFocusHandle)>,
@@ -1225,7 +1228,8 @@ impl Workspace {
             bottom_dock_menu: None,
             dock_tab_scrolls: Default::default(),
             dock_windows: Vec::new(),
-            palette_in_dock: None,
+            palette_from: None,
+            palette_over_text: None,
             palette_over: None,
             header_menu: None,
             own_title_controls: platform::OWN_TITLE_CONTROLS,
@@ -1726,7 +1730,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &EditRunConfigurations, window, cx| {
                 this.edit_run_configurations(window, cx);
             }))
-            .map(|root| self.handle_usable_commands(root, cx))
+            .map(|root| self.handle_usable_commands(root, window, cx))
             .map(|root| self.tab_drag_across_windows(root, cx))
             .relative()
             .size_full()

@@ -72,6 +72,7 @@ impl Workspace {
             self.command_palette = None;
             self.file_finder = None;
             self.palette_over = None;
+            self.palette_from = None;
         }
         set_active(&left, false, cx);
         set_active(pane, true, cx);

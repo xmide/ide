@@ -343,6 +343,7 @@ impl Editor {
         let document_version = document.read(cx).version();
         let document_subscription = cx.subscribe(&document, Self::on_document_event);
         let focus_handle = cx.focus_handle();
+        Self::note_made(&focus_handle, cx);
         let on_focus = cx.on_focus(&focus_handle, window, |editor, window, cx| {
             Self::note_focused(window.window_handle(), cx);
             editor.restart_blink(cx);

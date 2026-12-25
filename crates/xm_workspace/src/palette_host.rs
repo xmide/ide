@@ -11,6 +11,7 @@ use gpui::{
 use xm_actions::ActionRegistry;
 use xm_text::{Point, Selection};
 
+use crate::go_to_line::{GO_TO_LINE_ID, read_only_text};
 use crate::title_bar::{search_field_top, search_field_width};
 use crate::{
     ChosenFile, CommandPalette, Direction, FileFinder, FinderEvent, PaletteEvent, Workspace,
@@ -37,7 +38,8 @@ impl Workspace {
         // does, can be chosen there.
         let its = window.window_handle();
         let of_dock = self.dock_windows.iter().any(|(_, window)| *window == its);
-        self.palette_in_dock = of_dock.then(|| (its, window.focused(cx)));
+        self.palette_from = of_dock.then(|| (its, window.focused(cx)));
+        self.palette_over_text = read_only_text(window, cx).map(|text| text.downgrade());
         if of_dock || self.areas().any(|area| area.detached && area.window == its) {
             let all = cx.try_global::<ActionRegistry>();
             let all: Vec<_> = all.into_iter().flat_map(|all| all.iter()).collect();
@@ -77,8 +79,8 @@ impl Workspace {
         self.file_finder = None;
         self.search_everywhere = None;
         // The popup had the keyboard focus; give it back to the editor the user was in, or
-        // to what had it in the window of a dock.
-        match self.palette_in_dock.take().filter(|_| palette.is_some()) {
+        // to what had it in the window of a dock, or the text Go to Line is about.
+        match self.palette_from.take().filter(|_| palette.is_some()) {
             Some((_, focused)) => focused
                 .into_iter()
                 .for_each(|focused| focused.focus(window)),
@@ -104,6 +106,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.close_command_palette(window, cx);
+        let text = self.palette_over_text.take().and_then(|it| it.upgrade());
+        // It is about the text that had the keyboard before the palette did; all else is about
+        // the active tab.
+        if let (PaletteEvent::Confirmed(id), Some(text)) = (event, text)
+            && id.as_ref() == GO_TO_LINE_ID
+        {
+            return self.go_to_line_in(text, window, cx);
+        }
         if let PaletteEvent::Confirmed(action_id) = event
             && let Some(registry) = cx.try_global::<ActionRegistry>()
             && let Some(entry) = registry.get(action_id)
@@ -127,6 +137,7 @@ impl Workspace {
         self.list_remote_files(cx);
         self.keep_focus_inside_tab(window, cx);
         self.command_palette = None;
+        self.palette_from = None;
         self.search_everywhere = None;
         let files = self.file_index.as_ref();
         let files = files.map(|index| (index.files(), index.version()));
@@ -254,8 +265,8 @@ impl Workspace {
         let everywhere = self.search_everywhere.as_ref();
         let everywhere = everywhere.map(|(popup, _)| AnyView::from(popup.clone()));
         let popup = palette.or(finder).or(everywhere)?;
-        // In the window of a dock, if the palette was asked from it.
-        let asked_in = self.palette_in_dock.as_ref().map(|(window, _)| *window);
+        // In the window it was asked from, where that is known.
+        let asked_in = self.palette_from.as_ref().map(|(window, _)| *window);
         let asked_in = asked_in.filter(|_| self.command_palette.is_some());
         if asked_in.unwrap_or(self.area.window) != window.window_handle() {
             return None;

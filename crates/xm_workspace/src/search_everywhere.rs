@@ -367,6 +367,7 @@ impl Workspace {
         }
         self.keep_focus_inside_tab(window, cx);
         self.command_palette = None;
+        self.palette_from = None;
         self.file_finder = None;
         let files = self.file_index.as_ref();
         let files = files.map(|index| (index.files(), index.version()));

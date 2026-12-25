@@ -1,9 +1,12 @@
 //! The editor that has the keyboard, for what the operating system asks of it from outside
-//! of GPUI.
+//! of GPUI, and for the commands of the application that are about it.
 
 use std::cell::RefCell;
 
-use gpui::{AnyWindowHandle, AsyncApp, Context, WeakEntity};
+use gpui::{
+    AnyWindowHandle, App, AsyncApp, Context, Entity, FocusHandle, WeakEntity, WeakFocusHandle,
+    Window,
+};
 
 use crate::Editor;
 
@@ -13,9 +16,34 @@ thread_local! {
     /// cannot be read while the application is busy.
     static FOCUSED: RefCell<Option<(AnyWindowHandle, WeakEntity<Editor>)>> =
         const { RefCell::new(None) };
+
+    /// Every editor, by what tells whether it has the keyboard.
+    static EDITORS: RefCell<Vec<(WeakFocusHandle, WeakEntity<Editor>)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 impl Editor {
+    /// This editor, which is being made, has the keyboard when `handle` does.
+    pub(crate) fn note_made(handle: &FocusHandle, cx: &Context<Self>) {
+        EDITORS.with_borrow_mut(|editors| {
+            // Those that are gone go when the list would take more room.
+            if editors.len() == editors.capacity() {
+                editors.retain(|(_, editor)| editor.is_upgradable());
+            }
+            editors.push((handle.downgrade(), cx.weak_entity()));
+        });
+    }
+
+    /// The editor, or text field, that has the keyboard in `window`: also at once after it
+    /// was given it.
+    pub fn focused_in(window: &Window, cx: &App) -> Option<Entity<Self>> {
+        let focused = window.focused(cx)?;
+        EDITORS.with_borrow(|editors| {
+            let its = editors.iter().filter(|(handle, _)| *handle == focused);
+            its.filter_map(|(_, editor)| editor.upgrade()).next()
+        })
+    }
+
     /// This editor got the keyboard, in `window`.
     pub(crate) fn note_focused(window: AnyWindowHandle, cx: &Context<Self>) {
         FOCUSED.set(Some((window, cx.weak_entity())));

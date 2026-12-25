@@ -8,6 +8,7 @@
 use gpui::{Action, AnyView, Context, Div, Window, prelude::*};
 
 use crate::debug_control::DebugControl;
+use crate::go_to_line::read_only_text;
 use crate::search_panel::SearchPanel;
 use crate::*;
 
@@ -24,7 +25,12 @@ fn on<A: Action>(root: Div, used: bool, act: Act, cx: &mut Context<Workspace>) -
 impl Workspace {
     /// Makes `root`, which is around everything in the window, handle the commands of this
     /// module that can be used now.
-    pub(crate) fn handle_usable_commands(&self, root: Div, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn handle_usable_commands(
+        &self,
+        root: Div,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let folder = self.project.is_some();
         let root = on::<NewFile>(
             root,
@@ -111,9 +117,9 @@ impl Workspace {
         let palette: Act = |it, w, cx| it.toggle_command_palette(w, cx);
         let root = on::<ToggleCommandPalette>(root, true, palette, cx);
         let root = on::<GoToFile>(root, true, |it, w, cx| it.toggle_go_to_file(w, cx), cx);
-        // In any text of a tab, also one of no file.
-        let any_text = self.active_editor(cx).is_some();
-        let root = on::<GoToLine>(root, any_text, |it, w, cx| it.toggle_go_to_line(w, cx), cx);
+        // In any text of a tab, also one of no file, and in one that is only read.
+        let any_text = self.active_editor(cx).is_some() || read_only_text(window, cx).is_some();
+        let root = self.handle_go_to_line(root, any_text, cx);
         let everywhere: Act = |it, w, cx| it.toggle_search_everywhere(w, cx);
         let root = on::<SearchEverywhere>(root, true, everywhere, cx);
         let (back, forward) = (self.places.can_go(true), self.places.can_go(false));
@@ -153,6 +159,11 @@ impl Workspace {
 
         let root = self.handle_run_commands(root, cx);
         self.handle_undo(root, document, cx)
+    }
+
+    /// Makes `root` handle Go to Line, if there is a `text` to go to a line of.
+    pub(crate) fn handle_go_to_line(&self, root: Div, text: bool, cx: &mut Context<Self>) -> Div {
+        on::<GoToLine>(root, text, |it, w, cx| it.toggle_go_to_line(w, cx), cx)
     }
 
     /// Makes `root` handle the commands to run and debug that can be used now. They are

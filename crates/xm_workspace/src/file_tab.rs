@@ -461,6 +461,7 @@ impl Workspace {
             self.command_palette.take(),
             self.file_finder.take(),
             self.palette_over.take(),
+            self.palette_from.take(),
         );
         self.keyboard_stays = true;
         let (view, wanted_first) = wanted.remove(0);
@@ -496,7 +497,12 @@ impl Workspace {
             self.activate_pane(pane, cx);
         }
         self.keyboard_stays = false;
-        (self.command_palette, self.file_finder, self.palette_over) = chosen;
+        (
+            self.command_palette,
+            self.file_finder,
+            self.palette_over,
+            self.palette_from,
+        ) = chosen;
         // What would give the keyboard back to a message gives it to the tab in front.
         let focus = messages.iter().map(|it| it.read(cx).focus_handle.clone());
         let focus: Vec<_> = focus.collect();
