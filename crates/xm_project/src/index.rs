@@ -9,10 +9,13 @@
 //! for: build output and downloaded dependencies are most of the files of many projects and
 //! almost never what is looked for. The `ignore` crate knows those rules.
 //!
-//! The index keeps itself up to date. It watches the whole folder and lists it again when
-//! a file or a directory appears, goes or is renamed in a directory it listed. What happens
-//! inside the directories it left out does not concern it, so a build writing thousands of
-//! files there does not make it list anything.
+//! The index keeps itself up to date. It watches the whole folder and, when a file or a
+//! directory appears, goes or is renamed in a directory it listed, reads that directory again
+//! and changes the list; all of it is read again only when the rules about what to list may
+//! be others. What happens inside the directories it left out does not concern it, so a
+//! build writing thousands of files there does not make it list anything. Nor is it told of
+//! the user's own rules for all their projects, or of those in a folder above: they count
+//! where something is read again.
 //!
 //! It also tells what changed ([`FileIndex::take_changes`]), for whoever keeps something about
 //! the files: what is in one list and not in the other was created or deleted, and what the
@@ -43,6 +46,9 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 /// How long the folder must be quiet before it is listed again: a checkout or a build
 /// changes many files in a row, and one listing afterwards is enough.
 const SETTLE_TIME: Duration = Duration::from_millis(200);
+
+/// With more than this that came or went, the whole folder is listed again.
+const MANY: usize = 1000;
 
 /// How often to look whether a folder of the project that was not there is back.
 const MISSING_LOOK_INTERVAL: Duration = Duration::from_secs(2);
@@ -86,6 +92,9 @@ struct Directories {
     /// While another list is made, other directories in which something came or went: they
     /// may be new, and read before it did.
     missed: Option<HashSet<PathBuf>>,
+    /// The symbolic links the last list met. One is listed while there is a file where it
+    /// leads, and only that file is told of when it comes or goes.
+    links: HashSet<PathBuf>,
 }
 
 /// What the index, its thread and the watcher share.
@@ -119,7 +128,9 @@ struct State {
     changed: AtomicU64,
     /// How many lists were made so far.
     version: AtomicU64,
-    /// Something changed since the listing in progress started, or since the last one.
+    /// What came or went since the listing in progress started, or since the last one.
+    stale: Mutex<HashSet<PathBuf>>,
+    /// The whole folder is to be listed again.
     dirty: AtomicBool,
     /// The index is gone: the thread is to end.
     stopped: AtomicBool,
@@ -156,6 +167,7 @@ impl FileIndex {
             changes: Mutex::default(),
             changed: AtomicU64::new(0),
             version: AtomicU64::new(0),
+            stale: Mutex::default(),
             dirty: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
         });
@@ -196,6 +208,7 @@ impl FileIndex {
             changes: Mutex::default(),
             changed: AtomicU64::new(0),
             version: AtomicU64::new(0),
+            stale: Mutex::default(),
             dirty: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
         });
@@ -360,15 +373,28 @@ impl State {
             let touched = std::mem::take(&mut *lock(&self.touched));
             let before = lock(&self.entries).clone();
             let added_before = added.clone();
-            if self.dirty.swap(false, Ordering::AcqRel) || !listed {
-                // Before they are read: what happens after is told.
-                self.watch_added();
+            let stale = std::mem::take(&mut *lock(&self.stale));
+            let is_folder = |path: &PathBuf| *path == self.root || added.contains(path);
+            let all = self.dirty.swap(false, Ordering::AcqRel)
+                || !listed
+                || !stale.is_empty() && self.include_ignored.load(Ordering::Relaxed)
+                || stale.len() > MANY
+                || stale.iter().any(is_folder);
+            if all || !stale.is_empty() {
                 lock(&self.directories).missed = Some(HashSet::new());
-                let Some(listing) = self.list() else {
+                let listing = match all {
+                    true => {
+                        // Before they are read: what happens after is told.
+                        self.watch_added();
+                        self.list()
+                    }
+                    false => self.list_again(stale, &added),
+                };
+                let Some(listing) = listing else {
                     return;
                 };
                 added = listing.added;
-                self.set_directories(listing.directories);
+                self.set_directories(listing.directories, listing.links);
                 *lock(&self.hidden) = Arc::new(listing.hidden);
                 *lock(&self.files) = Arc::new(listing.files);
                 *lock(&self.entries) = Arc::new(listing.entries);
@@ -387,7 +413,11 @@ impl State {
             listed = true;
 
             // `park` can return for no reason, so the flags are what counts.
-            let quiet = || !self.dirty.load(Ordering::Acquire) && lock(&self.touched).is_empty();
+            let quiet = || {
+                !self.dirty.load(Ordering::Acquire)
+                    && lock(&self.stale).is_empty()
+                    && lock(&self.touched).is_empty()
+            };
             while quiet() && !stopped() {
                 if !self.is_missing_one.load(Ordering::Acquire) {
                     thread::park();
@@ -406,43 +436,70 @@ impl State {
     }
 
     /// The list was read from `listed`. If something came or went in one of them that was not
-    /// known of, it may not be in the list: it is made again. Those that are left out, where a
-    /// build may be writing, are not among them.
-    fn set_directories(&self, listed: HashSet<PathBuf>) {
+    /// known of, it may not be in the list: that directory is read again. Those that are left
+    /// out, where a build may be writing, are not among them.
+    fn set_directories(&self, listed: HashSet<PathBuf>, links: HashSet<PathBuf>) {
         let mut directories = lock(&self.directories);
-        directories.listed = listed;
-        let missed = directories.missed.take().unwrap_or_default();
-        if missed.iter().any(|it| directories.listed.contains(it)) {
-            self.dirty.store(true, Ordering::Release);
-        }
+        (directories.listed, directories.links) = (listed, links);
+        let mut missed = directories.missed.take().unwrap_or_default();
+        missed.retain(|it| directories.listed.contains(it));
+        lock(&self.stale).extend(missed);
     }
 
     /// The system says that something happened. Whether the thread has something to do.
     fn told(&self, event: notify::Result<notify::Event>) -> bool {
-        let comes_or_goes = match event {
-            // Notifications may have been lost: better to look.
+        let mut directories = lock(&self.directories);
+        let is_known = |path: &Path| is_listed(&directories.listed, path);
+        // While a list is made, what is in it is not known yet.
+        let can_be = |path: &Path| is_known(path) || directories.missed.is_some();
+        let all = match &event {
+            // Notifications were lost: better to look. Not if it is where nothing is listed,
+            // as in the folder of a build, which can be too much for the system to tell.
             Err(_) => true,
-            Ok(event) if !changes_a_file(&event.kind) => return false,
-            Ok(event) => {
-                let comes_or_goes = changes_the_list(&event.kind);
-                let mut directories = lock(&self.directories);
-                let is_listed = |path: &PathBuf| is_listed(&directories.listed, path);
-                let (touched, others): (Vec<_>, Vec<_>) =
-                    event.paths.into_iter().partition(is_listed);
-                if let Some(missed) = directories.missed.as_mut().filter(|_| comes_or_goes) {
-                    missed.extend(others.iter().filter_map(|it| Some(it.parent()?.to_owned())));
-                }
-                drop(directories);
-                if touched.is_empty() {
+            Ok(event) if event.need_rescan() => {
+                let added = lock(&self.added);
+                let is_in =
+                    |folder: &PathBuf, path: &Path| path != folder && path.starts_with(folder);
+                let left_out = |path: &PathBuf| {
+                    let mut folders = std::iter::once(&self.root).chain(&**added);
+                    !can_be(path) && folders.any(|folder| is_in(folder, path))
+                };
+                if !event.paths.is_empty() && event.paths.iter().all(left_out) {
                     return false;
                 }
-                lock(&self.touched).extend(touched);
-                comes_or_goes
+                true
             }
+            Ok(event) if !changes_a_file(&event.kind) => return false,
+            // What they say may change the whole list, also written in place.
+            Ok(event) => event.paths.iter().any(|path| {
+                let of_git = path.ends_with(".git/info/exclude");
+                let repository = path.ancestors().nth(3).filter(|_| of_git);
+                is_of_rules(path) && is_known(path)
+                    || repository.is_some_and(|it| {
+                        directories.listed.contains(it) || directories.missed.is_some()
+                    })
+            }),
         };
-        if comes_or_goes {
+        if all {
             self.dirty.store(true, Ordering::Release);
         }
+        let Ok(event) = event else {
+            return true;
+        };
+        let comes_or_goes = changes_the_list(&event.kind);
+        let (touched, others): (Vec<_>, Vec<_>) =
+            event.paths.into_iter().partition(|path| is_known(path));
+        if let Some(missed) = directories.missed.as_mut().filter(|_| comes_or_goes) {
+            missed.extend(others.iter().filter_map(|it| Some(it.parent()?.to_owned())));
+        }
+        drop(directories);
+        if touched.is_empty() {
+            return all;
+        }
+        if comes_or_goes && !all {
+            lock(&self.stale).extend(touched.iter().cloned());
+        }
+        lock(&self.touched).extend(touched);
         true
     }
 
@@ -508,6 +565,106 @@ impl State {
         Some(listing)
     }
 
+    /// What [`Self::list`] would give without the ignored files, from the last list and from
+    /// reading again only where something came or went: `stale`, none of which is a folder of
+    /// the project. `added` are the other folders of that list. `None` if the index was
+    /// dropped meanwhile.
+    fn list_again(
+        &self,
+        mut stale: HashSet<PathBuf>,
+        added: &Arc<Vec<PathBuf>>,
+    ) -> Option<Listing> {
+        let files = lock(&self.files).clone();
+        let entries = lock(&self.entries).clone();
+        let known = lock(&self.directories);
+        let (mut directories, mut links) = (known.listed.clone(), known.links.clone());
+        drop(known);
+        let names = self.names(added);
+        // The links whose file came or went.
+        let is_listed = |path: &Path| {
+            let name = names.name_of(path);
+            name.is_some_and(|name| files.binary_search(&name).is_ok())
+        };
+        let changed = links
+            .iter()
+            .filter(|link| link.is_file() != is_listed(link));
+        stale.extend(changed.cloned());
+        self.add_as_spelled(&mut stale, &directories, &entries, &names);
+
+        // What is in one that came or went goes with it.
+        let is_inside = |path: &&PathBuf| path.ancestors().skip(1).any(|it| stale.contains(it));
+        let outer = stale.iter().filter(|path| !is_inside(path)).cloned();
+        let stale: HashSet<PathBuf> = outer.collect();
+        let is_gone = |path: &PathBuf| path.ancestors().any(|it| stale.contains(it));
+        if stale.iter().any(|path| directories.contains(path)) {
+            directories.retain(|path| !is_gone(path));
+        }
+        links.retain(|path| !is_gone(path));
+        let parents: HashSet<&Path> = stale.iter().filter_map(|path| path.parent()).collect();
+        let parents = parents.into_iter().filter(|it| directories.contains(*it));
+        let parents: Vec<PathBuf> = parents.map(Path::to_path_buf).collect();
+        let gone = stale.iter().filter_map(|path| names.name_of(path));
+        let gone: Vec<String> = gone.collect();
+        let come = match parents.is_empty() {
+            true => Listing::default(),
+            false => self.walk_in(&parents, Some(stale), added, true)?,
+        };
+        directories.extend(come.directories);
+        links.extend(come.links);
+        Some(Listing {
+            files: replaced(&files, &gone, come.files),
+            entries: replaced(&entries, &gone, come.entries),
+            hidden: HashMap::new(),
+            directories,
+            links,
+            added: added.clone(),
+        })
+    }
+
+    /// Adds to `stale` what is told of there by a name spelled in another way than it is on the
+    /// disk, where the disk takes both for the same: the system tells what the program that did
+    /// it said. So of the directories of what is told, what was listed (`entries`) and is not
+    /// there goes, and what is there and was not listed may have come.
+    fn add_as_spelled(
+        &self,
+        stale: &mut HashSet<PathBuf>,
+        directories: &HashSet<PathBuf>,
+        entries: &[String],
+        names: &FileNames,
+    ) {
+        let mut told: HashMap<PathBuf, Vec<&PathBuf>> = HashMap::new();
+        for path in &*stale {
+            if let Some(parent) = path.parent().filter(|it| directories.contains(*it)) {
+                told.entry(parent.to_owned()).or_default().push(path);
+            }
+        }
+        let mut others = Vec::new();
+        for (parent, told) in told {
+            // One that cannot be read: what was told is what there is to know.
+            let Ok(there) = std::fs::read_dir(&parent) else {
+                continue;
+            };
+            let there: HashSet<PathBuf> = there.flatten().map(|entry| entry.path()).collect();
+            let inside = match parent == self.root {
+                true => Some(String::new()),
+                false => names.name_of(&parent).map(|name| name + "/"),
+            };
+            let listed = inside.map(|inside| children(entries, &inside));
+            let listed = listed.unwrap_or_default().into_iter();
+            let listed: HashSet<PathBuf> = listed.map(|name| parent.join(name)).collect();
+            others.extend(listed.difference(&there).cloned());
+            let is_there = |path: &&PathBuf| path.symlink_metadata().is_ok();
+            if told
+                .into_iter()
+                .filter(|it| !there.contains(*it))
+                .any(|it| is_there(&it))
+            {
+                others.extend(there.difference(&listed).cloned());
+            }
+        }
+        stale.extend(others);
+    }
+
     fn names(&self, added: &[PathBuf]) -> FileNames {
         FileNames::new(&self.root, added.iter().map(PathBuf::as_path))
     }
@@ -545,6 +702,27 @@ impl State {
     /// Goes through the folders, following git's rules about what to ignore or not. `None`
     /// if the index was dropped meanwhile.
     fn walk(&self, added: &Arc<Vec<PathBuf>>, rules: bool) -> Option<Listing> {
+        let folders = std::iter::once(&self.root).chain(&**added);
+        let folders: Vec<PathBuf> = folders.cloned().collect();
+        let mut listing = self.walk_in(&folders, None, added, rules)?;
+        // Also one that is not there: that it comes back matters.
+        listing.directories.extend(folders);
+        listing.added = added.clone();
+        Some(listing)
+    }
+
+    /// What is in `folders`, of the project; with `only`, those directly in them that are
+    /// there, and what is in those.
+    fn walk_in(
+        &self,
+        folders: &[PathBuf],
+        only: Option<HashSet<PathBuf>>,
+        added: &[PathBuf],
+        rules: bool,
+    ) -> Option<Listing> {
+        let Some((first, others)) = folders.split_first() else {
+            return Some(Listing::default());
+        };
         let patterns = lock(&self.excludes).clone();
         let no_patterns = Vec::new();
         let patterns = if rules {
@@ -554,17 +732,9 @@ impl State {
         };
         let excludes = self.excludes_of(added, patterns);
         let names = self.names(added);
-        let mut listing = Listing {
-            added: added.clone(),
-            // Also one that is not there: that it comes back matters.
-            directories: std::iter::once(&self.root)
-                .chain(&**added)
-                .cloned()
-                .collect(),
-            ..Listing::default()
-        };
-        let mut walk = WalkBuilder::new(&self.root);
-        for folder in &**added {
+        let mut listing = Listing::default();
+        let mut walk = WalkBuilder::new(first);
+        for folder in others {
             walk.add(folder);
         }
         walk.hidden(false) // files starting with a dot are files like any other
@@ -578,6 +748,11 @@ impl State {
             // What git keeps for itself is never something to open: a `.git` is seen, so
             // that it can be known to be there, and not entered.
             .filter_entry(move |entry| {
+                if let Some(only) = only.as_ref().filter(|_| entry.depth() == 1)
+                    && !only.contains(entry.path())
+                {
+                    return false;
+                }
                 let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
                 !is_git(entry.path().parent()) && !excludes.excludes(entry.path(), is_dir)
             });
@@ -594,6 +769,9 @@ impl State {
             let Some(kind) = entry.file_type() else {
                 continue;
             };
+            if kind.is_symlink() {
+                listing.links.insert(path.to_path_buf());
+            }
             // The second case is a link to a file.
             let (is_directory, is_file) = (kind.is_dir(), kind.is_file() || path.is_file());
             if !is_directory && !is_file {
@@ -641,8 +819,66 @@ struct Listing {
     entries: Vec<String>,
     /// The directories that were read, as absolute paths.
     directories: HashSet<PathBuf>,
+    /// The symbolic links that were met, wherever they lead.
+    links: HashSet<PathBuf>,
     /// The folders other than the first.
     added: Arc<Vec<PathBuf>>,
+}
+
+/// The names of what is directly in the folder whose files start with `inside`, of `names`,
+/// which are sorted. Goes past what is deeper without looking at each.
+fn children<'a>(names: &'a [String], inside: &str) -> Vec<&'a str> {
+    let mut children = Vec::new();
+    let mut at = names.partition_point(|it| it.as_str() < inside);
+    while let Some(rest) = names.get(at).and_then(|it| it.strip_prefix(inside)) {
+        let Some(end) = rest.find('/') else {
+            children.push(rest);
+            at += 1;
+            continue;
+        };
+        // Nothing before the first: the files of an added folder, whose names are paths.
+        if end > 0 {
+            children.push(&rest[..end]);
+        }
+        // `0` comes right after `/`.
+        let past = format!("{inside}{}0", &rest[..end]);
+        at += names[at..].partition_point(|it| *it < past);
+    }
+    children
+}
+
+/// `names`, which are sorted, without `gone` and all that is in them, and with `come`.
+fn replaced(names: &[String], gone: &[String], come: Vec<String>) -> Vec<String> {
+    let mut left_out = Vec::new();
+    for name in gone {
+        let at = names.partition_point(|it| it < name);
+        if names.get(at) == Some(name) {
+            left_out.push(at..at + 1);
+        }
+        // Not next to it: `a-b` is between `a` and `a/b`.
+        let inside = format!("{name}/");
+        let start = names.partition_point(|it| *it < inside);
+        let inside = names[start..].partition_point(|it| it.starts_with(&inside));
+        left_out.push(start..start + inside);
+    }
+    left_out.sort_unstable_by_key(|range| (range.start, range.end));
+    let mut all = Vec::with_capacity(names.len() + come.len());
+    let mut from = 0;
+    for range in left_out {
+        all.extend_from_slice(&names[from..range.start]);
+        from = range.end;
+    }
+    all.extend_from_slice(&names[from..]);
+    all.extend(come);
+    // Two sorted parts, which it finds.
+    all.sort();
+    all
+}
+
+/// Whether what is in the file or the folder at `path` says what git ignores.
+fn is_of_rules(path: &Path) -> bool {
+    let name = path.file_name();
+    name.is_some_and(|name| name == ".gitignore" || name == ".ignore" || name == ".git")
 }
 
 /// Whether `path` is where git keeps what is its own.
@@ -1061,28 +1297,215 @@ mod tests {
             state.told(Ok(event.add_path(state.root.join(file))));
         };
         let start = || lock(&state.directories).missed = Some(HashSet::new());
-        let is_dirty = || state.dirty.swap(false, Ordering::AcqRel);
+        let is_stale = || !std::mem::take(&mut *lock(&state.stale)).is_empty();
         start();
-        state.set_directories(state.list().unwrap().directories);
-        assert!(!is_dirty());
+        let listing = state.list().unwrap();
+        state.set_directories(listing.directories, listing.links);
+        assert!(!is_stale());
 
         // A folder that is new since then is read, and then a file comes to it.
         folder.write("new/a.rs", "");
         start();
         let listing = state.list().unwrap();
         come("new/b.rs");
-        assert!(!is_dirty());
-        state.set_directories(listing.directories);
-        assert!(is_dirty());
+        assert!(!is_stale());
+        state.set_directories(listing.directories, listing.links);
+        assert!(is_stale());
 
         // Not for what a build writes meanwhile, nor for what comes to it later.
         start();
         let listing = state.list().unwrap();
         come("target/debug/a");
-        state.set_directories(listing.directories);
-        assert!(!is_dirty());
+        state.set_directories(listing.directories, listing.links);
+        assert!(!is_stale());
         come("target/debug/b");
-        assert!(!is_dirty());
+        assert!(!is_stale());
+    }
+
+    /// Many things that come and go at random: what is read again gives the same as reading
+    /// everything, and nothing says that everything is to be read.
+    #[cfg(unix)]
+    #[test]
+    fn reading_again_what_changed_gives_the_same_as_reading_all() {
+        use notify::event::CreateKind;
+        let folder = TestFolder::new("index-again", PROJECT);
+        let other = [(".gitignore", "*.log\n"), ("a/b.txt", "")];
+        let other = TestFolder::new("index-again-other", &other);
+        let index = FileIndex::given(folder.0.canonicalize().unwrap());
+        let state = &index.state;
+        let added = Arc::new(vec![other.0.canonicalize().unwrap()]);
+        *lock(&state.added) = added.clone();
+        *lock(&state.excludes) = Arc::new(vec!["/src/left".into(), "*.tmp".into()]);
+        let install = |listing: Listing| {
+            state.set_directories(listing.directories, listing.links);
+            *lock(&state.files) = Arc::new(listing.files);
+            *lock(&state.entries) = Arc::new(listing.entries);
+        };
+        install(state.list().unwrap());
+
+        let mut seed = 7u64;
+        let mut random = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 33) as usize % below
+        };
+        let parts = [
+            "src",
+            "ui",
+            "a",
+            "a-b",
+            "a.b",
+            "left",
+            "target",
+            "x.rs",
+            "y.log",
+            "z.tmp",
+            "generated.rs",
+        ];
+        // Where the links lead: a file that comes and goes.
+        let linked = state.root.join("linked.txt");
+        for step in 0..600 {
+            // Some at once, as one group of what the system tells.
+            for _ in 0..=random(3) {
+                let mut place = |depth: usize| {
+                    let root = [&state.root, &added[0]][random(4) / 3];
+                    let depth = 1 + random(depth);
+                    (0..depth).fold(root.clone(), |path, _| {
+                        path.join(parts[random(parts.len())])
+                    })
+                };
+                let (path, to) = (place(4), place(3));
+                let mut told = vec![path.clone()];
+                let is_link = |path: &Path| path.symlink_metadata().is_ok_and(|it| it.is_symlink());
+                match random(7) {
+                    0 | 1 => {
+                        // With the folders above that are not there, each told.
+                        let above = path.ancestors().skip(1);
+                        told.extend(above.take_while(|it| !it.exists()).map(Path::to_path_buf));
+                        let is_free = !path.is_dir() && !is_link(&path);
+                        if fs::create_dir_all(path.parent().unwrap()).is_ok() && is_free {
+                            fs::write(&path, "").unwrap();
+                        }
+                    }
+                    5 => {
+                        let above = path.ancestors().skip(1);
+                        told.extend(above.take_while(|it| !it.exists()).map(Path::to_path_buf));
+                        let _ = fs::create_dir_all(path.parent().unwrap());
+                        let _ = std::os::unix::fs::symlink(&linked, &path);
+                    }
+                    6 => {
+                        told = vec![linked.clone()];
+                        if fs::remove_file(&linked).is_err() {
+                            fs::write(&linked, "").unwrap();
+                        }
+                    }
+                    2 => {
+                        let above = path.ancestors().take_while(|it| !it.exists());
+                        told = above.map(Path::to_path_buf).collect();
+                        let _ = fs::create_dir_all(&path);
+                    }
+                    3 if path.is_dir() => fs::remove_dir_all(&path).unwrap(),
+                    3 => drop(fs::remove_file(&path)),
+                    _ => {
+                        let _ = fs::rename(&path, &to);
+                        told.push(to);
+                    }
+                }
+                for path in told {
+                    let event = notify::Event::new(EventKind::Create(CreateKind::Any));
+                    state.told(Ok(event.add_path(path)));
+                }
+            }
+            assert!(!state.dirty.load(Ordering::Acquire));
+            let stale = std::mem::take(&mut *lock(&state.stale));
+            let again = state.list_again(stale, &added).unwrap();
+            let all = state.list().unwrap();
+            assert_eq!(again.files, all.files, "step {step}");
+            assert_eq!(again.entries, all.entries, "step {step}");
+            assert_eq!(again.directories, all.directories, "step {step}");
+            assert_eq!(again.links, all.links, "step {step}");
+            install(again);
+        }
+
+        // The rules changed, or notifications were lost: everything.
+        for event in [
+            notify::Event::new(EventKind::Modify(ModifyKind::Any))
+                .add_path(state.root.join("src/ui/.gitignore")),
+            notify::Event::new(EventKind::Modify(ModifyKind::Any))
+                .add_path(state.root.join(".git/info/exclude")),
+            notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan),
+            notify::Event::new(EventKind::Other)
+                .set_flag(notify::event::Flag::Rescan)
+                .add_path("/".into()),
+        ] {
+            fs::create_dir_all(state.root.join("src/ui")).unwrap();
+            install(state.list().unwrap());
+            assert!(state.told(Ok(event)));
+            assert!(state.dirty.swap(false, Ordering::AcqRel));
+        }
+        let lost = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        let lost = lost.add_path(state.root.join("target/debug/deps"));
+        assert!(!state.told(Ok(lost)), "nothing is listed there");
+    }
+
+    /// On a disk for which `up.txt` and `UP.TXT` are the same file, the system tells of the
+    /// name the program used.
+    #[test]
+    fn what_is_told_by_a_name_spelled_another_way_is_followed() {
+        let files = [
+            ("up.txt", ""),
+            ("in/a.txt", ""),
+            ("in/b/c.txt", ""),
+            ("in-b", ""),
+        ];
+        let folder = TestFolder::new("index-spelled", &files);
+        if !folder.0.join("UP.TXT").exists() {
+            return;
+        }
+        let index = FileIndex::given(folder.0.canonicalize().unwrap());
+        let state = &index.state;
+        let install = |listing: Listing| {
+            state.set_directories(listing.directories, listing.links);
+            *lock(&state.files) = Arc::new(listing.files);
+            *lock(&state.entries) = Arc::new(listing.entries);
+        };
+        install(state.list().unwrap());
+        let root = &state.root;
+        let steps: [(&str, &dyn Fn()); 4] = [
+            ("UP.TXT", &|| fs::remove_file(root.join("UP.TXT")).unwrap()),
+            ("NEW.txt", &|| {
+                fs::write(root.join("new.txt"), "").unwrap();
+            }),
+            ("new.TXT", &|| {
+                fs::rename(root.join("in-b"), root.join("new.TXT")).unwrap();
+            }),
+            ("IN", &|| fs::remove_dir_all(root.join("IN")).unwrap()),
+        ];
+        for (told, step) in steps {
+            step();
+            let again = state.list_again([root.join(told)].into(), &Arc::default());
+            let (again, all) = (again.unwrap(), state.list().unwrap());
+            assert_eq!(again.files, all.files, "{told}");
+            assert_eq!(again.entries, all.entries, "{told}");
+            assert_eq!(again.directories, all.directories, "{told}");
+            install(again);
+        }
+    }
+
+    #[test]
+    fn an_added_folder_that_was_never_there_is_listed_when_another_is_gone() {
+        let folder = TestFolder::new("index-two", &[("a.txt", "")]);
+        let one = TestFolder::new("index-two-one", &[]);
+        let two = TestFolder::new("index-two-two", &[("b.txt", "")]);
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let real = |folder: &TestFolder| temp.join(folder.0.file_name().unwrap());
+        let index = FileIndex::new(folder.0.canonicalize().unwrap(), false);
+        index.set_folders(vec![real(&one), real(&two)]);
+        let name = |folder: &TestFolder, file| real(folder).join(file).display().to_string();
+        expect_files(&index, &[&name(&two, "b.txt"), "a.txt"]);
+        fs::remove_dir_all(&two.0).unwrap();
+        expect_files(&index, &["a.txt"]);
+        one.write("c.txt", "");
+        expect_files(&index, &[&name(&one, "c.txt"), "a.txt"]);
     }
 
     #[test]
