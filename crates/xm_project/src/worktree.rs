@@ -19,7 +19,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::Folder;
+use crate::{FileNames, Folder};
 
 /// Names an entry of a [`Worktree`]. Only meaningful for the worktree it came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -105,6 +105,7 @@ impl Entry {
 pub struct Worktree {
     /// The folder the worktree was opened on, and those added after.
     folders: Vec<EntryId>,
+    names: FileNames,
     /// Every entry seen so far. The root is the first; an entry is never removed, so an
     /// [`EntryId`] stays valid. An entry that is gone from the folder stays here too, only
     /// no directory lists it any more.
@@ -117,6 +118,7 @@ impl Worktree {
     pub fn new(path: PathBuf) -> Self {
         Self {
             folders: vec![EntryId(0)],
+            names: FileNames::new(&path, []),
             entries: vec![Entry::folder(path)],
         }
     }
@@ -149,6 +151,7 @@ impl Worktree {
         self.entries.push(Entry::folder(path));
         let id = EntryId(self.entries.len() - 1);
         self.folders.push(id);
+        self.name_files();
         Ok(id)
     }
 
@@ -159,7 +162,19 @@ impl Worktree {
         let root = self.root();
         self.folders
             .retain(|folder| *folder != id || *folder == root);
+        self.name_files();
         self.folders.len() < before
+    }
+
+    /// How the files of the folders are named.
+    pub fn names(&self) -> &FileNames {
+        &self.names
+    }
+
+    fn name_files(&mut self) {
+        let mut paths = self.folders.iter().map(|id| self.entry(*id).path());
+        let root = paths.next().unwrap_or(Path::new(""));
+        self.names = FileNames::new(root, paths);
     }
 
     /// The folder that `path` is in, or is.

@@ -154,9 +154,9 @@ impl Workspace {
         let project = self.project.as_ref().filter(|_| self.machine.is_none())?;
         let root = project.entry(project.root()).path().to_path_buf();
         let scope = SearchScope {
+            added: self.added_folders(),
             folder: Some(folder),
-            file_mask: String::new(),
-            exclude: Vec::new(),
+            ..SearchScope::default()
         };
         let query = SearchQuery {
             text: old.clone(),

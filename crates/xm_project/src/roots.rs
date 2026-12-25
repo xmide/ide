@@ -12,6 +12,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::names::is_of_added;
+
 /// Whether a file or folder with this name marks the folder it is in as a project.
 pub type Marks = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -31,15 +33,15 @@ pub struct ProjectKind {
 /// A folder that is the root of a project of some kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectRoot {
-    /// From the folder that was searched, with `/` between directories; empty for that
-    /// folder itself.
+    /// Named as its files are ([`FileNames`](crate::FileNames)): from the first folder of
+    /// the project, for which it is empty, or the whole path in one that was added.
     pub path: String,
     pub owner: Arc<str>,
     pub kind: Arc<str>,
 }
 
 /// The roots of the projects of these kinds, given every file and folder that was found:
-/// `entries` are paths from the folder that was searched, with `/` between directories.
+/// `entries` are named as [`FileNames`](crate::FileNames) does.
 ///
 /// A folder is a root once per kind, however many of the kind's markers it holds, and can be
 /// the root of several kinds. Roots inside other roots are roots too, but for what only
@@ -63,8 +65,9 @@ pub fn find_roots(kinds: &[ProjectKind], entries: &[String]) -> Vec<ProjectRoot>
     let mut roots: HashSet<(&str, usize)> = found.iter().copied().collect();
     for (folder, kind) in outer {
         let mut above = folder.match_indices('/').map(|(end, _)| &folder[..end]);
-        let is_inside = !folder.is_empty() && roots.contains(&("", kind))
-            || above.any(|parent| roots.contains(&(parent, kind)));
+        let in_first = !folder.is_empty() && !is_of_added(folder);
+        let is_inside = in_first && roots.contains(&("", kind))
+            || above.any(|parent| !parent.is_empty() && roots.contains(&(parent, kind)));
         if !is_inside && roots.insert((folder, kind)) {
             found.push((folder, kind));
         }
@@ -172,6 +175,11 @@ mod tests {
         let top = ["Cargo.toml", "crates/api/Cargo.toml", "x/Cargo.lock"];
         let expected = [pair("", "rust/cargo"), pair("x", "rust/cargo")];
         assert_eq!(found(&kinds, &top), expected);
+
+        // But not above those added to the project.
+        let added = ["/lib/Cargo.toml", "/lib/core/Cargo.toml", "Cargo.toml"];
+        let expected = [pair("", "rust/cargo"), pair("/lib", "rust/cargo")];
+        assert_eq!(found(&kinds, &added), expected);
     }
 
     #[test]

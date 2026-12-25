@@ -38,7 +38,7 @@ use gpui::{Div, PromptLevel, StrikethroughStyle};
 use xm_editor::{Editor, EditorEvent};
 use xm_icons::Icon;
 use xm_project::{
-    FileMatches, LineMatch, Replacer, SearchQuery, SearchScope, TextSearch, walk_order,
+    FileMatches, FileNames, LineMatch, Replacer, SearchQuery, SearchScope, TextSearch, walk_order,
 };
 use xm_text::{Point, Selection};
 
@@ -271,6 +271,7 @@ impl SearchPanel {
             None => None,
         };
         let mut scope = SearchScope {
+            added: Vec::new(),
             folder: None,
             file_mask: file_mask(&text(&self.include_editor), &text(&self.exclude_editor)),
             exclude: Vec::new(),
@@ -279,6 +280,7 @@ impl SearchPanel {
             let workspace = workspace.read(cx);
             let project = workspace.project()?;
             let root = project.entry(project.root()).path().to_path_buf();
+            scope.added = workspace.added_folders();
             let keys = [FILES_EXCLUDE_KEY, SEARCH_EXCLUDE_KEY];
             scope.exclude = excludes(&keys, workspace.settings_project.as_deref(), cx);
             Some((root, workspace.unsaved_texts(cx)))
@@ -340,6 +342,13 @@ impl SearchPanel {
                 }
             }
         }));
+    }
+
+    /// How the files of the results are named.
+    fn file_names(&self, cx: &App) -> FileNames {
+        let workspace = self.workspace.upgrade();
+        let names = workspace.map(|workspace| workspace.read(cx).file_names());
+        names.unwrap_or_default()
     }
 
     /// Adds a file to the results; `false` when there is none, the search being over.
@@ -838,8 +847,9 @@ impl SearchPanel {
     /// in brackets.
     #[cfg(test)]
     pub(crate) fn rows_text(&self, cx: &App) -> Vec<String> {
+        let names = self.file_names(cx);
         let rows = self.rows().into_iter().map(|row| match row {
-            Row::File(file) => self.results[file].path.to_string(),
+            Row::File(file) => names.shown(&self.results[file].path).to_owned(),
             Row::Line(file, line) => {
                 let line = &self.results[file].lines[line];
                 let replacements = self.shown_replacements(line, cx);
@@ -880,6 +890,7 @@ impl SearchPanel {
         let rows = self.rows();
         let selected = self.selected.map(|(row, _)| row);
         let replacing = self.replacer.is_some();
+        let names = self.file_names(cx);
         rows[range]
             .iter()
             .map(|&row| {
@@ -949,10 +960,9 @@ impl SearchPanel {
                 match row {
                     Row::File(index) => {
                         let file = &self.results[index];
-                        let (folder, name) = match file.path.rsplit_once('/') {
-                            Some((folder, name)) => (folder.to_string(), name.to_string()),
-                            None => (String::new(), file.path.to_string()),
-                        };
+                        let shown = names.shown(&file.path);
+                        let (folder, name) = shown.rsplit_once('/').unwrap_or(("", shown));
+                        let (folder, name) = (folder.to_owned(), name.to_owned());
                         let marker = if file.collapsed { "▸" } else { "▾" };
                         let count = file
                             .lines
@@ -1231,11 +1241,11 @@ impl Workspace {
         }
     }
 
-    /// Opens a file of the project (`relative` to its root) with the match at `columns` of
+    /// Opens a file of the project, by its name in the list, with the match at `columns` of
     /// `line` selected. A file changed since the search gets the nearest place that exists.
     pub(crate) fn open_search_match(
         &mut self,
-        relative: &str,
+        name: &str,
         line: usize,
         columns: Range<usize>,
         window: &mut Window,
@@ -1244,7 +1254,7 @@ impl Workspace {
         let Some(project) = &self.project else {
             return;
         };
-        let path = project.entry(project.root()).path().join(relative);
+        let path = project.names().path_of(name);
         self.open_file(path, window, cx);
         self.in_active_editor(cx, move |_, editor, cx| {
             editor.update(cx, |editor, cx| {

@@ -221,8 +221,7 @@ impl ReferencesPanel {
         let Some(found) = workspace.found_references() else {
             return Vec::new();
         };
-        let project = workspace.project();
-        let folder = project.map(|project| project.entry(project.root()).path());
+        let names = workspace.file_names();
         let colors = xm_theme::colors(cx);
         let marked = crate::search_panel::mark_style(Mark::Matched, cx);
         let render = |index: usize| {
@@ -249,7 +248,7 @@ impl ReferencesPanel {
                         true => Icon::ChevronRight,
                         false => Icon::ChevronDown,
                     };
-                    let (name, inside) = file_words(path, folder);
+                    let (name, inside) = file_words(path, &names);
                     line.child(icon(mark, px(14.0), colors.text_muted))
                         .child(name)
                         .child(div().text_color(colors.text_muted).child(inside))

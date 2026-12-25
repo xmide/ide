@@ -46,7 +46,7 @@ use std::sync::Arc;
 use gpui::{AnyView, App, AppContext, Context, Global, SharedString, Task, Window};
 use serde_json::{Value, json};
 use xm_dap::{AdapterEvent, AdapterSpec, DebugAdapter, Exit, ResponseError};
-use xm_project::{BreakpointId, BreakpointState, Breakpoints, DebugSessionId};
+use xm_project::{BreakpointId, BreakpointState, Breakpoints, DebugSessionId, is_in_folder};
 
 pub use xm_dap::Start as DebugStart;
 
@@ -824,21 +824,19 @@ impl Workspace {
             let folder = file.parent().unwrap_or(file).to_path_buf();
             (file.to_path_buf(), folder)
         };
-        let Some(project) = &self.project else {
+        let (Some(project), Some(path)) = (&self.project, self.path_in_project(file)) else {
             return outside();
         };
-        let folder = project.entry(project.root()).path();
-        let real = self.real_path(file);
-        let inside = file.strip_prefix(folder).ok();
-        let inside = inside.or_else(|| real?.strip_prefix(folder).ok());
-        let Some(inside) = inside else {
+        let names = project.names();
+        let (Some(folder), Some(name)) = (project.folder_of(path), names.name_of(path)) else {
             return outside();
         };
         let roots = self.project_roots();
-        let holding = roots.iter().filter(|root| inside.starts_with(&root.path));
+        let holding = roots.iter().filter(|root| is_in_folder(&root.path, &name));
         let nearest = holding.max_by_key(|root| root.path.len());
-        let root = nearest.map_or_else(|| folder.to_path_buf(), |root| folder.join(&root.path));
-        (folder.join(inside), root)
+        let folder = || project.entry(folder).path().to_path_buf();
+        let root = nearest.map_or_else(folder, |root| names.path_of(&root.path));
+        (path.to_path_buf(), root)
     }
 
     /// Stop Debugging: the adapter of the selected session is told to end, and the

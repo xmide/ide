@@ -44,10 +44,11 @@ impl Workspace {
     /// The rows: the servers for the active file first.
     pub(crate) fn server_rows(&self, cx: &App) -> Vec<ServerRow> {
         let active = self.servers_of_active_file(cx);
+        let names = self.file_names();
         let row = |running: &Running| {
             let root = match (running.root.is_empty(), &self.project) {
                 (true, Some(project)) => project.entry(project.root()).name().to_string(),
-                _ => running.root.clone(),
+                _ => names.shown(&running.root).to_owned(),
             };
             let languages = running.declared.languages.join(", ");
             ServerRow {

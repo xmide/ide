@@ -152,11 +152,7 @@ impl Workspace {
     /// `path`, that of a tab, as servers name the file: as the open folder is spelled if it
     /// is in it, and else where it really is.
     pub(crate) fn server_path<'a>(&'a self, path: &'a Path) -> &'a Path {
-        let project = self.project.as_ref();
-        let folder = project.map(|project| project.entry(project.root()).path());
-        match folder.is_some_and(|folder| path.starts_with(folder)) {
-            true => path,
-            false => self.real_path(path).unwrap_or(path),
-        }
+        let real = || self.real_path(path).unwrap_or(path);
+        self.path_in_project(path).unwrap_or_else(real)
     }
 }

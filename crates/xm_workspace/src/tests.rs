@@ -1932,6 +1932,133 @@ fn folders_are_added_to_the_project_and_remembered(cx: &mut TestAppContext) {
     assert!(real(&second, "app/c.txt").is_file());
 }
 
+/// Go to File, the searches, the projects and the language servers are of every folder of
+/// the project, and say of which a file is.
+#[gpui::test]
+fn every_folder_of_the_project_is_searched_and_served(cx: &mut TestAppContext) {
+    let first = TestFolder::new("everywhere-first", &["app/cards.toml", "app/x/a.card"]);
+    let files = ["lib/deck/cards.toml", "lib/deck/b.card", "lib/c.card"];
+    let second = TestFolder::new("everywhere-second", &files);
+    let (app, lib) = (first.0.join("app"), second.0.join("lib"));
+    for file in [
+        app.join("x/a.card"),
+        lib.join("deck/b.card"),
+        lib.join("c.card"),
+    ] {
+        std::fs::write(file, "ace\n").unwrap();
+    }
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-w");
+    cx.update(|_, cx| declare_card_server(&[], cx));
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&app, window, cx).unwrap();
+        workspace.add_folder(lib.clone(), window, cx).unwrap();
+    });
+    let lib = lib.canonicalize().unwrap();
+    let deck = lib.join("deck").to_string_lossy().into_owned();
+
+    // By what is shown, and not by where the folder is.
+    cx.simulate_keystrokes("cmd-shift-o");
+    let all = [
+        "cards.toml",
+        "x/a.card",
+        "lib/c.card",
+        "lib/deck/b.card",
+        "lib/deck/cards.toml",
+    ];
+    expect_finder_rows(&all, &workspace, cx);
+    cx.simulate_input("everywhere");
+    expect_finder_rows(&[], &workspace, cx);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("libb");
+    expect_finder_rows(&["lib/deck/b.card"], &workspace, cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(active_tab(&workspace, cx).0, "b.card");
+    let crumbs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace
+                .area
+                .pane
+                .read(cx)
+                .active_view()
+                .unwrap()
+                .entity_id();
+            let crumbs = workspace.breadcrumbs(view, cx).into_iter();
+            let beside = |crumb: &crate::breadcrumbs::Crumb| {
+                let beside = workspace.beside_crumb(crumb).into_iter();
+                beside.map(|(_, title)| title).collect::<Vec<_>>().join(" ")
+            };
+            crumbs.map(|crumb| beside(&crumb)).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        crumbs(cx),
+        ["app/ lib/", "deck/ c.card", "b.card cards.toml"]
+    );
+
+    // A project of an added folder has its server, and what is only next to it has none.
+    expect_project_roots(&workspace, &[("", "cards/deck"), (&deck, "cards/deck")], cx);
+    let servers = |cx: &mut gpui::VisualTestContext| {
+        let all = workspace.read_with(cx, |workspace, _| workspace.language_servers());
+        all.into_iter()
+            .map(|it| (it.root, it.state))
+            .collect::<Vec<_>>()
+    };
+    let ready = |root: &str| (root.to_owned(), LanguageServerState::Ready);
+    wait_until(&workspace, "the server", cx, &|cx| {
+        servers(cx) == [ready(&deck)]
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(lib.join("c.card"), window, cx)
+    });
+    cx.executor().advance_clock(project::WATCH_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(servers(cx), [ready(&deck)]);
+
+    // Find in Files, and what it finds is replaced.
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("ace");
+    let found = [
+        "x/a.card",
+        "  1: [ace]",
+        "lib/c.card",
+        "  1: [ace]",
+        "lib/deck/b.card",
+        "  1: [ace]",
+    ];
+    expect_search(&found, Some("3 results in 3 files"), &workspace, cx);
+
+    // The Explorer's filter.
+    workspace.update(cx, |workspace, cx| {
+        workspace.select_panel(&"explorer".into(), cx)
+    });
+    cx.run_until_parked();
+    let filter = |text: &str, cx: &mut gpui::VisualTestContext| {
+        click_named("explorer-filter", cx);
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input(text);
+        explorer_rows(&explorer, cx)
+    };
+    assert_eq!(filter("b.c", cx), ["lib/", "  deck/", "    b.card"]);
+    assert_eq!(filter("a.c", cx), ["app/", "  x/", "    a.card"]);
+    cx.simulate_keystrokes("escape");
+
+    // Without the folder nothing of it is left.
+    workspace.update_in(cx, |workspace, window, cx| {
+        let added = workspace.project().unwrap().folders()[1];
+        let explorer = explorer.clone();
+        explorer.update(cx, |explorer, cx| {
+            explorer.reveal(added, workspace.project().unwrap(), window, cx)
+        });
+        workspace.remove_folder(window, cx);
+    });
+    expect_project_roots(&workspace, &[("", "cards/deck")], cx);
+    cx.executor().advance_clock(project::WATCH_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(servers(cx), []);
+}
+
 #[gpui::test]
 fn the_explorer_follows_the_folder_when_the_window_is_activated_or_refreshed(
     cx: &mut TestAppContext,

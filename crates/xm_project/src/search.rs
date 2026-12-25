@@ -28,6 +28,7 @@ use regex::{Regex, RegexBuilder};
 use crate::Files;
 use crate::excludes::Excludes;
 use crate::file::read_text_file;
+use crate::names::{FileNames, is_of_added};
 
 /// What to look for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,20 +46,23 @@ pub struct SearchQuery {
 /// Where to look.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchScope {
+    /// The folders of the project other than the first.
+    pub added: Vec<PathBuf>,
     /// Only this folder of the project, if given; the whole project otherwise.
     pub folder: Option<PathBuf>,
-    /// Which files, by name: globs separated by commas, like `*.rs, *.toml`. A glob starting
+    /// Which files, by name from the folder they are in: globs separated by commas, like
+    /// `*.rs, *.toml`. A glob starting
     /// with `!` leaves files out (`!*_test.rs`). Empty: every file.
     pub file_mask: String,
     /// What the user leaves out by settings: patterns written as in a `.gitignore`, from the
-    /// root of the project whatever `folder` is.
+    /// root of each folder of the project whatever `folder` is.
     pub exclude: Vec<String>,
 }
 
 /// The matches in one file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileMatches {
-    /// From the root of the project, with `/` between directories.
+    /// Named as [`FileNames`] does.
     pub path: String,
     /// The lines that match, in order.
     pub lines: Vec<LineMatch>,
@@ -119,9 +123,12 @@ pub type Candidates =
     Box<dyn FnOnce(&AtomicBool, &mut dyn FnMut(String)) -> Result<(), String> + Send>;
 
 /// The order a walk gives the files in, by their names from the root: name by name, a
-/// folder before what is inside the next.
+/// folder before what is inside the next. Those of the folders added to the project come
+/// after those of the first.
 pub fn walk_order(a: &str, b: &str) -> std::cmp::Ordering {
-    a.split('/').cmp(b.split('/'))
+    let key = |name| (is_of_added(name), name.split('/'));
+    let ((a_added, a), (b_added, b)) = (key(a), key(b));
+    a_added.cmp(&b_added).then_with(|| a.cmp(b))
 }
 
 impl TextSearch {
@@ -136,12 +143,18 @@ impl TextSearch {
     ) -> Result<Self, SearchError> {
         let root = root.as_ref().to_path_buf();
         let matcher = Matcher::new(query)?;
-        let walk_root = scope.folder.clone().unwrap_or_else(|| root.clone());
-        let walk = walk(
-            &walk_root,
-            &scope.file_mask,
-            Excludes::new(&root, &scope.exclude),
-        )?;
+        let added = || scope.added.iter().map(PathBuf::as_path);
+        let names = FileNames::new(&root, added());
+        let project = || std::iter::once(root.as_path()).chain(added());
+        let folders: Vec<&Path> = match &scope.folder {
+            Some(folder) => vec![folder],
+            None => project().collect(),
+        };
+        let walks = folders.into_iter().map(|folder| {
+            let excludes = Excludes::in_folders(project(), &scope.exclude);
+            walk(folder, &scope.file_mask, excludes)
+        });
+        let walks = walks.collect::<Result<Vec<_>, _>>()?;
         let (sender, results) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let search = Self {
@@ -154,7 +167,7 @@ impl TextSearch {
             return Ok(search);
         };
         thread::spawn(move || {
-            for entry in walk.build().flatten() {
+            for entry in walks.iter().flat_map(|walk| walk.build().flatten()) {
                 if cancelled.load(Ordering::Acquire) {
                     return;
                 }
@@ -165,7 +178,7 @@ impl TextSearch {
                     continue;
                 }
                 // A name that is not Unicode cannot be shown, like in the index.
-                let Some(relative) = path.strip_prefix(&root).ok().and_then(Path::to_str) else {
+                let Some(name) = path.to_str().and_then(|_| names.name_of(path)) else {
                     continue;
                 };
                 let lines = match unsaved.get(path) {
@@ -179,9 +192,8 @@ impl TextSearch {
                 if lines.is_empty() {
                     continue;
                 }
-                let path = relative.replace(std::path::MAIN_SEPARATOR, "/");
                 // The receiver is gone: nobody wants the results any more.
-                if sender.send(FileMatches { path, lines }).is_err() {
+                if sender.send(FileMatches { path: name, lines }).is_err() {
                     return;
                 }
             }
@@ -602,6 +614,40 @@ mod tests {
     }
 
     #[test]
+    fn a_project_with_several_folders_is_searched_in_all() {
+        let first = TestFolder::new("folders-a", &[("z.rs", "x"), ("src/a.rs", "x")]);
+        let other = [("src/b.rs", "x"), ("dist/c.rs", "x"), ("d.md", "x")];
+        let other = TestFolder::new("folders-b", &other);
+        let files = |scope: SearchScope| -> Vec<String> {
+            let search = TextSearch::start(&first.0, &query("x"), &scope, HashMap::new());
+            let found: Vec<String> = search.unwrap().map(|found| found.path).collect();
+            assert!(found.is_sorted_by(|a, b| walk_order(a, b).is_le()));
+            let place = other.0.to_str().unwrap();
+            let short = |name: &String| name.replace(place, "OTHER");
+            found.iter().map(short).collect()
+        };
+        let all = SearchScope {
+            added: vec![other.0.clone()],
+            ..SearchScope::default()
+        };
+        let in_other = ["OTHER/d.md", "OTHER/dist/c.rs", "OTHER/src/b.rs"];
+        assert_eq!(files(all.clone())[..2], ["src/a.rs", "z.rs"]);
+        assert_eq!(files(all.clone())[2..], in_other);
+        // The mask and what is left out are from the root of each.
+        let part = SearchScope {
+            file_mask: "src/*.rs, dist/*".into(),
+            exclude: vec!["/dist".into()],
+            ..all.clone()
+        };
+        assert_eq!(files(part), ["src/a.rs", "OTHER/src/b.rs"]);
+        let folder = SearchScope {
+            folder: Some(other.0.join("src")),
+            ..all
+        };
+        assert_eq!(files(folder), ["OTHER/src/b.rs"]);
+    }
+
+    #[test]
     fn scopes_and_file_masks() {
         let folder = TestFolder::new(
             "scope",
@@ -645,7 +691,7 @@ mod tests {
         let src = SearchScope {
             folder: Some(folder.0.join("src")),
             file_mask: "util.*".into(),
-            exclude: Vec::new(),
+            ..SearchScope::default()
         };
         assert_eq!(files(src.clone()), ["src/deep/util.rs"]);
         // Excludes are from the root of the project, also in a folder of it; `!` brings back.
@@ -728,9 +774,9 @@ mod tests {
             ..SearchScope::default()
         };
         let masked = SearchScope {
-            folder: None,
             file_mask: "*.rs, !c*".into(),
             exclude: vec!["b.md".into()],
+            ..SearchScope::default()
         };
         let mut queries = vec![query("foo"), query("FOO"), query("x")];
         queries.push(SearchQuery {

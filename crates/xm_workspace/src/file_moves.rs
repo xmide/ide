@@ -119,10 +119,7 @@ impl Workspace {
         directory: bool,
         wants: fn(&ServerCapabilities, &Path, bool) -> bool,
     ) -> Vec<(u64, &LanguageServer)> {
-        let Some(project) = &self.project else {
-            return Vec::new();
-        };
-        let folder = project.entry(project.root()).path();
+        let names = self.file_names();
         let roots = self.project_roots();
         let mut wanting = Vec::new();
         for running in &self.language_servers {
@@ -133,13 +130,9 @@ impl Workspace {
                 continue;
             };
             let is_its = |path: &&Path| {
-                let inside = path.strip_prefix(folder).ok();
-                let names = inside
-                    .into_iter()
-                    .flatten()
-                    .map(|name| name.to_string_lossy());
-                let inside = names.collect::<Vec<_>>().join("/");
-                running.declared.root_for(&inside, &roots) == Some(running.root.as_str())
+                let root = names.name_of(path);
+                let root = root.and_then(|name| running.declared.root_for(&name, &roots));
+                root == Some(running.root.as_str())
             };
             // The filters are about where it was, wherever it goes.
             let wants = wants(capabilities, paths[0], directory) && paths.iter().any(is_its);

@@ -268,13 +268,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // Named from the folder of the project, with the line and the column.
-        let root = self.project.as_ref();
-        let root = root.map(|project| project.entry(project.root()).path().to_path_buf());
+        let names = self.file_names();
         let title = |it: &Reference| {
-            let inside = root
-                .as_ref()
-                .and_then(|root| it.path.strip_prefix(root).ok());
-            let path = inside.unwrap_or(&it.path).display();
+            let path = names.shown_path(&it.path);
             let lsp_types::Position { line, character } = it.position;
             let text = &it.text;
             SharedString::from(format!("{path}:{}:{}  {text}", line + 1, character + 1))

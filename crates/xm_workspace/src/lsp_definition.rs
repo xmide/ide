@@ -137,13 +137,10 @@ impl Workspace {
             return;
         }
         // Named from the folder of the project, with the line and the column.
-        let root = self.project.as_ref();
-        let root = root.map(|project| project.entry(project.root()).path().to_path_buf());
+        let names = self.file_names();
         let named = |definition: &Definition| {
-            let path = &definition.path;
-            let inside = root.as_ref().and_then(|root| path.strip_prefix(root).ok());
             let Position { line, character } = definition.position;
-            let path = inside.unwrap_or(path).display();
+            let path = names.shown_path(&definition.path);
             SharedString::from(format!("{path}:{}:{}", line + 1, character + 1))
         };
         let item = |(index, it): (usize, &Definition)| (index.to_string().into(), named(it));

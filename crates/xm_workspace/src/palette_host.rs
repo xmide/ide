@@ -106,14 +106,14 @@ impl Workspace {
         self.search_everywhere = None;
         let files = self.file_index.as_ref();
         let files = files.map(|index| (index.files(), index.version()));
-        let recent = Arc::new(self.recent_project_files());
+        let (recent, names) = (Arc::new(self.recent_project_files()), self.file_names());
         let include_ignored = self
             .file_index
             .as_ref()
             .is_some_and(|index| index.includes_ignored());
         let hidden = self.file_index.as_ref().map(|index| index.hidden());
         let finder = cx.new(|cx| {
-            let finder = FileFinder::new(files, recent, include_ignored, window, cx);
+            let finder = FileFinder::new(files, recent, names, include_ignored, window, cx);
             finder.with_hidden(hidden.unwrap_or_default())
         });
         let note = self.file_list_note();
@@ -145,10 +145,7 @@ impl Workspace {
         {
             // From the folder as the Explorer names it, so a file is the same file whichever
             // of the two opened it.
-            let path = project
-                .entry(project.root())
-                .path()
-                .join(chosen.path.as_ref());
+            let path = project.names().path_of(&chosen.path);
             self.open_chosen_file(path, chosen, window, cx);
         }
     }
@@ -193,17 +190,11 @@ impl Workspace {
     }
 
     /// The recently opened files that are in the project, most recent first, named like
-    /// the index names them: from the root of the project, with `/` between directories.
+    /// the index names them.
     pub(crate) fn recent_project_files(&self) -> Vec<String> {
-        let Some(project) = &self.project else {
-            return Vec::new();
-        };
-        let root = project.entry(project.root()).path();
-        let relative = |path: &std::path::PathBuf| {
-            let relative = path.strip_prefix(root).ok()?.to_str()?;
-            Some(relative.replace(std::path::MAIN_SEPARATOR, "/"))
-        };
-        self.recent_files.iter().filter_map(relative).collect()
+        let names = self.file_names();
+        let recent = self.recent_files.iter();
+        recent.filter_map(|path| names.name_of(path)).collect()
     }
 
     /// Gives an open Go to File the index's list, when the index has a newer one.

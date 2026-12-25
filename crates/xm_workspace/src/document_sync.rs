@@ -73,22 +73,12 @@ impl Workspace {
     /// `file` as servers are chosen for it. `None` if it is not in the open folder, has no
     /// text or is in no known language.
     pub(crate) fn routed_file(&self, file: &OpenFile, cx: &App) -> Option<RoutedFile> {
-        let project = self.project.as_ref()?;
         let language = language_id(&file.path, cx)?;
-        let folder = project.entry(project.root()).path();
-        let inside = match file.path.strip_prefix(folder) {
-            Ok(inside) => inside.to_path_buf(),
-            // Another spelling of a path inside it, as the files said when it was opened.
-            Err(_) => {
-                let real = self.real_path(&file.path)?;
-                real.strip_prefix(folder).ok()?.to_path_buf()
-            }
-        };
-        let names = inside.iter().map(|name| name.to_string_lossy());
+        let path = self.path_in_project(&file.path)?;
         Some(RoutedFile {
             path: file.path.clone(),
-            real_path: folder.join(&inside),
-            inside: names.collect::<Vec<_>>().join("/"),
+            real_path: path.to_path_buf(),
+            inside: self.file_names().name_of(path)?,
             language,
             document: self.view_document(*file.views.first()?, cx)?,
         })

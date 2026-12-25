@@ -567,10 +567,13 @@ impl Workspace {
             }
         }
         // To tell which open files, and whether the project, are inside what moves or goes.
-        let root = self.project.as_ref();
-        let root = root.map(|project| project.entry(project.root()).path().to_path_buf());
+        let project = self.project.iter();
+        let folders = project.flat_map(|project| {
+            let folders = project.folders().iter();
+            folders.map(|id| project.entry(*id).path().to_path_buf())
+        });
         let open = self.open_files.iter().map(|file| file.path.clone());
-        to_see.paths.extend(open.chain(root));
+        to_see.paths.extend(open.chain(folders));
         to_see
     }
 
@@ -901,12 +904,15 @@ impl Workspace {
         Ok(())
     }
 
-    /// Whether what is at `path` may go: not the folder of the project, or one it is in.
+    /// Whether what is at `path` may go: not a folder of the project, or one it is in.
     fn can_delete(&self, path: &Path, seen: &Seen) -> Result<(), String> {
-        let root = self.project.as_ref();
-        let root = root.map(|project| project.entry(project.root()).path());
         let real = |path: &Path| seen.real(path).unwrap_or_else(|| path.to_path_buf());
-        match root.is_some_and(|root| real(root).starts_with(real(path))) {
+        let mut project = self.project.iter();
+        let has_one = project.any(|project| {
+            let mut folders = project.folders().iter();
+            folders.any(|id| real(project.entry(*id).path()).starts_with(real(path)))
+        });
+        match has_one {
             true => Err(format!("{} has the project in it", path.display())),
             false => Ok(()),
         }

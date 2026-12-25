@@ -79,15 +79,16 @@ impl Workspace {
         if !self.breadcrumbs_enabled(cx) {
             return Vec::new();
         }
-        let root = self.project.as_ref();
-        let root = root.map(|project| project.entry(project.root()).path());
-        // From the folder of the project, by the path it was opened with or by where the
-        // files say it really is; a file that is not in it is only itself.
-        let within = |root: &Path| {
-            let inside = file.path.strip_prefix(root).ok();
-            inside.or_else(|| self.real_path(&file.path)?.strip_prefix(root).ok())
-        };
-        let inside = root.and_then(|root| Some((root, within(root)?)));
+        // From its folder of the project, which is named if there are several, by the path
+        // it was opened with or by where the files say it really is; a file that is not in
+        // the project is only itself.
+        let inside = self.project.as_ref().and_then(|project| {
+            let path = self.path_in_project(&file.path)?;
+            let root = project.entry(project.folder_of(path)?).path();
+            let above = root.parent().filter(|_| project.folders().len() > 1);
+            let from = above.unwrap_or(root);
+            Some((from, path.strip_prefix(from).ok()?))
+        });
         let mut crumbs = Vec::new();
         match inside {
             Some((root, inside)) => {
@@ -126,11 +127,31 @@ impl Workspace {
         crumbs
     }
 
+    /// Whether `path` is one of the folders of the project.
+    fn is_folder_of_project(&self, path: &Path) -> bool {
+        self.project.as_ref().is_some_and(|project| {
+            let mut folders = project.folders().iter();
+            folders.any(|id| project.entry(*id).path() == path)
+        })
+    }
+
     /// What is beside a part, each with what the list shows for it: the files and folders
     /// of the folder a file or folder is in, the folders first and with a `/` after their
     /// name; the symbols of the symbol a symbol is in.
     pub(crate) fn beside_crumb(&self, crumb: &Crumb) -> Vec<(Crumb, String)> {
         match crumb {
+            Crumb::File { path, .. } if self.is_folder_of_project(path) => {
+                let project = self.project.iter();
+                let folder = |entry: &xm_project::Entry| {
+                    let (name, path) = (entry.name().to_owned(), entry.path().to_path_buf());
+                    (Crumb::File { name, path }, format!("{}/", entry.name()))
+                };
+                let folders = project.flat_map(|project| {
+                    let folders = project.folders().iter();
+                    folders.map(|id| folder(project.entry(*id)))
+                });
+                folders.collect()
+            }
             Crumb::File { path, .. } => {
                 path.parent().map_or_else(Vec::new, |it| self.in_folder(it))
             }
@@ -163,17 +184,13 @@ impl Workspace {
     /// The files and folders right in `folder`, a folder of the project, as the index of
     /// its files has them.
     fn in_folder(&self, folder: &Path) -> Vec<(Crumb, String)> {
-        let root = self.project.as_ref();
-        let root = root.map(|project| project.entry(project.root()).path());
-        let (Some(root), Some(index)) = (root, &self.file_index) else {
+        let names = self.file_names();
+        let (Some(inside), Some(index)) = (names.name_of(folder), &self.file_index) else {
             return Vec::new();
         };
-        let Ok(inside) = folder.strip_prefix(root) else {
-            return Vec::new();
-        };
-        let prefix = match inside.to_string_lossy().replace('\\', "/") {
-            inside if inside.is_empty() => String::new(),
-            inside => format!("{inside}/"),
+        let prefix = match inside.is_empty() {
+            true => String::new(),
+            false => format!("{inside}/"),
         };
         // The index has the files, and the files with the folders: what is only among
         // the second is a folder.
@@ -193,7 +210,7 @@ impl Workspace {
             }
             let crumb = Crumb::File {
                 name: name.to_owned(),
-                path: root.join(entry),
+                path: names.path_of(entry),
             };
             match files_known.contains(entry.as_str()) {
                 false => folders.push((crumb, format!("{name}/"))),

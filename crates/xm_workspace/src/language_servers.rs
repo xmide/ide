@@ -33,7 +33,7 @@ use xm_lsp::{
     FileWatchers, LanguageServer, ResponseError, ServerEvent, ServerSpec, client_capabilities,
     configuration_answer, settings_over,
 };
-use xm_project::{FileChange, ProjectRoot};
+use xm_project::{FileChange, ProjectRoot, is_in_folder};
 
 use crate::asked_project::AskedProject;
 use crate::document_sync::{OpenDocument, RoutedFile};
@@ -76,14 +76,10 @@ struct GivenSettings {
 
 impl DeclaredLanguageServer {
     /// The root this server runs in for the file at `file`: the nearest folder holding the
-    /// file that is a root of one of the server's kinds. Both paths are from the open
-    /// folder, with `/` between directories.
+    /// file that is a root of one of the server's kinds. The file is named as those of the
+    /// project are ([`FileNames`](xm_project::FileNames)), like the roots.
     pub(crate) fn root_for<'a>(&self, file: &str, roots: &'a [ProjectRoot]) -> Option<&'a str> {
-        let holds = |root: &str| {
-            let inside = file.strip_prefix(root);
-            root.is_empty() || inside.is_some_and(|rest| rest.starts_with('/'))
-        };
-        let mine = |root: &&ProjectRoot| self.runs_in(root) && holds(&root.path);
+        let mine = |root: &&ProjectRoot| self.runs_in(root) && is_in_folder(&root.path, file);
         let nearest = roots.iter().filter(mine).max_by_key(|root| root.path.len());
         nearest.map(|root| root.path.as_str())
     }
@@ -207,6 +203,8 @@ pub struct RunningLanguageServer {
 
 /// A server this workspace started, or tried to.
 pub(crate) struct Running {
+    /// What the user sees of `root`.
+    place: String,
     pub(crate) declared: DeclaredLanguageServer,
     pub(crate) root: String,
     /// The same as a whole path.
@@ -421,9 +419,10 @@ impl Workspace {
             declared.id,
             folder.display()
         );
+        let place = self.file_names().shown(&root).to_owned();
         let title = match root.is_empty() {
             true => format!("{}: {}", declared.owner_name, declared.id),
-            false => format!("{}: {} in {root}", declared.owner_name, declared.id),
+            false => format!("{}: {} in {place}", declared.owner_name, declared.id),
         };
         cx.default_global::<OutputChannels>()
             .open(channel.clone(), title);
@@ -452,6 +451,7 @@ impl Workspace {
             let _ = sender.send_blocking(event);
         });
         let mut running = Running {
+            place,
             declared,
             root,
             folder: folder.clone(),
@@ -669,9 +669,9 @@ impl Running {
 /// it as it is: how to get its program, if that may be what is wrong.
 fn report(running: &Running, problem: &str, install: &str, cx: &mut Context<Workspace>) {
     let (owner, id) = (&running.declared.owner, &running.declared.id);
-    let place = match running.root.is_empty() {
+    let place = match running.place.is_empty() {
         true => String::new(),
-        false => format!(" in {}", running.root),
+        false => format!(" in {}", running.place),
     };
     eprintln!("xmide: [{owner}] language server {id}{place} {problem}");
     let line = format!("\n[The language server {problem}.{install}]\n");

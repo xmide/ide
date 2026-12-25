@@ -284,13 +284,12 @@ impl Workspace {
             return Some(plain(&folder.join(file)));
         }
         let project = self.project.as_ref()?;
-        let open = project.entry(project.root()).path();
         let above = folder.ancestors().skip(1);
         let above = above.take_while(|above| above.starts_with(root));
         let mut places = std::iter::once(folder).chain(above).map(|it| it.join(file));
         let found = plain(&places.find(|path| path.is_file())?);
         // As the open folder is spelled, if it is in it.
-        match found.starts_with(open) {
+        match project.folder_of(&found).is_some() {
             true => Some(found),
             false => std::fs::canonicalize(&found).ok(),
         }

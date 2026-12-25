@@ -34,6 +34,7 @@ use xm_editor::{Editor, EditorEvent};
 use xm_icons::{Icon, icon};
 use xm_lsp::file_path;
 use xm_lsp::lsp_types::Position;
+use xm_project::FileNames;
 use xm_text::Selection;
 use xm_theme::ThemeColors;
 
@@ -83,17 +84,15 @@ struct Filter {
     /// What they have in their message, source, code or file, in lower case.
     text: String,
     hidden: Vec<Severity>,
-    /// The open folder: files are named from it.
-    folder: Option<PathBuf>,
+    /// How files are named.
+    names: FileNames,
 }
 
 impl Filter {
     /// Which of the problems of the file at `path` are listed, in the order of the list.
     fn listed(&self, path: &Path, problems: &[ListedProblem]) -> Vec<usize> {
         let has = |text: &str| text.to_lowercase().contains(&self.text);
-        let folder = self.folder.as_deref();
-        let inside = folder.and_then(|folder| path.strip_prefix(folder).ok());
-        let of_file = self.text.is_empty() || has(&inside.unwrap_or(path).to_string_lossy());
+        let of_file = self.text.is_empty() || has(&self.names.shown_path(path));
         let keeps = |problem: &Problem| {
             let others = [&problem.source, &problem.code];
             is_listed(problem)
@@ -196,12 +195,10 @@ impl ProblemsPanel {
     /// What the field and the buttons say now.
     fn filter(&self, workspace: &Workspace, cx: &App) -> Filter {
         let text = self.filter_editor.read(cx).buffer().text();
-        let project = workspace.project();
-        let folder = project.map(|project| project.entry(project.root()).path());
         Filter {
             text: text.trim().to_lowercase(),
             hidden: self.hidden.clone(),
-            folder: folder.map(Path::to_path_buf),
+            names: workspace.file_names(),
         }
     }
 
@@ -405,7 +402,6 @@ impl ProblemsPanel {
         let workspace = workspace.read(cx);
         let problems = workspace.problems();
         let filter = self.filter(workspace, cx);
-        let folder = filter.folder.as_deref();
         let selected = self.selected_index(rows, cx);
         let colors = xm_theme::colors(cx);
         let render = |index: usize| {
@@ -439,7 +435,7 @@ impl ProblemsPanel {
                         true => Icon::ChevronRight,
                         false => Icon::ChevronDown,
                     };
-                    let (name, inside) = file_words(&row.path, folder);
+                    let (name, inside) = file_words(&row.path, &filter.names);
                     line.child(icon(mark, px(14.0), colors.text_muted))
                         .child(name)
                         .child(div().text_color(colors.text_muted).child(inside))
@@ -541,13 +537,12 @@ impl ProblemsPanel {
     }
 }
 
-/// The name of a file, and the folder it is in from the open one.
-pub(crate) fn file_words(path: &Path, folder: Option<&Path>) -> (SharedString, SharedString) {
-    let words = |path: &Path| SharedString::from(path.to_string_lossy().into_owned());
+/// The name of a file, and the folder it is in as `names` says.
+pub(crate) fn file_words(path: &Path, names: &FileNames) -> (SharedString, SharedString) {
     let name = path.file_name().map(Path::new).unwrap_or(path);
     let above = path.parent().unwrap_or(path);
-    let inside = folder.and_then(|folder| above.strip_prefix(folder).ok());
-    (words(name), words(inside.unwrap_or(above)))
+    let name = name.to_string_lossy().into_owned();
+    (name.into(), names.shown_path(above).into())
 }
 
 /// Which of the related places of a problem have a row: those in a file, for there is
@@ -582,7 +577,7 @@ fn related_row<E: ParentElement>(
     let (path, (start, _)) = related_place(listed, related)?;
     let message = &listed.problem.related.get(related)?.message;
     let message = message.lines().next().unwrap_or_default().to_owned();
-    let (name, _) = file_words(&path, None);
+    let (name, _) = file_words(&path, &FileNames::default());
     let muted = || div().flex_none().text_color(colors.text_muted);
     let row = row.child(div().min_w_0().one_line().child(message));
     Some(

@@ -6,9 +6,10 @@
 //! tabs as they are. They are remembered in the session of the first.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, Context, Window};
+use xm_project::FileNames;
 
 use crate::explorer::Explorer;
 use crate::{Notification, NotificationLevel, Workspace, notify};
@@ -17,6 +18,28 @@ const ADD: &str = "Add Folder to Project";
 const REMOVE: &str = "Remove Folder from Project";
 
 impl Workspace {
+    /// How the files of the project are named in its lists. Of no folder, if none is open.
+    pub(crate) fn file_names(&self) -> FileNames {
+        let project = self.project.as_ref();
+        project.map(|it| it.names().clone()).unwrap_or_default()
+    }
+
+    /// `path` as the project spells it, if it is in one of its folders: as it is, or where
+    /// the files say it really is.
+    pub(crate) fn path_in_project<'a>(&'a self, path: &'a Path) -> Option<&'a Path> {
+        let project = self.project.as_ref()?;
+        let is_in = |path: &&Path| project.folder_of(path).is_some();
+        let real = || self.real_path(path).filter(is_in);
+        Some(path).filter(is_in).or_else(real)
+    }
+
+    /// The index of the files has those of every folder.
+    pub(crate) fn index_folders(&self) {
+        if let Some(index) = &self.file_index {
+            index.set_folders(self.added_folders());
+        }
+    }
+
     /// The folders added next to the first.
     pub(crate) fn added_folders(&self) -> Vec<PathBuf> {
         let project = self.project.as_ref();
@@ -79,6 +102,7 @@ impl Workspace {
         if let Some(project) = &mut self.project {
             let folder = project.add_folder(path)?;
             self.load_project_directory(folder, cx);
+            self.index_folders();
             cx.notify();
         }
         Ok(())
@@ -111,6 +135,7 @@ impl Workspace {
                     });
                 }
                 self.watch_loaded_directories();
+                self.index_folders();
                 self.save_session(cx);
                 cx.notify();
             }

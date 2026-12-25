@@ -132,22 +132,13 @@ impl TestsPanel {
             return Vec::new();
         };
         let tests = tests.explorer();
-        let project = workspace.project();
-        let folder = project.map(|project| project.entry(project.root()).path());
+        let names = workspace.file_names();
         let mut rows = Vec::new();
         for (owner, path) in workspace.test_roots() {
             let Some(root) = tests.root(owner, path) else {
                 continue;
             };
-            // Named from the open folder; the folder itself by its own name.
-            let inside = folder.and_then(|folder| path.strip_prefix(folder).ok());
-            let name = match inside {
-                Some(inside) if !inside.as_os_str().is_empty() => inside.to_string_lossy(),
-                _ => path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy(),
-            };
+            let name = names.of_root(path);
             let of_root = |run: &&xm_tests::TestRun| run.owner() == owner && run.root() == path;
             // The one going, or else the last that finished.
             let mut runs: Vec<_> = tests.runs().filter(of_root).collect();
@@ -164,7 +155,7 @@ impl TestsPanel {
                 root: path.into(),
                 test: None,
                 depth: 0,
-                label: name.into_owned(),
+                label: name,
                 open: (!root.is_empty()).then_some(open),
                 said: None,
                 state: worst(top),
@@ -296,16 +287,14 @@ impl TestsPanel {
         let Some(tests) = cx.try_global::<Tests>() else {
             return Vec::new();
         };
-        let project = workspace.project();
-        let folder = project.map(|project| project.entry(project.root()).path());
+        let names = workspace.file_names();
         let mut rows = Vec::new();
         for (owner, path) in workspace.test_roots() {
             let root = tests.explorer().root(owner, path);
             for (file, lines) in root.into_iter().flat_map(TestRoot::coverage) {
-                let inside = folder.and_then(|folder| file.strip_prefix(folder).ok());
                 rows.push(CoverageRow {
                     file: file.to_path_buf(),
-                    label: inside.unwrap_or(file).to_string_lossy().into_owned(),
+                    label: names.shown_path(file),
                     lines: lines.counts(),
                     percent: lines.percent(),
                 });

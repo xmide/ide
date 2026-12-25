@@ -209,8 +209,7 @@ impl DebugPanel {
         };
         let workspace = workspace.read(cx);
         let all = cx.try_global::<RunConfigurations>();
-        let project = workspace.project();
-        let folder = project.map(|project| project.entry(project.root()).path());
+        let names = workspace.file_names();
         let mut groups: Vec<(&std::path::Path, Vec<RunRow>)> = Vec::new();
         for (owner, root) in workspace.run_roots() {
             let said = all.and_then(|all| all.of(owner, root)).unwrap_or_default();
@@ -242,16 +241,8 @@ impl DebugPanel {
             if of_root.is_empty() {
                 continue;
             }
-            let inside = folder.and_then(|folder| root.strip_prefix(folder).ok());
-            let name = match inside {
-                Some(inside) if !inside.as_os_str().is_empty() => inside.to_string_lossy(),
-                _ => root
-                    .file_name()
-                    .unwrap_or(root.as_os_str())
-                    .to_string_lossy(),
-            };
             rows.push(RunRow::Root {
-                name: name.into_owned(),
+                name: names.of_root(root),
             });
             rows.extend(of_root);
         }
@@ -685,14 +676,11 @@ impl DebugPanel {
             return Vec::new();
         };
         let workspace = workspace.read(cx);
-        let root: Option<PathBuf> = workspace
-            .project()
-            .map(|project| project.entry(project.root()).path().to_path_buf());
+        let names = workspace.file_names();
         let breakpoints = workspace.breakpoints();
         let mut rows = Vec::new();
         for file in breakpoints.files() {
-            let inside = root.as_ref().and_then(|root| file.strip_prefix(root).ok());
-            let name = inside.unwrap_or(file).to_string_lossy().into_owned();
+            let name = names.shown_path(file);
             let unsupported = workspace.unsupported_breakpoint_options(file, cx);
             let mut of_file: Vec<_> = breakpoints.in_file(file).iter().collect();
             // Where each is shown: its line, or the one what is being debugged took it on.

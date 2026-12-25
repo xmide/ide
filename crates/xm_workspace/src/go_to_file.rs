@@ -25,7 +25,7 @@ use gpui::{
     prelude::*, px,
 };
 use xm_editor::{Editor, EditorEvent};
-use xm_project::HiddenBy;
+use xm_project::{FileNames, HiddenBy, is_of_added};
 
 use crate::fuzzy_path::filter_paths;
 
@@ -48,7 +48,7 @@ pub enum FinderEvent {
 /// The file the user chose, and how to open it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChosenFile {
-    /// Its path from the root of the project.
+    /// Its name in the list ([`FileNames`]).
     pub path: SharedString,
     /// The line to put the cursor on, counted from zero, when the query ended in `:line`.
     pub line: Option<usize>,
@@ -75,20 +75,24 @@ fn split_line(query: &str) -> (&str, Option<usize>) {
 /// A file that matches the query.
 pub(crate) struct FoundFile {
     pub(crate) path: SharedString,
-    /// Where the characters of the query are in `path`, to highlight them.
+    /// What is shown of `path`.
+    pub(crate) shown: SharedString,
+    /// Where the characters of the query are in `shown`, to highlight them.
     pub(crate) positions: Vec<usize>,
 }
 
 /// The `most` files of `files` that match `query` best, best first. Among those that match
-/// equally well, the most recently opened first (`recent`, most recent first); the rest
-/// stay as they were. With nothing typed every one matches equally.
+/// equally well, the most recently opened first (`recent`, most recent first), and those of
+/// the first folder of the project before the others; the rest stay as they were. With nothing typed every one matches equally. The query is looked for
+/// in what `names` shows of each.
 pub(crate) fn best_files(
     query: &str,
     files: &[String],
     recent: &[String],
+    names: &FileNames,
     most: usize,
 ) -> Vec<FoundFile> {
-    let mut found = filter_paths(query, files.iter().map(String::as_str));
+    let mut found = filter_paths(query, files.iter().map(|file| names.shown(file)));
     let recency: HashMap<&str, usize> = recent
         .iter()
         .enumerate()
@@ -97,11 +101,13 @@ pub(crate) fn best_files(
     let recency = |index: usize| recency.get(files[index].as_str()).copied();
     found.sort_by_key(|(index, found)| {
         let rank = recency(*index).unwrap_or(usize::MAX);
-        (std::cmp::Reverse(found.score), rank)
+        let is_of_added = is_of_added(&files[*index]);
+        (std::cmp::Reverse(found.score), rank, is_of_added)
     });
     found.truncate(most);
     let found = found.into_iter().map(|(index, found)| FoundFile {
         path: files[index].clone().into(),
+        shown: names.shown(&files[index]).to_owned().into(),
         positions: found.positions,
     });
     found.collect()
@@ -115,10 +121,10 @@ pub(crate) fn render_found_path(found: &FoundFile, cx: &App) -> StyledText {
         ..HighlightStyle::default()
     };
     let highlights = found.positions.iter().filter_map(|&at| {
-        let character = found.path.get(at..)?.chars().next()?;
+        let character = found.shown.get(at..)?.chars().next()?;
         Some((at..at + character.len_utf8(), matched))
     });
-    StyledText::new(found.path.clone()).with_highlights(highlights)
+    StyledText::new(found.shown.clone()).with_highlights(highlights)
 }
 
 pub struct FileFinder {
@@ -129,6 +135,7 @@ pub struct FileFinder {
     version: u64,
     /// Files opened recently, most recent first, named like those in `files`.
     recent: Arc<Vec<String>>,
+    names: FileNames,
     /// Whether "Include ignored files" is ticked.
     include_ignored: bool,
     /// Of `files`, those listed only because it is, and what hid them.
@@ -151,11 +158,12 @@ impl EventEmitter<FinderEvent> for FileFinder {}
 
 impl FileFinder {
     /// `files` and `version` are those of the project's index, if a folder is open;
-    /// `recent` the files opened recently, most recent first; `include_ignored` whether
-    /// `files` has those git ignores.
+    /// `recent` the files opened recently, most recent first; `names` how both are named;
+    /// `include_ignored` whether `files` has those git ignores.
     pub fn new(
         files: Option<(Arc<Vec<String>>, u64)>,
         recent: Arc<Vec<String>>,
+        names: FileNames,
         include_ignored: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -176,6 +184,7 @@ impl FileFinder {
             files,
             version: version.unwrap_or(0),
             recent,
+            names,
             include_ignored,
             hidden: Arc::default(),
             note: None,
@@ -239,7 +248,7 @@ impl FileFinder {
     pub(crate) fn rows(&self) -> Vec<&str> {
         self.matches
             .iter()
-            .map(|found| found.path.as_ref())
+            .map(|found| found.shown.as_ref())
             .collect()
     }
 
@@ -258,9 +267,11 @@ impl FileFinder {
         };
         let query = self.query_editor.read(cx).buffer().text();
         let query = split_line(&query).0.to_string();
-        let recent = self.recent.clone();
+        let (recent, names) = (self.recent.clone(), self.names.clone());
         let filter =
-            cx.background_spawn(async move { best_files(&query, &files, &recent, MAX_MATCHES) });
+            cx.background_spawn(
+                async move { best_files(&query, &files, &recent, &names, MAX_MATCHES) },
+            );
         self.filtering = Some(cx.spawn(async move |finder, cx| {
             let matches = filter.await;
             let _ = finder.update(cx, |finder, cx| {

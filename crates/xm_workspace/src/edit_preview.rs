@@ -22,7 +22,7 @@ use gpui::{
     Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use xm_lsp::WorkspaceEdit;
-use xm_project::{LineMatch, line_starts};
+use xm_project::{FileNames, LineMatch, line_starts};
 
 use crate::Workspace;
 use crate::file_moves::PendingMove;
@@ -170,14 +170,11 @@ impl EditPreview {
     fn new(
         title: SharedString,
         plan: &Plan,
-        root: Option<&Path>,
+        names: &FileNames,
         seen: &Seen,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = |path: &Path| {
-            let inside = root.and_then(|root| path.strip_prefix(root).ok());
-            inside.unwrap_or(path).display().to_string()
-        };
+        let name = |path: &Path| names.shown_path(path);
         let operation = |(from, to): (Option<&Path>, &Path)| match from {
             Some(from) if is_kept(to) => format!("Delete {}", name(from)).into(),
             Some(from) => format!("Rename {} to {}", name(from), name(to)).into(),
@@ -625,9 +622,8 @@ impl Workspace {
                 Ok(plan) => plan,
                 Err(why) => return then(this, Err((why, pending)), window, cx),
             };
-            let root = this.project.as_ref();
-            let root = root.map(|project| project.entry(project.root()).path());
-            let view = cx.new(|cx| EditPreview::new(title, &plan, root, seen, cx));
+            let names = this.file_names();
+            let view = cx.new(|cx| EditPreview::new(title, &plan, &names, seen, cx));
             let subscription = cx.subscribe_in(&view, window, Self::leave_preview);
             view.focus_handle(cx).focus(window);
             this.edit_preview = Some(OpenPreview {

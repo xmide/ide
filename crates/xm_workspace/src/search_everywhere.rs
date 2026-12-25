@@ -9,7 +9,6 @@
 //! workspace asks them as the query changes, and the popup takes what they have answered
 //! so far. With no server that looks for symbols, or nothing found, there is no such group.
 
-use std::path::Path;
 use std::sync::Arc;
 use xm_theme::OneLine;
 
@@ -19,6 +18,7 @@ use gpui::{
 };
 use xm_actions::ActionRegistry;
 use xm_editor::{Editor, EditorEvent};
+use xm_project::FileNames;
 
 use crate::command_palette::{Command, commands};
 use crate::fuzzy::fuzzy_filter;
@@ -60,12 +60,8 @@ impl Group {
 }
 
 /// The files of the project with the version of the index they came from, if a folder is
-/// open; those opened recently; and the folder they are named from.
-type ProjectFiles = (
-    Option<(Arc<Vec<String>>, u64)>,
-    Arc<Vec<String>>,
-    Option<Arc<Path>>,
-);
+/// open; those opened recently; and how they are named.
+type ProjectFiles = (Option<(Arc<Vec<String>>, u64)>, Arc<Vec<String>>, FileNames);
 
 pub(crate) struct SearchEverywhere {
     /// Every file of the project, if a folder is open, and those opened recently.
@@ -73,8 +69,8 @@ pub(crate) struct SearchEverywhere {
     /// The version of the index `files` came from.
     version: u64,
     recent: Arc<Vec<String>>,
-    /// The folder the files and the symbols are named from.
-    root: Option<Arc<Path>>,
+    /// How the files, and those of the symbols, are named.
+    names: FileNames,
     commands: Vec<Command>,
     query_editor: Entity<Editor>,
     found_files: Vec<FoundFile>,
@@ -91,11 +87,11 @@ pub(crate) struct SearchEverywhere {
 impl EventEmitter<EverywhereEvent> for SearchEverywhere {}
 
 impl SearchEverywhere {
-    /// `files` and `recent` as Go to File takes them, named from `root`; `left_out` the
+    /// `files` and `recent` as Go to File takes them, named by `names`; `left_out` the
     /// actions that are not offered.
     pub(crate) fn new(
         workspace: Entity<Workspace>,
-        (files, recent, root): ProjectFiles,
+        (files, recent, names): ProjectFiles,
         left_out: &[SharedString],
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -134,7 +130,7 @@ impl SearchEverywhere {
             files,
             version: version.unwrap_or(0),
             recent,
-            root,
+            names,
             commands: commands(left_out, cx),
             query_editor,
             found_files: Vec::new(),
@@ -183,9 +179,11 @@ impl SearchEverywhere {
         let Some(files) = self.files.clone() else {
             return;
         };
-        let recent = self.recent.clone();
+        let (recent, names) = (self.recent.clone(), self.names.clone());
         let filter =
-            cx.background_spawn(async move { best_files(&query, &files, &recent, GROUP_ROWS) });
+            cx.background_spawn(
+                async move { best_files(&query, &files, &recent, &names, GROUP_ROWS) },
+            );
         self.filtering = Some(cx.spawn(async move |popup, cx| {
             let found = filter.await;
             let _ = popup.update(cx, |popup, cx| {
@@ -222,7 +220,7 @@ impl SearchEverywhere {
             listed.push(format!("{}:", group.title()));
             for row in 0..rows {
                 listed.push(match group {
-                    Group::Files => self.found_files[row].path.to_string(),
+                    Group::Files => self.found_files[row].shown.to_string(),
                     Group::Commands => self.commands[self.found_commands[row]].title.to_string(),
                     Group::Symbols => self.found_symbols[row].name.clone(),
                 });
@@ -276,9 +274,7 @@ impl SearchEverywhere {
 
     /// Where a symbol is: what it is in, and its file from the folder.
     fn place_of(&self, symbol: &ProjectSymbol) -> String {
-        let root = self.root.as_deref();
-        let file = root.and_then(|root| symbol.path.strip_prefix(root).ok());
-        let file = file.unwrap_or(&symbol.path).to_string_lossy().into_owned();
+        let file = self.names.shown_path(&symbol.path);
         match &symbol.container {
             Some(container) if !container.is_empty() => format!("{container} · {file}"),
             _ => file,
@@ -374,12 +370,11 @@ impl Workspace {
         let files = self.file_index.as_ref();
         let files = files.map(|index| (index.files(), index.version()));
         let recent = Arc::new(self.recent_project_files());
-        let root = self.project.as_ref();
-        let root = root.map(|project| Arc::from(project.entry(project.root()).path()));
+        let names = self.file_names();
         let left_out = self.commands_left_out(cx);
         let workspace = cx.entity();
         let popup = cx.new(|cx| {
-            SearchEverywhere::new(workspace, (files, recent, root), &left_out, window, cx)
+            SearchEverywhere::new(workspace, (files, recent, names), &left_out, window, cx)
         });
         let subscription = cx.subscribe_in(&popup, window, Self::on_everywhere_event);
         self.search_everywhere = Some((popup, subscription));
@@ -402,8 +397,7 @@ impl Workspace {
             EverywhereEvent::Dismissed | EverywhereEvent::Asked(_) => {}
             EverywhereEvent::File(chosen) => {
                 if let Some(project) = &self.project {
-                    let root = project.entry(project.root()).path();
-                    let path = root.join(chosen.path.as_ref());
+                    let path = project.names().path_of(&chosen.path);
                     self.open_chosen_file(path, chosen, window, cx);
                 }
             }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{AppContext, Context, PathPromptOptions, Task, Window};
-use xm_project::{Breakpoints, EntryId, FileIndex, FolderWatcher, Session, Worktree};
+use xm_project::{Breakpoints, EntryId, FileIndex, FolderWatcher, Session, Worktree, is_of_added};
 
 use crate::file_moves::Moved;
 use crate::{Dock, Explorer, Workspace};
@@ -106,26 +106,31 @@ impl Workspace {
         const MOST: usize = 500;
         let files = self.file_index.as_ref()?.files();
         let project = self.project.as_ref()?;
-        let root = project.root();
-        let folder = project.entry(root).path().to_path_buf();
+        let names = project.names();
         let text = text.to_lowercase();
         let name = |file: &&String| file.rsplit('/').next().unwrap_or(file).to_lowercase();
-        let matched = files.iter().filter(|file| name(file).contains(&text));
+        // Those of the first folder before the others, as in the tree.
+        let of_first = files.iter().filter(|file| !is_of_added(file));
+        let of_added = files.iter().filter(|file| is_of_added(file));
+        let all = of_first.chain(of_added);
+        let matched = all.filter(|file| name(file).contains(&text));
         let mut shown = HashSet::new();
         let mut folders = HashSet::new();
-        // For its own row, when the project has several.
-        shown.insert(folder.clone());
         for file in matched.take(MOST) {
-            shown.insert(folder.join(file));
-            let above =
-                std::iter::successors(file.rsplit_once('/'), |(above, _)| above.rsplit_once('/'));
-            folders.extend(above.map(|(above, _)| above));
+            let file = names.path_of(file);
+            let above = file.ancestors().skip(1);
+            let above = above.take_while(|above| project.folder_of(above).is_some());
+            folders.extend(above.map(Path::to_path_buf));
+            shown.insert(file);
         }
-        self.wanted_folders = folders.into_iter().map(|path| folder.join(path)).collect();
+        self.wanted_folders = folders;
         shown.extend(self.wanted_folders.iter().cloned());
-        match project.entry(root).listing() {
-            xm_project::Listing::NotLoaded => self.load_project_directory(root, cx),
-            _ => self.load_wanted_folders(root, cx),
+        for folder in project.folders().to_vec() {
+            let project = self.project.as_ref()?;
+            match project.entry(folder).listing() {
+                xm_project::Listing::NotLoaded => self.load_project_directory(folder, cx),
+                _ => self.load_wanted_folders(folder, cx),
+            }
         }
         Some(shown)
     }
@@ -205,10 +210,7 @@ impl Workspace {
             return;
         };
         // As the folder spells it, if the tab was opened by another name for the same file.
-        let path = match project.folder_of(&path).is_some() {
-            true => path,
-            false => self.real_path(&path).map(Path::to_path_buf).unwrap_or(path),
-        };
+        let path = self.path_in_project(&path).unwrap_or(&path).to_path_buf();
         let folders = project.folders().iter().map(|id| project.entry(*id).path());
         let hidden = xm_project::Excludes::in_folders(folders, &self.file_excludes(cx));
         if !self.show_excluded_files && hidden.excludes(&path, false) {
@@ -689,6 +691,7 @@ impl Workspace {
             if changed {
                 // Directories that are gone need no watching; ones that came back do again.
                 this.watch_loaded_directories();
+                this.index_folders();
                 // The Explorer draws again when the workspace says it changed.
                 cx.notify();
                 // On another machine nothing watches the folder: what came or went is

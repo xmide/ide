@@ -18,6 +18,9 @@
 //! the files: what is in one list and not in the other was created or deleted, and what the
 //! system reports as written, and is in both, was changed.
 //!
+//! A project can have more folders than the first ([`FileIndex::set_folders`]): the same list
+//! has the files of all, named as [`FileNames`] does.
+//!
 //! Besides the files to open, the index keeps the *entries*: every file and folder git does
 //! not ignore, whether the ignored files are listed or not. That is what the folder is made
 //! of as far as source goes, for whoever looks for something by name
@@ -34,11 +37,15 @@ use ignore::WalkBuilder;
 use notify::event::ModifyKind;
 
 use crate::excludes::Excludes;
+use crate::names::{FileNames, is_of_added};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 /// How long the folder must be quiet before it is listed again: a checkout or a build
 /// changes many files in a row, and one listing afterwards is enough.
 const SETTLE_TIME: Duration = Duration::from_millis(200);
+
+/// How often to look whether a folder of the project that was not there is back.
+const MISSING_LOOK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// What happened to a file or a folder of the project. Only a file is ever changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,14 +69,25 @@ pub struct FileIndex {
     state: Arc<State>,
     /// The thread that lists, to wake it up. `None` for an index that is given its files.
     lister: Option<Thread>,
-    /// Kept because dropping it ends the watch. `None` if the system refused to watch: the
-    /// list is then as the folder was when the index was made.
-    _watcher: Option<RecommendedWatcher>,
+}
+
+/// The system's watch on the folders.
+struct Watch {
+    watcher: RecommendedWatcher,
+    /// The added ones that it watches.
+    added: HashSet<PathBuf>,
 }
 
 /// What the index, its thread and the watcher share.
 struct State {
     root: PathBuf,
+    /// The other folders of the project, with their real paths.
+    added: Mutex<Arc<Vec<PathBuf>>>,
+    /// One of them was not there when they were last listed.
+    is_missing_one: AtomicBool,
+    /// `None` if the system refused to watch: the list is then as the folder was when the
+    /// index was made. The thread ends it, as it has a way back to this.
+    watch: Mutex<Option<Watch>>,
     include_ignored: AtomicBool,
     /// What the user leaves out by settings, as in a `.gitignore`: not listed, unless the
     /// ignored files are.
@@ -115,6 +133,9 @@ impl FileIndex {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let state = Arc::new(State {
             root,
+            added: Mutex::default(),
+            is_missing_one: AtomicBool::new(false),
+            watch: Mutex::new(None),
             include_ignored: AtomicBool::new(include_ignored),
             excludes: Mutex::new(Arc::new(excludes)),
             files: Mutex::default(),
@@ -130,14 +151,20 @@ impl FileIndex {
         });
         let lister = {
             let state = state.clone();
-            thread::spawn(move || state.keep_listing())
+            thread::spawn(move || {
+                state.keep_listing();
+                *lock(&state.watch) = None;
+            })
         };
         let lister = lister.thread().clone();
         let watcher = state.clone().watch(lister.clone());
+        *lock(&state.watch) = watcher.map(|watcher| Watch {
+            watcher,
+            added: HashSet::new(),
+        });
         Self {
             state,
             lister: Some(lister),
-            _watcher: watcher,
         }
     }
 
@@ -146,6 +173,9 @@ impl FileIndex {
     pub fn given(root: impl AsRef<Path>) -> Self {
         let state = Arc::new(State {
             root: root.as_ref().to_path_buf(),
+            added: Mutex::default(),
+            is_missing_one: AtomicBool::new(false),
+            watch: Mutex::new(None),
             include_ignored: AtomicBool::new(false),
             excludes: Mutex::default(),
             files: Mutex::default(),
@@ -162,7 +192,6 @@ impl FileIndex {
         Self {
             state,
             lister: None,
-            _watcher: None,
         }
     }
 
@@ -199,8 +228,7 @@ impl FileIndex {
         }
     }
 
-    /// The files as last listed: paths from the root of the project, with `/` between
-    /// directories whatever the system uses, sorted. Cheap: the list is shared, not copied.
+    /// The files as last listed, named as [`FileNames`] does, sorted. Cheap: the list is shared, not copied.
     pub fn files(&self) -> Arc<Vec<String>> {
         lock(&self.state.files).clone()
     }
@@ -260,6 +288,26 @@ impl FileIndex {
         }
     }
 
+    /// The folders of the project other than the first, with their real paths. The list
+    /// follows shortly. One that is not there has no files until it is back; calling this
+    /// again looks for it at once.
+    pub fn set_folders(&self, added: Vec<PathBuf>) {
+        // An index that is given its files lists nothing.
+        if self.lister.is_none() {
+            return;
+        }
+        let mut now = lock(&self.state.added);
+        let changed = **now != added;
+        if changed {
+            *now = Arc::new(added);
+        }
+        drop(now);
+        if changed || self.state.is_missing_one.load(Ordering::Acquire) {
+            self.state.dirty.store(true, Ordering::Release);
+            self.wake();
+        }
+    }
+
     /// Whether to list the files git ignores too. The list follows shortly.
     pub fn set_include_ignored(&self, include_ignored: bool) {
         let before = self
@@ -295,14 +343,20 @@ impl State {
     fn keep_listing(&self) {
         let stopped = || self.stopped.load(Ordering::Acquire);
         let mut listed = false;
+        // The added folders that the list before this one had.
+        let mut added: Arc<Vec<PathBuf>> = Arc::default();
         while !stopped() {
             // Taken before the folder is read: what is touched from now on is for next time.
             let touched = std::mem::take(&mut *lock(&self.touched));
             let before = lock(&self.entries).clone();
+            let added_before = added.clone();
             if self.dirty.swap(false, Ordering::AcqRel) || !listed {
+                // Before they are read: what happens after is told.
+                self.watch_added();
                 let Some(listing) = self.list() else {
                     return;
                 };
+                added = listing.added;
                 *lock(&self.directories) = listing.directories;
                 *lock(&self.hidden) = Arc::new(listing.hidden);
                 *lock(&self.files) = Arc::new(listing.files);
@@ -310,37 +364,61 @@ impl State {
                 self.version.fetch_add(1, Ordering::Release);
             }
             if listed {
-                self.note_changes(&before, touched);
+                // The files of a folder that came to the project, or left it, are as they were.
+                let stayed = |name: &str| {
+                    let is_in =
+                        |list: &[PathBuf]| list.iter().any(|it| Path::new(name).starts_with(it));
+                    !is_of_added(name) || is_in(&added) && is_in(&added_before)
+                };
+                let names = self.names(&added);
+                self.note_changes(&before, touched, &names, stayed);
             }
             listed = true;
 
             // `park` can return for no reason, so the flags are what counts.
             let quiet = || !self.dirty.load(Ordering::Acquire) && lock(&self.touched).is_empty();
             while quiet() && !stopped() {
-                thread::park();
+                if !self.is_missing_one.load(Ordering::Acquire) {
+                    thread::park();
+                    continue;
+                }
+                // Nothing says that it is back: its watch ended with it.
+                thread::park_timeout(MISSING_LOOK_INTERVAL);
+                let watched = lock(&self.watch).as_ref().map(|it| it.added.len());
+                let there = lock(&self.added).iter().filter(|it| it.is_dir()).count();
+                if watched.is_some_and(|watched| there > watched) {
+                    self.dirty.store(true, Ordering::Release);
+                }
             }
             thread::sleep(SETTLE_TIME);
         }
     }
 
     /// Notes what happened since the entries were `before`, for [`FileIndex::take_changes`].
-    fn note_changes(&self, before: &[String], touched: HashSet<PathBuf>) {
+    /// Only of those that `counts`.
+    fn note_changes(
+        &self,
+        before: &[String],
+        touched: HashSet<PathBuf>,
+        names: &FileNames,
+        counts: impl Fn(&str) -> bool,
+    ) {
         let now = lock(&self.entries).clone();
         let is_in = |list: &[String], entry: &String| list.binary_search(entry).is_ok();
         let mut changes = Vec::new();
-        for gone in before.iter().filter(|entry| !is_in(&now, entry)) {
+        for gone in before.iter().filter(|it| !is_in(&now, it) && counts(it)) {
             let path = self.root.join(gone);
             // Not one that only came to be ignored.
             if path.symlink_metadata().is_err() {
                 changes.push((path, FileChange::Deleted));
             }
         }
-        let new = now.iter().filter(|entry| !is_in(before, entry));
+        let new = now.iter().filter(|it| !is_in(before, it) && counts(it));
         changes.extend(new.map(|entry| (self.root.join(entry), FileChange::Created)));
         for path in touched {
-            let relative = path.strip_prefix(&self.root).ok().and_then(Path::to_str);
-            let relative = relative.map(|path| path.replace(std::path::MAIN_SEPARATOR, "/"));
-            let stayed = relative.is_some_and(|entry| is_in(before, &entry) && is_in(&now, &entry));
+            let stayed = names
+                .name_of(&path)
+                .is_some_and(|entry| is_in(before, &entry) && is_in(&now, &entry));
             if stayed && path.is_file() {
                 changes.push((path, FileChange::Changed));
             }
@@ -353,11 +431,13 @@ impl State {
 
     /// Reads the folder. `None` if the index was dropped meanwhile.
     fn list(&self) -> Option<Listing> {
-        let mut listing = self.walk(true)?;
+        // The same for all of it: they may be set again meanwhile.
+        let added = lock(&self.added).clone();
+        let mut listing = self.walk(&added, true)?;
         if self.include_ignored.load(Ordering::Relaxed) {
             // The entries stay those git does not ignore; the files are all of them.
-            let all = self.walk(false)?;
-            let excludes = Excludes::new(&self.root, &lock(&self.excludes));
+            let all = self.walk(&added, false)?;
+            let excludes = self.excludes_of(&added, &lock(&self.excludes));
             let is_shown = |file: &String| listing.files.binary_search(file).is_ok();
             let extra = all.files.iter().filter(|file| !is_shown(file));
             listing.hidden = extra
@@ -376,9 +456,43 @@ impl State {
         Some(listing)
     }
 
-    /// Goes through the folder, following git's rules about what to ignore or not. `None`
+    fn names(&self, added: &[PathBuf]) -> FileNames {
+        FileNames::new(&self.root, added.iter().map(PathBuf::as_path))
+    }
+
+    fn excludes_of(&self, added: &[PathBuf], patterns: &[String]) -> Excludes {
+        let folders = std::iter::once(&self.root).chain(added);
+        Excludes::in_folders(folders.map(PathBuf::as_path), patterns)
+    }
+
+    /// Watches the added folders that are there, and no others.
+    fn watch_added(&self) {
+        let added = lock(&self.added).clone();
+        let there: Vec<&PathBuf> = added.iter().filter(|folder| folder.is_dir()).collect();
+        let is_missing_one = there.len() < added.len();
+        self.is_missing_one.store(is_missing_one, Ordering::Release);
+        let mut watch = lock(&self.watch);
+        let Some(Watch { watcher, added }) = &mut *watch else {
+            return;
+        };
+        added.retain(|folder| {
+            let stays = there.contains(&folder);
+            if !stays {
+                let _ = watcher.unwatch(folder);
+            }
+            stays
+        });
+        for folder in there {
+            let is_new = !added.contains(folder);
+            if is_new && watcher.watch(folder, RecursiveMode::Recursive).is_ok() {
+                added.insert(folder.clone());
+            }
+        }
+    }
+
+    /// Goes through the folders, following git's rules about what to ignore or not. `None`
     /// if the index was dropped meanwhile.
-    fn walk(&self, rules: bool) -> Option<Listing> {
+    fn walk(&self, added: &Arc<Vec<PathBuf>>, rules: bool) -> Option<Listing> {
         let patterns = lock(&self.excludes).clone();
         let no_patterns = Vec::new();
         let patterns = if rules {
@@ -386,8 +500,21 @@ impl State {
         } else {
             &no_patterns
         };
-        let excludes = Excludes::new(&self.root, patterns);
+        let excludes = self.excludes_of(added, patterns);
+        let names = self.names(added);
+        let mut listing = Listing {
+            added: added.clone(),
+            // Also one that is not there: that it comes back matters.
+            directories: std::iter::once(&self.root)
+                .chain(&**added)
+                .cloned()
+                .collect(),
+            ..Listing::default()
+        };
         let mut walk = WalkBuilder::new(&self.root);
+        for folder in &**added {
+            walk.add(folder);
+        }
         walk.hidden(false) // files starting with a dot are files like any other
             .parents(rules)
             .ignore(rules)
@@ -403,7 +530,6 @@ impl State {
                 !is_git(entry.path().parent()) && !excludes.excludes(entry.path(), is_dir)
             });
 
-        let mut listing = Listing::default();
         // Entries that cannot be read (no permission, gone meanwhile) are left out.
         for entry in walk.build().flatten() {
             if self.stopped.load(Ordering::Acquire) {
@@ -411,7 +537,6 @@ impl State {
             }
             let path = entry.path();
             if entry.depth() == 0 {
-                listing.directories.insert(path.to_path_buf());
                 continue;
             }
             let Some(kind) = entry.file_type() else {
@@ -423,16 +548,15 @@ impl State {
                 continue;
             }
             // A name that is not Unicode cannot be shown or typed, so it is not listed.
-            let relative = path.strip_prefix(&self.root).ok().and_then(Path::to_str);
-            let relative = relative.map(|path| path.replace(std::path::MAIN_SEPARATOR, "/"));
+            let name = path.to_str().and_then(|_| names.name_of(path));
             if is_git(Some(path)) {
                 // Not a file to open, nor a directory whose changes matter.
             } else if is_directory {
                 listing.directories.insert(path.to_path_buf());
             } else {
-                listing.files.extend(relative.clone());
+                listing.files.extend(name.clone());
             }
-            listing.entries.extend(relative);
+            listing.entries.extend(name);
         }
         listing.files.sort_unstable();
         listing.entries.sort_unstable();
@@ -482,6 +606,8 @@ struct Listing {
     entries: Vec<String>,
     /// The directories that were read, as absolute paths.
     directories: HashSet<PathBuf>,
+    /// The folders other than the first.
+    added: Arc<Vec<PathBuf>>,
 }
 
 /// Whether `path` is where git keeps what is its own.
@@ -651,6 +777,52 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(*index.entries(), entries);
+    }
+
+    #[test]
+    fn folders_come_to_the_list_and_leave_it() {
+        let folder = TestFolder::new("index-first", &[("a.txt", ""), ("skip/b.txt", "")]);
+        let other = [(".gitignore", "*.log\n"), ("c.txt", ""), ("skip/d.txt", "")];
+        let other = TestFolder::new("index-other", &other);
+        let place = other.0.canonicalize().unwrap();
+        let named = |name: &str| format!("{}/{name}", place.display());
+        let index = FileIndex::with_excludes(&folder.0, false, vec!["/skip".into()]);
+        expect_files(&index, &["a.txt"]);
+
+        // Those of the other come by their whole path, without what is left out in each.
+        index.set_folders(vec![place.clone()]);
+        let (ignore, c) = (named(".gitignore"), named("c.txt"));
+        expect_files(&index, &[&ignore, &c, "a.txt"]);
+        // They were there: nothing happened to them.
+        assert_eq!(index.take_changes(), []);
+
+        // It is watched as the first is.
+        other.write("e.txt", "");
+        other.write("f.log", "");
+        let e = named("e.txt");
+        expect_files(&index, &[&ignore, &c, &e, "a.txt"]);
+        let start = Instant::now();
+        let mut changes = Vec::new();
+        while changes.is_empty() && start.elapsed() < Duration::from_secs(10) {
+            changes.extend(index.take_changes());
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(changes, [(place.join("e.txt"), FileChange::Created)]);
+
+        index.set_folders(Vec::new());
+        expect_files(&index, &["a.txt"]);
+        assert_eq!(index.take_changes(), []);
+
+        // One that is not there yet is listed once it is, and once it is back.
+        let late = place.join("late");
+        index.set_folders(vec![late.clone()]);
+        for _ in 0..2 {
+            expect_files(&index, &["a.txt"]);
+            other.write("late/g.txt", "");
+            expect_files(&index, &[&named("late/g.txt"), "a.txt"]);
+            fs::remove_dir_all(&late).unwrap();
+        }
+        expect_files(&index, &["a.txt"]);
     }
 
     #[test]
