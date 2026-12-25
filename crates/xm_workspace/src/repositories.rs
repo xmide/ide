@@ -23,6 +23,7 @@ use xm_ssh::quoted;
 use crate::remote::Remote;
 use crate::remote_index::run_script_there;
 use crate::repository_changes::Watching;
+use crate::source_control_actions::{ActionRun, ActionTarget, ProviderAction, RunningActions};
 use crate::{DuplicateId, Workspace};
 
 const DEPTH_KEY: &str = "scm.search_depth";
@@ -63,6 +64,14 @@ pub enum SourceControlRequest {
         files: bool,
         kept: bool,
     },
+    /// The user chose the provider's action `action` in it, for these files, or for all of
+    /// it. To be ended with [`finish_repository_action`](crate::finish_repository_action).
+    Act {
+        run: ActionRun,
+        repository: RepositoryId,
+        action: String,
+        targets: Vec<ActionTarget>,
+    },
     /// No window has it any more. What is still said of it is dropped.
     Close(RepositoryId),
 }
@@ -72,13 +81,14 @@ pub(crate) type Ask = Rc<dyn Fn(SourceControlRequest, &mut App)>;
 /// What is to be asked, and how.
 type Asked = Vec<(Ask, SourceControlRequest)>;
 
-struct Provider {
+pub(crate) struct Provider {
     /// What the user reads.
     name: String,
     /// The patterns `markers` goes by, for `find` on another machine.
     patterns: Vec<String>,
     markers: Markers,
     ask: Ask,
+    pub(crate) actions: Vec<ProviderAction>,
 }
 
 /// Who looks after repositories, and the repositories that are open in any window.
@@ -95,6 +105,8 @@ pub struct SourceControl {
     /// Which of them each that is open was opened for.
     opened_for: HashMap<RepositoryId, Holder>,
     watching: Watching,
+    /// What the user chose to have done and has not ended.
+    pub(crate) running: RunningActions,
 }
 
 /// The owner of a repository and its folder.
@@ -146,6 +158,7 @@ impl SourceControl {
                 marks: Arc::new(marks),
             },
             ask: Rc::new(ask),
+            actions: Vec::new(),
         });
         self.version += 1;
         Ok(())
@@ -157,6 +170,7 @@ impl SourceControl {
         let before = self.providers.len();
         self.providers.retain(|it| *it.markers.owner != *owner);
         self.repositories.close_all_of(owner);
+        self.running.forget_owner(owner);
         self.changes += 1;
         let all = &self.repositories;
         self.opened_for.retain(|id, _| all.get(*id).is_some());
@@ -206,6 +220,15 @@ impl SourceControl {
     pub(crate) fn asker_of(&self, repository: RepositoryId) -> Option<Ask> {
         let owner = &self.repositories.get(repository)?.owner;
         self.provider(owner).map(|it| it.ask.clone())
+    }
+
+    pub(crate) fn actions_of(&self, owner: &str) -> &[ProviderAction] {
+        self.provider(owner).map_or(&[], |it| &it.actions)
+    }
+
+    pub(crate) fn provider_mut(&mut self, owner: &str) -> Option<&mut Provider> {
+        let mut providers = self.providers.iter_mut();
+        providers.find(|it| *it.markers.owner == *owner)
     }
 
     fn provider(&self, owner: &str) -> Option<&Provider> {
@@ -625,6 +648,7 @@ mod tests {
                     repository, there, ..
                 } => format!("open {} {}", repository.0, there.is_some()),
                 SourceControlRequest::Changed { .. } => unreachable!("nothing changed"),
+                SourceControlRequest::Act { .. } => unreachable!("nothing was chosen"),
                 SourceControlRequest::Close(id) => format!("close {}", id.0),
             };
             let asked: Vec<_> = asked.into_iter().map(told).collect();

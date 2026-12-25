@@ -27,8 +27,8 @@ use xm_plugin_api::guest::{
     questions,
     run::{self, BuildStep, DebugRequest, RunConfiguration, RunDebug},
     scm::{
-        self, ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryChanges, RepositoryId,
-        RepositoryKind,
+        self, ActionRun, ActionTarget, ChangeGroup, ChangedFile, FileState, Head, Repository,
+        RepositoryChanges, RepositoryId, RepositoryKind,
     },
     tab,
     tests::{self, TestItem, TestResult, TestState},
@@ -55,6 +55,8 @@ fn tell_server(root: &str) {
 /// changed in all of them, which the IDE takes only for the first.
 static DECKS: Mutex<Vec<(RepositoryId, String)>> = Mutex::new(Vec::new());
 static CLOSED_DECKS: Mutex<Vec<RepositoryId>> = Mutex::new(Vec::new());
+/// The shuffling the user asked for that goes on.
+static SHUFFLED: Mutex<Vec<ActionRun>> = Mutex::new(Vec::new());
 
 /// Says what the deck in `root` is: a pile is a worktree of the deck in the folder above it.
 fn report_deck(repository: RepositoryId, root: &str, marker: &str) {
@@ -77,6 +79,7 @@ fn report_deck(repository: RepositoryId, root: &str, marker: &str) {
         }),
         // The cards of a spare are in the box of its deck.
         watch: pile.then(|| format!("{above}/box")).into_iter().collect(),
+        offers: pile.then(|| "stop-shuffling".into()).into_iter().collect(),
     };
     scm::set_repository(repository, &info);
 }
@@ -1177,6 +1180,31 @@ impl Plugin for Hello {
     fn repository_changed(repository: RepositoryId, changes: RepositoryChanges) {
         let drawn = u32::from(changes.files) + 2 * u32::from(changes.state);
         report_changes(repository, drawn);
+    }
+
+    /// A card that is played is gone from the hand, at once. To shuffle goes on until it is
+    /// stopped, no card can be torn up, and what is over is over.
+    fn run_repository_action(
+        run: ActionRun,
+        repository: RepositoryId,
+        action: String,
+        targets: Vec<ActionTarget>,
+    ) {
+        let chosen = targets.iter().map(|it| format!("{} {:?}", it.group, it.files));
+        let chosen: Vec<_> = chosen.collect();
+        guest::log(LogLevel::Debug, &format!("{action} in {repository}: {chosen:?}"));
+        match action.as_str() {
+            "play" => scm::finish_action(run, None),
+            "shuffle" => SHUFFLED.lock().unwrap().push(run),
+            "stop-shuffling" => {
+                for shuffled in SHUFFLED.lock().unwrap().drain(..) {
+                    scm::finish_action(shuffled, Some("it was stopped"));
+                }
+                scm::finish_action(run, None);
+                scm::finish_action(run, Some("said twice"));
+            }
+            _ => scm::finish_action(run, Some("the cards are too thick")),
+        }
     }
 
     fn close_repository(repository: RepositoryId) {

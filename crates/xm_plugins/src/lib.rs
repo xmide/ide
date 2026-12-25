@@ -47,6 +47,7 @@ use xm_plugin_api::{
     ViewLocation,
 };
 use xm_plugin_host::questions::{QuestionChange, QuestionId};
+use xm_plugin_host::scm::ActionTarget;
 use xm_plugin_host::{
     EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, IconImage,
     MessageLevel, NotificationId, OutputStream, PluginEvent, PluginRuntime, ProgressChange,
@@ -55,15 +56,15 @@ use xm_plugin_host::{
 use xm_scm::RepositoryId;
 use xm_ui_tree::TreeError;
 use xm_workspace::{
-    BottomPanelRegistry, BreakpointLanguages, ClientCommands, CommandAnswer, CustomEditorData,
-    CustomEditorRegistry, CustomEditorView, DebugArguments, DebugAttach, DebugLaunchFields,
-    DebugStart, DebuggerRegistry, DeclaredDebugConfiguration, DeclaredDebugger, DeclaredGrammar,
-    DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest, GivenCommand,
-    GrammarRegistry, LanguageIcons, LanguageIdRegistry, LanguageServerRegistry, Notification,
-    NotificationCenter, NotificationLevel, OpenProjects, OutputChannels, OwnerIcon, OwnerIcons,
-    PanelButton, PanelIcon, PanelProjects, ProfileId, ProfileMeasure, ProfileRequest, Profiler,
-    Profilers, Progress, ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId, SavedView,
-    SecondarySidePanelRegistry, SidePanelRegistry, SourceControl, SourceControlRequest,
+    ActionRun, BottomPanelRegistry, BreakpointLanguages, ClientCommands, CommandAnswer,
+    CustomEditorData, CustomEditorRegistry, CustomEditorView, DebugArguments, DebugAttach,
+    DebugLaunchFields, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration, DeclaredDebugger,
+    DeclaredGrammar, DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest,
+    GivenCommand, GrammarRegistry, LanguageIcons, LanguageIdRegistry, LanguageServerRegistry,
+    Notification, NotificationCenter, NotificationLevel, OpenProjects, OutputChannels, OwnerIcon,
+    OwnerIcons, PanelButton, PanelIcon, PanelProjects, ProfileId, ProfileMeasure, ProfileRequest,
+    Profiler, Profilers, Progress, ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId,
+    SavedView, SecondarySidePanelRegistry, SidePanelRegistry, SourceControl, SourceControlRequest,
     TestRequest, Tests, ViewTabRestorers, Workspace, finish_profile,
 };
 
@@ -1238,6 +1239,11 @@ impl Plugins {
                 let groups = groups.into_iter().map(convert::change_group).collect();
                 all.set_changes(&plugin_id, RepositoryId(repository), groups);
             }
+            PluginEvent::RepositoryActionFinished {
+                plugin_id,
+                run,
+                error,
+            } => xm_workspace::finish_repository_action(&plugin_id, ActionRun(run), error, cx),
             PluginEvent::RepositoryCallFailed {
                 plugin_id,
                 repository,
@@ -1890,6 +1896,10 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
     let ask = move |request: SourceControlRequest, cx: &mut App| {
         let plugins = cx.try_global::<Plugins>();
         let Some(runtime) = plugins.and_then(|plugins| plugins.runtime.as_ref()) else {
+            if let SourceControlRequest::Act { run, .. } = request {
+                let error = Some("no plugin is running".into());
+                xm_workspace::finish_repository_action(&plugin_id, run, error, cx);
+            }
             return;
         };
         match request {
@@ -1910,6 +1920,25 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
                 let changes = xm_plugin_host::scm::RepositoryChanges { files, state: kept };
                 runtime.repository_changed(&plugin_id, repository.0, changes);
             }
+            SourceControlRequest::Act {
+                run,
+                repository,
+                action,
+                targets,
+            } => {
+                let targets = targets.into_iter().map(|it| ActionTarget {
+                    group: it.group,
+                    files: it.files,
+                });
+                let (run, repository) = (run.0, repository.0);
+                runtime.run_repository_action(
+                    &plugin_id,
+                    run,
+                    repository,
+                    action,
+                    targets.collect(),
+                );
+            }
             SourceControlRequest::Close(repository) => {
                 runtime.close_repository(&plugin_id, repository.0);
             }
@@ -1917,13 +1946,16 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
     };
     let registry = cx.default_global::<SourceControl>();
     let (name, patterns) = (scm.name.clone(), scm.markers.clone());
+    let actions = scm.actions.iter().map(convert::provider_action).collect();
     let marks = move |name: &str| scm.marks(name);
     if let Err(error) = registry.register(&manifest.id, &name, patterns, marks, ask) {
         eprintln!(
             "xmide: [{}] looks after no repositories: {error}",
             manifest.id
         );
+        return;
     }
+    registry.set_actions(&manifest.id, actions);
 }
 
 /// Makes the languages of a plugin that was just activated known to the IDE, under the

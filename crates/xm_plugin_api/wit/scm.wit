@@ -64,6 +64,9 @@ interface scm {
         /// out, as are those after the 16th. In a repository on another machine nothing is
         /// watched.
         watch: list<string>,
+        /// The ids of the manifest's actions with `when_offered` that can be done now, as to
+        /// go on with a merge while there is one. Those without it always can.
+        offers: list<string>,
     }
 
     /// What may have changed in a repository: at least one of the two.
@@ -112,6 +115,26 @@ interface scm {
         /// A file may be in several groups, and once in each.
         files: list<changed-file>,
     }
+
+    /// One time the user chose an action. Chosen by the IDE and never used again.
+    type action-run = u64;
+
+    /// What an action is done to: files of a group, or all of it.
+    record action-target {
+        /// The id of the group.
+        group: string,
+        /// Their paths from the folder of the repository, with `/`. Empty for an action on the group itself:
+        /// what is in it now.
+        files: list<string>,
+    }
+
+    /// Says that an action that was asked for with `run-repository-action` has ended, or
+    /// with `error` why it failed, for the user: "Push: " and then this. Until then the IDE
+    /// shows it as running. Ignored for one that has ended.
+    ///
+    /// What the action changed is not said with it: the plugin is told of the change as of
+    /// any other, or says it itself.
+    finish-action: func(run: action-run, error: option<string>);
 
     /// Says what a repository is: all of it, replacing what the provider said before.
     /// Ignored for a repository that is not open.

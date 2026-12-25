@@ -81,6 +81,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "handle-project-closed",
             "open-repository",
             "repository-changed",
+            "run-repository-action",
             "close-repository",
             "handle-notification-closed",
             "handle-question-text",
@@ -106,7 +107,10 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
 
     let scm = &resolve.interfaces[package.interfaces["scm"]];
     let functions: Vec<&str> = scm.functions.keys().map(String::as_str).collect();
-    assert_eq!(functions, ["set-repository", "set-changes"]);
+    assert_eq!(
+        functions,
+        ["finish-action", "set-repository", "set-changes"]
+    );
 
     let questions = &resolve.interfaces[package.interfaces["questions"]];
     let functions: Vec<&str> = questions.functions.keys().map(String::as_str).collect();

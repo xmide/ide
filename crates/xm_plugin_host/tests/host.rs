@@ -83,6 +83,11 @@ impl HostHandler for Recorder {
         lines.push(format!("{id}"));
     }
 
+    fn repository_action_finished(&mut self, _: &str, run: u64, error: Option<String>) {
+        let line = format!("action {run} ended: {error:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
     fn progress(&mut self, plugin_id: &str, id: u64, change: ProgressChange) {
         let line = format!("{plugin_id} progress {id} {change:?}");
         self.0.lock().unwrap().push(line);
@@ -1360,6 +1365,59 @@ fn a_provider_of_source_control_says_what_its_repositories_are_until_they_are_cl
     plugin.open_repository(3, red, ".deck").unwrap();
     assert_eq!(since(start).len(), 2);
     assert_eq!(since(start)[1], changes(3, ""));
+}
+
+#[test]
+fn an_action_in_a_repository_ends_once_when_its_provider_says_so() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    plugin
+        .open_repository(1, Path::new("/decks/red"), ".deck")
+        .unwrap();
+    let mut seen = recorder.calls().len();
+    let mut run = |run: u64, repository: u64, action: &str, targets: &[scm::ActionTarget]| {
+        plugin.run_repository_action(run, repository, action, targets);
+        let lines = recorder.calls().split_off(seen);
+        seen += lines.len();
+        lines
+    };
+    let hand = |files: &[&str]| scm::ActionTarget {
+        group: "hand".into(),
+        files: files.iter().map(ToString::to_string).collect(),
+    };
+    let log = |what: &str| format!("xmide.hello log LogLevel::Debug: {what}");
+
+    // Of files, told together, and it ends before the call returns.
+    let played = run(1, 1, "play", &[hand(&["a", "b/c"])]);
+    let told = log("play in 1: [\"hand [\\\"a\\\", \\\"b/c\\\"]\"]");
+    assert_eq!(played, [told, "action 1 ended: None".into()]);
+    let failed = run(2, 1, "tear", &[hand(&["a"])]);
+    assert_eq!(
+        failed[1],
+        "action 2 ended: Some(\"the cards are too thick\")"
+    );
+    // One goes on until another ends it; what is said of one that has ended is dropped.
+    assert_eq!(run(3, 1, "shuffle", &[]), [log("shuffle in 1: []")]);
+    assert_eq!(
+        run(4, 1, "stop-shuffling", &[])[1..],
+        [
+            "action 3 ended: Some(\"it was stopped\")",
+            "action 4 ended: None"
+        ]
+    );
+    // Where there is no repository nothing is done.
+    assert_eq!(run(5, 7, "play", &[]), ["action 5 ended: None"]);
+
+    // A plugin that crashes in something else ends what it was doing, and does no more.
+    run(6, 1, "shuffle", &[]);
+    let crashed = plugin.run_command("crash").unwrap_err().to_string();
+    let lines = recorder.calls();
+    let ended = lines.iter().filter(|line| line.starts_with("action 6 "));
+    let expected = format!("action 6 ended: {:?}", Some(&crashed));
+    assert_eq!(ended.collect::<Vec<_>>(), [&expected]);
+    plugin.run_repository_action(7, 1, "play", &[]);
+    let last = recorder.calls().pop().unwrap();
+    assert!(last.starts_with("action 7 ended: Some("), "{last}");
 }
 
 #[test]

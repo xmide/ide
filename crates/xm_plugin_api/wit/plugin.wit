@@ -98,7 +98,7 @@ world plugin {
     use questions.{answer, question-id};
         use decorations.{document-id};
     use tests.{run-id};
-    use scm.{repository-changes, repository-id};
+    use scm.{action-run, action-target, repository-changes, repository-id};
     use language-servers.{command-outcome};
     use profiling.{profile-id, profile-request};
 
@@ -287,6 +287,14 @@ world plugin {
     /// what is new; what it changes itself to do so is told as well, so looking has to
     /// change nothing.
     export repository-changed: func(repository: repository-id, changes: repository-changes);
+
+    /// Asks the plugin to do one of the actions of its manifest (`contributes.scm.actions`),
+    /// which the user chose: `action` is its id. `targets` is empty for an action on the
+    /// repository; for one on a group it has that group, and for one on files those that
+    /// were chosen, together, by their groups. The plugin begins and returns, and says with
+    /// `finish-action` when it has ended; if it crashes here, it has. Actions may be asked
+    /// for while others are running.
+    export run-repository-action: func(run: action-run, repository: repository-id, action: string, targets: list<action-target>);
 
     /// Tells the plugin that a repository is not open any more: its marker is gone, or the
     /// last window that had its folder closed. Called once for a repository that was

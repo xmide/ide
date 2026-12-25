@@ -168,11 +168,11 @@ use language_servers::CommandOutcome;
 /// `scm` interface.
 pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
-        ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryChanges, RepositoryId,
-        RepositoryKind,
+        ActionRun, ActionTarget, ChangeGroup, ChangedFile, FileState, Head, Repository,
+        RepositoryChanges, RepositoryId, RepositoryKind,
     };
 }
-use scm::{ChangeGroup, Repository, RepositoryId};
+use scm::{ActionRun, ActionTarget, ChangeGroup, Repository, RepositoryId};
 
 /// What a plugin asks the user (decision-96): the types of the `questions` interface.
 pub mod questions {
@@ -350,6 +350,16 @@ pub trait HostHandler: Send + 'static {
         _plugin_id: &str,
         _repository: RepositoryId,
         _groups: Vec<ChangeGroup>,
+    ) {
+    }
+
+    /// An action that the plugin was asked for with [`Plugin::run_repository_action`] has
+    /// ended, or failed with this error. By default nobody waits for it.
+    fn repository_action_finished(
+        &mut self,
+        _plugin_id: &str,
+        _run: ActionRun,
+        _error: Option<String>,
     ) {
     }
 
@@ -596,6 +606,8 @@ struct State {
     /// The repositories the plugin was asked to look after and that are open, each with its
     /// folder: those it may say something of.
     repositories: HashMap<RepositoryId, String>,
+    /// What it was asked to do in them and has not said the end of.
+    action_runs: HashSet<ActionRun>,
     /// The questions of the plugin that are open, and whether each is for a text.
     questions: HashMap<QuestionId, bool>,
     /// The machine of those roots and folders: how it is reached, or `None` for this one
@@ -894,6 +906,22 @@ impl State {
         }
     }
 
+    /// What was being done in a repository as `run` has ended, unless it had already.
+    fn end_action(&mut self, run: ActionRun, error: Option<String>) {
+        if self.action_runs.remove(&run) {
+            self.handler
+                .repository_action_finished(&self.plugin_id, run, error);
+        }
+    }
+
+    /// Nobody is left to end what was being done in the repositories: `reason`.
+    fn fail_actions(&mut self, reason: &str) {
+        let runs: Vec<ActionRun> = self.action_runs.iter().copied().collect();
+        for run in runs {
+            self.end_action(run, Some(reason.to_owned()));
+        }
+    }
+
     /// How `folder` is reached, if it is on another machine: nothing of it is read or run on
     /// this one. The nearest root it is in says so, since a folder of one machine may have
     /// the path of one inside a folder of another.
@@ -1051,6 +1079,10 @@ impl bindings::xmide::plugin::scm::Host for State {
             self.handler
                 .set_repository_changes(&self.plugin_id, repository, groups);
         }
+    }
+
+    fn finish_action(&mut self, run: ActionRun, error: Option<String>) {
+        self.end_action(run, error);
     }
 }
 
@@ -1356,6 +1388,7 @@ impl PluginHost {
             test_roots: HashSet::new(),
             run_roots: HashSet::new(),
             repositories: HashMap::new(),
+            action_runs: HashSet::new(),
             questions: HashMap::new(),
             machines: HashMap::new(),
             settable_servers: {
@@ -2060,6 +2093,32 @@ impl Plugin {
         self.call(|exports, store| exports.call_repository_changed(store, repository, changes))
     }
 
+    /// Asks the plugin to do the action `action` of its manifest in a repository, to
+    /// `targets`, as `run`: an id of the caller's that it does not use again for this plugin.
+    /// Its end always reaches the handler, once, now or later, also if the plugin crashes in
+    /// this call or in another. In a repository that is not open it ends at once, with
+    /// nothing done.
+    pub fn run_repository_action(
+        &mut self,
+        run: ActionRun,
+        repository: RepositoryId,
+        action: &str,
+        targets: &[ActionTarget],
+    ) {
+        let state = self.store.data_mut();
+        state.action_runs.insert(run);
+        if !state.repositories.contains_key(&repository) {
+            return state.end_action(run, None);
+        }
+        let begun = self.call(|exports, store| {
+            exports.call_run_repository_action(store, run, repository, action, targets)
+        });
+        // Told already if this is what failed, and not if the plugin had failed before.
+        if let Err(error) = begun {
+            self.store.data_mut().fail_actions(&error.to_string());
+        }
+    }
+
     /// Tells the plugin that a repository is not open any more: from now on what it says of
     /// it is dropped. Does nothing for one that is not open.
     ///
@@ -2312,6 +2371,7 @@ impl Plugin {
             // Nobody is left to run them for.
             self.store.data().sidecars.kill_all();
             self.store.data_mut().fail_profiles(&error.to_string());
+            self.store.data_mut().fail_actions(&error.to_string());
             error
         })
     }

@@ -26810,6 +26810,18 @@ fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::App) -> Ask
                 format!("open {id} [{root}] by {marker}{there}")
             }
             crate::SourceControlRequest::Close(repository) => format!("close {}", repository.0),
+            crate::SourceControlRequest::Act {
+                run,
+                repository,
+                action,
+                targets,
+            } => {
+                let targets = targets
+                    .iter()
+                    .map(|it| format!(" {}{:?}", it.group, it.files));
+                let targets: String = targets.collect();
+                format!("run {} {action} in {}{targets}", run.0, repository.0)
+            }
             crate::SourceControlRequest::Changed {
                 repository,
                 files,
@@ -31774,6 +31786,7 @@ fn each_repository_shows_its_changes_and_how_they_are_shown_is_kept(cx: &mut Tes
                 ..Default::default()
             }),
             watched: Vec::new(),
+            offers: Vec::new(),
         };
         cx.update(|_, cx| {
             let all = cx
@@ -31976,6 +31989,7 @@ fn a_provider_is_told_what_changed_in_its_repositories(cx: &mut TestAppContext) 
             parent: None,
             head: None,
             watched: vec![home.join("box")],
+            offers: Vec::new(),
         };
         assert!(all.set_info("acme", xm_scm::RepositoryId(1), info));
     });
@@ -32236,4 +32250,289 @@ fn that_not_all_folders_are_watched_is_said_once(cx: &mut TestAppContext) {
         let center = crate::NotificationCenter::global(cx);
         assert_eq!(center.read(cx).shown().count(), 1);
     });
+}
+
+#[gpui::test]
+fn what_a_provider_can_do_is_on_the_rows_and_is_told_for_all_that_are_chosen(
+    cx: &mut TestAppContext,
+) {
+    use crate::{ActionOn, ActionRun, ProviderAction, finish_repository_action};
+    use xm_scm::{ChangeGroup, ChangedFile, FileState, RepositoryInfo, RepositoryKind};
+    let base = TestFolder::new("scm-actions", &["w/.deck"]);
+    let home = base.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let asked = cx.update(|_, cx| {
+        let panels = cx.global_mut::<SidePanelRegistry>();
+        let (id, build) = (SourceControlPanel::ID, SourceControlPanel::build());
+        let icon = xm_icons::Icon::GitBranch;
+        panels.register(id, "Changes", icon, build).unwrap();
+        let asked = deck_provider("acme", &home, cx);
+        let action = |id: &str, on, groups: &[&str], has_button: bool| ProviderAction {
+            id: id.to_owned().into(),
+            title: format!("Do {id}").into(),
+            on,
+            groups: groups.iter().map(ToString::to_string).collect(),
+            button: has_button.then_some(xm_icons::Icon::Plus),
+            when_offered: id == "abort",
+        };
+        let actions = vec![
+            action("stage", ActionOn::Files, &["changes", "new"], true),
+            action("open", ActionOn::Files, &[], false),
+            action("stage", ActionOn::Group, &["changes"], true),
+            action("sync", ActionOn::Repository, &[], true),
+            action("abort", ActionOn::Repository, &[], false),
+        ];
+        let all = cx.default_global::<crate::SourceControl>();
+        all.set_actions("acme", actions);
+        asked
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.select_panel(&SourceControlPanel::ID.into(), cx);
+        workspace.open_folder(home.join("w"), window, cx).unwrap();
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(700.0)));
+    wait_until(&workspace, "the repository", cx, &|_| {
+        asked.borrow().len() == 1
+    });
+    asked.borrow_mut().clear();
+    let view = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.active_panel_view(window, cx).unwrap()
+    });
+    let panel = view.downcast::<SourceControlPanel>().unwrap();
+    let gone = std::cell::Cell::new("");
+    let say = |offers: &[&str], cx: &mut gpui::VisualTestContext| {
+        let group = |id: &str, files: &[&str]| ChangeGroup {
+            id: id.into(),
+            label: id.into(),
+            files: files
+                .iter()
+                .filter(|path| **path != gone.get())
+                .map(|path| ChangedFile {
+                    path: path.to_string(),
+                    state: FileState::Modified,
+                    original_path: None,
+                })
+                .collect(),
+        };
+        let info = RepositoryInfo {
+            name: "w".into(),
+            kind: RepositoryKind::Main,
+            parent: None,
+            head: None,
+            watched: Vec::new(),
+            offers: offers.iter().map(ToString::to_string).collect(),
+        };
+        cx.update(|_, cx| {
+            let all = cx.default_global::<crate::SourceControl>();
+            let all = all.repositories_mut();
+            let id = all.at("acme", &home.join("w")).unwrap().id;
+            all.set_info("acme", id, info);
+            let groups = [
+                group("staged", &["s"]),
+                group("changes", &["src/a", "src/b", "srcs", "z"]),
+                group("new", &["n"]),
+            ];
+            all.set_changes("acme", id, groups.to_vec());
+        });
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    };
+    say(&[], cx);
+    // 0 w, 1 staged, 2 s, 3 changes, 4 src/a, 5 src/b, 6 srcs, 7 z, 8 new, 9 n
+    let row = |index: usize, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let name = format!("source-control-row-{index}").leak();
+        cx.debug_bounds(name).unwrap().center()
+    };
+    let button = |id: &str, index: usize, cx: &mut gpui::VisualTestContext| {
+        let at = row(index, cx);
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let shown = panel.read_with(cx, |panel, _| panel.hovered);
+        assert_eq!(shown, Some(index));
+        let name = format!("source-control-{id}-{index}").leak();
+        cx.debug_bounds(name).map(|it| it.center())
+    };
+    let click = |at, keys: gpui::Modifiers, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_click(at, keys);
+        cx.run_until_parked();
+    };
+    let told = || std::mem::take(&mut *asked.borrow_mut());
+    let none = gpui::Modifiers::default();
+
+    // The buttons are those of the row under the pointer: not of a group it is not for.
+    assert!(button("open", 4, cx).is_none(), "that one has no button");
+    assert!(button("stage", 2, cx).is_none());
+    assert!(button("stage", 1, cx).is_none());
+    let at = button("stage", 4, cx).unwrap();
+    click(at, none, cx);
+    assert_eq!(told(), [r#"run 1 stage in 1 changes["src/a"]"#]);
+    let at = button("stage", 3, cx).unwrap();
+    click(at, none, cx);
+    assert_eq!(told(), ["run 2 stage in 1 changes[]"]);
+    // A click on it does not open or close the row.
+    let count = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| panel.row_texts(cx).len())
+    };
+    assert_eq!(count(cx), 10);
+
+    // Several, chosen with Cmd and with Shift: told once, whatever row of them it is.
+    let at = row(5, cx);
+    click(at, none, cx);
+    for index in [7, 9] {
+        let at = row(index, cx);
+        click(at, gpui::Modifiers::command(), cx);
+    }
+    let at = button("stage", 7, cx).unwrap();
+    click(at, none, cx);
+    let all = r#"run 3 stage in 1 changes["src/b", "z"] new["n"]"#;
+    assert_eq!(told(), [all]);
+    // One that is not among them is alone; the menu has what can be done to all.
+    let at = button("stage", 4, cx).unwrap();
+    click(at, none, cx);
+    assert_eq!(told(), [r#"run 4 stage in 1 changes["src/a"]"#]);
+    let menu = |index: usize, cx: &mut gpui::VisualTestContext| {
+        let at = row(index, cx);
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| panel.menu_labels(cx))
+    };
+    let at = row(2, cx);
+    click(at, none, cx);
+    let at = row(4, cx);
+    click(at, gpui::Modifiers::command(), cx);
+    // Staged and not: only what is for both.
+    assert_eq!(menu(4, cx).unwrap(), ["Do open"]);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    let both = r#"run 5 open in 1 staged["s"] changes["src/a"]"#;
+    assert_eq!(told(), [both]);
+    // A click goes back to one, and Shift takes all up to the next.
+    let at = row(4, cx);
+    click(at, none, cx);
+    let at = row(6, cx);
+    click(at, gpui::Modifiers::shift(), cx);
+    assert_eq!(menu(5, cx).unwrap(), ["Do stage", "Do open"]);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    let range = r#"run 6 stage in 1 changes["src/a", "src/b", "srcs"]"#;
+    assert_eq!(told(), [range]);
+    // Of another group too, without the row of the group.
+    let at = row(7, cx);
+    click(at, none, cx);
+    let at = row(9, cx);
+    click(at, gpui::Modifiers::shift(), cx);
+    let at = button("stage", 9, cx).unwrap();
+    // The press is the button's, however the pointer moves until it is released.
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_move(
+        at + gpui::point(gpui::px(1.0), gpui::px(0.0)),
+        gpui::MouseButton::Left,
+        none,
+    );
+    cx.simulate_mouse_up(at, gpui::MouseButton::Left, none);
+    cx.run_until_parked();
+    let two = r#"run 7 stage in 1 changes["z"] new["n"]"#;
+    assert_eq!(told(), [two]);
+    // The repository with a file: nothing can be done to both.
+    let at = row(0, cx);
+    click(at, none, cx);
+    let at = row(4, cx);
+    click(at, gpui::Modifiers::command(), cx);
+    assert_eq!(menu(4, cx), None);
+    // What is gone is not chosen any more, not even when it is back.
+    let at = row(4, cx);
+    click(at, none, cx);
+    let at = row(5, cx);
+    click(at, gpui::Modifiers::command(), cx);
+    gone.set("src/a");
+    say(&[], cx);
+    gone.set("");
+    say(&[], cx);
+    let at = button("stage", 5, cx).unwrap();
+    click(at, none, cx);
+    assert_eq!(told(), [r#"run 8 stage in 1 changes["src/b"]"#]);
+    // Nor is what took its place what a menu that was open is for.
+    let at = row(4, cx);
+    click(at, none, cx);
+    assert!(menu(4, cx).is_some());
+    gone.set("src/a");
+    say(&[], cx);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(told(), [""; 0]);
+    gone.set("");
+    say(&[], cx);
+
+    // In a tree a folder is all that is in it, and nothing beside it.
+    workspace.update(cx, |workspace, cx| {
+        workspace.source_control_layout.is_tree = true;
+        cx.notify();
+    });
+    let at = button("stage", 4, cx).unwrap();
+    click(at, none, cx);
+    let folder = r#"changes["src/a", "src/b"]"#;
+    assert_eq!(told(), [format!("run 9 stage in 1 {folder}")]);
+    // 0 w, 1 staged, 2 s, 3 changes, 4 src/, 5 a, 6 b, 7 srcs, 8 z, 9 new, 10 n
+    // Chosen, its files are too, and any of them stands for all.
+    let at = row(4, cx);
+    click(at, gpui::Modifiers::command(), cx);
+    let at = row(7, cx);
+    click(at, gpui::Modifiers::command(), cx);
+    let at = button("stage", 6, cx).unwrap();
+    click(at, none, cx);
+    let more = r#"changes["src/a", "src/b", "srcs"]"#;
+    assert_eq!(told(), [format!("run 10 stage in 1 {more}")]);
+    // An open folder in a range brings only those of its files that are in it.
+    let at = row(2, cx);
+    click(at, none, cx);
+    let at = row(5, cx);
+    click(at, gpui::Modifiers::shift(), cx);
+    let at = button("open", 5, cx);
+    assert!(at.is_none());
+    menu(5, cx);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(told(), [r#"run 11 open in 1 staged["s"] changes["src/a"]"#]);
+
+    // What is not always there is, while it is offered.
+    let hide = "Hide Repository";
+    assert_eq!(menu(0, cx).unwrap(), ["Do sync", hide]);
+    cx.simulate_keystrokes("escape");
+    say(&["abort"], cx);
+    assert_eq!(menu(0, cx).unwrap(), ["Do sync", "Do abort", hide]);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(told(), ["run 12 sync in 1"]);
+
+    // One that takes long is said to run until it ends; its error is the user's to read.
+    let first = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| panel.row_texts(cx)[0].clone())
+    };
+    let finish = |run: u64, error: Option<&str>, cx: &mut gpui::VisualTestContext| {
+        let error = error.map(ToOwned::to_owned);
+        cx.update(|_, cx| finish_repository_action("acme", ActionRun(run), error, cx));
+    };
+    for run in 1..12 {
+        finish(run, None, cx);
+    }
+    assert_eq!(first(cx), "> w");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    assert_eq!(first(cx), "> w Do sync…");
+    cx.update(|_, cx| finish_repository_action("other", ActionRun(12), None, cx));
+    assert_eq!(first(cx), "> w Do sync…");
+    finish(12, Some("no network"), cx);
+    finish(12, Some("again"), cx);
+    assert_eq!(first(cx), "> w");
+    let shown = cx.update(|_, cx| {
+        let center = crate::NotificationCenter::global(cx);
+        let center = center.read(cx);
+        let shown = center.shown();
+        let shown = shown.map(|(_, it)| format!("{}: {}", it.source, it.text));
+        shown.collect::<Vec<_>>()
+    });
+    assert_eq!(shown, ["Decks: Do sync: no network"]);
 }

@@ -175,6 +175,8 @@ mod session;
 mod settings;
 mod settings_tab;
 mod settings_transfer;
+mod source_control_actions;
+mod source_control_chosen;
 mod source_control_panel;
 mod source_control_rows;
 mod ssh_question;
@@ -306,6 +308,9 @@ pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use settings::{SETTINGS_FILE_VARIABLE, init_settings, user_settings_file};
 pub use settings_tab::Scope as SettingsScope;
 pub use settings_transfer::{InstalledPlugin, InstalledPlugins};
+pub use source_control_actions::{
+    ActionOn, ActionRun, ActionTarget, ProviderAction, finish_repository_action,
+};
 pub use source_control_panel::SourceControlPanel;
 pub use terminal_panel::TerminalPanel;
 pub use terminal_settings::register_terminal_settings;

@@ -20,7 +20,7 @@ use crate::{
     profiling::{Measure, ProfileId},
     questions::{Answer, QuestionChange, QuestionId},
     run::{RunConfiguration, RunDebug},
-    scm::{ChangeGroup, Repository, RepositoryChanges, RepositoryId},
+    scm::{ActionRun, ActionTarget, ChangeGroup, Repository, RepositoryChanges, RepositoryId},
     tests::{FileCoverage, RunId, TestItem, TestResult},
     view,
 };
@@ -292,6 +292,13 @@ pub enum PluginEvent {
         plugin_id: String,
         repository: RepositoryId,
         groups: Vec<ChangeGroup>,
+    },
+    /// What a plugin was asked for with [`PluginRuntime::run_repository_action`] has ended, or
+    /// failed: also because the plugin crashed on it, overran or is not running.
+    RepositoryActionFinished {
+        plugin_id: String,
+        run: ActionRun,
+        error: Option<String>,
     },
     /// A plugin could not be asked to look after a repository, or told that it is closed, as
     /// [`PluginEvent::ViewEventFailed`]. Nothing more arrives for a repository that could not
@@ -626,6 +633,19 @@ impl HostHandler for Forward {
         });
     }
 
+    fn repository_action_finished(
+        &mut self,
+        plugin_id: &str,
+        run: ActionRun,
+        error: Option<String>,
+    ) {
+        (self.emit)(PluginEvent::RepositoryActionFinished {
+            plugin_id: plugin_id.into(),
+            run,
+            error,
+        });
+    }
+
     fn set_language_server_settings(
         &mut self,
         plugin_id: &str,
@@ -836,6 +856,13 @@ enum Request {
         plugin_id: String,
         repository: RepositoryId,
         changes: RepositoryChanges,
+    },
+    RunRepositoryAction {
+        plugin_id: String,
+        run: ActionRun,
+        repository: RepositoryId,
+        action: String,
+        targets: Vec<ActionTarget>,
     },
     CloseRepository {
         plugin_id: String,
@@ -1368,6 +1395,26 @@ impl PluginRuntime {
         });
     }
 
+    /// Asks the plugin to do one of its actions in a repository, as
+    /// [`Plugin::run_repository_action`]. Its end is always told, once, as
+    /// [`PluginEvent::RepositoryActionFinished`], unless the plugin is unloaded meanwhile.
+    pub fn run_repository_action(
+        &self,
+        plugin_id: &str,
+        run: ActionRun,
+        repository: RepositoryId,
+        action: String,
+        targets: Vec<ActionTarget>,
+    ) {
+        let _ = self.requests.send(Request::RunRepositoryAction {
+            plugin_id: plugin_id.into(),
+            run,
+            repository,
+            action,
+            targets,
+        });
+    }
+
     /// Tells the plugin that a repository is not open any more: nothing it says of it
     /// arrives after that. A plugin that is not running is not told.
     pub fn close_repository(&self, plugin_id: &str, repository: RepositoryId) {
@@ -1858,6 +1905,25 @@ impl Plugins {
                         plugin_id,
                         repository,
                         error,
+                    });
+                }
+            }
+            Request::RunRepositoryAction {
+                plugin_id,
+                run,
+                repository,
+                action,
+                targets,
+            } => {
+                let asked = |plugin: &mut Plugin| {
+                    plugin.run_repository_action(run, repository, &action, &targets);
+                    Ok(())
+                };
+                if let Err(error) = self.call(&plugin_id, asked) {
+                    (self.emit)(PluginEvent::RepositoryActionFinished {
+                        plugin_id,
+                        run,
+                        error: Some(error),
                     });
                 }
             }

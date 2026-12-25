@@ -88,6 +88,7 @@ calls a method only for something the manifest declares or the plugin started:
 | `handle_project_closed` | `contributes.tests` and `contributes.run` |
 | `handle_settings_changed` | `contributes.settings` |
 | `handle_notification_closed` | notifications shown with `show_notification`, and progress the user cancels |
+| `run_repository_action` | what can be done in the repositories, if the manifest has `contributes.scm.actions` |
 | `handle_question_answered`, `handle_question_text` | questions to the user, asked with `questions::ask_choice` and `questions::ask_text` |
 | `handle_process_output`, `handle_process_exit` | processes the plugin started |
 
@@ -1159,6 +1160,7 @@ fn open_repository(repository: scm::RepositoryId, root: String, _marker: String)
             operation: None,             // "Rebasing 2/5", while one is not finished
         }),
         watch: Vec::new(),               // other folders where the tool keeps something of it
+        offers: Vec::new(),              // what can be done now and not always: see below
     });
     scm::set_changes(repository, &[scm::ChangeGroup {
         id: "staged".into(),             // the same from one answer to the next
@@ -1186,6 +1188,43 @@ state is one of `Modified`, `Added`, `Deleted`, `Renamed`, `Copied`, `Untracked`
 found again is opened with another id. To look at a repository the plugin starts its tool in
 `root` with `process::spawn_background`, which needs the `process` capability; in a folder on
 another machine the tool runs there.
+
+What can be done is in the manifest (decision-97), and the IDE draws it: a button on the row
+under the pointer, and an item of its menu.
+
+```toml
+[[contributes.scm.actions]]
+id = "stage"                 # unique among those with the same `on`
+title = "Stage Changes"      # what the user reads
+on = "file"                  # or "group", or "repository"
+groups = ["changes"]         # optional: only for these groups
+button = "plus"              # optional: a button too, with this icon; a row has at most 4
+
+[[contributes.scm.actions]]
+id = "abort-merge"
+title = "Abort Merge"
+on = "repository"
+when_offered = true          # only while `offers` of the repository names it
+```
+
+```rust,ignore
+fn run_repository_action(
+    run: scm::ActionRun,
+    repository: scm::RepositoryId,
+    action: String,                  // "stage"
+    targets: Vec<scm::ActionTarget>, // the files chosen, by their groups
+) {
+    // Start the tool and return. When it has ended:
+    scm::finish_action(run, None);   // or Some("why it failed")
+}
+```
+
+The files the user chose come together, in one call, however many; for a group, `files` is
+empty, and for a repository there are no targets. Every action must be finished, once, also one
+that did nothing: until then the IDE says that it runs. The error is shown to the user after the
+title. Then the plugin looks again, as after any change. Actions may be asked for while others
+run, so one that must wait for another is the plugin's to hold. Before throwing something away,
+ask (see "Questions to the user").
 
 The plugin watches nothing itself: `repository_changed` says when something may have changed,
 whoever changed it, and which part (decision-95). `files` is the files of the repository that
@@ -1414,6 +1453,7 @@ away.
 | `profiling::fail(profile, message)` | Says why there is no profile |
 | `scm::set_repository(repository, info)` | Says what a repository the plugin looks after is |
 | `scm::set_changes(repository, groups)` | Says what changed in it, in groups |
+| `scm::finish_action(run, error)` | Says that an action the user chose has ended, or why it failed |
 | `language_servers::set_settings(server, root, settings)` | Gives one of the plugin's language servers its settings in a project |
 | `files::list_files(root, patterns)` | The files of a project the IDE asked about, or of a profile that is being recorded |
 | `files::read_file(root, path)` | Reads one of them |

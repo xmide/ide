@@ -293,6 +293,7 @@ mod tests {
                 parent: parent.map(|(parent, _)| parent.into()),
                 head: None,
                 watched: Vec::new(),
+                offers: Vec::new(),
             }),
             groups: Vec::new(),
         }

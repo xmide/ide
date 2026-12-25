@@ -55,6 +55,8 @@ pub struct RepositoryInfo {
     /// The folders where the provider keeps more of it than under its marker, for it to be
     /// told when something changes there.
     pub watched: Vec<PathBuf>,
+    /// The provider's names for what can be done now and not always.
+    pub offers: Vec<String>,
 }
 
 /// What happened to a file.
@@ -285,6 +287,7 @@ mod tests {
             watched: ["/main/kept", "here", "/", "/w", "/w/.git/more"]
                 .map(Into::into)
                 .into(),
+            offers: Vec::new(),
         };
         let parent = |all: &Repositories| all.get(id).unwrap().info.clone().unwrap().parent;
         assert!(all.set_info("git", id, info(RepositoryKind::Worktree, "/main")));

@@ -10,9 +10,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable,
-    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy,
-    SharedString, Subscription, UniformListScrollHandle, WeakEntity, Window, actions, div,
-    prelude::*, px, uniform_list,
+    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, WeakEntity, Window,
+    actions, div, prelude::*, px, uniform_list,
 };
 use xm_icons::{Icon, file_icon, folder_icon, icon};
 use xm_project::{ChangesPlace, SourceControlLayout};
@@ -20,6 +20,8 @@ use xm_scm::{ChangedFile, FileState, Head, Repository};
 use xm_theme::{OneLine, ThemeColors};
 
 use crate::rail::render_badge;
+use crate::source_control_actions::RunRepositoryAction;
+use crate::source_control_chosen::Chosen;
 use crate::source_control_rows::{
     Row, RowKind, belongs_to, forget_closed, hidden_count, info, name_and_folder, place, rows,
     shown,
@@ -28,6 +30,7 @@ use crate::{ContextMenu, ContextMenuItem, PanelButton, SourceControl, Workspace}
 
 actions!(source_control, [HideRepository, ShowHiddenRepositories]);
 
+const ROW_HEIGHT: Pixels = px(24.0);
 /// The side of the picture of a file or a folder.
 const PICTURE: Pixels = px(16.0);
 
@@ -46,6 +49,10 @@ pub struct SourceControlPanel {
     /// It is drawn whenever the window is, and there may be many thousands.
     rows: RefCell<Option<KeptRows>>,
     selected: Option<Selected>,
+    /// None if only the selected one is.
+    pub(crate) chosen: Chosen,
+    /// The row under the pointer, as last drawn, with its buttons.
+    pub(crate) hovered: Option<usize>,
     context_menu: Option<(Entity<ContextMenu>, Subscription)>,
     scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
@@ -100,6 +107,8 @@ impl SourceControlPanel {
                     workspace,
                     rows: RefCell::default(),
                     selected: None,
+                    chosen: Chosen::default(),
+                    hovered: None,
                     context_menu: None,
                     scroll_handle: UniformListScrollHandle::new(),
                     focus_handle: cx.focus_handle(),
@@ -146,7 +155,7 @@ impl SourceControlPanel {
     }
 
     /// What `read` says of the repositories of the window and how they are shown.
-    fn with_repositories<T>(
+    pub(crate) fn with_repositories<T>(
         &self,
         cx: &App,
         read: impl FnOnce(&[&Repository], &SourceControlLayout) -> T,
@@ -157,7 +166,7 @@ impl SourceControlPanel {
         Some(read(&all, &workspace.source_control_layout))
     }
 
-    fn rows(&self, cx: &App) -> Rc<Vec<Row>> {
+    pub(crate) fn rows(&self, cx: &App) -> Rc<Vec<Row>> {
         let changes = cx.try_global::<SourceControl>();
         let changes = changes.map_or(0, SourceControl::changes);
         let rows = self.with_repositories(cx, |all, layout| {
@@ -189,8 +198,38 @@ impl SourceControlPanel {
         if let Some(row) = rows.get(index) {
             let place = row.place.clone();
             self.selected = Some(Selected { index, place });
+            self.chosen.clear();
             cx.notify();
         }
+    }
+
+    /// Cmd and a click: the row at `index` joins those chosen, or leaves them. With Shift, all
+    /// from the selected one to it are chosen.
+    fn choose(&mut self, index: usize, is_range: bool, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        self.chosen.follow(&rows);
+        let Some(row) = rows.get(index) else {
+            return;
+        };
+        let from = self.selected_index(&rows).unwrap_or(index);
+        if is_range {
+            self.chosen.choose_range(from, index);
+        } else {
+            self.chosen.toggle(index, from);
+            // The next range begins here.
+            let place = row.place.clone();
+            self.selected = Some(Selected { index, place });
+        }
+        cx.notify();
+    }
+
+    /// The row at a place of the window: the one whose buttons are drawn while the pointer is
+    /// there. None under the menu.
+    fn row_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let list = &self.scroll_handle.0.borrow().base_handle;
+        let is_over = self.context_menu.is_none() && list.bounds().contains(&position);
+        let down = position.y - list.bounds().top() - list.offset().y;
+        is_over.then_some((down / ROW_HEIGHT) as usize)
     }
 
     fn set_open(&mut self, row: &Row, open: bool, cx: &mut Context<Self>) {
@@ -321,16 +360,28 @@ impl SourceControlPanel {
         let Some(row) = rows.get(index) else {
             return;
         };
-        self.select(index, &rows, cx);
-        self.focus_handle.focus(window);
-        if row.kind != RowKind::Repository {
-            return;
+        self.chosen.follow(&rows);
+        match self.chosen.has(index) {
+            // What is chosen from the menu is for all of them.
+            true => {
+                let place = row.place.clone();
+                self.selected = Some(Selected { index, place });
+            }
+            false => self.select(index, &rows, cx),
         }
-        let mut items = vec![ContextMenuItem::new("Hide Repository", HideRepository)];
-        let hidden = self.with_repositories(cx, |all, layout| hidden_count(all, &layout.hidden));
-        if hidden.unwrap_or_default() > 0 {
-            let show = ShowHiddenRepositories;
-            items.push(ContextMenuItem::new("Show Hidden Repositories", show));
+        self.focus_handle.focus(window);
+        let mut items = self.action_items(index, &rows, cx);
+        if row.kind == RowKind::Repository {
+            items.push(ContextMenuItem::new("Hide Repository", HideRepository));
+            let hidden =
+                self.with_repositories(cx, |all, layout| hidden_count(all, &layout.hidden));
+            if hidden.unwrap_or_default() > 0 {
+                let show = ShowHiddenRepositories;
+                items.push(ContextMenuItem::new("Show Hidden Repositories", show));
+            }
+        }
+        if items.is_empty() {
+            return;
         }
         let menu = cx.new(|cx| ContextMenu::new(items, position, window, cx));
         let closed = cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
@@ -357,8 +408,18 @@ impl SourceControlPanel {
         let shown = self.with_repositories(cx, |all, layout| {
             let render = |index: usize| {
                 let row = rows.get(index)?;
-                let line = self.render_line(index, row, selected == Some(index), cx);
-                let words = render_words(row, all, layout.is_tree, cx)?;
+                let is_selected = match self.chosen.is_empty() {
+                    true => selected == Some(index),
+                    false => self.chosen.has(index),
+                };
+                let line = self.render_line(index, row, is_selected, cx);
+                let mut words = render_words(row, all, layout.is_tree, cx)?;
+                if self.hovered == Some(index) {
+                    // Before the letter of a file, or how many there are.
+                    let end = words.pop();
+                    words.extend(self.action_buttons(index, rows, all, cx));
+                    words.extend(end);
+                }
                 Some(line.children(words).into_any_element())
             };
             range.filter_map(render).collect()
@@ -386,7 +447,7 @@ impl SourceControlPanel {
             .id(("source-control-row", index))
             .debug_selector(|| format!("source-control-row-{index}"))
             .w_full()
-            .h(px(24.0))
+            .h(ROW_HEIGHT)
             .pl(px(8.0 + 12.0 * row.depth as f32))
             .pr_2()
             .flex()
@@ -399,8 +460,12 @@ impl SourceControlPanel {
                 line.bg(colors.list_selection_background)
             })
             .hover(|line| line.bg(colors.list_selection_background))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.activate(index, false, window, cx);
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let keys = event.modifiers();
+                match keys.secondary() || keys.shift {
+                    true => this.choose(index, keys.shift, cx),
+                    false => this.activate(index, false, window, cx),
+                }
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -440,7 +505,13 @@ impl SourceControlPanel {
                 let of = all[row.repository];
                 let mark = if selected == Some(index) { "> " } else { "" };
                 let text = match &row.kind {
-                    RowKind::Repository => repository_words(of, all).join(" "),
+                    RowKind::Repository => {
+                        let running = cx.try_global::<SourceControl>();
+                        let running = running.and_then(|it| it.running_in(of.id));
+                        let words = repository_words(of, all).into_iter();
+                        let words = words.chain(running.map(|it| format!("{it}…")));
+                        words.collect::<Vec<_>>().join(" ")
+                    }
                     RowKind::Group(at) => {
                         let group = &of.groups[*at];
                         format!("{} {}", group.label, group.files.len())
@@ -517,8 +588,17 @@ fn render_words(
             let badge = (changes > 0).then(|| render_badge(changes, &colors).into_any_element());
             let name = name.child(words.next()?).into_any_element();
             let words = words.map(|it| muted(it.into()).into_any_element());
-            let words = std::iter::once(name).chain(words).chain([end()]);
-            words.chain(badge).collect()
+            // What is said of the head gives way to it.
+            let running = cx.try_global::<SourceControl>();
+            let running = running.and_then(|it| it.running_in(repository.id));
+            let running = running.map(|title| {
+                let title = div().min_w_0().one_line().child(format!("{title}…"));
+                title.text_color(colors.accent).into_any_element()
+            });
+            let words = std::iter::once(name).chain(words).chain(running);
+            // Always one at the end: what goes before it is put there.
+            let badge = badge.unwrap_or_else(|| div().into_any_element());
+            words.chain([end(), badge]).collect()
         }
         RowKind::Group(at) => {
             let group = repository.groups.get(*at)?;
@@ -532,6 +612,8 @@ fn render_words(
             vec![
                 picture.image(PICTURE, is_light).into_any_element(),
                 name.into_any_element(),
+                end(),
+                div().into_any_element(),
             ]
         }
         RowKind::File(group, at) => {
@@ -571,6 +653,7 @@ impl Render for SourceControlPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
         let rows = self.rows(cx);
+        self.chosen.follow(&rows);
         let hidden = self.with_repositories(cx, |all, layout| hidden_count(all, &layout.hidden));
         let hidden = hidden.unwrap_or_default();
         let nothing = (rows.is_empty() && hidden == 0).then(|| {
@@ -596,13 +679,31 @@ impl Render for SourceControlPanel {
                 .child(words)
         });
         let list = uniform_list("source-control", rows.len(), {
-            cx.processor(move |this, range, _, cx| this.render_rows(&rows, range, cx))
+            cx.processor(move |this, range, window: &mut Window, cx| {
+                // Also when the rows went by under a pointer that is still.
+                this.hovered = this.row_at(window.mouse_position());
+                this.render_rows(&rows, range, cx)
+            })
         });
+        let list = div()
+            .id("source-control-list")
+            .flex_1()
+            .min_h_0()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.row_at(event.position) != this.hovered {
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|_, _, _, cx| cx.notify()))
+            .child(list.track_scroll(self.scroll_handle.clone()).size_full());
         div()
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key))
             .on_action(cx.listener(Self::hide_repository))
+            .on_action(cx.listener(|this, action: &RunRepositoryAction, _, cx| {
+                this.run_action(action, cx);
+            }))
             .on_action(cx.listener(|this, _: &ShowHiddenRepositories, _, cx| this.show_hidden(cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -616,7 +717,7 @@ impl Render for SourceControlPanel {
             .flex_col()
             .text_size(px(13.0))
             .children(nothing)
-            .child(list.track_scroll(self.scroll_handle.clone()).flex_1())
+            .child(list)
             .children(hidden)
             .children(
                 self.context_menu

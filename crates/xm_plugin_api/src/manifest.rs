@@ -182,6 +182,15 @@
 //! markers = [".git"]           # a folder that holds a file or folder named so is one of
 //!                              # its repositories; patterns as above
 //!
+//! [[contributes.scm.actions]]  # optional, any number: what it can do (decision-97)
+//! id = "stage"                 # unique among those with the same `on`
+//! title = "Stage Changes"      # what the user reads
+//! on = "file"                  # "repository", "group" or "file": what it is done to
+//! groups = ["changes"]         # optional: the ids of the only groups it is for
+//! button = "plus"              # optional: it has a button on the row too, with this icon,
+//!                              # one of the IDE's; a row has at most 4
+//! when_offered = false         # true: only while the plugin says that it can be done
+//!
 //! [[contributes.problems]]     # optional, any number: how a program of some projects writes
 //!                              # a problem in its output, for the IDE to list it when it is
 //!                              # run (decision-76)
@@ -811,6 +820,34 @@ pub struct ScmContribution {
     /// The names, or patterns of names, of the files and folders that mark the folder they
     /// are in as a repository; at least one.
     pub markers: Vec<String>,
+    /// What it can do, in the order of the menu.
+    pub actions: Vec<ScmAction>,
+}
+
+/// What an action of a provider of source control is done to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScmActionOn {
+    Repository,
+    /// A group of changes, whole.
+    Group,
+    /// The files that are chosen.
+    File,
+}
+
+/// Something a provider of source control can do (decision-97).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScmAction {
+    /// Unique among those with the same `on`.
+    pub id: String,
+    pub title: String,
+    pub on: ScmActionOn,
+    /// The ids of the groups it is for; empty for all.
+    pub groups: Vec<String>,
+    /// The icon of its button, one of [`ICONS`], if it has one.
+    pub button: Option<String>,
+    /// Only while the plugin says so (`offers` of `scm.set-repository`).
+    pub when_offered: bool,
 }
 
 impl ScmContribution {
@@ -1466,6 +1503,75 @@ struct RawScm {
     name: String,
     #[serde(default)]
     markers: Vec<String>,
+    #[serde(default)]
+    actions: Vec<RawScmAction>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawScmAction {
+    id: String,
+    title: String,
+    on: ScmActionOn,
+    #[serde(default)]
+    groups: Vec<String>,
+    button: Option<String>,
+    #[serde(default)]
+    when_offered: bool,
+}
+
+/// The most buttons a row has for the actions of a provider.
+const MAX_ACTION_BUTTONS: usize = 4;
+
+/// Checks what a provider of source control can do.
+fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, ManifestError> {
+    let mut checked: Vec<ScmAction> = Vec::new();
+    // By what they are done to: one for a file and one for its group may be the same thing.
+    let mut seen: [HashSet<String>; 3] = Default::default();
+    for (index, raw) in actions.into_iter().enumerate() {
+        let field = |key: &str| format!("contributes.scm.actions[{index}].{key}");
+        check_local_id(field("id"), &raw.id, &mut seen[raw.on as usize])?;
+        check_title(field("title"), &raw.title)?;
+        if raw.on == ScmActionOn::Repository && !raw.groups.is_empty() {
+            let message = "an action on a repository is for no group";
+            return Err(invalid(field("groups"), message));
+        }
+        if let Some(icon) = &raw.button
+            && !ICONS.contains(&icon.as_str())
+        {
+            let message = format!("'{icon}' is not an icon: {}", ICONS.join(", "));
+            return Err(invalid(field("button"), message));
+        }
+        checked.push(ScmAction {
+            id: raw.id,
+            title: raw.title,
+            on: raw.on,
+            groups: raw.groups,
+            button: raw.button,
+            when_offered: raw.when_offered,
+        });
+    }
+    // Those of a row: of each group that is named, and of any other.
+    let named = checked.iter().flat_map(|it| it.groups.iter().map(Some));
+    let named: HashSet<Option<&String>> = named.chain([None]).collect();
+    for on in [
+        ScmActionOn::Repository,
+        ScmActionOn::Group,
+        ScmActionOn::File,
+    ] {
+        for group in &named {
+            let buttons = checked.iter().filter(|it| {
+                let is_for = |group: &String| it.groups.contains(group);
+                let is_there = it.groups.is_empty() || group.is_some_and(is_for);
+                it.on == on && it.button.is_some() && is_there
+            });
+            if buttons.count() > MAX_ACTION_BUTTONS {
+                let message = format!("a row has at most {MAX_ACTION_BUTTONS} buttons");
+                return Err(invalid("contributes.scm.actions", message));
+            }
+        }
+    }
+    Ok(checked)
 }
 
 /// Checks the expressions of the lines of a problem, the list at `field`.
@@ -2302,6 +2408,7 @@ impl Manifest {
                 Some(ScmContribution {
                     name: raw.name,
                     markers: raw.markers,
+                    actions: check_scm_actions(raw.actions)?,
                 })
             }
             None => None,
@@ -3990,6 +4097,58 @@ name = "Debug"
         // A plugin that finds nothing to run says nothing.
         let at = FULL.find("[contributes.run]").unwrap();
         assert_eq!(Manifest::parse(&FULL[..at]).unwrap().run, None);
+    }
+
+    #[test]
+    fn a_provider_of_source_control_says_what_it_can_do() {
+        let action = |more: &str| {
+            let text = "[[contributes.scm.actions]]\ntitle = \"Do\"";
+            format!("{text}\n{more}\n")
+        };
+        let with = |actions: &[&str]| {
+            let actions: String = actions.iter().map(|it| action(it)).collect();
+            Manifest::parse(&changed(SCM, &format!("{SCM}\n{actions}")))
+        };
+        let manifest = with(&[
+            "id = \"stage\"\non = \"file\"\nbutton = \"plus\"\ngroups = [\"changes\"]",
+            // The same for a whole group, and one that is not always there.
+            "id = \"stage\"\non = \"group\"",
+            "id = \"abort\"\non = \"repository\"\nwhen_offered = true",
+        ]);
+        let actions = manifest.unwrap().scm.unwrap().actions;
+        let stage = ScmAction {
+            id: "stage".into(),
+            title: "Do".into(),
+            on: ScmActionOn::File,
+            groups: vec!["changes".into()],
+            button: Some("plus".into()),
+            when_offered: false,
+        };
+        assert_eq!(actions[0], stage);
+        assert_eq!(actions[1].on, ScmActionOn::Group);
+        assert!(actions[2].when_offered && actions[2].button.is_none());
+
+        let wrong = |actions: &[&str]| match with(actions) {
+            Err(ManifestError::Invalid { field, .. }) => field,
+            other => panic!("{other:?}"),
+        };
+        let stage = "id = \"stage\"\non = \"file\"";
+        assert_eq!(wrong(&[stage, stage]), "contributes.scm.actions[1].id");
+        let of_group = "id = \"pull\"\non = \"repository\"\ngroups = [\"changes\"]";
+        assert_eq!(wrong(&[of_group]), "contributes.scm.actions[0].groups");
+        let icon = format!("{stage}\nbutton = \"no-such\"");
+        assert_eq!(wrong(&[&icon]), "contributes.scm.actions[0].button");
+        // Four buttons at most on a row: those of other groups are on other rows.
+        let button = |at: usize, group: &str| {
+            format!("id = \"b{at}\"\non = \"file\"\nbutton = \"plus\"\ngroups = [{group}]")
+        };
+        let mut many: Vec<String> = (0..4).map(|at| button(at, "\"changes\"")).collect();
+        many.push(button(4, "\"staged\""));
+        let all: Vec<&str> = many.iter().map(String::as_str).collect();
+        with(&all).unwrap();
+        many.push(button(5, ""));
+        let all: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(wrong(&all), "contributes.scm.actions");
     }
 
     #[test]

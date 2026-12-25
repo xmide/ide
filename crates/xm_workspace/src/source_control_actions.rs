@@ -1,0 +1,315 @@
+//! What can be done to a repository, a group of its changes and a file (decision-97): the
+//! provider says what in its manifest, and is told what the user chose and to what. Here are
+//! the actions of the rows of the Source Control view, the running of one, and how it ends.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use gpui::{Action, AnyElement, App, Context, MouseButton, SharedString, prelude::*};
+use xm_icons::Icon;
+use xm_scm::{Repository, RepositoryId};
+
+use crate::icon_button::row_button;
+use crate::source_control_chosen::{RowKey, row_key};
+use crate::source_control_panel::SourceControlPanel;
+use crate::source_control_rows::{Row, RowKind};
+use crate::{
+    ContextMenuItem, Notification, NotificationLevel, SourceControl, SourceControlRequest, notify,
+};
+
+/// An action that takes less than this is not said to be running: it would only blink.
+const SHOWN_AFTER: Duration = Duration::from_millis(300);
+
+/// What an action is done to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionOn {
+    Repository,
+    /// A whole group of changes.
+    Group,
+    /// The files that are chosen, or all those of a folder.
+    Files,
+}
+
+/// Something a provider can do.
+#[derive(Clone, Debug)]
+pub struct ProviderAction {
+    /// The provider's name for it: one for each `on`.
+    pub id: SharedString,
+    pub title: SharedString,
+    pub on: ActionOn,
+    /// The ids of the groups it is for; none, for all.
+    pub groups: Vec<String>,
+    /// That of its button on the row, if it has one. It is in the menu either way.
+    pub button: Option<Icon>,
+    /// Only while the provider says so, in what it says of the repository
+    /// (`RepositoryInfo::offers`).
+    pub when_offered: bool,
+}
+
+/// Names an action that is running: one time it was chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionRun(pub u64);
+
+/// Files of a group, or the whole group if there are none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionTarget {
+    pub group: String,
+    /// From the folder of the repository, with `/`.
+    pub files: Vec<String>,
+}
+
+pub(crate) struct Running {
+    run: ActionRun,
+    owner: String,
+    repository: RepositoryId,
+    title: SharedString,
+    /// It has run for long enough to be said.
+    is_shown: bool,
+}
+
+/// The actions of the providers that are running.
+#[derive(Default)]
+pub(crate) struct RunningActions {
+    all: Vec<Running>,
+    last: u64,
+}
+
+impl RunningActions {
+    pub(crate) fn forget_owner(&mut self, owner: &str) {
+        self.all.retain(|it| it.owner != owner);
+    }
+}
+
+impl SourceControl {
+    /// What the provider `owner` can do, in the order of the menu.
+    pub fn set_actions(&mut self, owner: &str, actions: Vec<ProviderAction>) {
+        if let Some(provider) = self.provider_mut(owner) {
+            provider.actions = actions;
+        }
+    }
+
+    /// The title of what runs in a repository, for long enough to be said: of several, what
+    /// was begun last.
+    pub(crate) fn running_in(&self, repository: RepositoryId) -> Option<&SharedString> {
+        let mut latest = self.running.all.iter().rev();
+        let running = latest.find(|it| it.repository == repository && it.is_shown);
+        running.map(|it| &it.title)
+    }
+}
+
+/// `owner` says that what it was told to do is done, or why it is not: the user is told that.
+/// Nothing happens for one that is not its own or has ended.
+pub fn finish_repository_action(owner: &str, run: ActionRun, error: Option<String>, cx: &mut App) {
+    let all = cx.default_global::<SourceControl>();
+    let running = &mut all.running.all;
+    let Some(at) = running
+        .iter()
+        .position(|it| it.run == run && it.owner == owner)
+    else {
+        return;
+    };
+    let ended = running.remove(at);
+    if let Some(error) = error {
+        let source = all.provider_name(owner).unwrap_or(owner).to_owned();
+        let text = format!("{}: {error}", ended.title);
+        notify(
+            Notification::new(NotificationLevel::Error, source, text),
+            cx,
+        );
+    }
+}
+
+/// Runs an action on a row, and on those chosen with it: what an item of its menu does.
+#[derive(Clone, Debug, PartialEq, Eq, Action)]
+#[action(namespace = source_control, no_json)]
+pub(crate) struct RunRepositoryAction {
+    pub(crate) id: SharedString,
+    pub(crate) row: RowKey,
+}
+
+/// Whether an action can be done now to the rows at `chosen`: they are of `repository`, and
+/// each is something it is for.
+fn can_be_done(
+    action: &ProviderAction,
+    repository: &Repository,
+    rows: &[Row],
+    chosen: &[usize],
+) -> bool {
+    let info = repository.info.as_ref();
+    let offers = info.map_or(&[][..], |it| &it.offers);
+    if action.when_offered && !offers.iter().any(|it| it == action.id.as_ref()) {
+        return false;
+    }
+    let of = chosen.first().map(|at| rows[*at].repository);
+    let is_for = |group: usize| {
+        let group = repository.groups.get(group);
+        group.is_some_and(|it| action.groups.is_empty() || action.groups.contains(&it.id))
+    };
+    chosen.iter().all(|at| {
+        let row = &rows[*at];
+        let is_it = match (&row.kind, action.on) {
+            (RowKind::Repository, ActionOn::Repository) => true,
+            (RowKind::Group(group), ActionOn::Group)
+            | (RowKind::File(group, _) | RowKind::Folder(group, _), ActionOn::Files) => {
+                is_for(*group)
+            }
+            _ => false,
+        };
+        is_it && Some(row.repository) == of
+    })
+}
+
+/// What an action that can be done to the rows at `chosen` is told of them: each file once,
+/// also one whose folder is chosen too, in the order of the groups.
+fn targets(repository: &Repository, rows: &[Row], chosen: &[usize]) -> Vec<ActionTarget> {
+    let mut marked: BTreeMap<usize, Vec<bool>> = BTreeMap::new();
+    for row in chosen.iter().map(|at| &rows[*at]) {
+        let (RowKind::Group(group) | RowKind::Folder(group, _) | RowKind::File(group, _)) =
+            row.kind
+        else {
+            continue;
+        };
+        let files = &repository.groups[group].files;
+        let marked = marked
+            .entry(group)
+            .or_insert_with(|| vec![false; files.len()]);
+        match row.kind {
+            RowKind::File(_, file) => marked[file] = true,
+            RowKind::Folder(..) => {
+                let folder = row.place.path.as_deref().unwrap_or_default();
+                for (file, is_marked) in files.iter().zip(marked) {
+                    let inside = file.path.strip_prefix(folder);
+                    *is_marked |= inside.is_some_and(|rest| rest.starts_with('/'));
+                }
+            }
+            _ => {}
+        }
+    }
+    let of_group = |(group, marked): (usize, Vec<bool>)| {
+        let group = &repository.groups[group];
+        let files = group.files.iter().zip(marked);
+        let files = files.filter(|(_, is_marked)| *is_marked);
+        ActionTarget {
+            group: group.id.clone(),
+            files: files.map(|(file, _)| file.path.clone()).collect(),
+        }
+    };
+    marked.into_iter().map(of_group).collect()
+}
+
+impl SourceControlPanel {
+    /// What can be done to the row at `index`, and to those chosen with it.
+    fn actions_on<'a>(
+        &self,
+        index: usize,
+        rows: &[Row],
+        all: &[&Repository],
+        cx: &'a App,
+    ) -> Vec<&'a ProviderAction> {
+        let Some(repository) = rows.get(index).and_then(|row| all.get(row.repository)) else {
+            return Vec::new();
+        };
+        let chosen = self.chosen.with(index);
+        let providers = cx.try_global::<SourceControl>();
+        let actions = providers.map_or(&[][..], |it| it.actions_of(&repository.owner));
+        let actions = actions.iter();
+        actions
+            .filter(|action| can_be_done(action, repository, rows, &chosen))
+            .collect()
+    }
+
+    /// The items for them in the menu of the row at `index`.
+    pub(crate) fn action_items(
+        &self,
+        index: usize,
+        rows: &[Row],
+        cx: &App,
+    ) -> Vec<ContextMenuItem> {
+        let actions = self.with_repositories(cx, |all, _| self.actions_on(index, rows, all, cx));
+        let items = actions.unwrap_or_default().into_iter().map(|action| {
+            let (id, row) = (action.id.clone(), row_key(&rows[index]));
+            ContextMenuItem::new(action.title.clone(), RunRepositoryAction { id, row })
+        });
+        items.collect()
+    }
+
+    /// The buttons of the row under the pointer.
+    pub(crate) fn action_buttons(
+        &self,
+        index: usize,
+        rows: &[Row],
+        all: &[&Repository],
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let actions = self.actions_on(index, rows, all, cx).into_iter();
+        let buttons = actions.filter_map(|action| {
+            let selector = format!("source-control-{}-{index}", action.id);
+            let button = row_button(selector, action.title.to_string(), action.button?, cx);
+            let (id, row) = (action.id.clone(), row_key(&rows[index]));
+            let run = RunRepositoryAction { id, row };
+            // The press is not the row's either: a move of the pointer would end it there.
+            let button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            let button = button.on_click(cx.listener(move |this, _, _, cx| {
+                this.run_action(&run, cx);
+                cx.stop_propagation();
+            }));
+            Some(button.into_any_element())
+        });
+        buttons.collect()
+    }
+
+    /// Tells the provider to do its action to the row it was chosen for, and to those chosen
+    /// with it. Nothing happens if that row is gone, or it cannot be done any more.
+    pub(crate) fn run_action(&mut self, asked: &RunRepositoryAction, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        self.chosen.follow(&rows);
+        let is_it = |row: &Row| row.place == asked.row.0 && row_key(row) == asked.row;
+        let Some(index) = rows.iter().position(is_it) else {
+            return;
+        };
+        let found = self.with_repositories(cx, |all, _| {
+            let repository = *all.get(rows[index].repository)?;
+            let mut actions = self.actions_on(index, &rows, all, cx).into_iter();
+            let action = actions.find(|action| action.id == asked.id)?;
+            let targets = targets(repository, &rows, &self.chosen.with(index));
+            let owner = repository.owner.to_string();
+            Some((repository.id, owner, action.title.clone(), targets))
+        });
+        let Some((repository, owner, title, targets)) = found.flatten() else {
+            return;
+        };
+        let all = cx.default_global::<SourceControl>();
+        let Some(ask) = all.asker_of(repository) else {
+            return;
+        };
+        let running = &mut all.running;
+        running.last += 1;
+        let run = ActionRun(running.last);
+        running.all.push(Running {
+            run,
+            owner,
+            repository,
+            title,
+            is_shown: false,
+        });
+        let request = SourceControlRequest::Act {
+            run,
+            repository,
+            action: asked.id.to_string(),
+            targets,
+        };
+        ask(request, cx);
+        // Not this panel's to say: another window may show the repository too.
+        let app: &App = cx;
+        app.spawn(async move |cx| {
+            cx.background_executor().timer(SHOWN_AFTER).await;
+            let _ = cx.update(|cx| {
+                let mut all = cx.default_global::<SourceControl>().running.all.iter_mut();
+                if let Some(its) = all.find(|it| it.run == run) {
+                    its.is_shown = true;
+                }
+            });
+        })
+        .detach();
+    }
+}

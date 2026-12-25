@@ -80,6 +80,7 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
             "handle-project-closed",
             "open-repository",
             "repository-changed",
+            "run-repository-action",
             "close-repository",
             "handle-notification-closed",
             "handle-question-text",

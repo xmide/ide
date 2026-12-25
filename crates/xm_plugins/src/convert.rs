@@ -7,13 +7,16 @@ use xm_editor::{
     GutterMarker, InlineText, LineText, MarkerIcon, MarkerLook, RangeDecoration, RangeStyle,
 };
 use xm_icons::Icon;
+use xm_plugin_api::{ScmAction, ScmActionOn};
 use xm_plugin_host::language_servers::CommandOutcome;
 use xm_plugin_host::view as wit;
 use xm_plugin_host::{decorations, drawing, questions, run, scm, tests};
 use xm_scm::{ChangeGroup, ChangedFile, FileState, Head, RepositoryInfo, RepositoryKind};
 use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
-use xm_workspace::{Answer, Choice, DocumentDecorations, Question, TestState};
+use xm_workspace::{
+    ActionOn, Answer, Choice, DocumentDecorations, ProviderAction, Question, TestState,
+};
 
 /// A question of a plugin, to choose from a list.
 pub(crate) fn choice_question(asked: questions::ChoiceQuestion) -> Question {
@@ -71,6 +74,23 @@ pub(crate) fn repository(said: scm::Repository) -> RepositoryInfo {
             operation: head.operation,
         }),
         watched: said.watch.into_iter().map(Into::into).collect(),
+        offers: said.offers,
+    }
+}
+
+/// What a provider of source control says in its manifest that it can do.
+pub(crate) fn provider_action(declared: &ScmAction) -> ProviderAction {
+    ProviderAction {
+        id: declared.id.clone().into(),
+        title: declared.title.clone().into(),
+        on: match declared.on {
+            ScmActionOn::Repository => ActionOn::Repository,
+            ScmActionOn::Group => ActionOn::Group,
+            ScmActionOn::File => ActionOn::Files,
+        },
+        groups: declared.groups.clone(),
+        button: declared.button.as_deref().and_then(Icon::named),
+        when_offered: declared.when_offered,
     }
 }
 
