@@ -313,6 +313,7 @@ pub const ICONS: &[&str] = &[
     "flask-conical",
     "folder-open",
     "git-branch",
+    "history",
     "info",
     "logs",
     "menu",

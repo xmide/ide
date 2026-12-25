@@ -6,6 +6,7 @@
 //! [`find`] says which folders are repositories; [`Repositories`] keeps those that are open.
 
 pub mod find;
+mod graph;
 mod history;
 
 use std::collections::HashSet;
@@ -13,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 pub use find::{Found, Markers};
+pub use graph::{Graph, GraphRow, Line};
 pub use history::{Commit, CommitName, HistoryPage, HistoryQuery, NameKind};
 
 /// Names an open repository. Never used again: one that is closed and found later has another.

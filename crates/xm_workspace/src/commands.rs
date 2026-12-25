@@ -85,6 +85,9 @@ impl Workspace {
         let elsewhere = view.is_some_and(|view| self.view_document(view, cx).is_some());
         let save_as: Act = |it, w, cx| it.save_active_tab_as(w, cx);
         let root = on::<SaveAs>(root, elsewhere, save_as, cx);
+        let history = self.repository_with_history(cx).is_some();
+        let show: Act = |it, w, cx| it.show_history_at_hand(w, cx);
+        let root = on::<ShowRepositoryHistory>(root, history, show, cx);
         let compared = self.active_text_file(cx).is_some();
         let compare: Act = |it, w, cx| it.compare_with_saved(w, cx);
         let root = on::<CompareWithSaved>(root, compared, compare, cx);

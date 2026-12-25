@@ -20,6 +20,7 @@ use xm_scm::{ChangedFile, FileState, Head, Repository, RepositoryId};
 use xm_theme::{OneLine, ThemeColors};
 
 use crate::change_tabs::{ChangeOfFile, ShowChange};
+use crate::commits_tab::has_history;
 use crate::icon_button::row_button;
 use crate::rail::render_badge;
 use crate::source_control_actions::RunRepositoryAction;
@@ -482,6 +483,7 @@ impl SourceControlPanel {
                 if self.hovered == Some(index) {
                     // Before the letter of a file, or how many there are.
                     let end = words.pop();
+                    words.extend(self.history_button(index, row, all, cx));
                     words.extend(self.open_file_button(index, row, all, cx));
                     words.extend(self.action_buttons(index, rows, all, cx));
                     words.extend(end);
@@ -491,6 +493,32 @@ impl SourceControlPanel {
             range.filter_map(render).collect()
         });
         shown.unwrap_or_default()
+    }
+
+    /// Shows the history of the repository of a row, if its provider gives it.
+    fn history_button(
+        &self,
+        index: usize,
+        row: &Row,
+        all: &[&Repository],
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let repository = *all.get(row.repository)?;
+        if row.kind != RowKind::Repository || !has_history(repository) {
+            return None;
+        }
+        let selector = format!("source-control-history-{index}");
+        let button = row_button(selector, "Show History".into(), Icon::History, cx);
+        let button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let of = (repository.owner.clone(), repository.root.clone());
+        let button = button.on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            let of = of.clone();
+            let _ = this.workspace.update(cx, |workspace, cx| {
+                workspace.show_commits(of, window, cx);
+            });
+        }));
+        Some(button.into_any_element())
     }
 
     /// Opens the file of a row, as it is now, in place of what changed in it.

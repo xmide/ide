@@ -62,6 +62,7 @@ macro_rules! icons {
 icons! {
     // Panels, and the bottom of the rail.
     Files "files",
+    History "history",
     Search "search",
     Bug "bug",
     FlaskConical "flask-conical",

@@ -46,6 +46,7 @@ mod changes_page;
 mod close;
 mod command_palette;
 mod commands;
+mod commits_tab;
 mod compared_text;
 mod conflicts;
 mod context_menu;
@@ -415,6 +416,8 @@ actions!(
         ToggleExcludedFiles,
         /// The versions of the file of the active tab or, in the Explorer, of the selected one.
         ShowLocalHistory,
+        /// The commits of the repository of the active file, or of the folder.
+        ShowRepositoryHistory,
         /// What was changed in the active file since it was saved, side by side.
         CompareWithSaved,
         /// Shows the two texts that a tab compares in one column, or side by side.
@@ -657,6 +660,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.show_local_history",
         "Local History of File",
         ShowLocalHistory,
+    )?;
+    registry.register(
+        "workspace.show_repository_history",
+        "Show History of Repository",
+        ShowRepositoryHistory,
     )?;
     registry.register(
         "workspace.compare_with_saved",
@@ -1055,6 +1063,8 @@ pub struct Workspace {
     keys_tab: Option<gpui::WeakEntity<keys_tab::KeysTab>>,
     /// The tabs with the versions of a file. See `history_tab.rs`.
     history_tabs: Vec<gpui::WeakEntity<history_tab::HistoryTab>>,
+    /// The tab with the history of a repository, while it is open. See `commits_tab.rs`.
+    commits_tab: Option<gpui::WeakEntity<commits_tab::CommitsTab>>,
     /// The Settings tab, while it is open. See `settings_tab.rs`.
     settings_tab: Option<gpui::WeakEntity<settings_tab::SettingsTab>>,
     /// The panes of this window, how they are arranged and the one in use. See
@@ -1353,6 +1363,7 @@ impl Workspace {
             show_excluded_files: false,
             keys_tab: None,
             history_tabs: Vec::new(),
+            commits_tab: None,
             settings_tab: None,
             area,
             other_areas: Vec::new(),

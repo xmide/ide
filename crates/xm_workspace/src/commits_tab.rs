@@ -1,0 +1,1039 @@
+//! The History tab of a repository: a row for each commit, the last first, with the lines
+//! between them, and under them all that is known of the chosen one. Only the rows in view are
+//! drawn, and more commits are read as they are scrolled to (decision-102).
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, DismissEvent, Div, Entity,
+    FocusHandle, Focusable, FontWeight, Hsla, KeyDownEvent, PathBuilder, Pixels, Point,
+    ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle, WeakEntity,
+    Window, canvas, div, point, prelude::*, px, relative, uniform_list,
+};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use xm_icons::{Icon, icon};
+use xm_scm::{Commit, CommitName, Graph, GraphRow, HistoryQuery, NameKind, Repository};
+use xm_theme::{OneLine, ThemeColors};
+
+use crate::custom_editors::CustomEditorView;
+use crate::icon_button::row_button;
+use crate::{ContextMenu, ContextMenuItem, History, HistoryEvent, SourceControl, Workspace};
+
+const ROW_HEIGHT: Pixels = px(26.0);
+/// How wide a lane of the graph is, and how many are drawn: what is in others is cut off.
+const LANE: f32 = 14.0;
+const MOST_LANES: usize = 24;
+/// More commits are read when so many or fewer are under those in view.
+const AHEAD: usize = 250;
+
+/// Shows the history of another repository of the window in the tab.
+#[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
+#[action(namespace = history, no_json)]
+struct ShowRepository(Arc<str>, PathBuf);
+
+pub(crate) struct CommitsTab {
+    workspace: WeakEntity<Workspace>,
+    /// Whose history it is: the provider and the folder.
+    owner: Arc<str>,
+    root: PathBuf,
+    /// What it was called last.
+    name: String,
+    history: Option<Shown>,
+    /// The commit that is chosen, by its id, and where it is if it was read.
+    chosen: Option<(String, Option<usize>)>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// The first commit in view when it was last drawn, and where it was.
+    top: Option<(String, usize)>,
+    _changes: Subscription,
+}
+
+/// The history and what is drawn beside each of its commits.
+struct Shown {
+    history: Entity<History>,
+    graph: Graph,
+    rows: Vec<GraphRow>,
+    _events: Subscription,
+}
+
+impl Focusable for CommitsTab {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+pub(crate) fn has_history(repository: &Repository) -> bool {
+    let info = repository.info.as_ref();
+    info.is_some_and(|it| it.history.is_some())
+}
+
+/// The repositories of a window that have a history.
+fn with_history<'a>(workspace: &'a Workspace, cx: &'a App) -> Vec<&'a Repository> {
+    let all = workspace.repositories(cx);
+    all.filter(|it| has_history(it)).collect()
+}
+
+fn name_of(repository: &Repository) -> String {
+    let info = repository.info.as_ref();
+    info.map(|it| it.name.clone()).unwrap_or_default()
+}
+
+impl CommitsTab {
+    fn new(
+        workspace: WeakEntity<Workspace>,
+        (owner, root): (Arc<str>, PathBuf),
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            workspace,
+            owner,
+            root,
+            name: String::new(),
+            history: None,
+            chosen: None,
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            menu: None,
+            top: None,
+            _changes: cx.observe_global::<SourceControl>(|_, cx| cx.notify()),
+        }
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The repository, if it is open in the window.
+    fn repository<'a>(&self, cx: &'a App) -> Option<&'a Repository> {
+        let workspace = self.workspace.upgrade()?;
+        let mut all = workspace.read(cx).repositories(cx);
+        // What the entity holds does not outlive it, what the model holds does.
+        let id = all
+            .find(|it| it.root == self.root && it.owner == self.owner)?
+            .id;
+        cx.global::<SourceControl>().repositories().get(id)
+    }
+
+    /// Reads the history of the repository that is there now: it is another when it was
+    /// closed and opened again, as when its plugin is.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let repository = self.repository(cx).filter(|it| has_history(it));
+        let Some((id, name)) = repository.map(|it| (it.id, name_of(it))) else {
+            return;
+        };
+        self.name = name;
+        if let Some(shown) = &self.history {
+            if shown.history.read(cx).repository() != id {
+                let history = shown.history.clone();
+                history.update(cx, |history, cx| history.set_repository(id, cx));
+            }
+            return;
+        }
+        let history = cx.new(|cx| History::new(id, HistoryQuery::default(), cx));
+        let events = cx.subscribe(&history, |this, history, event, cx| {
+            this.take(&history, *event, cx);
+        });
+        self.history = Some(Shown {
+            history,
+            graph: Graph::default(),
+            rows: Vec::new(),
+            _events: events,
+        });
+    }
+
+    fn take(&mut self, history: &Entity<History>, event: HistoryEvent, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(shown) = self.history.as_mut().filter(|it| it.history == *history) else {
+            return;
+        };
+        let read = history.read(cx).commits();
+        if event == HistoryEvent::Replaced {
+            (shown.graph, shown.rows) = (Graph::default(), Vec::new());
+            let find = |id: &String| read.iter().position(|it| it.id == *id);
+            // One that was changed is gone, and is not to be looked for in all the others.
+            if let Some((id, Some(_))) = &self.chosen {
+                self.chosen = find(id).map(|at| (id.clone(), Some(at)));
+            }
+            // What was looked at stays where it is, unless it was the last one.
+            if let Some((id, before)) = self.top.take().filter(|it| it.1 > 0)
+                && let Some(now) = find(&id)
+            {
+                let list = self.scroll.0.borrow().base_handle.clone();
+                let down = ROW_HEIGHT * (now as f32 - before as f32);
+                list.set_offset(list.offset() - point(px(0.0), down));
+            }
+        }
+        let from = shown.rows.len();
+        for (index, commit) in read.iter().enumerate().skip(from) {
+            shown.rows.push(shown.graph.add(commit));
+            if let Some((id, at @ None)) = &mut self.chosen
+                && *id == commit.id
+            {
+                *at = Some(index);
+                self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+            }
+        }
+        // One that was gone to and is not there yet.
+        if self.is_sought(cx) && event != HistoryEvent::Failed {
+            history.update(cx, |history, cx| history.read_more(cx));
+        }
+    }
+
+    /// Whether the chosen commit is still to be read.
+    fn is_sought(&self, cx: &App) -> bool {
+        let is_whole = |it: &Shown| it.history.read(cx).is_whole();
+        matches!(self.chosen, Some((_, None))) && !self.history.as_ref().is_none_or(is_whole)
+    }
+
+    fn count(&self) -> usize {
+        self.history.as_ref().map_or(0, |it| it.rows.len())
+    }
+
+    fn commit<'a>(&self, index: usize, cx: &'a App) -> Option<&'a Commit> {
+        let history = &self.history.as_ref()?.history;
+        history.read(cx).commits().get(index)
+    }
+
+    fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(id) = self.commit(index, cx).map(|it| it.id.clone()) {
+            self.chosen = Some((id, Some(index)));
+            // At the end it comes from. What is said of it may cover the last ones.
+            let is_above = self.top.as_ref().is_some_and(|it| index <= it.1);
+            let end = if is_above {
+                ScrollStrategy::Top
+            } else {
+                ScrollStrategy::Bottom
+            };
+            self.scroll.scroll_to_item(index, end);
+            cx.notify();
+        }
+    }
+
+    /// Goes to a commit, reading on until it is there.
+    fn go_to(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(history) = self.history.as_ref().map(|it| it.history.clone()) else {
+            return;
+        };
+        let read = history.read(cx).commits();
+        // It is a parent: after the one that is chosen.
+        let from = self.chosen.as_ref().and_then(|it| it.1).unwrap_or(0);
+        let found = read[from.min(read.len())..]
+            .iter()
+            .position(|it| it.id == id);
+        match found {
+            Some(at) => self.choose(from + at, cx),
+            None => {
+                self.chosen = Some((id, None));
+                history.update(cx, |history, cx| history.read_more(cx));
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(last) = self.count().checked_sub(1) else {
+            return;
+        };
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let at = self.chosen.as_ref().and_then(|it| it.1);
+        let list = self.scroll.0.borrow().base_handle.bounds().size.height;
+        let page = ((list / ROW_HEIGHT) as usize).saturating_sub(1).max(1);
+        let next = match (event.keystroke.key.as_str(), at) {
+            ("home", _) | ("up" | "down" | "pageup" | "pagedown", None) => 0,
+            ("end", _) => last,
+            ("up", Some(at)) => at.saturating_sub(1),
+            ("down", Some(at)) => at + 1,
+            ("pageup", Some(at)) => at.saturating_sub(page),
+            ("pagedown", Some(at)) => at + page,
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.choose(next.min(last), cx);
+    }
+
+    /// Shows the history of another repository of the window.
+    pub(crate) fn show(&mut self, owner: Arc<str>, root: PathBuf, cx: &mut Context<Self>) {
+        if (&owner, &root) != (&self.owner, &self.root) {
+            (self.owner, self.root) = (owner, root);
+            (self.history, self.chosen, self.top) = (None, None, None);
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            cx.notify();
+        }
+    }
+
+    fn open_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let all = with_history(workspace.read(cx), cx).into_iter();
+        let items = all.map(|it| {
+            let show = ShowRepository(it.owner.clone(), it.root.clone());
+            ContextMenuItem::new(name_of(it), show)
+        });
+        let items = items.collect();
+        let menu = cx.new(|cx| ContextMenu::new(items, at, window, cx));
+        let closed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
+            this.menu = None;
+            this.focus.focus(window);
+            cx.notify();
+        });
+        self.menu = Some((menu, closed));
+        cx.notify();
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> Div {
+        let colors = xm_theme::colors(cx);
+        let workspace = self.workspace.upgrade();
+        let has_others = workspace.is_some_and(|it| {
+            let all = with_history(it.read(cx), cx);
+            all.iter()
+                .any(|it| it.root != self.root || it.owner != self.owner)
+        });
+        let repository = self.repository(cx);
+        let head = match repository {
+            Some(it) => it.info.as_ref().and_then(|it| it.head.as_ref()),
+            None => None,
+        };
+        let head = head.map(|head| head.name.clone());
+        let head = match repository {
+            Some(_) => head,
+            None => Some("not open in this window any more".into()),
+        };
+        let name = self.name.clone();
+        let name = div()
+            .id("commits-repository")
+            .debug_selector(|| "commits-repository".into())
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py(px(3.0))
+            .rounded(px(5.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .one_line(name),
+            )
+            .when(has_others, |it| {
+                it.cursor_pointer()
+                    .hover(|it| it.bg(colors.list_selection_background))
+                    .child(icon(Icon::ChevronDown, px(12.0), colors.text_muted))
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        this.open_menu(event.position(), window, cx);
+                    }))
+            });
+        let shown = self.history.as_ref().map(|it| it.history.read(cx));
+        let count = shown.filter(|it| it.is_whole()).map(|it| {
+            let count = it.commits().len();
+            let words = if count == 1 {
+                "1 commit"
+            } else {
+                &format!("{count} commits")
+            };
+            words.to_owned()
+        });
+        div()
+            .flex_none()
+            .h(px(36.0))
+            .px_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(colors.surface_border)
+            .child(name)
+            .children(head.map(|head| {
+                let head = div().min_w_0().one_line(head);
+                head.text_color(colors.text_muted)
+            }))
+            .child(div().flex_1())
+            .children(count.map(|count| div().px_2().text_color(colors.text_muted).child(count)))
+    }
+
+    fn render_commit(
+        &self,
+        index: usize,
+        zone: &TimeZone,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let colors = xm_theme::colors(cx);
+        let row = self.history.as_ref()?.rows.get(index)?;
+        let commit = self.commit(index, cx)?;
+        let is_chosen = self.chosen.as_ref().is_some_and(|it| it.1 == Some(index));
+        let names = commit.names.iter().take(4);
+        let names: Vec<_> = names.map(|name| render_name(name, &colors)).collect();
+        let more = commit.names.len().saturating_sub(4);
+        let more = (more > 0).then(|| muted(format!("+{more}"), &colors).flex_none());
+        // They give way to the rest.
+        let names = (!names.is_empty()).then(|| {
+            let line = div().min_w_0().max_w(relative(0.4)).overflow_hidden();
+            line.flex().gap_1().children(names).children(more)
+        });
+        let unsent = commit.is_unsent.then(|| {
+            let unsent = div().flex_none().text_color(colors.accent);
+            unsent.child("↑")
+        });
+        let muted_part = |width: f32, words: String| {
+            let words = div().w_full().one_line(words);
+            let part = div().flex_none().w(px(width)).text_color(colors.text_muted);
+            part.child(words)
+        };
+        let line = div()
+            .id(("commit", index))
+            .debug_selector(move || format!("commit-{index}"))
+            .w_full()
+            .h(ROW_HEIGHT)
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .when(is_chosen, |it| it.bg(colors.list_selection_background))
+            .hover(|it| it.bg(colors.list_selection_background))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.focus.focus(window);
+                this.choose(index, cx);
+            }))
+            .child(render_graph(row.clone(), commit.is_head, &colors))
+            .children(unsent)
+            .children(names)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(80.0))
+                    .when(commit.is_head, |it| it.font_weight(FontWeight::SEMIBOLD))
+                    .child(div().w_full().one_line(commit.summary.clone())),
+            )
+            .child(muted_part(130.0, commit.author.clone()))
+            .child(muted_part(
+                125.0,
+                date(commit.time, zone, "%-d %b %Y %H:%M"),
+            ))
+            .child(muted_part(70.0, commit.short_id.clone()));
+        Some(line)
+    }
+
+    /// All that is known of the chosen commit.
+    fn render_chosen(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let colors = xm_theme::colors(cx);
+        let (id, at) = self.chosen.as_ref()?;
+        let commit = at.and_then(|at| self.commit(at, cx));
+        let about = div()
+            .id(SharedString::from(format!("commit-about-{id}")))
+            .debug_selector(|| "commit-about".into())
+            .flex_none()
+            .h(px(190.0))
+            .border_t_1()
+            .border_color(colors.surface_border)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .overflow_y_scroll();
+        let Some(commit) = commit else {
+            let words = match self.is_sought(cx) {
+                true => format!("Looking for {id}…"),
+                false => format!("{id} is not in this history."),
+            };
+            return Some(about.child(muted(words, &colors)).into_any_element());
+        };
+        let who = match commit.email.is_empty() {
+            true => commit.author.clone(),
+            false => format!("{} <{}>", commit.author, commit.email),
+        };
+        let when = date(commit.time, &TimeZone::system(), "%A, %-d %B %Y %H:%M:%S");
+        let copied = commit.id.clone();
+        let copy = row_button("commit-copy".into(), "Copy the Id".into(), Icon::Files, cx);
+        let copy = copy.on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+        });
+        let parents = commit.parents.iter().enumerate().map(|(index, parent)| {
+            let to = parent.clone();
+            div()
+                .id(("commit-parent", index))
+                .debug_selector(move || format!("commit-parent-{index}"))
+                .text_color(colors.accent)
+                .cursor_pointer()
+                .hover(|it| it.underline())
+                .on_click(cx.listener(move |this, _, _, cx| this.go_to(to.clone(), cx)))
+                .child(short(parent, commit))
+        });
+        let parents: Vec<_> = parents.collect();
+        let parents = (!parents.is_empty()).then(|| {
+            let title = if parents.len() == 1 {
+                "Parent"
+            } else {
+                "Parents"
+            };
+            let line = div().flex().flex_wrap().gap_2();
+            line.child(muted(title.into(), &colors)).children(parents)
+        });
+        let id = div().flex().items_center().gap_1();
+        let id = id.child(muted(commit.id.clone(), &colors)).child(copy);
+        let about = about
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(commit.summary.clone()),
+            )
+            .child(muted(format!("{who}, {when}"), &colors))
+            .child(id)
+            .children(parents)
+            .children((!commit.body.is_empty()).then(|| div().child(commit.body.clone())));
+        Some(about.into_any_element())
+    }
+}
+
+/// The id of a parent as long as the short one of its commit is.
+fn short(id: &str, of: &Commit) -> String {
+    match of.id.starts_with(&of.short_id) {
+        true => id.chars().take(of.short_id.chars().count()).collect(),
+        false => id.to_owned(),
+    }
+}
+
+fn muted(words: String, colors: &ThemeColors) -> Div {
+    div().text_color(colors.text_muted).child(words)
+}
+
+/// When a commit was written, as a clock in `zone` said it.
+fn date(time: i64, zone: &TimeZone, how: &str) -> String {
+    let at = Timestamp::from_second(time).ok();
+    let at = at.map(|at| at.to_zoned_datetime(zone.clone()));
+    at.map(|at| at.strftime(how).to_string())
+        .unwrap_or_default()
+}
+
+fn render_name(name: &CommitName, colors: &ThemeColors) -> Div {
+    let color = match name.kind {
+        NameKind::Branch => colors.accent,
+        NameKind::RemoteBranch => colors.terminal_ansi[4],
+        NameKind::Tag => colors.terminal_ansi[3],
+        NameKind::Other => colors.text_muted,
+    };
+    let text = div().max_w(px(160.0)).one_line(name.title.clone());
+    div()
+        .flex_none()
+        .px(px(5.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(color.opacity(0.6))
+        .text_size(px(11.0))
+        .when(name.is_current, |it| {
+            it.bg(color.opacity(0.2)).font_weight(FontWeight::SEMIBOLD)
+        })
+        .child(text)
+}
+
+/// The colour of a line of the graph.
+fn line_color(color: u16, colors: &ThemeColors) -> Hsla {
+    // Those of a terminal that are not black, white or red, which are for other things, and
+    // that no theme of ours has twice.
+    const FROM: [usize; 6] = [4, 2, 3, 5, 6, 10];
+    colors.terminal_ansi[FROM[usize::from(color) % FROM.len()]]
+}
+
+/// The lines beside a commit and its dot: a ring for the one that the head is.
+fn render_graph(row: GraphRow, is_head: bool, colors: &ThemeColors) -> impl IntoElement {
+    let width = row.width().min(MOST_LANES) as f32 * LANE;
+    let colors = *colors;
+    let paint = move |bounds: gpui::Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+        let (top, middle, bottom) = (bounds.top(), bounds.center().y, bounds.bottom());
+        let x = |lane: u16| bounds.left() + px(LANE * (f32::from(lane) + 0.5));
+        let mut draw = |from: Point<Pixels>, to: Point<Pixels>, color| {
+            let mut path = PathBuilder::stroke(px(1.5));
+            path.move_to(from);
+            if from.x == to.x {
+                path.line_to(to);
+            } else {
+                // It leaves one lane and comes to the other going down.
+                let half = (from.y + to.y) / 2.0;
+                path.cubic_bezier_to(to, point(from.x, half), point(to.x, half));
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, line_color(color, &colors));
+            }
+        };
+        for line in &row.beside {
+            draw(
+                point(x(line.lane), top),
+                point(x(line.lane), bottom),
+                line.color,
+            );
+        }
+        let commit = point(x(row.commit.lane), middle);
+        for line in &row.from_above {
+            draw(point(x(line.lane), top), commit, line.color);
+        }
+        for line in &row.to_below {
+            draw(commit, point(x(line.lane), bottom), line.color);
+        }
+        let mut dot = |size: f32, color| {
+            let size = px(size);
+            let corner = commit - point(size / 2.0, size / 2.0);
+            let bounds = gpui::Bounds::new(corner, gpui::size(size, size));
+            window.paint_quad(gpui::fill(bounds, color).corner_radii(size / 2.0));
+        };
+        let color = line_color(row.commit.color, &colors);
+        if is_head {
+            dot(12.0, color);
+            dot(8.0, colors.editor_background);
+            dot(4.0, color);
+        } else {
+            dot(8.0, color);
+        }
+    };
+    div()
+        .flex_none()
+        .w(px(width))
+        .h_full()
+        .overflow_hidden()
+        .child(canvas(|_, _, _| (), paint).size_full())
+}
+
+impl Render for CommitsTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow(cx);
+        let colors = xm_theme::colors(cx);
+        let count = self.count();
+        let shown = self.history.as_ref().map(|it| it.history.read(cx));
+        let error = shown.and_then(|it| it.error()).map(str::to_owned);
+        let note = match (&error, count) {
+            (Some(error), _) => Some(error.clone()),
+            (None, 0) => Some(match shown {
+                None => "The repository is not open, or its plugin gives no history.".into(),
+                Some(it) if it.is_whole() => "There are no commits.".into(),
+                Some(_) => "Reading…".into(),
+            }),
+            _ => None,
+        };
+        let again = error.is_some().then(|| {
+            let again = xm_theme::button(false, cx).id("commits-again");
+            let again = again.on_click(cx.listener(|this, _, _, cx| {
+                if let Some(shown) = &this.history {
+                    let history = shown.history.clone();
+                    history.update(cx, |history, cx| history.read_more(cx));
+                }
+            }));
+            again.child("Try Again")
+        });
+        let note = note.map(|note| {
+            let line = div().flex_none().p_3().flex().items_center().gap_3();
+            line.child(muted(note, &colors)).children(again)
+        });
+        let rows = cx.processor(|this: &mut Self, range: Range<usize>, _, cx| {
+            let top = this.commit(range.start, cx).map(|it| it.id.clone());
+            this.top = top.map(|id| (id, range.start));
+            if let Some(shown) = &this.history {
+                let (history, end) = (shown.history.clone(), range.end);
+                let chosen = this.chosen.as_ref().and_then(|it| it.1);
+                let used = chosen.map_or(0, |at| at + 1);
+                // Not while it is being drawn.
+                cx.defer(move |cx| {
+                    history.update(cx, |history, cx| history.look_at(end, AHEAD, used, cx));
+                });
+            }
+            let zone = TimeZone::system();
+            let rows = range.filter_map(|index| this.render_commit(index, &zone, cx));
+            rows.collect::<Vec<_>>()
+        });
+        let list = uniform_list("commits", count, rows).track_scroll(self.scroll.clone());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_action(cx.listener(|this, action: &ShowRepository, window, cx| {
+                this.show(action.0.clone(), action.1.clone(), cx);
+                this.focus.focus(window);
+            }))
+            .bg(colors.editor_background)
+            .text_color(colors.text)
+            .text_size(px(13.0))
+            .child(self.render_header(cx))
+            .children(note)
+            .child(
+                div()
+                    .debug_selector(|| "commits-list".into())
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(list.size_full()),
+            )
+            .children(self.render_chosen(cx))
+            .children(
+                self.menu
+                    .as_ref()
+                    .map(|(menu, _)| ContextMenu::overlay(menu, cx)),
+            )
+    }
+}
+
+impl Workspace {
+    /// The repository whose history is shown when none is said: that of what is at hand, or
+    /// the first that has one.
+    pub(crate) fn repository_with_history<'a>(&'a self, cx: &'a App) -> Option<&'a Repository> {
+        let at_hand = self.repository_at_hand(cx).filter(|it| has_history(it));
+        at_hand.or_else(|| with_history(self, cx).first().copied())
+    }
+
+    /// Show History of Repository.
+    pub(crate) fn show_history_at_hand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let of = self.repository_with_history(cx);
+        if let Some(of) = of.map(|it| (it.owner.clone(), it.root.clone())) {
+            self.show_commits(of, window, cx);
+        }
+    }
+
+    /// Goes to the tab with the history of a repository, which is one for all of them.
+    pub(crate) fn show_commits(
+        &mut self,
+        of: (Arc<str>, PathBuf),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.commits_tab.as_ref().and_then(WeakEntity::upgrade);
+        if let Some(tab) = open.filter(|it| self.pane_of(it.entity_id(), cx).is_some()) {
+            tab.update(cx, |tab, cx| tab.show(of.0, of.1, cx));
+            return self.show_tab(tab.entity_id(), window, cx);
+        }
+        let this = cx.weak_entity();
+        let tab = cx.new(|cx| CommitsTab::new(this, of, cx));
+        self.commits_tab = Some(tab.downgrade());
+        self.open_view_tab("History", CustomEditorView::new(tab, cx), window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+    use xm_scm::{HistoryPage, RepositoryId, RepositoryInfo, RepositoryKind};
+
+    use super::*;
+    use crate::change_tabs::tests::{Asked, press};
+    use crate::tests::{TestFolder, deck_provider, open_workspace, wait_until};
+    use crate::{HistoryRequest, SourceControlPanel, give_history};
+
+    /// The provider says that a repository has this history.
+    fn holds(id: u64, history: Option<&str>, cx: &mut VisualTestContext) {
+        let info = RepositoryInfo {
+            name: format!("repository {id}"),
+            kind: RepositoryKind::Main,
+            parent: None,
+            head: None,
+            watched: Vec::new(),
+            offers: Vec::new(),
+            base: None,
+            history: history.map(Into::into),
+        };
+        cx.update(|_, cx| {
+            let all = cx.global_mut::<SourceControl>().repositories_mut();
+            assert!(all.set_info("acme", RepositoryId(id), info));
+        });
+        cx.run_until_parked();
+    }
+
+    fn commit(id: String, parents: Vec<String>) -> Commit {
+        Commit {
+            short_id: id.clone(),
+            summary: format!("Do {id}"),
+            id,
+            parents,
+            author: "Alice".into(),
+            email: "alice@example.com".into(),
+            time: 1_700_000_000,
+            body: String::new(),
+            names: Vec::new(),
+            is_head: false,
+            is_unsent: false,
+        }
+    }
+
+    /// Commits one after the other, from the one with the number `last`.
+    fn line(last: usize, count: usize) -> Vec<Commit> {
+        let commit = |at: usize| commit(format!("c{at}"), vec![format!("c{}", at - 1)]);
+        (0..count).map(|at| commit(last - at)).collect()
+    }
+
+    /// Answers the only thing that was asked, which is `what`.
+    #[track_caller]
+    fn give(
+        what: &str,
+        commits: Vec<Commit>,
+        next: Option<&str>,
+        asked: &Asked,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.run_until_parked();
+        let all = asked.take();
+        let [line] = &all[..] else {
+            panic!("{all:?}");
+        };
+        let (request, rest) = line
+            .strip_prefix("history ")
+            .unwrap()
+            .split_once(' ')
+            .unwrap();
+        assert_eq!(rest, what);
+        let request = HistoryRequest(request.parse().unwrap());
+        let next = next.map(Into::into);
+        let page = Ok(HistoryPage { commits, next });
+        cx.update(|_, cx| give_history("acme", request, page, cx));
+        cx.run_until_parked();
+    }
+
+    /// A window with a repository in its folder and another inside.
+    fn open<'a>(
+        name: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        TestFolder,
+        Entity<Workspace>,
+        Asked,
+        &'a mut VisualTestContext,
+    ) {
+        let folder = TestFolder::new(name, &["w/.deck", "w/in/.deck"]);
+        let home = folder.0.canonicalize().unwrap();
+        let (workspace, cx) = open_workspace(cx);
+        let asked = cx.update(|_, cx| {
+            let panels = cx.global_mut::<crate::SidePanelRegistry>();
+            let (id, build) = (SourceControlPanel::ID, SourceControlPanel::build());
+            panels
+                .register(id, "Changes", Icon::GitBranch, build)
+                .unwrap();
+            deck_provider("acme", &home, cx)
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.select_panel(&SourceControlPanel::ID.into(), cx);
+            workspace.open_folder(home.join("w"), window, cx).unwrap();
+        });
+        cx.simulate_resize(size(px(1200.0), px(700.0)));
+        wait_until(&workspace, "the repositories", cx, &|_| {
+            asked.borrow().len() == 2
+        });
+        asked.borrow_mut().clear();
+        (folder, workspace, asked, cx)
+    }
+
+    fn tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<CommitsTab> {
+        cx.run_until_parked();
+        let tab = workspace.read_with(cx, |it, _| it.commits_tab.as_ref()?.upgrade());
+        tab.expect("a history is open")
+    }
+
+    /// The chosen commit and where it is.
+    fn chosen(tab: &Entity<CommitsTab>, cx: &mut VisualTestContext) -> Option<(String, bool)> {
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, _| {
+            let (id, at) = tab.chosen.clone()?;
+            Some((id, at.is_some()))
+        })
+    }
+
+    #[gpui::test]
+    fn a_history_is_read_as_it_is_looked_at(cx: &mut TestAppContext) {
+        let (_folder, workspace, asked, cx) = open("history-tab", cx);
+        holds(1, Some("one"), cx);
+        let at = |id: &str| Some((id.to_owned(), true));
+
+        // From the row of the repository in the Source Control view.
+        let row = cx.debug_bounds("source-control-row-0").unwrap().center();
+        cx.simulate_mouse_move(row, None, Modifiers::default());
+        press("source-control-history-0", 1, cx);
+        let tab = tab(&workspace, cx);
+        let mut first = line(1000, 500);
+        // One that was merged: it is in another lane.
+        first[0].parents.push("side".into());
+        first[1] = commit("side".into(), vec!["c900".into()]);
+        first[2].id = "c999".into();
+        first[2].parents = vec!["c997".into()];
+        give("in 1: 500", first, Some("501"), &asked, cx);
+        let lanes = tab.read_with(cx, |tab, _| {
+            let rows = &tab.history.as_ref().unwrap().rows;
+            [0, 1, 2, 99, 100, 101].map(|at| (rows[at].commit.lane, rows[at].width()))
+        });
+        assert_eq!(lanes, [(0, 2), (1, 2), (0, 2), (0, 2), (0, 2), (0, 1)]);
+
+        // There is enough under those in view. A commit that is gone to is in view then, and
+        // the next ones are read.
+        assert!(asked.borrow().is_empty());
+        press("commit-1", 1, cx);
+        assert_eq!(chosen(&tab, cx), at("side"));
+        cx.simulate_keystrokes("down");
+        assert_eq!(chosen(&tab, cx), at("c999"));
+        cx.simulate_keystrokes("up up");
+        // Its second parent, and the one of that.
+        press("commit-parent-1", 1, cx);
+        assert_eq!(chosen(&tab, cx), at("side"));
+        press("commit-parent-0", 1, cx);
+        assert_eq!(chosen(&tab, cx), at("c900"));
+        assert!(asked.borrow().is_empty());
+        cx.simulate_keystrokes("end");
+        assert_eq!(chosen(&tab, cx), at("c501"));
+
+        // The parent of the last one is in the page that is being read, after an empty one.
+        press("commit-parent-0", 1, cx);
+        assert_eq!(chosen(&tab, cx), Some(("c500".into(), false)));
+        give("in 1: 500 after 501", Vec::new(), Some("x"), &asked, cx);
+        give("in 1: 500 after x", line(500, 400), Some("101"), &asked, cx);
+        assert_eq!(chosen(&tab, cx), at("c500"));
+        assert!(cx.debug_bounds("commit-500").is_some());
+
+        // Another commit on top: what was looked at stays where it is, and so does the chosen.
+        let before = cx.debug_bounds("commit-500").unwrap();
+        holds(1, Some("two"), cx);
+        let in_view = tab.read_with(cx, |tab, cx| {
+            let history = tab.history.as_ref().unwrap().history.read(cx);
+            (history.commits().len(), history.is_reading())
+        });
+        assert_eq!(in_view, (900, true));
+        // As many as it takes for those to be there.
+        let count = asked.borrow()[0].rsplit(' ').next().unwrap().to_owned();
+        assert!(("751".."790").contains(&count.as_str()), "{count}");
+        let commits = line(1001, count.parse().unwrap());
+        give(&format!("in 1: {count}"), commits, Some("x"), &asked, cx);
+        assert_eq!(chosen(&tab, cx), at("c500"));
+        let now = cx.debug_bounds("commit-501").unwrap();
+        assert!(
+            (now.origin.y - before.origin.y).abs() < px(1.0),
+            "{now:?} {before:?}"
+        );
+
+        // One that is not there any more is not looked for.
+        asked.take();
+        tab.update(cx, |tab, cx| {
+            tab.go_to("c1001".into(), cx);
+            tab.choose(0, cx);
+        });
+        assert_eq!(chosen(&tab, cx), at("c1001"));
+        holds(1, Some("three"), cx);
+        give("in 1: 500", line(1000, 3), None, &asked, cx);
+        assert_eq!(chosen(&tab, cx), None);
+        assert!(asked.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_tab_shows_the_history_of_any_repository_of_the_window(cx: &mut TestAppContext) {
+        let (folder, workspace, asked, cx) = open("history-repositories", cx);
+        let is_offered = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |it, cx| it.repository_with_history(cx).is_some())
+        };
+        holds(1, None, cx);
+        assert!(!is_offered(cx));
+        holds(2, Some("one"), cx);
+        assert!(is_offered(cx));
+        cx.dispatch_action(crate::ShowRepositoryHistory);
+        let tab = tab(&workspace, cx);
+        give("in 2: 500", line(5, 2), None, &asked, cx);
+        assert_eq!(tab.read_with(cx, |tab, _| tab.count()), 2);
+
+        // Another has one too, and is chosen from the menu of the name.
+        holds(1, Some("one"), cx);
+        press("commits-repository", 1, cx);
+        let labels = tab.read_with(cx, |tab, cx| {
+            let menu = &tab.menu.as_ref().unwrap().0;
+            menu.read(cx).labels()
+        });
+        assert_eq!(labels, ["repository 1", "repository 2"]);
+        cx.simulate_keystrokes("down enter");
+        give("in 1: 500", line(9, 3), None, &asked, cx);
+        assert_eq!(tab.read_with(cx, |tab, _| tab.count()), 3);
+        assert!(tab.read_with(cx, |tab, _| tab.menu.is_none()));
+
+        // The command goes to the same tab, and to the repository at hand: that one.
+        cx.dispatch_action(crate::ShowRepositoryHistory);
+        cx.run_until_parked();
+        assert!(asked.borrow().is_empty());
+        // Its plugin is started again: it has another number, and its history is read.
+        let base = folder.0.canonicalize().unwrap();
+        cx.update(|_, cx| cx.global_mut::<SourceControl>().unregister_owner("acme"));
+        cx.run_until_parked();
+        assert_eq!(tab.read_with(cx, |tab, _| tab.count()), 3);
+        let asked = cx.update(|_, cx| deck_provider("acme", &base, cx));
+        wait_until(&workspace, "the repositories", cx, &|_| {
+            asked.borrow().len() == 2
+        });
+        let opened = asked.take();
+        let root = opened.iter().find(|it| it.contains(" [w] ")).unwrap();
+        let id: u64 = root.split(' ').nth(1).unwrap().parse().unwrap();
+        assert!(id > 2);
+        holds(id, Some("one"), cx);
+        // What was read stays until then.
+        assert_eq!(tab.read_with(cx, |tab, _| tab.count()), 3);
+        give(&format!("in {id}: 500"), line(9, 4), None, &asked, cx);
+        assert_eq!(tab.read_with(cx, |tab, _| tab.count()), 4);
+    }
+
+    #[test]
+    fn a_date_is_said_as_the_clock_of_the_user_does() {
+        let zone = TimeZone::fixed(jiff::tz::offset(2));
+        let said = |time| date(time, &zone, "%-d %b %Y %H:%M");
+        assert_eq!(said(1_700_000_000), "15 Nov 2023 00:13");
+        assert_eq!(said(-3600), "1 Jan 1970 01:00");
+        assert_eq!(said(i64::MAX), "");
+    }
+
+    /// Not a test of what is right: how long it takes. `cargo test --release -p xm_workspace
+    /// how_long_a_history_takes -- --ignored --nocapture`.
+    #[gpui::test]
+    #[ignore = "it only measures"]
+    fn how_long_a_history_takes(cx: &mut TestAppContext) {
+        let (_folder, workspace, asked, cx) = open("history-time", cx);
+        // Ten lines of work at a time, each merged and begun again.
+        let id = |at: usize| format!("{at:040}");
+        let all: Vec<_> = (0..100_000)
+            .map(|at| match at % 10 {
+                0 => commit(id(at), vec![id(at + 10), id(at + 11)]),
+                _ => commit(id(at), vec![id(at + 10)]),
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        holds(1, Some("one"), cx);
+        cx.dispatch_action(crate::ShowRepositoryHistory);
+        let tab = tab(&workspace, cx);
+        let mut opened = None;
+        let mut times = Vec::new();
+        let mut read = 0;
+        while read < all.len() || times.len() < 5000 {
+            for line in asked.take() {
+                let request = line.split(' ').nth(1).unwrap().parse().unwrap();
+                let commits = all[read..(read + 500).min(all.len())].to_vec();
+                read += commits.len();
+                let next = (read < all.len()).then(|| read.to_string());
+                let page = Ok(HistoryPage { commits, next });
+                let start = std::time::Instant::now();
+                cx.update(|_, cx| give_history("acme", HistoryRequest(request), page, cx));
+                cx.run_until_parked();
+                times.push(start.elapsed());
+            }
+            opened.get_or_insert(start.elapsed());
+            let position = cx.debug_bounds("commits-list").unwrap().center();
+            let start = std::time::Instant::now();
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-1300.0))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            times.push(start.elapsed());
+        }
+        assert_eq!(tab.read_with(cx, |tab, _| tab.count()), 100_000);
+        times.sort();
+        let at = |part: f64| times[(times.len() as f64 * part) as usize];
+        let (half, most, worst) = (at(0.5), at(0.99), times[times.len() - 1]);
+        println!(
+            "opened in {opened:?}; {} steps and pages: half in {half:?}, 99 % in {most:?}, \
+             all in {worst:?}",
+            times.len()
+        );
+    }
+}

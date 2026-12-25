@@ -10,6 +10,7 @@ use xm_icons::{Icon, icon};
 use xm_scm::{Repository, RepositoryId};
 use xm_theme::OneLine;
 
+use crate::commits_tab::CommitsTab;
 use crate::history_tab::HistoryTab;
 use crate::icon_button::Tooltip;
 use crate::source_control_actions::run_status_action;
@@ -29,12 +30,18 @@ impl Workspace {
             return Some(diff.read(cx).path().to_path_buf());
         }
         let view = pane.view(pane.index_of(active)?)?.clone();
+        if let Ok(commits) = view.clone().downcast::<CommitsTab>() {
+            // Not one that another folder of the window had.
+            let root = commits.read(cx).root();
+            let mut all = self.repositories(cx);
+            return all.find(|it| it.root == root).map(|it| it.root.clone());
+        }
         let history = view.downcast::<HistoryTab>().ok()?;
         Some(history.read(cx).path().to_path_buf())
     }
 
     /// The repository that is said something of.
-    fn repository_at_hand<'a>(&'a self, cx: &'a App) -> Option<&'a Repository> {
+    pub(crate) fn repository_at_hand<'a>(&'a self, cx: &'a App) -> Option<&'a Repository> {
         if let Some(file) = self.file_at_hand(cx) {
             return self.repository_of(&file, cx);
         }

@@ -11,6 +11,9 @@ use crate::{SourceControl, SourceControlRequest};
 /// How many commits are asked for at once: several screens of them.
 const PAGE: u32 = 500;
 
+/// And how many at most at once when it is read again.
+const MOST: usize = 20_000;
+
 /// Names what was asked, one time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistoryRequest(pub u64);
@@ -20,10 +23,14 @@ pub struct History {
     repository: RepositoryId,
     query: HistoryQuery,
     commits: Vec<Commit>,
+    /// Those that take their place, while they do not reach as far as the ones that are used.
+    fresh: Option<Vec<Commit>>,
     next: Next,
     /// What the provider called the history when it was last read from the top.
     read_of: Option<String>,
     error: Option<String>,
+    /// How many of the first commits have one that is in view or is chosen.
+    used: usize,
     reading: Option<Task<()>>,
     _changes: Subscription,
 }
@@ -56,14 +63,37 @@ impl History {
             repository,
             query,
             commits: Vec::new(),
+            fresh: None,
             next: Next::Top,
             read_of: None,
             error: None,
+            used: 0,
             reading: None,
             _changes: cx.observe_global::<SourceControl>(Self::follow),
         };
         history.read_more(cx);
         history
+    }
+
+    pub fn repository(&self) -> RepositoryId {
+        self.repository
+    }
+
+    /// The repository has this number now, for being closed and opened again.
+    pub fn set_repository(&mut self, repository: RepositoryId, cx: &mut Context<Self>) {
+        if repository != self.repository {
+            (self.repository, self.read_of) = (repository, None);
+            self.read_again(cx);
+        }
+    }
+
+    /// The commits up to `end` are in view: more are read if fewer than `ahead` follow them.
+    /// The first `used` stay until others as far down take their place.
+    pub fn look_at(&mut self, end: usize, ahead: usize, used: usize, cx: &mut Context<Self>) {
+        self.used = used.max(end);
+        if end + ahead >= self.commits.len() && self.error.is_none() {
+            self.read_more(cx);
+        }
     }
 
     pub fn commits(&self) -> &[Commit] {
@@ -92,6 +122,7 @@ impl History {
     pub fn set_query(&mut self, query: HistoryQuery, cx: &mut Context<Self>) {
         if query != self.query {
             self.query = query;
+            self.used = 0;
             self.read_again(cx);
         }
     }
@@ -111,13 +142,22 @@ impl History {
                 return;
             }
         }
+        let count = match (&after, &self.fresh) {
+            (Some(_), None) => PAGE,
+            // With room for those that came before them.
+            (_, fresh) => {
+                let there = fresh.as_ref().map_or(0, Vec::len);
+                let left = self.used.saturating_sub(there).min(MOST);
+                PAGE.max(left as u32 + PAGE / 2)
+            }
+        };
         let (repository, query) = (self.repository, self.query.clone());
         let request = |request| SourceControlRequest::ReadHistory {
             request: HistoryRequest(request),
             repository,
             query,
             after,
-            count: PAGE,
+            count,
         };
         let page = ask_provider(repository, |all| all.histories_asked.clone(), request, cx);
         self.reading = Some(cx.spawn(async move |this, cx| {
@@ -140,12 +180,26 @@ impl History {
                 is_empty = page.commits.is_empty();
                 let is_first = self.next == Next::Top;
                 self.next = page.next.map_or(Next::End, Next::After);
-                if is_first {
-                    self.commits = page.commits;
-                    HistoryEvent::Replaced
+                let fresh = if is_first {
+                    Some(Vec::new())
                 } else {
-                    self.commits.extend(page.commits);
-                    HistoryEvent::Grew
+                    self.fresh.take()
+                };
+                match fresh {
+                    Some(mut fresh) => {
+                        fresh.extend(page.commits);
+                        let used = self.used.min(self.commits.len());
+                        if fresh.len() < used && !self.is_whole() {
+                            self.fresh = Some(fresh);
+                            return self.read_more(cx);
+                        }
+                        self.commits = fresh;
+                        HistoryEvent::Replaced
+                    }
+                    None => {
+                        self.commits.extend(page.commits);
+                        HistoryEvent::Grew
+                    }
                 }
             }
         };
@@ -165,10 +219,11 @@ impl History {
         all.get(self.repository)?.info.as_ref()?.history.clone()
     }
 
-    /// Reads it again if it is another. What was asked of the top is waited for all the same,
-    /// or one that changes all the time would never be shown.
+    /// Reads it again if it is another. What was asked from the top on is waited for all the
+    /// same, or one that changes all the time would never be shown.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let is_at_top = self.next == Next::Top && self.reading.is_some();
+        let is_fresh = self.next == Next::Top || self.fresh.is_some();
+        let is_at_top = is_fresh && self.reading.is_some();
         // One that is not there any more, or is not known yet, is not another.
         if !is_at_top && self.held(cx).is_some_and(|it| self.read_of != Some(it)) {
             self.read_again(cx);
@@ -176,7 +231,7 @@ impl History {
     }
 
     fn read_again(&mut self, cx: &mut Context<Self>) {
-        (self.next, self.reading) = (Next::Top, None);
+        (self.next, self.reading, self.fresh) = (Next::Top, None, None);
         self.read_more(cx);
     }
 }
@@ -335,23 +390,40 @@ mod tests {
         more(cx);
         assert_eq!(last().0, 6);
 
+        // Those that are looked at stay until as many others are there, also if it changes
+        // again meanwhile; a page may be empty, or fail.
+        history.update(cx, |it, cx| it.look_at(2, 0, 3, cx));
+        holds("four", cx);
+        assert_eq!(last(), (7, None, None));
+        give(7, page(&[], Some("0")), cx);
+        assert_eq!(last(), (8, on("0"), None));
+        holds("five", cx);
+        give(8, page(&["g", "f"], Some("f")), cx);
+        assert_eq!((ids(&history, cx).as_str(), last().0), ("f e d", 9));
+        give(9, Err("the disk is full".into()), cx);
+        // It is another by now: from the top again.
+        assert_eq!(last(), (10, None, None));
+        give(10, page(&["g", "f"], Some("f")), cx);
+        give(11, page(&["e", "d"], Some("d")), cx);
+        assert_eq!((ids(&history, cx).as_str(), last().0), ("g f e d", 11));
+
         // Another query is read from the top.
         let query = HistoryQuery {
             text: Some("sort".into()),
             ..HistoryQuery::default()
         };
         history.update(cx, |it, cx| it.set_query(query, cx));
-        assert_eq!(last(), (7, None, Some("sort".into())));
-        give(7, page(&[], None), cx);
+        assert_eq!(last(), (12, None, Some("sort".into())));
+        give(12, page(&[], None), cx);
         assert_eq!(ids(&history, cx), "");
 
         // While it finds nothing it is asked on.
         let query = HistoryQuery::default();
         history.update(cx, |it, cx| it.set_query(query, cx));
-        give(8, page(&[], Some("400")), cx);
-        assert_eq!(last(), (9, on("400"), None));
-        give(9, page(&["a"], None), cx);
-        assert_eq!((ids(&history, cx).as_str(), last().0), ("a", 9));
+        give(13, page(&[], Some("400")), cx);
+        assert_eq!(last(), (14, on("400"), None));
+        give(14, page(&["a"], None), cx);
+        assert_eq!((ids(&history, cx).as_str(), last().0), ("a", 14));
 
         // One that has no history any more is not asked.
         let none = RepositoryInfo {
@@ -367,11 +439,11 @@ mod tests {
             ..HistoryQuery::default()
         };
         history.update(cx, |it, cx| it.set_query(query, cx));
-        assert_eq!(last().0, 9);
+        assert_eq!(last().0, 14);
 
         // The provider goes away while it is asked.
-        holds("four", cx);
-        assert_eq!(last().0, 10);
+        holds("six", cx);
+        assert_eq!(last().0, 15);
         cx.update(|cx| cx.global_mut::<SourceControl>().unregister_owner("acme"));
         cx.run_until_parked();
         history.read_with(cx, |it, _| {

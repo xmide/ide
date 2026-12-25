@@ -26831,8 +26831,13 @@ pub(crate) fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::
             crate::SourceControlRequest::ReadHistory {
                 request,
                 repository,
+                after,
+                count,
                 ..
-            } => format!("history {} in {}", request.0, repository.0),
+            } => {
+                let after = after.map_or(String::new(), |it| format!(" after {it}"));
+                format!("history {} in {}: {count}{after}", request.0, repository.0)
+            }
             crate::SourceControlRequest::Changed {
                 repository,
                 files,
