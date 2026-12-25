@@ -27255,6 +27255,53 @@ fn a_remote_session_with_a_split_comes_back_whole_whichever_file_is_read_first(
 }
 
 #[gpui::test]
+fn a_file_is_shown_though_the_window_that_asked_for_it_is_closed(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("asked-elsewhere", &["quick.txt", "slow.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let main = cx.update(|window, _| window.window_handle());
+    let mut files = SlowFiles::elsewhere(cx.executor());
+    files.reads = vec![("slow.txt", std::time::Duration::from_secs(2))];
+    let opened = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &root, window, cx)
+    });
+    pass_time(300, cx);
+    assert!(at_once(opened).is_ok());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(root.join("quick.txt"), window, cx)
+    });
+    pass_time(500, cx);
+    // In a window of its own the slow one is asked for, and its tab taken to the main one.
+    cx.dispatch_action(MoveTabToNewWindow);
+    cx.run_until_parked();
+    let its = cx.update(|_, cx| cx.windows().into_iter().find(|it| *it != main).unwrap());
+    let mut other = gpui::VisualTestContext::from_window(its, cx);
+    workspace.update_in(&mut other, |workspace, window, cx| {
+        workspace.open_file(root.join("slow.txt"), window, cx)
+    });
+    pass_time(200, cx);
+    let view = workspace.update_in(cx, |workspace, window, cx| {
+        let from = workspace.area.pane.clone();
+        let to = workspace.main_area().pane.clone();
+        let index = from.read(cx).active_index().unwrap();
+        let view = from.read(cx).view(index).unwrap().entity_id();
+        let tab = DraggedTab::new(from.entity_id(), view, "slow.txt".into());
+        workspace.drop_tab(&tab, &to, None, None, window, cx);
+        view
+    });
+    other.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| cx.windows()) == [main]);
+    pass_time(3000, cx);
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.pane_of(view, cx).is_none(), "the message is gone");
+        let mut files = workspace.open_files.iter();
+        let file = files.find(|file| file.path.ends_with("slow.txt")).unwrap();
+        assert!(file.format.is_some());
+    });
+}
+
+#[gpui::test]
 fn a_file_being_read_can_be_split_and_the_tab_that_is_left_shows_it(cx: &mut TestAppContext) {
     let folder = TestFolder::new("split-reading", &["slow.txt"]);
     let root = std::fs::canonicalize(&folder.0).unwrap();
