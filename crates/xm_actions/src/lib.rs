@@ -13,5 +13,8 @@
 mod keymap;
 mod registry;
 
-pub use keymap::{Keymap, KeymapError, display_keystrokes};
+pub use keymap::{
+    Binding, Keymap, KeymapError, Unbinding, UserKeys, apply_keymap, check_keystrokes,
+    display_keystrokes,
+};
 pub use registry::{ActionEntry, ActionRegistry, DuplicateActionId};

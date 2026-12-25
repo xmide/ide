@@ -177,6 +177,7 @@ mod themes;
 mod this_machine;
 mod title_bar;
 mod untold_files;
+mod user_keys;
 mod user_run_configurations;
 mod user_snippets;
 mod window_frame;
@@ -287,6 +288,7 @@ pub use theme_choices::{ChooseIconTheme, ChooseTheme, ThemeChoices, ThemeList};
 pub use themes::{init_themes, register_theme_settings};
 pub use this_machine::LocalWindows;
 pub use title_bar::title_bar_options;
+pub use user_keys::{USER_KEYS_EXAMPLE, USER_KEYS_FILE, init_user_keys, parse_user_keys};
 pub use user_run_configurations::{
     USER_RUN_FILE, USER_RUN_OWNER, parse_user_file, parse_user_runs,
 };
@@ -351,6 +353,7 @@ actions!(
         OpenSettings,
         OpenSettingsFile,
         OpenUserSnippets,
+        OpenUserKeys,
         OpenProjectSettingsFile,
         RefreshExplorer,
         ToggleExcludedFiles,
@@ -510,6 +513,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.open_settings_file",
         "Preferences: Open Settings File",
         OpenSettingsFile,
+    )?;
+    registry.register(
+        "workspace.open_user_keys",
+        "Preferences: Open Key Bindings File",
+        OpenUserKeys,
     )?;
     registry.register(
         "workspace.open_user_snippets",
@@ -1594,6 +1602,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenUserKeys, window, cx| {
+                this.open_user_keys(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenUserSnippets, window, cx| {
                 this.open_user_snippets(window, cx);

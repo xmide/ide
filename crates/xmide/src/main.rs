@@ -31,7 +31,7 @@ actions!(
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const NEW_REPORT: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new");
 
-/// Keys that work out of the box. User keymaps will be layered on top later.
+/// Keys that work out of the box. Those of the user are laid over them: see `init_user_keys`.
 fn default_keymap() -> Keymap {
     let keymap = Keymap::new()
         .bind("cmd-q", "app.quit")
@@ -397,6 +397,9 @@ fn main() {
         xm_theme::init(cx);
         init_settings(cx);
         init_actions(cx);
+        let settings = xm_workspace::user_settings_file();
+        let keys = settings.map(|file| file.with_file_name(xm_workspace::USER_KEYS_FILE));
+        xm_workspace::init_user_keys(keys, cx);
         init_contributions(cx);
         // What is open in a folder is remembered here, to open it again with the folder.
         if let Some(sessions) = xm_workspace::SessionStore::of_user() {
@@ -411,6 +414,8 @@ fn main() {
         cx.observe_global::<xm_workspace::RecentFolders>(set_menus)
             .detach();
         cx.observe_global::<ThemeChoices>(set_menus).detach();
+        // The menu bar has the keys of its commands.
+        cx.observe_global::<Keymap>(set_menus).detach();
 
         let window = open_main_window(cx);
         if let Some(folder) = folder_argument() {

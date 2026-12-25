@@ -28009,3 +28009,79 @@ fn the_users_snippets_are_offered_with_the_completions(cx: &mut TestAppContext) 
         crate::SNIPPETS_EXAMPLE
     );
 }
+
+#[gpui::test]
+fn the_keys_of_the_user_follow_their_file(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("user-keys", &["settings.toml"]);
+    let file = folder.0.canonicalize().unwrap().join(crate::USER_KEYS_FILE);
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let mut registry = xm_actions::ActionRegistry::new();
+        register_actions(&mut registry).unwrap();
+        let keymap = Keymap::new().bind("cmd-b", "workspace.toggle_side_dock");
+        keymap.install(&registry, cx).unwrap();
+        cx.set_global(registry);
+        cx.set_global(keymap);
+        init_user_keys(Some(file.clone()), cx);
+    });
+    let write = |text: &str, cx: &mut gpui::VisualTestContext| {
+        std::fs::write(&file, text).unwrap();
+        cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+        cx.run_until_parked();
+    };
+    // Whether the keys show or hide the side dock.
+    let toggles = |keys: &str, cx: &mut gpui::VisualTestContext| {
+        let shown = |cx: &gpui::VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.side_dock.is_visible())
+        };
+        let before = shown(cx);
+        cx.simulate_keystrokes(keys);
+        shown(cx) != before
+    };
+    let palette = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let keymap = cx.global::<Keymap>();
+            let keys = keymap.keystrokes_for("workspace.toggle_side_dock");
+            keys.map(ToString::to_string)
+        })
+    };
+    assert!(toggles("cmd-b", cx) && !toggles("cmd-y", cx));
+
+    write(
+        "[[bind]]\nkeys = 'cmd-y'\ncommand = 'workspace.toggle_side_dock'\n\
+         [[bind]]\nkeys = 'cmd-u'\ncommand = 'workspace.nothing'\n\
+         [[bind]]\nkeys = 'cmd-u'\n",
+        cx,
+    );
+    assert!(toggles("cmd-b", cx) && toggles("cmd-y", cx));
+    assert_eq!(palette(cx).as_deref(), Some("cmd-y"));
+    let problems = "keybindings.toml: bind 3: it has no \"command\"\n\
+                    there is no command \"workspace.nothing\"";
+    assert_eq!(told(cx), [problems]);
+
+    // While it is not TOML, what it said stays.
+    write("[[unbind", cx);
+    assert!(toggles("cmd-y", cx));
+    // Nor while it cannot be read.
+    std::fs::write(&file, [0xff]).unwrap();
+    cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+    cx.run_until_parked();
+    assert!(toggles("cmd-y", cx));
+    write("[[unbind]]\nkeys = 'cmd-b'\n", cx);
+    assert!(!toggles("cmd-b", cx) && !toggles("cmd-y", cx));
+    assert_eq!(palette(cx), None);
+
+    // Without the file, all is as it was; the command makes it, and shows it.
+    std::fs::remove_file(&file).unwrap();
+    cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+    cx.run_until_parked();
+    assert!(toggles("cmd-b", cx));
+    cx.dispatch_action(OpenUserKeys);
+    wait_until(&workspace, "the file of keys", cx, &|cx| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.document_of(&file, cx).is_some()
+        })
+    });
+    let made = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(made, crate::USER_KEYS_EXAMPLE);
+}

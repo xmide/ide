@@ -1336,6 +1336,14 @@ fn register_commands(manifest: &Manifest, cx: &mut App) {
             warn(format!("The key for \"{title}\" was not set: {error}."), cx);
         }
     }
+    apply_keys(cx);
+}
+
+/// The user can have given keys to a command that was not there, or that is gone.
+fn apply_keys(cx: &mut App) {
+    if let Err(error) = xm_actions::apply_keymap(cx) {
+        eprintln!("xmide: the keys were not set again: {error}");
+    }
 }
 
 /// The panels of the dock a view location names.
@@ -1979,6 +1987,7 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
             registry.unregister(&action_id);
         }
     });
+    apply_keys(cx);
     for contributed in &manifest.views {
         let registry = panel_registry(contributed.location, cx);
         registry.unregister(&format!("{}.{}", manifest.id, contributed.id));
@@ -2559,8 +2568,17 @@ mod tests {
         cx.update(|cx| {
             let mut registry = ActionRegistry::new();
             registry.register("core.thing", "Core Thing", Core).unwrap();
-            let keymap = Keymap::new().bind("cmd-b", "core.thing");
+            let mut keymap = Keymap::new().bind("cmd-b", "core.thing");
             keymap.install(&registry, cx).unwrap();
+            let user = xm_actions::UserKeys {
+                bindings: vec![xm_actions::Binding {
+                    keystrokes: "cmd-y".into(),
+                    action_id: "acme.hello.taken".into(),
+                    context: None,
+                }],
+                ..Default::default()
+            };
+            keymap.set_user_keys(user, &registry, cx).unwrap();
             cx.set_global(registry);
             cx.set_global(keymap);
             cx.set_global(Plugins::default());
@@ -2586,6 +2604,16 @@ mod tests {
                 .get("acme.hello.greet")
                 .expect("the command is an action");
             assert_eq!(entry.title().as_ref(), "Hello: Greet");
+            // The key the user gave to it before it was there works.
+            let typed = [gpui::Keystroke::parse("cmd-y").unwrap()];
+            let bound = cx.key_bindings();
+            let (bound, _) = bound.borrow().bindings_for_input(&typed, &[]);
+            assert_eq!(bound.len(), 1);
+            let ran = bound[0]
+                .action()
+                .as_any()
+                .downcast_ref::<RunPluginCommand>();
+            assert_eq!(ran.unwrap().command_id, "taken");
             let action = entry.build();
             let action = action.as_any().downcast_ref::<RunPluginCommand>().unwrap();
             assert_eq!(
@@ -2600,7 +2628,10 @@ mod tests {
                 keymap.keystrokes_for("acme.hello.greet"),
                 Some(&"cmd-alt-g".into())
             );
-            assert_eq!(keymap.keystrokes_for("acme.hello.taken"), None);
+            assert_eq!(
+                keymap.keystrokes_for("acme.hello.taken"),
+                Some(&"cmd-y".into())
+            );
             assert_eq!(keymap.keystrokes_for("core.thing"), Some(&"cmd-b".into()));
             assert_eq!(cx.global::<Plugins>().active().len(), 1);
         });

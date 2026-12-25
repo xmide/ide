@@ -4,7 +4,10 @@ use std::fmt;
 
 use std::rc::Rc;
 
-use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, SharedString};
+use gpui::{
+    Action, App, BorrowAppContext, Global, KeyBinding, KeyBindingContextPredicate, Keystroke,
+    SharedString,
+};
 
 use crate::ActionRegistry;
 
@@ -12,17 +15,107 @@ use crate::ActionRegistry;
 ///
 /// Keystrokes use GPUI's notation: modifiers and key joined by `-` (`cmd-b`,
 /// `cmd-shift-p`), several keystrokes separated by spaces for a sequence (`cmd-k cmd-s`).
+///
+/// What the user says of their keys ([`Self::set_user_keys`]) is laid over the bindings of the
+/// application and its plugins, which are kept: they are back when the user no longer says it.
 #[derive(Clone, Debug, Default)]
 pub struct Keymap {
+    /// Those of the application.
     bindings: Vec<Binding>,
+    /// Those of plugins: they never take keys from those of the application.
+    of_plugins: Vec<Binding>,
+    user: UserKeys,
+    /// What applies: `bindings` without what the user takes away or gives to something else,
+    /// and then the user's. Kept, since it is read for every command that is listed.
+    applied: Vec<Binding>,
 }
 
-#[derive(Clone, Debug)]
-struct Binding {
-    keystrokes: SharedString,
-    action_id: SharedString,
-    /// Where the binding applies. `None`: wherever the action is handled.
-    context: Option<SharedString>,
+/// Keys that run an action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub keystrokes: SharedString,
+    pub action_id: SharedString,
+    /// Where the binding applies: inside an element with this key context. `None`: wherever
+    /// the action is handled.
+    pub context: Option<SharedString>,
+}
+
+/// Bindings the user does not want: those on some keys, those of an action, or, with both,
+/// those of the action on the keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unbinding {
+    pub keystrokes: Option<SharedString>,
+    pub action_id: Option<SharedString>,
+}
+
+/// What the user says of their keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UserKeys {
+    /// They win over the others on the same keys.
+    pub bindings: Vec<Binding>,
+    /// Bindings that are not the user's own and go.
+    pub unbindings: Vec<Unbinding>,
+}
+
+impl Binding {
+    /// Whether its keys and its context can be read.
+    ///
+    /// # Errors
+    /// If they cannot.
+    pub fn check(&self) -> Result<(), KeymapError> {
+        check_keystrokes(&self.keystrokes)?;
+        self.predicate().map(drop)
+    }
+
+    fn predicate(&self) -> Result<Option<Rc<KeyBindingContextPredicate>>, KeymapError> {
+        let Some(context) = &self.context else {
+            return Ok(None);
+        };
+        let predicate = KeyBindingContextPredicate::parse(context);
+        let invalid = |_| KeymapError::InvalidContext {
+            context: context.clone(),
+        };
+        Ok(Some(Rc::new(predicate.map_err(invalid)?)))
+    }
+}
+
+impl UserKeys {
+    /// Whether the user does not want `binding`, which is not theirs.
+    fn takes_away(&self, binding: &Binding) -> bool {
+        self.unbindings.iter().any(|it| {
+            let same = |keys: &SharedString| {
+                parse_keystrokes(keys) == parse_keystrokes(&binding.keystrokes)
+            };
+            let action = it.action_id.as_ref();
+            it.keystrokes.as_ref().is_none_or(same)
+                && action.is_none_or(|action| *action == binding.action_id)
+        })
+    }
+}
+
+/// Whether `keystrokes` can be read.
+///
+/// # Errors
+/// If they cannot.
+pub fn check_keystrokes(keystrokes: &SharedString) -> Result<(), KeymapError> {
+    let invalid = || KeymapError::InvalidKeystrokes {
+        keystrokes: keystrokes.clone(),
+    };
+    parse_keystrokes(keystrokes).map(drop).ok_or_else(invalid)
+}
+
+/// Hands GPUI the keymap again, after actions came or went: the user can have given keys to
+/// one that was not there. For the globals of the application; nothing if there are none.
+///
+/// # Errors
+/// If an action of the application or of a plugin that has keys is not registered.
+pub fn apply_keymap(cx: &mut App) -> Result<(), KeymapError> {
+    if !cx.has_global::<ActionRegistry>() || !cx.has_global::<Keymap>() {
+        return Ok(());
+    }
+    cx.update_global::<ActionRegistry, _>(|registry, cx| {
+        cx.update_global::<Keymap, _>(|keymap, cx| keymap.apply(registry, cx))
+    })
 }
 
 /// Why a keymap could not be installed.
@@ -100,12 +193,18 @@ impl Keymap {
     }
 
     /// Adds a binding. Later bindings for the same keys take precedence in GPUI.
-    pub fn bind(mut self, keystrokes: &'static str, action_id: &'static str) -> Self {
-        self.bindings.push(Binding {
+    pub fn bind(self, keystrokes: &'static str, action_id: &'static str) -> Self {
+        self.with(Binding {
             keystrokes: keystrokes.into(),
             action_id: action_id.into(),
             context: None,
-        });
+        })
+    }
+
+    /// Before the user says anything: a binding that is added applies.
+    fn with(mut self, binding: Binding) -> Self {
+        self.applied.push(binding.clone());
+        self.bindings.push(binding);
         self
     }
 
@@ -113,22 +212,88 @@ impl Keymap {
     /// carrying that key context (GPUI's `.key_context("Editor")`). This is how the arrow
     /// keys can move the cursor in an editor and do something else in a list.
     pub fn bind_in(
-        mut self,
+        self,
         context: &'static str,
         keystrokes: &'static str,
         action_id: &'static str,
     ) -> Self {
-        self.bindings.push(Binding {
+        self.with(Binding {
             keystrokes: keystrokes.into(),
             action_id: action_id.into(),
             context: Some(context.into()),
-        });
-        self
+        })
+    }
+
+    /// The bindings that apply, the user's last.
+    pub fn applied(&self) -> &[Binding] {
+        &self.applied
+    }
+
+    /// What the user says of their keys.
+    pub fn user_keys(&self) -> &UserKeys {
+        &self.user
+    }
+
+    /// Lays `user` over the other bindings, in place of what the user said before, and hands
+    /// the result to GPUI. A binding to an action that is not registered does nothing until
+    /// it is: see [`apply_keymap`].
+    ///
+    /// # Errors
+    /// If some keys or a context cannot be read. Nothing changes then: see
+    /// [`Binding::check`].
+    pub fn set_user_keys(
+        &mut self,
+        user: UserKeys,
+        registry: &ActionRegistry,
+        cx: &mut App,
+    ) -> Result<(), KeymapError> {
+        for binding in &user.bindings {
+            binding.check()?;
+        }
+        let mut keymap = self.clone();
+        keymap.user = user;
+        keymap.work_out();
+        keymap.apply(registry, cx)?;
+        *self = keymap;
+        Ok(())
+    }
+
+    /// Works out what applies.
+    fn work_out(&mut self) {
+        let of_user = self.user.bindings.iter();
+        let given: Vec<_> = of_user
+            .map(|binding| (parse_keystrokes(&binding.keystrokes), &binding.context))
+            .collect();
+        let applies = |binding: &&Binding| {
+            let its = parse_keystrokes(&binding.keystrokes);
+            // Where the user's applies everywhere, or in the same place.
+            let given = given.iter().any(|(keys, place)| {
+                *keys == its && (place.is_none() || **place == binding.context)
+            });
+            !given && !self.user.takes_away(binding)
+        };
+        let mut applied: Vec<Binding> = self.bindings.iter().filter(applies).cloned().collect();
+        for binding in self.of_plugins.iter().filter(applies) {
+            // Not taken when it was added: the user had taken them away from their action.
+            if !applied.iter().any(|it| share_keys(it, binding)) {
+                applied.push(binding.clone());
+            }
+        }
+        applied.extend(self.user.bindings.iter().cloned());
+        self.applied = applied;
+    }
+
+    /// Hands GPUI what applies, in place of what it had. GPUI cannot forget one binding.
+    fn apply(&self, registry: &ActionRegistry, cx: &mut App) -> Result<(), KeymapError> {
+        let key_bindings = self.key_bindings(registry, cx)?;
+        cx.clear_key_bindings();
+        cx.bind_keys(key_bindings);
+        Ok(())
     }
 
     /// The keys bound to an action, if any. With several bindings, the last one added.
     pub fn keystrokes_for(&self, action_id: &str) -> Option<&SharedString> {
-        self.bindings
+        self.applied
             .iter()
             .rev()
             .find(|binding| binding.action_id.as_ref() == action_id)
@@ -139,7 +304,8 @@ impl Keymap {
     /// its keys are taken: by the same keys, or by a binding one of the two would hide
     /// (`cmd-k` and `cmd-k cmd-s`), in any context. This is how something added while the
     /// application runs (a plugin's command) gets its default key without changing what the
-    /// user's keys already do.
+    /// keys already do. If the user took it away, or gave its keys to something, it is only
+    /// remembered.
     pub fn bind_unused(
         &mut self,
         keystrokes: impl Into<SharedString>,
@@ -151,13 +317,14 @@ impl Keymap {
         let invalid = || KeymapError::InvalidKeystrokes {
             keystrokes: keystrokes.clone(),
         };
-        let wanted = parse_keystrokes(&keystrokes).ok_or_else(invalid)?;
-        let taken = self.bindings.iter().find(|binding| {
-            parse_keystrokes(&binding.keystrokes).is_some_and(|bound| {
-                let shared = wanted.len().min(bound.len());
-                wanted[..shared] == bound[..shared]
-            })
-        });
+        check_keystrokes(&keystrokes)?;
+        let binding = Binding {
+            keystrokes: keystrokes.clone(),
+            action_id: action_id.into(),
+            context: None,
+        };
+        let mut others = self.bindings.iter().chain(&self.of_plugins);
+        let taken = others.find(|it| !self.user.takes_away(it) && share_keys(it, &binding));
         if let Some(taken) = taken {
             return Err(KeymapError::KeysTaken {
                 keystrokes,
@@ -168,19 +335,18 @@ impl Keymap {
         let mapper = cx.keyboard_mapper().clone();
         let key_binding = KeyBinding::load(&keystrokes, action, None, false, None, mapper.as_ref())
             .map_err(|_| invalid())?;
-        cx.bind_keys([key_binding]);
-        self.bindings.push(Binding {
-            keystrokes,
-            action_id: action_id.into(),
-            context: None,
-        });
+        self.of_plugins.push(binding.clone());
+        self.work_out();
+        if self.applied.contains(&binding) {
+            cx.bind_keys([key_binding]);
+        }
         Ok(())
     }
 
     /// Removes the bindings of an action that were added with [`Self::bind_unused`] or
-    /// before, so its keys are free again. GPUI cannot forget one binding, so it is given
-    /// the whole keymap anew: `registry` must still hold every other bound action. Nothing
-    /// changes if that fails.
+    /// before, so its keys are free again; what the user says of it stays, for when it is
+    /// back. `registry` must still hold every other bound action. Nothing changes if that
+    /// fails.
     pub fn unbind(
         &mut self,
         action_id: &str,
@@ -188,14 +354,14 @@ impl Keymap {
         cx: &mut App,
     ) -> Result<(), KeymapError> {
         let bound = |binding: &Binding| binding.action_id.as_ref() == action_id;
-        if !self.bindings.iter().any(bound) {
+        if !self.of_plugins.iter().chain(&self.bindings).any(bound) {
             return Ok(());
         }
         let mut without = self.clone();
         without.bindings.retain(|binding| !bound(binding));
-        let key_bindings = without.key_bindings(registry, cx)?;
-        cx.clear_key_bindings();
-        cx.bind_keys(key_bindings);
+        without.of_plugins.retain(|binding| !bound(binding));
+        without.work_out();
+        without.apply(registry, cx)?;
         *self = without;
         Ok(())
     }
@@ -207,35 +373,31 @@ impl Keymap {
         Ok(())
     }
 
-    /// Every binding as GPUI wants it.
+    /// Every binding that applies as GPUI wants it, but for those of the user to actions
+    /// that are not there now.
     fn key_bindings(
         &self,
         registry: &ActionRegistry,
         cx: &App,
     ) -> Result<Vec<KeyBinding>, KeymapError> {
-        let mut key_bindings = Vec::with_capacity(self.bindings.len());
-        for binding in &self.bindings {
+        let mut key_bindings = Vec::with_capacity(self.applied.len());
+        for binding in &self.applied {
             let Binding {
                 keystrokes,
                 action_id,
-                context,
+                ..
             } = binding;
-            let context = match context {
-                Some(context) => Some(Rc::new(
-                    KeyBindingContextPredicate::parse(context).map_err(|_| {
-                        KeymapError::InvalidContext {
-                            context: context.clone(),
-                        }
-                    })?,
-                )),
-                None => None,
+            let context = binding.predicate()?;
+            let entry = match registry.get(action_id) {
+                Some(entry) => entry,
+                None if self.user.bindings.contains(binding) => continue,
+                None => {
+                    return Err(KeymapError::UnknownAction {
+                        keystrokes: keystrokes.clone(),
+                        action_id: action_id.clone(),
+                    });
+                }
             };
-            let entry = registry
-                .get(action_id)
-                .ok_or_else(|| KeymapError::UnknownAction {
-                    keystrokes: keystrokes.clone(),
-                    action_id: action_id.clone(),
-                })?;
             let key_binding = KeyBinding::load(
                 keystrokes,
                 entry.build(),
@@ -256,11 +418,49 @@ impl Keymap {
 /// The keystrokes of a binding, one per key press. `None` if any is not valid, or there is
 /// none.
 fn parse_keystrokes(keystrokes: &str) -> Option<Vec<Keystroke>> {
+    // GPUI takes anything as the name of a key, also what no key gives: `cmd+b`, `cmd-esc`.
+    let is_key = |keystroke: &Keystroke| {
+        let key = keystroke.key.as_str();
+        let number = key.strip_prefix('f').and_then(|it| it.parse().ok());
+        key.chars().count() == 1
+            || NAMED_KEYS.contains(&key)
+            || number.is_some_and(|number: u8| (1..=35).contains(&number))
+    };
     let parsed: Option<Vec<Keystroke>> = keystrokes
         .split_whitespace()
-        .map(|keystroke| Keystroke::parse(keystroke).ok())
+        .map(|keystroke| Keystroke::parse(keystroke).ok().filter(is_key))
         .collect();
     parsed.filter(|keystrokes| !keystrokes.is_empty())
+}
+
+/// The keys that have a name, as GPUI calls them, but for F1 to F35.
+const NAMED_KEYS: [&str; 15] = [
+    "backspace",
+    "delete",
+    "down",
+    "end",
+    "enter",
+    "escape",
+    "home",
+    "insert",
+    "left",
+    "pagedown",
+    "pageup",
+    "right",
+    "space",
+    "tab",
+    "up",
+];
+
+/// Whether the keys of one binding are those of the other or start them, which would hide it
+/// (`cmd-k` and `cmd-k cmd-s`), in any context.
+fn share_keys(one: &Binding, other: &Binding) -> bool {
+    let keys = [one, other].map(|it| parse_keystrokes(&it.keystrokes));
+    let [Some(one), Some(other)] = keys else {
+        return false;
+    };
+    let shared = one.len().min(other.len());
+    one[..shared] == other[..shared]
 }
 
 #[cfg(test)]
@@ -345,6 +545,140 @@ mod tests {
         assert_eq!(unbind(&mut keymap, cx), Ok(()));
         assert_eq!(bind(&mut keymap, cx), Ok(()));
         assert_eq!(bound("cmd-g", cx), ["keymap_test::Added"]);
+    }
+
+    #[gpui::test]
+    fn what_the_user_says_is_laid_over_the_other_bindings(cx: &mut TestAppContext) {
+        let mut registry = ActionRegistry::new();
+        registry.register("test.kept", "Kept", Kept).unwrap();
+        let mut keymap = Keymap::new()
+            .bind("cmd-b", "test.kept")
+            .bind("cmd-j", "test.kept")
+            .bind_in("Editor", "cmd-e", "test.kept")
+            .bind_in("Editor", "cmd-f", "test.kept")
+            .bind("cmd-k cmd-s", "test.kept");
+        cx.update(|cx| keymap.install(&registry, cx).unwrap());
+        let binding = |keys: &'static str, action: &'static str, context| Binding {
+            keystrokes: keys.into(),
+            action_id: action.into(),
+            context,
+        };
+        let unbinding = |keys: Option<&'static str>, action: Option<&'static str>| Unbinding {
+            keystrokes: keys.map(Into::into),
+            action_id: action.map(Into::into),
+        };
+        // What runs for the keys in an editor, by what GPUI has.
+        let runs = |keys: &str, cx: &mut TestAppContext| -> Vec<String> {
+            let typed = parse_keystrokes(keys).unwrap();
+            let place = [gpui::KeyContext::parse("Editor").unwrap()];
+            cx.update(|cx| {
+                let keymap = cx.key_bindings();
+                let keymap = keymap.borrow();
+                let (bindings, _) = keymap.bindings_for_input(&typed, &place);
+                let name = |binding: &KeyBinding| binding.action().name().to_owned();
+                bindings.iter().map(name).collect()
+            })
+        };
+        let set = |user: UserKeys,
+                   keymap: &mut Keymap,
+                   registry: &ActionRegistry,
+                   cx: &mut TestAppContext| {
+            cx.update(|cx| keymap.set_user_keys(user, registry, cx))
+        };
+        // In the field of the find bar, which is an editor too.
+        let runs_in_find = |keys: &str, cx: &mut TestAppContext| {
+            let typed = parse_keystrokes(keys).unwrap();
+            let place = ["Editor", "FindBar", "Editor"];
+            let place = place.map(|it| gpui::KeyContext::parse(it).unwrap());
+            cx.update(|cx| {
+                let keymap = cx.key_bindings();
+                let (bindings, _) = keymap.borrow().bindings_for_input(&typed, &place);
+                bindings[0].action().name().to_owned()
+            })
+        };
+        const KEPT: &str = "keymap_test::Kept";
+        const ADDED: &str = "keymap_test::Added";
+
+        // An action that is not there yet takes the keys all the same.
+        let user = UserKeys {
+            bindings: vec![
+                binding("cmd-b", "test.added", None),
+                binding("cmd-e", "test.added", Some("Terminal".into())),
+                binding("cmd-f", "test.added", Some("Editor".into())),
+                binding("cmd-y", "test.kept", None),
+                binding("cmd-e", "test.added", Some("FindBar > Editor".into())),
+            ],
+            unbindings: vec![
+                unbinding(Some("cmd-j"), None),
+                unbinding(Some("cmd-k cmd-s"), Some("test.other")),
+            ],
+        };
+        assert_eq!(set(user.clone(), &mut keymap, &registry, cx), Ok(()));
+        assert_eq!(runs("cmd-b", cx), [""; 0]);
+        assert_eq!(runs("cmd-j", cx), [""; 0]);
+        assert_eq!(runs("cmd-e", cx), [KEPT]);
+        assert_eq!(runs("cmd-y", cx), [KEPT]);
+        assert_eq!(runs("cmd-k cmd-s", cx), [KEPT]);
+        assert_eq!(keymap.keystrokes_for("test.kept"), Some(&"cmd-y".into()));
+        assert_eq!(keymap.keystrokes_for("test.added"), Some(&"cmd-e".into()));
+        registry.register("test.added", "Added", Added).unwrap();
+        cx.update(|cx| keymap.apply(&registry, cx).unwrap());
+        assert_eq!(runs("cmd-b", cx), [ADDED]);
+        assert_eq!(runs("cmd-f", cx), [ADDED]);
+        assert_eq!(runs("cmd-e", cx), [KEPT]);
+        assert_eq!(runs_in_find("cmd-e", cx), ADDED);
+
+        // A key of a plugin that comes later: not one that is taken, nor one the user gave
+        // to something or took away, which is there when they no longer want that.
+        let later = |keys: &'static str, keymap: &mut Keymap, cx: &mut TestAppContext| {
+            cx.update(|cx| keymap.bind_unused(keys, "test.added", Box::new(Added), cx))
+        };
+        assert!(later("cmd-b", &mut keymap, cx).is_err());
+        assert_eq!(later("cmd-y", &mut keymap, cx), Ok(()));
+        assert_eq!(runs("cmd-y", cx), [KEPT]);
+        let mut user = user;
+        user.unbindings = vec![
+            unbinding(None, Some("test.added")),
+            unbinding(Some("cmd-j"), Some("test.kept")),
+        ];
+        user.bindings.clear();
+        assert_eq!(set(user, &mut keymap, &registry, cx), Ok(()));
+        assert_eq!(runs("cmd-b", cx), [KEPT]);
+        assert_eq!(later("cmd-u", &mut keymap, cx), Ok(()));
+        // Its keys are free, until the user wants again what they took away.
+        assert_eq!(later("cmd-j", &mut keymap, cx), Ok(()));
+        assert_eq!(runs("cmd-u", cx), [""; 0]);
+        assert_eq!(keymap.keystrokes_for("test.added"), None);
+
+        // What cannot be read changes nothing, and with nothing said all is as it was.
+        let wrong = UserKeys {
+            bindings: vec![binding("cmd-nope-b", "test.kept", None)],
+            ..UserKeys::default()
+        };
+        assert!(set(wrong, &mut keymap, &registry, cx).is_err());
+        assert_eq!(runs("cmd-u", cx), [""; 0]);
+        assert_eq!(set(UserKeys::default(), &mut keymap, &registry, cx), Ok(()));
+        assert_eq!(runs("cmd-u", cx), [ADDED]);
+        assert_eq!(runs("cmd-j", cx), [KEPT]);
+        assert_eq!(runs("cmd-y", cx), [ADDED]);
+    }
+
+    #[test]
+    fn only_keys_that_can_be_pressed_are_valid() {
+        let right = "cmd-b ctrl-- f12 cmd-shift-f35 cmd-ñ space cmd-k cmd-+";
+        assert_eq!(check_keystrokes(&right.into()), Ok(()));
+        for wrong in [
+            "",
+            "cmd+b",
+            "cmd-",
+            "cmd-esc",
+            "cmd-return",
+            "f0",
+            "f36",
+            "cmd-k cmd",
+        ] {
+            assert!(check_keystrokes(&wrong.into()).is_err(), "{wrong}");
+        }
     }
 
     #[test]
