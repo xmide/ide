@@ -13,7 +13,10 @@ use std::time::Duration;
 use gpui::{App, AppContext, Context, Task, Window};
 use xm_project::{FileFormat, FileStamp, FileTask, Files};
 
+use xm_text::Buffer;
+
 use crate::Workspace;
+use crate::local_history::write_and_keep;
 
 /// How long the UI thread waits for quick files before it goes on without the answer.
 const QUICK_WAIT: Duration = Duration::from_millis(4);
@@ -90,23 +93,28 @@ impl Workspace {
 
     /// The request that writes `text` to the file at `path` once every write of it asked
     /// for before has ended, so that they reach the file in that order. Its answer has how
-    /// the file looks afterwards.
+    /// the file looks afterwards. `last` is what the file was last known to have, for
+    /// the local history.
     pub(crate) fn write_in_order(
         &mut self,
         path: &Path,
-        text: String,
+        text: Buffer,
         format: FileFormat,
+        last: Option<Buffer>,
+        cx: &App,
     ) -> FileTask<(io::Result<()>, Option<FileStamp>)> {
         // Closed when this write ends, or is given up.
         let (ended, end) = async_channel::bounded::<()>(1);
         self.writes.retain(|_, end| !end.is_closed());
         let before = self.writes.insert(path.to_path_buf(), end);
         let (files, path) = (self.files.clone(), path.to_path_buf());
+        let keeper = self.keeper(cx);
         Box::pin(async move {
             if let Some(before) = before {
                 let _ = before.recv().await;
             }
-            let written = files.write_text(&path, &text, format).await;
+            let what = (&*path, text, format);
+            let written = write_and_keep(keeper.as_ref(), &files, what, last).await;
             let stamp = files.stamp(&path).await;
             drop(ended);
             (written, stamp)

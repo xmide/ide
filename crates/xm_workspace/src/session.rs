@@ -114,17 +114,21 @@ impl Workspace {
     fn session_place(&self, cx: &App) -> Option<(PathBuf, Option<String>, PathBuf)> {
         let project = self.project.as_ref()?;
         let folder = project.entry(project.root()).path().to_path_buf();
-        // A folder of another machine is not one of this: the same path here is another,
-        // and so is the same name for a container and for a machine.
-        let machine = self.machine.as_ref().map(|machine| {
-            let kind = match self.remote_connection {
-                Some(Remote::Container { .. }) => "container",
-                Some(Remote::Ftp(_)) => "ftp",
-                _ => "ssh",
-            };
-            format!("{kind}:{machine}")
-        });
-        Some((cx.try_global::<SessionStore>()?.0.clone(), machine, folder))
+        let sessions = cx.try_global::<SessionStore>()?.0.clone();
+        Some((sessions, self.machine_name(), folder))
+    }
+
+    /// The machine of the window's files, if it is another, as what is kept of them is
+    /// told apart: a path there is another here, and so is the same name for a container
+    /// and for a machine.
+    pub(crate) fn machine_name(&self) -> Option<String> {
+        let machine = self.machine.as_ref()?;
+        let kind = match self.remote_connection {
+            Some(Remote::Container { .. }) => "container",
+            Some(Remote::Ftp(_)) => "ftp",
+            _ => "ssh",
+        };
+        Some(format!("{kind}:{machine}"))
     }
 
     /// Whether a file of a session is there to be opened again. On another machine,

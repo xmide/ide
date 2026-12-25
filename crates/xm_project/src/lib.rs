@@ -15,6 +15,7 @@ mod breakpoints;
 mod excludes;
 mod file;
 mod files;
+mod history;
 mod index;
 mod platform;
 mod rail_order;
@@ -35,6 +36,10 @@ pub use file::{FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, Text
 pub use files::{
     Delete, FileTask, Files, Folder, FolderElsewhere, HOLDING_PREFIX, Listed, LocalFiles,
     holding_name, relocate,
+};
+pub use history::{
+    HISTORY_DIR_VARIABLE, History, HistoryFile, HistoryLimits, MAX_VERSION_SIZE, Version,
+    VersionKind, history_dir,
 };
 pub use index::{FileChange, FileIndex, HiddenBy};
 pub use platform::{has_trash, move_to_trash, user_data_dir};

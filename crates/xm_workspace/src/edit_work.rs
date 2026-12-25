@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use xm_project::{Delete, FileFormat, FileTask, Files};
 
+use crate::local_history::Keeper;
+
 /// Taking something from a place, if it is anywhere, to a place, if it is to be anywhere:
 /// creating a file, renaming, or removing a file that was created.
 pub(crate) type OwnedStep = (Option<PathBuf>, Option<PathBuf>);
@@ -24,13 +26,14 @@ pub(crate) struct Write {
 /// them cannot be done, those done are taken back.
 pub(crate) fn carry(
     files: Arc<dyn Files>,
+    keeper: Option<Keeper>,
     steps: Vec<OwnedStep>,
     writes: Vec<Write>,
     writes_first: bool,
 ) -> FileTask<Result<(), String>> {
     Box::pin(async move {
         if writes_first {
-            write_all(&files, &writes).await?;
+            write_all(&files, keeper.as_ref(), &writes).await?;
             let taken = take_steps(&files, &steps).await;
             if taken.is_err() {
                 write_back(&files, &writes).await;
@@ -38,7 +41,7 @@ pub(crate) fn carry(
             return taken;
         }
         take_steps(&files, &steps).await?;
-        let written = write_all(&files, &writes).await;
+        let written = write_all(&files, keeper.as_ref(), &writes).await;
         if written.is_err() {
             let back = steps
                 .iter()
@@ -51,12 +54,20 @@ pub(crate) fn carry(
 }
 
 /// Writes the files. If one cannot be written, those written are put back as they were.
-async fn write_all(files: &Arc<dyn Files>, writes: &[Write]) -> Result<(), String> {
+async fn write_all(
+    files: &Arc<dyn Files>,
+    keeper: Option<&Keeper>,
+    writes: &[Write],
+) -> Result<(), String> {
     for (index, write) in writes.iter().enumerate() {
         let written = files.write_text(&write.path, &write.text, write.format);
         if let Err(error) = written.await {
             write_back(files, &writes[..index]).await;
             return Err(format!("{}: {error}", write.path.display()));
+        }
+        // Now, and not when all are written: the index tells of each as it changes.
+        if let Some(keeper) = keeper {
+            keeper.wrote(&write.path, &write.back, &write.text);
         }
     }
     Ok(())

@@ -28354,3 +28354,138 @@ fn keys_are_given_and_taken_away_in_the_key_bindings_tab(cx: &mut TestAppContext
     cx.run_until_parked();
     assert!(!is_open(cx));
 }
+
+/// The local history keeps what a file had before a save, what is saved, and what other
+/// programs write, in open files and in those that are not.
+#[gpui::test]
+fn earlier_versions_of_files_are_kept(cx: &mut TestAppContext) {
+    use xm_project::VersionKind::{self, Before, Changed, Saved};
+    let folder = TestFolder::new("local-history", &["open.txt", "closed.txt", "image.bin"]);
+    let kept = TestFolder::new("local-history-kept", &[]);
+    let path = |name: &str| std::fs::canonicalize(&folder.0).unwrap().join(name);
+    std::fs::write(path("open.txt"), "one").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| cx.set_global(LocalHistory::new(kept.0.clone(), cx)));
+    let versions = |name: &str| {
+        let of = xm_project::HistoryFile {
+            machine: None,
+            path: path(name),
+        };
+        let history = xm_project::History::new(kept.0.clone());
+        let versions = history.versions(&of).into_iter().rev();
+        let text = |it: xm_project::Version| (it.kind, history.text(&of, it).unwrap());
+        versions.map(text).collect::<Vec<_>>()
+    };
+    let texts = |expected: &[(VersionKind, &str)]| -> Vec<_> {
+        let texts = expected.iter();
+        texts
+            .map(|(kind, text)| (*kind, (*text).to_owned()))
+            .collect()
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(path(""), window, cx).unwrap();
+        workspace.open_file(path("open.txt"), window, cx);
+    });
+    cx.run_until_parked();
+    // The index has listed the folder: from now on it tells what changes.
+    let is_listed = |cx: &mut gpui::VisualTestContext| {
+        let count = |index: &xm_project::FileIndex| index.files().len();
+        workspace.read_with(cx, |it, _| it.file_index.as_ref().map(count) == Some(3))
+    };
+    wait_until(&workspace, "the index", cx, &is_listed);
+    let type_and_save = |text: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_input(text);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.save_active_tab(window, cx)
+        });
+        cx.run_until_parked();
+    };
+    let look = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.check_open_files(window, cx)
+        });
+        cx.run_until_parked();
+    };
+
+    // Another program deletes it, and the save puts it back: what it had is still known.
+    std::fs::remove_file(path("open.txt")).unwrap();
+    type_and_save("two ", cx);
+    let mut expected = vec![(Before, "one"), (Saved, "two one")];
+    assert_eq!(versions("open.txt"), texts(&expected));
+
+    // Another program: what it had is there already, and is not kept twice.
+    std::fs::write(path("open.txt"), "from outside").unwrap();
+    look(cx);
+    expected.push((Changed, "from outside"));
+    assert_eq!(versions("open.txt"), texts(&expected));
+
+    // Written over by a save before anybody saw it.
+    std::fs::write(path("open.txt"), "not seen").unwrap();
+    type_and_save("3 ", cx);
+    let saved = std::fs::read_to_string(path("open.txt")).unwrap();
+    assert!(saved.contains("3 "), "{saved}");
+    expected.extend([(Before, "not seen"), (Saved, saved.as_str())]);
+    assert_eq!(versions("open.txt"), texts(&expected));
+
+    // With changes that are not saved, which the user keeps.
+    cx.simulate_input("4 ");
+    std::fs::write(path("open.txt"), "in conflict").unwrap();
+    look(cx);
+    cx.simulate_prompt_answer("Keep My Changes");
+    cx.run_until_parked();
+    expected.push((Changed, "in conflict"));
+    assert_eq!(versions("open.txt"), texts(&expected));
+
+    std::fs::write(path("image.bin"), [0xff, 0xfe, 0x00]).unwrap();
+    std::fs::write(path("closed.txt"), "by an agent").unwrap();
+    let by_agent = texts(&[(Changed, "by an agent")]);
+    let is_kept = |_: &mut gpui::VisualTestContext| versions("closed.txt") == by_agent;
+    wait_until(&workspace, "the version of the closed file", cx, &is_kept);
+    assert_eq!(versions("image.bin"), []);
+
+    // Save As over a file: what it had is kept, and not what the tab was read from.
+    std::fs::write(path("over.txt"), "to be lost").unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_tab_as(window, cx)
+    });
+    cx.simulate_new_path_selection(|_| Some(path("over.txt")));
+    cx.run_until_parked();
+    let over = versions("over.txt");
+    let was = over.iter().position(|(_, text)| text == "to be lost");
+    assert!(was.is_some_and(|was| was + 2 == over.len()), "{over:?}");
+    assert!(over.last().unwrap().1.contains("4 "));
+}
+
+/// A replacement in a file that is not open is kept as a save, with what it wrote over.
+#[gpui::test]
+fn versions_of_the_files_a_replacement_writes_are_kept(cx: &mut TestAppContext) {
+    use xm_project::VersionKind::{Before, Saved};
+    let folder = TestFolder::new("replace-history", &["a.txt"]);
+    let kept = TestFolder::new("replace-history-kept", &[]);
+    let path = folder.0.join("a.txt");
+    std::fs::write(&path, "one").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| cx.set_global(LocalHistory::new(kept.0.clone(), cx)));
+    let found = xm_project::LineMatch {
+        line: 0,
+        text: "one".into(),
+        ranges: std::iter::once(0..3).collect(),
+    };
+    let file = crate::replace::FileReplacement {
+        path: "a.txt".into(),
+        lines: vec![(found, vec!["two".into()])],
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.apply_replacements(vec![file], cx, |_, _, _| {});
+    });
+    cx.run_until_parked();
+    let machine = None;
+    let of = xm_project::HistoryFile { machine, path };
+    let history = xm_project::History::new(kept.0.clone());
+    let versions = history.versions(&of).into_iter().rev();
+    let versions: Vec<_> = versions
+        .map(|it| (it.kind, history.text(&of, it).unwrap()))
+        .collect();
+    assert_eq!(versions, [(Before, "one".into()), (Saved, "two".into())]);
+}

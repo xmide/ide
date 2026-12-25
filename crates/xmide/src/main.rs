@@ -202,6 +202,7 @@ fn init_settings(cx: &mut App) {
         .and_then(|()| xm_workspace::register_file_nesting_settings(&mut registry))
         .and_then(|()| xm_workspace::register_problem_settings(&mut registry))
         .and_then(|()| xm_workspace::register_rail_settings(&mut registry))
+        .and_then(|()| xm_workspace::register_local_history_settings(&mut registry))
         .and_then(|()| xm_workspace::register_editor_association_settings(&mut registry))
         .expect("built-in settings are right");
     let file = xm_workspace::user_settings_file();
@@ -405,6 +406,10 @@ fn main() {
         // What is open in a folder is remembered here, to open it again with the folder.
         if let Some(sessions) = xm_workspace::SessionStore::of_user() {
             cx.set_global(sessions);
+        }
+        // What files had before is kept here.
+        if let Some(history) = xm_workspace::LocalHistory::of_user(cx) {
+            cx.set_global(history);
         }
         // The certificates of FTP servers that the user accepted are remembered here.
         if let Some(certificates) = xm_workspace::FtpCertificates::of_user() {

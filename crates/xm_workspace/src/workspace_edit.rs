@@ -998,7 +998,7 @@ impl Workspace {
         if steps.is_empty() && writes.is_empty() {
             return Task::ready(Some(made(self, Ok(()), window, cx)));
         }
-        let request = carry(self.files(), steps, writes, false);
+        let request = carry(self.files(), self.keeper(cx), steps, writes, false);
         self.after_files(request, window, cx, made)
     }
 
@@ -1275,7 +1275,7 @@ impl Workspace {
         // The texts are changed where the edit leaves the files: before they go back to
         // where they were, or after they are there again.
         self.edit_travels = true;
-        let request = carry(self.files(), steps, writes, undo);
+        let request = carry(self.files(), self.keeper(cx), steps, writes, undo);
         let ended = self.after_files(request, window, cx, move |this, done, window, cx| {
             this.travel_ended(made, travel, done, window, cx);
         });

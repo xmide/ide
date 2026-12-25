@@ -225,18 +225,23 @@ fn spelled_once(folder: &Path) -> PathBuf {
     fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())
 }
 
-/// The file that holds the session of `folder`: named after the FNV-1a hash of its path,
-/// which is the same in every run and every version of the IDE. For a folder of another
-/// machine the name of the machine goes before the path, with a byte no name has
-/// between them; without one the hash is the one sessions always had.
+/// The file that holds the session of `folder`.
 fn file_of(sessions: &Path, machine: Option<&str>, folder: &Path) -> PathBuf {
+    let hash = path_hash(machine, folder);
+    sessions.join(format!("{hash:016x}.toml"))
+}
+
+/// The FNV-1a hash of a path, which is the same in every run and every version of the IDE.
+/// For one of another machine the name of the machine goes before the path, with a byte no
+/// name has between them; without one the hash is the one sessions always had.
+pub(crate) fn path_hash(machine: Option<&str>, path: &Path) -> u64 {
     let machine = machine.map(|machine| machine.bytes().chain([0]));
-    let path = folder.as_os_str().as_encoded_bytes().iter().copied();
+    let path = path.as_os_str().as_encoded_bytes().iter().copied();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in machine.into_iter().flatten().chain(path) {
         hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
     }
-    sessions.join(format!("{hash:016x}.toml"))
+    hash
 }
 
 #[cfg(test)]

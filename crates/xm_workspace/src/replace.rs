@@ -19,6 +19,7 @@ use xm_project::{Files, LineMatch, line_starts};
 use xm_text::Point;
 
 use crate::Workspace;
+use crate::local_history::Keeper;
 use crate::workspace_edit::{DocumentPart, FilePart, MadeEdit};
 
 /// The replacements to make in one file.
@@ -107,10 +108,14 @@ impl Workspace {
         let root = project.entry(project.root()).path().to_path_buf();
         self.forget_closed_tabs(cx);
         let (mut documents, mut closed) = (Vec::new(), Vec::new());
+        let keeper = self.keeper(cx);
         for file in files {
             let path = root.join(&file.path);
             let Some(document) = self.document_of(&path, cx) else {
-                closed.push((file.path, replace_in_file(self.files(), path, file.lines)));
+                closed.push((
+                    file.path,
+                    replace_in_file(self.files(), keeper.clone(), path, file.lines),
+                ));
                 continue;
             };
             let (part, replaced, skipped) = replace_in_document(&document, &path, &file.lines, cx);
@@ -181,6 +186,7 @@ fn replace_in_document(
 /// it was written. Returns what was done, and the matches replaced and skipped.
 async fn replace_in_file(
     files: Arc<dyn Files>,
+    keeper: Option<Keeper>,
     path: PathBuf,
     lines: Vec<(LineMatch, Vec<String>)>,
 ) -> Result<(Option<FilePart>, usize, usize), String> {
@@ -217,6 +223,9 @@ async fn replace_in_file(
     }
     let written = files.write_text(&path, &text, file.format).await;
     written.map_err(|error| error.to_string())?;
+    if let Some(keeper) = keeper {
+        keeper.wrote(&path, &file.text, &text);
+    }
     let replaced = edits.len();
     let part = FilePart::written(&path, file.text, text, file.format);
     Ok((Some(part), replaced, skipped))

@@ -14,9 +14,10 @@ use std::path::{Path, PathBuf};
 
 use gpui::{Context, Entity, EntityId, PromptLevel, Window};
 use xm_editor::Document;
-use xm_project::FileStamp;
+use xm_project::{FileStamp, VersionKind};
 
 use crate::file_tab::tab_title;
+use crate::local_history::Text;
 use crate::{EditorRequest, Workspace};
 
 impl Workspace {
@@ -71,11 +72,30 @@ impl Workspace {
         };
         // Whatever is decided about this version of the file, it is decided once.
         self.open_files[index].disk = Some(stamp);
+        if let Some(keeper) = self.keeper(cx) {
+            let before = Text::InBuffer(document.read(cx).saved().clone());
+            keeper.keep(&path, before, VersionKind::Before);
+        }
         if document.read(cx).is_modified() {
+            self.keep_changed_text(&path, cx);
             self.ask_about_changed_file(path, document, window, cx);
         } else {
             self.reload_file(path, document, false, window, cx);
         }
+    }
+
+    /// Keeps in the local history what another program wrote in the file at `path`, which
+    /// is not taken here: it is read now, before it can be written over.
+    fn keep_changed_text(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(keeper) = self.keeper(cx) else {
+            return;
+        };
+        let (read, path) = (self.files.read_text(path), path.to_path_buf());
+        self.when_files(read, cx, move |_, read, _| {
+            if let Ok(read) = read {
+                keeper.keep(&path, Text::Here(read.text), VersionKind::Changed);
+            }
+        });
     }
 
     /// Replaces the text of an open file with what is on disk now, in all its tabs. If the
@@ -94,6 +114,9 @@ impl Workspace {
             let Ok(read): Result<xm_project::TextFile, _> = read else {
                 return;
             };
+            if let Some(keeper) = this.keeper(cx) {
+                keeper.keep(&path, Text::Here(read.text.clone()), VersionKind::Changed);
+            }
             if !asked && document.read(cx).is_modified() {
                 return this.ask_about_changed_file(path, document, window, cx);
             }

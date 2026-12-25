@@ -89,6 +89,7 @@ mod language_servers;
 mod language_servers_popup;
 mod languages;
 mod line_messages;
+mod local_history;
 mod lsp_call_hierarchy;
 mod lsp_code_actions;
 mod lsp_code_lenses;
@@ -238,6 +239,7 @@ pub use language_servers::{
     DeclaredLanguageServer, LanguageServerRegistry, LanguageServerState, RunningLanguageServer,
 };
 pub use languages::{LanguageIcons, LanguageIdRegistry, language_icon, language_id};
+pub use local_history::{LocalHistory, register_local_history_settings};
 pub use lsp_outline::OutlineSymbol;
 pub use lsp_quick_fixes::QUICK_FIX_MARKERS;
 pub use lsp_symbols::ProjectSymbol;

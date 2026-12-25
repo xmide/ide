@@ -24,6 +24,21 @@ pub fn user_data_dir() -> Option<PathBuf> {
     }
 }
 
+/// Makes a folder, and those it is in, that only the user can look in, if it is not there.
+#[cfg(unix)]
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700).create(path)
+}
+
+/// Makes a folder, and those it is in, if it is not there. In the folder of a user's data
+/// only they can look.
+#[cfg(not(unix))]
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
 /// Whether [`move_to_trash`] can work on this system.
 pub fn has_trash() -> bool {
     cfg!(target_os = "macos")

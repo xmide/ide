@@ -337,7 +337,11 @@ impl Workspace {
             return Task::ready(None);
         }
         let text = document.read(cx).buffer().clone();
-        let writing = self.write_in_order(path, text.text(), format);
+        let file = self.open_files.iter().find(|file| file.path == path);
+        let is_its = |view: &EntityId| self.view_document(*view, cx).as_ref() == Some(document);
+        let is_there = file.is_some_and(|file| file.views.iter().any(is_its));
+        let last = is_there.then(|| document.read(cx).saved().clone());
+        let writing = self.write_in_order(path, text.clone(), format, last, cx);
         let (document, path) = (document.clone(), path.to_path_buf());
         let then = move |this: &mut Self,
                          (written, disk): (std::io::Result<()>, _),

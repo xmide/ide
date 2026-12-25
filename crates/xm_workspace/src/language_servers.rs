@@ -507,6 +507,7 @@ impl Workspace {
         if changes.is_empty() {
             return;
         }
+        self.keep_changed_files(&changes, cx);
         let mut told = Vec::new();
         for running in &self.language_servers {
             let (LanguageServerState::Ready, Some(server)) = (running.state, &running.server)
