@@ -103,7 +103,7 @@ impl Workspace {
                 .insert(path.to_owned(), (version, blocks)),
         };
         let file = self.open_files.iter().find(|file| file.path == path);
-        if let Some(&view) = file.and_then(|file| file.views.first()) {
+        if let Some(view) = file.and_then(|file| self.text_view(file, cx)) {
             self.give_fold_blocks(view, cx);
         }
     }

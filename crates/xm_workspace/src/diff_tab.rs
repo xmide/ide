@@ -1427,12 +1427,12 @@ impl Workspace {
         editor
     }
 
-    /// A text editor of the open file that has `document`. `None` for one shown by an editor
-    /// of a plugin that works on its text: that one edits it.
+    /// A text editor of the open file that has `document`. `None` for one shown only by an
+    /// editor of a plugin that works on its text: that one edits it.
     fn editor_of_file(&self, document: &Entity<Document>, cx: &App) -> Option<Entity<Editor>> {
         let editors = self.open_files.iter().filter_map(|file| {
-            let view = file.views.iter().filter(|_| file.custom_editor.is_none());
-            view.copied().find_map(|view| self.editor_of(view, cx))
+            let mut views = file.views.iter().copied();
+            views.find_map(|view| self.editor_of(view, cx))
         });
         let mut editors = editors.filter(|editor| editor.read(cx).document() == document);
         editors.next()

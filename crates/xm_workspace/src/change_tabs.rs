@@ -541,7 +541,10 @@ pub(crate) mod tests {
     use xm_scm::{Comparison, FileVersion, RepositoryId, RepositoryInfo, RepositoryKind};
 
     use super::*;
-    use crate::tests::{TestFolder, deck_provider, open_workspace, wait_until};
+    use crate::tests::{
+        TestFolder, deck_provider, open_workspace, register_card_editor, register_sheets,
+        wait_until,
+    };
     use crate::{CloseActiveTab, Save, SourceControl, SourceControlPanel, VersionRequest};
 
     /// What changed, each with its state: staged, and not.
@@ -855,6 +858,121 @@ pub(crate) mod tests {
         assert_eq!(tabs(&workspace, cx).0[0], diff);
         press(format!("tab-{diff}"), 1, cx);
         assert_eq!(texts(&workspace, cx), ["index:a\n", "typed a on disk\n"]);
+    }
+
+    #[gpui::test]
+    fn a_file_that_is_compared_opens_in_its_own_editor_with_the_same_text(cx: &mut TestAppContext) {
+        let (folder, workspace, asked, cx) = open("change-tabs-custom", cx);
+        let path = folder.0.canonicalize().unwrap().join("w/a");
+        say(&[], &[("a", FileState::Modified)], cx);
+        // 0 w, 1 staged, 2 changes, 3 a
+        press(row(3), 2, cx);
+        answer_with(Some(""), &["index:a"], &asked, cx);
+        let diff = "a (index ↔ Current)".to_owned();
+        let is_in_sheet = |cx: &mut VisualTestContext| {
+            let editor = |it: &Workspace, _: &App| it.custom_editor_showing(&path).is_some();
+            workspace.read_with(cx, editor)
+        };
+        let open_file = |cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.open_file(&path, window, cx);
+            });
+            cx.run_until_parked();
+        };
+        // Only its comparison is there when the editor comes: that is what it stays.
+        register_sheets(|path| path.ends_with("a"), cx);
+        assert_eq!(tabs(&workspace, cx), (vec![diff.clone()], 0));
+        assert_eq!(texts(&workspace, cx)[1], "a on disk\n");
+        assert!(!is_in_sheet(cx));
+        let type_in = |text: &str, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.focus_active_tab(window, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_input(text);
+        };
+        type_in("typed ", cx);
+        open_file(cx);
+        let both = vec![diff.clone(), "a".to_owned()];
+        assert_eq!(tabs(&workspace, cx), (both.clone(), 1));
+        assert!(is_in_sheet(cx));
+        // One text, which is written by either.
+        let modified = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                let pane = workspace.area.pane.read(cx);
+                [1, 2].map(|at| pane.is_tab_modified(at))
+            })
+        };
+        assert_eq!(modified(cx), [true, true]);
+        cx.dispatch_action(Save);
+        cx.run_until_parked();
+        let on_disk = || std::fs::read_to_string(&path).unwrap();
+        assert_eq!(on_disk(), "typed a on disk\n");
+        assert_eq!(modified(cx), [false, false]);
+        // It is gone to when it is opened again, and closes with no question while its text is
+        // in the other.
+        press(format!("tab-{diff}"), 1, cx);
+        type_in("more ", cx);
+        open_file(cx);
+        assert_eq!(tabs(&workspace, cx), (both.clone(), 1));
+        cx.dispatch_action(CloseActiveTab);
+        assert_eq!(tabs(&workspace, cx), (vec![diff.clone()], 0));
+        assert!(modified(cx)[0]);
+        // A split of the comparison is the file, in its editor too.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.split_active_tab(crate::Direction::Right, window, cx);
+        });
+        assert!(is_in_sheet(cx));
+        assert_eq!(tabs(&workspace, cx).0, [""; 0]);
+        cx.dispatch_action(CloseActiveTab);
+        cx.dispatch_action(Save);
+        cx.run_until_parked();
+        assert_eq!(on_disk(), "typed more a on disk\n");
+
+        // Its editor goes and comes: only the tab of its own is another each time.
+        open_file(cx);
+        for is_there in [false, true] {
+            if is_there {
+                register_sheets(|path| path.ends_with("a"), cx);
+            } else {
+                cx.update(|_, cx| {
+                    cx.global_mut::<crate::CustomEditorRegistry>()
+                        .unregister("sheets")
+                });
+                cx.run_until_parked();
+            }
+            assert_eq!(tabs(&workspace, cx).0, both);
+            assert_eq!(is_in_sheet(cx), is_there);
+            let shown = workspace.read_with(cx, |workspace, cx| {
+                let file = &workspace.open_files[0];
+                let documents = file.views.iter().map(|it| workspace.view_document(*it, cx));
+                documents.collect::<Vec<_>>()
+            });
+            assert!(shown.len() == 2 && shown[0].is_some() && shown[0] == shown[1]);
+        }
+
+        // Asked for as text it stays that, also when its comparison is split.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.reopen_active_file(None, window, cx);
+        });
+        assert!(!is_in_sheet(cx));
+        press(format!("tab-{diff}"), 1, cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.split_active_tab(crate::Direction::Right, window, cx);
+        });
+        assert!(!is_in_sheet(cx));
+        assert!(workspace.read_with(cx, |it, _| it.open_files[0].as_text));
+        cx.dispatch_action(CloseActiveTab);
+
+        // One that reads the file itself would not show what is edited in the comparison.
+        register_card_editor("cards", false, "", cx);
+        let views = |it: &Workspace, _: &App| it.open_files[0].views.clone();
+        let before = workspace.read_with(cx, views);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.reopen_active_file(Some("cards".into()), window, cx);
+        });
+        assert_eq!(workspace.read_with(cx, views), before);
+        assert_eq!(tabs(&workspace, cx).0, both);
     }
 
     #[gpui::test]

@@ -31,13 +31,13 @@ impl Workspace {
             return Task::ready(true);
         };
         // With the same text in another tab, closing this one loses nothing.
-        let shown_elsewhere = match self.editor_of(view, cx) {
-            Some(editor) => {
-                let document = editor.read(cx).document().clone();
-                self.editors_of_document(&document, cx).len() > 1
-            }
-            // The tabs of a text-backed custom editor all show the file's document.
-            None => self.open_files.iter().any(|file| {
+        let in_editors = self.editor_of(view, cx).is_some_and(|editor| {
+            let document = editor.read(cx).document().clone();
+            self.editors_of_document(&document, cx).len() > 1
+        });
+        // The tabs of a file with a text-backed custom editor all show the file's document.
+        let shown_elsewhere = in_editors
+            || self.open_files.iter().any(|file| {
                 let views = file.views.iter();
                 file.document.is_some()
                     && file.views.contains(&view)
@@ -45,8 +45,7 @@ impl Workspace {
                         .filter(|other| self.pane_of(**other, cx).is_some())
                         .count()
                         > 1
-            }),
-        };
+            });
         if !pane.is_tab_modified(index) || shown_elsewhere {
             self.close_view(view, window, cx);
             return Task::ready(true);

@@ -6809,7 +6809,7 @@ impl Focusable for Card {
 }
 
 /// Registers a custom editor showing a [`Card`] for the files with this extension.
-fn register_card_editor(
+pub(crate) fn register_card_editor(
     id: &'static str,
     is_default: bool,
     extension: &'static str,
@@ -7113,7 +7113,14 @@ impl Focusable for Sheet {
 
 /// Registers a text-backed custom editor showing a [`Sheet`] for the `.sheet` files.
 fn register_sheet_editor(cx: &mut gpui::VisualTestContext) {
-    let opens = |path: &std::path::Path| path.extension().is_some_and(|e| e == "sheet");
+    register_sheets(|path| path.extension().is_some_and(|e| e == "sheet"), cx);
+}
+
+/// The same for the files that `opens` says.
+pub(crate) fn register_sheets(
+    opens: fn(&std::path::Path) -> bool,
+    cx: &mut gpui::VisualTestContext,
+) {
     let build =
         |_: &std::path::Path, document: Option<&Entity<Document>>, _: &mut Window, cx: &mut App| {
             let document = document

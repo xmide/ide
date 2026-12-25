@@ -362,7 +362,7 @@ impl Workspace {
             return;
         }
         let text_file = |file: &crate::file_tab::OpenFile| {
-            let editor = self.editor_of(*file.views.first()?, cx)?;
+            let editor = self.editor_of(self.text_view(file, cx)?, cx)?;
             let document = editor.read(cx).document().clone();
             Some((file.path.clone(), language_id(&file.path, cx), document))
         };

@@ -303,15 +303,18 @@ impl Workspace {
     /// that are known changed.
     pub(crate) fn sync_colours(&mut self, cx: &mut Context<Self>) {
         let (mut changed, mut with_pieces) = (Vec::new(), Vec::new());
-        for file in &mut self.open_files {
-            // Only text editors are coloured: no grammar is loaded for anything else.
-            if file.custom_editor.is_some() || file.format.is_none() {
+        // Only text editors are coloured: no grammar is loaded for anything else.
+        let texts = self.open_files.iter().map(|file| self.text_view(file, cx));
+        let texts: Vec<_> = texts.collect();
+        for (file, text) in self.open_files.iter_mut().zip(texts) {
+            let is_custom = file.custom_editor.is_some() && text.is_none();
+            if is_custom || file.format.is_none() {
                 continue;
             }
             // The language of a piece of it may be another, or there by now.
             let has_pieces = |syntax: &SyntaxTree| !syntax.embedded().is_empty();
             if file.syntax.as_ref().is_some_and(has_pieces) {
-                with_pieces.extend(file.views.first());
+                with_pieces.extend(text);
             }
             let Wanted::Known(language) = want_language(&file.path, cx) else {
                 continue;
@@ -319,10 +322,10 @@ impl Workspace {
             if language.as_ref().map(Arc::as_ptr) != file.language.as_ref().map(Arc::as_ptr) {
                 file.language = language;
                 file.syntax = None;
-                changed.push(file.views.clone());
+                changed.push((text, file.views.clone()));
             }
         }
-        for views in changed {
+        for (text, views) in changed {
             // None of the old language's colours stay, nor what it says can be folded.
             for &view in &views {
                 if let Some(editor) = self.editor_of(view, cx) {
@@ -332,7 +335,7 @@ impl Workspace {
                     });
                 }
             }
-            if let Some(&view) = views.first() {
+            if let Some(view) = text {
                 self.highlight_view(view, cx);
             }
         }

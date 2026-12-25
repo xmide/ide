@@ -640,6 +640,11 @@ impl Workspace {
         .detach();
     }
 
+    /// Whether a file has a tab where it is compared with another version of it.
+    fn is_compared(&self, file: &OpenFile, cx: &App) -> bool {
+        file.views.iter().any(|view| self.is_diff(*view, cx))
+    }
+
     /// Undo or Redo arriving at the workspace: nothing in the active tab took it, as a text
     /// editor would. If that tab is a text-backed custom editor, its document goes one step
     /// back or forward; a custom editor that keeps the file's data is asked to.
@@ -653,6 +658,10 @@ impl Workspace {
                 false => EditorRequest::Redo,
             };
             return self.ask_editor(view, request, cx);
+        }
+        // The old version in a comparison: there is nothing to undo there.
+        if self.is_diff(view, cx) {
+            return;
         }
         let of_view = |file: &&OpenFile| file.views.contains(&view);
         let file = self.open_files.iter().find(of_view);
@@ -679,7 +688,8 @@ impl Workspace {
     ///
     /// So are the files open as text that an editor is now the default for: plugins load
     /// after the window, when the files of the last time are open already. A file with
-    /// unsaved changes stays as it is, and so does one the user asked for as text.
+    /// unsaved changes stays as it is, and so does one the user asked for as text. What
+    /// compares a file stays too.
     pub(crate) fn reopen_files_of_changed_editors(
         &mut self,
         window: &mut Window,
@@ -699,13 +709,31 @@ impl Workspace {
             let document = self.view_document(file.views[0], cx);
             let is_modified = document.is_some_and(|document| document.read(cx).is_modified());
             let (default, _) = self.default_editor(&file.path, cx);
+            // One that is compared is only for an editor that shows the same text.
+            let is_compared = self.is_compared(file, cx);
+            let has_own = !self.own_tabs(&file.views, cx).is_empty();
+            let default = default.filter(|it| has_own && (it.text_backed || !is_compared));
             file.custom_editor.is_none() && !file.as_text && !is_modified && default.is_some()
         };
-        let gone: Vec<(PathBuf, Vec<EntityId>)> = self
+        // The text that is not saved, or that is compared, is not left for another editor.
+        let with = |file: &OpenFile| {
+            let document = file.views.iter();
+            let document = document
+                .copied()
+                .find_map(|view| self.view_document(view, cx));
+            let is_modified = document.is_some_and(|document| document.read(cx).is_modified());
+            let is_used = is_modified || self.is_compared(file, cx);
+            let (default, _) = self.default_editor(&file.path, cx);
+            match default.is_some_and(|it| !it.text_backed) && is_used {
+                true => OpenWith::Text,
+                false => OpenWith::Default,
+            }
+        };
+        let gone: Vec<(PathBuf, Vec<EntityId>, OpenWith)> = self
             .open_files
             .iter()
             .filter(|file| is_gone(file) || is_late(file))
-            .map(|file| (file.path.clone(), file.views.clone()))
+            .map(|file| (file.path.clone(), file.views.clone(), with(file)))
             .collect();
         // A file that stays in its editor, which is now one of several default ones for
         // it: the user is asked, as when such a file is opened.
@@ -724,8 +752,8 @@ impl Workspace {
         }
         let active = self.area.pane.clone();
         let tab = active.read(cx).active_id();
-        for (path, views) in gone {
-            self.replace_file_tabs(&path, views, OpenWith::Default, None, window, cx);
+        for (path, views, with) in gone {
+            self.replace_file_tabs(&path, views, with, None, window, cx);
         }
         // Back to the pane and the tab the user was in, if they are still there.
         if self.all_panes().contains(&active) {
@@ -740,7 +768,8 @@ impl Workspace {
 
     /// Opens the file at `path` again, in what `with` says, in the pane of the first of
     /// `views`, the views of its tabs, and closes those tabs. The new tab is where the first
-    /// of them was, and the user ends up in it. If the file's text is loaded, the new tab takes that document rather than read
+    /// of them was, and the user ends up in it. Those of `views` that compare the file stay, if
+    /// the text they show is still the one that is edited. If the file's text is loaded, the new tab takes that document rather than read
     /// the file again, so unsaved changes and the undo history go along (unless the new
     /// editor is not one that works on text).
     pub(crate) fn replace_file_tabs(
@@ -763,16 +792,27 @@ impl Workspace {
             })
         };
         let loaded = loaded.or_else(of_file);
+        let text = loaded.as_ref().map(|it| it.document.clone());
         self.open_files.retain(|file| file.path != path);
+        let is_diff = |view: &EntityId| self.is_diff(*view, cx);
+        let (mut diffs, mut own): (Vec<_>, Vec<_>) = views.iter().copied().partition(is_diff);
+        let first = own.first().copied().unwrap_or(views[0]);
         let mut place = None;
-        if let Some(pane) = self.pane_of(views[0], cx) {
-            place = pane.read(cx).index_of(views[0]);
+        if let Some(pane) = self.pane_of(first, cx) {
+            place = pane.read(cx).index_of(first);
             self.activate_pane(&pane, cx);
         }
         // Opened before the old tabs close, so that no pane is left empty in between.
         self.open_file_with(path, with, loaded, window, cx);
         let (pane, new) = (self.area.pane.clone(), self.area.pane.read(cx).active_id());
-        for view in views {
+        let shown = new.and_then(|new| self.view_document(new, cx));
+        if text.is_none() || shown != text {
+            own.append(&mut diffs);
+        } else if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
+            file.views.append(&mut diffs);
+            self.sync_colours(cx);
+        }
+        for view in own {
             self.close_view(view, window, cx);
         }
         // Closing a tab goes to its pane: back to the new one.
@@ -908,9 +948,16 @@ impl Workspace {
             let data = self.editor_data.get(view);
             data.is_some_and(|data| data.read(cx).is_modified())
         };
-        if (is_modified && !keeps_text) || views.iter().any(keeps_changes) {
+        let is_compared = views.iter().any(|view| self.is_diff(*view, cx));
+        let is_unsaved = (is_modified && !keeps_text) || views.iter().any(keeps_changes);
+        if is_unsaved || (is_compared && !keeps_text) {
             let name = tab_title(&path);
-            let text = format!("Save {name} before reopening it with another editor.");
+            let text = match is_unsaved {
+                true => format!("Save {name} before reopening it with another editor."),
+                false => {
+                    format!("Close what compares {name} before reopening it with this editor.")
+                }
+            };
             let notification = Notification::new(NotificationLevel::Warning, "Reopen With", text);
             crate::notify(notification, cx);
             return;

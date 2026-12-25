@@ -22,7 +22,8 @@ use crate::{CustomEditorRegistry, Pane, Workspace, custom_editors::OpenWith};
 /// of the same document, so what is typed in one shows in the others.
 pub(crate) struct OpenFile {
     pub(crate) path: PathBuf,
-    /// The views in its tabs, to find the tabs again.
+    /// The views in its tabs, to find the tabs again. Beside a custom editor there may be
+    /// those where the file is compared, which are text editors.
     pub(crate) views: Vec<EntityId>,
     /// How the file was written when it was read, for writing it back the same way.
     /// `None` for a file that could not be shown.
@@ -219,7 +220,7 @@ impl Workspace {
             // It is only compared with another version of it: it gets a tab of its own.
             let Some(&view) = own.first() else {
                 let compared = file.views[0];
-                return self.copy_tab_here(compared, window, cx);
+                return self.open_compared_file(compared, with, window, cx);
             };
             // Its tab may be in another pane: go there.
             if let Some(pane) = self.pane_of(view, cx) {
@@ -230,16 +231,7 @@ impl Workspace {
         }
 
         let title = tab_title(path);
-        let registry = cx.try_global::<CustomEditorRegistry>();
-        let (editor, ask) = match &with {
-            OpenWith::Default => self.default_editor(path, cx),
-            OpenWith::Text => (None, false),
-            // Only if it is for this file: a wrong id opens the file as text.
-            OpenWith::Editor(id) => {
-                let editor = registry.and_then(|registry| registry.get(id));
-                (editor.filter(|editor| (editor.opens)(path)).cloned(), false)
-            }
-        };
+        let (editor, ask) = self.editor_with(path, &with, cx);
         // One that reads the file itself does so where the folder of the window is
         // (decision-73): a file of another machine that is outside it opens as text.
         let reached = || self.machine.is_none() || self.reach_of(path).is_some();
@@ -308,12 +300,7 @@ impl Workspace {
             (Ok(loaded), Some(editor)) => {
                 let document = &loaded.document;
                 let view = self.open_custom_tab(&editor, path, Some(document), title, window, cx);
-                cx.subscribe(document, |this, document, event: &DocumentEvent, cx| {
-                    if matches!(event, DocumentEvent::ModifiedChanged) {
-                        this.show_document_state(&document, cx);
-                    }
-                })
-                .detach();
+                Self::follow_document_state(document, cx);
                 file.views.push(view);
                 file.custom_editor = Some((editor.id, editor.registration));
                 (file.format, file.disk) = (Some(loaded.format), loaded.disk);
@@ -330,6 +317,79 @@ impl Workspace {
             }
         }
         self.add_text_file(file, cx);
+    }
+
+    /// The custom editor that `with` says for the file at `path`, if that is one, and whether
+    /// the user is to be asked which.
+    fn editor_with(
+        &self,
+        path: &Path,
+        with: &OpenWith,
+        cx: &App,
+    ) -> (Option<crate::CustomEditor>, bool) {
+        match with {
+            OpenWith::Default => self.default_editor(path, cx),
+            OpenWith::Text => (None, false),
+            // Only if it is for this file: a wrong id opens the file as text.
+            OpenWith::Editor(id) => {
+                let registry = cx.try_global::<CustomEditorRegistry>();
+                let editor = registry.and_then(|registry| registry.get(id));
+                (editor.filter(|editor| (editor.opens)(path)).cloned(), false)
+            }
+        }
+    }
+
+    /// Opens a tab of its own, in what `with` says, for the file that the tab with the view
+    /// `compared` compares and that has none: over the same text. An editor that reads the
+    /// file itself would show another text than the one that is edited there: the file opens
+    /// as text then.
+    pub(crate) fn open_compared_file(
+        &mut self,
+        compared: EntityId,
+        with: OpenWith,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let of_view = |file: &OpenFile| file.views.contains(&compared);
+        let editor = self.editor_of(compared, cx);
+        let Some((at, shown)) = self.open_files.iter().position(of_view).zip(editor) else {
+            return;
+        };
+        let path = self.open_files[at].path.clone();
+        let title = tab_title(&path);
+        let document = shown.read(cx).document().clone();
+        let (custom, ask) = self.editor_with(&path, &with, cx);
+        if ask {
+            self.ask_default_editor(&path, window, cx);
+        }
+        let Some(custom) = custom.filter(|editor| editor.text_backed) else {
+            let copy = self.open_document_tab(title, document, window, cx);
+            self.add_editor_of_file(&shown, &copy, cx);
+            let position = shown.read(cx).view_position();
+            copy.update(cx, |copy, cx| copy.set_view_position(position, cx));
+            self.open_files[at].as_text |= matches!(with, OpenWith::Text);
+            return;
+        };
+        let view = self.open_custom_tab(&custom, &path, Some(&document), title, window, cx);
+        let file = &mut self.open_files[at];
+        file.views.push(view);
+        file.custom_editor = Some((custom.id, custom.registration));
+        file.as_text = false;
+        // It was had before, if the file had such a tab that is closed.
+        if file.document.replace(document.clone()).is_none() {
+            Self::follow_document_state(&document, cx);
+        }
+        self.show_document_state(&document, cx);
+    }
+
+    /// Marks the tabs of the custom editor of `document` when it is modified, or not any more.
+    fn follow_document_state(document: &Entity<Document>, cx: &mut Context<Self>) {
+        cx.subscribe(document, |this, document, event: &DocumentEvent, cx| {
+            if matches!(event, DocumentEvent::ModifiedChanged) {
+                this.show_document_state(&document, cx);
+            }
+        })
+        .detach();
     }
 
     /// Does `then` with the editor of the active tab: now, if it has one; or, if the tab
@@ -701,6 +761,17 @@ impl Workspace {
             file.views.retain(has_tab);
             !file.views.is_empty()
         });
+        // Those that are only compared now are shown by no other editor. That one's document
+        // stays: it is that of the comparison.
+        let compared = |file: &OpenFile| {
+            file.custom_editor.is_some() && self.own_tabs(&file.views, cx).is_empty()
+        };
+        let compared: Vec<_> = self.open_files.iter().map(compared).collect();
+        for (file, compared) in self.open_files.iter_mut().zip(compared) {
+            if compared {
+                file.custom_editor = None;
+            }
+        }
         self.editor_data.retain(|view, _| has_tab(view));
         self.editor_moves.retain(|view, _| has_tab(view));
         self.wanted_in_editor.retain(|view, _| has_tab(view));
@@ -794,6 +865,12 @@ impl Workspace {
         let pane = self.pane_of(view, cx)?;
         let pane = pane.read(cx);
         Some(pane.title(pane.index_of(view)?)?.to_string())
+    }
+
+    /// The first of the views of a file that is a text editor.
+    pub(crate) fn text_view(&self, file: &OpenFile, cx: &App) -> Option<EntityId> {
+        let mut views = file.views.iter().copied();
+        views.find(|view| self.editor_of(*view, cx).is_some())
     }
 
     /// The tabs of those showing the views `views` of a file that show only it, those of

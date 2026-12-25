@@ -15,6 +15,7 @@ use gpui::{
 
 use xm_editor::Editor;
 
+use crate::custom_editors::OpenWith;
 use crate::editor_area::EditorArea;
 use crate::{Axis, Direction, DraggedTab, FileMessage, Pane, RESIZE_HANDLE_SIZE, Workspace};
 
@@ -122,7 +123,7 @@ impl Workspace {
     /// Opens in the active pane one more tab of what the tab showing `view` shows, in
     /// whichever pane that is: as [`Self::split_active_tab`] says. Nothing if it is neither
     /// an editor, nor a custom editor, nor what is said of a file in place of showing it.
-    /// Of a comparison it is the text of the file: a tab of its own.
+    /// Of a comparison it is the file in a tab of its own.
     pub(crate) fn copy_tab_here(
         &mut self,
         view: EntityId,
@@ -134,13 +135,17 @@ impl Workspace {
         };
         let source = source.read(cx);
         let index = source.index_of(view);
-        let Some(title) = index.and_then(|index| source.title(index).cloned()) else {
+        let Some(mut title) = index.and_then(|index| source.title(index).cloned()) else {
             return;
         };
         let shown = index.and_then(|index| source.view(index));
         let editor = index.and_then(|index| source.editor(index).cloned());
         let message = shown.and_then(|view| view.clone().downcast::<FileMessage>().ok());
+        let is_diff = self.is_diff(view, cx);
         if let Some((custom, path)) = self.custom_editor_of(view, cx) {
+            if is_diff {
+                title = crate::file_tab::tab_title(&path).into();
+            }
             let file = self.open_files.iter().find(|file| file.path == path);
             let document = file.and_then(|file| file.document.clone());
             let copy = self.open_custom_tab(&custom, &path, document.as_ref(), title, window, cx);
@@ -152,14 +157,17 @@ impl Workspace {
         if let Some(message) = message {
             return self.copy_message_here(title.to_string(), &message, window, cx);
         }
+        if is_diff && let Some(file) = self.open_files.iter().find(|it| it.views.contains(&view)) {
+            // Its own tabs are of text, if it has any: this is one more.
+            if self.own_tabs(&file.views, cx).is_empty() {
+                return self.open_compared_file(view, OpenWith::Default, window, cx);
+            }
+            title = crate::file_tab::tab_title(&file.path).into();
+        }
         let Some(editor) = editor else {
             return;
         };
-        let mut title = title.to_string();
-        if self.is_diff(view, cx) {
-            let file = self.open_files.iter().find(|it| it.views.contains(&view));
-            title = file.map_or(title, |file| crate::file_tab::tab_title(&file.path));
-        }
+        let title = title.to_string();
         let document = editor.read(cx).document().clone();
         let copy = self.open_document_tab(title, document, window, cx);
         self.add_editor_of_file(&editor, &copy, cx);
