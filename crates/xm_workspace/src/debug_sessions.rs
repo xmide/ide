@@ -253,6 +253,8 @@ pub(crate) struct DebugSession {
     languages: Vec<String>,
     /// The id of the output channel with what the program and the adapter print.
     channel: SharedString,
+    /// Who printed the last of it.
+    printed_by: Option<Printer>,
     pub(crate) state: DebugSessionState,
     /// Where the program is stopped, if it is, and which of the session's stops it is.
     pub(crate) stop: Option<(u64, DebugStop)>,
@@ -274,6 +276,34 @@ pub(crate) struct DebugSession {
     pub(crate) news: async_channel::Sender<SessionNews>,
     /// Brings that news to this thread.
     _events: Task<()>,
+}
+
+/// Who prints to the channel of a session. What one prints never goes on with a line that
+/// another left open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Printer {
+    Program,
+    Debugger,
+    /// The debugger too, with something the user should not miss: a whole text each time,
+    /// whether it ends its line or not.
+    DebuggerWarning,
+    AdapterError,
+}
+
+impl DebugSession {
+    /// Adds what `printer` printed to the channel of the session.
+    fn print(&mut self, printer: Printer, text: &str, cx: &mut App) {
+        if text.is_empty() {
+            return;
+        }
+        let channels = cx.default_global::<OutputChannels>();
+        let goes_on = self.printed_by == Some(printer) && printer != Printer::DebuggerWarning;
+        if !goes_on {
+            channels.end_line(&self.channel);
+        }
+        self.printed_by = Some(printer);
+        channels.append(&self.channel, text);
+    }
 }
 
 /// What happens to a session on the threads of its adapter.
@@ -749,6 +779,7 @@ impl Workspace {
         self.debug_sessions.push(DebugSession {
             id,
             channel,
+            printed_by: None,
             owner: debugger.owner,
             owner_name: debugger.owner_name,
             debugger: debugger.id,
@@ -921,18 +952,17 @@ impl Workspace {
             }
             // What the program prints, and what the adapter has to say to the user.
             AdapterEvent::Event { event, body } if event == "output" => {
-                let text = body["output"]
-                    .as_str()
-                    .filter(|_| body["category"] != "telemetry");
-                if let Some(text) = text {
-                    let channels = cx.default_global::<OutputChannels>();
-                    channels.append(&session.channel, text);
+                let printer = match body["category"].as_str() {
+                    Some("telemetry") => return,
+                    Some("stdout" | "stderr") => Printer::Program,
+                    Some("important") => Printer::DebuggerWarning,
+                    _ => Printer::Debugger,
+                };
+                if let Some(text) = body["output"].as_str() {
+                    session.print(printer, text, cx);
                 }
             }
-            AdapterEvent::Stderr(text) => {
-                let channels = cx.default_global::<OutputChannels>();
-                channels.append(&session.channel, &text);
-            }
+            AdapterEvent::Stderr(text) => session.print(Printer::AdapterError, &text, cx),
             // What else the adapter says is of no use yet.
             AdapterEvent::Event { .. } => {}
             AdapterEvent::Exited(exit) => {

@@ -8,8 +8,9 @@
 //! - `--deaf`: answers neither `terminate` nor `disconnect`.
 //! - `--terminate`: says it can end the program when asked to (`terminate`), and does.
 //! - `--plain`: says it can do nothing: it does not wait for `configurationDone`.
-//! - `--chatty`: once started, the program prints `hello` (an `output` event), the adapter
-//!   sends a telemetry `output` event, and prints a line on its standard error.
+//! - `--chatty`: once started, the adapter warns twice without ending the line (`output`
+//!   events), the program prints `hello` in two pieces, the adapter sends a telemetry
+//!   `output` event, and, once its question is answered, prints a line on its standard error.
 //! - `--stop=<file>:<line>`: once started, the program it debugs stops there (`stopped`,
 //!   in thread 1 of two, for a breakpoint), in `inner`, called from the first line of the
 //!   file in `outer`, called from `start`, which is in no file. Thread 2 is in `wait`,
@@ -289,6 +290,9 @@ fn main() {
             }
             // The answer to its question.
             None if !asked => {
+                if told("--chatty") {
+                    eprintln!("the fake adapter warns");
+                }
                 sender.event("answer", message["body"].clone());
             }
             _ => {}
@@ -317,11 +321,18 @@ fn main() {
             });
             sender.event("output", said);
             if told("--chatty") {
-                let printed = json!({"category": "stdout", "output": "hello\n"});
-                sender.event("output", printed);
+                for (category, output) in [
+                    ("important", "mind the cards"),
+                    ("important", "and the dice"),
+                    ("stdout", "hel"),
+                    ("console", ""),
+                    ("stdout", "lo\n"),
+                ] {
+                    let printed = json!({"category": category, "output": output});
+                    sender.event("output", printed);
+                }
                 let measured = json!({"category": "telemetry", "output": "a measure\n"});
                 sender.event("output", measured);
-                eprintln!("the fake adapter warns");
             }
             let question = json!({"type": "request", "command": "runInTerminal",
                 "arguments": {"args": ["ls"]}});

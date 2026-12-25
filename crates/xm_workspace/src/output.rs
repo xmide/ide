@@ -75,6 +75,12 @@ impl Channel {
         }
     }
 
+    fn end_line(&mut self) {
+        if self.lines.back().is_some_and(|open| !open.is_empty()) {
+            self.append("\n");
+        }
+    }
+
     fn clear(&mut self) {
         self.lines = VecDeque::from([SharedString::default()]);
         self.size = 0;
@@ -110,6 +116,12 @@ impl OutputChannels {
     /// its end is continued by the next. Returns whether there is such a channel.
     pub fn append(&mut self, id: &str, text: &str) -> bool {
         self.find(id).map(|channel| channel.append(text)).is_some()
+    }
+
+    /// Ends the line being written in a channel, if there is something in it: what is added
+    /// next starts a line. Returns whether there is such a channel.
+    pub fn end_line(&mut self, id: &str) -> bool {
+        self.find(id).map(Channel::end_line).is_some()
     }
 
     /// Empties a channel. Returns whether there is such a channel.

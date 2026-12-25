@@ -16840,7 +16840,12 @@ fn what_a_debug_session_prints_is_kept_in_an_output_channel(cx: &mut TestAppCont
         };
         assert_eq!(title, "Debug: Debug card");
         assert!(!text.contains("a measure"), "telemetry is not for the user");
-        text.contains("hello\n") && text.contains("the fake adapter warns\n")
+        // Each on lines of its own, though neither the adapter's first words nor its warnings
+        // end theirs, and what the program prints in pieces is one line.
+        let lines: Vec<&str> = text.lines().collect();
+        let folder = real.to_string_lossy();
+        let said = [&*folder, "mind the cards", "and the dice", "hello"];
+        said.iter().all(|line| lines.contains(line)) && text.contains("the fake adapter warns\n")
     };
     assert_eq!(channels(cx), []);
 
