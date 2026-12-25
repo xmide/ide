@@ -86,6 +86,7 @@ impl Workspace {
                     icon: MarkerIcon::Glyph(glyph.into()),
                     color,
                     tooltip: Some(tooltip.into()),
+                    line_background: None,
                 };
                 let test = MarkedTest {
                     owner: root.owner().into(),

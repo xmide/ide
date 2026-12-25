@@ -47,6 +47,7 @@ impl Workspace {
                         icon: MarkerIcon::Glyph(BAR.into()),
                         color,
                         tooltip: Some(says.into()),
+                        line_background: None,
                     },
                 }
             };

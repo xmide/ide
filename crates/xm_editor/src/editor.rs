@@ -169,6 +169,9 @@ pub struct Editor {
     /// How each line was styled when last drawn, for tests to look at.
     #[cfg(test)]
     pub(crate) drawn_styles: DrawnStyles,
+    /// The rows drawn last with a background of the whole line, from the top.
+    #[cfg(test)]
+    pub(crate) drawn_backgrounds: std::cell::RefCell<Vec<usize>>,
     /// The lines last drawn with texts put inside them, as drawn, for tests to look at.
     #[cfg(test)]
     pub(crate) drawn_inlaid: std::cell::RefCell<std::collections::HashMap<usize, String>>,
@@ -366,6 +369,8 @@ impl Editor {
             struck: Vec::new(),
             #[cfg(test)]
             drawn_styles: Default::default(),
+            #[cfg(test)]
+            drawn_backgrounds: Default::default(),
             #[cfg(test)]
             drawn_inlaid: Default::default(),
             #[cfg(test)]
@@ -2194,6 +2199,31 @@ impl Render for Editor {
             }
         }
 
+        // Behind a whole line, not only its text: these do not go with the horizontal scroll.
+        // A row before the line, with what features put above it, is not of it.
+        let markers = &self.document.read(cx).markers;
+        let line_backgrounds: Vec<(usize, Color)> = drawn_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, drawn)| !drawn.above)
+            .filter_map(|(row, drawn)| Some((row, markers.line_background(drawn.line)?)))
+            .collect();
+        #[cfg(test)]
+        {
+            let rows = line_backgrounds.iter().map(|(row, _)| *row);
+            *self.drawn_backgrounds.borrow_mut() = rows.collect();
+        }
+        let line_backgrounds = line_backgrounds.into_iter().map(|(row, color)| {
+            div()
+                .debug_selector(|| format!("line-background-{row}"))
+                .absolute()
+                .top(row_height * row as f32 + shift_up)
+                .left_0()
+                .w_full()
+                .h(row_height)
+                .bg(color.resolve(&colors))
+        });
+
         let matches = self.render_matches(visible_lines.clone(), char_width, window, cx);
         let brackets = self.render_brackets(visible_lines.clone(), char_width, window, cx);
 
@@ -2233,6 +2263,7 @@ impl Render for Editor {
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .child(measure)
+            .children(line_backgrounds)
             .child(
                 div()
                     .relative()

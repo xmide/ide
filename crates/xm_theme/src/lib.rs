@@ -101,6 +101,9 @@ pub struct ThemeColors {
     pub debug_stopped_line: Hsla,
     /// The mark of the line of the frame chosen in the call stack.
     pub debug_chosen_frame_line: Hsla,
+    /// Behind the whole of each of those lines, over the background of the editor.
+    pub debug_stopped_line_background: Hsla,
+    pub debug_chosen_frame_line_background: Hsla,
     /// The mark of a test that passed, and of one that failed.
     pub test_passed: Hsla,
     pub test_failed: Hsla,
@@ -347,6 +350,28 @@ mod tests {
                 ("tab", text, colors.tab_bar_background),
                 ("other tab", muted, colors.tab_bar_background),
             ];
+            // Code where the program is stopped, whatever it is. Comments, muted as they are,
+            // are allowed less.
+            for behind in [
+                colors.debug_stopped_line_background,
+                colors.debug_chosen_frame_line_background,
+            ] {
+                let back = editor.blend(behind);
+                let (mut syntax, mut semantic) = (colors.syntax, colors.semantic);
+                let kinds = syntax.by_name().into_iter().map(|(name, it)| (name, *it));
+                let told = semantic.by_name().into_iter();
+                let told = told.filter_map(|(name, it)| Some((name, (*it)?)));
+                pairs.extend([
+                    ("code", colors.editor_foreground, back),
+                    ("a hint", muted, back),
+                ]);
+                for (name, color) in kinds.chain(told) {
+                    match name {
+                        "comment" => assert!(contrast(color, back) > 3.5, "{}", theme.name),
+                        _ => pairs.push((name, color, back)),
+                    }
+                }
+            }
             for back in lists.into_iter().chain(selected).chain(inputs) {
                 pairs.extend([("text", text, back), ("muted text", muted, back)]);
             }

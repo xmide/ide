@@ -75,6 +75,8 @@ impl ThemeColors {
                 breakpoint_disabled,
                 debug_stopped_line,
                 debug_chosen_frame_line,
+                debug_stopped_line_background,
+                debug_chosen_frame_line_background,
                 test_passed,
                 test_failed,
             ],
@@ -86,7 +88,7 @@ impl ThemeColors {
 }
 
 impl SyntaxColors {
-    fn by_name(&mut self) -> Vec<(&'static str, &mut Hsla)> {
+    pub(crate) fn by_name(&mut self) -> Vec<(&'static str, &mut Hsla)> {
         by_name!(
             SyntaxColors,
             self,
@@ -109,7 +111,7 @@ impl SyntaxColors {
 }
 
 impl SemanticColors {
-    fn by_name(&mut self) -> Vec<(&'static str, &mut Option<Hsla>)> {
+    pub(crate) fn by_name(&mut self) -> Vec<(&'static str, &mut Option<Hsla>)> {
         by_name!(
             SemanticColors,
             self,
@@ -192,6 +194,8 @@ const GROUPS: &[(&str, &[&str])] = &[
             "breakpoint_disabled",
             "debug_stopped_line",
             "debug_chosen_frame_line",
+            "debug_stopped_line_background",
+            "debug_chosen_frame_line_background",
             "test_passed",
             "test_failed",
         ],

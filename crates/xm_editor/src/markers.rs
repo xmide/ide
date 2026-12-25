@@ -89,6 +89,9 @@ pub struct MarkerLook {
     pub color: Color,
     /// Shown next to the marker while the pointer is on it.
     pub tooltip: Option<SharedString>,
+    /// Behind the whole of its line, to the right side of the editor, for one that says
+    /// something of the line itself. It should let through what is behind.
+    pub line_background: Option<Color>,
 }
 
 /// A marker on a line (the first line is 0).
@@ -144,6 +147,15 @@ impl GutterMarkers {
             let marker = markers.find(|marker| marker.line == line);
             let marker = marker.filter(|_| owner.lane == MarkerLane::FoldColumn)?;
             Some((owner, &marker.look))
+        })
+    }
+
+    /// What is behind the whole of `line`: what the first owner that says so wants.
+    pub(crate) fn line_background(&self, line: usize) -> Option<Color> {
+        let mut markers = self.lanes.values().flat_map(|lane| &lane.markers);
+        markers.find_map(|marker| {
+            let look = (marker.line == line).then_some(&marker.look)?;
+            look.line_background
         })
     }
 
@@ -462,6 +474,7 @@ mod tests {
             icon: MarkerIcon::Dot,
             color: Color::Text,
             tooltip: None,
+            line_background: None,
         };
         let marker = |&line| GutterMarker {
             line,
@@ -492,6 +505,7 @@ mod tests {
             icon: MarkerIcon::Ring,
             color: Color::Warning,
             tooltip: None,
+            line_background: None,
         };
         let themes = [xm_theme::Theme::dark(), xm_theme::Theme::light()];
         let [dark, light] = themes.map(|theme| {
@@ -563,6 +577,7 @@ mod tests {
                 icon: MarkerIcon::Ring,
                 color: Color::Text,
                 tooltip: None,
+                line_background: None,
             };
             document.set_gutter_ghost(OWNER, Some(look), cx);
         });
@@ -604,6 +619,7 @@ mod tests {
             icon,
             color: Color::Text,
             tooltip: Some("a marker".into()),
+            line_background: None,
         };
         let second = MarkerOwner {
             order: 1,
@@ -675,11 +691,84 @@ mod tests {
         assert_eq!(width(cx), plain);
     }
 
+    #[gpui::test]
+    fn a_marker_can_have_the_whole_line_on_a_background(cx: &mut gpui::TestAppContext) {
+        use crate::TextAbove;
+        use crate::decorations::DecorationOwner;
+
+        let long = format!("one\n{}\ntri", "two ".repeat(200));
+        let (editor, cx) = crate::editor::tests::open_editor(&long, cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        // The rows with a background, from the top; each is as wide as the text's column.
+        let rows = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            let (at, size, high) = editor.read_with(cx, |editor, _| {
+                let high = editor.options.line_height;
+                (editor.text_origin, editor.text_area, high)
+            });
+            let rows = editor.read_with(cx, |editor, _| editor.drawn_backgrounds.borrow().clone());
+            for row in &rows {
+                let name = format!("line-background-{row}").leak();
+                let bounds = cx.debug_bounds(name).unwrap();
+                assert_eq!((bounds.left(), bounds.size.width), (at.x, size.width));
+                assert_eq!(bounds.top(), at.y + high * *row as f32);
+            }
+            rows
+        };
+        let set = |lines: &[usize], cx: &mut gpui::VisualTestContext| {
+            let marker = |&line| GutterMarker {
+                line,
+                look: MarkerLook {
+                    line_background: Some(Color::Warning),
+                    ..saying("here")
+                },
+            };
+            let markers = lines.iter().map(marker).collect();
+            document.update(cx, |document, cx| {
+                document.set_gutter_markers(OWNER, markers, cx);
+            });
+        };
+        assert_eq!(rows(cx), [0; 0]);
+        set(&[1], cx);
+        assert_eq!(rows(cx), [1]);
+        // It does not go with the text scrolled across, and follows what is typed above.
+        editor.update(cx, |editor, cx| {
+            editor.scroll.x = 200.0;
+            cx.notify();
+        });
+        assert_eq!(rows(cx), [1]);
+        document.update(cx, |document, cx| document.replace(&[(0..0, "new\n")], cx));
+        assert_eq!(rows(cx), [2]);
+        document.update(cx, |document, cx| document.undo(cx));
+        // The row of what is put above the line is not of it.
+        document.update(cx, |document, cx| {
+            let owner = DecorationOwner {
+                order: 0,
+                name: "lenses".into(),
+            };
+            let text = TextAbove {
+                line: 1,
+                text: "Run".into(),
+                action: None,
+            };
+            document.set_texts_above(owner, vec![text], cx);
+        });
+        assert_eq!(rows(cx), [2]);
+        // All the rows of a wrapped line have it.
+        editor.update(cx, |editor, cx| editor.toggle_word_wrap(cx));
+        let wrapped = rows(cx);
+        assert!(wrapped.len() > 2, "{wrapped:?}");
+        assert_eq!(wrapped, (2..2 + wrapped.len()).collect::<Vec<_>>());
+        set(&[], cx);
+        assert_eq!(rows(cx), [0; 0]);
+    }
+
     fn saying(text: &'static str) -> MarkerLook {
         MarkerLook {
             icon: MarkerIcon::Ring,
             color: Color::Text,
             tooltip: Some(text.into()),
+            line_background: None,
         }
     }
 

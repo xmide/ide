@@ -53,6 +53,7 @@ fn mark(line: usize) -> GutterMarker {
             icon: MarkerIcon::Glyph("\u{2726}".into()),
             color: Color::Warning,
             tooltip: Some("Show quick fixes".into()),
+            line_background: None,
         },
     }
 }

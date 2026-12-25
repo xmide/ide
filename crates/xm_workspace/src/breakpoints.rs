@@ -301,6 +301,7 @@ impl Workspace {
                 icon,
                 color,
                 tooltip,
+                line_background: None,
             }
         };
         let marker = |(id, breakpoint): &(BreakpointId, Breakpoint)| {

@@ -323,6 +323,7 @@ pub(crate) fn decorations(set: decorations::DecorationSet) -> DocumentDecoration
             icon,
             color: role(marker.color),
             tooltip: marker.hover.map(Into::into),
+            line_background: None,
         };
         let line = marker.line as usize;
         (GutterMarker { line, look }, marker.action.map(Into::into))

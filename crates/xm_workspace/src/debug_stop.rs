@@ -351,6 +351,7 @@ impl Workspace {
                 icon: MarkerIcon::ArrowOutline,
                 color: Color::DebugChosenFrameLine,
                 tooltip: Some("The chosen frame of the call stack is here".into()),
+                line_background: Some(Color::DebugChosenFrameLineBackground),
             },
         };
         document.update(cx, |document, cx| {
@@ -414,6 +415,7 @@ impl Workspace {
                 icon: MarkerIcon::Arrow,
                 color: Color::DebugStoppedLine,
                 tooltip: Some("The program is stopped here".into()),
+                line_background: Some(Color::DebugStoppedLineBackground),
             },
         };
         document.update(cx, |document, cx| {

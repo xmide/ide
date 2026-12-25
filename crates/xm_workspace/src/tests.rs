@@ -14390,6 +14390,7 @@ fn a_decorators_markers_share_a_lane_and_its_documents_close_with_the_window(
                 icon: MarkerIcon::Dot,
                 color: xm_theme::Color::Text,
                 tooltip: None,
+                line_background: None,
             };
             let action = (!action.is_empty()).then(|| action.into());
             (GutterMarker { line, look }, action)
@@ -15687,6 +15688,8 @@ fn the_line_the_debugged_program_is_stopped_on_is_shown_until_it_runs_again(
                 let markers = document.read(cx).gutter_markers(STOPPED_LINE_MARKERS);
                 let marker = |marker: &xm_editor::GutterMarker| {
                     assert_eq!(marker.look.icon, MarkerIcon::Arrow);
+                    let behind = Some(xm_theme::Color::DebugStoppedLineBackground);
+                    assert_eq!(marker.look.line_background, behind);
                     marker.line
                 };
                 markers.iter().map(marker).collect::<Vec<_>>()
@@ -15872,7 +15875,10 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
         workspace.read_with(cx, |workspace, cx| {
             let document = workspace.document_of(&b, cx).unwrap();
             let markers = document.read(cx).gutter_markers(CHOSEN_FRAME_MARKERS);
-            markers.iter().map(|marker| marker.line).collect::<Vec<_>>()
+            let behind = Some(xm_theme::Color::DebugChosenFrameLineBackground);
+            let all = markers.iter();
+            assert!(all.clone().all(|it| it.look.line_background == behind));
+            all.map(|marker| marker.line).collect::<Vec<_>>()
         })
     };
     assert_eq!(call_stack(cx), main((1, 0)));
