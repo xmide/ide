@@ -333,6 +333,17 @@ impl DiffTab {
         saved && matches!(new, DiffContent::Edited(its) if its == document)
     }
 
+    /// Whether it compares these texts, called the same.
+    fn is_of_texts(&self, sides: &[DiffSide; 2]) -> bool {
+        self.sides.iter().zip(sides).all(|(its, side)| {
+            let is_same = match (&its.content, &side.content) {
+                (DiffContent::Text(its), DiffContent::Text(text)) => its == text,
+                _ => false,
+            };
+            is_same && its.title == side.title && its.path == side.path
+        })
+    }
+
     /// What its tab says.
     fn title(&self) -> String {
         let [old, new] = &self.sides;
@@ -715,16 +726,8 @@ impl Workspace {
         let Some((path, document)) = self.active_text_file(cx) else {
             return;
         };
-        // The one there is, if it was asked for before.
-        let panes = self.all_panes();
-        let mut views = panes.iter().flat_map(|pane| pane.read(cx).ids());
-        let there = views.find(|view| {
-            let diff = self.diff_of(*view, cx);
-            diff.is_some_and(|diff| diff.read(cx).is_of_saved(&document))
-        });
-        drop(views);
-        if let Some(view) = there {
-            return self.show_tab(view, window, cx);
+        if self.show_diff(|diff| diff.is_of_saved(&document), window, cx) {
+            return;
         }
         let side = |title: &'static str, content| DiffSide {
             title: title.into(),
@@ -734,6 +737,38 @@ impl Workspace {
         let saved = side("Saved", DiffContent::Saved(document.clone()));
         let edited = side("Edited", DiffContent::Edited(document));
         self.open_diff([saved, edited], window, cx);
+    }
+
+    /// Compares two texts of a file, in the tab there is if that was asked for before.
+    pub(crate) fn compare_texts(
+        &mut self,
+        sides: [DiffSide; 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.show_diff(|diff| diff.is_of_texts(&sides), window, cx) {
+            self.open_diff(sides, window, cx);
+        }
+    }
+
+    /// Goes to the tab with the comparison that `is_it`. Returns whether there is one.
+    fn show_diff(
+        &mut self,
+        is_it: impl Fn(&DiffTab) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let panes = self.all_panes();
+        let mut views = panes.iter().flat_map(|pane| pane.read(cx).ids());
+        let there = views.find(|view| {
+            let diff = self.diff_of(*view, cx);
+            diff.is_some_and(|diff| is_it(diff.read(cx)))
+        });
+        drop(views);
+        if let Some(view) = there {
+            self.show_tab(view, window, cx);
+        }
+        there.is_some()
     }
 
     /// The file of the active tab and its document, if it is shown as text or by an editor

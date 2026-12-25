@@ -2348,14 +2348,27 @@ impl Render for Editor {
 
         // Behind a whole line, not only its text: these do not go with the horizontal scroll.
         // A row before the line, with what features put above it, is not of it.
-        let markers = &self.document.read(cx).markers;
+        let document = self.document.read(cx);
+        let markers = &document.markers;
+        let of_ranges = document
+            .decorations
+            .line_backgrounds(visible_start..visible_end);
+        let of_range = |line: usize| {
+            let start = offset_of_line(line);
+            let end = start + self.buffer.line_len(line).unwrap_or_default();
+            let mut ranges = of_ranges.iter();
+            let on_line = ranges.find(|(range, _)| range.start <= end && range.end > start);
+            on_line.map(|(_, color)| *color)
+        };
         let line_backgrounds: Vec<(usize, Color)> = drawn_rows
             .iter()
             .enumerate()
             .filter(|(_, drawn)| !drawn.above && !drawn.gap)
             .filter_map(|(row, drawn)| {
                 let of_marker = markers.line_background(drawn.line);
-                Some((row, of_marker.or(differ(drawn).map(|(color, _)| color))?))
+                let differs = || differ(drawn).map(|(color, _)| color);
+                let color = of_marker.or_else(differs);
+                Some((row, color.or_else(|| of_range(drawn.line))?))
             })
             .collect();
         #[cfg(test)]

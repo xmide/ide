@@ -41,6 +41,8 @@ pub(crate) struct OpenFile {
     /// The user asked for the file as text (Reopen With): it stays text, whatever editor
     /// is or becomes the default for it.
     pub(crate) as_text: bool,
+    /// Keeps the conflicts in its text shown: see `conflicts.rs`.
+    pub(crate) conflicts: Option<gpui::Subscription>,
     /// The file's text, when a text-backed custom editor shows it. (The document of a text
     /// editor's tab is the editor's.)
     pub(crate) document: Option<Entity<Document>>,
@@ -233,6 +235,7 @@ impl Workspace {
             syntax: None,
             custom_editor: None,
             as_text: matches!(with, OpenWith::Text),
+            conflicts: None,
             document: None,
         };
         // An editor that shows the file its own way: the file is not read here.
@@ -604,6 +607,11 @@ impl Workspace {
             self.check_run_file(view, cx);
         }
         self.track_breakpoints(&path, cx);
+        let document = self.document_of(&path, cx);
+        let conflicts = document.map(|document| Self::track_conflicts(&document, cx));
+        if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
+            file.conflicts = conflicts;
+        }
         // What the tests ran of it, if that was measured, is marked from the start.
         self.sync_coverage_markers(cx);
         self.tell_languages(cx);

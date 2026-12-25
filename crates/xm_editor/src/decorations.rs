@@ -57,6 +57,9 @@ pub struct RangeStyle {
     pub underline: Option<Color>,
     /// A line through the text.
     pub struck: bool,
+    /// Behind the whole of each line that some of the text is on, to the right side of the
+    /// editor, also of one that is empty. It should let through what is behind.
+    pub line_background: Option<Color>,
 }
 
 impl RangeStyle {
@@ -67,6 +70,7 @@ impl RangeStyle {
             background: over.background.or(self.background),
             underline: over.underline.or(self.underline),
             struck: over.struck || self.struck,
+            line_background: over.line_background.or(self.line_background),
         }
     }
 }
@@ -175,6 +179,16 @@ impl Decorations {
                 .take_while(move |text| text.line == line);
             of_line.map(move |text| (owner, text))
         })
+    }
+
+    /// What is behind whole lines somewhere in `range`, from the one drawn last to the
+    /// first, each with the text it is for.
+    pub(crate) fn line_backgrounds(&self, range: Range<usize>) -> Vec<(Range<usize>, Color)> {
+        let ranges = self.sets.values().rev().flatten();
+        let ranges = ranges.filter_map(|it| Some((it.range.clone(), it.style.line_background?)));
+        ranges
+            .filter(|(its, _)| its.start <= range.end && its.end > range.start)
+            .collect()
     }
 
     /// Every text put inside a line, in no order.
@@ -599,14 +613,14 @@ mod tests {
             foreground: colour(0xff0000),
             background: colour(0x0000ff),
             underline: None,
-            struck: false,
+            ..RangeStyle::default()
         };
         let comment = Some(Color::Syntax(SyntaxKind::Comment));
         let as_comment = RangeStyle {
             foreground: comment,
             background: None,
             underline: Some(Color::Warning),
-            struck: false,
+            ..RangeStyle::default()
         };
         document.update(cx, |document, cx| {
             let set = vec![

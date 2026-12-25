@@ -7,6 +7,7 @@
 
 use gpui::{Action, Context, Div, Window, prelude::*};
 
+use crate::conflicts::{Accepted, has_conflicts};
 use crate::debug_control::DebugControl;
 use crate::go_to_line::read_only_text;
 use crate::search_panel::SearchPanel;
@@ -93,6 +94,21 @@ impl Workspace {
         let previous: Act = |it, w, cx| it.step_change(false, w, cx);
         let root = on::<NextChange>(root, differs, next, cx);
         let root = on::<PreviousChange>(root, differs, previous, cx);
+        let conflicts = self.active_editor(cx);
+        let conflicts = conflicts.is_some_and(|editor| {
+            let document = editor.read(cx).document().read(cx);
+            has_conflicts(document)
+        });
+        let next: Act = |it, _, cx| it.step_conflict(true, cx);
+        let previous: Act = |it, _, cx| it.step_conflict(false, cx);
+        let root = on::<NextConflict>(root, conflicts, next, cx);
+        let root = on::<PreviousConflict>(root, conflicts, previous, cx);
+        let current: Act = |it, _, cx| it.accept_conflicts(Accepted::Current, cx);
+        let incoming: Act = |it, _, cx| it.accept_conflicts(Accepted::Incoming, cx);
+        let both: Act = |it, _, cx| it.accept_conflicts(Accepted::Both, cx);
+        let root = on::<AcceptAllCurrent>(root, conflicts, current, cx);
+        let root = on::<AcceptAllIncoming>(root, conflicts, incoming, cx);
+        let root = on::<AcceptAllBoth>(root, conflicts, both, cx);
         let modified = !self.modified_views(cx).is_empty();
         let root = on::<SaveAll>(root, modified, |it, w, cx| it.save_all(w, cx), cx);
         let reopen: Act = |it, w, cx| it.show_reopen_with(w, cx);

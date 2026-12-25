@@ -216,6 +216,8 @@ fn go() -> Menu {
         MenuItem::separator(),
         MenuItem::action("Next Problem", NextProblem),
         MenuItem::action("Previous Problem", PreviousProblem),
+        MenuItem::action("Next Conflict", NextConflict),
+        MenuItem::action("Previous Conflict", PreviousConflict),
         MenuItem::separator(),
         MenuItem::action("Next Tab", ActivateNextTab),
         MenuItem::action("Previous Tab", ActivatePreviousTab),

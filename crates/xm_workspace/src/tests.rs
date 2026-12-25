@@ -32536,3 +32536,236 @@ fn what_a_provider_can_do_is_on_the_rows_and_is_told_for_all_that_are_chosen(
     });
     assert_eq!(shown, ["Decks: Do sync: no network"]);
 }
+
+#[gpui::test]
+fn the_conflicts_of_a_file_are_shown_and_accepted(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("conflicts", &["a.txt"]);
+    let path = folder.0.join("a.txt");
+    let one = "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> topic\n";
+    let two = "<<<<<<< HEAD\n=======\nadded\n>>>>>>> topic\n";
+    let text = format!("first\n{one}middle\n{two}last\n");
+    std::fs::write(&path, &text).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx);
+    });
+    cx.run_until_parked();
+    let editor = workspace.read_with(cx, |it, cx| it.active_editor(cx).unwrap());
+    let document = editor.read_with(cx, |it, _| it.document().clone());
+    let owner = crate::conflicts::owner;
+    let now = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        document.read_with(cx, |document, _| document.buffer().text())
+    };
+    // The lines with something above them, and what is said after lines.
+    let drawn = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        document.read_with(cx, |document, _| {
+            let above = document.texts_above(&owner()).iter();
+            let mut above: Vec<_> = above.map(|it| (it.line, it.text.to_string())).collect();
+            above.retain(|(_, text)| text == "Accept Current");
+            let after = document.line_texts(&owner()).iter();
+            let after = after.map(|it| (it.line, it.text.to_string())).collect();
+            let sides = document.range_decorations(&owner()).len();
+            let above: Vec<usize> = above.into_iter().map(|(line, _)| line).collect();
+            let after: Vec<(usize, String)> = after;
+            (above, after, sides)
+        })
+    };
+    let click = |title: &str, at: usize, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let action = document.read_with(cx, |document, _| {
+            let mut above = document.texts_above(&owner()).iter();
+            let its = above.by_ref().filter(|it| it.text == title);
+            its.map(|it| it.action.clone().unwrap())
+                .nth(at)
+                .expect("it is above a conflict")
+        });
+        editor.update(cx, |_, cx| {
+            cx.emit(xm_editor::DecorationClicked {
+                owner: owner(),
+                action,
+            })
+        });
+        cx.run_until_parked();
+    };
+    let line = |cx: &mut gpui::VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            let head = editor.selection().head();
+            editor.buffer().offset_to_point(head).unwrap().line
+        })
+    };
+
+    let after = |lines: [usize; 4]| {
+        let of = ["(current)", "(incoming)", "(current)", "(incoming)"];
+        let said = lines.into_iter().zip(of);
+        said.map(|(line, text)| (line, text.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    // What is behind each line: the current side is another than the incoming one, and each
+    // marker another than its lines.
+    let behind = document.read_with(cx, |document, _| {
+        let text = document.buffer().text();
+        let ranges = document.range_decorations(&owner()).iter();
+        let ranges = ranges.map(|it| {
+            let color = it.style.line_background.unwrap();
+            (text[it.range.clone()].to_owned(), color)
+        });
+        ranges.collect::<Vec<_>>()
+    });
+    let of = |text: &str| {
+        let its = behind.iter().filter(|(its, _)| its == text);
+        let colors: Vec<_> = its.map(|(_, color)| *color).collect();
+        assert!(!colors.is_empty(), "{text}");
+        assert!(colors.iter().all(|it| *it == colors[0]));
+        colors[0]
+    };
+    let all = [
+        of("<<<<<<< HEAD"),
+        of("mine\n"),
+        of("theirs\n"),
+        of(">>>>>>> topic"),
+    ];
+    for (at, color) in all.iter().enumerate() {
+        assert!(!all[at + 1..].contains(color));
+    }
+    assert_eq!(of("added\n"), of("theirs\n"));
+    // Of the second the current side has no lines to colour.
+    assert_eq!(drawn(cx), (vec![1, 7], after([1, 5, 7, 10]), 7));
+
+    // From one to the other, around.
+    cx.dispatch_action(NextConflict);
+    assert_eq!(line(cx), 1);
+    cx.dispatch_action(NextConflict);
+    assert_eq!(line(cx), 7);
+    cx.dispatch_action(NextConflict);
+    assert_eq!(line(cx), 1);
+    cx.dispatch_action(PreviousConflict);
+    assert_eq!(line(cx), 7);
+
+    // What is typed before moves them, and the one that is clicked is the one that is
+    // changed, also before they were looked for again.
+    cx.simulate_keystrokes("cmd-up enter");
+    assert_eq!(drawn(cx), (vec![2, 8], after([2, 6, 8, 11]), 7));
+    let second = document.read_with(cx, |document, _| {
+        let last = document.texts_above(&owner()).last().unwrap();
+        last.action.as_ref().unwrap().replace("compare", "incoming")
+    });
+    cx.update(|_, cx| {
+        document.update(cx, |document, cx| document.replace(&[(0..0, "new\n")], cx));
+        workspace.update(cx, |workspace, cx| {
+            workspace.conflict_clicked(&editor, &second, cx)
+        });
+    });
+    assert_eq!(now(cx), format!("new\n\nfirst\n{one}middle\nadded\nlast\n"));
+    cx.simulate_keystrokes("cmd-z cmd-z cmd-z");
+    assert_eq!(now(cx), text);
+    for (title, at, wanted) in [
+        (
+            "Accept Current",
+            0,
+            format!("first\nmine\nmiddle\n{two}last\n"),
+        ),
+        (
+            "Accept Incoming",
+            0,
+            format!("first\ntheirs\nmiddle\n{two}last\n"),
+        ),
+        (
+            "Accept Both",
+            0,
+            format!("first\nmine\ntheirs\nmiddle\n{two}last\n"),
+        ),
+        ("Accept Current", 1, format!("first\n{one}middle\nlast\n")),
+        (
+            "Accept Incoming",
+            1,
+            format!("first\n{one}middle\nadded\nlast\n"),
+        ),
+    ] {
+        click(title, at, cx);
+        assert_eq!(now(cx), wanted);
+        assert_eq!(drawn(cx).0.len(), 1);
+        // One step.
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(now(cx), text);
+        assert_eq!(drawn(cx).0, [1, 7]);
+    }
+
+    // The two sides beside one another, once.
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, cx| it.area.pane.read(cx).tab_count())
+    };
+    let count = tabs(cx);
+    click("Compare", 0, cx);
+    let diff = active_diff(&workspace, cx);
+    let sides = diff.read_with(cx, |diff, cx| {
+        let text = |editor: &Entity<Editor>| editor.read(cx).buffer().text();
+        diff.editors.each_ref().map(text)
+    });
+    assert_eq!(sides, ["mine\n", "theirs\n"]);
+    let title = workspace.read_with(cx, |it, cx| it.area.pane.read(cx).active_title().cloned());
+    let title = title.unwrap();
+    assert!(
+        title.ends_with("a.txt (HEAD (current) ↔ topic (incoming))"),
+        "{title}"
+    );
+    click("Compare", 0, cx);
+    assert_eq!(tabs(cx), count + 1);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx);
+    });
+
+    // Not in a text the user cannot change.
+    editor.update(cx, |editor, _| editor.set_read_only(true));
+    click("Accept Both", 0, cx);
+    cx.dispatch_action(AcceptAllBoth);
+    assert_eq!(now(cx), text);
+    editor.update(cx, |editor, _| editor.set_read_only(false));
+
+    // All of a file, as one step too.
+    let all: [(Box<dyn gpui::Action>, &str); 3] = [
+        (Box::new(AcceptAllCurrent), "first\nmine\nmiddle\nlast\n"),
+        (
+            Box::new(AcceptAllIncoming),
+            "first\ntheirs\nmiddle\nadded\nlast\n",
+        ),
+        (
+            Box::new(AcceptAllBoth),
+            "first\nmine\ntheirs\nmiddle\nadded\nlast\n",
+        ),
+    ];
+    for (accept, wanted) in all {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.dispatch_action(accept, cx));
+        assert_eq!(now(cx), wanted);
+        assert_eq!(drawn(cx), (vec![], vec![], 0));
+        // There is nothing to go to or to accept.
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            assert!(!window.is_action_available(&NextConflict, cx));
+            assert!(!window.is_action_available(&AcceptAllCurrent, cx));
+        });
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(now(cx), text);
+    }
+    cx.update(|window, cx| {
+        window.draw(cx).clear();
+        assert!(window.is_action_available(&NextConflict, cx));
+    });
+
+    // Where the sides are not told apart, nothing is offered and nothing accepted.
+    let title = "<<<<<<< a\nTitle\n=======\n1\n=======\n2\n>>>>>>> b\n";
+    document.update(cx, |document, cx| {
+        let all = document.buffer().len();
+        document.replace(&[(0..all, title)], cx)
+    });
+    cx.run_until_parked();
+    let offered = document.read_with(cx, |document, _| {
+        let above = document.texts_above(&owner()).iter();
+        above.map(|it| it.action.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(offered, [None]);
+    cx.dispatch_action(AcceptAllCurrent);
+    assert_eq!(now(cx), title);
+}

@@ -821,6 +821,31 @@ mod tests {
         assert_eq!(wrapped, (2..2 + wrapped.len()).collect::<Vec<_>>());
         set(&[], cx);
         assert_eq!(rows(cx), [0; 0]);
+
+        // A range of the text can too, for each line it is on, empty ones among them.
+        document.update(cx, |document, cx| {
+            let owner = DecorationOwner {
+                order: 0,
+                name: "lenses".into(),
+            };
+            document.set_texts_above(owner.clone(), Vec::new(), cx);
+            let all = document.buffer().len();
+            document.replace(&[(0..all, "one\n\ntwo\nthree\nfour")], cx);
+            let behind = |range| crate::RangeDecoration {
+                range,
+                style: crate::RangeStyle {
+                    line_background: Some(Color::Warning),
+                    ..Default::default()
+                },
+                hover: None,
+            };
+            // To the end of a line, with how it ends: the next is not of it.
+            document.set_range_decorations(owner, vec![behind(4..9), behind(16..17)], cx);
+        });
+        assert_eq!(rows(cx), [1, 2, 4]);
+        // What is written inside it is of it.
+        document.update(cx, |document, cx| document.replace(&[(5..5, "new\n")], cx));
+        assert_eq!(rows(cx), [1, 2, 3, 5]);
     }
 
     fn saying(text: &'static str) -> MarkerLook {

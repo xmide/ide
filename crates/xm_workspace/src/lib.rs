@@ -42,6 +42,7 @@ mod close;
 mod command_palette;
 mod commands;
 mod compared_text;
+mod conflicts;
 mod context_menu;
 mod contributions;
 mod coverage_markers;
@@ -405,6 +406,12 @@ actions!(
         /// The next block of lines that differs, in a tab that compares two texts.
         NextChange,
         PreviousChange,
+        /// The next place of the active file where two versions are still to be put together.
+        NextConflict,
+        PreviousConflict,
+        AcceptAllCurrent,
+        AcceptAllIncoming,
+        AcceptAllBoth,
         RevealActiveFile,
         NewFile,
         NewFolder,
@@ -634,6 +641,27 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.previous_change",
         "Previous Change",
         PreviousChange,
+    )?;
+    registry.register("workspace.next_conflict", "Next Conflict", NextConflict)?;
+    registry.register(
+        "workspace.previous_conflict",
+        "Previous Conflict",
+        PreviousConflict,
+    )?;
+    registry.register(
+        "workspace.accept_all_current",
+        "Accept All Current",
+        AcceptAllCurrent,
+    )?;
+    registry.register(
+        "workspace.accept_all_incoming",
+        "Accept All Incoming",
+        AcceptAllIncoming,
+    )?;
+    registry.register(
+        "workspace.accept_all_both",
+        "Accept All Both",
+        AcceptAllBoth,
     )?;
     registry.register("workspace.new_file", "New File in Folder...", NewFile)?;
     registry.register("workspace.new_folder", "New Folder...", NewFolder)?;
@@ -1483,6 +1511,9 @@ impl Workspace {
         cx.subscribe(
             editor,
             |this, editor, event: &xm_editor::DecorationClicked, cx| {
+                if event.owner == conflicts::owner() {
+                    return this.conflict_clicked(&editor, &event.action, cx);
+                }
                 this.decoration_clicked(&editor, event, cx);
             },
         )
