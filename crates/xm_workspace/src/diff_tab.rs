@@ -792,6 +792,11 @@ impl DiffTab {
         matches!(self.sides[side].content, DiffContent::Text(_))
     }
 
+    /// Whether what the file is in the version of `side` is `text`, and that is shown.
+    pub(crate) fn has_this_text(&self, side: usize, text: &str, cx: &App) -> bool {
+        self.has_text(side) && self.text(side, cx) == text
+    }
+
     /// What the file is in the version of `side` is another now, or was not known.
     pub(crate) fn set_content(
         &mut self,
@@ -811,6 +816,11 @@ impl DiffTab {
         self.coloured[side] = None;
         self.compare(cx);
         cx.notify();
+    }
+
+    /// The text of a side, as it is shown.
+    pub(crate) fn text(&self, side: usize, cx: &App) -> String {
+        self.editors[side].read(cx).buffer().text()
     }
 
     /// Whether it compares what is saved of `document` with what is in its editors.

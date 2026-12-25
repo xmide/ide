@@ -308,6 +308,7 @@ pub const ICONS: &[&str] = &[
     "chevrons-down-up",
     "circle-x",
     "ellipsis",
+    "file-diff",
     "file-plus",
     "files",
     "flask-conical",

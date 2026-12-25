@@ -59,6 +59,7 @@ impl Workspace {
                     this.refresh_project_roots(cx);
                     this.refresh_repositories(cx);
                     this.sync_changed_lines(cx);
+                    this.sync_documents_of_pages(cx);
                     this.sync_test_roots(cx);
                     this.sync_run_roots(cx);
                     this.sync_test_markers(cx);

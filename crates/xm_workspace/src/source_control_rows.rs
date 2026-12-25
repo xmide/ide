@@ -303,6 +303,7 @@ mod tests {
         let kind = parent.map_or(RepositoryKind::Main, |(_, kind)| kind);
         Repository {
             revision: 0,
+            has_told_changes: true,
             id: RepositoryId(0),
             owner: "acme".into(),
             root: root.into(),

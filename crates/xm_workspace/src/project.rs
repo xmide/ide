@@ -430,6 +430,7 @@ impl Workspace {
                     workspace.refresh_project_roots(cx);
                     workspace.refresh_repositories(cx);
                     workspace.sync_changed_lines(cx);
+                    workspace.sync_documents_of_pages(cx);
                     workspace.sync_test_roots(cx);
                     workspace.sync_run_roots(cx);
                     workspace.sync_test_markers(cx);

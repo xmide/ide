@@ -90,6 +90,7 @@ mod fuzzy_path;
 mod go_to_file;
 mod go_to_line;
 mod grammars;
+mod group_page;
 mod history;
 mod history_tab;
 mod icon_button;
@@ -225,7 +226,6 @@ pub use breadcrumbs::register_breadcrumb_settings;
 pub use breakpoint_edit::BreakpointOption;
 pub use breakpoints::{BREAKPOINT_MARKERS, BreakpointLanguages, breakpoints_allowed};
 pub use call_hierarchy_panel::CallHierarchyPanel;
-pub use changes_page::{PageFile, ReadChange};
 pub use close::quit;
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use context_menu::{ContextMenu, ContextMenuItem};
@@ -1061,6 +1061,8 @@ pub struct Workspace {
     pub(crate) show_excluded_files: bool,
     /// The Key Bindings tab, while it is open. See `keys_tab.rs`.
     keys_tab: Option<gpui::WeakEntity<keys_tab::KeysTab>>,
+    /// The pages with all the changes of a group. See `group_page.rs`.
+    group_pages: Vec<group_page::GroupPage>,
     /// The tabs with the versions of a file. See `history_tab.rs`.
     history_tabs: Vec<gpui::WeakEntity<history_tab::HistoryTab>>,
     /// The tab with the history of a repository, while it is open. See `commits_tab.rs`.
@@ -1268,6 +1270,8 @@ impl Workspace {
             .detach();
         cx.observe_global_in::<SourceControl>(window, Self::sync_change_tabs)
             .detach();
+        cx.observe_global_in::<SourceControl>(window, Self::sync_group_pages)
+            .detach();
         // How the tests stand is shown in the gutter of their files.
         cx.observe_global::<Tests>(Self::sync_test_markers).detach();
         cx.observe_global::<Tests>(|_, cx| tests_panel::count_failed_tests(cx))
@@ -1362,6 +1366,7 @@ impl Workspace {
             settings_project: None,
             show_excluded_files: false,
             keys_tab: None,
+            group_pages: Vec::new(),
             history_tabs: Vec::new(),
             commits_tab: None,
             settings_tab: None,

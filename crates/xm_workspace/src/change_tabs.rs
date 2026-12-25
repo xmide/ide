@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{AppContext, Context, EntityId, Task, Window};
+use gpui::{App, AppContext, Context, EntityId, Task, Window};
 use xm_project::{FileStamp, OpenError, TextFile};
 use xm_scm::{ChangeGroup, ChangedFile, FileState, Repository};
 
@@ -123,6 +123,40 @@ impl Versions {
         Self { old, new }
     }
 
+    /// Which of the two are to be read again where `before` was: a file on disk always is.
+    pub(crate) fn others_than(&self, before: &Self) -> [bool; 2] {
+        let is_new = self.new != before.new || self.is_on_disk();
+        [self.old != before.old, is_new]
+    }
+
+    pub(crate) fn is_on_disk(&self) -> bool {
+        self.new == New::OnDisk
+    }
+
+    /// Reads those of the two that are asked for; `on_disk` reads the file on disk.
+    pub(crate) fn read(
+        &self,
+        sides: [bool; 2],
+        on_disk: impl FnOnce(&mut App) -> Task<Read>,
+        cx: &mut App,
+    ) -> Task<[Option<Read>; 2]> {
+        let old = sides[0].then(|| self.old.read(cx));
+        let new = sides[1].then(|| match &self.new {
+            New::Version(new) => new.read(cx),
+            New::OnDisk => on_disk(cx),
+            New::Nothing => Task::ready(Ok(FileContent::Missing)),
+        });
+        cx.background_spawn(async move {
+            let mut read = [None, None];
+            for (read, side) in read.iter_mut().zip([old, new]) {
+                if let Some(side) = side {
+                    *read = Some(side.await);
+                }
+            }
+            read
+        })
+    }
+
     /// With the file deleted, or there again, what there is to see is another thing.
     fn is_like(&self, other: &Self) -> bool {
         std::mem::discriminant(&self.new) == std::mem::discriminant(&other.new)
@@ -149,7 +183,7 @@ pub(crate) fn versions(
     })
 }
 
-fn content(read: Read) -> DiffContent {
+pub(crate) fn content(read: Read) -> DiffContent {
     match read {
         Ok(FileContent::Missing) => DiffContent::Nothing,
         Ok(FileContent::Text(text)) => DiffContent::Text(text),

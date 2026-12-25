@@ -133,6 +133,8 @@ pub struct Repository {
     pub info: Option<RepositoryInfo>,
     /// In the provider's order.
     pub groups: Vec<ChangeGroup>,
+    /// Whether its provider has said what changed in it, which may be nothing.
+    pub has_told_changes: bool,
     /// Another number each time that the provider says something of it, also if that is the
     /// same: what a file is in a version may be something else then.
     pub revision: u64,
@@ -177,6 +179,7 @@ impl Repositories {
             marker: marker.into(),
             info: None,
             groups: Vec::new(),
+            has_told_changes: false,
             revision: 0,
         };
         self.all.insert(at, repository);
@@ -236,6 +239,7 @@ impl Repositories {
                 paths.insert(it.path.clone())
             });
         }
+        repository.has_told_changes = true;
         repository.revision += 1;
         true
     }

@@ -624,7 +624,7 @@ impl Workspace {
     }
 
     /// The document of the file at `path`, however its tab spells it.
-    fn document_at(&self, path: &Path, cx: &App) -> Option<Entity<Document>> {
+    pub(crate) fn document_at(&self, path: &Path, cx: &App) -> Option<Entity<Document>> {
         let mut files = self.open_files.iter();
         let file = files.find(|file| self.same_file(&file.path, path))?;
         file.views.iter().find_map(|view| {

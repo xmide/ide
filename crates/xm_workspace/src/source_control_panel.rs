@@ -21,6 +21,7 @@ use xm_theme::{OneLine, ThemeColors};
 
 use crate::change_tabs::{ChangeOfFile, ShowChange};
 use crate::commits_tab::has_history;
+use crate::group_page::GroupOf;
 use crate::icon_button::row_button;
 use crate::rail::render_badge;
 use crate::source_control_actions::RunRepositoryAction;
@@ -484,6 +485,7 @@ impl SourceControlPanel {
                     // Before the letter of a file, or how many there are.
                     let end = words.pop();
                     words.extend(self.history_button(index, row, all, cx));
+                    words.extend(self.open_group_button(index, row, all, cx));
                     words.extend(self.open_file_button(index, row, all, cx));
                     words.extend(self.action_buttons(index, rows, all, cx));
                     words.extend(end);
@@ -516,6 +518,36 @@ impl SourceControlPanel {
             let of = of.clone();
             let _ = this.workspace.update(cx, |workspace, cx| {
                 workspace.show_commits(of, window, cx);
+            });
+        }));
+        Some(button.into_any_element())
+    }
+
+    /// Opens all the changes of the group of a row on one page.
+    fn open_group_button(
+        &self,
+        index: usize,
+        row: &Row,
+        all: &[&Repository],
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let RowKind::Group(group) = row.kind else {
+            return None;
+        };
+        let repository = *all.get(row.repository)?;
+        let group = repository.groups.get(group)?;
+        if group.compare.is_none() || group.files.is_empty() {
+            return None;
+        }
+        let selector = format!("source-control-page-{index}");
+        let button = row_button(selector, "Open All Changes".into(), Icon::FileDiff, cx);
+        let button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let of = GroupOf::new(repository, group);
+        let button = button.on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            let of = of.clone();
+            let _ = this.workspace.update(cx, |workspace, cx| {
+                workspace.show_group(of, window, cx);
             });
         }));
         Some(button.into_any_element())

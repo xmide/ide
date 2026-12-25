@@ -113,11 +113,22 @@ impl Workspace {
     /// What can be done to the lines of a change now.
     fn line_actions_of(&self, of: &ChangeOfFile, cx: &App) -> Vec<LineAction> {
         let found = of.find(self.repositories(cx));
-        let all = cx.try_global::<SourceControl>();
-        let actions = found.zip(all);
-        actions.map_or_else(Vec::new, |((repository, group, _), all)| {
-            all.line_actions(repository, group)
+        found.map_or_else(Vec::new, |(repository, group, _)| {
+            self.line_actions_in(repository, &group.id, cx)
         })
+    }
+
+    /// What can be done to the lines of the changes of a group now.
+    pub(crate) fn line_actions_in(
+        &self,
+        repository: &Repository,
+        group: &str,
+        cx: &App,
+    ) -> Vec<LineAction> {
+        let group = repository.groups.iter().find(|it| it.id == group);
+        let all = cx.try_global::<SourceControl>();
+        let found = group.zip(all);
+        found.map_or_else(Vec::new, |(group, all)| all.line_actions(repository, group))
     }
 
     /// Says to the tab of a change what can be done to its lines.
@@ -205,7 +216,7 @@ impl Workspace {
         self.save_document(document, &path, format, window, cx)
     }
 
-    fn begin_on_lines(
+    pub(crate) fn begin_on_lines(
         &mut self,
         of: &ChangeOfFile,
         compared: &Versions,

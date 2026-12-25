@@ -12,22 +12,26 @@
 //! that part, and scrolled as far as what is over it. The page does the scrolling, and follows
 //! an editor that scrolled by itself, to its cursor.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, Hitbox, HitboxBehavior,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render,
-    ScrollWheelEvent, SharedString, Task, Window, canvas, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, Entity, EntityId, FocusHandle, Focusable, Hitbox,
+    HitboxBehavior, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Render, ScrollWheelEvent, SharedString, Task, Window, canvas, div, prelude::*, px,
 };
 use xm_icons::{Icon, icon};
 use xm_scm::FileState;
 use xm_theme::OneLine;
 
 use crate::Workspace;
+use crate::change_tabs::{Versions, content};
 use crate::custom_editors::CustomEditorView;
 use crate::diff_tab::{DiffContent, DiffSide, DiffTab, begins_in_one_column, is_narrow};
+use crate::file_versions::Read;
 use crate::icon_button::{row_button, sign_row_button};
+use crate::line_actions::{ActOnLines, LineAction, WantActOnLines};
 use crate::source_control_panel::state_mark;
 
 /// How high the name of a file is, and what is under its block.
@@ -49,7 +53,7 @@ const THUMB: f32 = 24.0;
 
 /// A file of a set of changes.
 #[derive(Clone, Debug)]
-pub struct PageFile {
+pub(crate) struct PageFile {
     /// Where it is, and where it was if that is another place.
     pub path: String,
     pub old_path: Option<String>,
@@ -60,10 +64,17 @@ pub struct PageFile {
     pub counts: Option<[usize; 2]>,
     /// A program wrote it: it is shown when that is asked for.
     pub is_generated: bool,
+    /// What is compared: it is read again when this is other.
+    pub versions: Option<Versions>,
 }
 
-/// Reads the two versions of the file at a place of the list.
-pub type ReadChange = Rc<dyn Fn(usize, &mut App) -> Task<[DiffContent; 2]>>;
+/// Reads those of the two versions of a file that are asked for.
+pub(crate) type ReadChange = Rc<dyn Fn(&PageFile, [bool; 2], &mut App) -> Task<Reads>>;
+type Reads = [Option<Read>; 2];
+
+/// Does what the user wants to lines of a file, whose new version was this text when they
+/// were seen.
+pub(crate) type ActInPage = Rc<dyn Fn(&PageFile, String, ActOnLines, &mut Window, &mut App)>;
 
 /// Opens a file at a line.
 type OpenAt = Rc<dyn Fn(&Path, usize, &mut Window, &mut App)>;
@@ -89,9 +100,8 @@ impl Going {
 /// What there is of the texts of a block.
 enum Texts {
     Unread,
-    Reading {
-        _task: Task<()>,
-    },
+    /// For the first time.
+    Reading,
     /// They are read again and compared when the user asks for them, for this reason.
     Held(SharedString),
     Shown(Entity<DiffTab>),
@@ -100,6 +110,13 @@ enum Texts {
 struct Block {
     file: PageFile,
     texts: Texts,
+    /// Which of the texts that are shown are not those of now, for the versions being others
+    /// or because they could not be read, and the reading of them.
+    stale: [bool; 2],
+    failed: [bool; 2],
+    reading: Option<Task<()>>,
+    /// The document of the editor that has the file, if there was one, and its version.
+    document: Option<(EntityId, u64)>,
     is_folded: bool,
     /// The user asked for it: it is shown however large it is.
     is_asked: bool,
@@ -118,6 +135,8 @@ pub(crate) struct ChangesPage {
     blocks: Vec<Block>,
     read: ReadChange,
     open: OpenAt,
+    /// What can be done to lines, and how.
+    line_actions: Option<(Vec<LineAction>, ActInPage)>,
     /// The file that the user went to, without going into its texts.
     chosen_file: Option<usize>,
     going: Option<Going>,
@@ -204,6 +223,57 @@ fn held_for(file: &PageFile, contents: &[DiffContent; 2]) -> Option<SharedString
     Some(format!("{kind}: {lines} lines, {size} KB").into())
 }
 
+impl Block {
+    fn new(file: PageFile) -> Self {
+        Self {
+            texts: Texts::Unread,
+            stale: [false; 2],
+            failed: [false; 2],
+            document: None,
+            reading: None,
+            is_folded: false,
+            is_asked: false,
+            is_measured: false,
+            height: UNREAD,
+            counts: file.counts,
+            seen: 0,
+            file,
+        }
+    }
+
+    /// Whether what is shown is what its versions are now.
+    fn is_as_it_says(&self) -> bool {
+        self.reading.is_none() && self.stale == [false; 2] && self.failed == [false; 2]
+    }
+
+    /// Where the file is, if the new text is the one there.
+    fn disk_path(&self) -> Option<&Path> {
+        let is_there = self
+            .file
+            .versions
+            .as_ref()
+            .is_some_and(Versions::is_on_disk);
+        self.file.on_disk.as_deref().filter(|_| is_there)
+    }
+
+    /// The file is this one now.
+    fn set_file(&mut self, file: PageFile) {
+        let is_other = match (&self.file.versions, &file.versions) {
+            (Some(before), Some(now)) if self.file.old_path == file.old_path => {
+                now.others_than(before)
+            }
+            _ => [true; 2],
+        };
+        let failed = self.failed.into_iter();
+        let sides = self.stale.iter_mut().zip(is_other.into_iter().zip(failed));
+        for (stale, (is_other, failed)) in sides {
+            *stale |= is_other || failed;
+        }
+        self.counts = file.counts.or(self.counts);
+        self.file = file;
+    }
+}
+
 impl ChangesPage {
     fn new(
         titles: [SharedString; 2],
@@ -212,21 +282,12 @@ impl ChangesPage {
         open: OpenAt,
         cx: &mut Context<Self>,
     ) -> Self {
-        let blocks = files.into_iter().map(|file| Block {
-            texts: Texts::Unread,
-            is_folded: false,
-            is_asked: false,
-            is_measured: false,
-            height: UNREAD,
-            counts: file.counts,
-            seen: 0,
-            file,
-        });
         Self {
             titles,
-            blocks: blocks.collect(),
+            blocks: files.into_iter().map(Block::new).collect(),
             read,
             open,
+            line_actions: None,
             chosen_file: None,
             going: None,
             top: None,
@@ -240,6 +301,146 @@ impl ChangesPage {
             drawn: 0,
             focus: cx.focus_handle(),
         }
+    }
+
+    /// Its files are these now. Of those that were there already what is shown stays, until
+    /// it is read again where it is other; and what the user looks at stays where it is.
+    pub(crate) fn set_files(
+        &mut self,
+        titles: [SharedString; 2],
+        files: Vec<PageFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path_of = |at: usize| self.blocks.get(at).map(|it| it.file.path.clone());
+        let used = self.current(window, cx);
+        let had_keyboard = used.filter(|at| match &self.blocks[*at].texts {
+            Texts::Shown(tab) => tab.read(cx).has_keyboard(window, cx),
+            _ => false,
+        });
+        let had_keyboard = had_keyboard.and_then(path_of);
+        let chosen = self.chosen_file.and_then(path_of);
+        let going = self.going.and_then(|it| Some((it, path_of(it.at)?)));
+        let gone_to = self.top.and_then(path_of);
+        // What is at the top, and what comes after it.
+        let below = self.blocks.iter().skip(self.at.0);
+        let below: Vec<String> = below.map(|it| it.file.path.clone()).collect();
+        let before = self.blocks.drain(..);
+        let mut before: HashMap<_, _> = before.map(|it| (it.file.path.clone(), it)).collect();
+        let blocks = files
+            .into_iter()
+            .map(|file| match before.remove(&file.path) {
+                Some(mut block) => {
+                    block.set_file(file);
+                    block
+                }
+                None => Block::new(file),
+            });
+        self.blocks = blocks.collect();
+        self.titles = titles;
+        let find = |path: Option<String>| {
+            let path = path?;
+            self.blocks.iter().position(|it| it.file.path == path)
+        };
+        let had_keyboard = had_keyboard.map(|it| find(Some(it)));
+        let mut left = below.into_iter().enumerate();
+        self.at = match left.find_map(|(nth, path)| Some((nth, find(Some(path))?))) {
+            Some((0, top)) => (top, self.at.1),
+            Some((_, next)) => (next, 0.0),
+            None => (self.blocks.len(), 0.0),
+        };
+        let count = self.blocks.len();
+        let going = going.and_then(|(going, path)| {
+            let (at, left) = (find(Some(path))?, going.left.min(count));
+            Some(Going { at, left, ..going })
+        });
+        (self.chosen_file, self.going, self.top) = (find(chosen), going, find(gone_to));
+        self.scrolled.clear();
+        if had_keyboard == Some(None) {
+            self.focus.focus(window);
+        }
+        cx.notify();
+    }
+
+    /// The files at `paths` on the disk may be others: their texts are read again.
+    pub(crate) fn read_again(&mut self, paths: &HashSet<&Path>, cx: &mut Context<Self>) {
+        for block in &mut self.blocks {
+            if block.disk_path().is_some_and(|it| paths.contains(it)) {
+                block.stale[1] = true;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Reads again what could not be read.
+    pub(crate) fn try_again(&mut self, cx: &mut Context<Self>) {
+        for block in &mut self.blocks {
+            for side in 0..2 {
+                block.stale[side] |= block.failed[side];
+            }
+        }
+        cx.notify();
+    }
+
+    /// The files whose texts are shown as they are on the disk, or in their editors.
+    pub(crate) fn shown_from_disk(&self) -> Vec<PathBuf> {
+        let shown = self.blocks.iter();
+        let shown = shown.filter(|it| matches!(it.texts, Texts::Shown(_)));
+        let shown = shown.filter_map(|it| it.disk_path().map(Path::to_owned));
+        shown.collect()
+    }
+
+    /// The documents that the editors of these files have now, each with its version.
+    pub(crate) fn set_documents(
+        &mut self,
+        documents: Vec<(PathBuf, Option<(EntityId, u64)>)>,
+        cx: &mut Context<Self>,
+    ) {
+        for (path, document) in documents {
+            let mut blocks = self.blocks.iter_mut();
+            let block = blocks.find(|it| it.disk_path() == Some(&path));
+            if let Some(block) = block.filter(|it| it.document != document) {
+                (block.document, block.stale[1]) = (document, true);
+                cx.notify();
+            }
+        }
+    }
+
+    /// What can be done to the lines that differ now, with `act`.
+    pub(crate) fn offer_line_actions(
+        &mut self,
+        actions: Vec<LineAction>,
+        act: ActInPage,
+        cx: &mut Context<Self>,
+    ) {
+        self.line_actions = Some((actions, act));
+        for index in 0..self.blocks.len() {
+            self.offer_in_block(index, cx);
+        }
+    }
+
+    fn offer_in_block(&self, index: usize, cx: &mut Context<Self>) {
+        let block = &self.blocks[index];
+        let (Some((actions, _)), Texts::Shown(tab)) = (&self.line_actions, &block.texts) else {
+            return;
+        };
+        let (this, path) = (cx.weak_entity(), block.file.path.clone());
+        let act: WantActOnLines = Rc::new(move |wanted, window, cx| {
+            let seen = this.read_with(cx, |this, cx| {
+                let (_, act) = this.line_actions.as_ref()?;
+                let block = this.blocks.iter().find(|it| it.file.path == path)?;
+                let Texts::Shown(tab) = &block.texts else {
+                    return None;
+                };
+                let text = block.is_as_it_says().then(|| tab.read(cx).text(1, cx))?;
+                Some((act.clone(), block.file.clone(), text))
+            });
+            if let Ok(Some((act, file, text))) = seen {
+                act(&file, text, wanted, window, cx);
+            }
+        });
+        let actions = actions.clone();
+        tab.update(cx, |tab, cx| tab.offer_line_actions(actions, act, cx));
     }
 
     /// How high each block is.
@@ -268,6 +469,23 @@ impl ChangesPage {
     /// The user goes elsewhere than where the keys were to go.
     fn leave(&mut self) {
         (self.chosen_file, self.going, self.top) = (None, None, None);
+    }
+
+    /// The texts of each file, for tests.
+    #[cfg(test)]
+    pub(crate) fn texts(&self, cx: &App) -> Vec<(String, [String; 2])> {
+        let texts = self.blocks.iter().map(|block| {
+            let texts = match &block.texts {
+                Texts::Shown(tab) => [0, 1].map(|side| tab.read(cx).text(side, cx)),
+                _ => Default::default(),
+            };
+            (block.file.path.clone(), texts)
+        });
+        texts.collect()
+    }
+
+    pub(crate) fn titles(&self) -> [SharedString; 2] {
+        self.titles.clone()
     }
 
     pub(crate) fn has_files(&self) -> bool {
@@ -373,7 +591,7 @@ impl ChangesPage {
                     Texts::Shown(tab) => {
                         !block.is_measured || going.block_in(tab.read(cx), cx).is_some()
                     }
-                    Texts::Unread | Texts::Reading { .. } => true,
+                    Texts::Unread | Texts::Reading => true,
                     Texts::Held(_) => false,
                 };
             if is_wanted {
@@ -477,41 +695,89 @@ impl ChangesPage {
         cx.observe(&tab, |_, _, cx| cx.notify()).detach();
         let block = &mut self.blocks[index];
         (block.texts, block.is_measured) = (Texts::Shown(tab), false);
+        self.offer_in_block(index, cx);
     }
 
-    /// Has the texts of a block read, if they were not.
+    /// Has the texts of a block read, if they were not or are others by now.
     fn want(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let block = &self.blocks[index];
-        if block.is_folded || !matches!(block.texts, Texts::Unread) {
+        let block = &mut self.blocks[index];
+        let sides = match &block.texts {
+            _ if block.is_folded || block.reading.is_some() => return,
+            Texts::Unread => [true; 2],
+            Texts::Shown(_) if block.stale != [false; 2] => block.stale,
+            _ => return,
+        };
+        let read = (self.read.clone())(&block.file, sides, cx);
+        let path = block.file.path.clone();
+        block.stale = [false; 2];
+        block.reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let reads = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let mut blocks = this.blocks.iter();
+                if let Some(index) = blocks.position(|it| it.file.path == path) {
+                    this.blocks[index].reading = None;
+                    this.take(index, reads, window, cx);
+                }
+            });
+        }));
+        if matches!(block.texts, Texts::Unread) {
+            block.texts = Texts::Reading;
+        }
+    }
+
+    /// Shows what was read of a block.
+    fn take(&mut self, index: usize, reads: Reads, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let block = &mut self.blocks[index];
+        // Of one that was not read it is as it was.
+        for (failed, read) in block.failed.iter_mut().zip(&reads) {
+            *failed = read.as_ref().map_or(*failed, Result::is_err);
+        }
+        if let Texts::Shown(tab) = &block.texts {
+            let contents = reads.map(|read| read.map(|read| (read.is_err(), content(read))));
+            let text = |it: &Option<(bool, DiffContent)>| match it {
+                Some((_, DiffContent::Text(text))) => DiffContent::Text(text.clone()),
+                _ => DiffContent::Nothing,
+            };
+            // It may have grown.
+            let why = held_for(&block.file, &contents.each_ref().map(text));
+            if let Some(why) = why.filter(|_| !block.is_asked) {
+                (block.is_folded, block.texts) = (true, Texts::Held(why));
+                return;
+            }
+            for (side, read) in contents.into_iter().enumerate() {
+                let Some((is_error, content)) = read else {
+                    continue;
+                };
+                // What it was is better than nothing.
+                if is_error && tab.read(cx).has_text(side) {
+                    continue;
+                }
+                let is_known = matches!(&content, DiffContent::Text(text)
+                    if tab.read(cx).has_this_text(side, text, cx));
+                if !is_known {
+                    tab.update(cx, |tab, cx| tab.set_content(side, content, cx));
+                }
+            }
             return;
         }
-        let read = (self.read.clone())(index, cx);
-        let reading = cx.spawn_in(window, async move |this, cx| {
-            let contents = read.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let block = &mut this.blocks[index];
-                let why = held_for(&block.file, &contents).filter(|_| !block.is_asked);
-                let new = &block.file.path;
-                let old = block.file.old_path.as_ref().unwrap_or(new);
-                let [before, after] = contents;
-                let sides = [(old, before), (new, after)];
-                let mut titles = this.titles.iter();
-                let sides = sides.map(|(path, content)| DiffSide {
-                    title: titles.next().cloned().unwrap_or_default(),
-                    path: path.into(),
-                    content,
-                });
-                match why {
-                    Some(why) => {
-                        block.is_folded = true;
-                        block.texts = Texts::Held(why);
-                    }
-                    None => this.compare(index, sides, window, cx),
-                }
-                cx.notify();
-            });
+        let contents = reads.map(|read| read.map_or(DiffContent::Nothing, content));
+        let why = held_for(&block.file, &contents).filter(|_| !block.is_asked);
+        if let Some(why) = why {
+            (block.is_folded, block.texts) = (true, Texts::Held(why));
+            return;
+        }
+        let new = &block.file.path;
+        let old = block.file.old_path.as_ref().unwrap_or(new);
+        let [before, after] = contents;
+        let sides = [(old, before), (new, after)];
+        let mut titles = self.titles.iter();
+        let sides = sides.map(|(path, content)| DiffSide {
+            title: titles.next().cloned().unwrap_or_default(),
+            path: path.into(),
+            content,
         });
-        self.blocks[index].texts = Texts::Reading { _task: reading };
+        self.compare(index, sides, window, cx);
     }
 
     /// Learns how high the blocks in view are, which may bring others there, and says which
@@ -596,8 +862,12 @@ impl ChangesPage {
     /// those that the page went past: they can be read again.
     fn forget(&mut self, window: &Window, cx: &App) {
         for block in &mut self.blocks {
-            if matches!(block.texts, Texts::Reading { .. }) && block.seen < self.drawn {
-                block.texts = Texts::Unread;
+            if block.reading.is_some() && block.seen < self.drawn {
+                block.reading = None;
+                match block.texts {
+                    Texts::Reading => block.texts = Texts::Unread,
+                    _ => block.stale = [true; 2],
+                }
             }
         }
         let has_texts = |it: &Block| matches!(it.texts, Texts::Shown(..));
@@ -862,7 +1132,7 @@ impl Render for ChangesPage {
                 return false;
             };
             let is_drawn = self.scrolled.iter().any(|it| it.0 == index);
-            !is_drawn && tab.focus_handle(cx).contains_focused(window, cx)
+            !is_drawn && tab.read(cx).has_keyboard(window, cx)
         });
         if is_lost {
             self.focus.focus(window);
@@ -948,8 +1218,8 @@ impl Render for ChangesPage {
 
 impl Workspace {
     /// Opens a tab with what changed in `files`, whose versions are called `titles` and read
-    /// with `read` as they are needed. Returns what it is known by.
-    pub fn open_changes_page(
+    /// with `read` as they are needed.
+    pub(crate) fn open_changes_page(
         &mut self,
         title: impl Into<SharedString>,
         titles: [SharedString; 2],
@@ -957,13 +1227,14 @@ impl Workspace {
         read: ReadChange,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::EntityId {
+    ) -> Entity<ChangesPage> {
         let this = cx.weak_entity();
         let open: OpenAt = Rc::new(move |path, line, window, cx| {
             let _ = this.update(cx, |this, cx| this.show_line(path, line, window, cx));
         });
         let page = cx.new(|cx| ChangesPage::new(titles, files, read, open, cx));
-        self.open_view_tab(title, CustomEditorView::new(page, cx), window, cx)
+        self.open_view_tab(title, CustomEditorView::new(page.clone(), cx), window, cx);
+        page
     }
 
     /// Next Changed File and Previous Changed File.
@@ -1001,6 +1272,7 @@ mod tests {
     use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext, point, size};
 
     use super::*;
+    use crate::file_versions::FileContent;
 
     #[test]
     fn the_place_of_the_page_is_inside_a_block_and_ends_with_the_last() {
@@ -1041,7 +1313,27 @@ mod tests {
             state: FileState::Modified,
             counts: None,
             is_generated: false,
+            versions: None,
         }
+    }
+
+    /// The number that a file was made with.
+    fn index_of(file: &PageFile) -> usize {
+        let name = file.path.strip_prefix("src/file_").unwrap();
+        name.strip_suffix(".txt").unwrap().parse().unwrap()
+    }
+
+    /// As a provider says it, those of the two that were asked for.
+    fn as_read(contents: [DiffContent; 2], sides: [bool; 2]) -> Reads {
+        let mut sides = sides.into_iter();
+        contents.map(|content| {
+            let read = match content {
+                DiffContent::Text(text) => Ok(FileContent::Text(text)),
+                DiffContent::Nothing => Ok(FileContent::Missing),
+                _ => Err("it cannot be read".into()),
+            };
+            sides.next().unwrap().then_some(read)
+        })
     }
 
     type Asked = Rc<RefCell<Vec<usize>>>;
@@ -1054,9 +1346,10 @@ mod tests {
         let asked = Asked::default();
         let read: ReadChange = Rc::new({
             let asked = asked.clone();
-            move |index, _| {
+            move |file, sides, _| {
+                let index = index_of(file);
                 asked.borrow_mut().push(index);
-                Task::ready(contents(index))
+                Task::ready(as_read(contents(index), sides))
             }
         });
         cx.update(xm_theme::init);
@@ -1394,11 +1687,11 @@ mod tests {
             let files = (0..8).map(file).collect();
             let titles = ["Old", "New"].map(SharedString::from);
             let (send, wait) = async_channel::unbounded::<()>();
-            let read: ReadChange = Rc::new(move |index, cx| {
-                let wait = wait.clone();
+            let read: ReadChange = Rc::new(move |file, sides, cx| {
+                let (wait, index) = (wait.clone(), index_of(file));
                 cx.background_spawn(async move {
                     let _ = wait.recv().await;
-                    versions(index, 400)
+                    as_read(versions(index, 400), sides)
                 })
             });
             let (page, cx) =
@@ -1471,6 +1764,69 @@ mod tests {
         read(&send, &mut cx1);
         assert!(cx1.update(|window, cx| window.focused(cx).is_none()));
         assert!(page.read_with(&cx1, |it, _| it.going.is_none()));
+    }
+
+    #[gpui::test]
+    fn other_files_leave_what_is_looked_at_in_place(cx: &mut TestAppContext) {
+        let now = Rc::new(std::cell::Cell::new(40));
+        let lines = now.clone();
+        let files = (0..6).map(file).collect();
+        let (page, asked, cx) = open(files, move |index| versions(index, lines.get()), cx);
+        let set = |of: &[usize], cx: &mut VisualTestContext| {
+            asked.borrow_mut().clear();
+            page.update_in(cx, |it, window, cx| {
+                let files = of.iter().map(|it| file(*it)).collect();
+                it.set_files(it.titles(), files, window, cx);
+            });
+            cx.run_until_parked();
+        };
+        // With the cursor in the second change of the third file.
+        let step = |cx: &mut VisualTestContext| {
+            page.update_in(cx, |it, window, cx| it.step(true, window, cx));
+            cx.run_until_parked();
+        };
+        page.update_in(cx, |it, window, cx| {
+            it.step_file(true, window, cx);
+            it.step_file(true, window, cx);
+        });
+        step(cx);
+        step(cx);
+        let place = |cx: &mut VisualTestContext| {
+            page.update_in(cx, |it, window, cx| {
+                let index = it.current(window, cx)?;
+                let (path, line) = it.place_of(index, window, cx)?;
+                Some((index, path.display().to_string(), line))
+            })
+        };
+        assert_eq!(place(cx), Some((2, "/w/2".into(), 23)));
+        let at = page.read_with(cx, |it, _| it.at);
+        // One before it goes and two come: what is read again begins with those in
+        // view.
+        now.set(60);
+        set(&[7, 0, 8, 2, 3, 4, 5], cx);
+        assert_eq!(place(cx), Some((3, "/w/2".into(), 23)));
+        assert_eq!(page.read_with(cx, |it, _| it.at), (at.0 + 1, at.1));
+        let read = asked.borrow().clone();
+        assert_eq!(read[..2], [2, 3], "{read:?}");
+        let text = page.read_with(cx, |it, cx| match &it.blocks[3].texts {
+            Texts::Shown(tab) => tab.read(cx).text(1, cx),
+            _ => String::new(),
+        });
+        assert_eq!(text.lines().count(), 60);
+
+        // The one at the top goes with one before it: the next is there.
+        page.update(cx, |it, _| it.at = (4, 5.0));
+        set(&[7, 8, 2, 4, 5], cx);
+        assert_eq!(page.read_with(cx, |it, _| it.at), (3, 0.0));
+        page.update(cx, |it, _| it.at = (0, 0.0));
+
+        // The one with the cursor goes: the keyboard is the page's.
+        set(&[7, 0, 8, 3], cx);
+        assert!(page.update_in(cx, |it, window, _| it.focus.is_focused(window)));
+        set(&[], cx);
+        assert!(!page.read_with(cx, |it, _| it.has_files()));
+        set(&[1], cx);
+        assert_eq!(*asked.borrow(), [1]);
     }
 
     /// Not a test of what is right: how long it takes. `cargo test --release -p xm_workspace
