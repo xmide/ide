@@ -596,7 +596,18 @@ impl Workspace {
         }
         // Once this window is done: each window's root and panes are made by this Workspace.
         let (workspace, main) = (cx.entity(), window.window_handle());
+        // Which files are there is not asked again then. On another machine it could not be;
+        // and a window left without tabs, its files being gone meanwhile, would close inside
+        // `open_window`, where GPUI 0.2.2 waits for itself for ever.
+        let session_files = self.session_files.clone().unwrap_or_else(|| {
+            let files = tabs.iter().filter_map(SessionTab::file);
+            let there = files.filter(|file| self.is_file_there(file));
+            there.map(Path::to_path_buf).collect()
+        });
         cx.defer(move |cx| {
+            workspace.update(cx, |workspace, _| {
+                workspace.session_files = Some(session_files)
+            });
             let mut opened = opened;
             for saved in &windows {
                 let Some(panes) = &saved.panes else {
@@ -625,7 +636,10 @@ impl Workspace {
                     eprintln!("xmide: cannot open a window of the folder again: {error}");
                 }
             }
-            workspace.update(cx, |workspace, _| workspace.restoring_session = false);
+            workspace.update(cx, |workspace, _| {
+                workspace.session_files = None;
+                workspace.restoring_session = false;
+            });
             // The user is in the main window, as when the folder opens with none other.
             let _ = main.update(cx, |_, window, cx| {
                 workspace.update(cx, |workspace, cx| {

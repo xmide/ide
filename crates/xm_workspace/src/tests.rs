@@ -24053,6 +24053,8 @@ struct SlowFiles {
     elsewhere: bool,
     /// Whether the connection is lost: nothing answers but with an error.
     lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A folder there and the one of this machine that has its files, if it is another.
+    moved: Option<(PathBuf, PathBuf)>,
 }
 
 impl SlowFiles {
@@ -24064,7 +24066,16 @@ impl SlowFiles {
             reads: Vec::new(),
             elsewhere: true,
             lost: std::sync::Arc::default(),
+            moved: None,
         }
+    }
+
+    /// Where what is at `path` there is on this machine.
+    fn here(&self, path: &std::path::Path) -> PathBuf {
+        let moved = self.moved.as_ref();
+        let inside =
+            moved.and_then(|(there, here)| Some(here.join(path.strip_prefix(there).ok()?)));
+        inside.unwrap_or_else(|| path.to_path_buf())
     }
 
     /// `answer`, or that the connection is lost, if it is when it would come.
@@ -24103,14 +24114,20 @@ impl xm_project::Files for SlowFiles {
         &self,
         path: &std::path::Path,
     ) -> xm_project::FileTask<std::io::Result<Vec<xm_project::Listed>>> {
-        self.later(SLOW, xm_project::LocalFiles.list(path))
+        self.later(SLOW, xm_project::LocalFiles.list(&self.here(path)))
     }
 
     fn real_path(
         &self,
         path: &std::path::Path,
     ) -> xm_project::FileTask<std::io::Result<std::path::PathBuf>> {
-        self.reached(SLOW, xm_project::LocalFiles.real_path(path), |error| error)
+        let (path, real) = (
+            path.to_path_buf(),
+            xm_project::LocalFiles.real_path(&self.here(path)),
+        );
+        let moved = self.moved.is_some();
+        let real = Box::pin(async move { real.await.map(|real| if moved { path } else { real }) });
+        self.reached(SLOW, real, |error| error)
     }
 
     fn read(
@@ -24126,7 +24143,7 @@ impl xm_project::Files for SlowFiles {
             .map_or(SLOW, |(_, wait)| *wait);
         self.reached(
             wait,
-            xm_project::LocalFiles.read(path, limit),
+            xm_project::LocalFiles.read(&self.here(path), limit),
             xm_project::OpenError::Io,
         )
     }
@@ -24146,7 +24163,7 @@ impl xm_project::Files for SlowFiles {
     }
 
     fn stamp(&self, path: &std::path::Path) -> xm_project::FileTask<Option<xm_project::FileStamp>> {
-        let stamp = xm_project::LocalFiles.stamp(path);
+        let stamp = xm_project::LocalFiles.stamp(&self.here(path));
         let stamp = Box::pin(async move { stamp.await.ok_or(std::io::ErrorKind::NotFound.into()) });
         let stamp = self.reached(SLOW, stamp, |error| error);
         Box::pin(async move { stamp.await.ok() })
@@ -24206,6 +24223,7 @@ fn use_slow_files(workspace: &Entity<Workspace>, writes: &[u64], cx: &mut gpui::
         reads: Vec::new(),
         elsewhere: false,
         lost: std::sync::Arc::default(),
+        moved: None,
     };
     workspace.update(cx, |workspace, _| {
         workspace.set_files(std::sync::Arc::new(files))
@@ -27264,6 +27282,75 @@ fn a_file_being_read_can_be_split_and_the_tab_that_is_left_shows_it(cx: &mut Tes
     pass_time(3000, cx);
     cx.simulate_input("!");
     assert_eq!(active_text(&workspace, cx), "one\ntwo\n!three\n");
+}
+
+#[gpui::test]
+fn the_other_windows_of_a_remote_folder_come_back_with_their_tabs(cx: &mut TestAppContext) {
+    // At a path that is not on this machine, as those of another are not.
+    let names = ["a.txt", "b.txt", "c.txt"];
+    let folder = TestFolder::new("remote-windows", &names);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let there = std::path::PathBuf::from("/xmide-not-on-this-machine/work");
+    let sessions = TestFolder::new("remote-windows-sessions", &[]);
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let (workspace, cx) = open_new_window(cx);
+    let main = cx.update(|window, _| window.window_handle());
+    let open_folder = |cx: &mut gpui::VisualTestContext| {
+        let mut files = SlowFiles::elsewhere(cx.executor());
+        files.moved = Some((there.clone(), root.clone()));
+        let opened = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_remote_folder(std::sync::Arc::new(files), "test", &there, window, cx)
+        });
+        pass_time(2000, cx);
+        assert!(at_once(opened).is_ok());
+    };
+    // The tabs of the main window, and those of the other.
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let of_area = |area: &EditorArea| {
+                let pane = area.pane.read(cx);
+                let titles = (0..pane.tab_count()).filter_map(|at| pane.title(at));
+                titles
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let mut areas: Vec<_> = workspace.areas().collect();
+            areas.sort_by_key(|area| area.detached);
+            areas.into_iter().map(of_area).collect::<Vec<_>>()
+        })
+    };
+    open_folder(cx);
+    for name in names {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(there.join(name), window, cx)
+        });
+        pass_time(500, cx);
+    }
+    cx.dispatch_action(MoveTabToNewWindow);
+    cx.run_until_parked();
+    assert_eq!(tabs(cx), ["a.txt b.txt", "c.txt"]);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.window_activated(window, cx);
+    });
+    cx.dispatch_action(CloseFolder);
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| cx.windows()) == [main]);
+
+    open_folder(cx);
+    assert_eq!(tabs(cx), ["a.txt b.txt", "c.txt"]);
+    workspace.read_with(cx, |workspace, _| {
+        assert!(
+            workspace
+                .open_files
+                .iter()
+                .all(|file| file.format.is_some())
+        );
+        assert!(workspace.session_files.is_none() && !workspace.restoring_session);
+    });
+    workspace.update(cx, |workspace, cx| workspace.save_session(cx));
+    let saved = xm_project::Session::load_there(&sessions.0, "ssh:test", &there).unwrap();
+    assert_eq!((saved.tabs.len(), saved.windows.len()), (3, 1));
 }
 
 #[gpui::test]
