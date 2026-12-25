@@ -61,6 +61,7 @@ use crate::missing_program::{
     NeverReady, how_to_get, how_to_get_if_missing, never_ready, not_installed,
 };
 use crate::output::OutputChannels;
+use crate::run_before::ThenDo;
 use crate::{
     CommandPalette, Notification, NotificationLevel, PaletteEvent, RunConfiguration,
     RunConfigurations, RunDebug, Workspace, language_id, notify,
@@ -557,7 +558,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.start_before(owner, root, id, true, cx).is_none() {
+        if self
+            .start_before(owner, root, id, ThenDo::Debug, cx)
+            .is_none()
+        {
             self.debug_run_alone(owner, root, id, window, cx);
         }
     }

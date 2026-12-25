@@ -12,6 +12,7 @@ use xm_profile::Profile;
 
 use crate::custom_editors::CustomEditorView;
 use crate::profile_tab::ProfileTab;
+use crate::run_before::ThenDo;
 use crate::{
     CommandPalette, DuplicateId, Notification, NotificationLevel, PaletteEvent, RunChoice,
     RunConfiguration, RunConfigurations, Workspace, notify,
@@ -139,7 +140,7 @@ pub(crate) fn stop_profile(profile: ProfileId, cx: &mut App) {
 
 /// Something that can be recorded, as the user chooses it.
 #[derive(Clone)]
-struct ProfileChoice {
+pub(crate) struct ProfileChoice {
     /// What the user reads.
     name: String,
     /// What the tab is called.
@@ -149,8 +150,8 @@ struct ProfileChoice {
     measure: ProfileMeasure,
     root: PathBuf,
     configuration: RunConfiguration,
-    /// Others run before it.
-    has_before: bool,
+    /// Who found the configuration, which the provider of the profiler may not be.
+    found_by: String,
 }
 
 impl Workspace {
@@ -174,7 +175,6 @@ impl Workspace {
             let Some(configuration) = said.find(|it| it.id == id) else {
                 continue;
             };
-            let has_before = !self.runs_before(&owner, &root, &id).is_empty();
             let profilers = self.profilers_of(&root, all);
             for &(provider, profiler) in &profilers {
                 for measure in &profiler.measures {
@@ -195,7 +195,7 @@ impl Workspace {
                         measure: *measure,
                         root: root.clone(),
                         configuration: configuration.clone(),
-                        has_before,
+                        found_by: owner.clone(),
                     });
                 }
             }
@@ -265,19 +265,68 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Has `choice` recorded, in a new tab.
+    /// Has `choice` recorded, in a new tab, after what runs before its configuration.
     fn start_profile(
         &mut self,
         choice: ProfileChoice,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if choice.has_before {
-            let text = "What runs before this configuration is not run for a profile yet: \
-                        run it first, and profile a configuration without it.";
-            let told = Notification::new(NotificationLevel::Warning, "Profile", text);
-            return notify(told, cx);
+        let (owner, root) = (choice.found_by.clone(), choice.root.clone());
+        let id = choice.configuration.id.clone();
+        let then = ThenDo::Profile(Box::new(choice.clone()));
+        match self.start_before(&owner, &root, &id, then, cx) {
+            None => self.start_profile_alone(choice, window, cx),
+            Some(true) => {}
+            Some(false) => {
+                let label = &choice.configuration.label;
+                let text = format!("{label} is already waiting for what runs before it.");
+                let told = Notification::new(NotificationLevel::Warning, "Profile", text);
+                notify(told, cx);
+            }
         }
+    }
+
+    /// What runs before the configuration of `choice` has ended: it is recorded as it is said
+    /// now, if it still is.
+    pub(crate) fn start_profile_after(
+        &mut self,
+        mut choice: ProfileChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let all = cx.try_global::<RunConfigurations>();
+        let said = all.and_then(|all| all.of(&choice.found_by, &choice.root));
+        let mut said = said.unwrap_or_default().iter();
+        let now = said.find(|it| it.id == choice.configuration.id).cloned();
+        let label = &choice.configuration.label;
+        let providers = &cx.default_global::<Profilers>().providers;
+        let why = match now {
+            None => Some(format!("{label} was not profiled: it is no longer there.")),
+            _ if providers.iter().all(|it| it.owner != choice.owner) => {
+                Some(format!("{label} was not profiled: its profiler is gone."))
+            }
+            Some(now) => {
+                choice.configuration = now;
+                None
+            }
+        };
+        match why {
+            Some(why) => {
+                let told = Notification::new(NotificationLevel::Warning, "Profile", why);
+                notify(told, cx);
+            }
+            None => self.start_profile_alone(choice, window, cx),
+        }
+    }
+
+    /// [`Self::start_profile`], without what runs before it.
+    fn start_profile_alone(
+        &mut self,
+        choice: ProfileChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let all = cx.default_global::<Profilers>();
         let provider = all.providers.iter().find(|it| it.owner == choice.owner);
         // It may have gone while the user was choosing.

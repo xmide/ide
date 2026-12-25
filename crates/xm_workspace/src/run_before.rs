@@ -6,26 +6,36 @@
 //! The configuration counts as running from the first of them: it is stopped as one, which
 //! stops the one that goes, and nothing after it starts. One that fails, cannot be started
 //! or already runs ends it there, and the user is told which. Debugging the configuration
-//! runs them first too, and then what builds its program (decision-50).
+//! runs them first too, and then what builds its program (decision-50); profiling it, before
+//! it is recorded.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use gpui::Context;
 
+use crate::profilers::ProfileChoice;
 use crate::user_run_configurations::USER_RUN_OWNER;
 use crate::{Notification, NotificationLevel, RunStatus, Workspace, notify};
 
 /// What a `[[run]]` of the user's file names in `before`: its name, and theirs.
 pub type RunBefore = (String, Vec<String>);
 
+/// What is done with a configuration once all that runs before it ended well.
+#[derive(Clone)]
+pub(crate) enum ThenDo {
+    Run,
+    Debug,
+    /// It is recorded as the user chose.
+    Profile(Box<ProfileChoice>),
+}
+
 /// A configuration whose start waits for what runs before it.
 pub(crate) struct RunChain {
     root: PathBuf,
     /// The configuration that is to start, by its id.
     target: String,
-    /// Whether it is then debugged.
-    debug: bool,
+    then: ThenDo,
     /// The one that runs now, and those after it.
     current: String,
     waiting: VecDeque<String>,
@@ -96,14 +106,14 @@ impl Workspace {
     }
 
     /// Starts what runs before the configuration `id`, if it names something, with the
-    /// configuration to follow: run, or to `debug`, debugged. `None` if nothing runs
-    /// before it; else whether it was started: not if it already waits.
+    /// configuration to follow, for `then`. `None` if nothing runs before it; else whether
+    /// it was started: not if it already waits.
     pub(crate) fn start_before(
         &mut self,
         owner: &str,
         root: &Path,
         id: &str,
-        debug: bool,
+        then: ThenDo,
         cx: &mut Context<Self>,
     ) -> Option<bool> {
         let mut waiting: VecDeque<String> = self.runs_before(owner, root, id).into();
@@ -114,7 +124,7 @@ impl Workspace {
         self.run_chains.push(RunChain {
             root: root.to_path_buf(),
             target: id.to_owned(),
-            debug,
+            then,
             current: current.clone(),
             waiting,
         });
@@ -186,14 +196,14 @@ impl Workspace {
             if let Ok(Some(next)) = &next {
                 chain.current = next.clone();
             }
-            steps.push((chain.target.clone(), chain.debug, next));
+            steps.push((chain.target.clone(), chain.then.clone(), next));
         }
-        for (target, debug, next) in steps {
+        for (target, then, next) in steps {
             match next {
                 Ok(Some(next)) => self.start_link(root, &target, &next, cx),
                 Ok(None) => {
                     self.end_chain(root, &target, None, cx);
-                    self.start_after(root, &target, debug, cx);
+                    self.start_after(root, &target, then, cx);
                 }
                 Err(why) => {
                     let why = why.map(|why| format!("{id}, which runs before it, {why}."));
@@ -203,9 +213,9 @@ impl Workspace {
         }
     }
 
-    /// All that runs before `target` ended well: it is started, or debugged.
-    fn start_after(&mut self, root: &Path, target: &str, debug: bool, cx: &mut Context<Self>) {
-        if !debug {
+    /// All that runs before `target` ended well: it is started, debugged or recorded.
+    fn start_after(&mut self, root: &Path, target: &str, then: ThenDo, cx: &mut Context<Self>) {
+        if matches!(then, ThenDo::Run) {
             self.start_run_alone(USER_RUN_OWNER, root, target, cx);
             return;
         }
@@ -214,8 +224,9 @@ impl Workspace {
         let (root, target) = (root.to_path_buf(), target.to_owned());
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.debug_run_alone(USER_RUN_OWNER, &root, &target, window, cx);
+                let _ = this.update(cx, |this, cx| match then {
+                    ThenDo::Profile(choice) => this.start_profile_after(*choice, window, cx),
+                    _ => this.debug_run_alone(USER_RUN_OWNER, &root, &target, window, cx),
                 });
             });
         });

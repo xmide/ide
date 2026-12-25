@@ -13,6 +13,7 @@ use gpui::{App, Context, SharedString, Task};
 use xm_run::{RunEvent, RunSpec, Running};
 
 use crate::problem_patterns::OutputReader;
+use crate::run_before::ThenDo;
 use crate::{OutputChannels, RunConfiguration, RunConfigurations, Workspace};
 
 /// How a run stands.
@@ -128,7 +129,7 @@ impl Workspace {
         if self.run_status_alone(owner, root, id) == Some(&RunStatus::Running) {
             return false;
         }
-        let waits = self.start_before(owner, root, id, false, cx);
+        let waits = self.start_before(owner, root, id, ThenDo::Run, cx);
         waits.unwrap_or_else(|| self.start_run_alone(owner, root, id, cx))
     }
 

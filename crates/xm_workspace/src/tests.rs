@@ -19682,6 +19682,135 @@ fn a_run_of_the_user_waits_for_what_it_says_runs_before_it(cx: &mut TestAppConte
 
 #[cfg(unix)]
 #[gpui::test]
+fn a_configuration_is_recorded_after_what_runs_before_it(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let folder = TestFolder::new("profile-before", &["cards.toml", ".xmide/run.toml"]);
+    let home = folder.0.canonicalize().unwrap();
+    let run = |name: &str, script: &str, before: &str| {
+        format!(
+            "[[run]]\nname = \"{name}\"\nprogram = \"sh\"\nargs = [\"-c\", \"{script}\"]\n\
+             before = [{before}]\n"
+        )
+    };
+    let file = [
+        run(
+            "Build",
+            "while [ ! -e go ]; do sleep 0.02; done; echo build >> log",
+            "",
+        ),
+        run("Bad", "exit 3", ""),
+        run("Slow", "sleep 600", ""),
+        run("Deal", "echo never >> log", "\"Build\""),
+        run("After bad", "echo never >> log", "\"Bad\""),
+        run("After slow", "echo never >> log", "\"Slow\""),
+    ];
+    std::fs::write(home.join(".xmide/run.toml"), file.concat()).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = asked.clone();
+    cx.update(|_, cx| {
+        let registry = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        registry.register("acme", "cards", cards).unwrap();
+        let profiler = Profiler {
+            id: "counter".into(),
+            name: "Counter".into(),
+            kinds: vec!["cards".into()],
+            measures: vec![ProfileMeasure::Cpu],
+        };
+        let ask = move |request, _: &mut App| match request {
+            ProfileRequest::Start { configuration, .. } => {
+                log.borrow_mut().push(configuration.args[1].clone());
+            }
+            ProfileRequest::Stop(_) => {}
+        };
+        let all = cx.default_global::<Profilers>();
+        all.register("acme", vec![profiler], ask).unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    wait_until(&workspace, "what can be recorded", cx, &|cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.refresh_project_roots(cx);
+            workspace.sync_run_roots(cx);
+            workspace.can_profile(cx)
+        })
+    });
+    let record = |name: &str, cx: &mut gpui::VisualTestContext| {
+        cx.dispatch_action(PickProfile);
+        cx.run_until_parked();
+        cx.simulate_input(name);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+    let goes = |id: &str, cx: &mut gpui::VisualTestContext| {
+        let user = crate::USER_RUN_OWNER;
+        workspace.read_with(cx, |workspace, _| {
+            workspace.run_status(user, &home, id) == Some(&RunStatus::Running)
+        })
+    };
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.area.pane.read(cx).tab_count())
+    };
+
+    let before = tabs(cx);
+
+    // It is asked for once what runs before it has ended, and not run itself.
+    record("Deal", cx);
+    assert!(goes("Deal", cx) && tabs(cx) == before);
+    // Changed meanwhile, it is recorded as it is when its turn comes.
+    let changed = file.concat().replacen("echo never", "echo other", 1);
+    std::fs::write(home.join(".xmide/run.toml"), &changed).unwrap();
+    wait_until(&workspace, "the change to be read", cx, &|cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.run_configurations_may_have_changed();
+            workspace.sync_run_roots(cx)
+        });
+        cx.update(|_, cx| {
+            let runs = cx.global::<RunConfigurations>();
+            let all = runs.of(crate::USER_RUN_OWNER, &home).unwrap_or_default();
+            all.iter().any(|it| it.args[1].contains("other"))
+        })
+    });
+    std::fs::write(home.join("go"), "").unwrap();
+    wait_until(&workspace, "the profile", cx, &|_| {
+        !asked.borrow().is_empty()
+    });
+    assert_eq!(*asked.borrow(), ["echo other >> log"]);
+    assert_eq!(
+        active_tab(&workspace, cx),
+        ("Profile: Deal: CPU".into(), false)
+    );
+    assert!(!goes("Deal", cx));
+    let written = std::fs::read_to_string(home.join("log")).unwrap();
+    assert_eq!(written, "build\n");
+
+    // One that fails: nothing is recorded, and the user is told which.
+    record("After bad", cx);
+    let said = "After bad was not started: Bad, which runs before it, ended with the code 3.";
+    wait_until(&workspace, "the failure", cx, &|cx| !told(cx).is_empty());
+    assert_eq!(told(cx), [said]);
+    // While one waits it is not asked for twice, and stopping it is the end of it.
+    record("After slow", cx);
+    record("After slow", cx);
+    let twice = "After slow is already waiting for what runs before it.";
+    assert_eq!(told(cx), [said, twice]);
+    let user = crate::USER_RUN_OWNER;
+    assert!(workspace.update(cx, |workspace, _| {
+        workspace.stop_run(user, &home, "After slow")
+    }));
+    wait_until(&workspace, "Slow to be stopped", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.run_status(user, &home, "Slow") == Some(&RunStatus::Stopped)
+        })
+    });
+    assert_eq!((asked.borrow().len(), tabs(cx)), (1, before + 1));
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn run_last_starts_again_what_was_started_last_and_stop_ends_what_runs(cx: &mut TestAppContext) {
     let folder = TestFolder::new("run-last", &["cards.toml"]);
     let home = folder.0.canonicalize().unwrap();
