@@ -78,6 +78,16 @@ struct Watch {
     added: HashSet<PathBuf>,
 }
 
+/// The directories whose changes matter, as absolute paths.
+#[derive(Default)]
+struct Directories {
+    /// Those the last list was read from.
+    listed: HashSet<PathBuf>,
+    /// While another list is made, other directories in which something came or went: they
+    /// may be new, and read before it did.
+    missed: Option<HashSet<PathBuf>>,
+}
+
 /// What the index, its thread and the watcher share.
 struct State {
     root: PathBuf,
@@ -99,8 +109,8 @@ struct State {
     hidden: Mutex<Arc<HashMap<String, HiddenBy>>>,
     /// The files and folders git does not ignore, replaced with `files`.
     entries: Mutex<Arc<Vec<String>>>,
-    /// The directories that list was read from, as absolute paths.
-    directories: Mutex<HashSet<PathBuf>>,
+    /// The directories that list was read from.
+    directories: Mutex<Directories>,
     /// What the system said was changed in those directories since it was last looked at.
     touched: Mutex<HashSet<PathBuf>>,
     /// What happened to the entries since it was last asked.
@@ -353,11 +363,12 @@ impl State {
             if self.dirty.swap(false, Ordering::AcqRel) || !listed {
                 // Before they are read: what happens after is told.
                 self.watch_added();
+                lock(&self.directories).missed = Some(HashSet::new());
                 let Some(listing) = self.list() else {
                     return;
                 };
                 added = listing.added;
-                *lock(&self.directories) = listing.directories;
+                self.set_directories(listing.directories);
                 *lock(&self.hidden) = Arc::new(listing.hidden);
                 *lock(&self.files) = Arc::new(listing.files);
                 *lock(&self.entries) = Arc::new(listing.entries);
@@ -392,6 +403,47 @@ impl State {
             }
             thread::sleep(SETTLE_TIME);
         }
+    }
+
+    /// The list was read from `listed`. If something came or went in one of them that was not
+    /// known of, it may not be in the list: it is made again. Those that are left out, where a
+    /// build may be writing, are not among them.
+    fn set_directories(&self, listed: HashSet<PathBuf>) {
+        let mut directories = lock(&self.directories);
+        directories.listed = listed;
+        let missed = directories.missed.take().unwrap_or_default();
+        if missed.iter().any(|it| directories.listed.contains(it)) {
+            self.dirty.store(true, Ordering::Release);
+        }
+    }
+
+    /// The system says that something happened. Whether the thread has something to do.
+    fn told(&self, event: notify::Result<notify::Event>) -> bool {
+        let comes_or_goes = match event {
+            // Notifications may have been lost: better to look.
+            Err(_) => true,
+            Ok(event) if !changes_a_file(&event.kind) => return false,
+            Ok(event) => {
+                let comes_or_goes = changes_the_list(&event.kind);
+                let mut directories = lock(&self.directories);
+                let is_listed = |path: &PathBuf| is_listed(&directories.listed, path);
+                let (touched, others): (Vec<_>, Vec<_>) =
+                    event.paths.into_iter().partition(is_listed);
+                if let Some(missed) = directories.missed.as_mut().filter(|_| comes_or_goes) {
+                    missed.extend(others.iter().filter_map(|it| Some(it.parent()?.to_owned())));
+                }
+                drop(directories);
+                if touched.is_empty() {
+                    return false;
+                }
+                lock(&self.touched).extend(touched);
+                comes_or_goes
+            }
+        };
+        if comes_or_goes {
+            self.dirty.store(true, Ordering::Release);
+        }
+        true
     }
 
     /// Notes what happened since the entries were `before`, for [`FileIndex::take_changes`].
@@ -567,27 +619,10 @@ impl State {
     /// `lister`.
     fn watch(self: Arc<Self>, lister: Thread) -> Option<RecommendedWatcher> {
         let root = self.root.clone();
-        let on_event = move |event: notify::Result<notify::Event>| {
-            let matters = match event {
-                // Notifications may have been lost: better to look.
-                Err(_) => true,
-                Ok(event) if !changes_a_file(&event.kind) => return,
-                Ok(event) => {
-                    let directories = lock(&self.directories);
-                    let listed = |path: &PathBuf| is_listed(&directories, path);
-                    let touched: Vec<PathBuf> = event.paths.into_iter().filter(listed).collect();
-                    drop(directories);
-                    if touched.is_empty() {
-                        return;
-                    }
-                    lock(&self.touched).extend(touched);
-                    changes_the_list(&event.kind)
-                }
-            };
-            if matters {
-                self.dirty.store(true, Ordering::Release);
+        let on_event = move |event| {
+            if self.told(event) {
+                lister.unpark();
             }
-            lister.unpark();
         };
         let mut watcher = notify::recommended_watcher(on_event).ok()?;
         watcher.watch(&root, RecursiveMode::Recursive).ok()?;
@@ -1011,6 +1046,43 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn what_comes_to_a_new_folder_while_it_is_listed_is_not_missed() {
+        use notify::event::CreateKind;
+        // Its own thread does not list: each step is taken here.
+        let folder = TestFolder::new("index-missed", &[(".gitignore", "target/\n")]);
+        let index = FileIndex::given(folder.0.canonicalize().unwrap());
+        let state = &index.state;
+        let come = |file: &str| {
+            folder.write(file, "");
+            let event = notify::Event::new(EventKind::Create(CreateKind::File));
+            state.told(Ok(event.add_path(state.root.join(file))));
+        };
+        let start = || lock(&state.directories).missed = Some(HashSet::new());
+        let is_dirty = || state.dirty.swap(false, Ordering::AcqRel);
+        start();
+        state.set_directories(state.list().unwrap().directories);
+        assert!(!is_dirty());
+
+        // A folder that is new since then is read, and then a file comes to it.
+        folder.write("new/a.rs", "");
+        start();
+        let listing = state.list().unwrap();
+        come("new/b.rs");
+        assert!(!is_dirty());
+        state.set_directories(listing.directories);
+        assert!(is_dirty());
+
+        // Not for what a build writes meanwhile, nor for what comes to it later.
+        start();
+        let listing = state.list().unwrap();
+        come("target/debug/a");
+        state.set_directories(listing.directories);
+        assert!(!is_dirty());
+        come("target/debug/b");
+        assert!(!is_dirty());
     }
 
     #[test]
