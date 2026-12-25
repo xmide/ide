@@ -451,7 +451,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> EntityId {
-        let built = (editor.build_view)(path, document, window, cx);
+        let make = |cx: &mut Context<Self>| (editor.build_view)(path, document, window, cx);
+        let built = self.making_editor(path, cx, make);
         self.add_view_tab(built, document, title, window, cx)
     }
 

@@ -151,6 +151,33 @@ fn no_process_is_started_here_in_a_project_of_a_machine_that_is_not_reached() {
 }
 
 #[test]
+fn of_two_projects_one_inside_the_other_the_inner_one_says_the_machine() {
+    let (mut plugin, _shown, events) = load(true);
+    let outer = std::env::temp_dir();
+    let names = ["a", "b", "c", "d"].map(|it| format!("xmide-inner-{}-{it}", std::process::id()));
+    let not_reached = || Some(std::sync::Arc::new(Elsewhere::default()) as _);
+    // In one of another machine that is not reached, one of this machine; and the opposite.
+    // Several, since those that are kept are in no order.
+    let inner = names.map(|name| outer.join(name));
+    inner.iter().for_each(|it| fs::create_dir_all(it).unwrap());
+    for (around, within, starts) in [(true, false, true), (false, true, false)] {
+        plugin.set_root_elsewhere(&outer, around.then(not_reached).flatten());
+        plugin.discover_tests(&outer, "cards").unwrap();
+        for folder in &inner {
+            plugin.set_root_elsewhere(folder, within.then(not_reached).flatten());
+            plugin.discover_tests(folder, "cards").unwrap();
+            let ran = plugin.run_command("run-in-project");
+            assert_eq!(ran.is_ok(), starts, "{ran:?}");
+        }
+        for folder in inner.iter().chain([&outer]) {
+            plugin.project_closed(folder, "cards").unwrap();
+        }
+    }
+    drop(events);
+    inner.iter().for_each(|it| fs::remove_dir_all(it).unwrap());
+}
+
+#[test]
 fn a_repository_keeps_its_folder_on_the_other_machine_when_the_project_there_is_closed() {
     let (mut plugin, _shown, events) = load(true);
     let root = std::env::temp_dir();

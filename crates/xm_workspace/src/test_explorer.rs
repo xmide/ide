@@ -414,6 +414,7 @@ impl Workspace {
         }
         let before = std::mem::replace(&mut self.test_roots.roots, wanted);
         leave_test_roots(&before, &self.test_roots.roots, cx);
+        self.tell_roots(true, &self.test_roots.roots);
         for (ask, request) in asks {
             ask(request, cx);
         }

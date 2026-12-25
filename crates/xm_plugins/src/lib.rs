@@ -389,7 +389,9 @@ impl Plugins {
         });
         if let Some(runtime) = &self.runtime {
             // A file in a folder of another machine is read and written there.
-            let there = elsewhere(path, cx);
+            let there = cx
+                .try_global::<xm_workspace::FoldersElsewhere>()
+                .and_then(|it| it.of_editor());
             runtime.open_editor_there(plugin_id, editor_id, instance, path.to_path_buf(), there);
         }
         if let Some(document) = text {
@@ -1641,10 +1643,11 @@ fn debug_test(plugin_id: &str, run: RunId, how: xm_plugin_host::run::RunDebug, c
     }
 }
 
-/// How the files of `root` are reached, if it is in a folder of another machine: a plugin
+/// How the files of the project at `root` are reached, if it is on another machine: a plugin
 /// is told nothing of it, and what it reads of that root is read there (decision-73).
 fn elsewhere(root: &Path, cx: &App) -> Option<Arc<dyn xm_plugin_host::FolderElsewhere>> {
-    cx.try_global::<xm_workspace::FoldersElsewhere>()?.of(root)
+    cx.try_global::<xm_workspace::FoldersElsewhere>()?
+        .of_root(root)
 }
 
 /// Makes a plugin that was just activated and finds tests the provider of the tests of its

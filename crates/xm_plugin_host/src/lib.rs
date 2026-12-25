@@ -570,9 +570,9 @@ struct State {
     /// The repositories the plugin was asked to look after and that are open, each with its
     /// folder: those it may say something of.
     repositories: HashMap<RepositoryId, String>,
-    /// Those roots and folders that are on another machine, each with how it is reached
-    /// (decision-73): nothing of such a root is read or run on this machine.
-    elsewhere: HashMap<String, Arc<dyn FolderElsewhere>>,
+    /// The machine of those roots and folders: how it is reached, or `None` for this one
+    /// (decision-73). See [`State::there`].
+    machines: HashMap<String, Option<Arc<dyn FolderElsewhere>>>,
     /// The language servers of the manifest that take settings.
     settable_servers: HashSet<String>,
     /// Those the plugin gave settings to, each with the root.
@@ -833,6 +833,16 @@ impl State {
         }
     }
 
+    /// How `folder` is reached, if it is on another machine: nothing of it is read or run on
+    /// this one. The nearest root it is in says so, since a folder of one machine may have
+    /// the path of one inside a folder of another.
+    fn there(&self, folder: &Path) -> Option<&Arc<dyn FolderElsewhere>> {
+        let roots = self.machines.iter().map(|(root, it)| (Path::new(root), it));
+        let around = roots.filter(|(root, _)| folder.starts_with(root));
+        let nearest = around.max_by_key(|(root, _)| root.components().count())?;
+        nearest.1.as_ref()
+    }
+
     /// Does something with the files of `root`, if the plugin was asked about it and has time
     /// left for that: until when is given to `work`.
     fn with_files<T>(
@@ -841,13 +851,17 @@ impl State {
         work: impl FnOnce(&Path, Option<&dyn FolderElsewhere>, Instant) -> Result<T, String>,
     ) -> Result<T, String> {
         self.check_root(root)?;
-        let there = self.elsewhere.get(root).map(|there| &**there);
+        // What a profiler wrote is always on this machine.
+        let there = match self.is_of_profile(root) {
+            true => None,
+            false => self.there(Path::new(root)).cloned(),
+        };
         let time = &mut self.files_time;
         if time.left.is_zero() {
             return Err(files::OUT_OF_TIME.into());
         }
         let start = Instant::now();
-        let result = work(Path::new(root), there, start + time.left);
+        let result = work(Path::new(root), there.as_deref(), start + time.left);
         time.spend(start.elapsed());
         result
     }
@@ -1114,9 +1128,7 @@ impl State {
         }
         // Its folder says where a process runs (decision-73).
         let folder = options.cwd.as_deref().map(Path::new);
-        let there = |(root, _): &(&String, _)| folder.is_some_and(|it| it.starts_with(root));
-        let there = self.elsewhere.iter().find(there).map(|(_, there)| there);
-        let programs = match there {
+        let programs = match folder.and_then(|folder| self.there(folder)) {
             // What comes with the plugin is a program of this machine, and is not copied.
             Some(_) if Path::new(&options.program).starts_with(&self.folder) => {
                 let why = "it comes with the plugin, on this machine, and its folder is on \
@@ -1283,7 +1295,7 @@ impl PluginHost {
             test_roots: HashSet::new(),
             run_roots: HashSet::new(),
             repositories: HashMap::new(),
-            elsewhere: HashMap::new(),
+            machines: HashMap::new(),
             settable_servers: {
                 let servers = manifest.language_servers.iter();
                 let settable = servers.filter(|server| server.settings.is_some());
@@ -1750,14 +1762,11 @@ impl Plugin {
 
     /// Says where the project at `root` is, before the plugin is asked about it: on
     /// another machine, reached as `there` says, or on this one. The files the plugin
-    /// reads of that root are then that machine's, and never this one's (decision-73).
+    /// reads of that root are then that machine's, and never this one's (decision-73). Of
+    /// two roots, one inside the other, the inner one says it for what is in it.
     pub fn set_root_elsewhere(&mut self, root: &Path, there: Option<Arc<dyn FolderElsewhere>>) {
         let root = root.to_string_lossy().into_owned();
-        let elsewhere = &mut self.store.data_mut().elsewhere;
-        match there {
-            Some(there) => elsewhere.insert(root, there),
-            None => elsewhere.remove(&root),
-        };
+        self.store.data_mut().machines.insert(root, there);
     }
 
     /// Tells the plugin that the project at `root`, of the kind `project`, is not open any
@@ -1780,7 +1789,7 @@ impl Plugin {
             state.run_roots.remove(&root);
             // A repository in the same folder still runs its tool there.
             if !state.repositories.values().any(|of| *of == root) {
-                state.elsewhere.remove(&root);
+                state.machines.remove(&root);
             }
             for (server, _) in state.set_servers.extract_if(|(_, of)| *of == root) {
                 state
@@ -1899,7 +1908,7 @@ impl Plugin {
         if !kinds.any(|kind| state.projects.contains(&(root.clone(), kind.clone()))) {
             return Err(format!("{} records nothing in {root}", it.name));
         }
-        if state.elsewhere.contains_key(&root) {
+        if state.there(Path::new(&root)).is_some() {
             return Err("programs on another machine cannot be profiled yet".into());
         }
         let folder = tempfile::Builder::new().prefix("xmide-profile-").tempdir();
@@ -1928,8 +1937,9 @@ impl Plugin {
     /// Asks the plugin, a provider of source control, to look after the repository in the
     /// folder `root`, which holds `marker`, as `repository`: an id of the caller's that it
     /// does not use again for this plugin. From now until [`Plugin::close_repository`] what
-    /// the plugin says of it reaches the handler, whenever it says it. For a folder on
-    /// another machine, [`Plugin::set_root_elsewhere`] comes first.
+    /// the plugin says of it reaches the handler, whenever it says it.
+    /// [`Plugin::set_root_elsewhere`] comes first, also for a folder of this machine, which
+    /// may be inside the path of one of another.
     ///
     /// # Errors
     /// [`PluginError::NoScm`] for a marker the plugin's manifest does not name in
@@ -2001,7 +2011,7 @@ impl Plugin {
         let used = state.repositories.values().any(|of| *of == root)
             || state.projects.iter().any(|(of, _)| *of == root);
         if !used {
-            state.elsewhere.remove(&root);
+            state.machines.remove(&root);
         }
         self.call(|exports, store| exports.call_close_repository(store, repository))
     }

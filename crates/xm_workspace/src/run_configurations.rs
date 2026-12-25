@@ -413,6 +413,7 @@ impl Workspace {
         }
         all.leave_roots(&self.run_roots.roots, &wanted);
         self.run_roots.roots = wanted;
+        self.tell_roots(false, &self.run_roots.roots);
         for (ask, request) in asks {
             ask(request, cx);
         }

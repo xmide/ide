@@ -1521,6 +1521,26 @@ fn the_files_of_a_project_on_another_machine_are_not_those_of_this_one() {
     assert!(run(&mut plugin, "read-cards").is_err());
     let shown = recorder.calls().pop().unwrap();
     assert!(shown.ends_with("cards.toml, more/jokers.toml: ace"));
+
+    // Still so when the folder around it is a project of a machine that is not reached; and
+    // the opposite.
+    let around = root.parent().unwrap();
+    let there = |reached| -> Option<Arc<dyn xm_plugin_host::FolderElsewhere>> {
+        Some(Arc::new(Elsewhere(reached)))
+    };
+    for (outer, inner, list) in [
+        (there(false), None, "cards.toml, more/jokers.toml: ace"),
+        (None, there(true), ": cards.toml: ace"),
+        (there(false), there(true), ": cards.toml: ace"),
+    ] {
+        plugin.set_root_elsewhere(around, outer);
+        plugin.discover_tests(around, "cards").unwrap();
+        plugin.set_root_elsewhere(&root, inner);
+        plugin.discover_tests(&root, "cards").unwrap();
+        assert!(run(&mut plugin, "read-cards").is_err());
+        let shown = recorder.calls().pop().unwrap();
+        assert!(shown.ends_with(list), "{shown}");
+    }
     assert!(!plugin.is_failed());
 }
 

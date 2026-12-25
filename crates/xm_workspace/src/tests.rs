@@ -28764,15 +28764,31 @@ fn the_folder_of_another_machine_is_reached_while_its_window_has_it(cx: &mut Tes
     drop(opening);
 
     let reach = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
-        cx.update(|_, cx| cx.try_global::<crate::FoldersElsewhere>()?.of(path))
+        cx.update(|_, cx| cx.try_global::<crate::FoldersElsewhere>()?.of_root(path))
     };
     let root = workspace.read_with(cx, |workspace, _| {
         let project = workspace.project().unwrap();
         project.entry(project.root()).path().to_path_buf()
     });
-    // What is in the folder is reached, and nothing beside it.
-    assert!(reach(&server.folder, cx).is_none());
-    let there = reach(&root.join("src"), cx).unwrap();
+    // What is in the folder is reached by the window, and nothing beside it. For others it
+    // is only the projects it has there: what else is at such a path is of this machine.
+    workspace.update(cx, |it, _| {
+        assert!(it.reach_of(&server.folder).is_none());
+        assert!(it.reach_of(&root.join("src/main.rs")).is_some());
+        it.tell_roots(true, &[("acme".into(), root.clone())]);
+        it.tell_roots(false, &[]);
+    });
+    assert!(reach(&root.join("src"), cx).is_none());
+    let there = reach(&root, cx).unwrap();
+    // A view of an editor is told only while it is made.
+    let of_editor = |cx: &gpui::App| cx.global::<crate::FoldersElsewhere>().of_editor();
+    workspace.update(cx, |it, cx| {
+        let path = root.join("src/main.rs");
+        assert!(it.making_editor(&path, cx, |cx| of_editor(cx)).is_some());
+        assert!(of_editor(cx).is_none());
+        let outside = it.making_editor(&server.folder, cx, |cx| of_editor(cx));
+        assert!(outside.is_none());
+    });
     assert_eq!(there.list(&root), Ok(vec!["src/main.rs".to_owned()]));
     let read = |there: &dyn xm_project::FolderElsewhere| {
         let files = there.files()?;
@@ -29589,6 +29605,15 @@ fn the_tests_of_a_folder_of_another_machine_are_asked_of_their_providers(cx: &mu
         kind: "cards".into(),
     };
     assert_eq!(asked.borrow()[0], discover);
+    // Whoever is asked knows by then where the project is.
+    let there = cx.update(|_, cx| {
+        let all = cx.global::<crate::FoldersElsewhere>();
+        (
+            all.of_root(&deck).is_some(),
+            all.of_root(deck.parent().unwrap()).is_some(),
+        )
+    });
+    assert_eq!(there, (true, false));
     let roots = workspace.read_with(cx, |workspace, _| {
         let root = |(owner, root): (&str, &std::path::Path)| (owner.to_string(), root.to_owned());
         workspace.test_roots().map(root).collect::<Vec<_>>()
